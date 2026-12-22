@@ -369,7 +369,7 @@ import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationRe
 import { conversationBoundaryOf, type ConversationBoundary, type ThreadAction } from '../../shared/threadActions'
 import type { WorkspaceExecutionContext } from '../../shared/workspace'
 import { ThreadJournal } from '../data/ThreadJournal'
-import { coverageNotice, SnapshotRefusedError, takeSnapshotAsync } from '../actions/snapshots'
+import { coverageNotice, filesAreAtSnapshot, SnapshotRefusedError, takeSnapshotAsync } from '../actions/snapshots'
 import { git as actionGit, gitAsync as actionGitAsync, requireCleanAsync as requireCleanWorkspaceAsync, tryGitAsync as actionTryGitAsync } from '../actions/git'
 import {
   claimNextNormal,
@@ -3336,7 +3336,7 @@ export class OrchestratorService extends EventEmitter {
       accepted: (token) => {
         const reply = assembler.replyBeforeSteer()
         bot.accepted(token, reply?.content.trim() ? { messageId: reply.id, text: stripActionBlocks(reply.content) } : undefined)
-        if (spokenBotSteers.delete(token)) this.appToolTurns.advanceSpokenTurn(runId)
+        if (spokenBotSteers.delete(token)) this.appToolTurns.update(runId, { spoken: true })
       },
       handedBack: (token) => {
         spokenBotSteers.delete(token)
@@ -3480,8 +3480,8 @@ export class OrchestratorService extends EventEmitter {
       queue.finishConsumed(item.id, token)
     }
     if (!read) return
-    // A spoken steer makes the rest of the turn a spoken one and counts as a fresh spoken reply for confirmation.
-    if (items.some((item) => item.spoken)) this.appToolTurns.advanceSpokenTurn(runId)
+    // A spoken steer makes the rest of the turn a spoken one.
+    if (items.some((item) => item.spoken)) this.appToolTurns.update(runId, { spoken: true })
     session.queue = this.readQueue(threadId)
     this.emitQueueUpdated(threadId, session.queue)
     // The model has the steered message and has not answered it yet.
@@ -9483,7 +9483,8 @@ export class OrchestratorService extends EventEmitter {
         const report = this.delegationResultReport(delegation)
         if (report) return formatSubagentResultReport(report)
         return delegation.workspace === 'shared' ? 'It worked in your own folder, shared with you; Mousse merged nothing.' : undefined
-      }
+      },
+      minutesLeft: (monitorId) => this.monitors?.minutesLeft(monitorId)
     }
   }
 
@@ -17270,12 +17271,12 @@ export class OrchestratorService extends EventEmitter {
   /**
    * Where a turn in the thread's own worktree starts, or undefined when it must read the files first. A worktree Mousse
    * made for the thread (or a subagent) belongs to its agent, so the turn starts from the last state Mousse recorded
-   * there (the baseline): the snapshot from provisioning, the end of the last turn, Undo or restore. Nothing in Git
-   * runs for it, and an edit made there between turns counts as this turn's. Every start
+   * there (the baseline): the snapshot from provisioning, the end of the last turn, Undo or restore. Every start
    * after the first, a queued message's and a wake's included, is checked here the same way, from Git's files:
    * - the retained ref still points at the baseline, and both the baseline and HEAD are in the object store;
    * - the folder and both Git directories are still the ones Mousse recorded (`checkoutIdentity.ts`);
-   * - HEAD is where the baseline left it: the same commit, on the same branch or detached as it was.
+   * - HEAD is where the baseline left it: the same commit, on the same branch or detached as it was;
+   * - no file changed since (`filesAreAtSnapshot`): what the person edited before Send is theirs, and Undo leaves it.
    * A thread working in the person's own checkout (the project folder) never starts this way, nor does a record that is
    * not ready, is on another conversation branch, or whose start or end could not be recorded; any mismatch reads the
    * files as before.
@@ -17307,6 +17308,7 @@ export class OrchestratorService extends EventEmitter {
     if (checkout.head.head !== expected.head || branch !== expected.branch) return undefined
     if (!await sameCheckout(threadDir, record.worktreePath, checkout.identity, latest ? undefined : baseline)) return undefined
     if (!await hasLocalWorktreeCommits(checkout.identity.commonDir, baseline, expected.head)) return undefined
+    if (!await filesAreAtSnapshot(record.worktreePath, checkout.identity.gitDir, baseline)) return undefined
     // A Mousse operation waiting for recovery stops the turn before its message is accepted, as the start check would.
     new ChangeReceiptService(threadDir).assertNoPendingOperation()
     return baseline
@@ -17916,8 +17918,7 @@ export class OrchestratorService extends EventEmitter {
     let recordedStartCheck: TurnStartCheck | undefined
     let ownStart: string | undefined
     if (checkpointEnabled && checkpointCwd && !snapshotFolder && (ownStart = await this.ownWorktreeStart(session, conversationBranchId)) !== undefined) {
-      // The thread's own worktree: the turn starts from the last state Mousse recorded there, with no Git before the
-      // provider. Edits made there between turns count as this turn's.
+      // The thread's own worktree, still as Mousse last recorded it: the turn starts from that record.
       turnStartSha = ownStart
       recordedStartCheck = { workspacePath: checkpointCwd, startSha: ownStart }
       turnBoundaryMark(session.threadId, 'ownWorktree')
@@ -19753,7 +19754,7 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * As this process starts, what waits in the queue waits for the lease to be free, as it did in the process that
-   * queued it, while another process holds the lease (a git operation, a terminal, a turn). What a Stop held waits for
+   * queued it, while another process holds the lease (a git operation, a turn). What a Stop held waits for
    * the person instead. In a queue a Stop holds, only what was queued behind the lease (`waitsForLease`) waits: the
    * lease wait's drain puts it first, and its turn lifts the hold. What was added after the Stop otherwise (queued from
    * another window or computer) waits for the person with the rest, as it did before the restart.

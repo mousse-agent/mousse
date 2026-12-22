@@ -67,7 +67,6 @@ export interface PtyCreateOptions {
   env?: Record<string, string>
   shellArgs?: string[]
   threadId?: string
-  ownership?: { assert(): void; heartbeat(): void; settled(): Promise<void> }
   /** The quick action that opened the terminal, told to agents with what runs in it (`RunningRegistry`). */
   label?: string
 }
@@ -126,7 +125,8 @@ export function appendBoundedScrollback(
 
 export class PtyManager extends EventEmitter {
   private sessions = new Map<string, PtySession>()
-  private ownedTaskTerminals = new Map<string, { assert(): void; drain: Promise<void> }>()
+  /** Threads a terminal is being opened for, before it has a shell ({@link opening}). */
+  private openingFor = new Map<string, number>()
   private stopping = new Map<string, Promise<void>>()
   private scrollbacks = new Map<string, string>()
   /** Per-PTY sequenced output ring for reconnect. */
@@ -159,7 +159,6 @@ export class PtyManager extends EventEmitter {
 
   async shutdown(options?: ProcessShutdownOptions): Promise<void> {
     await this.lifecycle.shutdown(options)
-    await Promise.all([...this.ownedTaskTerminals.values()].map((owner) => owner.drain))
   }
 
   focusWindow(): void {
@@ -278,25 +277,6 @@ export class PtyManager extends EventEmitter {
       this.emit('exit', payload)
     })
 
-    if (options.ownership) {
-      const ownership = options.ownership
-      const heartbeat = setInterval(() => {
-        try { ownership.assert(); ownership.heartbeat() } catch { this.lifecycle.signalWorker(ptyId, false) }
-      }, 2_000)
-      heartbeat.unref()
-      const drain = (async () => {
-        await handle.waitForExit(); await handle.waitForClose()
-        const started = Date.now()
-        while (this.lifecycle.snapshotRemaining().some((entry) => entry.id === ptyId)) {
-          if (Date.now() - started > 5_000) this.lifecycle.signalWorker(ptyId, true)
-          await new Promise((done) => setTimeout(done, 25))
-        }
-        try { await ownership.settled() }
-        finally { clearInterval(heartbeat); this.ownedTaskTerminals.delete(ptyId) }
-      })()
-      this.ownedTaskTerminals.set(ptyId, { assert: ownership.assert, drain })
-      void drain.catch((error) => this.emit('ownership-error', { ptyId, threadId, error: String(error) }))
-    }
     this.emit('created', { ptyId, agentId, threadId })
     return ptyId
   }
@@ -322,7 +302,6 @@ export class PtyManager extends EventEmitter {
 
   write(ptyId: string, data: string): void {
     if (this.stopping.has(ptyId)) throw new Error('Terminal is stopping')
-    this.ownedTaskTerminals.get(ptyId)?.assert()
     this.lifecycle.assertAdmits('write')
     const session = this.sessions.get(ptyId)
     session?.pty.write(data)
@@ -334,6 +313,24 @@ export class PtyManager extends EventEmitter {
 
   isAlive(ptyId: string): boolean {
     return this.sessions.has(ptyId)
+  }
+
+  /**
+   * Says a terminal of the thread is being opened, until the returned function is called. Taken before the thread's folder
+   * is looked at, so whatever would remove that folder sees it ({@link usedBy}) or has already said it is removing it.
+   */
+  opening(threadId: string): () => void {
+    this.openingFor.set(threadId, (this.openingFor.get(threadId) ?? 0) + 1)
+    return () => {
+      const left = (this.openingFor.get(threadId) ?? 1) - 1
+      if (left) this.openingFor.set(threadId, left)
+      else this.openingFor.delete(threadId)
+    }
+  }
+
+  /** Whether the thread has a terminal open, or one being opened. */
+  usedBy(threadId: string): boolean {
+    return this.openingFor.has(threadId) || [...this.sessions.values()].some((session) => session.threadId === threadId)
   }
 
   getHandle(ptyId: string): WorkerHandle | undefined {
@@ -363,17 +360,14 @@ export class PtyManager extends EventEmitter {
 
   kill(ptyId: string): void {
     if (this.stopping.has(ptyId)) return
-    const drain = this.lifecycle.stopWorker(ptyId).then(async () => {
-      await this.ownedTaskTerminals.get(ptyId)?.drain
-    })
-    this.stopping.set(ptyId, drain)
-    void drain.then(() => {
+    const stopped = this.lifecycle.stopWorker(ptyId)
+    this.stopping.set(ptyId, stopped)
+    void stopped.then(() => {
       this.stopping.delete(ptyId)
       this.scrollbacks.delete(ptyId)
       this.outputRings.delete(ptyId)
     }, (error) => {
-      // Keep the physical task lease and actual transport ownership on failure.
-      // A later stop request can retry; do not manufacture an exit observation.
+      // The terminal is kept as it is: a later stop request can retry; do not manufacture an exit observation.
       this.stopping.delete(ptyId)
       this.emit('termination-error', { ptyId, error: String(error) })
     })
