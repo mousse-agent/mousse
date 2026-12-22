@@ -2,6 +2,7 @@ import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { executeNetCommand, netCliFailure, prepareNetCommand, publicNetOutput, readInviteSecret, readPassphraseSecret, type InviteInput } from '../../../src/cli/commands/net'
 import type { ParsedArgs } from '../../../src/cli/parseArgs'
+import { NET_ERRORS } from '../../../src/shared/net/errors'
 
 function args(
   command: 'net' | 'bridge',
@@ -261,13 +262,13 @@ describe('network CLI command transport and presentation', () => {
     expect(netCliFailure({ code: 'invite_invalid', message: bearer, details: { bearer } })).toEqual(
       {
         code: 'invite_invalid',
-        error: 'The invite is invalid, expired or already used.',
+        error: NET_ERRORS.invite_invalid.message,
         exitCode: 1
       }
     )
     expect(netCliFailure(new Error(bearer))).toEqual({
       code: 'internal',
-      error: 'Internal error.',
+      error: NET_ERRORS.internal.message,
       exitCode: 1
     })
     expect(netCliFailure({ code: 'cancelled' })).toMatchObject({ exitCode: 130 })
@@ -281,7 +282,7 @@ describe('network CLI command transport and presentation', () => {
     ])
       expect(netCliFailure({ code, message: bearer })).toEqual({
         code: 'bad_request',
-        error: 'The request is malformed.',
+        error: NET_ERRORS.bad_request.message,
         exitCode: 2
       })
     expect(netCliFailure({ code: 'params_too_large', message: bearer })).toMatchObject({
@@ -517,6 +518,6 @@ it('admits explicit rollback and hidden passphrase re-enrollment without secret 
   expect(netCliFailure({ code: 'disabled', message: bearer })).toEqual({
     code: 'disabled',
     exitCode: 1,
-    error: 'Mousse Net is disabled for this profile. Opt in with net init or bridge join.'
+    error: NET_ERRORS.disabled.message
   })
 })

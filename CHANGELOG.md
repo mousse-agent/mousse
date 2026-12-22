@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Each device now shows once in Devices, however many times it was paired, and there is one Remove that ends both sides and says which computers it couldn't reach.
 - Adding a device is one page: the code to scan is already there, and a link, an address or an SSH name from the other computer goes in the same box.
 - What needs you in Devices, such as a device asking to connect or one to pair again, is listed at the top in plain words with its button.
+- When connecting to a device fails, Mousse now says what went wrong and what to do in plain words, never with an internal code.
 - A bot can be on all your devices, also ones you add later: turn it on in New bot or in the bot's About. Pairing a phone no longer asks about bots.
 - When you ask another model for a review in a thread, the main agent now gets its answer with your next message by itself. Remove it above the message box, or use a side chat to keep it separate.
 - The sidebar's Working list opens faster when you point at it, even while the mouse is still moving.

@@ -44,7 +44,7 @@ export function wayReason(way: NetEngineWay, reason: string | undefined): string
     case 'paused':
       return 'Networking is paused'
     default:
-      return reason ? reason.replace(/_/g, ' ') : 'Not ready'
+      return 'Not ready'
   }
 }
 

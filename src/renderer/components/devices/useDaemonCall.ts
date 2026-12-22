@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PlatformRequestMethod } from '../../../shared/platform'
+import { ipcErrorLine, serviceFailureLine } from '../../lib/errorText'
 
-export const errorText = (cause: unknown) => String((cause as Error)?.message ?? cause)
+/** One word or several joined by `_`, `-`, `.` or `:`, in small letters: a code meant for a log, never a sentence. */
+const BARE_CODE = /^[a-z0-9]+(?:[_.:-][a-z0-9]+)*$/
+
+/** A failed call as the devices pages say it: always a sentence. A failure that is only a code goes to the log. */
+export function errorText(cause: unknown): string {
+  const known = serviceFailureLine(cause)
+  if (known) return known
+  const line = ipcErrorLine(cause)
+  if (line && line !== '[object Object]' && !BARE_CODE.test(line)) return line
+  console.warn('[devices] A request failed without words:', line || cause)
+  return 'That didn’t work. Try again.'
+}
 
 /**
  * One daemon call at a time for a dialog: `busy` while it runs, its rejection as `error`, and
