@@ -235,7 +235,7 @@ describe('a password lookup', () => {
     expect(await t.looksUp(await t.taps(run, 'allow'), 'm1')).toContain(PASSWORD)
   })
 
-  it('gives a turn a webhook request started nothing, with no card, and the wake it sets neither', async () => {
+  it('gives a turn a webhook request started nothing, with no card, and neither the wake it sets nor that of a command it left running', async () => {
     const t = await setup()
     const { scheduleId } = f.bots.addSchedule(t.botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Read the request.' }, 'owner')
     const begun = f.bots.runScheduledOccurrence({ botId: t.botId, scheduleId, prompt: 'Read the request.', ownerBegan: true, occurrenceAt: f.store.now(), occurrenceKey: 'webhook:delivery-1' })
@@ -257,25 +257,39 @@ describe('a password lookup', () => {
     await flush()
     const chat = await start(f, told)
     await denied(chat)
-    const { wakeId } = await f.bots.tools.wakes!.add(t.botId, told, { brief: 'Look again.', dueAt: new Date(f.clock.now + 20 * 60_000).toISOString() })
+    const dueAt = new Date(f.clock.now + 20 * 60_000).toISOString()
+    const { wakeId } = await f.bots.tools.wakes!.add(t.botId, told, { brief: 'Look again.', dueAt })
+    // As `watch_start` keeps it: which turn started the command, and no mark of its own.
+    f.store.insertReminder({ id: 'rem_command', botId: t.botId, dueAt, text: 'Say how it went.', work: null, replyTo: null, createdAt: f.store.now(), wake: true, event: { kind: 'watcher', title: 'Build', command: 'make', startedBy: told, minutes: 10 } })
     await finish(f, chat.payload)
     f.clock.now += 20 * 60_000
     await f.bots.deliverDueReminders()
     await flush()
-    const woken = f.store.listActivations(t.botId).find((row) => row.idempotencyKey === `wake:${wakeId}`)!
-    await denied(await start(f, woken.id))
+    // Both are due at once: one runs after the other, in either order.
+    const ran: string[] = []
+    while (ran.length < 2) {
+      const row = f.store.laneActivations(t.botId, 'chat', ['running'])[0]!
+      ran.push(row.idempotencyKey)
+      const woken = await start(f, row.id)
+      await denied(woken)
+      await expect(f.bots.tools.work.start(t.botId, row.id, { title: 'Look', brief: 'Look', key: row.id })).rejects.toThrow("can't hand out work")
+      await finish(f, woken.payload)
+      await flush()
+    }
+    expect(ran.sort()).toEqual([`wake:${wakeId}`, 'wake:rem_command'].sort())
   })
 
-  it('keeps a webhook request\'s chain apart: its held call\'s result and its question\'s default get none, and no other notice joins it', async () => {
+  it('runs a webhook request\'s chain apart from other notices, and asks before a lookup in its held call\'s result and its question\'s default, which may hand out work', async () => {
     const t = await setup()
     const told = async (id: string, rooted: boolean) => {
       f.store.db.transaction(() => { f.bots.queueChatInTx(t.botId, `botmsg:b1:${id}`, `Look at ${id}.`, id, undefined, rooted ? { webhookRooted: true } : {}) })
       await f.bots.startQueuedChat(t.botId, id)
       await flush()
     }
-    const denied = async (turn: Turn) => {
-      expect(await t.looksUp(turn, 'm1')).not.toContain(PASSWORD)
-      expect(f.store.openAsks(t.botId)).toEqual([])
+    const asks = async (turn: Turn) => {
+      expect((await f.bots.tools.work.start(t.botId, turn.payload.activationId, { title: 'Look', brief: 'Look', key: turn.payload.activationId })).workId).toBeTruthy()
+      expect(await t.looksUp(turn, 'm1')).toBe('asks')
+      return t.taps(turn, 'not_now')
     }
     const running = () => f.store.laneActivations(t.botId, 'chat', ['running'])[0]!
     await told('act_a', true)
@@ -297,13 +311,11 @@ describe('a password lookup', () => {
     await f.bots.actions.answer({ actionId: action.id, digest: action.args_digest, answer: 'send' })
     await flush()
     expect(running().idempotencyKey).toBe(`action:${action.id}`)
-    const result = await start(f, running().id)
-    await denied(result)
-    await finish(f, result.payload)
+    await finish(f, (await asks(await start(f, running().id))).payload)
     await f.bots.skipQuestion(t.botId, questionIds[0]!)
     await flush()
     expect(running().idempotencyKey).toBe(`question:${questionIds[0]}:default`)
-    await denied(await start(f, running().id))
+    await asks(await start(f, running().id))
   })
 })
 
@@ -383,17 +395,19 @@ describe('what counts as reading something from outside', () => {
     f.host.chatResumes = () => conversation
     const other = (await createBot(f, { name: 'Kuenji', reply: 'Hi.' })).botId
     let n = 0
-    /** The other bot writes, from a turn that read something or not. The turn its message starts, still running. */
-    const hears = async (reads: boolean, message = `News ${n + 1}.`) => {
-      await f.bots.service.chatSend({ botId: other, text: `Tell it ${++n}.`, clientRequestId: `k${n}` })
+    /** Another bot writes, from a turn that read something or not. */
+    const writes = async (from: string, reads: boolean, message = `News ${n + 1}.`) => {
+      await f.bots.service.chatSend({ botId: from, text: `Tell it ${++n}.`, clientRequestId: `k${n}` })
       await flush()
-      const teller = await start(f, f.store.laneActivations(other, 'chat', ['running'])[0]!.id)
+      const teller = await start(f, f.store.laneActivations(from, 'chat', ['running'])[0]!.id)
       if (reads) teller.prepared.authority.check(WEB)
-      await f.bots.sendBotMessage(other, teller.payload.activationId, { to: t.botId, message })
+      await f.bots.sendBotMessage(from, teller.payload.activationId, { to: t.botId, message })
       await finish(f, teller.payload)
       await flush()
-      return start(f, f.store.laneActivations(t.botId, 'chat', ['running'])[0]!.id)
     }
+    const answers = () => start(f, f.store.laneActivations(t.botId, 'chat', ['running'])[0]!.id)
+    /** The turn its message starts, still running. */
+    const hears = async (reads: boolean, message?: string) => { await writes(other, reads, message); return answers() }
     const settles = async (turn: Turn, text = '[SILENT]') => {
       await finish(f, turn.payload, 'completed', { text })
       f.clock.now += 10_000
@@ -408,7 +422,7 @@ describe('what counts as reading something from outside', () => {
     }
     /** What a turn's pack holds, word for word. */
     const packOf = (turn: Turn) => memory.getState<{ text: string }>(t.botId, `pack:${turn.payload.activationId}`)!.text
-    return { ...t, memory, pack, folds, digested, hears, settles, next, packOf }
+    return { ...t, other, memory, pack, folds, digested, writes, answers, hears, settles, next, packOf }
   }
   const clean = [false, false], asks = [true, true]
 
@@ -420,6 +434,40 @@ describe('what counts as reading something from outside', () => {
     await t.settles(await t.hears(true))
     expect(await t.next()).toEqual(asks)
     expect(await t.next()).toEqual(clean)
+  })
+
+  // Its message is not the owner's from then on, so master's rule holds: no password without the owner.
+  it.each(['is answered', 'waits its turn', 'was taken in with another\'s', 'started work'])('another bot\'s message does once that bot is deleted, while its message %s', async (when) => {
+    const t = await withPacks(true)
+    let turn = await t.hears(false)
+    const deletes = async () => {
+      await f.bots.remove(t.other)
+      await flush()
+    }
+    if (when === 'waits its turn') {
+      await t.writes(t.other, false)
+      await deletes()
+      await t.settles(turn)
+      await flush()
+      turn = await t.answers()
+    } else if (when === 'was taken in with another\'s') {
+      await t.writes((await createBot(f, { name: 'Tegan', reply: 'Hi.' })).botId, false)
+      await t.writes(t.other, false)
+      await t.settles(turn)
+      await flush()
+      turn = await t.answers()
+      expect(f.store.dispatch(turn.payload.activationId, 1)!.prompt.merged).toHaveLength(1)
+    } else if (when === 'started work') {
+      const { workId } = await f.bots.tools.work.start(t.botId, turn.payload.activationId, { title: 'Look', brief: 'Look', key: 'k' })
+      await t.settles(turn)
+      turn = await start(f, workId)
+    }
+    if (when !== 'waits its turn') {
+      expect(await t.looksUp(turn, 'm1')).toContain(PASSWORD)
+      await deletes()
+    }
+    expect(await t.looksUp(turn, 'm1')).toBe('asks')
+    expect(await t.looksUp(await t.taps(turn, 'allow'), 'm1')).toContain(PASSWORD)
   })
 
   it.each([true, false])('another bot\'s message still being answered during one turn of the owner\'s does in the next (one conversation: %s)', async (conversation) => {

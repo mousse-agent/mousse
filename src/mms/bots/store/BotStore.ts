@@ -953,7 +953,7 @@ export interface BotReminderRow {
   ownerSet?: boolean | null
   /** Whether nothing from outside had reached the turn that set it (v27, `BotEngine.ownerBegan`). */
   ownerBegan?: boolean
-  /** Whether a webhook request started the chain of the turn that set it (v28, `BotEngine.webhookRooted`). */
+  /** Whether a webhook request started the chain of the turn that set this wake (v28, `BotEngine.webhookRooted`); a command's is read from `event.startedBy`. */
   webhookRooted?: boolean
   /** The work this timer wakes (v11); existing writers leave it null. */
   workId?: string | null

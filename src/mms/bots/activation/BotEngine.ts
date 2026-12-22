@@ -11327,7 +11327,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (call.kind !== 'app' || call.tool !== 'memory_read' || typeof call.args.ref !== 'string') return undefined
     const id = parseMemoryRef(call.args.ref)?.id
     const row = this.store.activation(activationId)
-    if (!id || !row?.readOutside || this.webhookRooted(row) || this.passwordsAllowed(activationId).includes(id)) return undefined
+    if (!id || !row || !this.hasReadOutside(row) || this.webhookRooted(row) || this.passwordsAllowed(activationId).includes(id)) return undefined
     return this.host.memory?.passwordFor(row.botId, id) === undefined ? undefined : { ask: 'read_password', ref: id, turn: activationId }
   }
 
@@ -11339,7 +11339,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** Whether what turn `from` sets, hands out or passes on is the owner's alone: nothing from outside has reached it. */
   private ownerBegan(from: string | null | undefined): boolean {
-    return Boolean(from) && this.store.activation(from!)?.readOutside === false
+    const row = from ? this.store.activation(from) : undefined
+    return row !== undefined && !this.hasReadOutside(row)
+  }
+
+  /** Whether something from outside has reached turn `row` by now: marked on it, or its sender is gone (`senderGone`). */
+  private hasReadOutside(row: BotActivationRow): boolean {
+    return row.readOutside || this.senderGone(row)
+  }
+
+  /**
+   * Whether turn `row`, one it took in, or one it goes back to was started by another bot's message that does not count as
+   * the owner's any more (`ownerBotTrusted`). Read each time, never kept: deleting the sender ends it at once.
+   */
+  private senderGone(row: BotActivationRow, depth = 0): boolean {
+    if (depth > 16 || (row.provenance === 'botmsg' && this.handoffOfKey(row.botId, row.idempotencyKey) === undefined)) return true
+    const question = /^(?:resume:)*question:([^:]+)/.exec(row.idempotencyKey)?.[1]
+    const before = question ? this.store.question(question)?.activationId : row.trigger.kind === 'work' ? row.trigger.from : this.ownerBotOf(row)?.turn
+    return [...(this.store.dispatch(row.id, 1)?.prompt.merged ?? []), before].some((id) => {
+      const turn = id ? this.store.activation(id) : undefined
+      return turn !== undefined && this.senderGone(turn, depth + 1)
+    })
   }
 
   /**
@@ -13665,7 +13685,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A turn that acts only through a handoff (`handedOnlyAsk`) gives its result turn reading only: that turn's key no
     // longer names the handoff, so it could not be held to that one ask, and owner-wide rights are never its.
     const readOnly = threadsActOf(origin) ? undefined : 'not_owner' as const
-    const trigger: BotActivationTrigger = { kind: 'manual', input: actionContinuation(action, true), ...(device ? { owner: device } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}), ...(this.webhookRooted(origin) ? { webhookRooted: true as const } : {}) }
+    const trigger: BotActivationTrigger = { kind: 'manual', input: actionContinuation(action, true), ...(device ? { owner: device } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}) }
     const { published, grant } = admitted
     const inserted = this.store.insertActivationOnce({
       id: newActivationId(), botId: action.bot_id, revision: published.revision!, grantDigest: grant.digest, trigger,
@@ -14294,7 +14314,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (earlier) return earlier.value === questionId ? { ok: true, title: this.workTitle(work), replayed: true } : { ok: false, text: 'That clientRequestId already passed on an answer to another question; use a fresh one for each answer.' }
     const answered = this.recorded(row, () => {
       const done = this.answerWorkInTx(questionId, { text, by: 'chat' }, from)
-      if (done && row.readOutside) this.store.markReadOutside(work.id)
+      if (done && !this.ownerBegan(row.id)) this.store.markReadOutside(work.id)
       if (done && receipt) this.store.run('INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, receipt, questionId)
       return done
     })
@@ -14816,7 +14836,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const createdAt = this.store.now()
     this.refusePendingWake(botId, brief, event, dueAt, createdAt)
     const request = this.ownerMessageOf(from) ?? (setting.trigger.kind === 'work' ? setting.trigger.replyTo : undefined)
-    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: request ?? null, createdAt, wake: true, event: unavailable ? { ...event, held: true } : event, chain, exchange: this.exchangeOf(setting), ownerSet: false, ownerBegan: this.ownerBegan(from), webhookRooted: this.webhookRooted(setting), device: this.deviceOfId(botId, from) })
+    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: request ?? null, createdAt, wake: true, event: unavailable ? { ...event, held: true } : event, chain, exchange: this.exchangeOf(setting), ownerSet: false, ownerBegan: this.ownerBegan(from), device: this.deviceOfId(botId, from) })
     const until = new Date(this.now() + limitMs).toISOString()
     const keep = (held: boolean) => {
       if (!receiptKey) return
@@ -16231,8 +16251,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Cancelled or forgotten since the pass read it: nothing happens.
       if (this.store.reminder(wake.id)?.status !== 'waiting') return undefined
       // A wake or watcher set in a turn held to another device starts a turn held to it too.
-      // So does one set on a webhook request's chain (`webhookRooted`).
-      if (!paused) refused = this.queueChatInTx(wake.botId, `wake:${wake.id}`, input, activationId, wake.device, wake.webhookRooted ? { webhookRooted: true } : undefined)
+      // One set on a webhook request's chain keeps that (`webhookRooted`); a watcher's, as the turn that started its command has it.
+      const starter = wake.event?.kind === 'watcher' && wake.event.startedBy ? this.store.activation(wake.event.startedBy) : undefined
+      const webhookRooted = wake.webhookRooted || (starter !== undefined && starter.botId === wake.botId && this.webhookRooted(starter))
+      if (!paused) refused = this.queueChatInTx(wake.botId, `wake:${wake.id}`, input, activationId, wake.device, webhookRooted ? { webhookRooted: true } : undefined)
       // Nothing shows in the chat: the wake-up is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) {
         this.store.settleReminder(wake.id, 'delivered', { activationId })
@@ -16312,8 +16334,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!this.store.defaultQuestion(question.id, answer)) return false
       // Not the owner's turn: keyed `question:`, so it can't change their models or memory; it may act on their threads,
       // carrying on what the question was about (`threadsActOf`), held to the device the turn that asked was held to.
-      const asked = this.store.activation(question.activationId)
-      refused = this.queueChatInTx(question.botId, `question:${question.id}:default`, line, activationId, this.deviceOfId(question.botId, question.activationId), asked && this.webhookRooted(asked) ? { webhookRooted: true } : undefined)
+      refused = this.queueChatInTx(question.botId, `question:${question.id}:default`, line, activationId, this.deviceOfId(question.botId, question.activationId))
       // The line quotes the question: kept with the answer, so forgetting the bubble finds that copy.
       if (!refused) this.store.markDefaultSent(question.id, activationId, line)
       return true
@@ -16383,8 +16404,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       if (!row || row.botId !== botId || ENDED_ACTIVATION_STATUSES.has(row.status)) return undefined
       const dispatchId = this.live.get(row.id)?.dispatchId
-      const passwords = row.readOutside ? this.passwordsAllowed(row.id) : []
-      return { botId, activationId: row.id, lane: row.lane, memoryLane: memoryLaneOf(row), role, outside: row.readOutside, ...(passwords.length ? { passwords } : {}), ...(dispatchId ? { dispatchId } : {}) }
+      const outside = this.hasReadOutside(row)
+      const passwords = outside ? this.passwordsAllowed(row.id) : []
+      return { botId, activationId: row.id, lane: row.lane, memoryLane: memoryLaneOf(row), role, outside, ...(passwords.length ? { passwords } : {}), ...(dispatchId ? { dispatchId } : {}) }
     } catch {
       return undefined
     }
