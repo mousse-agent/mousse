@@ -226,10 +226,15 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
       ...(!bots.length && services.botReach?.isPhone?.(reader) ? { emptyReason: 'no_bots_shared' } : {})
     }
   }
+  /** What the last change carried. A whole feed may say something newer, so the change after one always goes. */
+  let last = ''
   return {
-    full: read,
+    full: () => {
+      const feed = read()
+      last = ''
+      return feed
+    },
     watch: (sink) => {
-      let last = ''
       let pending: ReturnType<typeof setTimeout> | undefined
       let stopped = false
       /** The feed, when it is not the one last sent. */
@@ -317,9 +322,12 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
   }
   /** The texts being written now, for a reader that joins meanwhile; gone once a message is posted or the turn ends. */
   const writing = new Map<string, BotReplyEvent>()
+  /** The row the last change carried. A whole state may say something newer, so the row after one always goes. */
+  let last = ''
   return {
     full: (): BotStreamSnapshot => {
       reached()
+      last = ''
       return {
         bot: row(),
         // No picture described: this can't wait for the checked reads that would say (`devicePictureFiles`); its
@@ -332,7 +340,6 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       const bots = port()
       let stopped = false
       let pending: ReturnType<typeof setTimeout> | undefined
-      let last = ''
       let current: BotStreamRow | undefined
       try {
         current = row()

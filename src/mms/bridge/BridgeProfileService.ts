@@ -779,6 +779,8 @@ export class BridgeProfileService {
     // once, cached rows and all.
     const offPolicy = rt.policy.onChange(() => void this.lists.reconcile())
     const offConnections = rt.connections.onChange(() => void this.lists.reconcile())
+    // One that is added is listed at once too.
+    const offListPeers = this.peers.onChange(() => void this.lists.reconcile())
     this.lists.start()
     // The bots of the other computers: each one's bots feed, kept with a copy on disk for when it is out of reach. Its
     // first look runs in the background; the copy is opened then, never on a start.
@@ -917,6 +919,7 @@ export class BridgeProfileService {
     this.disposers.add(() => {
       offPolicy()
       offConnections()
+      offListPeers()
       if (services.threads.remoteFloor === floor) services.threads.remoteFloor = undefined
       if (services.remoteLists === this.lists) services.remoteLists = undefined
       this.lists.close()

@@ -2,18 +2,22 @@
  * The lists and a thread of a real computer, followed by two devices while anything happens there and to their
  * connections: each ends up with what a fresh read says, and is never sent a private thread or one of a bot's.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
 import { ListsSource, type ListsServices } from '../../../../src/mms/bridge/live/lists'
 import { ThreadSource } from '../../../../src/mms/bridge/live/thread'
 import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
+import type { PeerDirectory } from '../../../../src/mms/bridge/peers'
+import type { MergedLists } from '../../../../src/mms/bridge/routed/mergedLists'
 import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
+import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
 import { RemoteThreadView } from '../../../../src/mms/bridge/routed/threadView'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
 import type { LiveBatch, LiveChange, LiveSubject } from '../../../../src/shared/bridge/live'
 import { applyLists, type ListsState } from '../../../../src/shared/bridge/liveLists'
 import { LiveReader } from '../../../../src/shared/bridge/liveReader'
+import { newId } from '../../../../src/shared/net'
 import { fakeLink, sayHello } from '../../../netEngine/fakeLink'
 import { cleanupAll, linked } from '../routed/routerFixture'
 import { readSource } from './readSource'
@@ -205,4 +209,18 @@ it('a page of a reply held for a device goes when the bots devices reach change,
   expect(pages.page(t.callerNode, id, 0)).toBeDefined()
   t.owner.botDeviceAccess.set('b1', { mode: 'chosen', nodes: [t.callerNode] })
   expect(pages.page(t.callerNode, id, 0)).toBeUndefined()
+})
+
+it('a computer that is added is listed as soon as it connects, not at the next look around', () => {
+  const { bridge } = t.caller
+  const { router, lists, peers } = bridge as unknown as { router: ThreadRouter; lists: MergedLists; peers: PeerDirectory }
+  const listed = router.pairedComputers()!
+  const added = { ...listed[0]!, node: newId('node'), name: 'The new one' }
+  const paired = vi.spyOn(router, 'pairedComputers').mockReturnValue([...listed, added])
+  const followed = vi.spyOn(router.client, 'follow')
+  peers.changed()
+  expect(followed).toHaveBeenCalledWith(added.node, { kind: 'lists' }, expect.anything())
+  paired.mockRestore()
+  followed.mockRestore()
+  lists.reconcile()
 })
