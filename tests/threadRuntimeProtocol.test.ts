@@ -2,7 +2,7 @@
  * Thread runtimes over the protocol: multi-tenant isolation, PTY replay, questions and daemon restart.
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -83,6 +83,19 @@ describe('ThreadRuntime over the protocol', () => {
     expect(next).toBeTruthy()
     releaseExecutionLeaseHandle(next!)
     await c.request('pty.kill', { ptyId: created.ptyId })
+    await c.close()
+  })
+
+  it('a terminal in a project without Git opens in its folder while a turn runs, though the thread asks for a worktree', async () => {
+    const folder = join(home, 'plain'); mkdirSync(folder)
+    const thread = mms.threads.createThread('Plain folder', mms.projects.openProject(folder).id)
+    vi.spyOn(mms.orchestrator, 'isTurnActive').mockReturnValue(true)
+    const turn = tryAcquireExecutionLease(mms.threads.getThreadDir(thread.id), { source: 'orchestrator' })!
+    const c = await client()
+    const { ptyId } = await c.request<{ ptyId: string }>('pty.create', { threadId: thread.id, agentId: '__project-shell__:tab-1' })
+    expect(realpathSync(mms.ptyManager.runningTerminals().find((terminal) => terminal.ptyId === ptyId)!.cwd)).toBe(realpathSync(folder))
+    releaseExecutionLeaseHandle(turn)
+    await c.request('pty.kill', { ptyId })
     await c.close()
   })
 
