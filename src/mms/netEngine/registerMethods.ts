@@ -37,6 +37,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.removeEverywhere': ['node'],
   'netEngine.removeEverywhere.answer': ['identity', 'host'],
   'netEngine.route.remove': ['node', 'destination'],
+  'netEngine.way.set': ['node'],
   'netEngine.address.use': ['node'],
   'netEngine.join.preview': ['ticket'],
   'netEngine.join.check': ['ticket'],

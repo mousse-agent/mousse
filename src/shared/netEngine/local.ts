@@ -38,6 +38,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.plusAddress',
   // Phase 1b: routes (§1.3, §1.5, §4.3)
   'netEngine.route.remove',
+  // One whole way to a device (Same network, Tailscale, relay, …) on or off, in both directions at once
+  'netEngine.way.set',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
@@ -323,7 +325,7 @@ export interface NetEngineDevice {
   state: NetEngineDeviceState
   /** Whether a connection to it is up and ready for calls. */
   online: boolean
-  /** It refuses this computer (it removed it, or never let it in): only Remove helps. */
+  /** It removed this computer: only pairing again (or Remove) helps. Kept across restarts. */
   notAccepted?: boolean
   /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
   keyReplaced?: boolean
@@ -412,6 +414,15 @@ export interface NetEngineDevice {
    * uses this computer. Unset: both ways.
    */
   direction?: 'out' | 'in'
+  /**
+   * With `direction` `in`: why this computer doesn't use it. `here`: this computer's owner stopped using it; `there`: it
+   * stopped letting this computer in. Unset: this computer never used it.
+   */
+  outEnded?: 'here' | 'there'
+  /** It may use this computer and says it doesn't now: nothing is wrong, and its access here is kept. */
+  inUnused?: true
+  /** The ways turned off for it on this computer (`netEngine.way.set`), which can be turned on again. */
+  waysOff?: DeviceWay[]
   /**
    * How it may reach this computer, while it holds a grant here (it uses this computer): kept apart from the routes
    * this computer dials it on (`addresses`, `routeChoice`, `route`).
@@ -666,6 +677,14 @@ export const isNetEngineWay = (value: unknown): value is NetEngineWay =>
 export const GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] as const
 export type GrantWay = (typeof GRANT_WAYS)[number]
 export const isGrantWay = (value: unknown): value is GrantWay => (GRANT_WAYS as readonly unknown[]).includes(value)
+
+/**
+ * A way between this computer and one device, as its Devices page lists it. Direct QUIC is not one: it is punched
+ * through a relay connection, so it belongs to `relay`.
+ */
+export const DEVICE_WAYS = ['lan', 'tailnet', 'public', 'tunnel', 'ssh', 'relay'] as const
+export type DeviceWay = (typeof DEVICE_WAYS)[number]
+export const isDeviceWay = (value: unknown): value is DeviceWay => (DEVICE_WAYS as readonly unknown[]).includes(value)
 
 /** `ways` read as a grant's ways: known ones only, each once, in `GRANT_WAYS` order; undefined when none is left. */
 export function grantWays(ways: unknown): GrantWay[] | undefined {
