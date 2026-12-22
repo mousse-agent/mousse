@@ -52,6 +52,27 @@ afterEach(() => {
 })
 
 describe('profile child transport', () => {
+  it('tells the windows when an account leaves an idle client, and sends nothing before the next list', async () => {
+    const { child, groups, changed } = setup()
+    const first = groups.call('groups.list', {})
+    child.receive(hello)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: 2, result: page }))
+    await first
+    await groups.retire()
+    expect(changed).toHaveBeenCalledExactlyOnceWith('disconnect')
+    await expect(groups.call('groups.send', send)).rejects.toMatchObject({ code: 'unavailable' })
+    const again = groups.call('groups.list', {})
+    await vi.waitFor(() => expect(child.requests).toHaveLength(3))
+    child.receive(frame({ re: 3, result: page }))
+    await again
+    const sent = groups.call('groups.send', send)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(4))
+    child.receive(frame({ re: 4, result: receipt }))
+    await expect(sent).resolves.toEqual(receipt)
+    await groups.close()
+  })
+
   it('shares one handshake, accepts split frames and sends one request at a time', async () => {
     const { child, groups, start, changed } = setup()
     const first = groups.call('groups.list', {})
