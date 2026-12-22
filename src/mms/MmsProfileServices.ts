@@ -1630,15 +1630,22 @@ export class MmsProfileServices {
     if (runs) {
       this.scheduled.setRunLedger(runs)
       let pending: NodeJS.Timeout | null = null
-      // The page and the project dots read again; a burst of changes is one event.
-      runs.onChange(() => {
+      // The page and the project dots read again; a burst of changes is one event. The list can't be read while another
+      // process holds it, and nothing catches what a timer throws: it is sent a little later then.
+      const sendList = (ms: number): void => {
         if (pending) return
         pending = setTimeout(() => {
           pending = null
-          this.events.emit({ channel: 'scheduled:updated', data: this.scheduled.listJobs() })
-        }, 200)
+          try {
+            this.events.emit({ channel: 'scheduled:updated', data: this.scheduled.listJobs() })
+          } catch (error) {
+            console.warn('the automations list could not be sent; it is tried again', { error: error instanceof Error ? error.message : String(error) })
+            if (!this.stopped) sendList(5_000)
+          }
+        }, ms)
         pending.unref?.()
-      })
+      }
+      runs.onChange(() => sendList(200))
       // A deleted automation's Tuning notes and meta go; its runs and their threads stay in the inbox.
       this.scheduled.on('jobRemoved', (jobId: string) => {
         try { runs.forgetAutomation(jobId) } catch { /* the notes stay; nothing reads them */ }
