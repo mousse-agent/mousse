@@ -6,6 +6,7 @@ import { exitWithParent, keepWindowsOffScreen } from '../fullShellWindow.mjs'
 import { AppletRuntimeManager } from '../../../src/main/applets/AppletRuntimeManager'
 import { appletWebPictures } from '../../../src/shared/appletPictures'
 import { hostAppletWebviews } from '../appletWebviews'
+import { namesIn, tryEveryWay, tryWay, WAYS } from '../pageCalls'
 
 /**
  * A real applet page that shows pictures from the web and then tries every way out it knows to send what was "typed"
@@ -86,13 +87,23 @@ async function main() {
     // The page's own source with no pictures listed: its https: images are refused by the page itself.
     const none = await mount('none', [])
     evidence.none = await ask(none, WIDTHS)
+    manager.unmount('none')
+    await host.remove('none')
+    const ways: Record<string, string> = {}
+    for (const way of WAYS) {
+      ways[way] = await tryWay(await mount(way, []), way)
+      manager.unmount(way)
+      await host.remove(way)
+    }
+    evidence.ways = ways
+    await tryEveryWay(control.webContents)
   } finally {
     manager.destroy()
     window.destroy()
     control.destroy()
     await netLog.stopLogging()
   }
-  evidence.names = [...new Set(readFileSync(log, 'utf8').match(/[a-z-]+\.invalid/g) ?? [])].sort()
+  evidence.names = namesIn(readFileSync(log, 'utf8'))
   writeFileSync(join(directory, 'evidence.json'), JSON.stringify(evidence))
   app.exit(0)
 }

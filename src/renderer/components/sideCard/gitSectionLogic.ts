@@ -19,6 +19,7 @@ import type {
   GitStatusSnapshot,
   GitUpstreamCheck
 } from '../../../shared/types'
+import { AGENT_WORKING_MESSAGE } from '../../../shared/types'
 import { ipcErrorLine } from '../../lib/errorText'
 import type { CommitPhase } from '../../stores/gitStatusStore'
 
@@ -916,10 +917,11 @@ export interface GitActionLock {
   reason: string | null
 }
 
-/** Whether a control for `action` may be used while `running` is in progress. */
-export function gitActionLock(running: GitAction | null, action: GitAction): GitActionLock {
-  if (running === null) return { disabled: false, reason: null }
-  return { disabled: true, reason: running === action ? null : GIT_BUSY_REASON }
+/** Whether a control for `action` may be used while `running` is in progress, or (one that changes the folder) while an agent works there. */
+export function gitActionLock(running: GitAction | null, action: GitAction, agentWorking = false): GitActionLock {
+  if (running !== null) return { disabled: true, reason: running === action ? null : GIT_BUSY_REASON }
+  if (agentWorking) return { disabled: true, reason: AGENT_WORKING_MESSAGE }
+  return { disabled: false, reason: null }
 }
 
 /** Shown in the section when the commit landed and the push after it did not. */

@@ -14,6 +14,7 @@ import { BugReportService } from './bugReports/BugReportService'
 import { WebPictures } from './webPictures/WebPictures'
 import { gitHubRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
+import { onAgentFolders } from './git/agentFolders'
 import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
@@ -455,6 +456,8 @@ export class MmsProfileServices {
   readonly groups: GroupService
   /** Which Group bots a local bot answers, and who may mention them (`groups.bots.bindings.*`). */
   readonly groupBotBindings: BotBindings
+  /** Replies of Group bots that are not posted yet (`GroupBotBridge`). */
+  private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
   private managedHosted?: ManagedHosted
@@ -1573,6 +1576,8 @@ export class MmsProfileServices {
     this.platform.onDispose(onThreadBranchChanged((threadId) => {
       if (this.threads.getThread(threadId)) this.events.emit({ channel: 'protocol:event', data: { type: 'git.headsChanged', data: { threadIds: [threadId] } } })
     }))
+    // An agent, of any profile, entered or left a folder: windows read the status of the folders they show again.
+    this.platform.onDispose(onAgentFolders(() => this.events.emit({ channel: 'protocol:event', data: { type: 'git.selectionChanged', data: {} } })))
     // Minimum MMS-owned persistence so headless turns survive without the GUI.
     // Load-merges agents/tasks/mousse sessions; never writes messageQueue (queue API only).
     this.orchestrator.setPersistCallback((threadId) => {
@@ -1948,6 +1953,13 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.groups.close())
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
+    // Also without a bound bot: what an earlier version wrote must not stay readable.
+    this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
+    try {
+      this.groupBotReplies.convert()
+    } catch (error) {
+      console.warn('[groups] waiting bot replies are not encrypted yet', { code: (error as NodeJS.ErrnoException)?.code })
+    }
     groupMessages.onForgotten = (what) =>
       this.events.emit({
         channel: 'protocol:event',
@@ -4197,7 +4209,7 @@ export class MmsProfileServices {
     const bridge = new GroupBotBridge(
       this.groups,
       engineGroupTurns({ engine, store }),
-      fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge')),
+      this.groupBotReplies,
       // Read again before each invocation: a person or binding removed meanwhile never invokes the bot.
       (binding) => bindings().find((b) => b.groupId === binding.groupId && b.botId === binding.botId)
     )

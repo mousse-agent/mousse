@@ -736,6 +736,13 @@ export class MmsProtocolServer {
       emitToSubscribers(this.ring.push('turn.aborted', payload, payload.threadId))
     })
 
+    // A window shows the turn finished when its answer is complete, before the turn's files are recorded, and is told then
+    // that the history is busy. The turn has settled now: its prompts read their Undo and Edit state again.
+    for (const event of ['turn-completed', 'turn-interrupted', 'turn-failed', 'turn-paused'])
+      onOrch(event, (payload: { threadId?: string }) => {
+        if (payload.threadId) emitToSubscribers(this.ring.push('actions.updated', { threadId: payload.threadId }, payload.threadId))
+      })
+
     onOrch('turn-state', (state: TurnState) => {
       emitToSubscribers(this.ring.push('turn.state', state, state.threadId))
     })

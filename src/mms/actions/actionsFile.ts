@@ -1,6 +1,6 @@
 /**
- * A thread's `actions.json`: its turns and other actions, in order. A turn reads it several times (outside changes, its
- * start, its end, its checkpoint) and rewrites it two or three times, and the file grows with every turn the thread has
+ * A thread's `actions.json`: its turns and other actions, in order. A turn reads it several times (its start, its end,
+ * its checkpoint) and rewrites it two or three times, and the file grows with every turn the thread has
  * run. What was read is kept by file signature (`cacheSignature`), so a read of an unchanged file costs one `lstat`, and a
  * write that would leave the bytes as they are is skipped. The cache keeps the parsed actions and a digest of the text,
  * not the text: a file of a long thread is hundreds of kilobytes, and the service keeps it for as long as it runs.

@@ -283,11 +283,13 @@ describe('GroupBotBridge review fixes', () => {
       expect(() => failing.save(binding, { cursor: '6', handled: [], pending: [] })).toThrow()
       expect(fileBridgeStore(dir).load(binding).cursor).toBe('5')
       expect(fileBridgeStore(dir).load(other).cursor).toBe('9')
-      // A corrupt file stops polling and is kept.
+      // A corrupt file stops polling for good. What it held is not left readable.
       const file = join(dir, readdirSync(dir).find((f) => f.includes(other.botId))!)
       writeFileSync(file, '{not json')
       expect(() => fileBridgeStore(dir).load(other)).toThrow()
-      expect(readFileSync(file, 'utf8')).toBe('{not json')
+      expect(() => fileBridgeStore(dir).load(other)).toThrow()
+      expect(readFileSync(file, 'utf8')).not.toContain('not json')
+      expect(fileBridgeStore(dir).load(binding).cursor).toBe('5')
       // Retired bindings are pruned.
       fileBridgeStore(dir).prune([binding])
       expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toHaveLength(1)
@@ -355,6 +357,60 @@ describe('GroupBotBridge: no reply text on disk', () => {
     expect(posted(fake)).toEqual([secret])
   })
 
+  it('keeps what is encrypted while the vault does not answer, through a save and a restart', async () => {
+    const dir = folder()
+    const on = { now: true }
+    const store = () => fileBridgeStore(dir, {}, () => vault(on))
+    store().save(binding, { handled: [], pending: [reply(false)] })
+    const fake = fakeGroups()
+    const real = fake.groups.call.getMockImplementation()!
+    // Read with the vault. It goes before the save, and the reply is refused for a pass.
+    fake.groups.call.mockImplementationOnce((async () => {
+      throw Object.assign(new Error('pass'), { code: 'pass_required' })
+    }) as never)
+    const running = store()
+    const load = running.load
+    await new GroupBotBridge(fake.groups, turns(), { ...running, load: (b) => {
+      const state = load(b)
+      on.now = false
+      return state
+    } }).poll(binding)
+    fake.groups.call.mockImplementation(real)
+    expect(onDisk(dir)).toEqual([])
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    on.now = true
+    const calls = fake.calls('groups.bots.reply').length
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    expect(posted(fake).slice(calls)).toEqual([secret])
+    expect(store().load(binding)).toEqual({ handled: [], pending: [] })
+  })
+
+  it('encrypts what waited in memory once the vault answers', () => {
+    const dir = folder()
+    const on = { now: false }
+    const store = fileBridgeStore(dir, {}, () => vault(on))
+    store.save(binding, { handled: [], pending: [reply(false)] })
+    on.now = true
+    expect(store.load(binding).pending[0]).toMatchObject({ text: secret })
+    expect(fileBridgeStore(dir, {}, () => vault(on)).load(binding).pending[0]).toMatchObject({ text: secret })
+    expect(onDisk(dir)).toEqual([])
+  })
+
+  it('leaves a damaged file unreadable, and one that cannot be converted stops only its own bot', () => {
+    const dir = folder()
+    const elsewhere = { ...binding, botId: '9'.repeat(32) }
+    writeFileSync(join(dir, name), `{"handled":[],"pending":[{"text":"${secret}`)
+    writeFileSync(join(dir, `${groupId}-${elsewhere.botId}.json`), JSON.stringify({ cursor: '3', handled: [], pending: [] }))
+    const busy = fileBridgeStore(dir, { rename: () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }) } }, () => vault({ now: true }))
+    expect(() => busy.convert()).toThrow('EBUSY')
+    expect(busy.load(elsewhere).cursor).toBe('3')
+    expect(() => busy.load(binding)).toThrow('EBUSY')
+    const store = fileBridgeStore(dir, {}, () => vault({ now: true }))
+    store.convert()
+    expect(onDisk(dir)).toEqual([])
+    expect(() => store.load(binding)).toThrow('Unreadable')
+  })
+
   it('settles a reply handed over before the restart by its ID, also when its text is gone', async () => {
     const dir = folder()
     const none = () => fileBridgeStore(dir, {}, () => vault({ now: false }))
@@ -381,6 +437,9 @@ describe('GroupBotBridge: no reply text on disk', () => {
     expect(() => full.load(binding)).toThrow('ENOSPC')
     expect(readFileSync(join(dir, name), 'utf8')).toBe(plain)
     const store = fileBridgeStore(dir, {}, codec)
+    // As the service does at its start, with no bot bound.
+    store.convert()
+    expect(onDisk(dir)).toEqual([])
     expect(store.load(binding)).toMatchObject({ cursor: '7', handled: ['x'], pending: [{ text: secret, dispatched: false }] })
     // The one of a binding that is not in use too, and the file a write left behind.
     expect(onDisk(dir)).toEqual([])

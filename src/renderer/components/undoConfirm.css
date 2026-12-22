@@ -1,0 +1,54 @@
+/* The files in Undo's confirmation (UndoConfirm.tsx): about seven rows, then the list scrolls. */
+.undo-confirm-files {
+  max-height: 168px;
+  margin: 0 -4px 8px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border-radius: var(--ui-row-radius);
+}
+
+.undo-confirm-files:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.undo-confirm-files li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+}
+
+.undo-confirm-icon {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+}
+
+.undo-confirm-name,
+.undo-confirm-folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.undo-confirm-name {
+  flex-shrink: 0;
+  max-width: 60%;
+}
+
+.undo-confirm-folder {
+  flex: 1;
+}
+
+.undo-confirm-folder,
+.undo-confirm-change,
+.undo-confirm-more {
+  color: var(--text-secondary);
+  font-size: 11px;
+}

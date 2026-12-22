@@ -183,12 +183,15 @@ token is read from MOUSSE_MCP_TOKEN unless --token is given.
 export const THREAD_ACTION_HELP = `Usage:
   mousse-cli workspace --session <thread>
   mousse-cli publish --session <thread> --target <branch>
-  mousse-cli undo --session <thread>
+  mousse-cli undo --session <thread> [--confirm <diffSha>]
   mousse-cli redo --session <thread>
-  mousse-cli revert-code --session <thread> --action <action>
+  mousse-cli revert-code --session <thread> --action <action> [--confirm <diffSha>]
   mousse-cli fork --session <thread> --action <action> [--name <name>]
   mousse-cli operation abort <operation> --session <thread>
   mousse-cli operation recover --session <thread>
+
+undo and revert-code first list the files they would change, with a diffSha.
+Run the command again with --confirm <diffSha> to do it.
 
 A thread on another of your computers is named <computer id>:<thread id>; that computer does the
 action, with its own checks.

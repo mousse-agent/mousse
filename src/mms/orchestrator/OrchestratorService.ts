@@ -281,6 +281,7 @@ import {
   isTurnStoppable,
   isTurnActivePhase
 } from '../../shared/types'
+import { enterFolder } from '../git/agentFolders'
 import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
@@ -364,7 +365,7 @@ import { CodeRevertService } from '../actions/CodeRevertService'
 import { PublishService } from '../actions/PublishService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
 import { ConversationBranchService } from '../actions/ConversationBranchService'
-import { ThreadActionService, UNCAPTURED_START_FILE, UNRECORDED_END_FILE, type TurnStartCheck } from '../actions/ThreadActionService'
+import { ThreadActionService, type TurnStart } from '../actions/ThreadActionService'
 import { cancelledIntegrationsNotice, cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationResultRefPrefix, formatSubagentResultReport, readSubagentResults, recordedFilesAt, remoteSubagentResultText, SUBAGENT_RESULTS_FILE, writeSubagentResults, type SubagentResultReport } from '../agents/subagentResultReport'
 import { conversationBoundaryOf, type ConversationBoundary, type ThreadAction } from '../../shared/threadActions'
@@ -1914,8 +1915,11 @@ export class OrchestratorService extends EventEmitter {
         checkDefinitionTurn: (check) => this.checkDefinitionTurn(check),
         executeDefinitionTurn: (turn) => this.executeDefinitionTurn(turn, { ...(host ? { host } : {}), stop })
       })
-      const signals = [this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])]
-      return new AgentExecutionService({ runtime }).run({ ...request, runId, signal: AbortSignal.any(signals) }).finally(() => {
+      const signal = AbortSignal.any([this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])])
+      const folder = request.projectPath?.trim()
+      // A Stop while it waits for its folder is answered by the run itself; anything else ends the start.
+      const entered = folder ? enterFolder(folder, signal).catch((error: unknown) => { if (!signal.aborted) throw error }) : Promise.resolve()
+      return entered.then((leave) => new AgentExecutionService({ runtime }).run({ ...request, runId, signal }).finally(() => leave?.())).finally(() => {
         stops.delete(stop)
         if (!stops.size && this.definitionStops.get(request.threadId) === stops) this.definitionStops.delete(request.threadId)
         if (fenced) {
@@ -17250,8 +17254,7 @@ export class OrchestratorService extends EventEmitter {
    * - HEAD is where the baseline left it: the same commit, on the same branch or detached as it was;
    * - no file changed since (`filesAreAtSnapshot`): what the person edited before Send is theirs, and Undo leaves it.
    * A thread working in the person's own checkout (the project folder) never starts this way, nor does a record that is
-   * not ready, is on another conversation branch, or whose start or end could not be recorded; any mismatch reads the
-   * files as before.
+   * not ready or is on another conversation branch; any mismatch reads the files as before.
    */
   private async ownWorktreeStart(session: ThreadSession, conversationBranchId: string): Promise<string | undefined> {
     const workspace = session.workspace
@@ -17261,7 +17264,6 @@ export class OrchestratorService extends EventEmitter {
     const record = new ThreadWorkspaceManager(threadDir).load()
     if (!record || record.lifecycle !== 'ready' || isProjectFolderWorkspace(record) || record.snapshotOnly || record.worktreePath !== workspace.workspacePath || !record.retainedRef) return undefined
     if ((record.conversationBranchId ?? 'main') !== conversationBranchId) return undefined
-    if (existsSync(join(threadDir, UNRECORDED_END_FILE)) || existsSync(join(threadDir, UNCAPTURED_START_FILE))) return undefined
     // Where HEAD was at the baseline: as the action that recorded it found it, or, before any action, as the worktree was made.
     const latest = new ThreadActionService(threadDir).latest(conversationBranchId)
     const baseline = record.snapshotSha
@@ -17371,7 +17373,10 @@ export class OrchestratorService extends EventEmitter {
     turn.abort.abort()
   }
 
+  /** The turn has settled: its agent leaves the folder, then the thread's lease goes. */
   private releaseSessionExecutionLease(session: ThreadSession): void {
+    session.leaveFolder?.()
+    session.leaveFolder = undefined
     if (!session.executionLease) return
     releaseExecutionLeaseHandle(session.executionLease)
     session.executionLease = null
@@ -17864,6 +17869,8 @@ export class OrchestratorService extends EventEmitter {
 
     const engineRunId = opts?.runId
     if (!engineRunId) throw new Error('A provider turn requires an admitted run.')
+    // From here on the folder is the agent's: a Git change that runs there ends first, and no other starts.
+    if (session.projectCwd) session.leaveFolder = await enterFolder(session.projectCwd, setupSignal)
 
     let checkpointEnabled = Boolean(session.workspace?.capability.checkpointable) || snapshotFolder !== undefined
     // The folder the turn's snapshots are taken in: the worktree, or the folder that has none.
@@ -17884,17 +17891,17 @@ export class OrchestratorService extends EventEmitter {
     const turnPresentationStart = session.messages.length
     const turnStartBoundary = conversationBoundaryOf(session.messages, turnPresentationStart)
     let turnStartSha: string | undefined
-    /** The snapshot just made or found the start's commit there: it is not checked again (`OutsideChangesResult`). */
-    let recordedStartCheck: TurnStartCheck | undefined
+    /** What found the start: `beginTurn` checks nothing again, and its action says when the files could not be captured. */
+    let turnStart: TurnStart | undefined
     let ownStart: string | undefined
     if (checkpointEnabled && checkpointCwd && !snapshotFolder && (ownStart = await this.ownWorktreeStart(session, conversationBranchId)) !== undefined) {
       // The thread's own worktree, still as Mousse last recorded it: the turn starts from that record.
       turnStartSha = ownStart
-      recordedStartCheck = { workspacePath: checkpointCwd, startSha: ownStart }
+      turnStart = { workspacePath: checkpointCwd, startSha: ownStart }
       turnBoundaryMark(session.threadId, 'ownWorktree')
     } else if (checkpointEnabled && checkpointCwd) {
       setupStep('snapshot')
-      // Edits made outside Mousse since the last action become an action of their own, so Undo of this turn leaves them.
+      // The files as they are now, edits made outside Mousse included, so Undo of this turn leaves those.
       const directory = session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
       if (snapshotFolder) {
         // A folder with no worktree: a folder Mousse cannot snapshot (too large, a home folder) never fails the turn;
@@ -17902,13 +17909,10 @@ export class OrchestratorService extends EventEmitter {
         try {
           const prepared = await ensureSnapshotWorkspaceAsync({ threadDirectory: snapshotFolder.directory, threadId: snapshotFolder.threadId, workTree: snapshotFolder.workTree, projectId: snapshotFolder.projectId })
           checkpointCwd = prepared.record.workTree
-          const recorded = await new ThreadActionService(snapshotFolder.directory).recordOutsideChanges({
-            threadId: session.threadId, conversationBranchId, workspacePath: checkpointCwd,
-            heldThreadLease: session.executionLease ?? undefined, signal: setupSignal,
-            presentationMessageStart: turnPresentationStart, conversationBoundary: turnStartBoundary
+          turnStart = await new ThreadActionService(snapshotFolder.directory).snapshotStart({
+            threadId: session.threadId, workspacePath: checkpointCwd, heldThreadLease: session.executionLease ?? undefined, signal: setupSignal
           })
-          turnStartSha = recorded.startSha
-          recordedStartCheck = recorded.startCheck
+          turnStartSha = turnStart.startSha
           setSnapshotsOff(snapshotFolder.directory, undefined)
         } catch (error) {
           // A Stop that ended the wait for the folder's store ends the turn; it says nothing about the folder's snapshots.
@@ -17922,16 +17926,13 @@ export class OrchestratorService extends EventEmitter {
         }
       } else if (directory) {
         try {
-          const recorded = await new ThreadActionService(directory).recordOutsideChanges({
-            threadId: session.threadId, conversationBranchId, workspacePath: checkpointCwd,
-            heldThreadLease: session.executionLease ?? undefined, signal: setupSignal,
-            presentationMessageStart: turnPresentationStart, conversationBoundary: turnStartBoundary
+          turnStart = await new ThreadActionService(directory).snapshotStart({
+            threadId: session.threadId, workspacePath: checkpointCwd, heldThreadLease: session.executionLease ?? undefined, signal: setupSignal
           })
-          turnStartSha = recorded.startSha
-          recordedStartCheck = recorded.startCheck
+          turnStartSha = turnStart.startSha
           // The files were read with Git in this checkout: it is the one the next start compares against (`ownWorktreeStart`).
           const ready = session.workspace
-          if (recorded.startCheck && ready?.lifecycle === 'ready' && ready.placement !== 'project-folder' && ready.workspacePath) await recordCheckoutIdentity(directory, ready.workspacePath)
+          if (!turnStart.uncaptured && ready?.lifecycle === 'ready' && ready.placement !== 'project-folder' && ready.workspacePath) await recordCheckoutIdentity(directory, ready.workspacePath)
         } catch (error) {
           // A worktree folder given a new repository (Initialize Git) has no commit to snapshot yet: the turn runs with
           // its conversation recorded alone, and Undo says why. Anything else still fails the turn.
@@ -17947,8 +17948,8 @@ export class OrchestratorService extends EventEmitter {
     // What `beginTurn` checks of the start, read here without blocking, where the turn already waited for its snapshot:
     // `beginTurn` itself runs with nothing awaited before the turn is registered, and reports the result as it always has.
     const turnStartCheck = checkpointEnabled && turnStartSha && checkpointCwd
-      ? recordedStartCheck?.startSha === turnStartSha && recordedStartCheck.workspacePath === checkpointCwd
-        ? recordedStartCheck
+      ? turnStart?.startSha === turnStartSha && turnStart.workspacePath === checkpointCwd
+        ? turnStart
         : await new ThreadActionService(this.resolveThreadDir(session.threadId)!).checkTurnStart(checkpointCwd, turnStartSha)
       : undefined
     turnBoundaryMark(session.threadId, 'startCheck')

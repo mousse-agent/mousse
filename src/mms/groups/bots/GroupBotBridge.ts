@@ -132,8 +132,9 @@ const nodeFiles: BridgeFiles = {
  * file is kept.
  *
  * The text of a pending reply is on disk only as the OS vault encrypted it, for its binding and opId. Without a vault
- * it is kept in memory: a restart then loses a reply not posted yet, and never posts it twice. Files an earlier
- * version wrote with plain text are converted before the first use, which fails while that fails.
+ * it is kept in memory: a restart then loses a reply not posted yet, and never posts it twice. What was encrypted once
+ * stays so while the vault does not answer. `convert` does the same to what an earlier version wrote as plain text,
+ * also for bindings that are gone. A binding whose file can't be converted is not used until it can.
  */
 export function fileBridgeStore(
   dir: string,
@@ -141,24 +142,31 @@ export function fileBridgeStore(
   codec: () => SecretCodec = createSecretCodec
 ) {
   const io: BridgeFiles = { ...nodeFiles, ...files }
-  const path = (binding: GroupBotBinding) => join(dir, `${key(binding)}.json`)
+  const path = (name: string) => join(dir, `${name}.json`)
   /** Texts the vault did not take, by binding and opId. */
   const unsealed = new Map<string, string>()
   const at = (name: string, opId: string) => JSON.stringify([name, opId])
-  function seal(name: string, reply: PendingGroupReply): PendingGroupReply {
-    const { text, ...rest } = reply
-    if (text === undefined) return rest
-    const vault = codec()
-    const sealed = vault.osProtected?.() ? vault.encrypt(JSON.stringify([name, reply.opId, text])) : null
-    if (sealed) return { ...rest, sealed: sealed.toString('base64') }
-    unsealed.set(at(name, reply.opId), text)
-    const { sealed: _old, ...plain } = rest
-    return plain
+  function encrypt(plain: string): string | undefined {
+    try {
+      const vault = codec()
+      return (vault.osProtected?.() && vault.encrypt(plain)?.toString('base64')) || undefined
+    } catch {
+      return undefined
+    }
+  }
+  function seal(name: string, { text, sealed, ...reply }: PendingGroupReply): PendingGroupReply {
+    // The text of an opId never changes, so what is encrypted stays as it is.
+    if (sealed !== undefined || text === undefined) return { ...reply, ...(sealed === undefined ? {} : { sealed }) }
+    const taken = encrypt(JSON.stringify([name, reply.opId, text]))
+    if (taken === undefined) unsealed.set(at(name, reply.opId), text)
+    else unsealed.delete(at(name, reply.opId))
+    return { ...reply, ...(taken === undefined ? {} : { sealed: taken }) }
   }
   function open(name: string, reply: PendingGroupReply): PendingGroupReply {
-    const kept = unsealed.get(at(name, reply.opId))
-    if (kept !== undefined) return { ...reply, text: kept }
-    if (reply.sealed === undefined) return reply
+    if (reply.sealed === undefined) {
+      const text = unsealed.get(at(name, reply.opId))
+      return text === undefined ? reply : { ...reply, text }
+    }
     try {
       const vault = codec()
       const plain = vault.osProtected?.() ? vault.decrypt(Buffer.from(reply.sealed, 'base64')) : null
@@ -168,47 +176,87 @@ export function fileBridgeStore(
       return reply
     }
   }
+  function replace(name: string, data: unknown) {
+    io.writeFile(`${path(name)}.tmp`, JSON.stringify(data))
+    io.rename(`${path(name)}.tmp`, path(name))
+  }
   function write(name: string, state: GroupBotBridgeState) {
-    const target = join(dir, `${name}.json`)
-    io.writeFile(`${target}.tmp`, JSON.stringify({ ...state, pending: state.pending.map((p) => seal(name, p)) }))
-    io.rename(`${target}.tmp`, target)
+    replace(name, { ...state, pending: state.pending.map((p) => seal(name, p)) })
     const pending = new Set(state.pending.map((p) => at(name, p.opId)))
     for (const id of unsealed.keys()) if ((JSON.parse(id) as string[])[0] === name && !pending.has(id)) unsealed.delete(id)
   }
-  let converted = false
-  function convert() {
-    if (converted) return
-    for (const file of io.list(dir)) {
-      // Left by a write cut short: the file it was for is whole.
-      if (file.endsWith('.tmp')) io.remove(join(dir, file))
-      if (!file.endsWith('.json')) continue
-      let state: GroupBotBridgeState | undefined
-      try {
-        state = JSON.parse(io.readFile(join(dir, file))) as GroupBotBridgeState
-      } catch (error) {
-        // Not JSON: its own binding reports it, and it is kept.
-        if (!(error instanceof SyntaxError)) throw error
-      }
-      if (Array.isArray(state?.pending) && state.pending.some((p) => p.text !== undefined)) write(file.slice(0, -5), state)
+  const valid = (state: GroupBotBridgeState | undefined) => Array.isArray(state?.handled) && Array.isArray(state.pending)
+  function convertFile(name: string) {
+    let raw: string
+    try {
+      raw = io.readFile(path(name))
+    } catch (error) {
+      if (codeOf(error) === 'ENOENT') return
+      throw error
     }
-    converted = true
+    let state: (GroupBotBridgeState & { damaged?: unknown }) | undefined
+    try {
+      state = JSON.parse(raw) as GroupBotBridgeState
+    } catch {
+      // Not JSON: treated as any other damaged file.
+    }
+    if (valid(state)) {
+      if (state!.pending.some((p) => p.text !== undefined)) write(name, state!)
+    } else if (state?.damaged === undefined) {
+      // It may hold text and still stops its binding. Encrypted it stays for a repair.
+      replace(name, { damaged: encrypt(raw) ?? '' })
+    }
+  }
+  /** Files not converted yet, by name. Undefined until the folder was read. */
+  let waiting: Set<string> | undefined
+  function convert() {
+    if (!waiting) {
+      const found = io.list(dir)
+      // Left by a write cut short: the file it was for is whole.
+      for (const file of found) if (file.endsWith('.json.tmp')) io.remove(join(dir, file))
+      waiting = new Set(found.filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)))
+    }
+    let failed: unknown
+    for (const name of waiting) {
+      try {
+        convertFile(name)
+        waiting.delete(name)
+      } catch (error) {
+        failed ??= error
+      }
+    }
+    if (failed !== undefined) throw failed
+  }
+  function ready(name: string) {
+    if (waiting && !waiting.has(name)) return
+    try {
+      convert()
+    } catch (error) {
+      if (!waiting || waiting.has(name)) throw error
+    }
   }
   return {
+    /** Leaves no text of an earlier version readable. Call it once at the start; it is tried again with each use. */
+    convert,
     load(binding: GroupBotBinding): GroupBotBridgeState {
-      convert()
+      const name = key(binding)
+      ready(name)
       let text: string
       try {
-        text = io.readFile(path(binding))
+        text = io.readFile(path(name))
       } catch (error) {
         if (codeOf(error) === 'ENOENT') return empty()
         throw error
       }
       const state = JSON.parse(text) as GroupBotBridgeState
-      if (!state || !Array.isArray(state.handled) || !Array.isArray(state.pending)) throw new Error('Unreadable bot bridge state')
-      return { ...state, pending: state.pending.map((p) => open(key(binding), p)) }
+      if (!valid(state)) throw new Error('Unreadable bot bridge state')
+      const opened = { ...state, pending: state.pending.map((p) => open(name, p)) }
+      // The vault answers again: what waited in memory goes to disk, encrypted.
+      if (opened.pending.some((p) => p.sealed === undefined && p.text !== undefined) && encrypt(name) !== undefined) write(name, opened)
+      return opened
     },
     save(binding: GroupBotBinding, state: GroupBotBridgeState): void {
-      convert()
+      ready(key(binding))
       write(key(binding), state)
     },
     /** Forget the state of bindings that are no longer active. */
@@ -216,7 +264,7 @@ export function fileBridgeStore(
       const keep = new Set(active.map((binding) => `${key(binding)}.json`))
       for (const name of io.list(dir)) if (name.endsWith('.json') && !keep.has(name)) io.remove(join(dir, name))
     }
-  } satisfies GroupBotBridgeStore & { prune(active: readonly GroupBotBinding[]): void }
+  } satisfies GroupBotBridgeStore & { convert(): void; prune(active: readonly GroupBotBinding[]): void }
 }
 
 /** A Group message holds at most 16 KiB: cut a longer answer at a code point. Undefined when nothing is left to post. */

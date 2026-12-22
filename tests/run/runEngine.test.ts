@@ -7,7 +7,7 @@ import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { RunStoreError } from '../../src/mms/run/db/RunStoreError'
 import { CommandRejection } from '../../src/mms/run/db/RunStoreError'
 import { Reconciler } from '../../src/mms/run/Reconciler'
-import { LocalActionGated, RunEngine } from '../../src/mms/run/RunEngine'
+import { RunEngine } from '../../src/mms/run/RunEngine'
 
 import { RunStore } from '../../src/mms/run/RunStore'
 import type { RunPause, RunPauseEnd, RunResumePayload, ThreadEvent } from '../../src/mms/run/types'
@@ -472,10 +472,10 @@ describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
         // A send racing the gate waits for the mutex: it cannot start a run in between.
         void engine.dispatch({ kind: 'send', threadId: 't', clientRequestId: 'racing-send', source: 'gui' }).then(() => order.push('send'))
         expect(engine.listRuns('t')).toEqual([])
-        throw new LocalActionGated({ requiresReview: true })
+        throw new Error('shared')
       }
     })
-    await expect(gated).rejects.toMatchObject({ value: { requiresReview: true } })
+    await expect(gated).rejects.toThrow('shared')
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(order).toEqual(['gate', 'send'])
     expect(engine.listRuns('t').map((run) => run.source)).toEqual(['gui'])
