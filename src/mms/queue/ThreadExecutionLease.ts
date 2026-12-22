@@ -25,7 +25,7 @@ export interface AcquireLeaseOptions {
   source?: string
   /** Ends a wait. */
   signal?: AbortSignal
-  /** How long to wait at most ({@link LEASE_WAIT_MS} when unset). */
+  /** How long to wait at most ({@link LEASE_WAIT_MS} when unset); `Infinity` waits until `signal` ends it. */
   waitMs?: number
 }
 
@@ -123,7 +123,8 @@ export async function waitAcquireExecutionLease(threadDir: string, opts: Acquire
       waiter.refused(error)
     }
     const onAbort = (): void => leave(new LeaseBusyError('Lease acquire aborted', executionLeaseOwner(threadDir)))
-    const timer = setTimeout(() => leave(busy(threadDir)), opts.waitMs ?? LEASE_WAIT_MS)
+    const waitMs = opts.waitMs ?? LEASE_WAIT_MS
+    const timer = waitMs === Infinity ? undefined : setTimeout(() => leave(busy(threadDir)), waitMs)
     signal?.addEventListener('abort', onAbort, { once: true })
     const line = waiters.get(key)
     if (line) line.push(waiter)

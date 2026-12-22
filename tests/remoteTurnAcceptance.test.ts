@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
-import { executionLeaseOwner, isExecutionLeaseHeld } from '../src/mms/queue/ThreadExecutionLease'
+import { executionLeaseOwner, isExecutionLeaseHeld, releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { RunEngine } from '../src/mms/run/RunEngine'
 import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
 import type { WorkflowChatRun } from '../src/shared/workflowChat'
@@ -55,7 +55,6 @@ describe('remote turn input acceptance', () => {
       observe: async () => ({ snapshot: { manifest: { state: 'succeeded' } }, aborted: false }),
       abandon: () => undefined
     }
-    ;(orch as any).persistBackgroundWorkflowObservation = async () => undefined
   }
 
   it('reports acceptance once for an ordinary turn', async () => {
@@ -169,6 +168,102 @@ describe('remote turn input acceptance', () => {
     finish('done')
     await expect(next).resolves.toMatchObject({ message: 'done' })
     expect(isExecutionLeaseHeld(directory)).toBe(false)
+  }, 30_000)
+
+  /** A workflow from a phone whose start waits for `admit`, with a window's message queued behind that start. */
+  async function workflowWithQueuedMessage(threadId: string) {
+    stubWorkflowChat(threadId)
+    const chat = (orch as any).workflowChat
+    const run = await chat.execute()
+    let admit!: () => void
+    const admission = new Promise<void>((done) => { admit = done })
+    let starting = false
+    chat.execute = async () => { starting = true; await admission; return run }
+    let end!: () => void
+    const ended = new Promise<void>((done) => { end = done })
+    chat.observe = async () => { await ended; return { snapshot: { manifest: { state: 'succeeded' }, result: 'fine' }, aborted: false } }
+    const workflow = orch.runRemoteTurn(threadId, '/review', store)
+    await waitFor(() => starting, 'the workflow to start')
+    const queued = await orch.send('queued meanwhile', false, { threadId })
+    expect(queued.queued).toBe(true)
+    return { workflow, admit, end, itemId: queued.queueItem!.id }
+  }
+  const workflowMessage = (threadId: string) => orch.getMessages(threadId).find((message) => message.role === 'assistant' && message.workflowRun)?.content
+
+  it('leaves the queue held when a workflow is stopped while it starts', async () => {
+    const thread = store.createThread('Stopped workflow')
+    const { workflow, admit, end, itemId } = await workflowWithQueuedMessage(thread.id)
+    void orch.stopThread(thread.id, 'user')
+    const held = () => orch.listQueue(thread.id).find((item) => item.id === itemId)?.heldAfterStop
+    await waitFor(() => held() === true, 'the Stop to hold the queue')
+
+    admit()
+    end()
+    await workflow
+    await new Promise((done) => setTimeout(done, 100))
+    expect(chatCalls).toBe(0)
+    expect(held()).toBe(true)
+  }, 30_000)
+
+  it('answers with the result of a workflow while another turn runs, and saves it once that turn ends', async () => {
+    const thread = store.createThread('Workflow behind a turn')
+    let finish!: (text: string) => void
+    reply = () => (chatCalls === 1 ? new Promise((done) => { finish = done }) : 'second')
+    const { workflow, admit, end } = await workflowWithQueuedMessage(thread.id)
+    admit()
+    await waitFor(() => chatCalls === 1, 'the queued message to run')
+    const next = await orch.send('one more', false, { threadId: thread.id })
+    expect(next.queued).toBe(true)
+
+    end()
+    await expect(workflow).resolves.toMatchObject({ text: expect.stringContaining('Result: "fine"'), silent: false, transcriptWritten: true })
+    expect(orch.isActiveTurnRunning(thread.id)).toBe(true)
+    expect(workflowMessage(thread.id)).toContain('State at admission')
+
+    finish('first')
+    await waitFor(() => chatCalls === 2 && !orch.isConversationHistoryBusy(thread.id), 'both messages to run')
+    expect(workflowMessage(thread.id)).toContain('Result: "fine"')
+    expect(orch.getMessages(thread.id).map((message) => message.role === 'user' ? message.content : message.workflowRun ? 'workflow' : message.content))
+      .toEqual(['/review', 'workflow', 'queued meanwhile', 'first', 'one more', 'second'])
+    expect(isExecutionLeaseHeld(store.getThreadDir(thread.id))).toBe(false)
+  }, 30_000)
+
+  it('has the result in the thread when it answers and the thread is free, and answers it even when the save fails', async () => {
+    const thread = store.createThread('Free thread')
+    stubWorkflowChat(thread.id)
+    await orch.runRemoteTurn(thread.id, '/review', store)
+    expect(workflowMessage(thread.id)).toContain('State: succeeded')
+
+    const other = store.createThread('Save fails')
+    stubWorkflowChat(other.id)
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    ;(orch as any).workflowChat.observe = async () => {
+      vi.spyOn(orch as any, 'persistDurable').mockRejectedValueOnce(new Error('disk full'))
+      return { snapshot: { manifest: { state: 'succeeded' } }, aborted: false }
+    }
+    const result = await orch.runRemoteTurn(other.id, '/review', store)
+    expect(result.error).toBeUndefined()
+    expect(result.text).toContain('State: succeeded')
+    expect(warned).toHaveBeenCalledWith("a workflow's result could not be saved in its thread", expect.objectContaining({ error: 'disk full' }))
+    expect(isExecutionLeaseHeld(store.getThreadDir(other.id))).toBe(false)
+  }, 30_000)
+
+  it('shuts down at once while a workflow result waits for the thread', async () => {
+    const thread = store.createThread('Shutdown')
+    stubWorkflowChat(thread.id)
+    let other!: NonNullable<ReturnType<typeof tryAcquireExecutionLease>>
+    ;(orch as any).workflowChat.observe = async () => {
+      other = tryAcquireExecutionLease(store.getThreadDir(thread.id), { source: 'git-operation' })!
+      return { snapshot: { manifest: { state: 'succeeded' } }, aborted: false }
+    }
+    await expect(orch.runRemoteTurn(thread.id, '/review', store)).resolves.toMatchObject({ text: expect.stringContaining('State: succeeded') })
+    expect(workflowMessage(thread.id)).toContain('State at admission')
+
+    const started = Date.now()
+    await orch.shutdown(5_000)
+    expect(Date.now() - started).toBeLessThan(2_000)
+    releaseExecutionLeaseHandle(other)
+    expect(isExecutionLeaseHeld(store.getThreadDir(thread.id))).toBe(false)
   }, 30_000)
 
   it('gives the lock back when a workflow is refused before its turn runs', async () => {

@@ -1352,7 +1352,7 @@ const QUEUED_ROW_RELEASE_ATTEMPTS = 4
 const QUEUED_ROW_RELEASE_RETRY_MS = 2_000
 /** A turn's setup step (making its worktree, its snapshot) is named under Working once it has taken this long. */
 const SETUP_STEP_SHOWN_MS = 1_000
-/** How long a remote turn, or a workflow's note, waits for the thread to be free. */
+/** How long a remote turn waits for the thread to be free. */
 const REMOTE_WAIT_MS = 12_000
 /** How many deleted threads remember what their lease wait waited for, for a restore; the oldest is forgotten first. */
 const LEASE_WAITS_OF_DELETED_MAX = 256
@@ -17284,7 +17284,6 @@ export class OrchestratorService extends EventEmitter {
     // The thread runs again: what a Stop held in its queue goes on after this turn, as after any turn that ends.
     if (!turn.abort.signal.aborted) this.releaseStopHold(session)
     this.setTurnPhase(session.threadId, 'queued', { turnId: uuidv4() })
-    let accepted = false
     let admitted: WorkflowChatRun | undefined
     let outcome: 'completed' | 'stopped' | 'failed' = 'failed'
     try {
@@ -17314,7 +17313,6 @@ export class OrchestratorService extends EventEmitter {
         this.emitMessageAdded(message)
       }
       if (opts?.queueItemId) this.completeSessionClaim(session, opts.queueItemId, opts.claimOwnerToken)
-      accepted = true
       const response: OrchestratorResponse = { message: `Workflow ${run.title} admitted as ${run.runId}.`, actions: [], workflowRun: run }
       this.setTurnPhase(session.threadId, turn.abort.signal.aborted ? 'stopped' : 'completed')
       outcome = turn.abort.signal.aborted ? 'stopped' : 'completed'
@@ -17334,7 +17332,7 @@ export class OrchestratorService extends EventEmitter {
         outcome === 'stopped' ? 'turn-interrupted' : outcome === 'completed' ? 'turn-completed' : 'turn-failed',
         { threadId: session.threadId }
       )
-      if (accepted && !opts?.suppressAutoQueueDrain) session.drainAfterSettle = true
+      if (outcome === 'completed' && !opts?.suppressAutoQueueDrain) session.drainAfterSettle = true
     }
   }
 
@@ -20855,7 +20853,11 @@ export class OrchestratorService extends EventEmitter {
       const { snapshot, aborted } = await observed
       const run = { ...response.workflowRun, state: snapshot.manifest.state }
       const text = formatBackgroundWorkflowDelivery(run, snapshot)
-      await this.persistBackgroundWorkflowObservation(session, run, text)
+      // Free now, the thread has the result when this returns. Behind a running turn, nobody waits for the save.
+      const threadDir = this.threadStore.getThreadDir(input.threadId)
+      const free = !isExecutionLeaseHeld(threadDir)
+      const saved = this.lifecycle.run('workflow-result', () => this.saveWorkflowResult(session.threadId, threadDir, run, text), threadScope(session.threadId))
+      if (free) await saved
       if (aborted || input.signal.aborted) {
         return { text, silent: true, aborted: true, waiting: isBackgroundWorkflowWaiting(run.state), transcriptWritten: true }
       }
@@ -20875,39 +20877,27 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  private async persistBackgroundWorkflowObservation(
-    session: ThreadSession,
-    run: WorkflowChatRun,
-    text: string
-  ): Promise<void> {
-    if (!this.threadStore || session.threadId === '__unbound__') return
-    const thread = this.threadStore.getThread(session.threadId)
-    if (!thread) return
-    const lease = await waitAcquireExecutionLease(this.threadStore.getThreadDir(session.threadId), {
-      source: 'workflow-observer',
-      signal: this.lifecycle.signal,
-      waitMs: REMOTE_WAIT_MS
-    })
+  /**
+   * Writes a workflow's result into its message, in line behind the thread's running turn however long that takes. The
+   * result has reached whoever started the workflow by then, so a save that fails, or that a shutdown ends, is only logged.
+   */
+  private async saveWorkflowResult(threadId: string, threadDir: string, run: WorkflowChatRun, text: string): Promise<void> {
+    let lease: ThreadLeaseHandle | null = null
     try {
-      const data = this.threadStore.loadThreadData(session.threadId)
-      session.load(
-        data.messages,
-        data.contextState,
-        data.messageQueue,
-        data.agents,
-        data.tasks,
-        thread.modelOverride
-      )
-      this.closeStaleActivity(session)
-      const message = [...session.messages].reverse().find(
-        (entry) => entry.role === 'assistant' && entry.workflowRun?.runId === run.runId
-      )
+      lease = await waitAcquireExecutionLease(threadDir, { source: 'workflow-observer', signal: this.lifecycle.signal, waitMs: Infinity })
+      const session = this.getOrCreateSession(threadId)
+      const message = [...session.messages].reverse().find((entry) => entry.role === 'assistant' && entry.workflowRun?.runId === run.runId)
       if (!message) return
-      message.content = text
-      message.workflowRun = run
-      await this.sessionAls.run(session, () => this.persistDurable())
+      const updated: ChatMessage = { ...message, content: text, workflowRun: run }
+      session.messages = session.messages.map((entry) => (entry === message ? updated : entry))
+      await this.sessionAls.run(session, () => {
+        this.emitMessageUpdated(updated)
+        return this.persistDurable()
+      })
+    } catch (error) {
+      console.warn("a workflow's result could not be saved in its thread", { threadId, workflowRunId: run.runId, error: error instanceof Error ? error.message : String(error) })
     } finally {
-      releaseExecutionLeaseHandle(lease)
+      if (lease) releaseExecutionLeaseHandle(lease)
     }
   }
 }
