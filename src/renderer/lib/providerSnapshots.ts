@@ -857,6 +857,15 @@ export function pickerListsModel(selection: { instanceId?: string; llmProvider: 
 }
 
 /**
+ * Whether what an instance offers is still to come: it is on and no check of it has finished. The service sends every
+ * instance each time one check ends, so in its first seconds a list can be there without this one's models.
+ */
+export function awaitsFirstCheck(instanceId: string | undefined, snapshots: readonly InstanceSnapshot[] | undefined): boolean {
+  const snapshot = snapshots?.find((entry) => entry.instanceId === instanceId)
+  return Boolean(snapshot?.enabled.effective && !snapshot.lastGoodAt && (!snapshot.checkedAt || snapshot.stale))
+}
+
+/**
  * The model a composer picks by itself: only on this computer, for a thread without a model of its
  * own, once the profile default is read and the picker does not offer it. A model or default chosen
  * by hand always wins.
