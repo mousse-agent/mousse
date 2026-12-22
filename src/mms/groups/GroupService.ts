@@ -93,7 +93,7 @@ export interface GroupSendGuard<M extends GroupMethod = GroupMethod> {
   written?(now: boolean): void
 }
 
-/** Fails a request that was never written, so its sender knows it may be sent later. */
+/** Fails a request that was never written, or was refused for want of a pass: nothing came of it, so it may be sent later. */
 class Unsent extends DomainRpcError {
   readonly unsent = true
   constructor(code: string) {
@@ -1068,9 +1068,9 @@ export class GroupService {
               const page = { groups: [], next: event.groupId }
               if (valid(page)) return page
             }
-            if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) throw refuse('access_denied')
-            if (refusalCode === 'stale_generation') throw refuse('stale_generation')
-            throw refuse('pass_required')
+            if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) throw new Unsent('access_denied')
+            if (refusalCode === 'stale_generation') throw new Unsent('stale_generation')
+            throw new Unsent('pass_required')
           }
           continue
         }
