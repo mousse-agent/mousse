@@ -1,0 +1,103 @@
+/**
+ * A bot's Group turn through the whole service: the real bot engine, orchestrator, thread store, search index and run
+ * database. Only the runtime is scripted (`ClaudeSubscriptionProviderService.chat`); that Claude Code and Codex write no
+ * session of such a turn is `unwrittenSessions.test.ts`'s. Every file of the profile is searched for the words, byte by
+ * byte, also after a restart. A private notice on the same bot is found, which shows that the search finds what is there.
+ */
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
+import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
+import { setSharedShellPath } from '../../../src/mms/harness/shellPath'
+import { MousseMainService } from '../../../src/mms/MousseMainService'
+import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
+import type { ClaudeSubscriptionProviderService } from '../../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { osVault } from '../../fixtures/osVault'
+
+const vault = osVault()
+vi.mock('../../../src/mms/providers/secretCodec', async (original) => ({ ...(await original<object>()), createSecretCodec: () => vault }))
+
+type Chat = ClaudeSubscriptionProviderService['chat']
+const hex = (c: string) => c.repeat(32)
+let home: string
+let main: MousseMainService
+let bots: any
+let store: any
+let seen: Array<Parameters<Chat>[0]>
+
+async function open() {
+  main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  vi.spyOn(main.harness, 'checkPolicy').mockReturnValue({ ok: true })
+  vi.spyOn(main.harness, 'nativeToolNames').mockReturnValue({ ok: true, names: [] } as never)
+  // Says a note, thinks, calls a tool with more output than a row holds, and answers with the words it was given.
+  vi.spyOn(main.claudeSubscription, 'chat').mockImplementation(async (input) => {
+    seen.push(input)
+    const word = /canary-\w+/.exec(input.prompt)?.[0] ?? 'none'
+    input.onThinking?.(`thinking of ${word}`)
+    input.onText(`Looking for ${word}.`)
+    input.onTool?.({ phase: 'start', callId: 'c1', title: 'web_search', toolName: 'web_search', input: { query: word } } as never)
+    input.onTool?.({ phase: 'complete', callId: 'c1', title: 'web_search', toolName: 'web_search', input: { query: word }, response: `${word} `.repeat(20_000) } as never)
+    input.onTextSeparator?.(`Looking for ${word}.`.length, '\n\n')
+    input.onText(`Looking for ${word}.\n\nFound ${word}`)
+    return `Looking for ${word}.\n\nFound ${word}`
+  })
+  bots = main.personalBots
+  bots.host.models = { resolve: async () => ({ selection: { instanceId: 'claude', model: 'opus' } }), markLimited: () => {} }
+  store = (main as any).botStore
+  await main.start()
+}
+
+beforeAll(async () => {
+  home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-group-words-'))
+  seen = []
+  setSharedShellPath({ entries: [], source: 'login_shell' })
+  vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
+  await open()
+  const definition = { format: 2, id: 'inv', name: 'Inv', description: 't', look: { colour: 'coral', accessory: 'none' }, owner: { kind: 'person', id: 'self' }, placement: { kind: 'this_computer' }, role: 'test', main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto' } }, context: [], triggers: { manual: true }, permissions: { tools: [], appTools: [], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 60_000 }, audience: 'owner' } }
+  const draft = bots.save(definition)
+  bots.publish('inv', draft.draftHash)
+  bots.approve('inv', botManifestDigest(definition.permissions as never))
+}, 60_000)
+
+afterAll(async () => {
+  await main?.stop()
+  setSharedShellPath(undefined)
+  vi.restoreAllMocks()
+  rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+})
+
+const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => { const path = join(dir, name); return statSync(path).isDirectory() ? files(path) : [path] })
+const onDisk = (word: string) => files(home).filter((path) => readFileSync(path).includes(word)).map((path) => relative(home, path).replaceAll('\\', '/'))
+const ask = (word: string, n = '1') => engineGroupTurns({ engine: bots, store, timeoutMs: 20_000, replyWaitMs: 200 }).mention({ mousseBotId: 'inv', groupBotId: hex('b'), groupId: hex('a'), channelId: hex('c'), messageId: hex(n), memberId: hex('e'), text: `Where is ${word}?` })
+const saved = async () => { await main.threads.flushSearchIndex(); main.threads.finishBackgroundSaves() }
+
+it('answers with nothing of it readable in any file, also after a restart, while a private notice is kept as before', async () => {
+  await bots.receiveBotMessage({ botId: 'inv', from: { node: 'node-1', botId: hex('e'), name: 'x', chain: 0 }, message: 'canary-private', messageId: hex('7'), device: { limit: 'ask' }, origin: 'webhook' })
+  await vi.waitFor(() => expect(store.lastEndedActivation('inv')?.status).toBe('done'), { timeout: 15_000 })
+
+  expect(await ask('canary-group')).toEqual({ reply: 'Found canary-group' })
+  await saved()
+  const group = store.groupsThread('inv')
+  // The thread it ran on knows that messages were, not what they were.
+  const rows = main.threads.loadThreadData(group).messages
+  expect(rows.length).toBeGreaterThan(1)
+  expect(seen.at(-1)).toMatchObject({ unwritten: true, threadId: group })
+  expect(seen[0]!.unwritten).toBeUndefined()
+  expect(onDisk('canary-group')).toEqual([])
+
+  await main.stop()
+  expect(onDisk('canary-group')).toEqual([])
+  await open()
+  expect(main.threads.loadThreadData(group).messages.map((m) => m.content).join('')).toBe('')
+  expect(await ask('canary-group')).toEqual({ reply: 'Found canary-group' })
+  expect(await ask('canary-second', '2')).toEqual({ reply: 'Found canary-second' })
+  // It brings nothing of the turn before it.
+  expect(JSON.stringify([seen.at(-1)!.prompt, seen.at(-1)!.history])).not.toContain('canary-group')
+  await saved()
+  expect([onDisk('canary-group'), onDisk('canary-second')]).toEqual([[], []])
+  const kept = onDisk('canary-private')
+  expect(kept.some((path) => path.endsWith('thread.db') || path.endsWith('thread.db-wal'))).toBe(true)
+  expect(kept.some((path) => path.includes('bots.db'))).toBe(true)
+}, 60_000)

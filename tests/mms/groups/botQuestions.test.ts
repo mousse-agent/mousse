@@ -43,6 +43,8 @@ let during: ((method: string, input: Record<string, string>) => void) | undefine
 let bridge: GroupBotBridge
 let vault: { answers: boolean }
 let codec: ReturnType<typeof osVault>
+/** The vault as the bot's own records see it. */
+let botVault: { answers: boolean }
 const kept = () => fileBridgeStore(dir, {}, () => codec)
 
 const post = (row: Omit<Row, 'messageId' | 'sequence'>) => {
@@ -100,7 +102,9 @@ let restart: () => GroupBotBridge
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'group-questions-'))
-  f = botFixture()
+  botVault = { answers: true }
+  const own = osVault(botVault)
+  f = botFixture({ codec: () => own })
   await f.bots.reconcileOnStartup()
   const bot = await createBot(f, { name: 'Notes', reply: 'Hello.' })
   binding = { groupId, botId, mousseBotId: bot.botId, allowed: [ana, ben] }
@@ -603,6 +607,37 @@ describe('a question in a Group', () => {
     answer(ben, 'Blue')
     await carryOn()
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+  })
+
+  it.each([['had not read', true], ['had not sent, with no vault of its own', false]] as const)('waits with what the bot said while its record can’t be read, which the bridge %s, and posts it once', async (_what, unread) => {
+    // From its stop on, that Mousse saves and posts nothing.
+    let stopped = false
+    const store = kept()
+    vault.answers = unread
+    const dying = new GroupBotBridge(
+      { call: ((method: string, input: Record<string, string>) => (stopped || (!unread && method === 'groups.bots.reply') ? Promise.reject(Object.assign(new Error('stopped'), { code: 'unavailable' })) : callAs(method, input))) as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] },
+      engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }),
+      { ...store, save: (b, state) => void (stopped || store.save(b, state)) },
+      () => binding
+    )
+    mention(ana, 'make the poster')
+    const poll = dying.poll(binding).catch(() => undefined)
+    const first = await turn()
+    stopped = unread
+    await first.end('The poster is done.')
+    await poll
+    stopped = true
+    botVault.answers = false
+    await f.restart()
+    bridge = restart()
+    await bridge.poll(binding).catch(() => undefined)
+    await bridge.poll(binding).catch(() => undefined)
+    expect(byBot()).toHaveLength(0)
+    botVault.answers = true
+    await bridge.poll(binding)
+    await bridge.poll(binding)
+    expect(byBot().map((m) => m.text)).toEqual(['The poster is done.'])
+    expect(turns()).toHaveLength(1)
   })
 
   it('keeps a closure while its bot is unbound, and tells it once bound again', async () => {

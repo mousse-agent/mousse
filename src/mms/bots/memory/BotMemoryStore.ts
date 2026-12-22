@@ -142,6 +142,8 @@ export interface BotMemoryStoreOptions {
    * same transaction. Default: an `UPDATE bot_messages`, when that table exists.
    */
   redactMessage?: (tx: BotStoreTx, botId: string, messageId: string, text: string) => void
+  /** Runs a cut of forgotten passwords over the words of chat Groups, which are encrypted (`BotStore.cutGroupWords`). In the caller's transaction. */
+  cutGroupWords?: (botId: string, cut: (text: string) => string) => void
   /** Checks both FTS indexes at open and rebuilds a broken one (default true). */
   checkIndexes?: boolean
   log?: (message: string, error?: unknown) => void
@@ -355,7 +357,10 @@ export class BotMemoryStore {
   /** Cuts what the searched bot's memory keeps apart: a word only found there matches nothing. */
   private searchCut: (text: string) => string = (text) => text
 
+  private readonly cutGroupWords: BotMemoryStoreOptions['cutGroupWords']
+
   constructor(options: BotMemoryStoreOptions) {
+    this.cutGroupWords = options.cutGroupWords
     this.db = options.db
     // Connection-local only: no persistent schema, data or database-version change.
     let lastQuery = ''
@@ -1258,6 +1263,7 @@ export class BotMemoryStore {
           if (words !== row.words) this.run(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, words, num(row.row)!)
         }
     }
+    this.cutGroupWords?.(botId, cut)
     return seqs
   }
 
