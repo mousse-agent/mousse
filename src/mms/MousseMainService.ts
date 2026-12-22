@@ -19,6 +19,7 @@ import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
 import { registerBridgeMethods } from './bridge/registerMethods'
+import { removeDevice, setDevicePolicy } from './bridge/routed/deviceRuns'
 import { registerExtensionMethods } from './extensions/registerMethods'
 import { registerPanelMethods } from './extensions/registerPanelMethods'
 import { registerAgentDefinitionMethods } from './agentDefinitions/registerMethods'
@@ -278,11 +279,11 @@ export class MousseMainService extends MmsProfileServices {
       async profileId => (await profile(profileId)).net,
       async profileId => {
         const services = await profile(profileId)
-        return { peers: services.peers, nicknames: services.deviceNicknames, engine: { isEngine: (node) => services.netEngine.isEngine(node), setPolicy: (node, change) => services.netEngine.setPolicy(node, change), updateThere: (params) => services.netEngine.updateThere(params) } }
+        return { peers: services.peers, nicknames: services.deviceNicknames, setPolicy: (node, change, running) => setDevicePolicy(services, { node, change, running }), revoke: (node, running) => removeDevice(services, { node, running, remove: async () => services.net.request('bridge.revoke', { node }) }).then(() => ({ ok: true })), engine: { isEngine: (node) => services.netEngine.isEngine(node), updateThere: (params) => services.netEngine.updateThere(params), accessThere: (node) => services.netEngine.accessThere(node) } }
       }
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)
-    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine)
+    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine, async (profileId, removal) => removeDevice(await profile(profileId), removal))
     registerUpdateRolloutMethods(this.domains, async profileId => (await profile(profileId)).updateRollouts())
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)
@@ -326,14 +327,20 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       const engine = services.personalBots
       if (!engine) return null
+      const shared = {
+        devices: async (prefer?: string) => services.botReach?.devices(prefer),
+        changed: (botId: string) => engine.reachChanged(botId)
+      }
       return {
-        assertBot: (botId) => {
-          if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
+        bot: {
+          ...shared,
+          assertBot: (botId) => {
+            if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
+          },
+          store: services.botDeviceAccess,
+          offers: services.botOfferAccess
         },
-        store: services.botDeviceAccess,
-        offers: services.botOfferAccess,
-        devices: async () => services.botReach?.devices(),
-        changed: (botId) => engine.reachChanged(botId)
+        device: { ...shared, bots: () => engine.service.list().bots, access: services.botDeviceAccess, reach: () => services.botReach }
       }
     })
     // Settings → Computer use: whether Cua Driver is here, and its installer.

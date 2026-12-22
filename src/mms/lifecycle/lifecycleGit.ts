@@ -39,9 +39,9 @@ export async function verifiedRefTransactionAsync(cwd: string, commands: string,
   const prepare = `start\n${commands}prepare\n`
   const command = ['update-ref', '--no-deref', '--stdin', ...(message ? ['--create-reflog', '-m', message] : [])]
   const args = await withoutRepoProgramsAsync(cwd, command, { stdin: prepare + 'commit\n' })
-  const env = gitEnvFor(repoProgramEnv({ ...process.env, ...await gitDirectoryEnvAsync(cwd) }))
+  const env = repoProgramEnv({ ...process.env, ...await gitDirectoryEnvAsync(cwd) })
   return new Promise((resolve, reject) => {
-    const child = timeGitChild(() => spawnGit(gitFile(), args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }))
+    const child = timeGitChild(() => spawnGit(gitFile(), args, { cwd, env: gitEnvFor(env), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }))
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
     let verified: boolean | undefined
     let failure: unknown

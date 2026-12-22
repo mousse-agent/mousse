@@ -120,6 +120,11 @@ interface Attachment {
   retries?: number
   /** The next attempt to attach again, while the thread is in view. */
   retry?: ReturnType<typeof setTimeout>
+  /**
+   * The computer said it serves this one while the stream was still held or being opened (`nodeOnline`). A refusal that
+   * arrives after that is older than it: the thread is attached once more instead of waiting to be told again.
+   */
+  servedAgain?: boolean
   /** The view may be older than the thread on its computer: its stream was lost, or is no longer fed. */
   stale?: boolean
   /** When the view was last known to hold everything the computer had (the stream caught up, or a record came live). */
@@ -355,7 +360,9 @@ export class AttachedThreads {
   private retrySoon(attachment: Attachment, code?: string): void {
     if (this.closed || attachment.dropped) return
     const kind = code === undefined ? undefined : computerFailureKindOfCode(code)
-    const waits = kind === 'offline' || kind === 'connecting' || kind === 'denied' || kind === 'update' || kind === 'not_used'
+    const outOfDate = kind === 'denied' && attachment.servedAgain
+    attachment.servedAgain = false
+    const waits = !outOfDate && (kind === 'offline' || kind === 'connecting' || kind === 'denied' || kind === 'update' || kind === 'not_used')
     if (waits || !this.focused(attachment)) {
       this.stopRetrying(attachment)
       this.tellFreshness(attachment)
@@ -526,11 +533,15 @@ export class AttachedThreads {
     return attachment.attaching
   }
 
-  /** A session with `node` opened: the threads windows have in view there are attached again. */
+  /** A session with `node` opened, or it serves this computer again: the threads windows have in view there are attached again. */
   async nodeOnline(node: NodeId): Promise<void> {
-    for (const attachment of this.threads.values())
-      if (attachment.node === node && this.focused(attachment) && !attachment.handle)
-        await this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
+    const waiting: Attachment[] = []
+    for (const attachment of this.threads.values()) {
+      if (attachment.node !== node || !this.focused(attachment)) continue
+      if (attachment.handle || attachment.attaching) attachment.servedAgain = true
+      else waiting.push(attachment)
+    }
+    for (const attachment of waiting) await this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
   }
 
   // ------------------------------------------------------------------ the stream's records
