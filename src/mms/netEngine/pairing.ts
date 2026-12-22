@@ -22,7 +22,7 @@ import {
 } from '../../shared/netEngine/local'
 import type { EngineCaller } from '../net/contracts'
 import { grantName } from './access'
-import { helperAttempts, helperCode } from './helper/appChannel'
+import { helperAttempts, helperCode, helperWhy } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
@@ -3566,10 +3566,12 @@ function joinWays(
 
 /**
  * The other computer refuses this one (it removed it, or never let it in). A route it refuses for this computer
- * (`route_not_allowed`) is not that: the next route may work.
+ * (`route_not_allowed`) is not that: the next route may work. A refused join is named by its code; a refused dial is
+ * `unreachable` to the helper like any other that failed, and only its `why` tells it apart.
  */
 export function isRefusal(error: unknown): boolean {
-  const code = helperCode(error)
+  const named = helperCode(error)
+  const code = named === 'unreachable' ? helperWhy(error) : named
   return code === 'not_authorized' || code === 'grant_revoked' || code === 'pairing_declined'
 }
 

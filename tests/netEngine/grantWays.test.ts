@@ -94,9 +94,14 @@ describe('a route refused for one device', { timeout: 120_000 }, () => {
     ['route_not_allowed', false],
     ['not_authorized', true],
     ['grant_revoked', true],
-    ['pairing_declined', true]
+    ['pairing_declined', true],
+    // A computer that is off, or a line that dropped.
+    ['timeout', false],
+    ['connection_dropped', false]
   ])('%s is a refusal of this computer: %s', (code, refused) => {
     expect(isRefusal(new NetError('forbidden', code, { details: { helper: code } }))).toBe(refused)
+    // A dial's answer names it in `why`, under the one code every failed dial has.
+    expect(isRefusal(new NetError('internal', code, { details: { helper: 'unreachable', why: code } }))).toBe(refused)
   })
 
   it.each([

@@ -1851,7 +1851,14 @@ export class FakeHelper {
             }
             refusals.delete(target)
           }
-          return reply({ conn: this.network.dial(this, target), already: false })
+          try {
+            return reply({ conn: this.network.dial(this, target), already: false })
+          } catch (error) {
+            // As the helper: a refused dial is `unreachable`, and `why` says who ended it.
+            const why = (error as { code?: string }).code
+            if (why !== 'not_authorized') throw error
+            return reply({ error: 'unreachable', why, reason: 'the host does not know this device (NOT_AUTHORIZED)' })
+          }
         }
         case 'routes.config': {
           if (this.network.minor < 1) return reply({ error: 'unknown_op', reason: 'routes.config' })
