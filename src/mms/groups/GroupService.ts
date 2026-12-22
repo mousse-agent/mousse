@@ -492,7 +492,7 @@ export class GroupService {
   }
 
   private offersDiscovered: () => boolean = () => true
-  /** Whether `groups.list` shows hosted Groups this device has not joined; joined ones are always listed. */
+  /** Whether `groups.list` shows the hosted Groups the client lists as discovered (not joined, or refused). */
   setDiscoveredFilter(offers: () => boolean) {
     this.offersDiscovered = offers
   }

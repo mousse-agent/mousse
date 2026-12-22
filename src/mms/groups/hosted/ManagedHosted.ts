@@ -89,7 +89,7 @@ type Creation = { name: string; displayName: string } & (
 )
 /**
  * `issuerGeneration`: the newest the child acknowledged. `reportedGeneration`: the newest Plus reported.
- * `enrollment`: Plus's last list answer let new devices join this account's Groups.
+ * `enrollment`: Plus has let new devices join this account's Groups, now or before.
  */
 type Journal = {
   v: 1
@@ -188,7 +188,7 @@ export class ManagedHosted {
     private readonly issuers?: () => Promise<PlusIssuers>
   ) {
     child.setPassBroker((events) => this.supplyAll(events))
-    child.setDiscoveredFilter(() => this.enrollmentOn())
+    child.setDiscoveredFilter(() => this.enrollmentSeen())
   }
 
   /** On only when the helper serves `plus.spaces`, and the child has the managed operations. */
@@ -235,11 +235,13 @@ export class ManagedHosted {
   }
 
   /**
-   * Whether Plus lets a new device join this account's Groups. While it does not, the node refuses every Group this
-   * device has not joined, so none is offered. The client can still hold such a Group with a saved key (opened on a
-   * build that listed Groups without asking). It is hidden, never erased: that key joins once enrollment is on.
+   * Whether Plus has ever let new devices join this account's Groups. Until then, a Group the client lists as
+   * discovered is one the node refuses (its key was saved by a build that listed Groups without asking), so it is
+   * hidden, never erased: that key joins once enrollment is on. Later this device may have joined it, and the client
+   * lists a joined Group the same way while the node refuses it for a moment, so it stays listed even if enrollment
+   * is turned off again.
    */
-  private enrollmentOn(): boolean {
+  private enrollmentSeen(): boolean {
     try {
       return this.load().enrollment === true
     } catch {
@@ -247,13 +249,23 @@ export class ManagedHosted {
     }
   }
 
-  private noteEnrollment(on: boolean) {
+  private noteEnrollment(seen: boolean) {
     const journal = this.load()
-    if ((journal.enrollment ?? false) === on) return
-    const next: Journal = { ...journal, enrollment: on }
+    if ((journal.enrollment ?? false) === seen) return
+    const next: Journal = { ...journal, enrollment: seen }
     mkdirSync(dirname(this.path), { recursive: true })
     atomicWriteFileSync(this.path, JSON.stringify(next))
     this.journal = next
+  }
+
+  /** Ends what belonged to the account that left: its enrollment answer first, since the client can refuse to clear. */
+  private async leaveAccount(): Promise<void> {
+    try {
+      this.noteEnrollment(false)
+    } catch {
+      /* the client's own rows are still cleared */
+    }
+    await this.clear().catch(() => undefined)
   }
 
   /** Saves the newest issuer generation Plus has reported, before any push of it. */
@@ -437,11 +449,11 @@ export class ManagedHosted {
     const prevAccount = this.lastAccount
     this.lastAccount = linked ? account : undefined
     if (!linked) {
-      await this.clear().catch(() => undefined)
+      await this.leaveAccount()
       return
     }
     if (prevAccount && account && prevAccount !== account) {
-      await this.clear().catch(() => undefined)
+      await this.leaveAccount()
       if (this.disposed || this.currentGen() !== gen) return
     }
     await this.sync().catch(() => undefined)
@@ -533,15 +545,14 @@ export class ManagedHosted {
       if (reply.status !== 200 || !body || !Array.isArray(items)) return failed(true)
       // Plus sends top-level key `3: 1` (unsigned int) only when new-device enrollment (auto-bind) is enabled.
       if (page === 0) {
-        const enrollment = body.get(3) === 1
-        try {
-          this.noteEnrollment(enrollment)
-        } catch {
-          return failed(true)
-        }
-        if (!enrollment) {
+        if (body.get(3) !== 1) {
           complete = true
           break
+        }
+        try {
+          this.noteEnrollment(true)
+        } catch {
+          return failed(true)
         }
       }
       for (const entry of items) {

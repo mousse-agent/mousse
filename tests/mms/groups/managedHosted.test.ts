@@ -1591,7 +1591,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
 
   // Nightly 368 listed Groups with no enrollment gate, and opening one saved a device key the node never bound. The
   // client keeps that key and lists the Group as discovered each time the node refuses it.
-  it('shows a Group this device never joined only while Plus lets it enroll, and never hides a joined one', async () => {
+  it('hides a refused Group until Plus has let devices enroll on this account, and never hides a joined one', async () => {
     const joined = {
       groupId: GROUP,
       name: 'testmaxx',
@@ -1620,6 +1620,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       const child = new Child((req) => {
         if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
         if (req.op === 'groups.hosted.sync') return { result: { active: 0, pruned: 0 } }
+        if (req.op === 'groups.hosted.clear') return { error: 'busy' }
         if (req.op === 'groups.list')
           return req.input.cursor ? { result: { groups: [refused] } } : { result: { groups: [joined], next: GROUP } }
         return { error: 'unsupported' }
@@ -1663,15 +1664,26 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await run.managed.sync()
     expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
     await run.stop()
-    // The last answer holds across a restart while Plus can't be reached.
+    // That holds across a restart while Plus can't be reached.
     reachable = false
     run = start()
     await run.managed.sync()
     expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
-    // Enrollment turned off again hides it again.
+    // Enrollment turned off again: this device may have joined it meanwhile, and a joined Group the node refuses for a
+    // moment looks the same, so it stays listed.
     reachable = true
     enrollment = undefined
     await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    // Another account, or none, starts over, even when the client could not clear the last one's Groups.
+    await run.managed.onLinkChanged(0, true, 'account-a')
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    await run.managed.onLinkChanged(0, true, 'account-b')
+    expect(await run.names()).toEqual(['testmaxx'])
+    enrollment = 1
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    await run.managed.onLinkChanged(0, false, undefined)
     expect(await run.names()).toEqual(['testmaxx'])
     await run.stop()
   })
