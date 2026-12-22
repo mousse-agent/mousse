@@ -57,7 +57,7 @@ it('asks for exactly those pictures, and nothing the page makes up loads or leav
   expect([...evidence.asked].sort()).toEqual(['css', 'gone', 'html', 'script'].map((name) => `https://pictures.invalid/${name}.png`))
   expect(evidence.leaked).toEqual([])
   // The control shows the log catches a page's look-ups; no name of the applet's page is in it, its own pictures' included.
-  expect(evidence.names).toEqual(['control-hint.invalid', 'control-image.invalid'])
+  expect(evidence.names).toEqual(['control-call-relay.invalid', 'control-call.invalid', 'control-hint.invalid', 'control-image.invalid'])
 })
 
 it('shows no picture from the web that Mousse did not list for it', () => {

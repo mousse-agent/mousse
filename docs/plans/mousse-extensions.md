@@ -393,7 +393,7 @@ Instead of running a second Node Extension Host alongside MCP servers, **every e
   - Verifies `(webContentsId, partition, mainFrame, window, bindingEpoch)` against an active single-use MMS lease.
   - Installs `webRequest.onBeforeRequest` allowlist permitting **only** `mousse-ext://<leaseToken>/*`, `mousse-ext-media://<leaseToken>/*`, and explicitly granted `https://<connectHost>/*`.
   - Denies all `setPermissionRequestHandler`, `setPermissionCheckHandler`, device/USB/HID/serial handlers, `setWindowOpenHandler`, `will-navigate`, and `will-download`.
-  - Blocks WebRTC (`setWebRTCIPHandlingPolicy('disable_non_proxied_udp')` + `frame-src 'none'`).
+  - Blocks WebRTC, name look-ups by hint and every other connection but to declared hosts, also in frames the page makes (`Connection-Allowlist`).
   - Dynamic strict CSP:
     - Base: `default-src 'none'; script-src 'self'${wasm ? " 'wasm-unsafe-eval'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${media ? ' mousse-ext-media:' : ''}; font-src 'self'; frame-src 'none';`
     - Optional: `media-src 'self' blob: mousse-ext-media:;` (when `sidePanel:media`), `worker-src 'self' blob:;` (when `capabilities.workers`), `connect-src https://<host>...;` (only declared `connectHosts`).

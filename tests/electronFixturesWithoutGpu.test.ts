@@ -21,6 +21,7 @@ const ENTRY_POINTS = [
   'tests/fixtures/clipboard-roundtrip/main.ts',
   'tests/fixtures/code-block-copy/main.ts',
   'tests/fixtures/dialog-surface/main.ts',
+  'tests/fixtures/extension-panel-connections/main.ts',
   'tests/fixtures/file-viewer-keys/main.ts',
   'tests/fixtures/frameless-shell/main.mjs',
   'tests/fixtures/git-foundation-full-shell-driver.mjs',
@@ -77,6 +78,7 @@ const PRELOAD_SCRIPTS: string[] = []
 const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/applet-preview-electron.test.ts:27': { starts: 'tests/fixtures/applet-preview/main.ts', how: 'esbuild bundle of tests/fixtures/applet-preview/main.ts (line 22) in a temporary folder; AppletPreviewService spawns the binary with it for each preview' },
   'tests/applet-pictures-electron.test.ts:30': { starts: 'tests/fixtures/applet-pictures/main.ts', how: 'esbuild bundle of tests/fixtures/applet-pictures/main.ts (line 27) in a temporary folder' },
+  'tests/extension-panel-connections-electron.test.ts:28': { starts: 'tests/fixtures/extension-panel-connections/main.ts', how: 'esbuild bundle of tests/fixtures/extension-panel-connections/main.ts (line 24) in a temporary folder' },
   'tests/applet-runtime-input-electron.test.ts:34': { starts: 'tests/fixtures/applet-runtime-input/main.ts', how: 'esbuild bundle of tests/fixtures/applet-runtime-input/main.ts (line 31) in a temporary folder' },
   'tests/cliNoDisplay-electron.test.ts:27': { starts: 'tests/fixtures/cli-no-display/main.ts', how: 'esbuild bundle of tests/fixtures/cli-no-display/main.ts (line 41) in node_modules/.cache' },
   'tests/clipboard-roundtrip-electron.test.ts:35': { starts: 'tests/fixtures/clipboard-roundtrip/main.ts', how: 'esbuild bundle of tests/fixtures/clipboard-roundtrip/main.ts (line 32) in a temporary folder' },
