@@ -14,8 +14,6 @@ import { normalizeSubagentTitle } from './delegation/subagentAddress'
 
 /** The words that are addresses by themselves. */
 export const RESERVED_ADDRESS_WORDS = ['self', 'parent', 'children', 'descendants'] as const
-/** The prefixes that start an address. */
-export const RESERVED_ADDRESS_PREFIXES = ['child', 'sibling', 'bot'] as const
 
 const PREFIXED = /^\s*(child|sibling|bot)\s*:\s*(.*)$/is
 /** How deep the descendants are followed, as the family is (`family.ts`). */

@@ -51,21 +51,6 @@ export function asPictureInfo(value: unknown): PictureInfo | undefined {
   }
 }
 
-/** A message's pictures as another computer sent them: at most `MAX_MESSAGE_PICTURES`, each checked. */
-export function asMessagePictures(value: unknown): Record<string, PictureInfo> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const pictures: Record<string, PictureInfo> = {}
-  let count = 0
-  for (const [key, entry] of Object.entries(value)) {
-    if (count >= MAX_MESSAGE_PICTURES) break
-    const info = asPictureInfo(entry)
-    if (!info || !key || key.length > 4096) continue
-    pictures[key] = info
-    count += 1
-  }
-  return count ? pictures : undefined
-}
-
 const u16be = (bytes: Uint8Array, at: number) => (bytes[at]! << 8) | bytes[at + 1]!
 const u16le = (bytes: Uint8Array, at: number) => bytes[at]! | (bytes[at + 1]! << 8)
 const u24le = (bytes: Uint8Array, at: number) => bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16)

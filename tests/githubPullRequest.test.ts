@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { classifyGhFailure, createGitHubCli, type ExecutableRunner } from '../src/mms/git/ghRunner'
-import { classifyPullRequestFailure, GitHubCodeHost, LINE_COMMENT_JQ, parsePullRequestList, parsePushUrls, parseRemotes, parseRemoteUrl, remoteForIdentity, summarizeCheckRollup } from '../src/mms/git/GitHubCodeHost'
+import { classifyPullRequestFailure, GitHubCodeHost, LINE_COMMENT_JQ, parseOwnPullRequests, parsePushUrls, parseRemotes, parseRemoteUrl, remoteForIdentity, summarizeCheckRollup } from '../src/mms/git/GitHubCodeHost'
 import { parsePullRequestReference, pullRequestIdentityKey, pullRequestReferenceMismatch } from '../src/shared/pullRequests'
 import { FakeGh, ghFailure, stamp } from './fakeGh'
 
@@ -123,8 +123,8 @@ describe('GitHubCodeHost.lookupPullRequest', () => {
   it('skips a fork pull request whose branch has the same name', () => {
     const fork = JSON.stringify({ number: 12, title: 'Fork', url: 'https://github.com/x/b/pull/12', state: 'OPEN', isDraft: false, statusCheckRollup: [], isCrossRepository: true })
     const own = JSON.stringify({ number: 10, title: 'Own', url: 'https://github.com/a/b/pull/10', state: 'OPEN', isDraft: false, statusCheckRollup: [], isCrossRepository: false })
-    expect(parsePullRequestList(`[${fork},${own}]`)).toMatchObject({ number: 10 })
-    expect(parsePullRequestList(`[${fork}]`)).toBe('empty')
+    expect(parseOwnPullRequests(`[${fork},${own}]`)).toMatchObject([{ number: 10 }])
+    expect(parseOwnPullRequests(`[${fork}]`)).toEqual([])
   })
 
   it('never passes a branch that could read as a flag', async () => {

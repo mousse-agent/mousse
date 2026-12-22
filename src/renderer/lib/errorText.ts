@@ -1,4 +1,4 @@
-import { COMPUTER_ERROR_CODES, isComputerUnreached } from '../../shared/bridge/computerErrors'
+import { COMPUTER_ERROR_CODES } from '../../shared/bridge/computerErrors'
 import { HARNESS_ERROR_CODES } from '../../shared/harness/types'
 import { PROVIDER_INSTANCE_ERROR_CODES } from '../../shared/providerInstances'
 import { SERVICE_ANSWERED_LATE, SERVICE_RECONNECTING, SERVICE_RECONNECTING_CODE, SERVICE_STOPPED_ANSWERING } from '../../shared/errors'
@@ -111,14 +111,6 @@ export function splitErrorReference(message: string): { text: string; reference?
 export function compactNowFailureLine(error: unknown): string | null {
   if (isRequestTimeout(error) || isSessionClosing(error)) return null
   return readableError(error, "This thread couldn't be compacted. Try again.")
-}
-
-/**
- * Whether a call failed because the computer that runs the thread cannot be reached. A poll of such a
- * thread fails every few seconds while it is away; the thread view already says so, with Retry.
- */
-export function isComputerOffline(error: unknown): boolean {
-  return isComputerUnreached(error)
 }
 
 // A thread on another computer says why in words ("<computer> is offline."), also for the owner's limits.

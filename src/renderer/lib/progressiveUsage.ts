@@ -126,8 +126,3 @@ export function entriesResponse(entries: UsageEntries, now: number): ProvidersUs
 export function loadingIds(entries: UsageEntries): Set<string> {
   return new Set(entries.filter((entry) => entry.state === 'loading').map((entry) => entry.slot.id))
 }
-
-/** Whether any provider is still being read. */
-export function stillReading(entries: UsageEntries): boolean {
-  return entries.some((entry) => entry.state !== 'fresh')
-}

@@ -22,8 +22,6 @@ import {
   type SpeechSurface
 } from './speechText'
 
-export type { ReadAloudStatus } from './playback'
-
 interface PendingRead {
   key: string
   text: string

@@ -106,22 +106,6 @@ export class DescendantTracker {
   }
 }
 
-/**
- * Kills each group a recorded leader leads, with every member still in it, also when the leader is
- * already gone (a group id is not reused while the group has members). A leader pid now running
- * with another start time is someone else's group and is left alone.
- */
-export async function killOwned(table: ProcessEntry[] | undefined, leaders: Array<{ pid: number; start: string }>, kill: (id: number, group: boolean) => void = sigkill): Promise<void> {
-  // Without a listing ownership cannot be verified, and a group is never signalled by number alone.
-  if (!table) return
-  for (const leader of leaders) {
-    if (leader.pid === process.pid || !leader.start) continue
-    const current = table.find((entry) => entry.pid === leader.pid)
-    if (current && current.start !== leader.start) continue
-    if (table.some((entry) => entry.pgid === leader.pid)) kill(leader.pid, true)
-  }
-}
-
 /** Why a shell was not started: its group could not be verified as Mousse's. */
 export class UnverifiedGroupError extends Error {
   constructor() {

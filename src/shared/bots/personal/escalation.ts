@@ -146,8 +146,6 @@ export type BotEscalationStatus = 'open' | 'allowed_bot' | 'allowed_once' | 'den
 /** The owner's answer (`bots.escalations.respond`). `allow_more` answers a budget wall. */
 export type BotEscalationAnswer = 'allow_bot' | 'allow_once' | 'deny' | 'allow_more'
 
-export const BOT_ESCALATION_ANSWERS: readonly BotEscalationAnswer[] = ['allow_bot', 'allow_once', 'deny', 'allow_more']
-
 /** One escalation, as the Bots-tab inbox lists it. */
 export interface BotEscalationSummary {
   id: string
@@ -179,10 +177,6 @@ export interface BotEscalationSummary {
   messageId?: string
 }
 
-/** How long an open escalation waits for the owner by default. Bot Phase 1 asks don't expire. */
-export const BOT_ESCALATION_TTL_MS = 30 * 60_000
-/** The waits a bot may choose (30 minutes, 4 hours, 24 hours). */
-export const BOT_ESCALATION_TTLS_MS: readonly number[] = [30 * 60_000, 4 * 60 * 60_000, 24 * 60 * 60_000]
 
 const BUDGET_WORDS: Record<BotBudgetWallKey, string> = {
   maxActiveMs: 'work time',

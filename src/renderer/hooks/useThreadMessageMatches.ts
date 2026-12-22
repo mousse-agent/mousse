@@ -88,8 +88,3 @@ export function useSidebarSearchMatches(query: string): SidebarSearchMatches {
     return { threadIds, botMatches }
   }, [local, others])
 }
-
-/** Convenience wrapper returning only matching thread IDs. */
-export function useThreadMessageMatches(query: string): ReadonlySet<string> {
-  return useSidebarSearchMatches(query).threadIds
-}

@@ -11,8 +11,6 @@ import { ImageRequestError, type GeneratedImage, type ImageFailureKind, type Ima
 import { accountOf, instanceReady } from '../model/candidates'
 import { dayOf, imageFileStem, imageTypeOf, saveBotPicture } from './pictures'
 
-export { imageFileStem, imageTypeOf, saveBotPicture } from './pictures'
-
 /**
  * A bot's pictures (#1088): `make_image` asks this service, which makes the picture on the model the owner picked in
  * Runs on's Images row, through Mousse's own provider code (`HarnessGateway.generateImage`), never through a runtime's

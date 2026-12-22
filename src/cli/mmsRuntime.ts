@@ -5,27 +5,19 @@
 
 import {
   chmodSync,
-  closeSync,
   existsSync,
   linkSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
-  writeSync
+  writeFileSync
 } from 'fs'
 import { dirname, join, resolve } from 'path'
 import { createHash, randomBytes } from 'crypto'
-import {
-  getFileAgeMs,
-  isOwnerLive,
-  isProcessAlive,
-  PROCESS_INSTANCE_ID
-} from '../mms/queue/processLiveness'
+import { getFileAgeMs, isOwnerLive, PROCESS_INSTANCE_ID } from '../mms/queue/processLiveness'
 import {
   isOwnerRecordLive,
   readOwnerRecord,
@@ -147,10 +139,6 @@ function writeJsonAtomic(filePath: string, value: unknown): void {
   } catch {
     /* Windows / unsupported */
   }
-}
-
-export function createRuntimeToken(): string {
-  return randomBytes(16).toString('hex')
 }
 
 export function mayReclaimUnreadableRuntime(path: string, nowMs = Date.now()): boolean {
