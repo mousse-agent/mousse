@@ -278,7 +278,8 @@ const click = async (element: Element | null | undefined) => {
 const setVisibility = (state: DocumentVisibilityState) => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
 }
-const listening = () => vi.waitFor(() => expect(bar()?.dataset.voiceState).toBe('listening'))
+// The first start in a file also loads the voice code, which takes most of a second on its own and longer on a busy machine.
+const listening = () => vi.waitFor(() => expect(bar()?.dataset.voiceState).toBe('listening'), { timeout: 10_000 })
 const startVoice = async () => {
   await bridge.action('voice-chat')
   await listening()
@@ -420,7 +421,7 @@ describe('ending voice chat', () => {
     expect(bridge.speech.releaseMicrophone).toHaveBeenCalledWith(7)
   })
 
-  it('closes cleanly back to rest once a confirmed voice_chat_end reply finishes speaking', async () => {
+  it('closes cleanly back to rest once the reply of a voice_chat_end turn finishes speaking', async () => {
     await mount()
     await startVoice()
     await say()

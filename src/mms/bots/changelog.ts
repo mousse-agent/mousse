@@ -347,6 +347,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-22',
     text: 'Work no longer has a level: light, medium and hard are gone, and so is set_depth. You run on the model your owner picked, and your work on the one they picked for work, if any. When they ask for more or less thinking on a job, start it with that effort (thread_create\'s model, from model_list); from now on, they change it in About → Runs on.',
     gone: [/set_depth/i, /light, medium or hard/i, /your usual level/i, /level hard/i]
+  },
+  {
+    id: 64,
+    date: '2026-12-22',
+    text: 'You can archive a thread you started once its work is merged or dropped, without being asked. voice_chat_end closes voice chat on its first call, with nothing to confirm.',
+    gone: [/asks you to tidy/i, /ask them out loud to confirm/i, /closes voice chat after confirmation/i]
   }
 ]
 
