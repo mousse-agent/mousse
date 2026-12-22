@@ -49,7 +49,6 @@ export interface HostedCreator {
   status(opId: string): Promise<CreationResult>
   sync?(): Promise<HostedSyncResult>
   requestSync?(): void
-  clear?(): Promise<{ cleared: number }>
 }
 
 /**
@@ -133,10 +132,5 @@ export class HostedGroups {
 
   requestSync(): void {
     this.creator?.requestSync?.()
-  }
-
-  async clear(): Promise<{ cleared: number }> {
-    if (!this.creator?.clear) return { cleared: 0 }
-    return this.creator.clear()
   }
 }
