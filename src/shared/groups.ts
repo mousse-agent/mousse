@@ -272,7 +272,19 @@ export const GROUP_TOOL_WEB = 'web'
 export const GROUP_TOOL_FOLDERS = 'folders'
 /** One connected app (an MCP server, by its exact identity), to read. */
 export const GROUP_TOOL_APP = 'app:'
+/**
+ * The bot's memory in that Group, by the account that switched it on (`local` when this computer never signed in): what
+ * the bot saved in its memory, to read, and that Group's own notes. Signed in as someone else, it gives nothing.
+ */
+export const GROUP_TOOL_MEMORY = 'memory:'
+export const isGroupMemoryChoice = (id: string): boolean => id.startsWith(GROUP_TOOL_MEMORY)
+/**
+ * Whether `id`, saved in a binding, is the memory choice `choice` of one account. Saved, it ends with a mark of its own for
+ * each time it was switched on (`memory:<account>:<mark>`): what was read under an earlier one stays taken back.
+ */
+export const isMemoryChoiceOf = (id: string, choice: string | undefined): boolean => choice !== undefined && (id === choice || id.startsWith(choice + ':'))
 export type GroupBotToolsChange = { groupId: string; botId: string; mousseBotId: string; on: string[]; off: string[] }
+export type GroupBotMemoryTarget = { groupId: string; botId: string; mousseBotId: string }
 /** One thing its owner may let a bot use in a Group: only what the bot may already use. */
 export type GroupBotTool = { id: string; kind: 'web' | 'folders' | 'app'; name: string; folders?: string[] }
 /** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
@@ -284,6 +296,13 @@ export type GroupBotBindingCalls = {
   'groups.bots.bindings.tools': [{ mousseBotId: string }, { tools: GroupBotTool[] }]
   /** Switch tools on and off for a bound bot; everything else of the binding stays as it is when this is saved. */
   'groups.bots.bindings.tools.set': [GroupBotToolsChange, { binding: GroupBotBindingRecord }]
+  /**
+   * The memory choice of a bound bot in that Group: its id for `tools.set` (absent: whose Groups these are is not known
+   * now, so it can't be switched on), and how many notes it keeps of that Group.
+   */
+  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number }]
+  /** Delete the notes it keeps of that Group. */
+  'groups.bots.bindings.memory.clear': [GroupBotMemoryTarget, Record<string, never>]
   /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */
   'groups.bots.own.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
 }
@@ -293,6 +312,8 @@ export const GROUP_BOT_BINDING_METHODS = [
   'groups.bots.bindings.remove',
   'groups.bots.bindings.tools',
   'groups.bots.bindings.tools.set',
+  'groups.bots.bindings.memory',
+  'groups.bots.bindings.memory.clear',
   'groups.bots.own.remove'
 ] as const satisfies readonly (keyof GroupBotBindingCalls)[]
 /**
