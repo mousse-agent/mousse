@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { GROUP_TOOL_FOLDERS, GROUP_TOOL_WEB, type GroupBotBindingRecord, type GroupBotTool } from '../../../shared/groups'
+import { GROUP_TOOL_FOLDERS, GROUP_TOOL_WEB, isGroupMemoryChoice, type GroupBotBindingRecord, type GroupBotTool } from '../../../shared/groups'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 
@@ -51,7 +51,7 @@ export function GroupBotToolsDialog({
       .then((result) => {
         if (!active) return
         // Something switched on that can't be read now (an app that is not answering) still shows, to be switched off.
-        const missing = (bound.tools ?? []).filter((id) => !result.tools.some((tool) => tool.id === id))
+        const missing = (bound.tools ?? []).filter((id) => !isGroupMemoryChoice(id) && !result.tools.some((tool) => tool.id === id))
         setTools([...result.tools, ...missing.map((id) => ({ id, kind: 'app' as const, name: id === GROUP_TOOL_WEB ? 'Web' : id === GROUP_TOOL_FOLDERS ? 'Folders' : 'An app', missing: true as const }))])
       })
       .catch(() => active && setError(`Couldn’t read what ${name} can use. Close this and try again.`))
