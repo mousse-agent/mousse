@@ -11355,7 +11355,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private senderGone(row: BotActivationRow, depth = 0): boolean {
     if (depth > 16 || (row.provenance === 'botmsg' && this.handoffOfKey(row.botId, row.idempotencyKey) === undefined)) return true
     const question = /^(?:resume:)*question:([^:]+)/.exec(row.idempotencyKey)?.[1]
-    const before = question ? this.store.question(question)?.activationId : row.trigger.kind === 'work' ? row.trigger.from : this.ownerBotOf(row)?.turn
+    // Resume's retry of a question's default names the turn it retries there, not the question (`chatRetryOf`).
+    const before = question ? this.store.question(question)?.activationId ?? question : row.trigger.kind === 'work' ? row.trigger.from : this.ownerBotOf(row)?.turn
     return [...(this.store.dispatch(row.id, 1)?.prompt.merged ?? []), before].some((id) => {
       const turn = id ? this.store.activation(id) : undefined
       return turn !== undefined && this.senderGone(turn, depth + 1)

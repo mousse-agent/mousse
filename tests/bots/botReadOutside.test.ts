@@ -437,7 +437,7 @@ describe('what counts as reading something from outside', () => {
   })
 
   // Its message is not the owner's from then on, so master's rule holds: no password without the owner.
-  it.each(['is answered', 'waits its turn', 'was taken in with another\'s', 'started work'])('another bot\'s message does once that bot is deleted, while its message %s', async (when) => {
+  it.each(['is answered', 'waits its turn', 'was taken in with another\'s', 'started work', 'left a question whose default Resume retries'])('another bot\'s message does once that bot is deleted, while its message %s', async (when) => {
     const t = await withPacks(true)
     let turn = await t.hears(false)
     const deletes = async () => {
@@ -461,6 +461,19 @@ describe('what counts as reading something from outside', () => {
       const { workId } = await f.bots.tools.work.start(t.botId, turn.payload.activationId, { title: 'Look', brief: 'Look', key: 'k' })
       await t.settles(turn)
       turn = await start(f, workId)
+    } else if (when === 'left a question whose default Resume retries') {
+      const { questionIds = [] } = f.bots.tools.questions!.ask(t.botId, turn.payload.activationId, [{ spec: { question: 'Which?', choices: [{ label: 'A' }, { label: 'B' }], other: true }, follow: { kind: 'default', default: 'A', afterMs: 1_800_000 } }])
+      await t.settles(turn, 'I asked.')
+      await f.bots.skipQuestion(t.botId, questionIds[0]!)
+      await flush()
+      const limited = await t.answers()
+      await finish(f, limited.payload, 'failed', { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 3_600_000).toISOString() } })
+      await flush()
+      f.limited.clear()
+      await f.bots.service.resume(t.botId)
+      await flush()
+      turn = await t.answers()
+      expect(f.store.activation(turn.payload.activationId)!.idempotencyKey).toBe(`resume:question:${limited.payload.activationId}`)
     }
     if (when !== 'waits its turn') {
       expect(await t.looksUp(turn, 'm1')).toContain(PASSWORD)
