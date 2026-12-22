@@ -49,7 +49,7 @@ import { CommandRejection } from '../run/db/RunStoreError'
 import { EFFECT_PAGE_MAX } from '../run/EffectOutbox'
 import { evaluateRestore, worktreeClaims } from '../run/workspace/restoreSafety'
 import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
-import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
+import { PROVIDER_TTS_MAX_CHARS } from '../../shared/voiceModels'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { StorageWorktreeList } from '../../shared/storage'
@@ -5250,6 +5250,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           themes: THEME_OPTIONS,
           accentColors: ACCENT_COLORS,
           llmProviders,
+          voiceModels: ctx.mms.providerAuth.voiceModels(llmProviders),
           agentTypes,
           botProviders: botProviderOptions(llmProviders, holdable)
         }

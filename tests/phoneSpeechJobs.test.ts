@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, type DictationSelection } from '../src/shared/dictation'
 import type { LocalModelStatus } from '../src/shared/localModels'
 import type { ReadAloudSelection } from '../src/shared/readAloud'
-import type { LlmProviderOption } from '../src/shared/settings'
+import { onlineVoiceAbility, type VoiceModel } from '../src/shared/voiceModels'
 import { PHONE_SPEECH_AUDIO_PART_BYTES, type PhoneSpeechAudioPart, type SpeechJobInput } from '../src/shared/speechRelay'
 import { base64ToBytes, bytesToBase64, encodeWav } from '../src/renderer/speechRelay/audioEncoding'
 import { markdownToSpeechText } from '../src/renderer/readAloud/speechText'
@@ -17,17 +17,8 @@ import type { RpcContext } from '../src/mms/net/contracts'
 import { NET_LOCAL_CAPABILITY } from '../src/shared/net/local'
 import { DEFAULT_SPEECH_PREFERENCES, type SpeechPreferences } from '../src/renderer/speech/speechPreferences'
 
-const providers = [
-  {
-    id: 'openai',
-    label: 'OpenAI',
-    models: [
-      { id: 'gpt-5', label: 'GPT-5' },
-      { id: 'whisper-1', label: 'Whisper' },
-      { id: 'tts-1', label: 'TTS 1' }
-    ]
-  }
-] as unknown as LlmProviderOption[]
+const LISTENS: VoiceModel = { providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'Whisper', can: onlineVoiceAbility('openai', 'whisper-1') }
+const SPEAKS: VoiceModel = { providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1', can: onlineVoiceAbility('openai', 'tts-1') }
 
 function fakeDeps(overrides: Partial<PhoneSpeechDeps> & { states?: Record<string, LocalModelStatus['state']> } = {}) {
   let dictation: DictationSelection | null = null
@@ -44,7 +35,7 @@ function fakeDeps(overrides: Partial<PhoneSpeechDeps> & { states?: Record<string
     setReadAloudSelection: (selection) => void (readAloud = selection),
     preferences: () => preferences,
     voiceFor: (prefs, selection) => prefs.voices[selection.modelId] ?? (selection.source === 'local' ? 'af_heart' : 'alloy'),
-    providers: async () => providers,
+    onlineModels: async (kind) => [kind === 'dictation' ? LISTENS : SPEAKS],
     localModels: async () => Object.entries(states).map(([modelId, state]) => ({ modelId, state })),
     download: async (_kind, modelId) => ({ modelId, state: { status: 'downloaded' } }),
     cancelDownload: async () => undefined,
@@ -79,6 +70,12 @@ function io(signal = new AbortController().signal, active = () => true) {
 }
 
 describe('phone speech jobs', () => {
+  it('tells a phone which online models there are, and nothing a phone does not read', async () => {
+    const answer = await runPhoneSpeechJob(job('options', 'readAloud'), fakeDeps().deps, io().io)
+    expect(answer).toMatchObject({ ok: true, providers: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1' }] })
+    expect(JSON.stringify(answer)).not.toContain('"can"')
+  })
+
   it('only stops following a download that was already running when the phone stops, leaving it to finish', async () => {
     const cancelDownload = vi.fn(async () => undefined)
     // Started in Settings (or for another device) before the phone asked: the phone's request joins it.
@@ -159,24 +156,24 @@ describe('phone speech jobs', () => {
     }
 
     it('drops a provider choice that finishes after the window switched profiles', async () => {
-      const pending = deferred<readonly LlmProviderOption[]>()
-      const fake = fakeDeps({ providers: () => pending.promise })
+      const pending = deferred<readonly VoiceModel[]>()
+      const fake = fakeDeps({ onlineModels: () => pending.promise })
       const choice = { selection: { source: 'provider', providerId: 'openai', modelId: 'tts-1' } }
       const running = runPhoneSpeechJob(job('choose', 'readAloud', choice), fake.deps, io().io)
       fake.switchProfile('profile-b')
-      pending.resolve(providers)
+      pending.resolve([SPEAKS])
       expect(await running).toMatchObject({ ok: false, code: 'failed' })
       expect(fake.current().readAloud).toBeNull()
     })
 
     it('drops a choice whose job was cancelled while it waited', async () => {
-      const pending = deferred<readonly LlmProviderOption[]>()
-      const fake = fakeDeps({ providers: () => pending.promise })
+      const pending = deferred<readonly VoiceModel[]>()
+      const fake = fakeDeps({ onlineModels: () => pending.promise })
       const abort = new AbortController()
       const choice = { selection: { source: 'provider', providerId: 'openai', modelId: 'tts-1' } }
       const running = runPhoneSpeechJob(job('choose', 'readAloud', choice), fake.deps, io(abort.signal).io)
       abort.abort()
-      pending.resolve(providers)
+      pending.resolve([SPEAKS])
       await running
       expect(fake.current().readAloud).toBeNull()
     })

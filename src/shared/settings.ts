@@ -17,6 +17,7 @@ import { normalizeBranchPrefix, type BranchNamingMode } from './mousseBranches'
 import type { ShortcutOverrides } from './commands'
 import { DEFAULT_FONT_CHOICE, normalizeFontChoice, type FontChoice } from './fontSettings'
 import { normalizeUserThemes, type UserTheme } from './themes/userThemes'
+import type { VoiceModel } from './voiceModels'
 
 /** Color themes only — acrylic is a separate appearance toggle. */
 export type ThemeId =
@@ -667,6 +668,8 @@ export interface SettingsOptions {
   themes: ThemeOption[]
   accentColors: AccentColorOption[]
   llmProviders: LlmProviderOption[]
+  /** The online voice models those providers offer. Absent from a daemon that predates them. */
+  voiceModels?: VoiceModel[]
   agentTypes: AgentTypeOption[]
   /**
    * The bot model choices (`botModel`): the listing narrowed to the ready instances and models that

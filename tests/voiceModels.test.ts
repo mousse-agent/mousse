@@ -7,9 +7,8 @@ import { loadDictationSelection } from '../src/renderer/dictation/selection'
 import { profilePreferenceKey } from '../src/renderer/lib/profilePreferences'
 import { loadReadAloudSelection } from '../src/renderer/readAloud/selection'
 import { parseSpeechPreferences, voiceFor } from '../src/renderer/speech/speechPreferences'
-import { sttModelsFromProviders } from '../src/shared/dictation'
-import { providerTtsMaxChars, providerTtsVoices, ttsModelsFromProviders } from '../src/shared/readAloud'
 import type { LlmProviderOption } from '../src/shared/settings'
+import { onlineVoiceAbility } from '../src/shared/voiceModels'
 
 /**
  * Which online voice models Mousse offers, what each can do, what it sends for one, and that a choice saved earlier
@@ -17,9 +16,20 @@ import type { LlmProviderOption } from '../src/shared/settings'
  * only an id and a label), a voice the model does not have, and a saved choice whose provider is signed out.
  */
 
+let dir: string
+let service: ProviderAuthService
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'mousse-voice-models-'))
+  service = new ProviderAuthService(join(dir, 'auth.json'))
+})
+afterEach(() => {
+  service.stop()
+  rmSync(dir, { recursive: true, force: true })
+})
+
 const listed = (kind: 'listen' | 'speak', providers: LlmProviderOption[]): string[] =>
-  (kind === 'listen' ? sttModelsFromProviders(providers) : ttsModelsFromProviders(providers)).map((model) => `${model.providerLabel} · ${model.label} (${model.providerId}:${model.modelId})`)
-const voicesOf = (providerId: string, modelId: string): readonly string[] => providerTtsVoices(providerId, modelId)
+  service.voiceModels(providers).filter((model) => model.can[kind]).map((model) => `${model.providerLabel} · ${model.label} (${model.providerId}:${model.modelId})`)
+const voicesOf = (providerId: string, modelId: string): string[] => onlineVoiceAbility(providerId, modelId).speak!.voices.map((voice) => voice.id)
 
 const provider = (id: string, label: string, models: string[]): LlmProviderOption =>
   ({ id, label, models: models.map((model) => ({ id: model, label: model.toUpperCase() })) }) as LlmProviderOption
@@ -70,7 +80,7 @@ describe('online voice models on offer', () => {
     ['groq', 'canopylabs/orpheus-arabic-saudi', ['troy'], 200]
   ])('%s %s has its own voices and longest text', (providerId, modelId, voices, maxChars) => {
     expect(voicesOf(providerId, modelId)).toEqual(voices)
-    expect(providerTtsMaxChars(providerId, modelId)).toBe(maxChars)
+    expect(onlineVoiceAbility(providerId, modelId).speak!.maxChars).toBe(maxChars)
   })
 
   it('gives Groq\'s PlayAI model its nineteen voices, the first one by default', () => {
@@ -80,8 +90,6 @@ describe('online voice models on offer', () => {
 })
 
 describe('what is sent to the provider', () => {
-  let dir: string
-  let service: ProviderAuthService
   let sent: Array<{ url: string; authorization: string; body: unknown }>
   const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
     sent.push({ url: String(url), authorization: (init!.headers as Record<string, string>).Authorization, body: init!.body })
@@ -89,15 +97,9 @@ describe('what is sent to the provider', () => {
   }) as typeof fetch
 
   beforeEach(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'mousse-voice-models-'))
-    service = new ProviderAuthService(join(dir, 'auth.json'))
     sent = []
     await service.setApiKey('openai', 'sk-openai-test')
     await service.setApiKey('groq', 'gsk-groq-test')
-  })
-  afterEach(() => {
-    service.stop()
-    rmSync(dir, { recursive: true, force: true })
   })
 
   it.each([
@@ -137,6 +139,30 @@ describe('what is sent to the provider', () => {
     await expect(service.synthesizeSpeech({ providerId, modelId: speaks, text: 'Hi' }, fetchImpl)).rejects.toThrow(/no supported text-to-speech voice/)
     await expect(service.transcribeAudio({ providerId, modelId: listens, audio: new Uint8Array([1]), mimeType: 'audio/webm' }, fetchImpl)).rejects.toThrow(/no supported speech-to-text model/)
     expect(sent).toEqual([])
+  })
+
+  const speak = (fetch: typeof fetchImpl) => service.synthesizeSpeech({ providerId: 'openai', modelId: 'tts-1', text: 'Hi' }, fetch)
+  const listen = (fetch: typeof fetchImpl) => service.transcribeAudio({ providerId: 'openai', modelId: 'whisper-1', audio: new Uint8Array([1]), mimeType: 'audio/webm' }, fetch)
+
+  it.each([['speaking', speak], ['listening', listen]])('says who refused and why when %s fails, briefly and without the key', async (_what, run) => {
+    const refusal = JSON.stringify({ error: { message: 'bad '.repeat(200) } })
+    const { message } = await run((async () => new Response(refusal, { status: 401 })) as typeof fetch).then(() => new Error('it worked'), (cause: Error) => cause)
+    expect(message).toMatch(/^OpenAI .* failed \(HTTP 401\): .*bad bad/)
+    expect(message).not.toContain('sk-openai-test')
+    expect(message.length).toBeLessThan(320)
+  })
+
+  it('does not take an empty answer for words or sound', async () => {
+    await expect(speak((async () => new Response(new Uint8Array())) as typeof fetch)).rejects.toThrow('OpenAI returned no audio')
+    await expect(listen((async () => new Response('{}')) as typeof fetch)).rejects.toThrow('OpenAI returned no transcript')
+  })
+
+  it.each([['speaking', speak], ['listening', listen]])('sends nothing when the provider is signed out (%s)', async (_what, run) => {
+    vi.stubEnv('OPENAI_API_KEY', undefined)
+    await service.logout('openai')
+    await expect(run(fetchImpl)).rejects.toThrow(/not signed in/)
+    expect(sent).toEqual([])
+    vi.unstubAllEnvs()
   })
 })
 

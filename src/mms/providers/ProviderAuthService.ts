@@ -17,13 +17,9 @@ import type {
   ProviderUsageWindow
 } from '../../shared/providerAuth'
 import { usageText } from './usageText'
-import {
-  isSttModelId,
-  providerSupportsStt,
-  type ProviderTranscriptionRequest,
-  type ProviderTranscriptionResult
-} from '../../shared/dictation'
-import { isTtsModelId, providerTtsFormat, resolveProviderTtsVoice, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
+import type { ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../../shared/dictation'
+import type { ProviderSpeechRequest, ProviderSpeechResult } from '../../shared/readAloud'
+import { voiceOf, type VoiceModel } from '../../shared/voiceModels'
 import { getMousseHomeDir } from '../data/paths'
 import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
 import {
@@ -39,8 +35,8 @@ import { LOCAL_THINKING_DEFAULT_EFFORT } from '../../shared/localServers'
 import { enhanceProvidersWithOpenAiCompatibleFetch } from './openAiCompatibleModelFetch'
 import { PiCatalogOverlay } from './piCatalogOverlay'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
-import { requestOpenAiSpeech } from './providerSpeech'
-import { requestOpenAiTranscription } from './providerTranscription'
+import { openAiVoicePlug } from './voice/openAiVoicePlug'
+import type { VoiceConnection, VoicePlug } from './voice/voicePlug'
 import { fetchGrokCreditsViaGrpc, grokCliBillingHeaders } from './xaiBilling'
 
 const AMBIENT_PROVIDERS: Record<string, AmbientProviderInfo> = {
@@ -622,42 +618,41 @@ export class ProviderAuthService {
     return usage ? usageText(label, usage) : undefined
   }
 
-  /** Speaks text with a provider's OpenAI-compatible text-to-speech model. */
-  async synthesizeSpeech(request: ProviderSpeechRequest, fetchImpl?: typeof fetch): Promise<ProviderSpeechResult> {
-    const { providerId, modelId, text } = request
-    const label = this.getProviderDisplayName(providerId)
-    const voice = isTtsModelId(modelId) ? resolveProviderTtsVoice(providerId, modelId, request.voice) : undefined
-    if (!voice) throw new Error(`${label} has no supported text-to-speech voice for ${modelId}`)
-    const models = this.models.getModels(providerId)
-    const baseUrl = (models.find((model) => model.id === modelId) ?? models[0])?.baseUrl
-    if (!baseUrl) throw new Error(`${label} has no known API address for text-to-speech`)
-    const apiKey = this.getStoredApiKey(providerId)
-    if (!apiKey) throw new Error(`${label} is not signed in. Add its API key in Settings.`)
-    return requestOpenAiSpeech({
-      baseUrl,
-      apiKey,
-      model: modelId,
-      voice,
-      text,
-      providerLabel: label,
-      responseFormat: providerTtsFormat(providerId, modelId),
-      fetchImpl
-    })
+  /** The plug that runs a provider's voice models. */
+  private voicePlug(providerId: string): VoicePlug {
+    return openAiVoicePlug(providerId)
   }
 
-  /** Transcribes a recording with a provider's OpenAI-compatible speech-to-text model. */
-  async transcribeAudio(request: ProviderTranscriptionRequest, fetchImpl?: typeof fetch): Promise<ProviderTranscriptionResult> {
-    const { providerId, modelId, audio, mimeType } = request
+  /** The voice models among the models `providers` list, in their order. */
+  voiceModels(providers: readonly LlmProviderOption[]): VoiceModel[] {
+    return providers.flatMap((provider) => this.voicePlug(provider.id).list(provider))
+  }
+
+  private voiceConnection(providerId: string, modelId: string, use: string, fetchImpl: typeof fetch): VoiceConnection {
     const label = this.getProviderDisplayName(providerId)
-    if (!providerSupportsStt(providerId) || !isSttModelId(modelId)) {
-      throw new Error(`${label} has no supported speech-to-text model named ${modelId}`)
-    }
     const models = this.models.getModels(providerId)
     const baseUrl = (models.find((model) => model.id === modelId) ?? models[0])?.baseUrl
-    if (!baseUrl) throw new Error(`${label} has no known API address for speech-to-text`)
+    if (!baseUrl) throw new Error(`${label} has no known API address for ${use}`)
     const apiKey = this.getStoredApiKey(providerId)
     if (!apiKey) throw new Error(`${label} is not signed in. Add its API key in Settings.`)
-    return requestOpenAiTranscription({ baseUrl, apiKey, model: modelId, audio, mimeType, providerLabel: label, fetchImpl })
+    return { label, baseUrl, headers: { Authorization: `Bearer ${apiKey}` }, fetch: fetchImpl }
+  }
+
+  /** Speaks text with a provider's voice model. */
+  async synthesizeSpeech(request: ProviderSpeechRequest, fetchImpl: typeof fetch = fetch): Promise<ProviderSpeechResult> {
+    const { providerId, modelId, text } = request
+    const plug = this.voicePlug(providerId)
+    const { speak } = plug.can(modelId)
+    if (!speak) throw new Error(`${this.getProviderDisplayName(providerId)} has no supported text-to-speech voice for ${modelId}`)
+    return plug.speak(this.voiceConnection(providerId, modelId, 'text-to-speech', fetchImpl), { modelId, text, voice: voiceOf(speak, request.voice) })
+  }
+
+  /** Transcribes a recording with a provider's voice model. */
+  async transcribeAudio(request: ProviderTranscriptionRequest, fetchImpl: typeof fetch = fetch): Promise<ProviderTranscriptionResult> {
+    const { providerId, modelId, audio, mimeType } = request
+    const plug = this.voicePlug(providerId)
+    if (!plug.can(modelId).listen) throw new Error(`${this.getProviderDisplayName(providerId)} has no supported speech-to-text model named ${modelId}`)
+    return plug.listen(this.voiceConnection(providerId, modelId, 'speech-to-text', fetchImpl), { modelId, audio, mimeType })
   }
 
   /** Stored API key with env fallback (e.g. OPENCODE_API_KEY for OpenCode Go). */

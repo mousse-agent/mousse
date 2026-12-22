@@ -206,10 +206,10 @@ describe('the first microphone click, with no model chosen yet', () => {
   function offer(options: { providerModel?: boolean; downloaded?: boolean; download?: Promise<{ modelId: string; state: { status: string } }> }) {
     const download = vi.fn(() => options.download ?? Promise.resolve({ modelId: RECOMMENDED_STT_MODEL_ID, state: { status: 'downloaded' } }))
     const cancelDownload = vi.fn(async () => undefined)
-    const llmProviders = options.providerModel ? [{ id: 'openai', label: 'OpenAI', models: [{ id: 'whisper-1', label: 'whisper-1' }] }] : []
+    const voiceModels = options.providerModel ? [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'whisper-1', label: 'whisper-1', can: { listen: { live: false } } }] : []
     vi.stubGlobal('mousse', {
       speech: { claimMicrophone: mocks.claimMicrophone, releaseMicrophone: mocks.releaseMicrophone },
-      settings: { getOptions: async () => ({ llmProviders }) },
+      settings: { getOptions: async () => ({ voiceModels }) },
       dictation: {
         localModels: async () => [{ modelId: RECOMMENDED_STT_MODEL_ID, state: { status: options.downloaded ? 'downloaded' : 'not-downloaded' } }],
         downloadLocalModel: download,
