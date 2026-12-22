@@ -1,5 +1,6 @@
 import { coverMotion } from '../lib/offscreenMotion'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { FolderPlus, Laptop, Monitor, Search, Star, X } from '../lib/icons'
 import { useCommandOverlay } from '../commands/commandRegistry'
 import { useDialogExit, type DialogExit } from '../hooks/useDialogExit'
@@ -33,7 +34,10 @@ const ARROWS: Record<string, GridDirection> = { ArrowLeft: 'left', ArrowRight: '
 export function NewThreadPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
   useCommandOverlay('palette', open)
   const { mounted, closing, session, onAnimationEnd } = useDialogExit(open)
-  return mounted ? <PickerDialog key={session} closing={closing} onAnimationEnd={onAnimationEnd} onClose={onClose} /> : null
+  // Outside the title bar, whose drag area, user-select and theme rules are not the picker's.
+  return mounted
+    ? createPortal(<PickerDialog key={session} closing={closing} onAnimationEnd={onAnimationEnd} onClose={onClose} />, document.body)
+    : null
 }
 
 /** `closing`: fading out after the picker closed; it takes no input and its cards stay as they were. */

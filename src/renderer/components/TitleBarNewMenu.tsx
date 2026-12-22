@@ -1,4 +1,3 @@
-import { createPortal } from 'react-dom'
 import { useEffect, useId, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Edit, FolderPlus, MessageSquarePlus, Zap, type LucideIcon } from '../lib/icons'
 import { formatBinding, type CommandId } from '../../shared/commands'
@@ -278,8 +277,7 @@ export function TitleBarNewMenu() {
           </div>
         </FloatingPortal>
       )}
-      {/* Outside the title bar, whose drag area, user-select and theme rules are not the picker's. */}
-      {createPortal(<NewThreadPicker open={pickerOpen} onClose={() => setPickerOpen(false)} />, document.body)}
+      <NewThreadPicker open={pickerOpen} onClose={() => setPickerOpen(false)} />
     </>
   )
 }
