@@ -288,6 +288,21 @@ describe('net-engine join of the code-free link invite makes, through two profil
   }, 120_000)
 })
 
+describe('net-engine ssh add, against a stubbed service', () => {
+  it('shows the host key as ssh-keygen prints it, for the owner to compare', async () => {
+    const client: NetEngineCliClient = {
+      async request(method: string) {
+        if (method === 'netEngine.ssh.resolve') return { routeId: 'r1', user: 'me', hostname: 'box', port: 22, pinned: false } as never
+        if (method === 'netEngine.ssh.probe') return { keyType: 'ssh-ed25519', sha256: 'SHA256:abc', inUserKnownHosts: false } as never
+        throw new Error(method)
+      }
+    }
+    const term = terminal(['n'])
+    expect(await executeNetEngineCommand(prepare('ssh', 'add', 'me@box'), client, term.io)).toBe(1)
+    expect(term.said[0]).toBe("box's SSH key is ssh-ed25519 SHA256:abc")
+  })
+})
+
 describe('net-engine join of a code-free link, against a stubbed service', () => {
   const KIND1 = ticket(1, ['tcp://192.168.1.5:7000'])
   function service(hostDevice?: string) {

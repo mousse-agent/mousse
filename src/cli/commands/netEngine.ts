@@ -646,7 +646,7 @@ async function sshAdd(
       wait
     )
     io.say(
-      `${host}'s SSH key is ${key.keyType} SHA256:${key.sha256}${key.inUserKnownHosts ? ' (the same key your ~/.ssh/known_hosts has)' : ''}`
+      `${host}'s SSH key is ${key.keyType} ${key.sha256}${key.inUserKnownHosts ? ' (the same key your ~/.ssh/known_hosts has)' : ''}`
     )
     if (!io.tty) invalid('ssh add needs a terminal to confirm the key the first time (no_tty).')
     const answer = await io.ask('Trust this key? [y/N] ')
