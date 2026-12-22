@@ -47,6 +47,7 @@ const bot = {
 }
 const pty = {
   list: async () => [],
+  create: vi.fn(async () => ({ ptyId: 'pty-new' })),
   isAlive: vi.fn(async () => true),
   kill: vi.fn(async () => {}),
   detach: vi.fn(async () => {}),
@@ -130,6 +131,29 @@ describe('the shared terminal view', () => {
     expect(pty.kill).toHaveBeenCalledTimes(1)
     expect(pty.kill).toHaveBeenCalledWith('pty-a', 't1')
     expect(undisposed()).toBe(0)
+  })
+
+  it.each([false, true])('keeps what an ended shell printed, in its tab, until Restart starts another (found running elsewhere: %s)', async (attached) => {
+    await mountPanel([{ id: 'a', ownerThreadId: null, ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: false, ...(attached ? { attached } : {}) }], 'a')
+    await flush()
+    await emit('pty-a', 'last words')
+    pty.isAlive.mockResolvedValue(false)
+    await exit('pty-a', PROJECT_SHELL_AGENT_ID)
+    await flush()
+    expect(xterms).toHaveLength(1)
+    expect(xterms[0]).toMatchObject({ written: ['last words'], disposed: false })
+    expect(xterms[0]!.wrapper!.style.display).toBe('block')
+    // What is typed now goes nowhere, and no shell starts by itself.
+    xterms[0]!.input!('x')
+    expect(pty.write).not.toHaveBeenCalled()
+    expect(pty.create).not.toHaveBeenCalled()
+
+    pty.isAlive.mockResolvedValue(true)
+    await act(async () => { host.querySelector<HTMLButtonElement>('.terminal-exited-overlay button')!.click() })
+    await flush()
+    expect(pty.create).toHaveBeenCalledTimes(1)
+    expect(xterms.map((x) => x.disposed)).toEqual([true, false])
+    expect(host.querySelector('.terminal-exited-overlay')).toBeNull()
   })
 
   it('starts a bot\'s shell at the size its tab is shown at', async () => {

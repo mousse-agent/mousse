@@ -7,8 +7,6 @@ import { threadForSend } from '../lib/executeQuickAction'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
 import {
-  clearStalePtyBinding,
-  resolveTerminalShellAction,
   terminalListNoticeFor,
   terminalNoticeFor,
   type TerminalNotice
@@ -197,9 +195,6 @@ export function ProjectTerminalPanel() {
     instancesRef.current.delete(ptyId)
   }, [])
 
-  const unmountRef = useRef(unmountTerminal)
-  unmountRef.current = unmountTerminal
-
   const fitTerminal = useCallback((ptyId: string, focus = true) => {
     if (!instancesRef.current.has(ptyId)) return
 
@@ -256,8 +251,9 @@ export function ProjectTerminalPanel() {
         resize: (cols, rows) => window.mousse.pty.resize(ptyId, cols, rows, threadId),
         outputSince: (afterSequence) => window.mousse.pty.outputSince(ptyId, afterSequence, threadId),
         onExit: () => {
-          useAppStore.getState().updateProjectTerminalTab(tabId, { ptyId: null, exited: true })
-          unmountRef.current(ptyId)
+          // What it printed stays on screen until the tab closes or starts another shell.
+          view.disconnect()
+          useAppStore.getState().updateProjectTerminalTab(tabId, { exited: true })
         }
       })
       if (shown) fitTerminal(ptyId, false)
@@ -287,7 +283,7 @@ export function ProjectTerminalPanel() {
           if (!tab.attached) await window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
           else void window.mousse.pty.detach(tab.ptyId, terminalRoute(tab)).catch(() => {})
           unmountTerminal(tab.ptyId)
-          updateProjectTerminalTab(tabId, clearStalePtyBinding(tab))
+          updateProjectTerminalTab(tabId, { ptyId: null, exited: false })
         }
 
         // A new chat runs where the composer says (a project, a worktree) only once that pick is applied, as the first
@@ -347,7 +343,7 @@ export function ProjectTerminalPanel() {
   /**
    * When opening/switching to a tab, detect stale PTY ids (main process restarted or
    * session died without an exit event reaching this renderer) and recreate safely.
-   * Genuine exits keep the overlay — no infinite auto-respawn.
+   * A tab whose shell ended keeps what it shows: only Restart shell starts another.
    */
   const reconcileTabSession = useCallback(
     async (tabId: string) => {
@@ -355,7 +351,7 @@ export function ProjectTerminalPanel() {
       if (spawningRef.current.has(tabId) || failedRef.current.has(tabId)) return
 
       const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
-      if (!tab || (!tab.cwd && !terminalCwd && !(tab.ownerThreadId && isQualifiedId(tab.ownerThreadId)))) return
+      if (!tab || tab.exited || (!tab.cwd && !terminalCwd && !(tab.ownerThreadId && isQualifiedId(tab.ownerThreadId)))) return
       if (tab.ownerThreadId !== activeThreadId && tab.ownerThreadId !== null) return
 
       let isAlive = false
@@ -367,8 +363,9 @@ export function ProjectTerminalPanel() {
           isAlive = false
           unanswered = true
         }
-        // The tab changed while the check ran (its terminal exited and was replaced): this reply is about a gone terminal.
-        if (useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)?.ptyId !== tab.ptyId) return
+        // The tab changed while the check ran (its terminal ended, or was replaced): this reply is about a gone terminal.
+        const now = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
+        if (!now || now.exited || now.ptyId !== tab.ptyId) return
       }
       // A terminal on another computer that did not answer (offline, a timeout), whether this window opened it or found
       // it there, keeps its tab and terminal: its stream is read again when the computer is back (`AttachedTerminals`),
@@ -379,29 +376,14 @@ export function ProjectTerminalPanel() {
       }
       // A terminal found running there that its computer says is gone ended there: it is not started again from here.
       if (tab.attached && tab.ptyId && !isAlive) {
-        unmountTerminal(tab.ptyId)
-        updateProjectTerminalTab(tabId, { ptyId: null, exited: true })
+        instancesRef.current.get(tab.ptyId)?.view.disconnect()
+        updateProjectTerminalTab(tabId, { exited: true })
         return
       }
-
-      const action = resolveTerminalShellAction({
-        ptyId: tab.ptyId,
-        exited: tab.exited,
-        isAlive
-      })
-
-      if (action === 'none' || action === 'show_exited') {
-        if (action === 'none' && tab.ptyId && !instancesRef.current.has(tab.ptyId)) {
-          mountTerminal(tab.id, tab.ptyId)
-        }
+      if (tab.ptyId && isAlive) {
+        if (!instancesRef.current.has(tab.ptyId)) mountTerminal(tab.id, tab.ptyId)
         return
       }
-
-      if (action === 'recreate' && tab.ptyId) {
-        unmountTerminal(tab.ptyId)
-        updateProjectTerminalTab(tabId, clearStalePtyBinding(tab))
-      }
-
       await spawnShellForTab(tabId)
     },
     [
@@ -409,7 +391,6 @@ export function ProjectTerminalPanel() {
       mainView,
       activeThreadId,
       mountTerminal,
-      unmountTerminal,
       updateProjectTerminalTab,
       spawnShellForTab
     ]
