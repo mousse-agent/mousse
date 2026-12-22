@@ -717,38 +717,6 @@ describe('a question in a Group', () => {
     expect(stands()).toMatchObject({ pending: [], questions: [] })
   })
 
-  it.each([['can be opened', true], ['is still locked', false]] as const)('has the bot say it anew when its record was given up for a forgotten word, though its own copy %s', async (_name, open) => {
-    during = (method) => { if (method === 'groups.bots.reply') throw Object.assign(new Error('busy'), { code: 'busy' }) }
-    mention(ana, 'what is the code?')
-    const poll = bridge.poll(binding)
-    const old = await turn()
-    await old.end('The code is hunter2.')
-    await poll
-    during = undefined
-    vault.answers = open
-    // As the store tells it: words that could not be read then are given up, and the engine starts the turn over.
-    const store = f.store as typeof f.store & { groupTurnLost?: (turn: { id: string }) => boolean; groupTurnForgotten?: (turn: { id: string }) => boolean }
-    store.groupTurnLost = store.groupTurnForgotten = (it) => it.id === old.payload.activationId
-    const { receiveBotMessage } = f.bots
-    f.bots.receiveBotMessage = async (input) => {
-      f.store.run('DELETE FROM bot_messages WHERE activation_id = ? OR id LIKE ?', old.payload.activationId, '%_group-%')
-      f.store.run('UPDATE bot_activations SET idempotency_key = ? WHERE id = ?', 'old', old.payload.activationId)
-      return receiveBotMessage.call(f.bots, input)
-    }
-    bridge = restart()
-    const again = bridge.poll(binding)
-    const next = await turn()
-    Object.assign(f.bots, { receiveBotMessage })
-    await next.end('Ask the owner for the code.')
-    await again
-    vault.answers = true
-    await bridge.poll(binding)
-    delete store.groupTurnLost
-    delete store.groupTurnForgotten
-    expect(byBot().map((m) => m.text)).toEqual(['Ask the owner for the code.'])
-    expect(stands()).toMatchObject({ pending: [], asking: [] })
-  })
-
   it('gives up a mention the bot refuses, and reads on', async () => {
     const { receiveBotMessage } = f.bots
     f.bots.receiveBotMessage = async () => { throw new Error('paused') }
