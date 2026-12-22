@@ -96,6 +96,34 @@ describe('what is handed over', () => {
     expect(await hand(third)).toBe(third)
   })
 
+  it('is renewed at the very moment its timer ends', async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    try {
+      put('a', 'openai', account(1, Date.now() + 40 * MINUTE))
+      const first = await hand()
+      vi.setSystemTime(first!.until!)
+      renew.mockImplementation(async () => put('a', 'openai', account(2, Date.now() + 60 * MINUTE)))
+      expect((await hand(first))!.until).toBeGreaterThan(Date.now())
+      expect(held.map((one) => one.value.access)).toEqual(['access-2'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('is the account the turn began with, also when they switch while it is renewed, and no other is renewed for it', async () => {
+    put('a', 'openai', account(1, Date.now() + MINUTE))
+    renew.mockImplementation(async () => {
+      put('a', 'openai', account(2, Date.now() + MINUTE), 0)
+      put('z', 'openai', account(9, Date.now() + 60 * MINUTE))
+    })
+    const first = await hand()
+    expect(first).toMatchObject({ row: 'a' })
+    expect(held.map((one) => one.value.access)).toEqual(['access-2'])
+    // Their OpenCode uses the other account now, so asking it would renew that one.
+    await hand(first)
+    expect(renew).toHaveBeenCalledOnce()
+  })
+
   it('is a key as it is, and nothing where they have no sign-in', async () => {
     put('b', 'elsewhere', { type: 'key', key: 'a-key' })
     expect(await hand(undefined, 'elsewhere')).toBeUndefined()

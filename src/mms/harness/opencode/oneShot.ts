@@ -204,21 +204,24 @@ export interface HandedSignIn {
  * copy. One the user has only in variables is in the server's environment already, and a key never ends: undefined then.
  *
  * That server never renews an account sign-in: it would retire the one the user has, and take the new one with it. So it
- * is always told that the sign-in lasts for a day. What is about to end is renewed by the user's own OpenCode, where it
- * always is (`renew`), and read again.
+ * is told that a sign-in which ends lasts for a day. What is about to end is renewed by the user's own OpenCode, where it
+ * always is (`renew`), and read again. It stays the account it began with. The user's OpenCode renews only the account it
+ * uses now: once the user has changed to another, the turn goes on with what it has while the provider lets it.
  */
 export async function handSignIn(client: OpencodeClient, database: string | undefined, integrationID: string, renew: () => Promise<void>, signal?: AbortSignal, before?: HandedSignIn): Promise<HandedSignIn | undefined> {
-  const read = () => readOpencodeSignIn(database, integrationID, before?.row)
-  let stored = await read()
+  let stored = await readOpencodeSignIn(database, integrationID, before?.row)
   if (!stored) return before
   if (stored.kind === 'key') {
     await client.request('POST', '/api/credential', { body: { integrationID, value: { type: 'key', key: stored.key } }, ...(signal ? { signal } : {}) })
     return undefined
   }
   const ends = (value: Record<string, unknown>) => (typeof value.expires === 'number' && value.expires > 0 ? value.expires : undefined)
-  if ((ends(stored.value) ?? Infinity) < Date.now() + RENEW_AHEAD_MS) {
-    await renew()
-    const now = await read()
+  // With some room, as the timer for a newer one ends right at the time.
+  if ((ends(stored.value) ?? Infinity) <= Date.now() + RENEW_AHEAD_MS + 5_000) {
+    const { id } = stored
+    const inUse = await readOpencodeSignIn(database, integrationID)
+    if (inUse?.kind === 'oauth' && inUse.id === id) await renew()
+    const now = await readOpencodeSignIn(database, integrationID, id)
     if (now?.kind === 'oauth') stored = now
   }
   const until = ends(stored.value)
