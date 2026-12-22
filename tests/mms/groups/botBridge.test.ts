@@ -341,19 +341,19 @@ describe('GroupBotBridge: mentions before the first read', () => {
   type Row = { channelId: string; memberId: string; mentions?: string[]; botId?: string }
   /**
    * The client with a Group behind it: the bot's feed starts at its first successful read, as the real client's does.
-   * `secret` is a channel the owner reads and the bot is not in.
+   * `secret` is a channel the owner reads and the bot is not in, unless it is added (`added`).
    */
   function group(capabilities = [...GROUP_BOT_METHODS, 'groups.info', 'groups.channels.info', 'groups.history', 'groups.messages.meta']) {
     const rows: (Row & { messageId: string; sequence: string; text: string })[] = []
     let start: number | undefined
-    const g = { botRefused: undefined as string | undefined, historyRefused: undefined as string | undefined, replies: [] as { channelId: string; text: string }[], read: [] as string[] }
+    const g = { botRefused: undefined as string | undefined, historyRefused: undefined as string | undefined, replies: [] as { channelId: string; text: string }[], read: [] as string[], added: false }
     const call = async (method: string, i: Record<string, string>) => {
-      const feed = rows.filter((r) => !r.botId && r.mentions?.includes(botId) && r.channelId !== secret)
+      const feed = rows.filter((r) => !r.botId && r.mentions?.includes(botId) && (g.added || r.channelId !== secret))
       switch (method) {
         case 'groups.info':
           return { channels: [{ channelId, isGeneral: true }, { channelId: secret, isGeneral: false }] }
         case 'groups.channels.info':
-          return { channelId: i.channelId, isGeneral: i.channelId === channelId, botIds: [] }
+          return { channelId: i.channelId, isGeneral: i.channelId === channelId, botIds: g.added && i.channelId === secret ? [botId] : [] }
         case 'groups.history': {
           g.read.push(i.channelId)
           if (g.historyRefused) throw Object.assign(new Error('history'), { code: g.historyRefused })
@@ -437,6 +437,25 @@ describe('GroupBotBridge: mentions before the first read', () => {
       expect(g.replies.map((r) => r.text)).toEqual(['answer to hello'])
     }
   )
+
+  it('answers in a channel it was added to after it was bound, before its first read worked', async () => {
+    const g = group()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(g.groups, turns(), store)
+    await bridge.note(binding)
+    g.botRefused = 'pass_required'
+    await expect(bridge.poll(binding)).rejects.toThrow('bot pass')
+    g.added = true
+    g.say('welcome', { ...at, channelId: secret })
+    g.say('in general', at)
+    g.botRefused = undefined
+    await bridge.poll(binding)
+    await bridge.poll(binding)
+    expect(g.replies).toEqual([
+      { channelId, text: 'answer to in general' },
+      { channelId: secret, text: 'answer to welcome' }
+    ])
+  })
 
   it('asks nobody again when the first catch-up is cut short', async () => {
     const g = group()

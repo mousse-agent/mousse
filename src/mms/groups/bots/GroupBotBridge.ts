@@ -285,12 +285,13 @@ export class GroupBotBridge {
     return heads
   }
 
-  /** People's mentions of the bot after `since`, oldest first in each channel. */
+  /** People's mentions of the bot after `since`, oldest first in each channel. One it joined since then is read from its start. */
   private async missed(binding: GroupBotBinding, since: Record<string, string>): Promise<Mentioned[]> {
     const { groupId, botId } = binding
     const found: Mentioned[] = []
-    for (const [channelId, head] of Object.entries(since)) {
-      const from = BigInt(head)
+    const { channels } = await this.groups.call('groups.info', { groupId })
+    for (const channelId of new Set([...Object.keys(since), ...channels.map((channel) => channel.channelId)])) {
+      const from = BigInt(since[channelId] ?? 0)
       const rows: Mentioned[] = []
       try {
         if (!(await this.inChannel(binding, channelId))) continue
