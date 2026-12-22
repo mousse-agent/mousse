@@ -155,7 +155,7 @@ export function devicesShown(access: BotDeviceAccess, listed: readonly string[] 
   return listed || access.mode === 'every_device' ? new Set(listed) : undefined
 }
 
-/** Whether `node`, one of the owner's other devices, may reach a bot with this choice (the device's own switch aside). */
+/** Whether `node`, one of the owner's other devices, may reach a bot with this choice (a block aside). */
 export function botDeviceAllowed(access: StoredBotDeviceAccess, node: string): boolean {
   switch (access.mode) {
     case 'all': return true
@@ -171,8 +171,6 @@ export interface BotDeviceChoice {
   node: string
   name: string
   kind: 'computer' | 'phone' | 'unknown'
-  /** Its bot level on this computer (Settings, Devices) is Off: it reaches no bot here, whatever is picked. */
-  botsOff?: true
   /**
    * The device that asked, from another computer: the bot always reaches it (a choice it sends keeps it), so its window
    * shows it as "This computer", locked on.
@@ -222,9 +220,9 @@ export interface BotForDevice {
   botId: string
   name: string
   look: BotLook
-  /** The device can use it now: its bot level here is not Off, and the bot's Devices include it. */
+  /** The device can use it now: it is not blocked, and the bot's Devices include it. */
   on: boolean
-  /** The bot is on every device of the owner's; with `on` false, this device was taken out or its bot level is Off. */
+  /** The bot is on every device of the owner's; with `on` false, this device was taken out or is blocked. */
   every?: true
 }
 export interface BotsForDeviceView {
@@ -241,10 +239,7 @@ export interface BotDeviceApi {
   /** Opens or closes the bot to offered messages (`BotDevicesView.offers`): this computer's window and command line only. */
   'bots.devices.offers': { params: { botId: string; open: boolean }; result: BotDevicesView }
   'bots.forDevice.get': { params: { node: string }; result: BotsForDeviceView }
-  /**
-   * Exactly `botIds` are on for the device from here on. With at least one, a device whose bot level is Off goes to Use
-   * in the same step; with none, its level stays as it is.
-   */
+  /** Exactly `botIds` are on for the device from here on. */
   'bots.forDevice.set': { params: { node: string; botIds: string[] }; result: BotsForDeviceView }
 }
 

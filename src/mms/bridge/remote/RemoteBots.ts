@@ -207,7 +207,8 @@ const imagePickOf = (value: unknown): boolean =>
   modelPickProblem(value, { client: true }) === undefined && (value as { effort?: unknown }).effort === undefined
 
 /**
- * Rule 5: a grant that would let the bot use threads with full access needs Full access here. Only the reason crosses
+ * Rule 5: a grant that would let the bot use threads with full access needs Full access here, as setting a bot up at all
+ * does (`botLevelOf`); checked again where it matters, whatever the level says. Only the reason crosses
  * the wire, and the device says it in its own words ("Allow this on <computer>.").
  */
 const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the computer.', { details: { reason: 'full_access_needed' } })
@@ -1203,7 +1204,7 @@ export function remoteBotMethods(options: {
     if (level === 'off')
       throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'bots_off' } })
     if (!botLevelReaches(level, name === 'use' ? 'use' : remoteBotLevel(name)))
-      throw new NetError('forbidden', 'This computer lets this device use its bots, not set them up.', {
+      throw new NetError('forbidden', 'This computer lets this device use its bots, not set them up. That needs Full control here.', {
         details: { reason: 'bots_full_needed' }
       })
   }

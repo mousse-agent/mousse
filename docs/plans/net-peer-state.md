@@ -41,7 +41,7 @@ These replace anything below, and in the older account design, that says otherwi
 - **D11. Pairing never asks about bots.**
   - Letting a device in asks one thing: its access. It starts with the bots whose owner chose "All my devices", and no others.
   - A bot says who may use it: only this computer (the start), all my devices (devices paired later too), or chosen devices. New bot asks it once, in one row.
-  - A device's card shows its bots as one row ("None", "2 of 5", "All"). It opens one list with a switch per bot, so sharing a bot never takes a visit to each bot's settings. Both places change the same list. A device has no bot level beside it that could say something else.
+  - A device's card shows its bots as one row ("None", "2 of 5", "All"). It opens one list with a switch per bot, so sharing a bot never takes a visit to each bot's settings. Both places change the same list. What a device may do with its bots follows its access: chat with them, or with Full control also set them up. There is no second setting that could say something else.
   - A private bot is in neither list.
 - **D12. There is one Remove.** It means "I don't want this device any more", and it happens in the app.
   - A device paired by hand: Remove ends it here and on the device. When other computers of this owner have it too, one tick, on from the start, names them: "Also from Studio PC and Laptop".

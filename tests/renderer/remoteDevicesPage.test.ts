@@ -43,8 +43,8 @@ const computer = (node: string, name: string, extra: Record<string, unknown> = {
   ({ node, name, caps: ['read', 'chat', 'write', 'settings'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: 'open', source: 'engine', computerStatus: ONLINE, ...extra })
 
 const row = (device: string, name: string, policy: RemoteDevice['policy'], extra: Partial<RemoteDevice> = {}): RemoteDevice =>
-  ({ device, name, kind: 'computer', direction: 'both', online: true, version: '0.1.5', platform: 'linux', policy, revision: `r-${JSON.stringify(policy).length}-${policy.bots}`, ...extra })
-const full = { blocked: false, ...accessPreset('full').fields }
+  ({ device, name, kind: 'computer', direction: 'both', online: true, version: '0.1.5', platform: 'linux', policy, revision: `r-${JSON.stringify(policy)}`, ...extra })
+const full = { blocked: false, ...accessPreset('full').fields, bots: 'full' as const }
 let view: RemoteDevicesView
 let pendingWrite: { params: Record<string, unknown>; resolve: (receipt: RemoteDevicesReceipt) => void; reject: (error: unknown) => void } | undefined
 
@@ -71,7 +71,7 @@ beforeEach(() => {
   view = {
     v: 1,
     level: 'full',
-    devices: [row('nod_pc', 'PC', full, { caller: true }), row('nod_laptop', 'Laptop', { ...full, bots: 'full' })],
+    devices: [row('nod_pc', 'PC', full, { caller: true }), row('nod_laptop', 'Laptop', full)],
     workOnThreads: { on: true, revision: 'w1' }
   }
   useRemoteDevicesStore.setState({ byNode: {} })
@@ -108,25 +108,23 @@ const pick = async (name: string) => {
   await click(document.querySelector('button[data-device-node="nod_laptop"]'))
 }
 
-const BOTS = 'Bots of Mac mini Laptop can use'
-
 describe('Settings → Devices of another computer', () => {
   it('checks a lost answer with the same request, and shows what is stored there now, not the old receipt', async () => {
     await pick('Mac mini')
-    await choose(BOTS, 'Use')
+    await choose('Access', 'Work on threads')
     const first = pendingWrite!
     await act(async () => first.reject(Object.assign(new Error('lost'), { code: 'outcome_uncertain' })))
     await flush()
     expect(document.body.textContent).toContain('May have happened')
-    // Meanwhile Mac mini's own page set Off; the check replays the first receipt, which said Use.
-    view = { ...view, devices: [view.devices[0]!, { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'off' }, revision: 'r-newer' }] }
+    // Meanwhile Mac mini's own page set View and chat; the check replays the first receipt, which said Work on threads.
+    view = { ...view, devices: [view.devices[0]!, { ...view.devices[1]!, policy: { ...full, ...accessPreset('view').fields }, revision: 'r-newer' }] }
     await click(button('Check'))
     expect(pendingWrite!.params.clientRequestId).toBe(first.params.clientRequestId)
-    const replayed = { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'use' as const }, revision: 'r-old' }
+    const replayed = { ...view.devices[1]!, policy: { ...full, ...accessPreset('work').fields }, revision: 'r-old' }
     await act(async () => pendingWrite!.resolve({ applied: true, device: replayed }))
     await flush()
     expect(document.body.textContent).not.toContain('May have happened')
-    expect(select(BOTS)?.textContent).toBe('None')
+    expect(select('Access')?.textContent).toBe('View and chat')
   })
 
   it("asks before lowering this computer's own access there, and sends nothing on Cancel", async () => {

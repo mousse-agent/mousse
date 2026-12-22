@@ -745,7 +745,7 @@ describe('BotRouter.transfer orchestration', () => {
     })
     expect(router.allComputers(guiCtx)).toEqual([
       { id: NODE_B, name: 'Laptop' },
-      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full bot access on Studio.' }
+      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full control on Studio.' }
     ])
 
     // One lost reply: asking again finds the committed bot, and the move finishes with one copy.

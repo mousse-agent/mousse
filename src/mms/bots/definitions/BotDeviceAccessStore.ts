@@ -279,6 +279,11 @@ export class BotDeviceAccessStore {
     else this.write(this.fileLike(state, bots))
   }
 
+  /** Takes a device out of every bot's choice (`setForDevice` with none on). */
+  leaveOut(node: string): void {
+    this.setForDevice(node, [...this.read().bots.keys()], new Set())
+  }
+
   /**
    * Takes devices that are no longer on the account out of every bot's choice (`present` says which are). A device removed
    * from the account and added again starts as a new one. Nothing is written when nothing changes, nor

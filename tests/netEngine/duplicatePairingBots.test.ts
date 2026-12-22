@@ -42,8 +42,8 @@ describe('bot access with duplicate pairings for one computer', () => {
     expect(owner.mms.netEngine.deviceKey(stale.localId)).toMatch(/^cmp_/)
     expect(owner.mms.netEngine.deviceKey(stale.localId)).toBe(owner.mms.netEngine.deviceKey(working.localId))
 
-    owner.mms.net.runtime().policy.set(working.localId, { bots: 'full', maxPermissionMode: 'full', blocked: false })
-    owner.mms.net.runtime().policy.set(stale.localId, { bots: 'full', maxPermissionMode: 'full', blocked: false })
+    owner.mms.net.runtime().policy.set(working.localId, { maxPermissionMode: 'full', blocked: false })
+    owner.mms.net.runtime().policy.set(stale.localId, { maxPermissionMode: 'full', blocked: false })
     owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [working.localId] })
 
     // Blocking the stale duplicate must not wipe the device key or keep resolving to the blocked row.
@@ -66,7 +66,7 @@ describe('bot access with duplicate pairings for one computer', () => {
     expect(stored()).toEqual({ mode: 'chosen', nodes: [] })
   }, 120_000)
 
-  it('a pairing with bots on reaches the bot while another with the same device has bots off', async ({ onTestFinished }) => {
+  it('a device kept from bots by an earlier version on one of its two pairings keeps the bots it used on the other', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     const endpoint = '2'.repeat(64)
@@ -89,14 +89,19 @@ describe('bot access with duplicate pairings for one computer', () => {
       source: 'account',
       computerBinding: 'a'.repeat(64)
     })
-    owner.mms.net.runtime().policy.set(manual.localId, { bots: 'full', maxPermissionMode: 'full', blocked: false })
-    owner.mms.net.runtime().policy.set(auto.localId, { bots: 'off', maxPermissionMode: 'accept_edits', blocked: false })
-    owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [manual.localId] })
-
-    const key = owner.mms.netEngine.deviceKey(manual.localId)
-    expect(key).toMatch(/^cmp_/)
-    expect(owner.mms.botReach!.canReach(botId, manual.localId)).toBe(true)
+    owner.mms.net.runtime().policy.set(manual.localId, { maxPermissionMode: 'full', blocked: false })
+    owner.mms.net.runtime().policy.set(auto.localId, { maxPermissionMode: 'accept_edits', blocked: false })
+    // The earlier version's own switch for bots, off on the second pairing.
+    owner.mms.net.runtime().db.database.prepare("UPDATE net_node_policy SET bots='off' WHERE node=?").run(auto.localId)
     expect(owner.mms.botReach!.canReach(botId, auto.localId)).toBe(false)
+    owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [manual.localId] })
+    // The pairings are looked at again whenever one changes.
+    await owner.dispatch('bridge.nickname', { node: manual.localId, name: 'Agi' }, true)
+
+    // One device, one answer: it was using the bot.
+    await vi.waitFor(() => expect(owner.mms.net.runtime().policy.botsOff()).toEqual([]))
+    expect(owner.mms.botReach!.canReach(botId, manual.localId)).toBe(true)
+    expect(owner.mms.botReach!.canReach(botId, auto.localId)).toBe(true)
   }, 120_000)
 
   it('a device taken out of a bot on every device stays out over every pairing with it, a later one too', async ({ onTestFinished }) => {
@@ -109,7 +114,6 @@ describe('bot access with duplicate pairings for one computer', () => {
     const [out, kept] = [await make('Out'), await make('Kept')]
     const pair = (grant: string) => owner.mms.netEngine.pair({ endpoint, fingerprint: endpoint.slice(0, 8), grant, name: 'agibook', state: 'connected' }).localId
     const first = pair('9701')
-    owner.mms.net.runtime().policy.set(first, { bots: 'off' })
     await owner.dispatch('bots.forDevice.set', { node: first, botIds: [kept] }, true)
     const second = pair('9702')
     const reaches = () => [first, second].map((node) => [owner.mms.botReach!.canReach(out, node), owner.mms.botReach!.canReach(kept, node)])
@@ -179,8 +183,8 @@ describe('bot access with duplicate pairings for one computer', () => {
     expect(key).toMatch(/^cmp_/)
     expect(owner.mms.netEngine.deviceKey(auto.localId)).toBe(key)
 
-    owner.mms.net.runtime().policy.set(manual.localId, { bots: 'full', maxPermissionMode: 'full', blocked: false })
-    owner.mms.net.runtime().policy.set(auto.localId, { bots: 'off', maxPermissionMode: 'accept_edits', blocked: false })
+    owner.mms.net.runtime().policy.set(manual.localId, { maxPermissionMode: 'full', blocked: false })
+    owner.mms.net.runtime().policy.set(auto.localId, { maxPermissionMode: 'accept_edits', blocked: false })
     owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [manual.localId] })
 
     await owner.mms.netEngine.setAutomaticComputers(false)

@@ -162,8 +162,8 @@ it('a phone left out of a bot\'s list finds no such bot, a phone switched off fi
 
   // About → Devices: only the owner's phone.
   o.services.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [mine.node] })
-  // At Full bot access, so even a Full row (renaming) answers as for a bot that is not there.
-  await o.net.request('bridge.policy', { node: sisters.node, bots: 'full' })
+  // With Full access here, so even a Full row (renaming) answers as for a bot that is not there.
+  await o.net.request('bridge.policy', { node: sisters.node, maxPermissionMode: 'full' })
   const before = reached.length
   for (const [method, params] of [
     ['bots.get', { botId: bot.id }],
@@ -177,11 +177,11 @@ it('a phone left out of a bot\'s list finds no such bot, a phone switched off fi
   expect(reached.length).toBe(before)
   expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { name: 'Server keeper' } } })
 
-  // Settings → Devices → Bots on this computer, Off for the owner's own phone: it reaches no bot either. At Use it
-  // reads the bot again, but may not rename it.
-  await o.net.request('bridge.policy', { node: mine.node, bots: 'off' })
-  expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })
-  await o.net.request('bridge.policy', { node: mine.node, bots: 'use' })
+  // The owner's own phone turned off here: it reaches no bot either. On again, below Full access, it reads the bot, but
+  // may not rename it.
+  await o.net.request('bridge.policy', { node: mine.node, blocked: true })
+  expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ code: 'forbidden' })
+  await o.net.request('bridge.policy', { node: mine.node, blocked: false, maxPermissionMode: 'accept_edits' })
   expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id } } })
   expect(await mine.answer('bots.update', { botId: bot.id, name: 'Mine now' })).toMatchObject({ code: 'forbidden', details: { reason: 'bots_full_needed' } })
 

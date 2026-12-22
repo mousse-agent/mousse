@@ -1,7 +1,6 @@
 import { isIP } from 'node:net'
 import {
   isAgentReach,
-  isBotLevel,
   NET_LOCAL_CAPABILITY,
   NET_LOCAL_METHODS,
   type NetLocalMethod
@@ -95,7 +94,7 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'bridge.nicknames': [],
   'bridge.setCaps': ['node', 'caps'],
   'bridge.setKind': ['node', 'kind'],
-  'bridge.policy': ['node', 'blocked', 'maxPermissionMode', 'terminal', 'editor', 'bots', 'agentReach', 'work'],
+  'bridge.policy': ['node', 'blocked', 'maxPermissionMode', 'terminal', 'editor', 'agentReach', 'work'],
   'bridge.connect': ['node'],
   'bridge.disconnect': ['node'],
   'bridge.allow': ['node'],
@@ -248,7 +247,6 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       params.maxPermissionMode === undefined &&
       params.terminal === undefined &&
       params.editor === undefined &&
-      params.bots === undefined &&
       params.agentReach === undefined &&
       params.work === undefined
     )
@@ -261,8 +259,6 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       throw new DomainRpcError('invalid_params', 'terminal must be boolean')
     if (params.editor !== undefined && typeof params.editor !== 'boolean')
       throw new DomainRpcError('invalid_params', 'editor must be boolean')
-    if (params.bots !== undefined && !isBotLevel(params.bots))
-      throw new DomainRpcError('invalid_params', 'bots must be off, use or full')
     if (params.maxPermissionMode !== undefined && !isPermissionMode(params.maxPermissionMode))
       throw new DomainRpcError('invalid_params', 'Unknown permission mode')
     if (params.agentReach !== undefined && !isAgentReach(params.agentReach))

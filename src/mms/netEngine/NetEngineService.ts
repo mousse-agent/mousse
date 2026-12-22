@@ -2933,10 +2933,9 @@ export class NetEngineService implements EngineDirectoryPort {
       told: (node, ended) => access.told(node, ended),
       // The access the owner picked in Allow, saved under the id its row takes before its grant exists.
       applyAccess: (node, access: AccessPresetFields, returning) => {
-        // A computer blocked when it comes back stays so, with the settings it had; one at bots Off keeps that alone.
-        const kept = rt.policy.saved(node)
-        if (returning && kept.blocked) return
-        rt.policy.set(node, returning && kept.bots === 'off' ? { ...access, bots: 'off' } : access)
+        // A computer blocked when it comes back stays so, with the settings it had.
+        if (returning && rt.policy.isBlocked(node)) return
+        rt.policy.set(node, access)
       },
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
       // A Mousse ID computer is the account's too, but Remove keeps it out here (`keptOut`).
@@ -2947,7 +2946,6 @@ export class NetEngineService implements EngineDirectoryPort {
       automaticComputers: () => this.automaticComputers(),
       copyAccess: (from, to) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
-        const current = peers.get(to)
         // A pairing blocked here keeps its settings with its block; only its own switch changes them.
         if (saved && !rt.policy.saved(to).blocked)
           rt.policy.set(to, {
@@ -2956,9 +2954,6 @@ export class NetEngineService implements EngineDirectoryPort {
             editor: saved.editor,
             maxPermissionMode: saved.maxPermissionMode,
             agentReach: saved.agentReach,
-            // Bots picked for the pairing stay as they are, unless the level it takes on is a blocked one's: that one's
-            // settings come whole, so the block's end gives back what the owner had set.
-            bots: current?.botsPicked && !saved.blocked ? rt.policy.saved(to).bots : saved.bots,
             // Blocked while it waited: the pairing it joins is, with those settings.
             ...(saved.blocked ? { blocked: true } : {})
           })

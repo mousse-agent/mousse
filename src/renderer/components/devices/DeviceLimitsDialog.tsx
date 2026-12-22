@@ -71,7 +71,7 @@ export function DeviceLimitsDialog({ node, name, policy, onClose, onDone, place,
       <div className="devices-dialog" data-mousse-guarded="">
         <p className="settings-muted">{place ? `These apply on ${place} only.` : `These apply here only. ${name} keeps its own limits for what this computer may do there.`}</p>
         {work !== undefined && <div className="devices-field">
-          <span title={`Off, ${name} reads threads here, and can't start, send to, change or stop threads, or see files or Git. Its bot level is separate.`}>Work on threads from this device</span>
+          <span title={`Off, ${name} reads threads here, and can't start, send to, change or stop threads, or see files or Git.`}>Work on threads from this device</span>
           <Switch checked={work} label={`Work on threads from ${name}`} disabled={busy} onChange={setWork} />
         </div>}
         <label className="devices-field">

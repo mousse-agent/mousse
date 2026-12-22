@@ -30,9 +30,6 @@ function EveryDeviceSwitch({ name, on, without = [], onChange }: { name: string;
 /** What the offered messages switch lets in (`BotDevicesView.offers`). */
 const OFFERS_TIP = "A bot you chat with from here can offer this bot a message, which you send yourself. Bots on computers this bot isn't shared with can also answer its messages, and you can reach it by typing @its name in their chats. Text only. Off stops all of it."
 
-/** Why a device reaches no bot here whatever is ticked: its own switch for bots is off (Settings, Devices). */
-const botsOffTip = (device: BotDeviceChoice) => `Bots are Off for ${device.name} in Settings, Devices, so it reaches none of them.`
-
 /** A device that always reaches the bot: its switch is on and can't be turned off. */
 function LockedDevice({ label, name, testId }: { label: string; name: string; testId: string }) {
   return <div className="bot-about-row bot-device-pick" data-testid={testId}>
@@ -43,8 +40,8 @@ function LockedDevice({ label, name, testId }: { label: string; name: string; te
 
 /**
  * The switch for every device, then, while it is off, one per other device of the owner's, after this computer, which is
- * always on: New bot's Devices step and About → Devices. With no other device yet there is only the first. A device whose own switch for bots is off (Settings, Devices) reaches no bot here whatever is picked,
- * and says so. `home`: the bot lives on that other computer, listed first; this computer, which set it up from here
+ * always on: New bot's Devices step and About → Devices. With no other device yet there is only the first.
+ * `home`: the bot lives on that other computer, listed first; this computer, which set it up from here
  * (`caller` in that computer's list), always reaches it too.
  */
 export function BotDeviceSwitches({ name, devices, every, without, onEvery, chosen, onTick, home }: {
@@ -67,10 +64,7 @@ export function BotDeviceSwitches({ name, devices, every, without, onEvery, chos
     <LockedDevice label="This computer" name={name} testId="bot-device-here" />
     {others.map((device) => (
       <div className="bot-about-row bot-device-pick" key={device.node} data-testid="bot-about-device">
-        <span title={device.botsOff ? botsOffTip(device) : undefined}>
-          {device.name}
-          {device.botsOff && <small className="bot-about-next">Bots off for this device</small>}
-        </span>
+        <span>{device.name}</span>
         <Switch label={`${device.name} reaches ${name}`} checked={chosen.includes(device.node)} onChange={(on) => onTick(device.node, on)} />
       </div>
     ))}
@@ -134,7 +128,7 @@ export function BotDevicesRow({ botId, name, reach, home }: { botId: string; nam
   const every = access.mode === 'every_device'
   const chosen = access.mode === 'chosen' ? access.nodes : []
   // Turned off, the devices that reach the bot now keep it, each on its own switch.
-  const setEvery = (on: boolean) => void save(on ? { mode: 'every_device' } : accessOf(view.devices.filter((device) => !device.botsOff && botDeviceAllowed(access, device.node)).map((device) => device.node)))
+  const setEvery = (on: boolean) => void save(on ? { mode: 'every_device' } : accessOf(view.devices.filter((device) => botDeviceAllowed(access, device.node)).map((device) => device.node)))
   const tick = (node: string, on: boolean) => void save(accessOf(on ? [...chosen, node] : chosen.filter((id) => id !== node)))
   const tip = view.unreadable ? 'What was saved could not be read, so only this computer reaches this bot until you pick again.' : BOT_DEVICES_TIP
   return <>

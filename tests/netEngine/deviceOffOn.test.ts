@@ -35,7 +35,7 @@ describe('a device turned off and on again', () => {
         look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `switch-${name}`,
         access: { mode: name === 'Five' ? 'every_device' : 'this_computer' }
       })).bot.id)
-    const custom = { maxPermissionMode: 'full', terminal: true, editor: true, work: true, agentReach: 'launched', bots: 'full' }
+    const custom = { maxPermissionMode: 'full', terminal: true, editor: true, work: true, agentReach: 'launched' }
     await owner.dispatch('bridge.policy', { node, ...custom }, true)
     // Two of five, and left out of the one on every device.
     await owner.dispatch('bots.forDevice.set', { node, botIds: [bots[1], bots[3]] }, true)
@@ -81,7 +81,7 @@ describe('a device turned off and on again', () => {
     }
     await refusesAll()
     // Only the block is saved: the page still knows what it had.
-    expect(owner.mms.net.runtime().policy.saved(node)).toEqual({ ...before.stored, blocked: true })
+    expect(owner.mms.net.runtime().policy.saved(node)).toEqual({ ...before.stored, blocked: true, bots: 'off' })
     await fabric.restartEngine(owner)
     await refusesAll()
 

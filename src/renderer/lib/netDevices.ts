@@ -319,7 +319,7 @@ export type DeviceAccess = Pick<BridgeAccessMine, 'threads' | 'work' | 'terminal
   /** Which threads its agents may change; a person's own calls are not limited by it. */
   agentReach?: AgentReach
 }
-/** A device's bot level, as the tooltip names it. */
+/** What a device may do with bots (`botLevelOf`), as the tooltip names it. */
 const BOT_LEVEL_WORDS: Record<BotLevel, string> = { off: 'off', use: 'use (chat, answers, reading)', full: 'full' }
 /** Which threads a device's agents may change, as Limits names it. */
 const AGENT_REACH_WORDS: Record<AgentReach, string> = { none: 'none', launched: 'only threads they started', all: 'all threads' }

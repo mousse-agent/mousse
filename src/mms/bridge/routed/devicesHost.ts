@@ -1,6 +1,6 @@
 import type { NodeId } from '../../../shared/net'
 import { NetError } from '../../../shared/net/errors'
-import { isAgentReach, isBotLevel, type BridgeNodePolicy } from '../../../shared/net/local'
+import { isAgentReach, type BridgeNodePolicy } from '../../../shared/net/local'
 import type { NetEngineDevice } from '../../../shared/netEngine/local'
 import { isPermissionMode } from '../../../shared/permissionMode'
 import {
@@ -273,7 +273,6 @@ function parseChange(value: unknown): RemoteDevicePolicyChange {
   if (fields.maxPermissionMode !== undefined && !isPermissionMode(fields.maxPermissionMode)) throw bad('maxPermissionMode')
   for (const key of ['terminal', 'editor', 'work'] as const)
     if (fields[key] !== undefined && typeof fields[key] !== 'boolean') throw bad(key)
-  if (fields.bots !== undefined && !isBotLevel(fields.bots)) throw bad('bots')
   if (fields.agentReach !== undefined && !isAgentReach(fields.agentReach)) throw bad('agentReach')
   return fields as RemoteDevicePolicyChange
 }

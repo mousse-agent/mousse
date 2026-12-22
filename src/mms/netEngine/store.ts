@@ -102,7 +102,7 @@ export interface EnginePeerRow {
   deviceKind?: 'phone'
   /**
    * The owner picked this phone's bots here (`bots.forDevice.set`), so they know it for a phone, whatever it says of
-   * itself, and its bot level is theirs: letting it in again keeps it. Blocking it takes this away.
+   * itself. Blocking it takes this away.
    */
   botsPicked?: true
   state: EnginePeerState
@@ -819,14 +819,6 @@ export class DeviceRegistry {
       saved = this.add(row, options.reservedFor)
       if (previous && DeviceRegistry.deviceKey(previous) === DeviceRegistry.deviceKey(saved) && previous.deviceKind) {
         saved = this.update(saved.localId, { deviceKind: previous.deviceKind, ...(previous.botsPicked ? { botsPicked: true as const } : {}) })!
-        const policy = this.db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'").get()
-        if (policy) {
-          this.db.database.prepare(
-            `INSERT INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at)
-               SELECT ?,0,'accept_edits',0,0,bots,'launched',1,created_at FROM net_node_policy WHERE node=?
-             ON CONFLICT(node) DO UPDATE SET bots=excluded.bots`
-          ).run(saved.localId, previous.localId)
-        }
       }
     })
     return saved
@@ -1205,17 +1197,16 @@ export class DeviceRegistry {
   prune(localId: NodeId): void {
     this.db.transaction(() => {
       this.db.charge(16)
-      // Opt-out, a changed binding, signing out and loss of a grant retire the link, not the owner's Block, nor a
-      // computer's bots Off. Move only such a policy to a fresh id in this transaction, kept for the device itself: back
-      // through the account it is still blocked, with the settings it had. A computer at bots Off alone starts over in
-      // every other field. A pairing a newer one took the place of keeps nothing: that one has what it is to have.
+      // Opt-out, a changed binding, signing out and loss of a grant retire the link, not the owner's Block. Move only
+      // such a policy to a fresh id in this transaction, kept for the device itself: back through the account it is
+      // still blocked, with the settings it had. A pairing a newer one took the place of keeps nothing: that one has what it is to have.
       const pruned = this.get(localId)
       const row = pruned?.state === 'replaced' ? undefined : pruned
       // A computer's, or a hand-made pairing's the account's grant stands in for; else an account phone's.
       const computer = !!row && !!(row.computerBinding || row.accountGrant)
       const key = !row ? undefined : computer ? computerReservation(row.endpoint) : row.source === 'account' ? accountReservation(row.endpoint) : undefined
-      const kept = key && this.db.database.prepare('SELECT blocked,bots FROM net_node_policy WHERE node=?').get(localId)
-      if (key && kept && (Number(kept.blocked) === 1 || (computer && kept.bots === 'off'))) {
+      const kept = key && this.db.database.prepare('SELECT blocked FROM net_node_policy WHERE node=?').get(localId)
+      if (key && kept && Number(kept.blocked) === 1) {
         const pending = this.pendingAccess(key)
         this.db.charge(2)
         this.db.database.prepare('DELETE FROM net_node_policy WHERE node=?').run(pending)

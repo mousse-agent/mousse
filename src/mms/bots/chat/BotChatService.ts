@@ -2003,7 +2003,7 @@ export class BotChatService {
         if (!other.online) return { id: other.node, name: other.name, offline: true, unavailable: `${other.name} is offline.` }
         if (purpose === 'new') return { id: other.node, name: other.name, unavailable: 'A bot runs on the computer that holds it.' }
         if (other.fullBotAccess) return { id: other.node, name: other.name }
-        return { id: other.node, name: other.name, unavailable: `Needs Full bot access on ${other.name}.` }
+        return { id: other.node, name: other.name, unavailable: `Needs Full control on ${other.name}.` }
       })
     ]
   }

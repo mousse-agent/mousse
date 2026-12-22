@@ -50,7 +50,7 @@ describe('Settings → Devices of another computer', () => {
     expect((await read()).level).toBe('read')
     const before = stored()
     const row = await callerRow()
-    const refused = await t.refused(write('devices.policy', { device: row.device, change: { bots: 'off' }, revision: row.revision }))
+    const refused = await t.refused(write('devices.policy', { device: row.device, change: { terminal: false }, revision: row.revision }))
     expect(JSON.stringify(refused)).toContain('full_control_needed')
     const blocked = await t.refused(write('devices.workOnThreads', { enabled: false, revision: (await read()).workOnThreads.revision, confirmed: true }))
     expect(JSON.stringify(blocked)).toContain('full_control_needed')
@@ -83,14 +83,15 @@ describe('Settings → Devices of another computer', () => {
   }, 60_000)
 
   it('refuses a change made against an older revision, with the row as it is now', async () => {
+    await level('work')
     const row = await callerRow()
     // Changed on the owner meanwhile.
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'off' })
-    const refused = await t.refused(write('devices.policy', { device: row.device, change: { bots: 'full' }, revision: row.revision }))
+    await level('full')
+    const refused = await t.refused(write('devices.policy', { device: row.device, change: { agentReach: 'all' }, revision: row.revision }))
     expect(refused.code).toBe('changed_there')
-    expect(stored().bots).toBe('off')
+    expect(stored()).toMatchObject(accessPreset('full').fields)
     // Read again, the page shows what is stored there now.
-    expect((await callerRow()).policy.bots).toBe('off')
+    expect((await callerRow()).policy).toMatchObject(accessPreset('full').fields)
   }, 60_000)
 
   it("refuses an agent's call: the rows take no agent mark", () => {
@@ -98,7 +99,7 @@ describe('Settings → Devices of another computer', () => {
     expect(() =>
       method.validate!({
         device: t.callerNode,
-        change: { bots: 'off' },
+        change: { terminal: false },
         revision: 'x',
         [ROUTED_AGENT_KEY]: { thread: 't', run: 'r', title: 'Agent', hops: 1, mode: 'full' }
       })

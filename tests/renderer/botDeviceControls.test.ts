@@ -42,7 +42,7 @@ describe('About → Devices', () => {
       access: { mode: 'this_computer' },
       devices: [
         { node: 'nod_pocket', name: 'Pocket', kind: 'phone' },
-        { node: 'nod_tablet', name: 'Tablet', kind: 'computer', botsOff: true }
+        { node: 'nod_tablet', name: 'Tablet', kind: 'computer' }
       ]
     }
     installPreload(fake)
@@ -83,9 +83,9 @@ describe('About → Devices', () => {
     expect(ticks()).toEqual([])
     expect(host.querySelector('[data-testid="bot-device-every"]')?.textContent).toContain('not Spare')
     await click(every())
-    // Tablet's bots are Off and Spare was taken out: neither is turned on by this.
-    expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'chosen', nodes: ['nod_pocket', 'nod_laptop'] }])
-    expect(ticks()).toEqual(['true', 'false', 'true', 'false'])
+    // Spare was taken out: it is not turned on by this.
+    expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'chosen', nodes: ['nod_pocket', 'nod_tablet', 'nod_laptop'] }])
+    expect(ticks()).toEqual(['true', 'true', 'true', 'false'])
     await click(every())
     expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'every_device' }])
   })

@@ -17,8 +17,8 @@ afterEach(unmount)
 
 const page = () => mount(createElement(EngineDevicesSection))
 const pill = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('button[data-device-node]')].find((item) => text(item) === name)
-/** What a yes gives: the preset's fields, and the bots picked for it later. Never full bot control. */
-const given = (preset: 'view' | 'work' | 'full') => ({ ...accessPreset(preset).fields, bots: 'use' })
+/** What a yes gives: the preset's fields. Its bots are picked later. */
+const given = (preset: 'view' | 'work' | 'full') => ({ ...accessPreset(preset).fields })
 
 const invite: NetEngineInvite = { invitation: 'inv-link', kind: 'link', way: 'lan', expiresAt: soon() }
 const asking = (request: string, name: string, id: string, extra: Partial<NetEngineApproval> = {}): NetEngineApproval =>

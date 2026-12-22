@@ -1354,7 +1354,6 @@ export class NetService {
         : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
       ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
       ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
-      ...(params.bots === undefined ? {} : { bots: params.bots as BotLevel }),
       ...(params.work === undefined ? {} : { work: params.work as boolean }),
       ...(params.agentReach === undefined
         ? {}
@@ -2618,7 +2617,7 @@ export class NetService {
    * `bridge.access.mine`: what this computer lets `caller` do here now. Each answer is a real call's checks, run through
    * the dispatcher's own authorization (the grant, connected here, the block, "Let my other computers work here", the
    * per-device switches) without running anything, plus the checks a method makes in its handler: an editor
-   * connection's (`deviceRefusal`) and the bots' (the device's bot level, which `remoteBotMethods` checks).
+   * connection's (`deviceRefusal`) and the bots' (`botLevelOf`, which `remoteBotMethods` checks).
    */
   private accessMine(caller: RpcCaller): BridgeAccessMine {
     const rt = this.requireEnrolled(),

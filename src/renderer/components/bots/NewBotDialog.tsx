@@ -170,7 +170,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   // Create bot goes to the computer picked only once it is online and its own models were read since.
   const homeReady = reachable && readFrom === here
   const homeNote = homeReady ? null
-    : node && !target ? `${home} no longer gives this computer Full bot access. Pick another computer to create the bot.`
+    : node && !target ? `${home} no longer gives this computer Full control. Pick another computer to create the bot.`
       : target?.offline ? `${home} is offline. Create bot waits until it’s back, or pick another computer.`
         : unanswered === here ? (node ? `${home} didn’t answer. Create bot waits until it does, or pick another computer.` : 'This computer’s models couldn’t be read. Create bot waits until they are.') : null
   const pickHome = (next: string | null) => {
@@ -309,7 +309,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
           {(livesOn.length > 0 || node) && <div className="bot-new-row">
             <span title="The computer that keeps the bot and does its work">Lives on</span>
             <Select ariaLabel="Computer the new bot lives on" size="small" value={node ?? ''} disabled={busy} onChange={(value) => pickHome(value || null)}
-              title="Other computers show here where this computer has Full bot access"
+              title="Other computers show here where this computer has Full control"
               options={[{ value: '', label: 'This computer' }, ...livesOn.map((computer) => ({ value: computer.node, label: computer.offline ? `${computer.name} · offline` : computer.name, ...(computer.offline ? { disabled: true } : {}) })),
                 // The computer picked stays shown when it leaves the list.
                 ...(node && !target ? [{ value: node, label: `${home} · no access`, disabled: true }] : [])]} />

@@ -90,7 +90,7 @@ describe('bot streams over an engine pairing', () => {
     return { stream, seen, deltas, received, close: () => { offDeltas(); subscription.close() } }
   }
 
-  it('reads the bots feed and a bot\'s chat with thread sharing off, and loses both when its bot level goes to Off', async () => {
+  it('reads the bots feed and a bot\'s chat with thread sharing off, and loses both the chat and its row when taken off the bot', async () => {
     const caller = callers.off
     const feed = await open(caller, 'bridge.bots.open', {})
     const chat = await open(caller, 'bridge.bot.open', { botId })
@@ -105,9 +105,10 @@ describe('bot streams over an engine pairing', () => {
     owner.mms.personalBots!.events.emit('activity', { botId, activationId: 'act_engine', chip })
     await vi.waitFor(() => expect(chat.deltas).toContainEqual({ type: 'bots.activity', data: { botId, activationId: 'act_engine', chip } }), { timeout: 20_000 })
 
-    await owner.dispatch('bridge.policy', { node: caller.onOwner, bots: 'off' }, true)
+    await owner.dispatch('bots.forDevice.set', { node: caller.onOwner, botIds: [] }, true)
     await vi.waitFor(() => expect(chat.seen.error).toBe('forbidden'), { timeout: 20_000 })
-    await vi.waitFor(() => expect(feed.seen.error).toBe('forbidden'), { timeout: 20_000 })
+    await vi.waitFor(() => expect(feed.received().bots).toEqual([]), { timeout: 20_000 })
+    expect(feed.seen.error).toBeUndefined()
     feed.close()
     chat.close()
   }, 120_000)

@@ -19,7 +19,7 @@ import { NODE_CAPABILITIES, type NodeCapability } from '../../shared/net/capabil
 import { NET_ERRORS, isNetErrorCode, type NetErrorCode } from '../../shared/net/errors'
 import { isId } from '../../shared/net/ids'
 import { isJoinVia } from '../../shared/net/via'
-import { isAgentReach, isBotLevel } from '../../shared/net/local'
+import { isAgentReach } from '../../shared/net/local'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { NET_HELP, BRIDGE_HELP } from '../help'
 
@@ -237,9 +237,7 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
     'bridge.setCaps': ['caps'],
     'bridge.setKind': [],
     'bridge.policy':
-      args.subcommand === 'limits'
-        ? ['max-mode', 'terminal', 'editor', 'bots', 'agent-reach', 'work']
-        : [],
+      args.subcommand === 'limits' ? ['max-mode', 'terminal', 'editor', 'agent-reach', 'work'] : [],
     'bridge.connect': [],
     'bridge.disconnect': [],
     'bridge.allow': [],
@@ -488,19 +486,17 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
       const mode = stringFlag(args, 'max-mode'),
         terminal = stringFlag(args, 'terminal'),
         editor = stringFlag(args, 'editor'),
-        bots = stringFlag(args, 'bots'),
         reach = stringFlag(args, 'agent-reach'),
         work = stringFlag(args, 'work')
       if (
         mode === undefined &&
         terminal === undefined &&
         editor === undefined &&
-        bots === undefined &&
         reach === undefined &&
         work === undefined
       )
         invalid(
-          'bridge limits requires --max-mode ask|accept_edits|auto|full, --terminal on|off, --editor on|off, --bots off|use|full, --agent-reach none|launched|all and/or --work on|off.'
+          'bridge limits requires --max-mode ask|accept_edits|auto|full, --terminal on|off, --editor on|off, --agent-reach none|launched|all and/or --work on|off.'
         )
       if (mode !== undefined) {
         if (!isPermissionMode(mode)) invalid('--max-mode requires ask, accept_edits, auto or full.')
@@ -513,10 +509,6 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
       if (editor !== undefined) {
         if (editor !== 'on' && editor !== 'off') invalid('--editor requires on or off.')
         params.editor = editor === 'on'
-      }
-      if (bots !== undefined) {
-        if (!isBotLevel(bots)) invalid('--bots requires off, use or full.')
-        params.bots = bots
       }
       if (reach !== undefined) {
         if (!isAgentReach(reach)) invalid('--agent-reach requires none, launched or all.')

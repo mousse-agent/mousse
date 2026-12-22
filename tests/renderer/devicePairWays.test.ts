@@ -6,7 +6,8 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceWay, NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
 import { accessPreset } from '../../src/shared/net/accessPresets'
-import { accessChange } from '../../src/renderer/components/netEngine/page/accessWords'
+import type { BridgeNodePolicy } from '../../src/shared/net/local'
+import { accessChoice, accessOptions } from '../../src/renderer/components/netEngine/page/accessWords'
 import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
 import { engineView, type DeviceView } from '../../src/renderer/components/netEngine/page/deviceView'
 import { pairWays, waysToAdd } from '../../src/renderer/components/netEngine/page/pairWays'
@@ -179,19 +180,17 @@ describe('what someone types to add a computer', () => {
   })
 })
 
-describe('what a change of Access sends', () => {
-  const now = { blocked: false, ...accessPreset('full').fields }
-  // Setting bots up is a right of its own: left on after a lower pick, nothing on the card would say so.
+describe('what a device may do, as its card shows it', () => {
+  const at = (fields: Partial<BridgeNodePolicy>): BridgeNodePolicy => ({ blocked: false, ...accessPreset('work').fields, bots: 'use', ...fields })
   it.each([
-    ['a computer lowered to threads', 'work', false, 'use'],
-    ['a computer lowered to reading', 'view', false, 'use'],
-    ['a phone lowered to reading', 'view', true, 'use'],
-    ['a phone raised to threads', 'work', true, undefined],
-    ['Full control', 'full', false, undefined]
-  ] as const)('%s', (_name, choice, phone, bots) => {
-    expect(accessChange(choice, phone, now).bots).toBe(bots)
-    // A device that only uses bots keeps the ones picked for it, whatever its access.
-    expect(accessChange(choice, phone, { ...now, bots: 'use' }).bots).toBeUndefined()
-    expect(accessChange(choice, phone, { ...now, bots: 'off' }).bots).toBeUndefined()
+    ['a phone let in with Work on threads', at({}), true, 'work'],
+    ['a phone with Full access, whatever its other switches', at({ maxPermissionMode: 'full' }), true, 'full'],
+    ['a phone that only reads', at({ work: false, maxPermissionMode: 'full' }), true, 'view'],
+    ['a computer with switches that match none', at({ maxPermissionMode: 'full' }), false, 'custom'],
+    ['a computer with Full control', at(accessPreset('full').fields), false, 'full']
+  ] as const)('%s', (_name, policy, phone, choice) => {
+    expect(accessChoice(policy, phone)).toBe(choice)
+    // What is shown can always be picked.
+    expect(accessOptions(phone, choice).map((option) => option.value)).toContain(choice)
   })
 })

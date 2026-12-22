@@ -135,8 +135,8 @@ export class BridgeProfileService {
     const { services, runtime: rt, net } = options
     this.peers = options.peers ?? new PeerDirectory({ net, engine: () => undefined })
     raiseStreamListenerLimits(services)
-    // Which of the owner's devices reach which bot here, and at what level: each device's bot level (Settings, Devices)
-    // and each bot's Devices (About), both kept on this computer. Every path that shows a bot to another device asks it.
+    // Which of the owner's devices reach which bot here, and what they may do with it: each bot's Devices (About) and
+    // each device's access (Settings, Devices), both kept on this computer. Every path that shows a bot to another device asks it.
     const access = services.botDeviceAccess
     const reach = createBotReach({
       access: (botId) => access.get(botId).access,
@@ -192,11 +192,8 @@ export class BridgeProfileService {
       }),
       deviceReaches: (botId, node) => pairingsOf(node).some((pairing) => reach.canReach(botId, pairing)),
       deviceBlocked: (node) => pairingsOf(node).every((pairing) => rt.policy.isBlocked(pairing)),
-      botsPicked: (node, any) => {
-        for (const pairing of pairingsOf(node)) {
-          if (any && !rt.policy.isBlocked(pairing) && rt.policy.get(pairing).bots === 'off') rt.policy.set(pairing, { bots: 'use' })
-          services.netEngine?.botsPickedFor(pairing)
-        }
+      botsPicked: (node) => {
+        for (const pairing of pairingsOf(node)) services.netEngine?.botsPickedFor(pairing)
       },
       devices: async (prefer) => {
         const view = (await this.peers.nodes()) as {
@@ -208,7 +205,6 @@ export class BridgeProfileService {
             revoked?: boolean
             connection?: string
             alternateRoute?: true
-            policy?: { bots?: string }
           }>
         }
         // Every device of the account, connected now or not: a paired computer that is only offline is still offered,
@@ -221,15 +217,11 @@ export class BridgeProfileService {
           devices.set(key, [...(devices.get(key) ?? []), entry])
         }
         return [...devices.values()]
-          .map((pairings) => ({
-            entry: pairings.find((each) => each.node === prefer) ?? pairings.find((each) => !each.alternateRoute && each.policy?.bots !== 'off') ?? pairings.find((each) => each.policy?.bots !== 'off') ?? pairings[0]!,
-            off: pairings.every((each) => each.policy?.bots === 'off')
-          }))
-          .map(({ entry, off }): BotDeviceChoice => ({
+          .map((pairings) => pairings.find((each) => each.node === prefer) ?? pairings.find((each) => !each.alternateRoute) ?? pairings[0]!)
+          .map((entry): BotDeviceChoice => ({
             node: entry.node,
             name: cleanDeviceName(entry.name || 'Unnamed device'),
-            kind: entry.kind === 'phone' || entry.kind === 'computer' ? entry.kind : 'unknown',
-            ...(off ? { botsOff: true as const } : {})
+            kind: entry.kind === 'phone' || entry.kind === 'computer' ? entry.kind : 'unknown'
           }))
       }
     }
@@ -239,6 +231,16 @@ export class BridgeProfileService {
     // device gets the devices linked then (`snapshotBotDevices`); until then such a bot reaches this computer alone.
     const dropRemoved = (): void => {
       services.snapshotBotDevices?.(() => this.peers.accountDevices())
+      // A device an earlier version's switch kept from every bot: from here on the bots' own lists say so. One that
+      // reached them on another pairing keeps what it used.
+      if (access.settled())
+        for (const node of rt.policy.botsOff())
+          try {
+            if (pairingsOf(node).every((pairing) => rt.policy.get(pairing).bots === 'off')) access.leaveOut(node)
+            rt.policy.botsMoved(node)
+          } catch (error) {
+            console.warn('a device could not be taken out of the bots; it still reaches none', error instanceof Error ? error.message : String(error))
+          }
       const present = this.peers.accountDevices()
       if (!present) return
       // A pairing not listed (networking off, or a pairing not serving now) is not one that was removed.
@@ -397,7 +399,7 @@ export class BridgeProfileService {
         }
       }
     // A device's bot streams are its own and need no thread switch, only that it reaches them now: it is on the account
-    // and not blocked here, its bot level is not Off, and (one bot's chat) that bot is there and its Devices include it.
+    // and not blocked here, and (one bot's chat) that bot is there and its Devices include it.
     // Asked on every read; when it says no, the stream ends (`endLostBotStreams` below).
     const botStreamReadable = (spec: PrivateSpec): boolean => {
       if (!isBotStreamKind(spec.kind)) return true

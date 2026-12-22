@@ -8,7 +8,6 @@ import {
   type RemoteDevicesView,
   type RemoteDevicesWrite
 } from '../../../shared/bridge/remoteDevices'
-import type { BotLevel } from '../../../shared/net/local'
 import {
   dismissDevicesWrite,
   retryDevicesWrite,
@@ -110,12 +109,6 @@ function rowView(row: RemoteDevice, place: string, removable: boolean): DeviceVi
   }
 }
 
-const BOT_LEVELS: ReadonlyArray<{ value: BotLevel; label: string }> = [
-  { value: 'off', label: 'None' },
-  { value: 'use', label: 'Use' },
-  { value: 'full', label: 'Use and set up' }
-]
-
 /**
  * A change waiting for the person to confirm it: one that ends this computer's own Full control there, or removing a
  * device there. Without `title` and `line` it is the Full control one.
@@ -213,7 +206,6 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
     reload: () => undefined
   }
   const view = row && rowView(row, name, editable)
-  const bots = row?.policy.bots
   const work = list?.workOnThreads
   return (
     <PageProvider value={page}>
@@ -249,20 +241,6 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
               place={{
                 name,
                 head: <CardHead icon={<DeviceIcon phone={false} size={17} />} name={name} sub="The computer you’re changing" />,
-                bots: bots !== undefined && (
-                  <Line label="Bots" title={botsTip(row.name, bots, name)}>
-                    <Select<BotLevel>
-                      size="small"
-                      align="end"
-                      className="dp-select"
-                      ariaLabel={`Bots of ${name} ${row.name} can use`}
-                      value={bots}
-                      options={BOT_LEVELS}
-                      disabled={page.busy}
-                      onChange={(level) => setPolicy({ bots: level })}
-                    />
-                  </Line>
-                ),
                 note: (
                   <>
                     {lines(prefix)}
@@ -341,13 +319,4 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
       )}
     </PageProvider>
   )
-}
-
-/** What each level lets a device do with that computer's bots, as the row's tooltip. */
-function botsTip(name: string, level: BotLevel, place: string): string {
-  if (level === 'off')
-    return `${name} sees none of ${place}'s bots: none is in its lists, and no chat, card or notification reaches it. Work they are doing carries on.`
-  if (level === 'use')
-    return `${name} chats with ${place}'s bots, answers their questions, stops them, and reads their chat, memory, browser and applets. It can't rename, set up, pause, delete or make one.`
-  return `${name} does everything with ${place}'s bots, setting them up, pausing, deleting and making them included. Each bot's Devices choice in its About still applies.`
 }

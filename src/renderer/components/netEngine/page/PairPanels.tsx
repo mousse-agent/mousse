@@ -220,7 +220,6 @@ export function BotsPanel({ view, bots, reload, onClose }: { view: DeviceView; b
       .change(message, { method: SET_DEVICE_BOTS, params: { node, botIds } }, { method: SET_DEVICE_BOTS, params: { node, botIds: on } })
       .then(reload)
   const all = on.length === bots.length
-  const manage = policy?.bots === 'full'
   return (
     <Panel
       title={`Bots ${name} can use`}
@@ -254,23 +253,12 @@ export function BotsPanel({ view, bots, reload, onClose }: { view: DeviceView; b
           </div>
         ))}
       </div>
-      {on.length > 0 && policy?.bots && (
-        <div className="dp-rules">
-          <PanelRow title="Set bots up" text="It can change these bots and make new ones">
-            <Switch
-              checked={manage}
-              label={`${name} can set bots up`}
-              disabled={page.busy}
-              onChange={(next) =>
-                void page.change(
-                  next ? `${name} can set bots up` : `${name} can only use bots`,
-                  { method: 'bridge.policy', params: { node, bots: next ? 'full' : 'use' } },
-                  { method: 'bridge.policy', params: { node, bots: policy.bots } }
-                )
-              }
-            />
-          </PanelRow>
-        </div>
+      {policy && (
+        <p className="dp-muted">
+          {policy.bots === 'full'
+            ? 'With this access it can also set these bots up and make new ones.'
+            : 'It chats with them. With Full control it can also set them up.'}
+        </p>
       )}
     </Panel>
   )

@@ -122,29 +122,28 @@ describe('a bot on every device', () => {
     expect(await again.opens(ids.Shared)).toBe(true)
   }, 90_000)
 
-  it('a device whose bots are Off gets exactly the bots set, none ticked for it before', async () => {
+  it('a device an earlier version kept from every bot is taken out of their lists once, and from then on only the lists say', async () => {
     const { owner, ids } = await ownerWith('off-owner', { Old: { mode: 'this_computer' }, Every: { mode: 'every_device' }, New: { mode: 'this_computer' } })
-    const { node, opens } = await pair(owner, await computer('off-laptop'))
+    const laptop = await computer('off-laptop')
+    const { node, host, opens } = await pair(owner, laptop)
+    const all = async () => [await opens(ids.Old), await opens(ids.Every), await opens(ids.New)]
     owner.mms.botDeviceAccess.set(ids.Old, { mode: 'chosen', nodes: [node] })
-    await owner.dispatch('bridge.policy', { node, bots: 'off' }, true)
-    const level = () => owner.mms.net.runtime().policy.get(node).bots
+    const policy = owner.mms.net.runtime().policy
+    policy.set(node, { maxPermissionMode: 'full' })
+    // As that version stored it.
+    owner.mms.net.runtime().db.database.prepare("UPDATE net_node_policy SET bots='off' WHERE node=?").run(node)
+    expect(policy.get(node).bots).toBe('off')
+    await expect(opens(ids.Every)).rejects.toMatchObject({ code: 'forbidden' })
+
+    await fabric.restartEngine(owner)
+    await fabric.connect(laptop, host)
+    expect(policy.botsOff()).toEqual([])
+    expect(policy.get(node)).toMatchObject({ bots: 'full', maxPermissionMode: 'full', blocked: false })
     expect(on(await forDevice(owner, node))).toEqual([])
-
-    // Nothing on: the level stays Off, and the old tick is gone too.
-    expect(on(await setFor(owner, node, []))).toEqual([])
-    expect(level()).toBe('off')
-    owner.mms.botDeviceAccess.set(ids.Old, { mode: 'chosen', nodes: [node] })
-
+    expect(await all()).toEqual([false, false, false])
     expect(on(await setFor(owner, node, [ids.New]))).toEqual([ids.New])
-    expect(level()).toBe('use')
-    expect([await opens(ids.Old), await opens(ids.Every), await opens(ids.New)]).toEqual([false, false, true])
-
-    // Full stays Full.
-    await owner.dispatch('bridge.policy', { node, bots: 'full' }, true)
-    await setFor(owner, node, [ids.Old, ids.Every])
-    expect(level()).toBe('full')
-    expect([await opens(ids.Old), await opens(ids.Every), await opens(ids.New)]).toEqual([true, true, false])
-  }, 60_000)
+    expect(await all()).toEqual([false, false, true])
+  }, 90_000)
 
   it('refuses a bot or a device that is not there, and a blocked device, with nothing saved', async () => {
     const { owner, ids } = await ownerWith('refuse-owner', { Shared: { mode: 'every_device' } })
@@ -225,7 +224,7 @@ describe('a bot on every device', () => {
     const laptop = await computer('race-laptop'.padEnd(23, '-'))
     const { node, host } = await pair(owner, laptop)
     const tablet = await pair(owner, await computer('race-tablet'.padEnd(23, '-')))
-    await owner.dispatch('bridge.policy', { node, bots: 'full' }, true)
+    await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'full' }, true)
     const read = owner.mms.botReach!.devices
     let whenBlocked: unknown
     const ran = vi.spyOn(owner.mms.botDeviceAccess, 'set')
@@ -249,7 +248,7 @@ describe('a bot on every device', () => {
     const laptop = await computer('asleep-laptop'.padEnd(23, '-'))
     const { node, host } = await pair(owner, laptop)
     await setFor(owner, node, [ids.Shared, ids.Picked])
-    await owner.dispatch('bridge.policy', { node, bots: 'full' }, true)
+    await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'full' }, true)
     const call = (method: string, params: Record<string, unknown>) => laptop.mms.netEngine.client(host).rpc(method, params, { id: newId('rpc'), idem: newId('rpc'), deadlineMs: 10_000 }) as Promise<Record<string, unknown>>
     const data = Buffer.from('notes')
     const staged: string[] = []
@@ -312,24 +311,6 @@ describe('a bot on every device', () => {
     expect(mode(tablet)).toBe('ask')
     expect(withdraw.mock.calls.at(-1)![0](ids.Shared, tablet)).toBe(true)
   }, 60_000)
-
-  it('a stop between a device\'s list and its level leaves it at Off with the new list', async () => {
-    const { owner, ids } = await ownerWith('cut-owner', { Old: { mode: 'this_computer' }, Every: { mode: 'every_device' }, New: { mode: 'this_computer' } })
-    const laptop = await computer('cut-laptop')
-    const { node, host, opens } = await pair(owner, laptop)
-    owner.mms.botDeviceAccess.set(ids.Old, { mode: 'chosen', nodes: [node] })
-    await owner.dispatch('bridge.policy', { node, bots: 'off' }, true)
-    const level = vi.spyOn(owner.mms.net.runtime().policy, 'set').mockImplementationOnce(() => { throw new Error('stopped here') })
-    await expect(setFor(owner, node, [ids.New])).rejects.toThrow()
-    level.mockRestore()
-    await fabric.restartEngine(owner)
-    await fabric.connect(laptop, host)
-    expect(owner.mms.net.runtime().policy.get(node).bots).toBe('off')
-    expect(on(await forDevice(owner, node))).toEqual([])
-    // Raised by hand after it, the device gets the list that was set, never the older ticks.
-    await owner.dispatch('bridge.policy', { node, bots: 'use' }, true)
-    expect([await opens(ids.Old), await opens(ids.Every), await opens(ids.New)]).toEqual([false, false, true])
-  }, 90_000)
 
   it('two devices\' lists set at the same time are both kept', async () => {
     const { owner, ids } = await ownerWith('both-owner', { One: { mode: 'every_device' }, Two: { mode: 'this_computer' } })

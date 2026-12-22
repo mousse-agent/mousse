@@ -53,8 +53,8 @@ export function HereCard({
   bots?: readonly DeviceBot[]
   /** A device of the old networking: its "Works on threads", where this computer can give it. */
   onWorksOnThreads?: (on: boolean) => void
-  /** Another computer's page, read from there: its name and card top, its bots, and why something can't be changed. */
-  place?: { name: string; head: ReactNode; bots?: ReactNode; note?: ReactNode }
+  /** Another computer's page, read from there: its name and card top, and why something can't be changed. */
+  place?: { name: string; head: ReactNode; note?: ReactNode }
 }) {
   const page = usePage()
   const { name, phone, policy, node } = view
@@ -74,7 +74,7 @@ export function HereCard({
   const pick = (choice: AccessChoice) => {
     if (choice === 'custom') return onPanel('exact')
     if (!policy) return
-    const change = accessChange(choice, phone, policy)
+    const change = accessChange(choice)
     void page.change(
       `${name}: ${accessName(choice)}`,
       { method: 'bridge.policy', params: { node, ...change } },
@@ -131,7 +131,6 @@ export function HereCard({
               />
             </span>
           </Line>
-          {place?.bots}
           {!!bots?.length && (
             <Line label="Bots">
               <button

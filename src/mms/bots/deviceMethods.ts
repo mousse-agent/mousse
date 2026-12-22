@@ -83,10 +83,7 @@ export function botsForDeviceView(source: BotsForDeviceSource, node: string): Bo
   }
 }
 
-/**
- * Exactly `botIds` are on for the device from here on (`bots.forDevice.set`). The lists are written first, whole, and
- * the device's bot level raised after them, so what an earlier choice left in a list never comes back with the level.
- */
+/** Exactly `botIds` are on for the device from here on (`bots.forDevice.set`). */
 export function setBotsForDevice(source: BotsForDeviceSource, node: string, botIds: readonly string[]): void {
   const reach = source.reach()
   if (!reach?.botsPicked || !source.access.settled()) throw new DomainRpcError('bots_unavailable', "Your devices can't be read right now. Try again in a moment.")
@@ -96,7 +93,7 @@ export function setBotsForDevice(source: BotsForDeviceSource, node: string, botI
   if (botIds.length && reach.deviceBlocked?.(node)) throw new DomainRpcError('conflict', 'This device is blocked. Unblock it to share bots with it.')
   const before = new Map(bots.map((id) => [id, reach.deviceReaches?.(id, node)]))
   source.access.setForDevice(node, bots, new Set(botIds))
-  reach.botsPicked(node, botIds.length > 0)
+  reach.botsPicked(node)
   for (const id of bots) if (reach.deviceReaches?.(id, node) !== before.get(id)) source.changed?.(id)
 }
 

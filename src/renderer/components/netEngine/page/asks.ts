@@ -78,8 +78,7 @@ export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
 
 export const DEFAULT_ANSWER: AskAnswer = 'work'
 
-/** The preset's fields. It may use the bots picked for it; setting bots up is its own switch, never part of a yes. */
-export const answerFields = (answer: AskAnswer): AccessPresetFields => ({ ...accessPreset(answer).fields, bots: 'use' })
+export const answerFields = (answer: AskAnswer): AccessPresetFields => ({ ...accessPreset(answer).fields })
 
 /** The request that answers `ask`. A no to a phone of the Mousse ID leaves it waiting; Block is a separate answer. */
 export function answerCall(

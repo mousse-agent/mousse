@@ -82,12 +82,6 @@ describe('network CLI validation', () => {
         method: 'bridge.policy',
         params: { node: nodeId, agentReach: reach }
       })
-    // The device's bot level here.
-    for (const bots of ['off', 'use', 'full'])
-      expect(prepareNetCommand(args('bridge', 'limits', [nodeId], [['bots', bots]]))).toEqual({
-        method: 'bridge.policy',
-        params: { node: nodeId, bots }
-      })
     // Work on threads from this device: off leaves it to view threads.
     for (const [flag, work] of [['off', false], ['on', true]] as const)
       expect(prepareNetCommand(args('bridge', 'limits', [nodeId], [['work', flag]]))).toEqual({

@@ -10,10 +10,10 @@ import { commonAccess } from '../../src/shared/netEngine/verifiedRoutes'
 import type { BridgeNodePolicy } from '../../src/shared/net/local'
 
 const direct: BridgeNodePolicy = {
-  blocked: false, maxPermissionMode: 'ask', bots: 'full', agentReach: 'all', work: true, editor: false, terminal: true
+  blocked: false, maxPermissionMode: 'ask', bots: 'use', agentReach: 'all', work: true, editor: false, terminal: true
 }
 const account: BridgeNodePolicy = {
-  blocked: false, maxPermissionMode: 'auto', bots: 'off', agentReach: 'none', work: false, editor: true, terminal: false
+  blocked: false, maxPermissionMode: 'auto', bots: 'use', agentReach: 'none', work: false, editor: true, terminal: false
 }
 
 function fixture(options: { copied?: boolean; unverified?: boolean; explicit?: string[]; blocked?: 'direct' | 'account' } = {}) {
@@ -139,7 +139,7 @@ it.each([
   expect(f.fold()).toBe(true)
   const row = f.snapshot().policies[0]!
   expect(JSON.parse(String(row.policy))).toEqual({
-    ...account, maxPermissionMode: 'ask', editor: false, blocked: !!options.blocked
+    ...account, maxPermissionMode: 'ask', editor: false, blocked: !!options.blocked, bots: options.blocked ? 'off' : 'use'
   })
   expect(row.explicit).toBe(0)
   f.restore()

@@ -92,7 +92,7 @@ describe('every way a link is made and ends', () => {
       }
     })
     const node = rowFor(here!, there!)!.localId
-    here!.mms.net.runtime().policy.set(node, { terminal: true, bots: 'full', blocked })
+    here!.mms.net.runtime().policy.set(node, { terminal: true, maxPermissionMode: 'full', blocked })
 
     // What ends it, with the other computer off or not. Then both are on.
     const [remover, other] = ended === 'here' ? [here!, there!] : [there!, here!]

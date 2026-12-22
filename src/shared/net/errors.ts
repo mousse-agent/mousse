@@ -174,11 +174,12 @@ export function isNetErrorCode(value: unknown): value is NetErrorCode {
  * `not_connected`: the other computer has not connected this device (a connection it refuses for that reason is
  * tried again slowly, never given up).
  * `work_off`: the other computer lets this device view threads only ("Work on threads from this device" is off there),
- * so it refuses every call that would start, change or stop work. Bot calls follow the bot level, not this.
+ * so it refuses every call that would start, change or stop work. Bot calls are not refused for it.
  * `full_control_needed`: only a device with Full control there may update that computer's Mousse.
- * `bots_off`: the other computer's bot level for this device is Off, so it refuses every bot call.
- * `bots_full_needed`: the other computer's bot level for this device is Use, so it refuses every call that sets a bot
- * up or makes one (the bot method's level is Full).
+ * `bots_off`: the other computer lets this device reach none of its bots: an earlier version's switch there, until the
+ * bots' own lists say it.
+ * `bots_full_needed`: this device uses the other computer's bots without the Full access it takes to set one up or
+ * make one (the bot method's level is Full).
  * `full_access_needed`: a bot call that would let the bot use threads with full access (Allow on "use your threads",
  * Allow everything) needs Full access there, which this device does not have: the owner allows it on that computer.
  * `answer_on_computer`: a bot's ask that only that computer can answer (an automation let alone with a tool; a computer

@@ -462,7 +462,7 @@ export const BRIDGE_HELP = `Usage:
   mousse-cli bridge connect <node-id>
   mousse-cli bridge disconnect <node-id>
   mousse-cli bridge limits <node-id> [--max-mode ask|accept_edits|auto|full] [--terminal on|off]
-    [--editor on|off] [--bots off|use|full] [--agent-reach none|launched|all] [--work on|off]
+    [--editor on|off] [--agent-reach none|launched|all] [--work on|off]
   mousse-cli bridge caps <node-id> --caps read,chat,write,settings
   mousse-cli bridge kind <node-id> computer|phone
   mousse-cli bridge threads [on|off]
@@ -488,11 +488,9 @@ threads turns on (or off) whether your other computers may work on this computer
 without an argument it shows the setting. It is on by default and only changes this computer.
 Only the current authority can invite, revoke or rename nodes, change capabilities or set a
 device's kind. block, unblock and limits act on this computer only, on any computer: a blocked
-device is refused every Bridge call and stream here until unblocked. limits --bots sets one
-device's reach to the personal bots on this computer: off reaches none, use chats with them,
-answers their questions, stops them and reads their chat, memory, browser and applets, and full
-also renames, sets up, pauses, deletes and makes them. limits --work off lets one device view
-threads only: it can't start, send to, change or stop threads here.
+device is refused every Bridge call and stream here until unblocked. limits --work off lets one
+device view threads only: it can't start, send to, change or stop threads here. Each bot's Devices
+says which devices use it; a device with --work on and --max-mode full also sets bots up here.
 connect and disconnect also act on this computer only: a device of your list that is not
 connected here gets nothing from it, and two computers open no session until each connected the
 other. Disconnect ends the device's streams and editor connections here; what it started runs on.

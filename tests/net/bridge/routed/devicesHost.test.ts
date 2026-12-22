@@ -17,7 +17,7 @@ import type { NetEngineDevice } from '../../../../src/shared/netEngine/local'
 const CALLER = 'nod_pc' as NodeId
 const LAPTOP = 'nod_laptop' as NodeId
 const PHONE = 'nod_phone' as NodeId
-const FULL: BridgeNodePolicy = { blocked: false, ...accessPreset('full').fields }
+const FULL: BridgeNodePolicy = { blocked: false, ...accessPreset('full').fields, bots: 'full' }
 
 const peer = (node: NodeId, kind = 'computer'): PeerRow =>
   ({ node, name: node, caps: [], kind, policy: FULL, self: false, keeper: false, connection: 'connected', routeHeld: false, revoked: false, state: 'open' }) as PeerRow
@@ -25,7 +25,7 @@ const peer = (node: NodeId, kind = 'computer'): PeerRow =>
 function setup() {
   const policies = new Map<string, BridgeNodePolicy>([
     [CALLER, { ...FULL }],
-    [LAPTOP, { ...FULL, bots: 'full' }],
+    [LAPTOP, { ...FULL }],
     [PHONE, { ...FULL }]
   ])
   let rows = [peer(CALLER), peer(LAPTOP), peer(PHONE, 'phone')]
@@ -72,21 +72,21 @@ describe('Settings → Devices from another computer, on the target', () => {
     const t = setup()
     const row = await laptopOf(t)
     t.hold()
-    const write = t.host.write(CALLER, 'devices.policy', { device: LAPTOP, change: { bots: 'use' }, revision: row.revision })
+    const write = t.host.write(CALLER, 'devices.policy', { device: LAPTOP, change: { terminal: false }, revision: row.revision })
     // The owner's own page changes the same row during the wait.
     await new Promise((resolve) => setTimeout(resolve, 0))
-    t.policies.set(LAPTOP, { ...t.policies.get(LAPTOP)!, bots: 'off' })
+    t.policies.set(LAPTOP, { ...t.policies.get(LAPTOP)!, editor: false })
     t.release()
     await expect(write).rejects.toMatchObject({ code: 'changed_there' })
     expect(t.saves).toEqual([])
-    expect(t.policies.get(LAPTOP)!.bots).toBe('off')
+    expect(t.policies.get(LAPTOP)).toMatchObject({ editor: false, terminal: true })
   })
 
   it('refuses a caller that lost Full control while the save waited', async () => {
     const t = setup()
     const row = await laptopOf(t)
     t.hold()
-    const write = t.host.write(CALLER, 'devices.policy', { device: LAPTOP, change: { bots: 'use' }, revision: row.revision })
+    const write = t.host.write(CALLER, 'devices.policy', { device: LAPTOP, change: { terminal: false }, revision: row.revision })
     await new Promise((resolve) => setTimeout(resolve, 0))
     t.policies.set(CALLER, { ...FULL, ...accessPreset('work').fields })
     t.release()
@@ -100,7 +100,7 @@ describe('Settings → Devices from another computer, on the target', () => {
     expect(() => t.host.admit(PHONE)).toThrow(expect.objectContaining({ details: { reason: 'not_a_computer' } }))
     await expect(t.host.read(PHONE)).rejects.toMatchObject({ details: { reason: 'not_a_computer' } })
     const row = await laptopOf(t)
-    await expect(t.host.write(PHONE, 'devices.policy', { device: LAPTOP, change: { bots: 'off' }, revision: row.revision })).rejects.toMatchObject({
+    await expect(t.host.write(PHONE, 'devices.policy', { device: LAPTOP, change: { terminal: false }, revision: row.revision })).rejects.toMatchObject({
       details: { reason: 'not_a_computer' }
     })
     expect(t.saves).toEqual([])

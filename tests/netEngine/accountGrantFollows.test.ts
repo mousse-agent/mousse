@@ -53,7 +53,7 @@ describe('access under a Plus account grant', () => {
     return { saved, owner, laptop, out, kept, link, reaches, policy }
   }
 
-  it('a computer left out of a bot stays out when its account binding changes; at bots Off, or blocked, it stays that too', async ({ onTestFinished }) => {
+  it('a computer left out of a bot stays out when its account binding changes, and a blocked one stays blocked', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     const { owner, kept, link, reaches, policy, saved } = await linked(fabric, 'rebound')
@@ -64,16 +64,10 @@ describe('access under a Plus account grant', () => {
     expect(second).not.toBe(first)
     expect(reaches(second)).toEqual([false, true])
 
-    await owner.dispatch('bridge.policy', { node: second, bots: 'off' }, true)
-    const third = await link(9322, 'c')
-    expect(third).not.toBe(second)
-    expect(policy(third)).toMatchObject({ bots: 'off', blocked: false, maxPermissionMode: 'accept_edits' })
-    expect(reaches(third)).toEqual([false, false])
-
     // Blocked, it comes back blocked: it gets nothing, and the end of the block gives back the settings it had.
-    const custom = { bots: 'full', maxPermissionMode: 'full', terminal: true, editor: false, agentReach: 'all', work: true }
-    await owner.dispatch('bridge.policy', { node: third, ...custom }, true)
-    await owner.dispatch('bridge.policy', { node: third, blocked: true }, true)
+    const custom = { maxPermissionMode: 'full', terminal: true, editor: false, agentReach: 'all', work: true }
+    await owner.dispatch('bridge.policy', { node: second, ...custom }, true)
+    await owner.dispatch('bridge.policy', { node: second, blocked: true }, true)
     const fourth = await link(9323, 'd')
     expect(owner.mms.net.runtime().policy.isBlocked(fourth)).toBe(true)
     expect(policy(fourth)).toMatchObject({ blocked: true, bots: 'off', maxPermissionMode: 'ask', terminal: false, agentReach: 'none', work: false })
@@ -152,10 +146,10 @@ describe('access under a Plus account grant', () => {
     })
     await expect(caller.dispatch('scheduled.run', { id: `${host}:${job.id}` }))
       .rejects.toMatchObject({ code: 'permission_mode_above_ceiling' })
-    const elevated = { maxPermissionMode: 'full', bots: 'full' } as const
+    const elevated = { maxPermissionMode: 'full' } as const
     await expect(owner.mms.netEngine.setPolicy(node, elevated, () => {})).rejects.toMatchObject({ code: 'forbidden' })
     await owner.dispatch('bridge.policy', { node, ...elevated }, true)
-    expect(policy()).toMatchObject(elevated)
+    expect(policy()).toMatchObject({ ...elevated, bots: 'full' })
     allow(owner, caller, 9307, 'c')
     await eventually(() => expect(rowFor(owner, caller)?.grant).toBe('9307'))
     const next = rowFor(owner, caller)!.localId
@@ -234,18 +228,12 @@ describe('access under a Plus account grant', () => {
     const { policy } = owner.mms.net.runtime()
     const { peers } = (owner.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started
     const { port } = (owner.mms.netEngine as unknown as { plus: { account: { port: AccountPort } } }).plus.account
-    const custom = { ...accessPreset('work').fields, terminal: true, agentReach: 'all' as const, bots: 'full' as const }
+    const custom = { ...accessPreset('work').fields, terminal: true, agentReach: 'all' as const }
     const node = rowFor(owner, phone)!.localId
     // The level the account's Allow on another computer left for it, under the id reserved until the merge.
     port.saveLevel(phone.endpoint, { ...accessPreset('full').fields }, true)
     const reserved = peers.reserved(accountReservation(phone.endpoint))!
     policy.set(blocked === 'pairing' ? node : reserved, { ...custom, blocked: true })
-    if (blocked === 'account') {
-      // The owner picked bots for the pairing that is not blocked: the blocked one's level comes whole all the same.
-      peers.update(node, { deviceKind: 'phone' })
-      owner.mms.netEngine.botsPickedFor(node)
-      expect(policy.get(node).bots).toBe('use')
-    }
     owner.fake!.emit({ ev: 'account' })
     await eventually(() => expect(rowFor(owner, phone)!.grant).toBe(blocked === 'pairing' ? '9311' : '9312'))
     expect(rowFor(owner, phone)!.localId).toBe(node)
@@ -334,7 +322,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     const saved = new SqliteNodePolicy(db, { now: () => 1 } as never)
     const policies = {
       has: (node: NodeId) => saved.list().some((policy) => policy.node === node),
-      get: (node: NodeId) => { const { maxPermissionMode, bots } = saved.get(node); return { maxPermissionMode, bots } }
+      get: (node: NodeId) => { const { maxPermissionMode } = saved.get(node); return { maxPermissionMode } }
     }
     const tornDown: NodeId[] = []
     const row = peers.add({
@@ -347,7 +335,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       computerBinding: BINDING_A,
       pairedAt: 1
     })
-    saved.set(row.localId, { maxPermissionMode: 'full', bots: 'use' })
+    saved.set(row.localId, { maxPermissionMode: 'full' })
     let currentHelper: EngineHelper | undefined
     const pairing = new EnginePairing({
       peers,
@@ -401,14 +389,14 @@ describe('account-computer row stability across reconcileGrants', () => {
       computerBinding: BINDING_A,
       grant: '10'
     })
-    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full' })
     expect(s.tornDown).toEqual([])
     // Transient off / error states on account event also keep the row.
     for (const state of ['off', 'error']) {
       const h = s.use(s.makeHelper({ grants: [], status: { state } }))
       await s.pairing.reconcileGrants(h, true, false)
       expect(s.peers.get(s.row.localId)).toMatchObject({ localId: s.row.localId, state: 'connected' })
-      expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+      expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full' })
     }
   })
 
@@ -440,7 +428,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       grant: '99',
       computerBinding: BINDING_A
     })
-    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full' })
   })
 
   it.each([
@@ -468,7 +456,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     await eventually(() => expect(s.peers.get(s.row.localId)?.state).toBe('ended'))
     expect(s.peers.get(s.row.localId)?.ended?.why).toBe('signed_out_there')
     expect(s.peers.byEndpoint(ENDPOINT)).toBeUndefined()
-    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full' })
     expect(s.tornDown).toEqual([s.row.localId])
   })
 
@@ -501,7 +489,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     })
     expect(next.localId).not.toBe(s.row.localId)
     expect(s.policies.has(s.row.localId)).toBe(false)
-    expect(s.policies.get(next.localId)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'use' })
+    expect(s.policies.get(next.localId)).toMatchObject({ maxPermissionMode: 'accept_edits' })
     expect(s.tornDown).toEqual([s.row.localId])
   })
 
@@ -527,7 +515,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       state: 'connected',
       computerBinding: BINDING_A
     })
-    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full' })
     expect(s.tornDown).toEqual([])
     expect(statusCalls).toBe(2)
   })
@@ -554,7 +542,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       state: 'connected',
       computerBinding: BINDING_A
     })
-    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full' })
     expect(s.tornDown).toEqual([])
     expect(statusCalls).toBe(2)
   })
