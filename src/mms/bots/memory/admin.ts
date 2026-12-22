@@ -2,7 +2,7 @@ import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { BotMemoryAdmin } from '../seams'
 import { memoryRef, parseMemoryRef } from '../../../shared/bots/personal/memory'
-import { entryOf, type BotMemoryStore } from './BotMemoryStore'
+import { currentVersion, entryOf, type BotMemoryStore } from './BotMemoryStore'
 import { renderMemoryBlocks } from './render'
 import { shortChipText } from '../../../shared/bots/personal/chips'
 import { guardPackText, MEMORY_SECRET_DOTS, MEMORY_SECRET_MARKER } from './guard'
@@ -44,6 +44,10 @@ export function createBotMemoryAdmin(options: BotMemoryAdminOptions): BotMemoryA
   return {
     tidyDuplicates: (botId, canTidy) => store.tidyDuplicates(botId, canTidy),
     list: (botId, history) => store.list(botId, history),
+    passwordFor: (botId, id) => {
+      const now = currentVersion(store.versions(botId, id))
+      return now?.secret ? store.hiding(botId, MEMORY_SECRET_DOTS)(now.text ?? '').trim() : undefined
+    },
     forget: (botId, id) => {
       const result = store.forget(botId, { id, by: 'owner_ui' })
       if ('error' in result) {

@@ -16,7 +16,7 @@ import { guardPackText } from './guard'
 import { availableHistoryLines } from './availableHistory'
 import {
   CHAT_DIGEST_KEY, DIGEST_SYSTEM, type ChatDigest, type ChatSummaryState, OUTSIDE_SPEAKER, adoptDigest, chatFingerprint, digestConstraints,
-  botMessageHistory, digestOpenThreads, digestPrompt, firstLine, foldChatSummary, isBotMessageHistory, packText, parseDigest, replaceDigest, speaker, summaryHead, withinBudget
+  botMessageHistory, digestOpenThreads, digestPrompt, firstLine, foldChatSummary, isBotMessageHistory, outsidePointer, packText, parseDigest, replaceDigest, speaker, summaryHead, withinBudget
 } from './chatSummary'
 import { agoLabel, cut, dayLabel, renderMemoryBlocks, timeLabel } from './render'
 import {
@@ -199,6 +199,8 @@ export interface BotContextPackOptions {
    * owner's turn and a notice turn running side by side never both act on one message. Absent: every row shows.
    */
   answeredElsewhere?: (botId: string, readerId: string, row: Pick<BotJournalRow, 'activationId' | 'sourceKey'>) => boolean
+  /** Told the chat rows whose words a chat turn's pack hands it: the recent chat's. No other part quotes an `outsideChatRow`. */
+  rowsHanded?: (readerId: string, rows: readonly BotJournalRow[]) => void
 }
 
 /** The line a chat pack carries when it leaves out rows another chat turn still answers (`answeredElsewhere`). */
@@ -454,13 +456,17 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   /**
    * The reactions since the last settled chat turn, oldest first, one line each ("Owner reacted ❤️ to: <its first
    * line>") within their own budget, and when the newest of them was set (`through`). Those left out are the next turn's.
-   * What the bot's work wrote is marked as data, as the recent chat marks it: work reads pages and files.
+   * What the bot's work wrote is marked as data, as the recent chat marks it: work reads pages and files. Another bot's or
+   * a thread's message is only named (`outsidePointer`).
    */
   const reactionLines = (botId: string): { lines: string[]; through?: string } => {
     if (!options.reactions) return { lines: [] }
     const reactions = options.reactions(botId, store.getState<string>(botId, REACTIONS_READ_KEY)).slice(0, BOT_PACK_REACTIONS)
     const lines = withinBudget(reactions.map((reaction) => {
-      const external = reaction.messageId ? store.journalMessage(botId, reaction.messageId)?.external : false
+      const row = reaction.messageId ? store.journalMessage(botId, reaction.messageId) : undefined
+      const pointer = row && outsidePointer(row)
+      if (pointer) return `Owner reacted ${reaction.emoji} to ${pointer}`
+      const external = row?.external
       const screened = guardPackText(store.hideSecrets(botId, firstLine(reaction.text)), external ? 'tool' : 'bot', '[held back]')
       const quote = screened.ok ? cut(screened.text, 80) : external || reaction.fromWork ? '[held back]' : 'your message'
       if (external) return `Owner reacted ${reaction.emoji} to ${OUTSIDE_SPEAKER}: ${quote}`
@@ -644,6 +650,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const chat = summary(botId)
     const { rows, inFlight } = chatRows(botId, activationId, store.getState<number>(botId, 'window_start_seq') ?? 0)
     inFlightOut?.(inFlight)
+    options.rowsHanded?.(activationId, rows)
     const window = [rows.length ? `Recent chat (oldest first):\n${rows.map(windowLine).join('\n')}` : 'Recent chat: (nothing yet)', inFlight.length ? IN_FLIGHT_ROWS_LINE : ''].filter(Boolean).join('\n')
     const { extra, told } = carried(botId, activationId, !rows.length && !chat && !store.active(botId).length)
     const base = compact ? BOT_LOCAL_MEMORY_PROTOCOL : BOT_MEMORY_PROTOCOL
@@ -678,6 +685,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const fromSeq = Math.min(epoch.botMessageHistory ? nextSeq : Math.min(nextSeq, store.getState<number>(botId, 'window_start_seq') ?? 0), ...waited)
     const read = chatRows(botId, activationId, fromSeq)
     const rows = read.rows.filter((row) => notOurs(row) && (row.seq >= nextSeq || waited.has(row.seq) || (!epoch.botMessageHistory && isBotMessageHistory(row))))
+    options.rowsHanded?.(activationId, rows)
     const inFlight = read.inFlight.filter((seq) => seq >= nextSeq || waited.has(seq))
     const signature = memorySignature(botId)
     const blocks: string[] = []
@@ -745,14 +753,18 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     return failed !== undefined && store.clock() - failed < BOT_CHAT_DIGEST.retryMs ? 'none' : 'coming'
   }
 
-  /** The transcript a digest call reads, newest rows first within its input budget, and the rows it covers. */
+  /**
+   * The transcript a digest call reads, newest rows first within its input budget, and the rows it covers. Another bot's or
+   * a thread's message is only named (`outsidePointer`): a digest is read later as the bot's own words.
+   */
   const transcriptOf = (rows: readonly BotJournalRow[]): { rows: BotJournalRow[]; text: string } => {
     const lines: string[] = []
     let used = 0
     let first = rows.length
     for (let index = rows.length - 1; index >= 0; index--) {
       const row = rows[index]!
-      const line = row.redactedAt ? '' : cut(windowLine(row), DIGEST_ROW_CHARS)
+      const pointer = outsidePointer(row)
+      const line = row.redactedAt ? '' : pointer ? `[j${row.seq} · ${timeLabel(row.at, zone())}] ${pointer}` : cut(windowLine(row), DIGEST_ROW_CHARS)
       const size = estimateTokens(line) + 1
       if (used + size > BOT_CHAT_DIGEST.input && lines.length) break
       if (line) lines.unshift(line)
@@ -1015,7 +1027,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const head = chat ? store.hideSecrets(botId, summaryHead(chat, BOT_RUN_PACK_BUDGET.summaryHead)) : ''
     const reportRows = store.runReports(botId, { ...(scheduleId === undefined ? {} : { scheduleId }), excludeActivationId: activationId, limit: BOT_RUN_PACK_REPORTS })
     const perReport = Math.floor((BOT_RUN_PACK_BUDGET.reports * 4) / Math.max(1, reportRows.length)) - 40
-    const reportLines = withinBudget(reportRows.map((row) => `[j${row.seq} · ${timeLabel(row.at, zone())}] ${row.external ? `${speaker(row)}: ` : ''}${cut(packText(row), perReport)}`), BOT_RUN_PACK_BUDGET.reports)
+    const reportLines = withinBudget(reportRows.map((row) => `[j${row.seq} · ${timeLabel(row.at, zone())}] ${outsidePointer(row) ?? `${row.external ? `${speaker(row)}: ` : ''}${cut(packText(row), perReport)}`}`), BOT_RUN_PACK_BUDGET.reports)
     const ownReports = reportLines.filter((_, i) => !reportRows[i]!.external)
     const outsideReports = reportLines.filter((_, i) => reportRows[i]!.external)
     const reports = ownReports.length

@@ -18,7 +18,7 @@ export interface AutomationToolHost {
   activationOf?(threadId: string): string | undefined
   /** A device limit inherited by this turn and by changes it makes to a bot schedule. */
   deviceOf?(activationId: string): SavedDevice | undefined
-  /** Whether the thread's bot turn goes back to the owner (`BotEngine.ownerBegan`), or it is no bot's thread. */
+  /** Whether nothing from outside has reached the thread's bot turn (`BotEngine.ownerBegan`), or it is no bot's thread. */
   ownerBegan?(threadId: string): boolean
   /** Saves only a bot schedule cursor, through its engine and bot store. */
   saveLeftOff?(activationId: string, text: string): string | undefined

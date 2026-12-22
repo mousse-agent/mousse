@@ -108,9 +108,9 @@ export interface BotToolHost {
   }
   /**
    * The bot activation a thread's turn belongs to. Lane and bot always come from here, never from
-   * tool arguments; `memoryLane` is the activation's memory rights (missing means run notes only); `role` is the calling thread's (a consult calls from a `context` thread); `outside`: something outside started the turn (`BotEngine.outsideRooted`).
+   * tool arguments; `memoryLane` is the activation's memory rights (missing means run notes only); `role` is the calling thread's (a consult calls from a `context` thread); `outside`: something from outside has reached the turn (`BotActivationRow.readOutside`); `passwords`: the memory entries whose password its owner let it look up since.
    */
-  activationOf(threadId: string): { botId: string; activationId: string; lane: BotLane; memoryLane?: BotLane; role?: 'home' | 'activation' | 'context' | 'subagent'; outside?: boolean } | undefined
+  activationOf(threadId: string): { botId: string; activationId: string; lane: BotLane; memoryLane?: BotLane; role?: 'home' | 'activation' | 'context' | 'subagent'; outside?: boolean; passwords?: string[] } | undefined
   schedules: {
     /** `from`: the turn that adds it; its next message shows the automation as a card (`card`). */
     add(botId: string, s: { when: BotSchedule['when']; prompt?: string; say?: string; until?: string; onlyIfChanged?: import('./pageChecks').PageSetting }, from?: string): { scheduleId: string; label: string; card?: true }
@@ -483,6 +483,8 @@ export interface BotMemoryAdmin {
   list(botId: string, history?: boolean): BotMemoryListing
   /** Puts dots for each password the bot's memory keeps in a text shown outside its chat (a notification, the bot list). */
   hiding(botId: string): (text: string) => string
+  /** What the password entry `id` keeps now is for, in the entry's own words, never the password. Undefined when it keeps none now. */
+  passwordFor(botId: string, id: string): string | undefined
   forget(botId: string, id: string): BotMemoryForgetResult
   /** The owner's new words for an entry (`bots.memory.edit`): its next version. */
   edit(botId: string, id: string, text: string): BotMemoryEntry

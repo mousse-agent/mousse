@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { BOT_MESSAGE_ROW_PREFIX, botMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { dataFrame } from '../../../shared/bots/personal/dataFrames'
 import { BOT_CHAT_DIGEST, BOT_CHAT_PACK_BUDGET, estimateTokens } from '../../../shared/bots/personal/memory'
+import { outsideChatRow, threadMessageTurnOfRow } from '../activation/unattended'
 import type { BotJournalRow } from './BotMemoryStore'
 import { guardPackText, MEMORY_SECRET_MARKER } from './guard'
 import { cut, dayLabel } from './render'
@@ -81,12 +82,24 @@ export function isBotMessageHistory(row: BotJournalRow): boolean {
 }
 
 /** The receiving bot reads another bot's words as history, with the sender named and no request to reply. */
-export function botMessageHistory(row: BotJournalRow, text: string, compress?: (message: string) => string): string | undefined {
+export function botMessageHistory(row: BotJournalRow, text: string): string | undefined {
   if (!isBotMessageHistory(row) || row.redactedAt) return undefined
   const from = botMessageFrom({ id: row.sourceKey.slice(3), text })
-  const body = from && compress ? compress(from.message) : from?.message ?? text
+  const body = from?.message ?? text
   // The quote escapes Mousse's tags. Escape the enclosing memory tag as well.
   return notice({ kind: 'bot_message' }, [quoted(from ? `bot ${from.name}` : 'another bot', body.replace(/<(?=\s*\/?\s*bot_memory\b)/gi, '‹'))])
+}
+
+/**
+ * How every part of a pack but the recent chat names a row of someone else's words (`outsideChatRow`), and a digest's
+ * transcript too: who it is from and its ref, never the words or a thread's title, which an agent may write. The bot's
+ * name is the one Mousse wrote on the row. `memory_read` shows the words, and marks the turn that reads them.
+ */
+export function outsidePointer(row: BotJournalRow): string | undefined {
+  if (!outsideChatRow(row)) return undefined
+  const id = row.sourceKey.slice(3)
+  if (isBotMessageHistory(row)) return `a message from bot ${botMessageFrom({ id, text: row.text })?.name ?? '(name not kept)'} (j${row.seq})`
+  return `${threadMessageTurnOfRow(id) ? 'a message from a thread' : 'a note about something outside'} (j${row.seq})`
 }
 
 export function firstLine(text: string): string {
@@ -117,8 +130,8 @@ function summaryLine(row: BotJournalRow, zone: string | undefined): string | und
   if (row.redactedAt) return undefined
   const text = packText(row)
   if (!text.trim() || (row.kind === 'owner_msg' && isMousseContext(text))) return undefined
-  const incoming = botMessageHistory(row, text, (message) => cut(firstSentence(message), 300))
-  if (incoming) return `- ${dayLabel(row.at, zone)} · ${incoming}`
+  const pointer = outsidePointer(row)
+  if (pointer) return `- ${dayLabel(row.at, zone)} · ${pointer}`
   const body = row.kind === 'owner_msg' ? cut(text, 300) : row.kind === 'run_report' ? cut(firstLine(text), 300) : cut(firstSentence(text), 300)
   return `- ${dayLabel(row.at, zone)} · ${speaker(row)}: ${body}`
 }

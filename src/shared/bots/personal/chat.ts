@@ -58,6 +58,8 @@ export interface BotAskCard {
   title: string
   /** One line on the limit: "Only this folder. It can't change anything." */
   note: string
+  /** The note names what the owner decides on, so the card shows it without a tap on Details. */
+  noteShown?: true
   /** What Allow gives, in full, as the note's tooltip; absent when the note says it all (and from older services). */
   tip?: string
   status: BotAskStatus

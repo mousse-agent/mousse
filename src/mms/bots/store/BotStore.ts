@@ -683,6 +683,15 @@ CREATE INDEX bot_messages_held ON bot_messages(bot_id, seq) WHERE held IS NOT NU
     version: 27,
     sql: `${BOT_MEMORY_SECRET_SQL}ALTER TABLE bot_reminders ADD COLUMN owner_began INTEGER NOT NULL DEFAULT 0 CHECK(owner_began IN (0, 1));
 `
+  },
+  {
+    // Whether something from outside has reached a turn (`BotActivationRow.readOutside`; a turn from before counts as if
+    // it had), and the webhook a timer goes back to (`BotEngine.webhookRooted`).
+    version: 28,
+    sql: `
+ALTER TABLE bot_activations ADD COLUMN read_outside INTEGER NOT NULL DEFAULT 1 CHECK(read_outside IN (0, 1));
+ALTER TABLE bot_reminders ADD COLUMN webhook_rooted INTEGER NOT NULL DEFAULT 0 CHECK(webhook_rooted IN (0, 1));
+`
   }
 ]
 
@@ -942,8 +951,10 @@ export interface BotReminderRow {
   snoozedFrom?: string | null
   /** Whether the owner's message or tap started the turn that set it (v10); null preserves pre-v10 behavior. */
   ownerSet?: boolean | null
-  /** Whether the turn that set it goes back to the owner (v27, `BotEngine.ownerBegan`), so the turn it starts does too. */
+  /** Whether nothing from outside had reached the turn that set it (v27, `BotEngine.ownerBegan`). */
   ownerBegan?: boolean
+  /** Whether a webhook request started the chain of the turn that set it (v28, `BotEngine.webhookRooted`). */
+  webhookRooted?: boolean
   /** The work this timer wakes (v11); existing writers leave it null. */
   workId?: string | null
   /**
@@ -1002,6 +1013,7 @@ function reminderOf(row: Row): BotReminderRow {
     snoozedFrom: str(row.snoozed_from),
     ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1,
     ownerBegan: num(row.owner_began) === 1,
+    webhookRooted: num(row.webhook_rooted) === 1,
     ...deviceOf(row.device_json)
   }
 }
@@ -1130,6 +1142,11 @@ export interface BotActivationRow {
   offline: boolean
   /** What started it: stored since v14, derived from its key and trigger for an older row (`deriveBotProvenance`), `unknown` for a stored value this build does not know. */
   provenance: BotActivationProvenance
+  /**
+   * Whether something from outside (a page, a file, a thread, a connected tool's answer) has reached it (v28): with what
+   * started it (`BotEngine.startsOutside`), or read since (`markReadOutside`). It never goes back to false.
+   */
+  readOutside: boolean
 }
 
 export interface BotDispatchRow {
@@ -1409,7 +1426,8 @@ function activationRowOf(row: Row): BotActivationRow {
     offline: row.status === 'running' && row.end_reason === BOT_OFFLINE_REASON,
     // NULL: a row written before v14, read from its lane, key and trigger. A value this build does not know (a newer
     // build's start) is `unknown`, never what its key or trigger would give: it gets no right a known start has.
-    provenance: stored === null ? deriveBotProvenance({ lane, idempotencyKey: row.idempotency_key as string, trigger }) : PROVENANCES.has(stored) ? stored as BotActivationProvenance : 'unknown'
+    provenance: stored === null ? deriveBotProvenance({ lane, idempotencyKey: row.idempotency_key as string, trigger }) : PROVENANCES.has(stored) ? stored as BotActivationProvenance : 'unknown',
+    readOutside: num(row.read_outside) === 1
   }
 }
 
@@ -2064,13 +2082,23 @@ export class BotStore {
    * Apart from the row, so a row built by spreading another activation's (with a new key or lane) never carries that
    * one's provenance.
    */
-  insertActivation(row: Pick<BotActivationRow, 'id' | 'botId' | 'revision' | 'grantDigest' | 'trigger' | 'idempotencyKey' | 'status' | 'createdAt'> & { lane?: BotLane }, limits: ActivationLimits, start: { provenance?: BotActivationProvenance } = {}): void {
+  insertActivation(row: Pick<BotActivationRow, 'id' | 'botId' | 'revision' | 'grantDigest' | 'trigger' | 'idempotencyKey' | 'status' | 'createdAt'> & { lane?: BotLane }, limits: ActivationLimits, start: { provenance?: BotActivationProvenance; readOutside?: boolean } = {}): void {
     this.run(
-      'INSERT INTO bot_activations(id, bot_id, revision, grant_digest, trigger_json, idempotency_key, status, created_at, lane, provenance) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.id, row.botId, row.revision, row.grantDigest, JSON.stringify(row.trigger), row.idempotencyKey, row.status, row.createdAt, row.lane ?? 'run', provenanceToWrite(row, start.provenance)
+      'INSERT INTO bot_activations(id, bot_id, revision, grant_digest, trigger_json, idempotency_key, status, created_at, lane, provenance, read_outside) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      row.id, row.botId, row.revision, row.grantDigest, JSON.stringify(row.trigger), row.idempotencyKey, row.status, row.createdAt, row.lane ?? 'run', provenanceToWrite(row, start.provenance), start.readOutside === false ? 0 : 1
     )
     this.run('INSERT INTO bot_counters(activation_id, limits_json) VALUES(?, ?)', row.id, JSON.stringify(limits))
     this.run('INSERT INTO bot_spend(activation_id) VALUES(?)', row.id)
+  }
+
+  /** Activation `id` read something from outside (`BotActivationRow.readOutside`). */
+  markReadOutside(id: string): void {
+    this.run('UPDATE bot_activations SET read_outside = 1 WHERE id = ? AND read_outside = 0', id)
+  }
+
+  /** Activation `id` answers the notices `merged` too: what reached one of them reached it. */
+  private markWithNotices(id: string, merged: readonly string[] | undefined): void {
+    if (merged?.some((notice) => this.activation(notice)?.readOutside !== false)) this.markReadOutside(id)
   }
 
   /**
@@ -2261,6 +2289,7 @@ export class BotStore {
     const prompt = JSON.parse(String(row.prompt_json)) as { merged?: string[] }
     const merged = [...new Set([...(prompt.merged ?? []), ...ids])]
     this.run('UPDATE bot_dispatches SET prompt_json = ? WHERE activation_id = ? AND n = 1', JSON.stringify({ ...prompt, merged }), activationId)
+    this.markWithNotices(activationId, ids)
   }
 
   dispatches(activationId: string): BotDispatchRow[] {
@@ -2278,6 +2307,7 @@ export class BotStore {
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
       row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
     )
+    this.markWithNotices(row.activationId, row.prompt.merged)
   }
 
   /** The next dispatch number of an activation (main and consult dispatches share one sequence). */
@@ -2819,10 +2849,10 @@ export class BotStore {
    * Inserts an activation unless its idempotency key exists already; true when it was inserted.
    * A repeated schedule occurrence only finds the activation it made before.
    */
-  insertActivationOnce(row: Parameters<BotStore['insertActivation']>[0], limits: ActivationLimits, start: { provenance?: BotActivationProvenance } = {}): boolean {
+  insertActivationOnce(row: Parameters<BotStore['insertActivation']>[0], limits: ActivationLimits, start: { provenance?: BotActivationProvenance; readOutside?: boolean } = {}): boolean {
     const inserted = this.run(
-      'INSERT OR IGNORE INTO bot_activations(id, bot_id, revision, grant_digest, trigger_json, idempotency_key, status, created_at, lane, provenance) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.id, row.botId, row.revision, row.grantDigest, JSON.stringify(row.trigger), row.idempotencyKey, row.status, row.createdAt, row.lane ?? 'run', provenanceToWrite(row, start.provenance)
+      'INSERT OR IGNORE INTO bot_activations(id, bot_id, revision, grant_digest, trigger_json, idempotency_key, status, created_at, lane, provenance, read_outside) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      row.id, row.botId, row.revision, row.grantDigest, JSON.stringify(row.trigger), row.idempotencyKey, row.status, row.createdAt, row.lane ?? 'run', provenanceToWrite(row, start.provenance), start.readOutside === false ? 0 : 1
     )
     if (!inserted) return false
     this.run('INSERT INTO bot_counters(activation_id, limits_json) VALUES(?, ?)', row.id, JSON.stringify(limits))
@@ -3264,12 +3294,12 @@ export class BotStore {
 
   // -- Reminders (bot_reminders, v6): a bot's one-off times; repeating ones are schedules in the shared store --------
 
-  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'ownerBegan' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'ownerBegan' | 'snoozedFrom' | 'workId' | 'device'>>): void {
+  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'snoozedFrom' | 'workId' | 'device'>>): void {
     const device = deviceToSave(row.device)
     this.run(
-      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, owner_began, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, owner_began, webhook_rooted, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,
-      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.exchange ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.ownerBegan ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
+      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.exchange ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.ownerBegan ? 1 : 0, row.webhookRooted ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
       device ? JSON.stringify(device) : null
     )
   }
