@@ -13,7 +13,7 @@ One `LiveView` per subject (`src/mms/bridge/live/`), shared by every reader of i
 - `run`: a random id. It changes when the view's history can no longer be continued: a restart of Mousse, the view let go while nobody read it, an undo, edit or branch switch.
 - `seq`: one counter. Every change takes the next number.
 - `changes`: a map from a **key** (one row, one message, the queue, the questions, the turn's state) to its latest change `{ seq, type, data }`. A change of the same key replaces the older one and moves to the end, so a slow reader gets the newest version only, and a removed row stays as a change that says it is gone. `data` may be a function of the reader, for what depends on who reads it (questions within the device's permission limit, bots the device reaches). The map is bounded; `floor` is the last number that fell out of it.
-- The full state is not kept: it is built from the profile's services when a reader needs it, as a window's is.
+- The full state is not kept: it is built from the profile's services when a reader needs it, as a window's is. The lists alone keep their rows as built, to tell which of them changed.
 
 A reader opens a stream (`mousse.sub`, or `mousse.botsub` for bots) and sends `{ t: 'view', kind, threadId?, ptyId?, botId?, after?: { run, seq } }`. The owner answers:
 
@@ -29,13 +29,13 @@ The next batch is built only when the one before left (`drained`), from what is 
 
 1. A reader resumes only from the `run` and `seq` of a batch it applied whole. The same run with `seq` at or above `floor` gets the changes after it; anything else gets the full state.
 2. After any order of changes, drops, reconnects and restarts, a reader that is `live` shows what a fresh full state would show it.
-3. Access is checked when a view opens, again after everything the open waited for, and before every batch and notice. Losing access ends the view with the same answer as for a thread that does not exist, and ends paged replies held for that device; its saved copies go when it next hears it.
+3. A device may follow exactly what it may read with a call, by the same check. It is asked when a view opens, again after everything the open waited for, and before every batch and notice. Losing access ends the view with the same answer as for a thread that does not exist. Any change of what a device may do here drops the paged replies held for it; its saved copies go when it next hears it.
 4. A private thread, a thread not shared and a bot's own thread are never in another device's view, not even as a removed row the device had never seen.
 5. The main thread's work for one changed row does not grow with the number of threads, and what is shared is built once for all readers.
 6. Nothing is signed or written to disk to send a view.
 7. A gap or a refused batch asks for the full state on the same stream; it never closes the connection.
 8. A window gets one update per batch, never one older than it shows. A finished message is never followed by its older text. A reader that joins mid-reply sees the reply so far.
-9. Views never take the last places on a connection: 20 at most per device beside the bots' own room, so calls and bots always have theirs. A running turn is never ended to make room.
+9. Views never take the last places on a connection: 8 of its 32 are left for calls, and 4 of the 16 for bots. A view with no place left waits and asks again. A running turn is never ended to make room.
 10. When a connection moves to a better path, each view opens on the new one from its last batch and moves when the first batch arrives there; the old one closes after.
 11. A remote row moves only when dragged, sent to from here, or moved to the front by its owner. A row is offline only while its computer is; it leaves only when its owner says so. A notification comes only from a change on a view that was already live.
 
@@ -43,11 +43,11 @@ The next batch is built only when the one before left (`drained`), from what is 
 
 **Lists** (`kind: 'lists'`). One row per thread with its status and marks, plus one entry each for projects, chats, bots, the model revision and the Devices revision. All devices get the same rows; a phone rolls up subagents' states itself, as it already does. Rows are built from the thread that changed. A set of changed ids is collected for 40 ms, so two threads changing at once are two rows, not the whole list. A change of a row's last-update time alone goes at most every 3 s. Some changes reach no event (another process changed a thread, a Git remote changed, an archived thread passed 30 days): every 15 s a check compares file stamps and ids, and sends only rows that differ. Threads archived more than 30 days ago are never in the view; the Archive page asks for them.
 
-**A thread** (`kind: 'thread'`). The full state is the newest part of the transcript (200 messages, 16 MiB) with the queue, questions and turn, read off the event loop when the thread is not loaded. Changes keep the event types windows use. A message carries `at`, its place in the transcript, so a change that arrives after a newer one still goes in its place. An older page names the `run` it was asked under, and is refused when that has changed.
+**A thread** (`kind: 'thread'`). The full state is the newest part of the transcript (200 messages, 16 MiB) with the queue, questions and turn, read off the event loop when the thread is not loaded. Changes keep the event types windows use. A message the reader does not have yet goes to the end; one older than the oldest message it holds belongs to the pages it has not asked for and is left out. A change that is no plain edit or addition (an undo, an edit, a branch switch, a message removed, a transcript read again from disk) starts a new `run`, so readers get the full state.
 
 **A terminal** (`kind: 'terminal'`). The full state is the scrollback and its sequence. Output is keyed by sequence, so none replaces another.
 
-**Bots** (`kind: 'bots'`, `kind: 'bot'`). Rows depend on the reader (its outbox, the models it may see), so each reader has its own view; everything else is the same.
+**Bots** (`kind: 'bots'`, `kind: 'bot'`). Rows depend on the reader (its outbox, the models it may see), so each reader has its own view; everything else is the same. The list of bots is sent whole when it changes, being small. A bot's chat is its newest page with the replies being written; the text of a reply is a change that the next one replaces, and each new message of a reply is a notice, so it starts a typing row once.
 
 **Git progress** is a notice sent to the device that started the action, on the call's own connection. It has no view.
 

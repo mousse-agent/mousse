@@ -4,7 +4,7 @@ import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { BridgeHub } from '../hub'
 import type { RoutedClient } from './RoutedClient'
-import type { BotFeedRow, BotsFeedSnapshot } from '../remote/BotStreamSources'
+import type { BotFeedRow, BotsFeedSnapshot } from '../live/bots'
 import { PRIVATE_BOTS_SUBJECT } from '../remote/privateStreams'
 import type { ComputerRef } from './computerErrors'
 import { PASSING_END_CODES, RemoteBotChats, askOwner, ownerSaid } from './RemoteBotChats'
@@ -745,7 +745,7 @@ export class RemoteBotRegistry {
 
   /** Writes the feed as it is now, dropping on disk what it no longer has. */
   private writeNow(c: Computer): void {
-    const feed: BotsFeedSnapshot = { kind: 'mousse.bots', version: 1, bots: [...c.bots.values()] }
+    const feed: BotsFeedSnapshot = { bots: [...c.bots.values()] }
     c.unsaved = JSON.stringify(feed)
     this.save(c, true)
   }
@@ -890,7 +890,7 @@ export class RemoteBotRegistry {
 
   /** The shape every feed snapshot is checked against before a row is made from it; rows past `feedRows` are cut. */
   private feedOf(value: unknown): BotsFeedSnapshot | undefined {
-    if (!isRecord(value) || value.kind !== 'mousse.bots' || !Array.isArray(value.bots)) return undefined
+    if (!isRecord(value) || !Array.isArray(value.bots)) return undefined
     const seen = new Set<string>()
     const bots = value.bots
       .filter((bot): bot is BotFeedRow => {
@@ -902,7 +902,7 @@ export class RemoteBotRegistry {
     const level = value.level === 'use' || value.level === 'full' ? value.level : undefined
     const grant = isBotLevel(value.grant) ? value.grant : undefined
     const models = typeof value.models === 'string' && value.models && value.models.length <= MODELS_REVISION_CHARS ? value.models : undefined
-    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}), ...(grant ? { grant } : {}), ...(models ? { models } : {}) }
+    return { bots, ...(level ? { level } : {}), ...(grant ? { grant } : {}), ...(models ? { models } : {}) }
   }
 
   /**

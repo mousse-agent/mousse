@@ -130,10 +130,7 @@ function setup(devices: number) {
   const refused = new Set<NodeId>()
   const make = () =>
     new LiveViews({
-      source: () => ({ source: owner, limits: { maxChanges: 6 } }),
-      check: (_subject, reader) => {
-        if (refused.has(reader)) throw new NetError('stream_unknown')
-      }
+      source: () => ({ source: owner, limits: { maxChanges: 6 } })
     })
   const world = { views: make() }
   const inbound = new Set<EngineConnection>()
@@ -145,7 +142,10 @@ function setup(devices: number) {
       revoked: () => new AbortController().signal,
       name: () => 'owner',
       view: (caller: { node: NodeId }, channel: never, subject: never, after: never, current: () => void) =>
-        world.views.open(subject, caller.node, channel, after, current)
+        world.views.open(subject, caller.node, channel, after, () => {
+          current()
+          if (refused.has(caller.node)) throw new NetError('stream_unknown')
+        })
     } as never)
     await sayHello(link.outbound)
     return link.outbound

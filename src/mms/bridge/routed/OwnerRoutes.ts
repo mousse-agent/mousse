@@ -6,6 +6,7 @@ import { isAbsolute, win32 } from 'node:path'
 import { NetError, isBlobId, isId, type BlobId, type NodeId } from '../../../shared/net'
 import { busyError, logBusy } from '../../../shared/net/busy'
 import type { NodeCapability } from '../../../shared/net'
+import type { LiveSubject } from '../../../shared/bridge/live'
 import {
   ROUTED_AGENT_BOT_KEY,
   ROUTED_DISPLAY_ONLY_KEYS,
@@ -457,11 +458,11 @@ export class OwnerRoutes {
         // that was already open must not outlive the permission that opened it.
         if (event.before.terminal && !event.after.terminal)
           this.terminals.end('terminal_off', event.node)
+        // A result held for it may say what it may no longer read (a terminal's output): it asks again, checked anew.
+        this.pages.dropCaller(event.node)
         if (!event.after.blocked || event.before.blocked) return
         this.terminals.end('blocked', event.node)
-        // A device that is blocked has nothing held for it: the results waiting to be fetched and the
-        // values it staged go with it.
-        this.pages.dropCaller(event.node)
+        // A device that is blocked has nothing held for it: the values it staged go with it.
         this.options.staging?.dropCaller(event.node)
         // What the device queued, made a rule of and started is taken away too.
         this.cleanUp(event.node)
@@ -1171,6 +1172,22 @@ export class OwnerRoutes {
   admitThreadView(caller: RpcContext['caller'], threadId: string): void {
     this.options.rpc.authorizedMethod(routedNetMethod('browser.view.get'), caller)
     if (!text(threadId) || !this.sharedThread(threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
+  }
+
+  /**
+   * Throws unless `caller` may follow `subject` here now (a live view of the lists, a thread or a terminal), as the call
+   * that reads the same would be checked. A thread this computer does not share is refused as gone.
+   */
+  admitLiveView(caller: RpcContext['caller'], subject: LiveSubject): void {
+    this.options.rpc.authorizedMethod(routedNetMethod(subject.kind === 'terminal' ? 'pty.scrollback' : 'thread.snapshot'), caller)
+    if (subject.threadId !== undefined && !this.sharedThread(subject.threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
+  }
+
+  /** Throws unless the terminal `subject` names is its thread's, or its bot's and opened by `node`. */
+  async admitTerminalView(node: NodeId, subject: LiveSubject): Promise<void> {
+    const owner = subject.botId ? botTerminalOwner(subject.botId) : subject.threadId!
+    if (!(await this.belongs('pty', subject.ptyId!, owner)) || (subject.botId && !this.openedBy(node, subject.ptyId!)))
+      throw new NetError('stream_unknown', 'This terminal is gone.')
   }
 
   /** Throws unless `caller` may still take and use a thread's browser here, as its `browser.view.hold` would be checked. */

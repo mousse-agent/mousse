@@ -335,6 +335,11 @@ export class PeerDirectory {
     return engine?.isEngine(node) && engine.on() ? engine.computerStatus?.(node) : undefined
   }
 
+  /** Hears each engine pairing whose status changed. */
+  onStatus(listener: (node: NodeId) => void): () => void {
+    return this.options.engine()?.onComputerStatus?.(listener) ?? (() => undefined)
+  }
+
   /**
    * Settles at the next change of whether `node` can be reached: its status (an engine pairing), v1's connection
    * table, or the list of computers. Settles at once when `signal` aborts. A wait for a computer listens here instead

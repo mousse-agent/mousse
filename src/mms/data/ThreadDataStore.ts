@@ -1486,9 +1486,9 @@ export class ThreadDataStore extends EventEmitter {
    * not listed. What windows are sent when only that thread changed, instead of the whole list.
    */
   listedThreadVersioned(id: string): { thread?: Thread; version: ThreadListVersion } {
-    const { version } = this.listAllThreadsVersioned()
+    this.listAllThreads()
     const thread = this.listedThread(id)
-    return { thread: thread ? this.withOpenSecrets(thread) : undefined, version }
+    return { thread: thread ? this.withOpenSecrets(thread) : undefined, version: { epoch: this.listEpoch, seq: this.listSeq } }
   }
 
   listAllThreads(): Thread[] {

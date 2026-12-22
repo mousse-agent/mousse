@@ -65,6 +65,10 @@ import { RoutedStaging } from './routed/staging'
 import { routedStreamsPort } from './routed/streamsPort'
 import { isPrivateKey, PRIVATE_STREAM_END, privateRecordSubject, type PrivateSpec } from './remote/privateStreams'
 import { BOT_STREAM_KINDS, isBotStreamKind, ROUTED_STREAM_KINDS, routedNetMethod } from '../../shared/bridge/routed'
+import { isBotLiveKind, type LivePosition, type LiveSubject } from '../../shared/bridge/live'
+import type { Channel } from '../netEngine/session/transport'
+import { LiveViews } from './live/LiveViews'
+import { liveSources } from './live/sources'
 import type { BotFileRead, HeldReplyRead, StagedWrite } from '../netEngine/session/host'
 import { busyError } from '../../shared/net/busy'
 import { deviceLabelOf, deviceNameOf } from './routed/deviceName'
@@ -100,6 +104,9 @@ export class BridgeProfileService {
   readonly dispatch: DispatchService
   private readonly remote: RemoteApi
   private readonly routes: OwnerRoutes
+  /** What the user's other devices follow here live. */
+  private readonly views: LiveViews
+  private readonly admitLiveView: (caller: RpcCaller, subject: LiveSubject) => void
   private readonly editorAsks: EditorAsks
   private readonly staging: RoutedStaging
   private readonly clock: Clock
@@ -769,6 +776,31 @@ export class BridgeProfileService {
       for (const stream of deleted) void this.track(this.peers.failStream(stream, 'stream_unknown')).catch(() => undefined)
       for (const stream of refused) void this.track(this.peers.failStream(stream, 'forbidden')).catch(() => undefined)
     }
+    // What another device follows here live. It is asked before every batch whether the device may still read it, and
+    // everything open is asked again the moment an access, a bot's reach or the bots themselves change.
+    const views = new LiveViews({
+      source: liveSources(services, rt.policy),
+      admit: async (subject, reader) => {
+        if (subject.kind === 'terminal') await routes.admitTerminalView(reader, subject)
+      }
+    })
+    this.views = views
+    this.admitLiveView = (caller, subject) => {
+      if (!isBotLiveKind(subject.kind)) return routes.admitLiveView(caller, subject)
+      if (subject.kind === 'bots') feedCallers.set(caller.node, caller)
+      if (subject.kind === 'bot' && !services.personalBots?.botIds().includes(subject.botId!))
+        throw new NetError('stream_unknown', 'This bot is gone.')
+      if (!botStreamReadable({ reader: caller.node, kind: subject.kind as 'bots' | 'bot', subject: subject.botId ?? '' }))
+        throw new NetError('forbidden')
+    }
+    const recheckViews = (): void => views.recheck()
+    services.personalBots?.events.on('changed', recheckViews)
+    const offViews = [reach.onChange(recheckViews), rt.policy.onChange(recheckViews), net.onWorkOnThreadsOff(recheckViews)]
+    this.disposers.add(() => {
+      for (const off of offViews) off()
+      services.personalBots?.events.off('changed', recheckViews)
+      views.close()
+    })
     const offLostReach = reach.onChange(endLostBotStreams)
     const botEvents = services.personalBots?.events
     botEvents?.on('changed', endLostBotStreams)
@@ -1407,10 +1439,20 @@ export class BridgeProfileService {
     }
   }
 
-  /** Everything held here for one computer ends: its private streams, pages, staged values and terminals. */
+  /** Follows `subject` live for `caller` on `channel`; `current` throws once the connection is no longer the caller's. */
+  openView(caller: RpcCaller, channel: Channel, subject: LiveSubject, after: LivePosition | undefined, current: () => void): Promise<void> {
+    return this.views.open(subject, caller.node, channel, after, () => {
+      if (this.stopped) throw new NetError('peer_offline')
+      current()
+      this.admitLiveView(caller, subject)
+    })
+  }
+
+  /** Everything held here for one computer ends: its live views, pages, staged values and terminals. */
   releaseNode(node: NodeId): void {
     if (this.stopped) return
     this.threads.closePrivate({ reader: node })
+    this.views.recheck()
     this.routes.pages.dropCaller(node)
     this.staging.dropCaller(node)
     this.routes.terminals.endExcept('access_lost', (other) => other !== node)

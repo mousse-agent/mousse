@@ -114,7 +114,7 @@ export interface ThreadRouterOptions {
   services: MmsProfileServices
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
-  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'accountDevices' | 'isEngine' | 'openThreadView'>>
+  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'onStatus' | 'accountDevices' | 'isEngine' | 'openThreadView'>>
   /** Whether threads route to other computers (`bridgeOn`). */
   enabled(): boolean
   hub: BridgeHub
@@ -184,10 +184,12 @@ export class ThreadRouter implements ThreadRouterPort {
           call: (node, method, params, signal) => this.client.call(node, method, params, { noRetry: true, ...(signal ? { signal } : {}) })
         })
       : undefined
+    this.offStatus = peers.onStatus?.((node) => this.client.statusChanged(node))
     // A window that goes away takes its leases with it.
     this.offClosed = services.domains?.onConnectionClosed((id) => this.connectionClosed(id))
   }
   private offClosed?: () => void
+  private readonly offStatus?: () => void
   private readonly browsers?: RemoteThreadBrowsers
   /** Window bindings whose end is already watched. */
   private readonly watched = new WeakSet<AbortSignal>()
@@ -673,6 +675,7 @@ export class ThreadRouter implements ThreadRouterPort {
   close(): void {
     this.browsers?.close()
     this.offClosed?.()
+    this.offStatus?.()
     this.attached.close()
     this.terminals.close()
     this.git.clear()

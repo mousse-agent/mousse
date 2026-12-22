@@ -24,6 +24,8 @@ import { ROUTED_FILES_KEY, ROUTED_VIDEO_FILES_SINCE, threadFilesHaveVideo } from
 import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
 import { engineLimits } from '../../netEngine/limits'
+import type { LiveSubject } from '../../../shared/bridge/live'
+import { LiveReader, type LiveReaderOptions } from '../../../shared/bridge/liveReader'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 import type { BridgeClient } from '../peers'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -584,6 +586,40 @@ export class RoutedClient {
     }
     const reply = await this.invoke(node, computer, method, wire, params, { ...options, signal })
     return reply.ok ? reply.result : undefined
+  }
+
+  /** What this computer follows on others live, by the computer. */
+  private readonly readers = new Map<NodeId, Set<LiveReader>>()
+
+  /**
+   * Follows `subject` on `node` live until the reader is closed (`docs/plans/live-views.md`): it opens through the same
+   * gate as a call, opens again whenever it may, and its `state` says whether what it gave is what that computer shows.
+   */
+  follow(node: NodeId, subject: LiveSubject, on: Pick<LiveReaderOptions, 'apply' | 'notice' | 'changed'>): LiveReader {
+    const computer = this.deps.computer(node)
+    const held = this.readers.get(node) ?? new Set()
+    this.readers.set(node, held)
+    const reader: LiveReader = new LiveReader({
+      ...on,
+      online: () => this.deps.status?.(node)?.kind !== 'offline',
+      open: async (handlers) => {
+        const session = await this.sessionFor(node, computer)
+        if (!session.view) throw computerOutdated(computer, 'live views')
+        return session.view(subject, handlers)
+      },
+      closed: () => {
+        held.delete(reader)
+        if (!held.size && this.readers.get(node) === held) this.readers.delete(node)
+      }
+    })
+    held.add(reader)
+    reader.start()
+    return reader
+  }
+
+  /** `node`'s status changed: what waits for it goes on at once, and what it shows is offline while it is. */
+  statusChanged(node: NodeId): void {
+    for (const reader of [...(this.readers.get(node) ?? [])]) reader.statusChanged()
   }
 
   /** Opens (or reopens) a stream only this computer reads, on `node`. */

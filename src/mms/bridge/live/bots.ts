@@ -1,22 +1,21 @@
 import type { BotChatMessage, BotChip, BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotReplyEvent } from '../../../shared/bots/personal/methods'
 import type { BotTalkRow } from '../../../shared/bots/personal/talkUsage'
-import type { BotTalkUsages } from './botTalkUsage'
-import type { ModelListRevisionPort } from './modelListRevision'
+import type { BotTalkUsages } from '../remote/botTalkUsage'
+import type { ModelListRevisionPort } from '../remote/modelListRevision'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
 import { isBotLevel, type BotLevel } from '../../../shared/net/local'
-import { mmsJson } from './jsonOutput'
-import { fittedBotMessage, fittedBotPage, phoneBotSummary, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from './RemoteBots'
-import type { ThreadSourceEvent } from './ThreadStreamAdapter'
+import { fittedBotMessage, fittedBotPage, phoneBotSummary, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from '../remote/RemoteBots'
 import type { PictureFiles } from '../../bots/chat/messagePictures'
 import { pictureInfos } from '../../pictures/PictureInfos'
-import { devicePictureFiles, NO_PICTURE_FILES } from './botFiles'
+import { devicePictureFiles, NO_PICTURE_FILES } from '../remote/botFiles'
+import type { LiveSink, LiveSource } from './LiveView'
 
 /**
- * The bot streams of one device on the bot's computer: the bots feed (`bridge.bots.open`) and one bot's chat
- * (`bridge.bot.open`). Each is read by that device alone (`privateStreams.ts`), and carries only the bots it reaches:
+ * The bot views of one device on the bot's computer (`docs/plans/live-views.md`): the bots feed and one bot's chat. What
+ * their rows say depends on who reads them, so each device has its own, and it carries only the bots the device reaches:
  * its bot level here is not Off and each bot's Devices include it (`BotReachPort`). No thread switch decides them.
  */
 
@@ -44,10 +43,8 @@ export type BotFeedRow = BotSummary & {
   outbox?: number
 }
 
-/** The bots feed: every bot the reader reaches, oldest first. One snapshot per change. */
+/** The bots feed: every bot the reader reaches, oldest first. A change (`bots.feed`) is the whole of it. */
 export interface BotsFeedSnapshot {
-  kind: 'mousse.bots'
-  version: 1
   bots: BotFeedRow[]
   /** A phone may show this when its feed is empty. It reveals nothing about unshared bots. */
   emptyReason?: 'no_bots_shared'
@@ -74,27 +71,27 @@ export interface BotsFeedSnapshot {
 
 /** One bot's chat: its row and its newest messages, as `bots.chat.list` answers another device. */
 export interface BotStreamSnapshot {
-  kind: 'mousse.bot'
-  version: 1
   bot: BotStreamRow
   page: RemoteBotPage
+  /** The replies being written, as far as they are: its chat turn's, and one to another bot. */
+  replies: BotReplyEvent[]
 }
 
 /**
  * The bot's row on its own chat stream: as the feed has it, with `talk`, the usage of the provider it talks on as its
- * header rings it (and `rows` for a reader at Full, `BotTalkRow`). It goes with the row, in the snapshot and in each
- * `bots.changed`, records a reader from before it already takes, so a reader that was not listening yet catches up from
- * the stream like any other row. Absent from an older computer, which the reader's window then names.
+ * header rings it (and `rows` for a reader at Full, `BotTalkRow`). It goes with the row, in the full state and in each
+ * `bots.changed`. Absent from an older computer, which the reader's window then names.
  */
 export type BotStreamRow = BotFeedRow & { talk?: BotTalkRow }
 
-/** A bot's stream records: a chat row added or changed, the bot's row, its live chip and its reply as it is written. */
+/** The changes of a bot's chat: a chat row added or changed, the bot's row, its live chip and its reply as it is written. */
 export interface BotStreamEvents {
   'bots.message': { botId: string; message: RemoteBotMessage }
   'bots.changed': { botId: string; bot: BotStreamRow }
   'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string }
   /**
-   * The bot's chat turn writing its reply, from the thread where the turn runs. Display only, never stored.
+   * The bot's chat turn writing its reply, from the thread where the turn runs: its text as a change, a new message or
+   * step (`added`) as a notice.
    */
   'bots.reply': BotReplyEvent
 }
@@ -132,10 +129,7 @@ export interface BotStreamsServices {
 
 /** Coalesces a burst (a send changes the bot, adds a row and starts a turn) into one snapshot or one row. */
 const SETTLE_MS = 40
-/**
- * A live reply carries at most this much of its text, measured as it is sent (JSON-encoded, escapes included): with
- * the ids around it, well inside one delta (32 KiB).
- */
+/** A live reply carries at most this much of its text, measured as it is sent (JSON-encoded, escapes included). */
 export const REPLY_BYTES = 24 * 1024
 
 
@@ -186,16 +180,11 @@ function isPhone(services: BotStreamsServices, reader: string): boolean {
   }
 }
 
-type Source = {
-  snapshot(): unknown
-  watch(listener: (event: ThreadSourceEvent) => void, onError?: (error: unknown) => void): () => void
-}
-
 /**
  * The bots feed of `reader`: the bots it reaches, with their rows, live chips, read state and telling metadata, and with
  * `models` this computer's model-list revision for a reader at Full.
  */
-export function botsFeedSource(services: BotStreamsServices, reader: string, models?: ModelListRevisionPort): Source {
+export function botsFeedSource(services: BotStreamsServices, reader: string, models?: ModelListRevisionPort): LiveSource {
   const read = (): BotsFeedSnapshot => {
     const port = services.personalBots
     let bots: BotFeedRow[] = []
@@ -226,7 +215,7 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
     // Only a reader the gate lets through at Full reads its bots' models; the revision says nothing more than that.
     const revision = grant === 'full' ? models?.revision() : undefined
     return {
-      kind: 'mousse.bots', version: 1, bots,
+      bots,
       ...(level ? { level } : {}),
       ...(grant ? { grant } : {}),
       ...(revision ? { models: revision } : {}),
@@ -234,22 +223,18 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
     }
   }
   return {
-    snapshot: () => mmsJson(read()),
-    watch: (listener, onError) => {
+    full: read,
+    watch: (sink) => {
       let last = JSON.stringify(read())
       let pending: ReturnType<typeof setTimeout> | undefined
       let stopped = false
       const check = (): void => {
         if (stopped) return
-        try {
-          const next = JSON.stringify(read())
-          if (next === last) return
-          last = next
-          listener({ snapshot: true })
-        } catch (error) {
-          if (onError) onError(error)
-          else throw error
-        }
+        const feed = read()
+        const next = JSON.stringify(feed)
+        if (next === last) return
+        last = next
+        sink.change('feed', 'bots.feed', feed)
       }
       const poke = (): void => {
         if (stopped || pending !== undefined) return
@@ -282,7 +267,7 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
  * One bot's chat for `reader`, which must reach it: its row (with `talkUsage`, the usage of the provider it talks on
  * as its `talk`) and its newest messages, then each change as it comes.
  */
-export function botStreamSource(services: BotStreamsServices, reader: string, botId: string, talkUsage?: Pick<BotTalkUsages, 'usage' | 'watch' | 'rows'>): Source {
+export function botStreamSource(services: BotStreamsServices, reader: string, botId: string, talkUsage?: Pick<BotTalkUsages, 'usage' | 'watch' | 'rows'>): LiveSource {
   const port = (): BotStreamsBotsPort => {
     const bots = services.personalBots
     if (!bots) throw new NetError('stream_unknown', 'This bot is gone.')
@@ -315,21 +300,20 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
     const told = talk()
     return { ...rowOf(bots, summary, isPhone(services, reader), reader), ...(told ? { talk: told } : {}) }
   }
+  /** The texts being written now, for a reader that joins meanwhile; gone once a message is posted or the turn ends. */
+  const writing = new Map<string, BotReplyEvent>()
   return {
-    snapshot: () => {
+    full: (): BotStreamSnapshot => {
       reached()
-      const bot = row()
-      const snapshot: BotStreamSnapshot = {
-        kind: 'mousse.bot',
-        version: 1,
-        bot,
-        // No picture described: a snapshot can't wait for the checked reads that would say (`devicePictureFiles`); its
+      return {
+        bot: row(),
+        // No picture described: this can't wait for the checked reads that would say (`devicePictureFiles`); its
         // pictures keep their fixed boxes, and the list read next describes them.
-        page: fittedBotPage(port().service.chatList(botId), botId, reader)
+        page: fittedBotPage(port().service.chatList(botId), botId, reader),
+        replies: [...writing.values()]
       }
-      return mmsJson(snapshot)
     },
-    watch: (listener, onError) => {
+    watch: (sink: LiveSink) => {
       const bots = port()
       let stopped = false
       let pending: ReturnType<typeof setTimeout> | undefined
@@ -341,28 +325,19 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       } catch {
         // Read again at the next change.
       }
-      const send = (event: ThreadSourceEvent): void => {
-        if (stopped) return
-        try {
-          listener(event)
-        } catch (error) {
-          if (onError) onError(error)
-          else throw error
-        }
-      }
       const sendRow = (): void => {
         pending = undefined
         if (stopped) return
         try {
           current = row()
         } catch {
-          // A bot deleted meanwhile: the bot's computer ends the stream (`BridgeProfileService`).
+          // A bot deleted meanwhile: the view ends (`BridgeProfileService`).
           return
         }
         const text = JSON.stringify(current)
         if (text === last) return
         last = text
-        send({ type: 'bots.changed', data: { botId, bot: current } satisfies BotStreamEvents['bots.changed'] })
+        sink.change('row', 'bots.changed', { botId, bot: current } satisfies BotStreamEvents['bots.changed'])
       }
       const refreshRow = (): void => {
         if (!stopped && pending === undefined) pending = setTimeout(sendRow, SETTLE_MS)
@@ -376,7 +351,13 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         if (event?.botId !== botId || !event.message) return
         const go = (shown: { botId: string; message: BotChatMessage }): void => {
           if (stopped) return
-          send({ type: 'bots.message', data: { botId, message: fittedBotMessage(shown.message, botId, reader) } satisfies BotStreamEvents['bots.message'] })
+          if (shown.message.author === 'bot') writing.clear()
+          sink.change(
+            `message\n${shown.message.id}`,
+            'bots.message',
+            { botId, message: fittedBotMessage(shown.message, botId, reader) } satisfies BotStreamEvents['bots.message'],
+            { inPlace: true }
+          )
         }
         if (described) described({ botId, message: event.message }, go)
         else go({ botId, message: event.message })
@@ -385,11 +366,8 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       }
       const activity = (event: { botId?: unknown; activationId?: string; chip?: BotChip | null; status?: string }): void => {
         if (event?.botId !== botId || typeof event.activationId !== 'string') return
-        send({
-          type: 'bots.activity',
-          ephemeral: true,
-          data: { botId, activationId: event.activationId, chip: event.chip ?? null, ...(event.status ? { status: event.status } : {}) } satisfies BotStreamEvents['bots.activity']
-        })
+        if (!event.chip) writing.clear()
+        sink.change('activity', 'bots.activity', { botId, activationId: event.activationId, chip: event.chip ?? null, ...(event.status ? { status: event.status } : {}) } satisfies BotStreamEvents['bots.activity'])
       }
       const reply = (added: boolean) => (payload: { threadId?: string; message?: { id?: unknown; role?: unknown; kind?: unknown; content?: unknown; hidden?: unknown; timestamp?: unknown } }): void => {
         const message = payload?.message
@@ -406,20 +384,22 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         const text = role === 'assistant' && typeof message.content === 'string' ? clipped(message.content) : undefined
         // Only what changes the reply shown: its words, or a new message or step that ends it.
         if (text === undefined && !added) return
-        send({
-          type: 'bots.reply',
-          ephemeral: true,
-          data: {
-            botId,
-            messageId: message.id,
-            ...(botMessageActivationId ? { botMessageActivationId } : {}),
-            role,
-            ...(typeof message.kind === 'string' ? { kind: message.kind } : {}),
-            ...(text !== undefined ? { text } : {}),
-            added,
-            ...(typeof message.timestamp === 'string' ? { timestamp: message.timestamp } : {})
-          } satisfies BotStreamEvents['bots.reply']
-        })
+        const event = {
+          botId,
+          messageId: message.id,
+          ...(botMessageActivationId ? { botMessageActivationId } : {}),
+          role,
+          ...(typeof message.kind === 'string' ? { kind: message.kind } : {}),
+          ...(text !== undefined ? { text } : {}),
+          added,
+          ...(typeof message.timestamp === 'string' ? { timestamp: message.timestamp } : {})
+        } satisfies BotStreamEvents['bots.reply']
+        const turn = botMessageActivationId ?? ''
+        if (text) writing.set(turn, { ...event, added: false })
+        else if (added) writing.delete(turn)
+        // A message that begins ends the one shown, and comes before any of its text.
+        if (added) sink.notice(`reply\n${message.id}`, 'bots.reply', event)
+        else sink.change(`reply\n${turn}`, 'bots.reply', event, { text: true })
       }
       const added = reply(true)
       const updated = reply(false)

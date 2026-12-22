@@ -4,7 +4,7 @@ import type { BotAttention, BotTelling } from '../../../shared/bots/personal/tel
 import { qualifyId } from '../../../shared/threadRef'
 import { TellingSounds, tellingOf, type TellingItem } from '../../bots/chat/tellingPresentation'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
-import type { BotFeedRow } from '../remote/BotStreamSources'
+import type { BotFeedRow } from '../live/bots'
 
 /** How long a fold of `soon` messages takes in more, as `BotTellings` does. */
 const FOLD_MS = 120_000

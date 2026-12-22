@@ -15,8 +15,6 @@ export interface LiveViewsOptions {
    * row says depends on the reader throughout (bots).
    */
   source(subject: LiveSubject, reader: NodeId): { source: LiveSource; key?: string; limits?: Partial<LiveViewLimits> }
-  /** Throws unless the device may read the subject now. */
-  check(subject: LiveSubject, reader: NodeId): void
   /** What only takes time to find out: whether a terminal belongs to the thread it is named with. */
   admit?(subject: LiveSubject, reader: NodeId): Promise<void>
   idleMs?: number
@@ -36,20 +34,19 @@ export class LiveViews {
   constructor(private readonly options: LiveViewsOptions) {}
 
   /**
-   * Serves `subject` to `reader` on `channel` from `after`. `current` throws when the connection may no longer speak for
-   * the device (its pairing removed, its grant replaced).
+   * Serves `subject` to `reader` on `channel` from `after`. `may` throws unless the device may read the subject now, on
+   * the connection it asked on: its pairing, its access here, and that the subject is one it may see.
    */
   async open(
     subject: LiveSubject,
     reader: NodeId,
     channel: Channel,
     after: LivePosition | undefined,
-    current: () => void
+    may: () => void
   ): Promise<void> {
     const check = (): void => {
       if (this.closed) throw new NetError('peer_offline')
-      current()
-      this.options.check(subject, reader)
+      may()
     }
     check()
     if (this.options.admit) {

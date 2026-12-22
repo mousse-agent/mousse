@@ -794,9 +794,15 @@ describe('the helper, as the app sees it', () => {
       'mousse.botview bulk'
     ])
     // The bot places fill on their own; a thread open still waits for a thread place.
-    for (let i = 3; i <= botCap; i += 1) outbound.open('mousse.botsub')
+    const bots = () => opens().filter((open) => open.label?.startsWith('mousse.bot'))
+    // Chats being read stop short of a quarter of them, so a call to a bot always finds one.
+    const lasting = botCap - botCap / 4
+    for (let i = 2; i <= lasting; i += 1) outbound.open('mousse.botsub')
+    expect(bots()).toHaveLength(lasting + 1)
+    for (let i = 1; i <= botCap / 4; i += 1) outbound.open('mousse.botrpc', 'bots.chat.send')
+    expect(bots().filter((open) => open.label === 'mousse.botrpc')).toHaveLength(botCap / 4)
+    expect(bots()).toHaveLength(botCap)
     expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(cap)
-    expect(opens().filter((open) => open.label?.startsWith('mousse.bot'))).toHaveLength(botCap)
     channel.close()
   })
 

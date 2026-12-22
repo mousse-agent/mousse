@@ -29,12 +29,14 @@ export interface LiveReaderOptions {
     notice(change: LiveChange): void
     ended(error: NetError): void
   }): Promise<LiveOpened>
-  /** Whether the computer's status is online or coming up. */
+  /** Whether the computer's status is anything but offline. */
   online(): boolean
   /** Takes a batch. `live`: the view was live before it, so its changes happened just now. */
   apply(batch: LiveBatch, live: boolean): void
   notice?(change: LiveChange): void
   changed?(state: LiveState): void
+  /** `close` was called. */
+  closed?(): void
 }
 
 /** Answers that asking again does not change: the subject is not there, or not for this device. */
@@ -46,7 +48,12 @@ const REFUSALS: ReadonlySet<string> = new Set([
   'bad_request',
   'not_supported',
   'profile_unsupported',
-  'incompatible_peer'
+  'incompatible_peer',
+  // How a call to a computer says the same (`computerErrors.ts`).
+  'computer_forbidden',
+  'computer_not_used',
+  'computer_needs_update',
+  'computer_outdated'
 ])
 export const isLiveRefusal = (code: string): boolean => REFUSALS.has(code)
 
@@ -78,7 +85,7 @@ export class LiveReader {
       this.drop()
       return this.set('offline')
     }
-    if (this.state === 'offline' || this.state === 'refused') this.retry()
+    if (this.state === 'offline' || this.state === 'refused' || this.timer) this.retry()
   }
 
   /** Asks again now instead of when the wait is over. Nothing while the view is open. */
@@ -99,6 +106,7 @@ export class LiveReader {
     if (this.closed) return
     this.closed = true
     this.drop()
+    this.options.closed?.()
   }
 
   private connect(): void {

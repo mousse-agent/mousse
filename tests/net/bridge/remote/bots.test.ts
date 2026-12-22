@@ -18,7 +18,7 @@ import { REMOTE_BOT_METHODS, fittedBotPage, remoteBotMessage, remoteBotMethods, 
 import { type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { BotStaging } from '../../../../src/mms/bridge/remote/botStaging'
 import { looksLikeSvg } from '../../../../src/mms/bridge/remote/botFiles'
-import { botsFeedSource, type BotStreamsServices } from '../../../../src/mms/bridge/remote/BotStreamSources'
+import { botsFeedSource, type BotStreamsServices } from '../../../../src/mms/bridge/live/bots'
 import { isShownFileRef, isSvgName, parseShownFileRef, shownFileRef } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'

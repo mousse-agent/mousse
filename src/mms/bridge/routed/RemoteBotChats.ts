@@ -2,7 +2,7 @@ import { NetError, type NetErrorCode, type NodeId, type StreamDescriptor } from 
 import type { BridgeHub } from '../hub'
 import type { RoutedClient } from './RoutedClient'
 import { privateRecordSubject } from '../remote/privateStreams'
-import type { BotFeedRow, BotStreamEvents } from '../remote/BotStreamSources'
+import type { BotFeedRow, BotStreamEvents } from '../live/bots'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
 import type { SqliteRemoteBots } from './remoteBotStore'
 
