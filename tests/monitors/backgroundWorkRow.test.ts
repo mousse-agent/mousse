@@ -11,6 +11,7 @@ import { backgroundLines } from '../../src/renderer/components/BackgroundWorkRow
 import { backgroundCounts, type BackgroundWorkItem, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
 import type { SubagentSummary } from '../../src/shared/subagents'
 import type { SubagentCardModel } from '../../src/renderer/chat/adapters/subagentCards'
+import { monitorNoticeLine } from '../../src/renderer/chat/adapters/subagentNotice'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 
 vi.mock('../../src/renderer/lib/sideThreadActions', () => ({ openSubagentThread: vi.fn(async () => undefined) }))
@@ -31,6 +32,14 @@ describe('the background work line', () => {
     const newer = work([item('mon-1', 'command'), { ...item('x-1', 'command'), kind: 'later_kind' as BackgroundWorkItem['kind'] }])
     expect(backgroundCounts(newer, 0)).toMatchObject({ monitors: 1 })
     expect(backgroundLines([], newer, { stopSubagent: vi.fn(), stopItem: vi.fn() }).map((line) => line.key)).toEqual(['mon-1'])
+  })
+})
+
+describe('the row of a notice', () => {
+  it('a warning that its time is nearly up keeps the count of the lines that came with it', () => {
+    const line = (lines: string[]) => monitorNoticeLine({ title: 'CI', monitor: { kind: 'command', lines, minutesLeft: 5 } }).detail
+    expect(line([])).toBe('has about 5 min left')
+    expect(line(['lint ok', 'tests ok'])).toBe('2 new lines · has about 5 min left')
   })
 })
 

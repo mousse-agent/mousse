@@ -323,9 +323,10 @@ export interface SubagentNoticeItem {
   note?: { from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'bot' | 'relay'; text: string }
   /**
    * With `event: 'monitor'`: what this thread's monitor, background command or hold reported (`delegationId` is its id,
-   * `title` its description, `childThreadId` the thread itself), and on its last notice how it ended.
+   * `title` its description, `childThreadId` the thread itself), shortly before its time runs out how many minutes it has
+   * left, and on its last notice how it ended.
    */
-  monitor?: { kind: MonitorKind; lines: string[]; dropped?: number; end?: MonitorEnd; tail?: string }
+  monitor?: { kind: MonitorKind; lines: string[]; dropped?: number; minutesLeft?: number; end?: MonitorEnd; tail?: string }
   /**
    * With `event: 'wake'`: this thread's own wake-up (`wake`) is due or what it waited on happened (`delegationId` is its
    * id, `title` what happened in a few words, `childThreadId` the thread itself); `brief` is what the agent wrote for itself.
