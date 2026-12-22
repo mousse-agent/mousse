@@ -26,6 +26,8 @@ import { fileBridgeStore, GroupBotBridge } from '../../../src/mms/groups/bots/Gr
 import { registerGroupBotBindings } from '../../../src/mms/groups/registerMethods'
 import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
 import { groupMemoryTools } from '../../../src/mms/run/mcp/appTools/groupMemory'
+import type { SecretCodec } from '../../../src/mms/providers/secretCodec'
+import { osVault } from '../../fixtures/osVault'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
 
 const hex = (c: string) => c.repeat(32)
@@ -36,6 +38,8 @@ let dir: string
 let bindings: BotBindings
 let memory: BotMemoryStore
 let notes: GroupNotes
+let vault: SecretCodec
+let locked: { protects?: boolean }
 let domains: DomainHandlerRegistry
 let bot: string
 let account: string | undefined
@@ -45,8 +49,10 @@ beforeEach(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'group-memory-')))
   f = botFixture()
   account = accountA
+  locked = {}
+  vault = osVault(locked)
   bindings = new BotBindings(join(dir, 'bindings.json'))
-  notes = new GroupNotes(f.profile, () => f.clock.now)
+  notes = new GroupNotes(f.profile, () => f.clock.now, () => vault)
   memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
   f.host.groupTools = (turn) => bindings.toolsFor(turn)
   f.host.groupNotes = { account: () => account, purge: (id) => notes.purge(id) }
@@ -59,6 +65,7 @@ beforeEach(async () => {
     localBot: (id) => id === bot || id === 'second',
     memory: () => account === undefined ? undefined : {
       account,
+      keeps: notes.protects(),
       count: (botId, groupId) => notes.list({ botId, account: account!, groupId }).length,
       clear: (botId, groupId) => notes.clear({ botId, account: account!, groupId })
     }
@@ -73,7 +80,7 @@ const window = { connection: { id: 'w', clientType: 'gui', capabilities: new Set
 const call = (method: string, params: unknown, caller: unknown = window) => domains.dispatch(caller as never, method as never, params as never) as Promise<never>
 const target = (groupId = here) => ({ groupId, botId: groupBot, mousseBotId: bot })
 const people = (allowed = [owner, member], groupId = here) => call('groups.bots.bindings.set', { ...target(groupId), allowed })
-const status = (groupId = here) => call('groups.bots.bindings.memory', target(groupId)) as Promise<{ id?: string; notes: number | null }>
+const status = (groupId = here) => call('groups.bots.bindings.memory', target(groupId)) as Promise<{ id?: string; notes: number | null; unprotected?: true }>
 async function switchMemory(on: boolean, groupId = here) {
   const { id } = await status(groupId)
   const saved = (bindings.list().find((b) => b.groupId === groupId)?.tools ?? []).filter(isGroupMemoryChoice)
@@ -157,7 +164,7 @@ describe("a bot's memory in a Group", () => {
     expect(first.use('group_memory_forget', { id: 'g3' }).ok).toBe(true)
     await first.end()
 
-    notes = new GroupNotes(f.profile, () => f.clock.now)
+    notes = new GroupNotes(f.profile, () => f.clock.now, () => vault)
     const again = await mentioned()
     expect(JSON.parse(again.use('group_memory_read').text).groupNotes.map((note: { text: string }) => note.text)).toEqual(['The offsite is in Lisbon.'])
     await again.end()
@@ -209,12 +216,29 @@ describe("a bot's memory in a Group", () => {
     await people()
     await switchMemory(true)
     notes.save(place(), 'Kept.')
-    writeFileSync(join(f.profile, 'bots', 'group-notes', bot, accountA, here, 'notes.json'), '{')
+    writeFileSync(join(f.profile, 'bots', 'group-notes', bot, accountA, here, 'notes.sealed'), '{')
     expect(await status()).toEqual({ id: `memory:${accountA}`, notes: null })
     await switchMemory(false)
     expect(bindings.list()[0]!.tools).toBeUndefined()
     await call('groups.bots.bindings.memory.clear', target())
     expect((await status()).notes).toBe(0)
+  })
+
+  it('says when notes cannot be kept here, and still reads the bot’s own memory', async () => {
+    savedPrivately()
+    await people()
+    await switchMemory(true)
+    notes.save(place(), 'Kept.')
+    locked.protects = false
+    expect(await status()).toEqual({ id: `memory:${accountA}`, notes: null, unprotected: true })
+    const turn = await mentioned()
+    const { ok, text } = turn.use('group_memory_read')
+    expect(ok).toBe(true)
+    expect(text).toContain('Likes window seats.')
+    expect(text).not.toContain('Kept.')
+    expect(turn.use('group_memory_save', { text: 'More.' }).refused).toBe(true)
+    locked.protects = true
+    expect(turn.use('group_memory_read').text).toContain('Kept.')
   })
 
   it("is switched on only from its owner's own window, for the account signed in", async () => {
@@ -403,7 +427,7 @@ describe('Group notes', () => {
     for (let i = 0; i < MAX_GROUP_NOTES; i++) expect(notes.save(place(), `Fact number ${i}`)).toHaveProperty('note')
     expect(notes.save(place(), 'One more')).toHaveProperty('refused')
     expect(notes.save(place(), 'One instead', 'g1')).toHaveProperty('note')
-    const file = join(f.profile, 'bots', 'group-notes', bot, accountA, here, 'notes.json')
+    const file = join(f.profile, 'bots', 'group-notes', bot, accountA, here, 'notes.sealed')
     expect(existsSync(file)).toBe(true)
     writeFileSync(file, '{')
     expect(() => notes.save(place(), 'Lost?')).toThrow()

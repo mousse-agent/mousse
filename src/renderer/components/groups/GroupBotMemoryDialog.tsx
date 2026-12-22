@@ -26,7 +26,7 @@ export function GroupBotMemoryDialog({
   onSaved: () => void
 }) {
   const saved = (bound.tools ?? []).filter(isGroupMemoryChoice)
-  const [memory, setMemory] = useState<{ id?: string; notes: number | null } | null>(null)
+  const [memory, setMemory] = useState<{ id?: string; notes: number | null; unprotected?: true } | null>(null)
   const [chosen, setChosen] = useState<boolean | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -37,7 +37,7 @@ export function GroupBotMemoryDialog({
 
   useEffect(() => {
     let active = true
-    void (request('groups.bots.bindings.memory', { groupId, botId, mousseBotId }) as Promise<{ id?: string; notes: number | null }>)
+    void (request('groups.bots.bindings.memory', { groupId, botId, mousseBotId }) as Promise<{ id?: string; notes: number | null; unprotected?: true }>)
       .then((result) => active && setMemory(result))
       .catch(() => active && setError(`Couldn’t read ${name}’s memory here. Close this and try again.`))
     return () => {
@@ -99,13 +99,17 @@ export function GroupBotMemoryDialog({
       />
       <ul className="group-bot-memory-facts">
         <li>It reads its saved memory: facts about you and its own notes. It can’t change them, or read your chats, their history or saved passwords.</li>
-        <li>It keeps notes for this Group on this computer. They are used in any channel of this Group, and nowhere else.</li>
+        <li>
+          {memory?.unprotected
+            ? 'It keeps no notes for this Group now: this computer has no password store to encrypt them with.'
+            : 'It keeps notes for this Group, encrypted on this computer. They are used in any channel of this Group, and nowhere else.'}
+        </li>
         <li>Anyone who can mention it can ask what it remembers.</li>
       </ul>
       {notes !== 0 && (
         <SettingsRow
           title="Group notes"
-          description={deleting ? 'This can’t be undone.' : notes === null ? 'Can’t be read. Delete them to start again.' : `${notes} saved${wasOn ? '' : ', not used while memory is off'}`}
+          description={deleting ? 'This can’t be undone.' : notes === null ? 'Can’t be read right now. They are kept unless you delete them.' : `${notes} saved${wasOn ? '' : ', not used while memory is off'}`}
           control={
             deleting ? (
               <div className="group-bot-actions">

@@ -300,9 +300,10 @@ export type GroupBotBindingCalls = {
   /**
    * The memory choice of a bound bot in that Group: its id for `tools.set` (absent: whose Groups these are is not known
    * now, so it can't be switched on), and how many notes it keeps of that Group
-   * (null: they can't be read; they can still be deleted, and memory switched off).
+   * (null: they can't be read now; they can still be deleted, and memory switched off). `unprotected`: this computer has
+   * no OS vault now, so no notes are kept or read.
    */
-  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number | null }]
+  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number | null; unprotected?: true }]
   /** Delete the notes it keeps of that Group. */
   'groups.bots.bindings.memory.clear': [GroupBotMemoryTarget, Record<string, never>]
   /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */

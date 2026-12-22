@@ -324,7 +324,7 @@ export function registerGroupBotBindings(
     /** What that bot could be let use in a Group (`BotEngine.groupToolOptions`). */
     tools?: (mousseBotId: string) => Promise<GroupBotTool[]>
     /** Its notes of a Group, for the account signed in now (`GroupNotes`); undefined while that is not known. */
-    memory?: () => { account: string; count: (mousseBotId: string, groupId: string) => number; clear: (mousseBotId: string, groupId: string) => void } | undefined
+    memory?: () => { account: string; keeps: boolean; count: (mousseBotId: string, groupId: string) => number; clear: (mousseBotId: string, groupId: string) => void } | undefined
     /** Called before a new binding is saved (`GroupBotBridge.note`); it is not saved when this fails. */
     note?: (binding: GroupBotBindingRecord) => Promise<void>
   }>
@@ -446,7 +446,7 @@ export function registerGroupBotBindings(
       } catch {
         // Notes that can't be read never keep their owner from switching memory off, or from deleting them.
       }
-      return { id: GROUP_TOOL_MEMORY + memory.account, notes }
+      return { id: GROUP_TOOL_MEMORY + memory.account, notes, ...(memory.keeps ? {} : { unprotected: true as const }) }
     }
   })
   domains.register<GroupBotMemoryTarget>({

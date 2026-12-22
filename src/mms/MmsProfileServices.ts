@@ -1975,6 +1975,11 @@ export class MmsProfileServices {
     sweep.unref()
     this.platform.onDispose(() => clearInterval(sweep))
     this.groupBotBindings = new BotBindings(join(this.homeDir, 'groups', 'bot-bindings.json'))
+    try {
+      this.groupNotes.convert()
+    } catch (error) {
+      console.warn('[groups] some bot notes are not encrypted yet', { code: (error as NodeJS.ErrnoException)?.code })
+    }
     this.startGroupBotBridge()
     this.managedHosted = new ManagedHosted(
       join(this.homeDir, 'groups', 'managed.json'),
@@ -4205,11 +4210,12 @@ export class MmsProfileServices {
     return new GroupNotes(this.homeDir)
   }
   /** The Group notes of the account signed in now, for its owner's window. */
-  groupMemory(): { account: string; count: (botId: string, groupId: string) => number; clear: (botId: string, groupId: string) => void } | undefined {
+  groupMemory(): { account: string; keeps: boolean; count: (botId: string, groupId: string) => number; clear: (botId: string, groupId: string) => void } | undefined {
     const account = this.managedHosted?.groupsOwner()
     if (account === undefined) return undefined
     return {
       account,
+      keeps: this.groupNotes.protects(),
       count: (botId, groupId) => this.groupNotes.list({ botId, account, groupId }).length,
       clear: (botId, groupId) => this.groupNotes.clear({ botId, account, groupId })
     }

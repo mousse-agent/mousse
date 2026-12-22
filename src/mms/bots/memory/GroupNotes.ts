@@ -1,5 +1,8 @@
 import * as fs from 'node:fs'
 import { join } from 'node:path'
+import { atomicWriteFileSync } from '../../data/AtomicFs'
+import { ensurePrivateDirectory } from '../../data/privateAcl'
+import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import { guardMemoryText, relativeDateRefusal } from './guard'
 
 /** Longest text of one note, and how much one Group's notes hold together. A bot reads them all at once. */
@@ -21,16 +24,36 @@ type File = { v: 1; next: number; notes: GroupNote[] }
 
 const PART = { botId: /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, account: /^(local|[0-9a-f]{32})$/, groupId: /^[0-9a-f]{32}$/ }
 
+const SEALED = 'notes.sealed'
+/** What a first form of this wrote, not encrypted. */
+const PLAIN = 'notes.json'
+
 /**
  * What a bot keeps from a chat Group, for that Group alone. Each account, bot and Group has a folder of its own on the
  * bot's computer (`<profile>/bots/group-notes/<bot>/<account>/<group>`), apart from `bots.db`: the bot's private memory,
- * its search and its summaries have no way to it. Only a missing file is empty: any other fault throws, and the file is kept.
+ * its search and its summaries have no way to it.
+ *
+ * - On disk they are only as the OS vault encrypted them (DPAPI, Keychain or the Linux keyring, `SecretCodec`), together
+ *   with whose they are: a file copied to another place does not open there. Without a vault (`osProtected`) nothing is
+ *   kept: there is no plain form.
+ * - While the vault does not answer, or a file does not open, reading throws and the file stays as it is: nothing is
+ *   written over it, and the notes are back once it opens. Only their owner deletes them, which needs no vault.
+ * - Notes an earlier form left readable are encrypted at the start (`convert`), read back, and only then removed.
  */
 export class GroupNotes {
   private readonly root: string
 
-  constructor(profileHome: string, private readonly now: () => number = Date.now) {
+  constructor(
+    profileHome: string,
+    private readonly now: () => number = Date.now,
+    private readonly codec: () => SecretCodec = createSecretCodec
+  ) {
     this.root = join(profileHome, 'bots', 'group-notes')
+  }
+
+  /** Whether notes can be kept and read here now. */
+  protects(): boolean {
+    return this.vault() !== undefined
   }
 
   list(place: GroupNotesPlace): GroupNote[] {
@@ -45,6 +68,7 @@ export class GroupNotes {
     if (!guard.ok) return { refused: guard.reason === 'credential' ? 'Group notes never hold a password, key or code.' : guard.message }
     const relative = relativeDateRefusal(text, this.now())
     if (relative) return { refused: relative }
+    if (!this.vault()) return { refused: 'This computer can’t protect notes right now, so nothing was saved.' }
     const file = this.load(place)
     if (replaces !== undefined && !file.notes.some((note) => note.id === replaces)) return { refused: `There is no note ${replaces} here. Read the notes again.` }
     const kept = file.notes.filter((note) => note.id !== replaces)
@@ -77,29 +101,107 @@ export class GroupNotes {
     if (PART.botId.test(botId)) fs.rmSync(join(this.root, botId), { recursive: true, force: true })
   }
 
+  /** Leaves no notes of the first form readable. Without a vault they wait, unused, for the next start or use with one. */
+  convert(): void {
+    const names = (folder: string, part: RegExp) => {
+      try {
+        return fs.readdirSync(folder).filter((name) => part.test(name))
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw error
+      }
+    }
+    let failed: unknown
+    for (const botId of names(this.root, PART.botId))
+      for (const account of names(join(this.root, botId), PART.account))
+        for (const groupId of names(join(this.root, botId, account), PART.groupId)) {
+          try {
+            this.convertOne({ botId, account, groupId })
+          } catch (error) {
+            failed ??= error
+          }
+        }
+    if (failed !== undefined) throw failed
+  }
+
+  private convertOne(place: GroupNotesPlace): void {
+    const folder = this.folder(place)
+    // Left by a write cut short: the file it was for is whole.
+    fs.rmSync(join(folder, `${PLAIN}.tmp`), { force: true })
+    const plain = join(folder, PLAIN)
+    if (!fs.existsSync(plain)) return
+    if (!fs.existsSync(join(folder, SEALED))) {
+      const text = fs.readFileSync(plain, 'utf8')
+      let file: File | { damaged: string }
+      try {
+        file = checked(JSON.parse(text))
+      } catch {
+        // It may hold what people said, and is no use as it is: encrypted, it stays for a repair.
+        file = { damaged: text }
+      }
+      this.write(place, file)
+    }
+    // Only once what replaced it opens.
+    if (this.open(place) === undefined) return
+    fs.rmSync(plain, { force: true })
+  }
+
   private folder(place: GroupNotesPlace): string {
     if (!PART.botId.test(place.botId) || !PART.account.test(place.account) || !PART.groupId.test(place.groupId)) throw new Error('Not a place for Group notes')
     return join(this.root, place.botId, place.account, place.groupId)
   }
 
   private load(place: GroupNotesPlace): File {
-    let text: string
+    this.convertOne(place)
+    const file = this.open(place)
+    return file === undefined ? { v: 1, next: 1, notes: [] } : checked(file)
+  }
+
+  /** What the sealed file holds; undefined only when there is none. */
+  private open(place: GroupNotesPlace): unknown {
+    let sealed: Buffer
     try {
-      text = fs.readFileSync(join(this.folder(place), 'notes.json'), 'utf8')
+      sealed = fs.readFileSync(join(this.folder(place), SEALED))
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { v: 1, next: 1, notes: [] }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw error
     }
-    const file = JSON.parse(text) as File
-    if (file?.v !== 1 || !Number.isInteger(file.next) || !Array.isArray(file.notes)) throw new Error('Unreadable Group notes')
+    const plain = this.vault()?.decrypt(sealed)
+    if (plain === undefined || plain === null) throw new Error('Group notes do not open now')
+    let of: unknown
+    let file: unknown
+    try {
+      ;[of, file] = JSON.parse(plain) as unknown[]
+    } catch {
+      // Never the parser's own error: it quotes the text, and errors are logged.
+      throw new Error('Unreadable Group notes')
+    }
+    if (of !== placeName(place)) throw new Error('Group notes of another place')
     return file
   }
 
-  private write(place: GroupNotesPlace, file: File): void {
-    const folder = this.folder(place)
-    fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
-    const path = join(folder, 'notes.json')
-    fs.writeFileSync(`${path}.tmp`, JSON.stringify(file), { mode: 0o600 })
-    fs.renameSync(`${path}.tmp`, path)
+  private write(place: GroupNotesPlace, file: File | { damaged: string }): void {
+    // Encrypted before it reaches the file system, so no temporary file holds a note either.
+    const sealed = this.vault()?.encrypt(JSON.stringify([placeName(place), file]))
+    if (!sealed) throw new Error('No OS vault to protect Group notes')
+    ensurePrivateDirectory(this.root)
+    atomicWriteFileSync(join(this.folder(place), SEALED), sealed, { mode: 0o600 })
   }
+
+  private vault(): SecretCodec | undefined {
+    try {
+      const codec = this.codec()
+      return codec.osProtected?.() ? codec : undefined
+    } catch {
+      return undefined
+    }
+  }
+}
+
+const placeName = ({ botId, account, groupId }: GroupNotesPlace): string => `${botId}/${account}/${groupId}`
+
+function checked(value: unknown): File {
+  const file = value as File | undefined
+  if (file?.v !== 1 || !Number.isInteger(file.next) || !Array.isArray(file.notes)) throw new Error('Unreadable Group notes')
+  return file
 }
