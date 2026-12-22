@@ -13,6 +13,7 @@ import { DocumentViewer } from '../documents/DocumentViewer'
 import { FullScreenButton, useFileViewRegion } from '../fileViewer/FileViewRegion'
 import { ImageViewer } from '../fileViewer/ImageViewer'
 import { VideoPlayer } from '../media/VideoPlayer'
+import { showChatOnly } from '../../../shared/chatOnly'
 import { parseMousseFileLink } from '../../../shared/chatReferences'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { BotMarkdownImage, BotPicturesContext, BotWebPictureContext, useFileImage, type BotWebPictureSource } from './BotImages'
@@ -247,7 +248,7 @@ export const BotMarkdown = memo(function BotMarkdown({ text, className, streamin
   // `streaming`: a reply being written, whose new words fade in as they show (`useFlowingText`). Its pictures from the
   // web wait for the posted message, which names them (`messageId`): the bot's computer hands over only what a stored
   // message shows.
-  const markdown = <Markdown content={joinCodeToPunctuation(linkBotPaths(text))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
+  const markdown = <Markdown content={joinCodeToPunctuation(linkBotPaths(showChatOnly(text, { live: streaming })))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
   const source: BotWebPictureSource = messageId ? { messageId } : streaming ? 'pending' : null
   // What the message says its pictures are, so each box has the picture's size before its bytes come. Always there,
   // described or not, so a description that comes later keeps the pictures drawn (and their boxes) where they are.

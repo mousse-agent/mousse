@@ -59,6 +59,14 @@ describe('thread search index', () => {
     expect(messageIds(await store.searchThreadsAsync('DONE')).sort()).toEqual(['pct', 'plain'])
   })
 
+  it('shows a chat-only block as its text in the hit', async () => {
+    const store = open(home())
+    thread(store, 'Voice', [{ ...message('mail', 'In chat.\n\n```chat-only\nDear Sam\n```'), role: 'assistant' } as ChatMessage])
+    const [hit] = (await store.searchThreadsAsync('dear')).filter((result) => result.matchType === 'message')
+    expect(hit!.snippet).toContain('Dear Sam')
+    expect(hit!.snippet).not.toContain('chat-only')
+  })
+
   it('decides who may be matched before the limit', async () => {
     const store = open(home())
     const hidden = thread(store, 'A hidden', [message('h1', 'shared word'), message('h2', 'shared word again')])

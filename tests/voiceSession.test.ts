@@ -388,6 +388,35 @@ it('speaks unmentioned end-of-turn attachments on both prose and attachment-only
   expect(appendAudio).toHaveBeenLastCalledWith("I've attached the report file below.")
 })
 
+it('never gives the voice a chat-only block, wherever the reply is cut or a tool falls, and says no reference for it', async () => {
+  await start()
+  const reply = "I've put the email in chat.\n\n````Chat-Only\nsecret\n\n```sh\nsecret\n```\n\nsecret\n````\n\nAnything else?"
+  const given: string[] = []
+  const speaker = mocks.startStreamingSpeaker.getMockImplementation()!
+  mocks.startStreamingSpeaker.mockImplementation((...args) => {
+    const started = speaker(...args)
+    started.append.mockImplementation((text: string, kind?: string) => { if (!kind) given.push(text) })
+    return started
+  })
+  for (let cut = 0; cut <= reply.length; cut++) {
+    given.length = 0
+    const turn = `t${cut}`
+    chat.reply(reply.slice(0, cut), turn)
+    // A tool between the two parts pauses or ends the speaker; the row then grows with the block already open.
+    if (cut % 2) chat.tool(turn)
+    chat.reply(reply, turn)
+    chat.end(turn)
+    const words = given.join('').replace(/<!--.*?-->/g, '').replace(/\s+/g, ' ').trim()
+    expect(words, `cut at ${cut}`).toBe("I've put the email in chat. Anything else?")
+  }
+
+  // A reply that is only a block opens no voice at all.
+  mocks.startStreamingSpeaker.mockClear()
+  chat.reply('```chat-only\nsecret\n```', 'only')
+  chat.end('only')
+  expect(mocks.startStreamingSpeaker).not.toHaveBeenCalled()
+})
+
 it('switches highlight key when a new row initially arrives empty and later receives text', async () => {
   await start()
   chat.reply('First row.', 't1', 'r1')

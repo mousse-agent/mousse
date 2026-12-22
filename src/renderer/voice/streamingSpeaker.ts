@@ -1,3 +1,4 @@
+import { fencedBlocks } from '../../shared/chatOnly'
 import { providerTtsMaxChars } from '../../shared/readAloud'
 import { speakWithLocalStream } from '../readAloud/localEngine'
 import { speakWithProviderStream } from '../readAloud/providerEngine'
@@ -59,9 +60,9 @@ export function earlyOpening(tail: string): string | null {
  */
 function lastBlockBoundary(markdown: string): number {
   let boundary = -1
+  const fences = fencedBlocks(markdown)
   for (const match of markdown.matchAll(/\n[ \t]*\n(?=\S)/g)) {
-    const fences = markdown.slice(0, match.index).match(/^\s{0,3}(`{3,}|~{3,})/gm)?.length ?? 0
-    if (fences % 2 === 0) boundary = match.index + match[0].length
+    if (!fences.some((fence) => fence.start <= match.index && match.index < fence.bodyEnd)) boundary = match.index + match[0].length
   }
   return boundary
 }
@@ -101,11 +102,8 @@ function trailingTableStart(markdown: string): number {
 
 /** Avoids speaking an unclosed code fence, unfinished table, inline code span, link/image, or parenthetical. */
 function safeStreamingSlice(markdown: string): string {
-  const fences = markdown.match(/^\s{0,3}(`{3,}|~{3,})/gm)?.length ?? 0
-  if (fences % 2 === 1) {
-    const lastFence = Math.max(markdown.lastIndexOf('```'), markdown.lastIndexOf('~~~'))
-    return lastFence >= 0 ? markdown.slice(0, lastFence) : ''
-  }
+  const lastFence = fencedBlocks(markdown).at(-1)
+  if (lastFence && !lastFence.closed) return markdown.slice(0, lastFence.start)
   const tableStart = trailingTableStart(markdown)
   if (tableStart >= 0) return markdown.slice(0, tableStart)
   const lineBreak = markdown.lastIndexOf('\n')

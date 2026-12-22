@@ -78,6 +78,20 @@ describe('bot chat search', () => {
     expect(f.bots.service.searchChats('Atlas')).toEqual([])
   })
 
+  it('shows a chat-only block as its text in the hit, the bots list and a reply quote', async () => {
+    await f.bots.service.chatSend({ botId: lokiId, text: 'Draft the email', clientRequestId: 'loki-m3' })
+    await flush()
+    const act = f.store.laneActivations(lokiId, 'chat', ['running'])[0]!
+    await runDispatch(f, act.id, 1, { text: '```chat-only\nDear Sam, the parachute is packed.\n```\n\nIt is in chat.' })
+    const hit = f.bots.service.searchChats('parachute').find((one) => one.matchType === 'message')!
+    expect(hit.snippet).toContain('Dear Sam, the parachute')
+    expect(hit.snippet).not.toContain('chat-only')
+    const listed = f.bots.service.list().bots.find((bot) => bot.id === lokiId)!
+    expect(listed.last?.text).toBe('Dear Sam, the parachute is packed.')
+    await f.bots.service.chatSend({ botId: lokiId, text: 'Shorter please', clientRequestId: 'loki-m4', replyTo: hit.messageId! })
+    expect(f.bots.service.chatList(lokiId).messages.find((row) => row.text === 'Shorter please')?.replyTo?.text).toBe('Dear Sam, the parachute is packed.')
+  })
+
   it('includes bot chats in threads.search for local GUI, omits them for titlesOnly and routedAgent, respects combined perThread limits, and gates remote callers with botReach', async () => {
     const fakeThreads = {
       searchThreadsAsync: async () => [{ threadId: 't-1', threadName: 'Skydiving thread', matchType: 'message' as const, messageId: 'tm1', snippet: 'skydiving thread hit' }] as ThreadSearchResult[],

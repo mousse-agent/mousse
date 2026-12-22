@@ -168,10 +168,12 @@ describe('phone speech methods', () => {
     bad('speech.transcribe', { upload: 'rec_12345678', parts: 0, mimeType: 'audio/webm' })
     ok('speech.speak', { text: 'Hello there' })
     ok('speech.speak', { text: 'Hello there', speed: 2.5 })
+    // A piece of a voice reply with nothing to say is answered with no clips, not refused.
+    ok('speech.speak', { text: '\n\n' })
     ok('speech.speak', { text: 'Hello there', speed: 3 })
     bad('speech.speak', { text: 'Hello there', speed: 3.5 })
     bad('speech.speak', { text: 'Hello there', speed: 'fast' })
-    bad('speech.speak', { text: '   ' })
+    bad('speech.speak', { text: '' })
     bad('speech.speak', { text: 'é'.repeat(PHONE_SPEECH_MAX_TEXT_BYTES) })
     ok('speech.warm', { kind: 'dictation' })
     ok('speech.warm', { kind: 'readAloud' })

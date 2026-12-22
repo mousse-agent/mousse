@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path'
+import { showChatOnly } from '../../../shared/chatOnly'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { MAX_MESSAGE_PICTURES, type PictureInfo } from '../../../shared/pictureInfo'
 import { isImageFile, localImagePath, markdownImages, webImageAddress } from '../../../shared/replyImages'
@@ -64,7 +65,9 @@ export function shownPictures(message: Pick<BotChatMessage, 'author' | 'kind' | 
   // A message from an older or partial source may lack either: it shows no picture then.
   for (const file of Array.isArray(message.attachments) ? message.attachments : []) if (typeof file?.path === 'string' && file.path && isImageFile(file.path)) files.add(file.path)
   const ownWords = isOwnWords(message)
-  for (const { src } of typeof message.text === 'string' ? markdownImages(message.text) : []) {
+  // Read as the chat draws it: a bot's `chat-only` block is its own words, the owner's is code.
+  const text = typeof message.text !== 'string' ? '' : message.author === 'bot' ? showChatOnly(message.text) : message.text
+  for (const { src } of markdownImages(text)) {
     const path = localImagePath(src)
     if (path) files.add(path)
     else if (ownWords) {

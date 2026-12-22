@@ -1,13 +1,15 @@
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import type { Nodes, Root } from 'mdast'
+import { showChatOnly } from '../../shared/chatOnly'
 import { isImageFile, localImagePath, webImageAddress } from '../../shared/replyImages'
 
 /**
  * Whether a reply shows a picture, from the web or by a file's path, read the way the chat draws it: the same Markdown
  * parser (`remark-parse`, as Streamdown parses a reply), so a picture in code, an escaped `\![…](…)`, an HTML comment or
  * a plain link is no picture, and an HTML picture (`<img src="…">`), a reference-style picture or an address with
- * entities or parentheses is. The only way a service agrees to fetch a picture from the web, or hands another computer
+ * entities or parentheses is. A `chat-only` block is drawn as the reply's own Markdown, so its pictures count.
+ * The only way a service agrees to fetch a picture from the web, or hands another computer
  * a picture file: a window, or another computer, asks for a picture a stored reply shows, never for an address or a path
  * of its own choosing.
  */
@@ -55,7 +57,7 @@ const decodeEntities = (value: string): string => value.replace(/&(amp|quot|apos
 
 /** The sources a text shows as pictures, as written (an entity in HTML decoded): Markdown, reference-style and HTML ones. */
 function shownSources(text: string): string[] {
-  const tree = unified().use(remarkParse).parse(text) as Root
+  const tree = unified().use(remarkParse).parse(showChatOnly(text)) as Root
   const definitions = new Map<string, string>()
   const images: string[] = []
   const references: string[] = []
