@@ -1,7 +1,7 @@
 /**
  * Which of the owner's devices reach a personal bot (`docs/bots.md`, Two layers). The claim: to a device that is left
  * out, the bot does not exist; a device whose switch is off reaches no bot; only this computer's own window, or a
- * device with Full bot access through its own rows, changes either; a new bot reaches only its own computer (and its maker); a device linked later reaches no bot; and the
+ * device with Full bot access through its own rows, changes either; a new bot reaches only its own computer (and its maker); a device linked later reaches only the bots on every device; and the
  * update's one-time snapshot narrows or widens nothing.
  */
 import { EventEmitter } from 'node:events'
@@ -21,13 +21,13 @@ import { createBotReach, keepMakerInReach } from '../../../../src/mms/bridge/rem
 import { BotStaging } from '../../../../src/mms/bridge/remote/botStaging'
 import { MmsListsSource, type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { BotDeviceAccessStore, BOT_DEVICE_ACCESS_FILE } from '../../../../src/mms/bots/definitions/BotDeviceAccessStore'
-import { registerBotDeviceMethods, type BotDevicesSource } from '../../../../src/mms/bots/deviceMethods'
+import { registerBotDeviceMethods, type BotDevicesSource, type BotsForDeviceSource } from '../../../../src/mms/bots/deviceMethods'
 import { NOT_DELIVERED_TEXT } from '../../../../src/mms/bots/chat/BotChatService'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import { classifyRoutedMethod } from '../../../../src/shared/bridge/routed'
 import { BRIDGE_REMOTE_METHODS } from '../../../../src/mms/bridge/remote/capabilities'
 import { NET_LOCAL_METHODS } from '../../../../src/shared/net/local'
-import { BOT_DEVICE_METHODS, type BotDeviceAccess } from '../../../../src/shared/bots/personal/deviceAccess'
+import { BOTS_FOR_DEVICE_METHODS, BOT_DEVICE_METHODS, type BotDeviceAccess } from '../../../../src/shared/bots/personal/deviceAccess'
 import { BOT_METHODS } from '../../../../src/shared/bots/personal/methodTable'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
 import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
@@ -291,6 +291,11 @@ describe('who changes it', () => {
     expect(BOT_METHODS['bots.devices.offers'].level).toBe('local')
     expect(Object.keys(REMOTE_BOT_METHODS)).not.toContain('bots.devices.offers')
     expect(classifyRoutedMethod('bots.devices.offers')).toMatchObject({ kind: 'local' })
+    // Nor one device's whole list.
+    for (const method of BOTS_FOR_DEVICE_METHODS) {
+      expect(Object.keys(REMOTE_BOT_METHODS)).not.toContain(method)
+      expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
+    }
     for (const extra of [{ access: { mode: 'all' } }, { devices: [PHONE] }, { mode: 'all' }])
       expect(() => validateRemoteBotParams('bots.update', { botId: 'bot-0123456789ab', name: 'Pip', ...extra })).toThrow(NetError)
     expect(() => validateRemoteBotParams('bots.create', { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy', clientRequestId: 'c1', access: { mode: 'all' } })).toThrow(NetError)
@@ -307,20 +312,35 @@ describe('who changes it', () => {
       store,
       devices: async () => [{ node: PHONE, name: 'Pocket', kind: 'phone' }]
     }
-    registerBotDeviceMethods(domains, () => source)
-    const entry = (domains as unknown as { entries: Map<string, { validate(p: unknown): unknown; handle(c: unknown, p: unknown, b: unknown): Promise<unknown> }> }).entries.get('bots.devices.set')!
+    const device: BotsForDeviceSource = {
+      devices: source.devices,
+      bots: () => f.bots.service.list().bots,
+      access: store,
+      reach: () => ({ deviceReaches: (id, node) => store.get(id).access.mode === 'chosen' && node === PHONE, deviceBlocked: () => false, botsPicked: () => undefined })
+    }
+    registerBotDeviceMethods(domains, async () => ({ bot: source, device }))
+    const entries = (domains as unknown as { entries: Map<string, { validate(p: unknown): unknown; handle(c: unknown, p: unknown, b: unknown): Promise<unknown> }> }).entries
+    const forDevice = entries.get('bots.forDevice.set')!
+    const entry = entries.get('bots.devices.set')!
     const set = (connection: unknown, access: BotDeviceAccess) =>
       entry.handle({ connection }, entry.validate({ botId, access }), { profileId: 'p', epoch: 1 })
     const routed = { id: 'c1', capabilities: new Set(), clientType: 'bridge', bridgeCaller: { node: PHONE, user: 'usr_x', maxPermissionMode: 'full' } }
     for (const connection of [routed, { id: 'c2', capabilities: new Set(), clientType: 'unknown' }, { id: 'c3', capabilities: new Set(), clientType: 'test' }, undefined])
+    {
       await expect(set(connection, { mode: 'chosen', nodes: [PHONE] })).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(forDevice.handle({ connection }, forDevice.validate({ node: PHONE, botIds: [botId] }), { profileId: 'p', epoch: 1 })).rejects.toMatchObject({ code: 'forbidden' })
+    }
     expect(store.get(botId).access).toEqual({ mode: 'this_computer' })
-    // "All my devices" is gone: the list is explicit.
+    // An earlier build's every device, which left out the ones added later, is no choice now.
     expect(() => entry.validate({ botId, access: { mode: 'all' } })).toThrow(expect.objectContaining({ code: 'invalid_params' }))
     await expect(set({ id: 'c4', capabilities: new Set(), clientType: 'gui' }, { mode: 'chosen', nodes: [PHONE] })).resolves.toMatchObject({ access: { mode: 'chosen', nodes: [PHONE] } })
     await expect(set({ id: 'c5', capabilities: new Set(), clientType: 'cli' }, { mode: 'this_computer' })).resolves.toMatchObject({ access: { mode: 'this_computer' } })
     // A device that is not on the account can't be picked.
     await expect(set({ id: 'c6', capabilities: new Set(), clientType: 'gui' }, { mode: 'chosen', nodes: [LAPTOP] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(set({ id: 'c6', capabilities: new Set(), clientType: 'gui' }, { mode: 'every_device', except: [LAPTOP] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(forDevice.handle({ connection: { id: 'c7', capabilities: new Set(), clientType: 'cli' } }, forDevice.validate({ node: PHONE, botIds: [botId] }), { profileId: 'p', epoch: 1 }))
+      .resolves.toMatchObject({ bots: [{ botId, name: 'Penny', on: true }] })
+    expect(store.get(botId).access).toEqual({ mode: 'chosen', nodes: [PHONE] })
   })
 
   it('while the account\'s devices can\'t be read, a device names no other device: refused before it runs, and nothing is saved', async () => {
@@ -349,6 +369,10 @@ describe('who changes it', () => {
     known = [PHONE, LAPTOP]
     expect(await outcome(methods, 'bots.devices.set', { botId, access: { mode: 'chosen', nodes: [LAPTOP] } }, as(PHONE))).toEqual({ ok: true })
     expect(await outcome(methods, 'bots.devices.set', { botId, access: { mode: 'chosen', nodes: [stranger] } }, as(PHONE))).toMatchObject({ code: 'bad_request', details: { reason: 'bot_devices_unknown' } })
+    // Every device from a device: it never leaves itself out, and leaves out only devices of the account.
+    expect(await outcome(methods, 'bots.devices.set', { botId, access: { mode: 'every_device', except: [PHONE, LAPTOP] } }, as(PHONE))).toEqual({ ok: true })
+    expect(store.get(botId).access).toEqual({ mode: 'every_device', except: [LAPTOP] })
+    expect(await outcome(methods, 'bots.devices.set', { botId, access: { mode: 'every_device', except: [stranger] } }, as(PHONE))).toMatchObject({ code: 'bad_request', details: { reason: 'bot_devices_unknown' } })
   })
 })
 
@@ -466,7 +490,7 @@ describe('what is stored', () => {
     let active: string | undefined = PHONE
     const devices = {
       key: (node: string) => node === PHONE || node === LAPTOP ? device : node,
-      active: (key: string) => key === device ? active : undefined
+      pairings: (key: string) => key === device && active ? [{ node: active, blocked: false }] : []
     }
     new BotDeviceAccessStore(dir, undefined, devices).migrateDeviceKeys()
     const restarted = new BotDeviceAccessStore(dir, undefined, devices)
@@ -477,6 +501,27 @@ describe('what is stored', () => {
     expect(restarted.get(A).access).toEqual({ mode: 'chosen', nodes: [LAPTOP] })
     restarted.forgetDevice(LAPTOP)
     expect(restarted.get(A).access).toEqual({ mode: 'chosen', nodes: [] })
+  })
+
+  it('sets one device\'s bots whole: every other device keeps what it has', () => {
+    const fresh = earlier({ version: 2, bots: {
+      [A]: { mode: 'chosen', nodes: [LAPTOP, PHONE] }, [B]: { mode: 'every_device' }, [C]: { mode: 'every_device', except: [PHONE, LAPTOP] }, [D]: { mode: 'chosen', nodes: [PHONE] }
+    } })
+    const writes = vi.fn()
+    fresh.onChange(writes)
+    fresh.setForDevice(PHONE, [A, B, C, D, E], new Set([C, E]))
+    const stored = () => [A, B, C, D, E].map((id) => new BotDeviceAccessStore(dir).get(id).access)
+    expect(stored()).toEqual([
+      { mode: 'chosen', nodes: [LAPTOP] }, { mode: 'every_device', except: [PHONE] }, { mode: 'every_device', except: [LAPTOP] }, { mode: 'this_computer' }, { mode: 'chosen', nodes: [PHONE] }
+    ])
+    // The same list again writes nothing.
+    fresh.setForDevice(PHONE, [A, B, C, D, E], new Set([C, E]))
+    expect(writes).toHaveBeenCalledTimes(1)
+    // Forgotten, the device is picked for none and left out of none.
+    fresh.forgetDevice(PHONE)
+    expect(stored()).toEqual([
+      { mode: 'chosen', nodes: [LAPTOP] }, { mode: 'every_device' }, { mode: 'every_device', except: [LAPTOP] }, { mode: 'this_computer' }, { mode: 'chosen', nodes: [] }
+    ])
   })
 
   it('the snapshot runs once: a restart, or a device linked since, changes nothing; a bot without a choice after it reaches this computer alone', () => {

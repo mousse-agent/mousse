@@ -29,7 +29,7 @@ describe('bot access with duplicate pairings for one computer', () => {
       name: 'agibook',
       state: 'connected'
     })
-    // Give the stale duplicate a newer pairedAt to verify activeDeviceNode also skips blocked rows.
+    // The stale duplicate is the newer one, and blocked below.
     const stale = owner.mms.netEngine.pair({
       endpoint,
       fingerprint: endpoint.slice(0, 8),
@@ -45,10 +45,8 @@ describe('bot access with duplicate pairings for one computer', () => {
     owner.mms.net.runtime().policy.set(stale.localId, { bots: 'full', maxPermissionMode: 'full', blocked: false })
     owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [working.localId] })
 
-    const key = owner.mms.netEngine.deviceKey(working.localId)
     // Blocking the stale duplicate must not wipe the device key or keep resolving to the blocked row.
     await owner.mms.netEngine.setPolicy(stale.localId, { blocked: true })
-    expect(owner.mms.netEngine.activeDeviceNode(key)).toBe(working.localId)
     expect(owner.mms.botDeviceAccess.get(botId).access).toEqual({ mode: 'chosen', nodes: [working.localId] })
     expect(owner.mms.botReach!.canReach(botId, working.localId)).toBe(true)
     expect(owner.mms.botReach!.canReach(botId, stale.localId)).toBe(false)
@@ -64,7 +62,7 @@ describe('bot access with duplicate pairings for one computer', () => {
     expect(owner.mms.botReach!.canReach(botId, working.localId)).toBe(false)
   }, 120_000)
 
-  it('prefers an unblocked pairing with bots enabled over a newer unblocked pairing with bots off', async ({ onTestFinished }) => {
+  it('a pairing with bots on reaches the bot while another with the same device has bots off', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     const endpoint = '2'.repeat(64)
@@ -93,9 +91,30 @@ describe('bot access with duplicate pairings for one computer', () => {
 
     const key = owner.mms.netEngine.deviceKey(manual.localId)
     expect(key).toMatch(/^cmp_/)
-    expect(owner.mms.netEngine.activeDeviceNode(key)).toBe(manual.localId)
     expect(owner.mms.botReach!.canReach(botId, manual.localId)).toBe(true)
     expect(owner.mms.botReach!.canReach(botId, auto.localId)).toBe(false)
+  }, 120_000)
+
+  it('a device taken out of a bot on every device stays out over every pairing with it, a later one too', async ({ onTestFinished }) => {
+    const fabric = new Fabric()
+    onTestFinished(() => fabric.close())
+    const endpoint = '4'.repeat(64)
+    const owner = await computer('except-dup-owner', fabric)
+    const bots = owner.mms.personalBots!.service
+    const make = async (name: string) => (await bots.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `except-dup-${name}`, access: { mode: 'every_device' } })).bot.id
+    const [out, kept] = [await make('Out'), await make('Kept')]
+    const pair = (grant: string) => owner.mms.netEngine.pair({ endpoint, fingerprint: endpoint.slice(0, 8), grant, name: 'agibook', state: 'connected' }).localId
+    const first = pair('9701')
+    owner.mms.net.runtime().policy.set(first, { bots: 'off' })
+    await owner.dispatch('bots.forDevice.set', { node: first, botIds: [kept] }, true)
+    const second = pair('9702')
+    const reaches = () => [first, second].map((node) => [owner.mms.botReach!.canReach(out, node), owner.mms.botReach!.canReach(kept, node)])
+    expect(reaches()).toEqual([[false, true], [false, true]])
+    // One device, listed once, on whichever pairing it is asked about.
+    expect((await owner.mms.botReach!.devices()).filter((device) => device.name.startsWith('agibook'))).toHaveLength(1)
+    // Its older pairing blocked: the other still leaves it out.
+    await owner.mms.netEngine.setPolicy(first, { blocked: true })
+    expect(reaches()[1]).toEqual([false, true])
   }, 120_000)
 
   it('preserves bot access for a manual pairing when automatic computers are turned off', async ({ onTestFinished }) => {

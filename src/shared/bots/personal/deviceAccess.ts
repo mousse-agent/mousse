@@ -1,17 +1,22 @@
 import { isId } from '../../net/ids'
+import type { BotLook } from './look'
 
 /**
  * Which of the owner's devices can reach a personal bot (`docs/bots.md`, Which devices reach a bot). It is kept with the
- * bot on its home computer and set there: on New bot or in the bot's About, from this computer's own window. The list is
- * explicit and starts at the bot's own computer: a new bot reaches no other device until the owner ticks it, and a device
- * linked later reaches no existing bot. A bot made from another device also reaches that device (`home_and_maker`). A
- * device that is left out finds no such bot: it is in none of its lists, and every call about it answers as for a bot
- * that is not there.
+ * bot on its home computer and set there: on New bot, in the bot's About or for one device at a time
+ * (`bots.forDevice.set`), from this computer's own window. It starts at the bot's own computer: a new bot reaches no
+ * other device until the owner says so. A bot on every device also reaches the ones linked later; any other bot reaches
+ * none of those. A bot made from another device also reaches that device (`home_and_maker`). A device that is left out
+ * finds no such bot: it is in none of its lists, and every call about it answers as for a bot that is not there.
  */
 
-/** This computer alone (the default), or this computer and the devices picked by their Net node id. */
+/**
+ * This computer alone (the default), every device of the owner's (those linked later too) but the ones in `except`, or
+ * the devices picked. Devices are named by their Net node id; this computer always reaches the bot.
+ */
 export type BotDeviceAccess =
   | { mode: 'this_computer' }
+  | { mode: 'every_device'; except?: string[] }
   | { mode: 'chosen'; nodes: string[] }
 
 export type BotDeviceAccessMode = BotDeviceAccess['mode']
@@ -19,7 +24,7 @@ export type BotDeviceAccessMode = BotDeviceAccess['mode']
 /**
  * Every device, as a bot reached before the lists were explicit: what an older file says ("All my devices", or a bot
  * with no choice stored). It is read only until the one-time snapshot turns it into the devices linked at that moment
- * (`BotDeviceAccessStore.snapshot`), and never written again.
+ * (`BotDeviceAccessStore.snapshot`), and never written again. Not `every_device`, which also means devices linked later.
  */
 export type LegacyEveryDevice = { mode: 'all' }
 /** A choice as the store reads it: before the snapshot, an older file's every device too. */
@@ -44,8 +49,52 @@ export function isNewBotAccess(value: unknown): value is NewBotAccess {
 
 /** The choice a new bot is saved with: an older app's Everywhere is this computer alone, as every new bot starts. */
 export function newBotAccessOf(access: NewBotAccess): BotDeviceAccess {
-  if (access.mode === 'all') return { mode: 'this_computer' }
-  return access.mode === 'chosen' ? { mode: 'chosen', nodes: [...access.nodes] } : { mode: 'this_computer' }
+  return access.mode === 'all' ? { mode: 'this_computer' } : copyOfAccess(access)
+}
+
+/** Fails to compile where a device choice's mode is not handled. */
+export function unknownAccessMode(access: never): never {
+  throw new Error(`Unknown device choice: ${JSON.stringify(access)}`)
+}
+
+/** The devices a choice names: those picked, or those left out of every device. */
+export function devicesNamed(access: BotDeviceAccess): readonly string[] {
+  switch (access.mode) {
+    case 'this_computer': return []
+    case 'every_device': return access.except ?? []
+    case 'chosen': return access.nodes
+    default: return unknownAccessMode(access)
+  }
+}
+
+/** The choice with the devices it names changed; an empty `except` is left out. */
+export function withDevicesNamed(access: BotDeviceAccess, change: (nodes: readonly string[]) => string[]): BotDeviceAccess {
+  switch (access.mode) {
+    case 'this_computer': return { mode: 'this_computer' }
+    case 'every_device': {
+      const except = change(access.except ?? [])
+      return { mode: 'every_device', ...(except.length ? { except } : {}) }
+    }
+    case 'chosen': return { mode: 'chosen', nodes: change(access.nodes) }
+    default: return unknownAccessMode(access)
+  }
+}
+
+/** A copy of a choice. */
+export const copyOfAccess = (access: BotDeviceAccess): BotDeviceAccess => withDevicesNamed(access, (nodes) => [...nodes])
+
+/** The choice with `node` let in (`on`) or left out; every other device keeps what it had. */
+export function accessWithDevice(access: BotDeviceAccess, node: string, on: boolean): BotDeviceAccess {
+  const without = (nodes: readonly string[]): string[] => nodes.filter((other) => other !== node)
+  switch (access.mode) {
+    case 'this_computer': return on ? { mode: 'chosen', nodes: [node] } : { mode: 'this_computer' }
+    case 'every_device': return withDevicesNamed(access, (except) => (on ? without(except) : [...without(except), node]))
+    case 'chosen': {
+      const nodes = on ? [...without(access.nodes), node] : without(access.nodes)
+      return nodes.length ? { mode: 'chosen', nodes } : { mode: 'this_computer' }
+    }
+    default: return unknownAccessMode(access)
+  }
 }
 
 /**
@@ -72,14 +121,17 @@ export type BotDevicesRefusal = keyof typeof BOT_DEVICES_REFUSALS
 
 /** Why `value` is not a device choice, or undefined when it is one. */
 export function botDeviceAccessProblem(value: unknown, validDevice: (node: unknown) => boolean = (node) => isId('node', node)): string | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'A device choice is this_computer or chosen.'
-  const access = value as { mode?: unknown; nodes?: unknown }
+  const modes = 'A device choice is this_computer, every_device or chosen.'
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return modes
+  const access = value as { mode?: unknown; nodes?: unknown; except?: unknown }
   const keys = Object.keys(access)
   if (access.mode === 'this_computer')
     return keys.every((key) => key === 'mode') ? undefined : 'Only chosen takes a list of devices.'
-  if (access.mode !== 'chosen') return 'A device choice is this_computer or chosen.'
-  if (!keys.every((key) => key === 'mode' || key === 'nodes')) return 'A device choice is a mode and its devices.'
-  const nodes = access.nodes
+  if (access.mode !== 'chosen' && access.mode !== 'every_device') return modes
+  const list = access.mode === 'chosen' ? 'nodes' : 'except'
+  if (!keys.every((key) => key === 'mode' || key === list)) return 'A device choice is a mode and its devices.'
+  if (list === 'except' && access.except === undefined) return undefined
+  const nodes = access[list]
   if (!Array.isArray(nodes) || nodes.length > MAX_BOT_DEVICES || new Set(nodes).size !== nodes.length || nodes.some((node) => !validDevice(node)))
     return `Chosen devices are up to ${MAX_BOT_DEVICES} distinct device ids.`
   return undefined
@@ -87,9 +139,13 @@ export function botDeviceAccessProblem(value: unknown, validDevice: (node: unkno
 
 /** Whether `node`, one of the owner's other devices, may reach a bot with this choice (the device's own switch aside). */
 export function botDeviceAllowed(access: StoredBotDeviceAccess, node: string): boolean {
-  if (access.mode === 'all') return true
-  if (access.mode === 'chosen') return access.nodes.includes(node)
-  return false
+  switch (access.mode) {
+    case 'all': return true
+    case 'this_computer': return false
+    case 'every_device': return !access.except?.includes(node)
+    case 'chosen': return access.nodes.includes(node)
+    default: return unknownAccessMode(access)
+  }
 }
 
 /** One of the owner's other devices, as About's Devices row lists it. */
@@ -108,7 +164,7 @@ export interface BotDeviceChoice {
 
 /**
  * The bot's choice and the devices it can name. `unreadable`: the stored choice could not be read, so it stands at this
- * computer alone until the owner picks again. Devices removed from the account are left out of `access.nodes`.
+ * computer alone until the owner picks again. Devices removed from the account are left out of the ones `access` names.
  */
 export interface BotDevicesView {
   access: BotDeviceAccess
@@ -134,14 +190,40 @@ export type BotDeviceMethod = (typeof BOT_DEVICE_METHODS)[number]
  * Devices', and never another device's, at any bot access (it has no remote row).
  */
 export const BOT_OFFERS_SWITCH_METHOD = 'bots.devices.offers' as const
-/** Every method About's Devices row registers on this computer. */
-export type BotDeviceLocalMethod = BotDeviceMethod | typeof BOT_OFFERS_SWITCH_METHOD
+/**
+ * One device's list of bots, read and set whole: this computer's window and command line only, as Devices', and never
+ * another device's, at any bot access (they have no remote row).
+ */
+export const BOTS_FOR_DEVICE_METHODS = ['bots.forDevice.get', 'bots.forDevice.set'] as const
+export type BotsForDeviceMethod = (typeof BOTS_FOR_DEVICE_METHODS)[number]
+/** Every method about which devices reach a bot that this computer registers. */
+export type BotDeviceLocalMethod = BotDeviceMethod | typeof BOT_OFFERS_SWITCH_METHOD | BotsForDeviceMethod
+
+/** One bot in a device's list, in the Bots list's order. */
+export interface BotForDevice {
+  botId: string
+  name: string
+  look: BotLook
+  /** The device can use it now: its bot level here is not Off, and the bot's Devices include it. */
+  on: boolean
+  /** The bot is on every device of the owner's; with `on` false, this device was taken out or its bot level is Off. */
+  every?: true
+}
+export interface BotsForDeviceView {
+  bots: BotForDevice[]
+}
 
 export interface BotDeviceApi {
   'bots.devices.get': { params: { botId: string }; result: BotDevicesView }
   'bots.devices.set': { params: { botId: string; access: BotDeviceAccess }; result: BotDevicesView }
   /** Opens or closes the bot to offered messages (`BotDevicesView.offers`): this computer's window and command line only. */
   'bots.devices.offers': { params: { botId: string; open: boolean }; result: BotDevicesView }
+  'bots.forDevice.get': { params: { node: string }; result: BotsForDeviceView }
+  /**
+   * Exactly `botIds` are on for the device from here on. With at least one, a device whose bot level is Off goes to Use
+   * in the same step; with none, its level stays as it is.
+   */
+  'bots.forDevice.set': { params: { node: string; botIds: string[] }; result: BotsForDeviceView }
 }
 
 /** About's Devices row: what a device that is left out sees (its tooltip). */

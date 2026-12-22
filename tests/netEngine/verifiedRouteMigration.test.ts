@@ -68,7 +68,7 @@ function fixture(options: { copied?: boolean; unverified?: boolean; explicit?: s
       const b = peers.serving(refused)
       if (!a || !b || a.state !== 'connected' || b.state !== 'connected' ||
           !EnginePeerStore.keyOf(a.endpoint) || a.endpoint !== b.endpoint ||
-          !!a.computerBinding === !!b.computerBinding || a.phoneBots || b.phoneBots ||
+          !!a.computerBinding === !!b.computerBinding || a.deviceKind || b.deviceKind ||
           !a.grant || !b.grant || a.grant === b.grant) return false
       if (peers.all().filter(r => r.endpoint === a.endpoint).length !== 2) return false
       const saved = db.prepare('SELECT * FROM policies WHERE node IN (?, ?)').all(holder, refused)

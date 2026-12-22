@@ -78,8 +78,13 @@ export interface EnginePeerRow {
   /** The grant the other computer holds here (its `owner` role on this profile). */
   grant: string
   name: string
-  /** A portal-only device, with its one-time bot access choice pending or saved. */
-  phoneBots?: 'pending' | 'saved'
+  /** A phone: it only uses this computer. Its account or its own hello says so; absent, a computer. */
+  deviceKind?: 'phone'
+  /**
+   * The owner picked this phone's bots here (`bots.forDevice.set`), so they know it for a phone, whatever it says of
+   * itself, and its bot level is theirs: letting it in again keeps it. Blocking it takes this away.
+   */
+  botsPicked?: true
   state: EnginePeerState
   receipt?: string
   pairedAt: number
@@ -203,7 +208,8 @@ export type EnginePeerChange = Partial<
   oneWay?: true | null
   revoking?: string | null
   stoppedUsing?: true | null
-  phoneBots?: EnginePeerRow['phoneBots']
+  deviceKind?: EnginePeerRow['deviceKind']
+  botsPicked?: true | null
   proofRefused?: ProofRefused | null
 }
 
@@ -228,7 +234,8 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   oneWay: 'one_way',
   revoking: 'revoking',
   stoppedUsing: 'stopped_using',
-  phoneBots: 'phone_bots',
+  deviceKind: 'device_kind',
+  botsPicked: 'bots_picked',
   proofRefused: 'proof_refused'
 }
 
@@ -244,7 +251,8 @@ function columnValue(key: keyof EnginePeerChange, value: unknown): string | null
 
 /** Columns a table from an earlier slice may lack, added when the store opens. */
 const ADDED_COLUMNS = [
-  'phone_bots',
+  'device_kind',
+  'bots_picked',
   'computer_binding',
   'device_key',
   'invitation',
@@ -334,11 +342,12 @@ export class DeviceRegistry {
     return row ? DeviceRegistry.deviceKey(row) : node
   }
 
-  activeNode(key: string, skip?: (node: NodeId) => boolean): NodeId | undefined {
+  /** Every serving pairing with a device, the newest first. */
+  pairings(key: string): NodeId[] {
     const rows = this.db.database
       .prepare(`SELECT local_id FROM net_engine_peers WHERE device_key=? AND state NOT IN (${NOT_SERVING}) ORDER BY paired_at DESC`)
       .all(key) as Array<{ local_id: NodeId }>
-    return rows.find((row) => !skip?.(row.local_id))?.local_id
+    return rows.map((row) => row.local_id)
   }
 
   constructor(private readonly db: NetDatabase) {
@@ -356,6 +365,11 @@ export class DeviceRegistry {
       for (const column of ADDED_COLUMNS)
         if (!columns.has(column))
           db.database.exec(`ALTER TABLE net_engine_peers ADD COLUMN ${column} TEXT`)
+      // One column said both that a row is a phone and whether the owner had answered about its bots.
+      if (columns.has('phone_bots')) {
+        db.database.exec("UPDATE net_engine_peers SET device_kind='phone',bots_picked=CASE phone_bots WHEN 'saved' THEN 'true' END WHERE phone_bots IN ('pending','saved')")
+        db.database.exec('ALTER TABLE net_engine_peers DROP COLUMN phone_bots')
+      }
       if (!columns.has('device_key')) {
         const write = db.database.prepare('UPDATE net_engine_peers SET device_key=? WHERE local_id=?')
         for (const row of db.database.prepare('SELECT endpoint,local_id FROM net_engine_peers').all()) {
@@ -479,7 +493,7 @@ export class DeviceRegistry {
       return matches.length === 1 ? matches[0] : undefined
     }
     if (requested) return rows.find(row => row.localId === requested)
-    return rows.find(row => row.state === 'connected' && !row.phoneBots && row.ways !== 'in' &&
+    return rows.find(row => row.state === 'connected' && !row.deviceKind && row.ways !== 'in' &&
       this.computerColumn(row.localId)) ?? rows[0]
   }
 
@@ -577,8 +591,8 @@ export class DeviceRegistry {
       const previous = older ? this.get(older) : undefined
       if (options.journal) this.db.database.prepare('DELETE FROM net_engine_pending_joins WHERE invitation=?').run(options.journal)
       saved = this.add(row, options.reservedFor)
-      if (previous && DeviceRegistry.deviceKey(previous) === DeviceRegistry.deviceKey(saved) && previous.phoneBots) {
-        saved = this.update(saved.localId, { phoneBots: previous.phoneBots })!
+      if (previous && DeviceRegistry.deviceKey(previous) === DeviceRegistry.deviceKey(saved) && previous.deviceKind) {
+        saved = this.update(saved.localId, { deviceKind: previous.deviceKind, ...(previous.botsPicked ? { botsPicked: true as const } : {}) })!
         const policy = this.db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'").get()
         if (policy) {
           this.db.database.prepare(
@@ -1079,7 +1093,8 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     fingerprint: String(row.fingerprint),
     grant: String(row.grant),
     name: String(row.name),
-    ...(row.phone_bots === 'pending' || row.phone_bots === 'saved' ? { phoneBots: row.phone_bots } : {}),
+    ...(row.device_kind === 'phone' ? { deviceKind: 'phone' as const } : {}),
+    ...(row.bots_picked === 'true' ? { botsPicked: true as const } : {}),
     state: row.state as EnginePeerState,
     ...(receipt === undefined ? {} : { receipt }),
     pairedAt: Number(row.paired_at),

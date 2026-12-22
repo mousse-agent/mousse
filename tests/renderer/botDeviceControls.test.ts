@@ -57,6 +57,7 @@ describe('About → Devices', () => {
     await flush()
   }
   const toggle = (name: string) => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${name} reaches Server keeper"]`)
+  const every = () => host.querySelector<HTMLButtonElement>('[data-testid="bot-device-every"] [role="switch"]')
   const ticks = () => [...host.querySelectorAll('[data-testid="bot-about-device"] [role="switch"]')].map((item) => item.getAttribute('aria-checked'))
   const saves = () => fake.calls.filter(([name]) => name === 'setDevices')
 
@@ -71,6 +72,20 @@ describe('About → Devices', () => {
     await click(toggle('Tablet'))
     expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'this_computer' }])
     expect(ticks()).toEqual(['false', 'false'])
+  })
+
+  it('All my devices is saved as one choice; turned off, the devices that reach the bot keep it', async () => {
+    fake.devices.b1 = { access: { mode: 'every_device', except: ['nod_spare'] }, devices: [...fake.devices.b1!.devices, { node: 'nod_laptop', name: 'Laptop', kind: 'computer' }, { node: 'nod_spare', name: 'Spare', kind: 'computer' }] }
+    await show()
+    expect(every()?.getAttribute('aria-checked')).toBe('true')
+    expect(ticks()).toEqual([])
+    expect(host.querySelector('[data-testid="bot-device-every"]')?.textContent).toContain('not Spare')
+    await click(every())
+    // Tablet's bots are Off and Spare was taken out: neither is turned on by this.
+    expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'chosen', nodes: ['nod_pocket', 'nod_laptop'] }])
+    expect(ticks()).toEqual(['true', 'false', 'true', 'false'])
+    await click(every())
+    expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'every_device' }])
   })
 
   it('a refused change goes back to what was saved and says why', async () => {

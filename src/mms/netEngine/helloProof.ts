@@ -55,7 +55,7 @@ export function helloProofPort(options: {
       // Keep both grants and both policies, even when the original route is temporarily down.
       const alternate = candidate && pinned &&
         candidate.state === 'connected' && pinned.state === 'connected' &&
-        !candidate.phoneBots && !pinned.phoneBots &&
+        !candidate.deviceKind && !pinned.deviceKind &&
         !!candidate.computerBinding !== !!pinned.computerBinding &&
         candidate.endpoint === pinned.endpoint && /^[a-f0-9]{64}$/.test(candidate.endpoint)
       const holder = candidate?.computerBinding || alternate ? undefined : options.holder

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
 import { newId, type NodeId } from '../../src/shared/net'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { EnginePairing } from '../../src/mms/netEngine/pairing'
@@ -52,7 +53,7 @@ describe('access under a Plus account grant', () => {
     expect(forget.mock.calls[2]).toEqual(forget.mock.calls[0])
   }, 120_000)
 
-  it('an automatic computer gets both directions, limited runs and no bots until locally allowed', async ({ onTestFinished }) => {
+  it('an automatic computer gets both directions, limited runs and only the bots on every device', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     fabric.network.minor = 2
@@ -74,7 +75,7 @@ describe('access under a Plus account grant', () => {
     const node = rowFor(owner, caller)!.localId
     const host = rowFor(caller, owner)!.localId
     const policy = (id = node) => owner.mms.net.runtime().policy.get(id)
-    expect(policy()).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
+    expect(policy()).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'use' })
     expect(rowFor(owner, caller)?.ways).toBeUndefined()
     expect(rowFor(caller, owner)?.ways).toBeUndefined()
     // The helper's keeper reports both paths without a desktop pairing or dial.
@@ -86,14 +87,19 @@ describe('access under a Plus account grant', () => {
     const client = caller.mms.netEngine.client(host)
     // Account access cannot be turned into a permanent outgoing peer by sending pairback.
     await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
-    await expect(client.rpc('bridge.bots.open', {}, { id: newId('rpc'), deadlineMs: 10_000 }))
-      .rejects.toMatchObject({ details: { reason: 'bots_off' } })
+    const opens = (botId: string) => client.rpc('bridge.bot.open', { botId }, { id: newId('rpc'), deadlineMs: 10_000 })
+    vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
+    const made = async (name: string, access: BotDeviceAccess) => (await owner.mms.personalBots!.service.create({
+      look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `auto-${name}`, access
+    })).bot.id
+    await expect(opens(await made('Private', { mode: 'this_computer' }))).rejects.toMatchObject({ code: 'stream_unknown' })
+    await expect(opens(await made('Shared', { mode: 'every_device' }))).resolves.toMatchObject({ kind: 'bot' })
     const job = owner.mms.scheduled.createJob({
       name: 'Full access', prompt: 'test', schedule: { kind: 'manual' }, permissionMode: 'full', permissionCeiling: 'full'
     })
     await expect(caller.dispatch('scheduled.run', { id: `${host}:${job.id}` }))
       .rejects.toMatchObject({ code: 'permission_mode_above_ceiling' })
-    const elevated = { maxPermissionMode: 'full', bots: 'use' } as const
+    const elevated = { maxPermissionMode: 'full', bots: 'full' } as const
     await expect(owner.mms.netEngine.setPolicy(node, elevated, () => {})).rejects.toMatchObject({ code: 'forbidden' })
     await owner.dispatch('bridge.policy', { node, ...elevated }, true)
     expect(policy()).toMatchObject(elevated)
@@ -102,7 +108,7 @@ describe('access under a Plus account grant', () => {
     const next = rowFor(owner, caller)!.localId
     expect(next).not.toBe(node)
     expect(rowFor(owner, caller)?.computerBinding).toBe('c'.repeat(64))
-    expect(policy(next)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
+    expect(policy(next)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'use' })
     const engine = owner.mms.netEngine
     expect(engine.status().devices.find((d) => d.node === next)).toMatchObject({ automaticComputer: true })
     expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('1')
@@ -373,7 +379,7 @@ describe('account-computer row stability across reconcileGrants', () => {
     })
     expect(next.localId).not.toBe(s.row.localId)
     expect(s.policies.has(s.row.localId)).toBe(false)
-    expect(s.policies.get(next.localId)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'off' })
+    expect(s.policies.get(next.localId)).toMatchObject({ maxPermissionMode: 'accept_edits', bots: 'use' })
     expect(s.tornDown).toEqual([s.row.localId])
   })
 

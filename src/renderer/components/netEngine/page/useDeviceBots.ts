@@ -1,19 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { BotLook } from '../../../../shared/bots/personal/look'
-import type { PlatformRequestMethod } from '../../../../shared/platform'
+import type { BotsForDeviceView } from '../../../../shared/bots/personal/deviceAccess'
 
 /** One bot of this computer, and whether the device can use it. */
-export interface DeviceBot {
-  botId: string
-  name: string
-  look: BotLook
-  on: boolean
-  /** The bot is on every device of this owner, also ones added later. */
-  every?: true
-}
+export type DeviceBot = BotsForDeviceView['bots'][number]
 
-const GET = 'bots.forDevice.get' as PlatformRequestMethod
-export const SET_DEVICE_BOTS = 'bots.forDevice.set' as PlatformRequestMethod
+const GET = 'bots.forDevice.get'
+export const SET_DEVICE_BOTS = 'bots.forDevice.set'
 
 /** This computer's bots as `node` gets them, read again whenever `again` changes. Undefined until they are read. */
 export function useDeviceBots(node: string | undefined, again: unknown) {
@@ -21,7 +13,7 @@ export function useDeviceBots(node: string | undefined, again: unknown) {
   const load = useCallback(async () => {
     if (!node) return
     const bots = await window.mousse.platformRequest
-      .request<{ bots: DeviceBot[] }>(GET, { node })
+      .request<BotsForDeviceView>(GET, { node })
       .then((answer) => answer.bots)
       .catch(() => null)
     setRead((held) => (bots === null && held?.node === node ? held : { node, bots }))
