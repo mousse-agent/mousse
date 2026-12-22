@@ -77,12 +77,6 @@ export interface SecretEntryView {
   singleUse?: boolean
 }
 
-/** What the person answered on a card. */
-export type SecretAnswer =
-  | { kind: 'value'; value: string; keep: SecretKeep }
-  | { kind: 'use_saved' }
-  | { kind: 'decline' }
-
 /** The daemon methods of this feature. A window of the computer that runs the thread calls them; nothing routes them. */
 export const SECRET_METHODS = [
   'secrets.keepPasted',
@@ -98,9 +92,6 @@ export const SECRET_METHODS = [
 ] as const
 
 export type SecretMethod = (typeof SECRET_METHODS)[number]
-
-/** The protocol event that says a thread's pending requests changed; it carries only the thread id. */
-export const SECRET_REQUESTS_EVENT = 'secrets.requests.changed'
 
 /** The name a request is kept under: the agent's name when it is a key name, else one made from the label. */
 export function secretNameFor(input: { name?: unknown; label: string }): string {

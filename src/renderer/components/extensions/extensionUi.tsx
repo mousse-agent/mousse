@@ -46,11 +46,6 @@ export function ExtensionLogo({ src, size = 'sm', name }: { src?: string; size?:
   </span>
 }
 
-/** Alias kept for compact callers without a logo URL. */
-export function ExtensionGlyph() {
-  return <ExtensionLogo />
-}
-
 /** Status word for the Installed list; nothing when the extension simply works. */
 export function statusLabel(status: ExtensionLifecycleStatus): { text: string; tone: 'warn' | 'bad' } | null {
   if (status === 'update-pending-approval') return { text: 'Update pending', tone: 'warn' }

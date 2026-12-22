@@ -39,27 +39,9 @@ export function isMousseBranchName(name: string | undefined | null): boolean {
   return typeof name === 'string' && name.startsWith(MOUSSE_BRANCH_PREFIX) && name.length > MOUSSE_BRANCH_PREFIX.length && isValidBranchName(name)
 }
 
-/** Whether a full ref name is Mousse's by name: anything under `refs/mousse/`, or a branch under `refs/heads/mousse/`. */
-export function isMousseOwnedRef(ref: string | undefined | null): boolean {
-  if (typeof ref !== 'string') return false
-  if (ref.startsWith('refs/mousse/')) return true
-  return ref.startsWith('refs/heads/') && isMousseBranchName(ref.slice('refs/heads/'.length))
-}
-
 /** Whether this is one of the id-named branches made before thread branches were named after their first message. */
 export function isIdNamedMousseBranch(name: string | undefined | null): boolean {
   return typeof name === 'string' && ID_NAMED.test(name) && isValidBranchName(name)
-}
-
-/** The id-named branches of agent and workflow checkouts (`mousse/agent/…`, `mousse/workflow/…`); a thread's branch is never one. */
-const AGENT_NAMED = /^mousse\/(agent|workflow)\//
-
-/**
- * Whether this is an agent's or a workflow's branch. Their names are reserved (`RESERVED`), so the name and the record
- * that names it prove whose it is; a thread's branch, which the person can rename, is proved by its journal instead.
- */
-export function isAgentBranchName(name: string | undefined | null): boolean {
-  return typeof name === 'string' && AGENT_NAMED.test(name) && isValidBranchName(name)
 }
 
 /**

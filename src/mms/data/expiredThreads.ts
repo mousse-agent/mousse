@@ -25,14 +25,6 @@ function metaExpired(meta: Partial<Thread> | undefined, now: number): boolean {
 }
 
 /**
- * Whether the thread whose folder is `location` has passed its own expiry (`Thread.expiresAt`), read from its
- * `meta.json`. An unreadable record has not expired: nothing is deleted on a guess.
- */
-export function threadFolderExpired(location: string, now = Date.now()): boolean {
-  return metaExpired(folderMeta(location), now)
-}
-
-/**
  * Whether the thread whose folder is `location` goes for good, never to Recently deleted: its own expiry passed
  * (`threadFolderExpired`), or it is an incognito chat or a thread below one (`Thread.incognito`). Its delete has the
  * expiry's authority. An unreadable record does neither.

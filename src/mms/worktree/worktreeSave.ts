@@ -12,7 +12,7 @@ import { deleteVerifiedAsync, unregisterDeletedAsync, walkOwnedContentAsync, typ
 import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
 import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing, sizeText } from './ignoredContent'
 import { chosenFolderHolding, driveNotConnectedText, folderConnectedReadOnly, worktreeRegistrationOf } from './worktreeLayout'
-import type { WorktreeList, WorktreeRecord, WorktreeSave, WorktreeState } from './WorktreeList'
+import type { WorktreeList, WorktreeRecord, WorktreeSave } from './WorktreeList'
 
 /**
  * Save, then delete, and bring back: how an unused worktree leaves the disk without losing anything, and comes back on use.
@@ -621,9 +621,4 @@ export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; pa
   await dropSave(saved.state.commonDir, saved.state.save)
   await list.forget(saved.id)
   return { released: true }
-}
-
-/** Whether a state is one a worktree comes back from on use: saved, being swept, or lost. */
-export function comesBackOnUse(state: WorktreeState): boolean {
-  return state.kind === 'saved' || state.kind === 'sweeping' || state.kind === 'lost'
 }

@@ -1,13 +1,9 @@
 import type { WorkflowBinding } from './bindings'
-import type { WorkflowExpression } from './expressions'
 import type {
   FileInputRewrite,
   FileInputSource,
-  ScriptExecutionMode,
-  ScriptRuntime,
   WorkflowEffectClass,
   WorkflowJoinPolicy,
-  WorkflowLoopFailPolicy,
   WorkflowNodeType
 } from './nodeCatalog'
 import type { BoundedJsonSchema } from './schema'
@@ -34,12 +30,6 @@ export interface WorkflowDependencyRef {
   slug?: string
 }
 
-export interface WorkflowAgentRef {
-  kind: 'main' | 'user'
-  definitionId?: string
-  revision?: string
-}
-
 export interface WorkflowGraph {
   entryNodeId: string
   nodes: WorkflowNode[]
@@ -47,16 +37,6 @@ export interface WorkflowGraph {
 }
 
 export interface WorkflowSubgraph extends WorkflowGraph {}
-
-export interface WorkflowParallelBranch {
-  id: string
-  subgraph: WorkflowSubgraph
-}
-
-export interface WorkflowSwitchCase {
-  key: string
-  equals: WorkflowBinding
-}
 
 export interface WorkflowNode {
   id: string
@@ -111,63 +91,6 @@ export interface WorkflowManifest {
   permissions?: WorkflowPermissions
   dependencyPolicy?: WorkflowDependencyPolicy
   extensions?: Record<string, unknown>
-}
-
-export interface ScriptNodeConfig {
-  runtime: ScriptRuntime
-  file: string
-  fileInputs?: WorkflowFileInputDeclaration[]
-  executionMode: ScriptExecutionMode
-  workingDirectory?: 'thread-workspace' | 'run-staging' | 'profile-sandbox'
-  timeoutMs?: number
-  outputSchema?: BoundedJsonSchema
-  argv?: string[]
-  environmentAllowlist?: string[]
-}
-
-export interface AgentNodeConfig {
-  agent: WorkflowAgentRef
-  instructions: string
-  outputSchema?: BoundedJsonSchema
-}
-
-export interface ConditionNodeConfig {
-  expression: WorkflowExpression
-}
-
-export interface TransformNodeConfig {
-  value?: WorkflowBinding
-  expression?: WorkflowExpression
-}
-
-export interface ForEachNodeConfig {
-  items: WorkflowBinding
-  maxIterations: number
-  maxDurationMs?: number
-  failPolicy?: WorkflowLoopFailPolicy
-  subgraph: WorkflowSubgraph
-}
-
-export interface BoundedRepeatNodeConfig {
-  maxIterations: number
-  maxDurationMs?: number
-  until?: WorkflowExpression
-  subgraph: WorkflowSubgraph
-}
-
-export interface ParallelNodeConfig {
-  maxConcurrency?: number
-  branches: WorkflowParallelBranch[]
-}
-
-export interface JoinNodeConfig {
-  parallelNodeId: string
-  policy: WorkflowJoinPolicy
-}
-
-export interface SubworkflowNodeConfig {
-  workflow: { id?: string; slug?: string; revision?: string }
-  input?: WorkflowBinding
 }
 
 export const EFFECT_CLASSES: readonly WorkflowEffectClass[] = [

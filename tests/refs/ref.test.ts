@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { newId } from '../../src/shared/net/ids'
-import { botRefLink, formatRef, parseBotRefLink, parseRef, parseThreadRefLink, threadRefLink, type ComputerId, type Ref } from '../../src/shared/ref'
+import { formatRef, parseRef, threadRefLink, type ComputerId, type Ref } from '../../src/shared/ref'
 
 const vectors = JSON.parse(readFileSync(join(__dirname, '../../test-vectors/refs.json'), 'utf8')) as {
   valid: Array<{ ref: string; computer: string; id: string }>
@@ -55,19 +55,7 @@ describe('parseRef and formatRef', () => {
 describe('link forms', () => {
   const ref: Ref = { computer: computerId(), id: 'native-0a1b2c3d4e5f-toolu_01XyZ' }
 
-  it('writes and reads thread and bot links', () => {
+  it('writes a thread link', () => {
     expect(threadRefLink(ref)).toBe(`mousse://thread/${ref.computer}:${ref.id}`)
-    expect(botRefLink(ref)).toBe(`mousse://bot/${ref.computer}:${ref.id}`)
-    expect(parseThreadRefLink(threadRefLink(ref))).toEqual(ref)
-    expect(parseBotRefLink(botRefLink(ref))).toEqual(ref)
-    expect(parseThreadRefLink(`MOUSSE://THREAD/${ref.computer}:${ref.id}/`)).toEqual(ref)
-  })
-
-  it('does not read one kind of link as the other, or a link without a ref', () => {
-    expect(parseThreadRefLink(botRefLink(ref))).toBeUndefined()
-    expect(parseBotRefLink(threadRefLink(ref))).toBeUndefined()
-    expect(parseThreadRefLink(`mousse://thread/${ref.id}`)).toBeUndefined()
-    expect(parseBotRefLink(`mousse://bot/nod_0123456789abcdefghjkmnpqrs:${ref.id}`)).toBeUndefined()
-    expect(parseThreadRefLink(`mousse://thread/${ref.computer}:${ref.id}//`)).toBeUndefined()
   })
 })

@@ -10,9 +10,6 @@
 /** The owner's choice: servers stay inside the sandbox, or the bot may ask to open one to the owner's browser or a port. */
 export type BotSandboxServers = 'inside' | 'ask'
 
-/** What every bot starts with: inside only. */
-export const BOT_SANDBOX_SERVERS_DEFAULT: BotSandboxServers = 'inside'
-
 export const BOT_SANDBOX_SERVERS_CHOICES: readonly BotSandboxServers[] = Object.freeze(['inside', 'ask'])
 
 /** The choice's name, as the owner picks it. */
@@ -143,11 +140,6 @@ export function forwardText(forward: BotLocalForward): { title: string; value: s
     value: forward.browser ? `Your browser · ${forward.hostPort}` : `Port ${forward.hostPort} here`,
     tip: `Reached at ${forwardUrl(forward)} on this computer, by any program here, until you remove it.`
   }
-}
-
-/** A server ask's card title: "Open port 3000 on Desktop?" */
-export function serverAskTitle(ask: BotServerAsk, computer: string | undefined): string {
-  return `Open port ${ask.port}${computer ? ` on ${computer}` : ''}?`
 }
 
 /** The card's buttons. */

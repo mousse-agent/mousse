@@ -10,8 +10,6 @@ import { SpeechModelPicker, useProviderSpeechModels, type LocalModelApi, type Sp
 import { useReadAloudStore } from './readAloudStore'
 import { sameReadAloudSelection } from './selection'
 
-export { formatModelSize } from '../speechModels/SpeechModelPicker'
-
 export function providerSelection(model: SpeechProviderModel): ReadAloudSelection {
   return {
     source: 'provider',

@@ -14,9 +14,6 @@ import { reminderLabel, reminderTime } from './bots'
 import type { AppToolHost } from './host'
 import { json, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 
-/** The names a thread's agent shares with a personal bot: the same tools, parameters and limits. */
-export const THREAD_WAKE_TOOL_NAMES = ['wake', 'reminder_list', 'reminder_cancel'] as const
-
 const error = (text: string): ToolOutcome => ({ text, isError: true })
 
 function threadOf(ctx: ToolCallContext): string {

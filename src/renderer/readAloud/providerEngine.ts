@@ -3,8 +3,6 @@ import { createLevelMeter } from '../speech/audioLevels'
 import { playClipStream, trackAudioElementCues, type SpeakOptions } from './playback'
 import { splitSpeechChunks, splitSpeechChunksWithSpans, type SpeechChunk, type SpeechHighlightSpan, type SpeechPiece } from './speechText'
 
-export type { SpeakOptions } from './playback'
-
 type Synthesize = (text: string) => Promise<ProviderSpeechResult>
 
 function playAudio(

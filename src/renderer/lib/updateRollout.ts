@@ -153,7 +153,7 @@ export function rowTone(row: RolloutRow): RowTone {
   return undefined
 }
 
-export { canRetryRow, isRowActive }
+export { canRetryRow }
 
 /** The rollout as one line for the indicator. */
 export function rolloutSummary(rollout: Rollout): { status: 'downloading' | 'installing' | 'failed' | 'available' | 'done'; label: string } {
@@ -206,9 +206,4 @@ export function followRollout(): void {
     useRolloutStore.setState({ rollout: null, plan: undefined, planFor: undefined, error: undefined })
     read()
   })
-}
-
-/** Test hook. */
-export function resetRolloutStore(): void {
-  useRolloutStore.setState({ rollout: null, plan: undefined, planFor: undefined, error: undefined }, true)
 }
