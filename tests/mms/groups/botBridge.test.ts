@@ -1,8 +1,9 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { GROUP_BOT_METHODS, type BotMention, type GroupCalls, type GroupMethod } from '../../../src/shared/groups'
+import type { SecretCodec } from '../../../src/mms/providers/secretCodec'
 import {
   GroupBotBridge,
   fileBridgeStore,
@@ -293,6 +294,112 @@ describe('GroupBotBridge review fixes', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('GroupBotBridge: no reply text on disk', () => {
+  const secret = 'canary-reply-5c1d'
+  /** An OS vault: XOR stands in for its cipher, so that the text itself is nowhere in what it returns. */
+  const vault = (on: { now: boolean }): SecretCodec => {
+    const flip = (bytes: Buffer) => Buffer.from(bytes.map((b) => b ^ 0x5a))
+    return {
+      canEncrypt: () => on.now,
+      osProtected: () => on.now,
+      encrypt: (plain) => (on.now ? flip(Buffer.from(plain)) : null),
+      decrypt: (stored) => (on.now ? flip(stored).toString() : null)
+    }
+  }
+  const folder = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bridge-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    return dir
+  }
+  const onDisk = (dir: string) => readdirSync(dir).filter((f) => readFileSync(join(dir, f)).includes(secret))
+  const reply = (dispatched: boolean, n = 1) => ({ opId: `group-reply-${messageId(n)}`, channelId, text: secret, dispatched })
+  const name = `${groupId}-${botId}.json`
+  const posted = (fake: ReturnType<typeof fakeGroups>) => fake.calls('groups.bots.reply').map((i) => (i as { text: string }).text)
+
+  it('keeps a reply through a restart, encrypted, and posts it once', async () => {
+    const dir = folder()
+    const on = { now: true }
+    const store = () => fileBridgeStore(dir, {}, () => vault(on))
+    store().save(binding, { handled: [], pending: [reply(false)] })
+    expect(onDisk(dir)).toEqual([])
+    const fake = fakeGroups()
+    // The vault does not answer at first: the reply waits, and is not lost.
+    on.now = false
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    expect(posted(fake)).toEqual([])
+    on.now = true
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
+    expect(posted(fake)).toEqual([secret])
+    expect(store().load(binding).pending).toEqual([])
+  })
+
+  it('never writes the text without an OS vault, and forgets it with a restart instead of posting anything else', async () => {
+    const dir = folder()
+    const none = () => fileBridgeStore(dir, {}, () => vault({ now: false }))
+    const running = none()
+    running.save(binding, { handled: [], pending: [reply(false)] })
+    expect(onDisk(dir)).toEqual([])
+    expect(running.load(binding).pending).toEqual([reply(false)])
+    const fake = fakeGroups()
+    const restarted = none()
+    await new GroupBotBridge(fake.groups, turns(), restarted).poll(binding)
+    expect(posted(fake)).toEqual([])
+    expect(restarted.load(binding)).toMatchObject({ pending: [], uncertain: [reply(false).opId] })
+    // While it runs, it is posted as ever.
+    running.save(binding, { handled: [], pending: [reply(false, 2)] })
+    await new GroupBotBridge(fake.groups, turns(), running).poll(binding)
+    expect(posted(fake)).toEqual([secret])
+  })
+
+  it('settles a reply handed over before the restart by its ID, also when its text is gone', async () => {
+    const dir = folder()
+    const none = () => fileBridgeStore(dir, {}, () => vault({ now: false }))
+    const fake = fakeGroups()
+    fake.loseNextReply()
+    const running = none()
+    running.save(binding, { handled: [], pending: [reply(false)] })
+    await new GroupBotBridge(fake.groups, turns(), running).poll(binding)
+    const restarted = none()
+    await new GroupBotBridge(fake.groups, turns(), restarted).poll(binding)
+    expect(posted(fake)).toEqual([secret])
+    const state = restarted.load(binding)
+    expect([state.pending, state.uncertain]).toEqual([[], undefined])
+  })
+
+  it.each([true, false])('converts files with plain text before anything else, with an OS vault: %s', async (protectedNow) => {
+    const dir = folder()
+    const other = `${groupId}-${'9'.repeat(32)}.json`
+    const plain = JSON.stringify({ cursor: '7', handled: ['x'], pending: [reply(false)] })
+    for (const file of [name, other, `${name}.tmp`]) writeFileSync(join(dir, file), plain)
+    const codec = () => vault({ now: protectedNow })
+    // It fails at first: the files stay as they were, and nothing is used meanwhile.
+    const full = fileBridgeStore(dir, { rename: () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }) } }, codec)
+    expect(() => full.load(binding)).toThrow('ENOSPC')
+    expect(readFileSync(join(dir, name), 'utf8')).toBe(plain)
+    const store = fileBridgeStore(dir, {}, codec)
+    expect(store.load(binding)).toMatchObject({ cursor: '7', handled: ['x'], pending: [{ text: secret, dispatched: false }] })
+    // The one of a binding that is not in use too, and the file a write left behind.
+    expect(onDisk(dir)).toEqual([])
+    expect(readdirSync(dir).sort()).toEqual([name, other].sort())
+    const fake = fakeGroups()
+    await new GroupBotBridge(fake.groups, turns(), store).poll(binding)
+    expect(posted(fake)).toEqual([secret])
+  })
+
+  it('does not take the sealed text of another binding or reply', () => {
+    const dir = folder()
+    const store = fileBridgeStore(dir, {}, () => vault({ now: true }))
+    store.save(binding, { handled: [], pending: [reply(false)] })
+    const { sealed } = (JSON.parse(readFileSync(join(dir, name), 'utf8')) as { pending: { sealed: string }[] }).pending[0]!
+    const elsewhere = { ...binding, botId: '9'.repeat(32) }
+    writeFileSync(join(dir, `${groupId}-${elsewhere.botId}.json`), JSON.stringify({ handled: [], pending: [{ ...reply(false), text: undefined, sealed }] }))
+    writeFileSync(join(dir, name), JSON.stringify({ handled: [], pending: [{ ...reply(false, 2), text: undefined, sealed }] }))
+    expect(store.load(elsewhere).pending[0]!.text).toBeUndefined()
+    expect(store.load(binding).pending[0]!.text).toBeUndefined()
   })
 })
 
