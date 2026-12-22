@@ -11,10 +11,11 @@ import { isModelDeliveredMessage, latestModelHeadEntryId, sliceRecentExchanges }
  * what its first prompt and a takeaway add to a turn.
  */
 
-/** The block a takeaway adds to its parent's next turn: whose words they are, then the words. */
+/** The block a takeaway adds to its parent's next turn: whose words they are, then the words, and where a cut reply goes on. */
 export function takeawayBlock(transfer: TransferRecord, title: string | undefined): { label: string; body: string } {
   const model = typeof transfer.payload.model === 'string' && transfer.payload.model ? ` (${transfer.payload.model})` : ''
-  return { label: `takeaways from subagent ${title ?? transfer.sourceThreadId}${model}`, body: String(transfer.payload.text ?? '') }
+  const rest = transfer.payload.cut === true ? `\n\n[Cut short. Read the whole reply with thread_read on thread ${transfer.sourceThreadId}.]` : ''
+  return { label: `takeaways from subagent ${title ?? transfer.sourceThreadId}${model}`, body: `${String(transfer.payload.text ?? '')}${rest}` }
 }
 
 export interface ForkRunView {

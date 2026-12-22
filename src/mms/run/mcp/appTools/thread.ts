@@ -1649,9 +1649,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const maxChars = messageMaxChars()
     const tooLong = () => new Error(`A message to your parent is at most ${maxChars.toLocaleString('en-US')} characters; nothing was sent. Keep it to what it must know now: details go in your final answer.`)
     const parent = ctx.turn.bot ? undefined : messageParentOf(ctx.caller.threadId)
-    // A review a person started from the app reports to that person only: its parent's agent is never messaged.
+    // A review a person started from the app never messages its parent's agent: only its final reply goes there.
     if (parent && 'threadId' in parent && isDirectReviewWork(engine.delegations.listForChildThread(ctx.caller.threadId).filter((task) => task.parentThreadId === parent.threadId)))
-      throw new McpToolError('mousse_scope_denied', 'You are a review the user started: nothing you write reaches the thread\'s agent. Put it in your final answer, which the user reads, or ask the user with question_ask.')
+      throw new McpToolError('mousse_scope_denied', 'You are a review the user started: you cannot message the thread\'s agent. Put it in your final answer, which the user reads and that agent gets with the user\'s next message, or ask the user with question_ask.')
     if (!parent) {
       if (content.length > maxChars) throw tooLong()
       throw new McpToolError('mousse_scope_denied', 'This thread has no parent to message: only a subagent (to its parent thread) or a thread a personal bot started (to that bot) has one. Ask the user with question_ask instead.')

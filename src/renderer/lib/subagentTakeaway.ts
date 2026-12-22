@@ -1,5 +1,4 @@
 import {
-  SUBAGENT_TAKEAWAY_MAX_CHARS,
   type SubagentTakeaway,
   type SubagentTakeawayCancelRequest,
   type SubagentTakeawayCancelResult,
@@ -10,21 +9,10 @@ import {
 import { useAppStore } from '../stores/appStore'
 
 /**
- * A forked subagent's takeaway for its parent (issue #3456): text the person picks from the review, attached to the
- * parent's next message once. Sending is safe to retry: a try whose answer never came keeps its request id, so sending
+ * A forked subagent's takeaway for its parent (issue #3456): the review's reply, which the service
+ * attaches to the parent's next message by itself, or the person's own edit of it. Each is delivered once. Sending is safe to retry: a try whose answer never came keeps its request id, so sending
  * the same text again attaches it at most once; edited text gets a new id.
  */
-
-/** The takeaway a reply starts as: the whole reply when it fits, else cut at a paragraph or word break with an ellipsis. */
-export function takeawayDraft(reply: string, max = SUBAGENT_TAKEAWAY_MAX_CHARS): string {
-  const text = reply.trim()
-  if (text.length <= max) return text
-  const room = text.slice(0, max - 1)
-  const paragraph = room.lastIndexOf('\n\n')
-  const word = room.search(/\s\S*$/)
-  const cut = paragraph >= max * 0.6 ? paragraph : word >= max * 0.6 ? word : room.length
-  return `${room.slice(0, cut).trimEnd()}…`
-}
 
 /** Tries whose answer never came, by parent and subagent: their id and the text they sent. */
 const unanswered = new Map<string, { id: string; text: string }>()

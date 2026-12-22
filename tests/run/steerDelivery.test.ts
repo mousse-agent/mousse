@@ -12,7 +12,10 @@
  *   command, Send now with a stale revision changes nothing, and the current revision offers C as `interrupt`;
  * - interrupt when cheap: while the model only thinks, or only a file read runs, C goes in at once with no click (as the
  *   provider's own mid-turn take where it has one, else as `interrupt`); while a command runs it waits for that command
- *   only, and goes in as it ends.
+ *   only, and goes in as it ends;
+ * - a review's answer that waits for the person's next message goes with whichever message reaches the agent first: C
+ *   steered in takes it (not A, queued earlier); a C that was not read leaves it for the turn that runs next. A steer
+ *   that missed its turn takes it only when a person typed it: a notice's or an agent's own turn leaves it.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,6 +24,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, DeliveryTrigger, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { ChatMessage } from '../../src/shared/types'
+import { putTakeaway } from '../../src/mms/run/delegation/forkedSubagent'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -187,6 +191,98 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     expect(w.adapter.prompts).toEqual(['first', 'A', 'B'])
     expect(w.adapter.read).toEqual(['C'])
     expect(w.userRows().map((message) => message.content)).toEqual(['first', 'C', 'A', 'B'])
+  })
+
+  /** A finished review of the thread whose answer waits for the person's next message. */
+  const waitingAnswer = (w: ReturnType<typeof world>) => {
+    const review = w.d.store.createThread('Cache review', w.d.store.getThread(w.thread.id)!.projectId)
+    putTakeaway(w.d.engine.transfers, { parentThreadId: w.thread.id, childThreadId: review.id, sourceRunOrdinal: 1, text: 'The cache is unbounded.' }, { auto: true })
+    const block = '<transfer label="takeaways from subagent Cache review">\nThe cache is unbounded.\n</transfer>\n\n'
+    return { block, waiting: () => w.d.engine.pendingTakeaways(w.thread.id).filter((entry) => !entry.payload.claimedByAttemptId).length }
+  }
+
+  it("a review's answer goes with the steered message, once, and the transcript says so before it", async () => {
+    const w = world()
+    const { first, c } = await w.queuedBehindTurn()
+    const { block, waiting } = waitingAnswer(w)
+
+    w.d.orch.promoteQueueItem(w.thread.id, c.id)
+    await waitFor(() => w.adapter.read.length > 0, 'steer read')
+    expect(w.adapter.read).toEqual([`${block}C`])
+    expect(waiting()).toBe(0)
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+    expect(w.adapter.prompts).toEqual(['first', 'A', 'B'])
+    // The person's row is their own words; the note about the answer comes right before it.
+    const rows = w.d.orch.getOrCreateSession(w.thread.id).messages
+    const steered = rows.findIndex((message) => message.id === c.id)
+    expect(rows[steered]!.content).toBe('C')
+    expect(rows[steered - 1]).toMatchObject({ kind: 'context_handoff', content: 'Takeaways from Cache review' })
+    expect(rows.filter((message) => message.contextHandoff?.transfer === 'takeaway')).toHaveLength(1)
+  })
+
+  it("a review's answer whose steer was refused goes with that message's own turn, once", async () => {
+    const w = world()
+    w.adapter.mode = 'refuse'
+    const { first, c } = await w.queuedBehindTurn()
+    const { block, waiting } = waitingAnswer(w)
+    w.d.orch.promoteQueueItem(w.thread.id, c.id)
+    await waitFor(() => w.adapter.offers.length > 0, 'offered')
+    expect(waiting()).toBe(1)
+    w.adapter.mode = 'read'
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+    expect(w.adapter.prompts).toEqual(['first', `${block}C`, 'A', 'B'])
+  })
+
+  it("a Stop before the steer is known to be read leaves the review's answer for the next message", async () => {
+    const w = world()
+    w.adapter.mode = 'own'
+    const { first, c } = await w.queuedBehindTurn()
+    const { block, waiting } = waitingAnswer(w)
+    w.d.orch.promoteQueueItem(w.thread.id, c.id)
+    await waitFor(() => w.d.engine.queue.ownership(c.id)?.state === 'provider_owned', 'provider owns it')
+    expect(waiting()).toBe(0)
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    await first.catch(() => undefined)
+    await waitFor(() => waiting() === 1, 'waits again')
+    w.adapter.mode = 'read'
+    await w.send('go on')
+    await waitFor(() => w.adapter.prompts.length > 1, 'next turn')
+    expect(w.adapter.prompts[1]).toBe(`${block}go on`)
+  })
+
+  // `returned`: offered to the turn and refused. `late`: it came as the turn had stopped reading.
+  it.each([
+    ['returned', 'notice'], ['returned', 'agent'], ['returned', 'person'], ['late', 'notice'], ['late', 'agent'], ['late', 'person']
+  ] as const)("a %s steer (%s) that runs as its own turn takes the review's answer only when a person typed it", async (missed, from) => {
+    const w = world()
+    w.adapter.mode = 'refuse'
+    w.adapter.holdPrompts.add('first')
+    const first = w.send('first')
+    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
+    const { block, waiting } = waitingAnswer(w)
+    const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
+    const agent = { kind: 'agent' as const, threadId: 'sender', runId: 'sender-run' }
+    let carried: { inboxIds: string[]; effectId: string } | undefined
+    if (from === 'notice') {
+      // A plain notice: the app gets no items for it.
+      const row = w.d.engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'missed' } })
+      w.d.engine.inbox.markDelivered([row.inboxId], 'effect-1')
+      carried = { inboxIds: [row.inboxId], effectId: 'effect-1' }
+    }
+    const origin = from === 'agent' ? agent : undefined
+    if (missed === 'returned') expect(w.d.orch.steerThread(w.thread.id, 'missed', from === 'notice' ? [] : undefined, carried, origin, origin && 'full')).toBe(true)
+    else (w.d.orch as unknown as { enqueueLateSteer(...args: unknown[]): void }).enqueueLateSteer(w.thread.id, 'missed', carried, from === 'notice' ? [] : undefined, runId, origin)
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+    const prompt = w.adapter.prompts[1]!
+    expect(prompt).toContain('missed')
+    expect(prompt.includes(block)).toBe(from === 'person')
+    expect(waiting()).toBe(from === 'person' ? 0 : 1)
   })
 
   it('a second Steer click on the same message changes nothing', async () => {
