@@ -367,7 +367,8 @@ function outcomeChip(kind: ChipKind, call: BotChipCall): BotChip | null {
       return label ? { icon: 'schedule', text: label } : { icon: 'schedule', text: 'set a schedule' }
     }
     case 'remember': {
-      const text = str(input.text) ?? str(result.text)
+      // The result's text first: a password in it is dots there.
+      const text = str(result.text) ?? str(input.text)
       const absorbed = Array.isArray(result.absorbed) ? result.absorbed.flatMap((entry) => {
         const text = str(record(entry).text)
         return text ? [shortChipText(text)] : []
