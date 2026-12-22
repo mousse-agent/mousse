@@ -1,5 +1,5 @@
 import type { EditorAskView } from '../../../../shared/bridge/editorAsk'
-import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, type NetEngineStatus } from '../../../../shared/netEngine/local'
+import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, type NetEngineEnded, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { hostLabel } from '../plusRows'
 import { SHARED_ACCOUNT_DETAIL, SHARED_ACCOUNT_LINE } from '../engineRows'
 import { accessName } from './accessWords'
@@ -137,6 +137,22 @@ function fixTitle(view: DeviceView): string {
   return `Pairing with ${view.name} didn’t finish`
 }
 
+/** Why a device left the list by itself. */
+function endedWords(name: string, why: NetEngineEnded['why']): { title: string; text: string } {
+  switch (why) {
+    case 'removed_there':
+      return { title: `${name} removed this computer`, text: 'Pair again if you still use it. Its settings are kept.' }
+    case 'signed_out_there':
+      return { title: `${name} signed out of your Mousse ID`, text: 'It comes back when it signs in again, or pair it by hand.' }
+    case 'declined':
+      return { title: `${name} didn’t let this computer in`, text: 'The answer there was no. Ask again if that was a mistake.' }
+    case 'not_reached':
+      return { title: `Couldn’t reach ${name}`, text: 'Check that it’s on, then add it again.' }
+    case 'link_over':
+      return { title: `Couldn’t pair with ${name}`, text: 'That link doesn’t work any more. Get a new one there.' }
+  }
+}
+
 /** What this computer itself, or the other computers it can clean up, ask for. */
 function computerItems(page: PageApi, status: NetEngineStatus | undefined, views: readonly DeviceView[]): IssueItem[] {
   if (!status) return []
@@ -188,11 +204,10 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
     items.push({
       id: `ended-${node}`,
       order: 2,
-      title: why === 'removed_there' ? `${name} removed this computer` : `${name} signed out of your Mousse ID`,
-      text: why === 'removed_there' ? 'Pair again if you still use it. Its settings are kept.' : 'It comes back when it signs in again, or pair it by hand.',
+      ...endedWords(name, why),
       buttons: [
         // Without a device, Add a device is already open under this.
-        ...(views.length ? [{ label: 'Pair again', quiet: true, run: page.pair }] : []),
+        ...(views.length ? [{ label: why === 'removed_there' || why === 'signed_out_there' ? 'Pair again' : 'Try again', quiet: true, run: page.pair }] : []),
         { label: 'OK', run: () => void page.act('netEngine.ended.dismiss', { node }) }
       ]
     })

@@ -7,6 +7,7 @@ import {
   isNetEngineWay,
   isSshParked,
   type GrantWay,
+  type NetEngineEnded,
   type NetEngineEndedWhy,
   type NetEngineWay,
   type NetEngineInviteApproval,
@@ -16,7 +17,8 @@ import {
   type NetEngineInvite,
   type NetEngineLinkInvite,
   type NetEngineLinkJoin,
-  type NetEngineSshParked
+  type NetEngineSshParked,
+  type NetEngineUnpairedWhy
 } from '../../shared/netEngine/local'
 import type { EngineCaller } from '../net/contracts'
 import { grantName } from './access'
@@ -279,6 +281,8 @@ export class EnginePairing {
   private readonly openLinks = new Map<string, { uri: string; way?: NetEngineWay; expiresAt?: number }>()
   /** The code-free links that ended lately and why (`endedInvites`), oldest first. */
   private readonly endedLinks = new Map<string, string>()
+  /** Joins of this computer that ended without pairing, by the other computer's key, until read or tried again. */
+  private readonly notPaired = new Map<string, NetEngineEnded>()
   /** Invitations being made: each holds its place under the cap until its reply lands (or fails). */
   private reserving = 0
   /**
@@ -440,6 +444,17 @@ export class EnginePairing {
     if (this.endedLinks.has(invitation)) return
     this.endedLinks.set(invitation, reason)
     while (this.endedLinks.size > ENDED_LINKS_KEPT) this.endedLinks.delete(this.endedLinks.keys().next().value!)
+  }
+
+  /** The devices a join here ended without pairing, whose entry went with it. */
+  unpaired(): NetEngineEnded[] {
+    for (const endpoint of this.notPaired.keys()) if (this.port.peers.byEndpoint(endpoint)) this.notPaired.delete(endpoint)
+    return [...this.notPaired.values()]
+  }
+
+  /** The owner read how the join with `node` ended. */
+  dismissUnpaired(node: NodeId): void {
+    for (const [endpoint, item] of this.notPaired) if (item.node === node) this.notPaired.delete(endpoint)
   }
 
   /** What Copy gives for an open invitation, for this computer's own windows only: its link, or its code. */
@@ -1084,7 +1099,7 @@ export class EnginePairing {
       if (admitted) return { identity: row.endpoint, name: row.name }
     }
     if (this.port.peers.get(node)?.state !== 'consented') return undefined
-    if (over) this.forgetUnpaired(node)
+    if (over) this.forgetUnpaired(node, helperCode(error))
     if (this.port.peers.get(node)?.state === 'consented') {
       this.unfinished.add(node)
       this.endAtExpiry(node)
@@ -1094,9 +1109,18 @@ export class EnginePairing {
     return undefined
   }
 
-  /** A join ended without pairing: its row goes, or is the pairing the other side ended again. */
-  private forgetUnpaired(node: NodeId): void {
+  /**
+   * A join ended without pairing (`code`: the helper's reason): its row goes, or is the pairing the other side ended
+   * again. The page listed that row, so why it left is kept for it.
+   */
+  private forgetUnpaired(node: NodeId, code?: string): void {
+    const row = this.port.peers.get(node)
     this.port.peers.forgetUnpaired(node)
+    if (row) {
+      this.notPaired.delete(row.endpoint)
+      this.notPaired.set(row.endpoint, { node, name: row.name, at: Date.now(), why: unpairedWhy(code) })
+      while (this.notPaired.size > ENDED_LINKS_KEPT) this.notPaired.delete(this.notPaired.keys().next().value!)
+    }
     if (this.port.peers.get(node)?.state === 'removing') void this.endAgain(node)
   }
 
@@ -1378,7 +1402,7 @@ export class EnginePairing {
     } catch (error) {
       const code = helperCode(error)
       if (!this.crashed && !this.stopped) {
-        if (code && LINK_ENDED.has(code)) this.dropLink(node)
+        if (code && LINK_ENDED.has(code)) this.dropLink(node, code)
         else if (this.port.peers.get(node)?.link?.pending) {
           this.unfinished.add(node)
           this.endAtExpiry(node)
@@ -1550,12 +1574,12 @@ export class EnginePairing {
   }
 
   /** The link's ending left nothing to pair: a row it made goes; a row there before keeps all but the link. */
-  private dropLink(node: NodeId): void {
+  private dropLink(node: NodeId, code?: string): void {
     const { peers } = this.port
     this.unfinished.delete(node)
     const row = peers.get(node)
     if (!row?.link) return
-    if (row.state === 'consented' && row.grant === '') this.forgetUnpaired(node)
+    if (row.state === 'consented' && row.grant === '') this.forgetUnpaired(node, code)
     else peers.update(node, { link: null })
   }
 
@@ -3495,6 +3519,10 @@ const isJoinEnded = (error: unknown): boolean => {
   const code = helperCode(error)
   return code !== undefined && code !== 'no_route' && LINK_ENDED.has(code)
 }
+
+/** Why a join ended without pairing, by the helper's code; without one, its link had ended. */
+const unpairedWhy = (code: string | undefined): NetEngineUnpairedWhy =>
+  code === 'declined' || code === 'pairing_declined' ? 'declined' : code === 'no_route' ? 'not_reached' : 'link_over'
 
 const removedWhileJoining = (): NetError => new NetError('cancelled', 'Removed while joining.')
 

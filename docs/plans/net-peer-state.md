@@ -29,6 +29,8 @@ These replace anything below, and in the older account design, that says otherwi
 - **D4. An end reaches the other side.** Signing out, unlinking and Remove end the link on both sides. The other side drops the entry by itself: at once when it can be reached, otherwise as soon as the two or the servers next meet. It never stays there as an offline device. Turning off one direction leaves the other working; a phone has one direction, so ending it is a Remove.
 - **D5. Nothing old blocks pairing.** Pairing a device again always works, whatever either side still holds about it, and leaves one entry.
 - **D6. People read sentences, never codes.** No error shows an internal name such as `pairing_failed`. A refusal for version says which of the two to update.
+  A pairing asked for here that comes to nothing (a no, a link that is over) leaves no device, and why stays at the top
+  of the page until it is read.
 - **D7. Nobody is asked about a relay.**
   - Two devices linked by Mousse ID use the Mousse relay. Another relay one of them has is never offered; it can be picked under Add a way.
   - A device paired by hand may be reached over the relay it names, without a question, because pairing it was the decision. That relay is used for that device only, and dialled only when no direct way answers. This computer registers only at its own relays, so knowing several devices with a relay each costs nothing while idle.

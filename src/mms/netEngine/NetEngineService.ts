@@ -1952,6 +1952,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(facts.expiresAt !== undefined && facts.expiresAt * 1000 <= Date.now()
         ? { expired: true }
         : {}),
+      ...(this.helper?.info.identity === facts.host ? { own: true } : {}),
       // A loopback hint a check maps to another class reads as that class, and needs Connect as it would.
       destinations: ticketDestinations(facts.routes, loopback).map((item) => {
         // A relay hint goes to the window with no address: it may be a hosted relay's, which only the helper can tell.
@@ -2340,23 +2341,29 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
-  /** The pairings the other side ended that the owner has not dismissed, newest first. */
+  /**
+   * The pairings the other side ended, and those asked for here that never came about, until the owner read it: newest
+   * first. A device asked again after it ended its pairing says only what became of that.
+   */
   private endedPairings(): NetEngineEnded[] {
+    const unpaired = this.started?.pairing.unpaired() ?? []
     return (this.started?.peers.all() ?? [])
-      .flatMap((row) =>
-        isEnded(row) && !row.ended!.dismissed
-          ? [{ node: row.localId, name: this.options.nickname?.(row.localId) ?? row.name, at: row.ended!.at, why: row.ended!.why }]
+      .flatMap((row): NetEngineEnded[] =>
+        isEnded(row) && !row.ended!.dismissed && !unpaired.some((item) => item.node === row.localId)
+          ? [{ node: row.localId, name: row.name, at: row.ended!.at, why: row.ended!.why }]
           : []
       )
+      .concat(unpaired)
+      .map((item) => ({ ...item, name: this.options.nickname?.(item.node as NodeId) ?? item.name }))
       .sort((a, b) => b.at - a.at)
   }
 
-  /** The owner read that the other side ended the pairing `node`: it is said no more. What was kept for it stays. */
+  /** The owner read why `node` left the list: it is said no more. What was kept for it stays. */
   dismissEnded(node: NodeId): void {
-    const { peers } = this.require()
+    const { peers, pairing } = this.require()
+    pairing.dismissUnpaired(node)
     const row = peers.get(node)
-    if (!row || !isEnded(row) || row.ended!.dismissed) return
-    peers.update(node, { ended: { ...row.ended!, dismissed: true } })
+    if (row && isEnded(row) && !row.ended!.dismissed) peers.update(node, { ended: { ...row.ended!, dismissed: true } })
     this.changed()
   }
 

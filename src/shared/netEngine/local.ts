@@ -304,14 +304,23 @@ export type NetEngineDeviceState =
  */
 export type NetEngineEndedWhy = 'removed_there' | 'signed_out_there'
 
-/** A device that left the list because its own side ended the pairing. Pairing with it again brings its settings back. */
+/**
+ * How a pairing this computer asked for ended before there was one: `declined`, the other side said no; `link_over`,
+ * its link can't be used any more; `not_reached`, no way of the link led there.
+ */
+export type NetEngineUnpairedWhy = 'declined' | 'link_over' | 'not_reached'
+
+/**
+ * A device that left the list without this owner removing it: its own side ended the pairing (pairing with it again
+ * brings its settings back), or the pairing this computer asked for never came about.
+ */
 export interface NetEngineEnded {
   /** The id it had, and gets again: what `netEngine.ended.dismiss` takes. */
   node: string
   name: string
   /** When this computer heard of it, ms since 1970. */
   at: number
-  why: NetEngineEndedWhy
+  why: NetEngineEndedWhy | NetEngineUnpairedWhy
 }
 
 export interface NetEngineDevice {
@@ -980,6 +989,8 @@ export interface NetEngineJoinPreview {
   invitation?: string
   /** The ticket has expired by this computer's clock. */
   expired?: boolean
+  /** The link is one this computer made. */
+  own?: boolean
   /** Every hint this computer would dial, with its class; the non-automatic ones are what Connect approves. */
   destinations: TicketDestination[]
   /**
@@ -1081,7 +1092,7 @@ export interface NetEngineStatus {
    * `pairing_declined` or another. A dialog still showing one says how it ended.
    */
   endedInvites?: Array<{ invitation: string; reason: string }>
-  /** Devices whose own side ended the pairing, newest first, each until dismissed or paired again. */
+  /** Devices that left the list by themselves and why, newest first, each until dismissed or paired again. */
   ended?: NetEngineEnded[]
   /** Pair with IP joins run from here, until the dialog that started one has shown how it ended. */
   directJoins?: NetEngineDirectJoin[]

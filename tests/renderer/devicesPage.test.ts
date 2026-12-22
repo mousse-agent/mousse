@@ -296,6 +296,23 @@ describe('Add a device', () => {
     expect(d.called('netEngine.join')).toEqual([{ ticket: LINK, back: false, arrival: 'link', confirmed: id }])
   })
 
+  it('says that a link is this computer’s own, with nothing to connect to', async () => {
+    daemon(
+      { devices: [device({ node: 'n1' })] },
+      {
+        'netEngine.join.preview': () => ({ kind: 1, name: 'Studio', own: true, destinations: [], shareable: [] }),
+        'netEngine.join.check': () => Promise.reject(Object.assign(new Error('This link is damaged.'), { code: 'bad_request' }))
+      }
+    )
+    await add()
+    await click([...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((item) => text(item) === 'Computer'))
+    await type(typed(), LINK)
+    await submit()
+    await flush()
+    expect(text()).toContain('This link is from this computer. Open it on the other one.')
+    expect(button('Connect')).toBeUndefined()
+  })
+
   it('an address and code are sent as the other computer reads them, and a failure says what to do', async () => {
     const d = daemon({ devices: [device({ node: 'n1' })] }, { 'netEngine.join.direct': () => ({ join: 'j1' }) })
     await add()
@@ -393,6 +410,19 @@ describe('a device whose own side ended the pairing', () => {
     expect(d.called('netEngine.ended.dismiss')).toEqual([{ node: 'n9' }])
     await click(button('Pair again'))
     expect(text()).toContain('Add a device')
+  })
+
+  it.each([
+    ['declined', 'Laptop didn’t let this computer in'],
+    ['link_over', 'That link doesn’t work any more. Get a new one there.'],
+    ['not_reached', 'Couldn’t reach Laptop']
+  ] as const)('says why a pairing asked for here never came about (%s)', async (why, line) => {
+    const d = daemon({ devices: [device({ node: 'n1' })], ended: [{ ...ended[0]!, why }] })
+    await page()
+    expect(text()).toContain(line)
+    expect(button('Try again')).toBeDefined()
+    await click(button('OK'))
+    expect(d.called('netEngine.ended.dismiss')).toEqual([{ node: 'n9' }])
   })
 
   it('is said over Add a device when it was the only one, with no button that opens what is open', async () => {

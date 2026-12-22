@@ -102,14 +102,18 @@ describe('Settings → Devices of another computer', () => {
     const runId = await turn.entered
     const lower = { device: t.callerNode, change: accessPreset('work').fields, confirmed: true }
     const asked = await t.refused(write('devices.policy', { ...lower, revision: (await callerRow()).revision, running: 'ask' }))
-    expect(asked).toMatchObject({ code: 'work_running', details: { count: 1 } })
+    expect(asked).toMatchObject({ code: 'work_running', details: { count: 1, runs: expect.any(String) } })
+    const finish = { then: 'finish', runs: (asked.details as { runs: string }).runs }
     expect(JSON.stringify(asked)).not.toContain('Private plans')
     expect(stored()).toMatchObject(accessPreset('full').fields)
     const off = { device: t.callerNode, blocked: true, confirmed: true, revision: (await callerRow()).revision }
-    expect((await t.refused(write('devices.block', { ...off, running: 'finish' }))).code).toBe('bad_request')
+    expect((await t.refused(write('devices.block', { ...off, running: finish }))).code).toBe('bad_request')
     expect((await t.refused(write('devices.block', { ...off, running: 'ask' }))).code).toBe('work_running')
+    expect((await t.refused(write('devices.remove', { device: t.callerNode, confirmed: true, revision: off.revision, running: 'ask' }))).code).toBe('work_running')
+    // An answer to a question about other threads is asked again.
+    expect((await t.refused(write('devices.policy', { ...lower, revision: off.revision, running: { ...finish, runs: '' } }))).code).toBe('work_running')
 
-    const receipt = await write('devices.policy', { ...lower, revision: (await callerRow()).revision, running: 'finish' })
+    const receipt = await write('devices.policy', { ...lower, revision: (await callerRow()).revision, running: finish })
     expect(receipt).toMatchObject({ applied: true, device: { policy: { maxPermissionMode: 'accept_edits' } } })
     expect(t.owner.runEngine.getRun(runId)!.status).toBe('running')
     turn.release()

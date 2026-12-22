@@ -31,15 +31,57 @@ describe('an unfinished pairing ends by itself', () => {
     return { invite, joining, request }
   }
 
-  it('goes away when the other computer declines', async () => {
+  it('goes away when the other computer declines, and says so until it is read or paired after all', async () => {
     const owner = await computer(fabric, 'no-owner'),
       caller = await computer(fabric, 'no-caller')
     const { joining, request } = await waiting(owner, caller)
     await owner.dispatch('netEngine.approve', { request: request.request, yes: false }, true)
     expect(await joining).toBe('failed')
     await eventually(() => expect(caller.mms.netEngine.status().devices).toHaveLength(0))
+    const [no, ...more] = caller.mms.netEngine.status().ended ?? []
+    expect(no).toMatchObject({ name: 'no-owner computer', why: 'declined' })
+    expect(more).toEqual([])
+    await caller.dispatch('netEngine.ended.dismiss', { node: no!.node }, true)
+    expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
+    // Asked and refused once more, then let in: nothing is left of the no.
+    const again = await waiting(owner, caller)
+    await owner.dispatch('netEngine.approve', { request: again.request.request, yes: false }, true)
+    expect(await again.joining).toBe('failed')
+    await eventually(() => expect(caller.mms.netEngine.status().ended).toMatchObject([{ why: 'declined' }]))
+    await fabric.pair(owner, caller)
+    expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
     await fabric.restartEngine(caller)
-    expect(caller.mms.netEngine.status().devices).toHaveLength(0)
+    expect(caller.mms.netEngine.status().devices).toHaveLength(1)
+  }, 60_000)
+
+  it('says that its link is over when the invitation was taken back before it was used', async () => {
+    const owner = await computer(fabric, 'back-owner'),
+      caller = await computer(fabric, 'back-caller')
+    const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
+    await owner.dispatch('netEngine.invite.cancel', { invitation: invite.invitation }, true)
+    await expect(caller.dispatch('netEngine.join', { ticket: invite.uri }, true)).rejects.toThrow()
+    await eventually(() => expect(caller.mms.netEngine.status().devices).toHaveLength(0))
+    expect(caller.mms.netEngine.status().ended).toMatchObject([{ name: 'back-owner computer', why: 'link_over' }])
+  }, 60_000)
+
+  it('says nothing when it is removed here while it waits', async () => {
+    const owner = await computer(fabric, 'stop-owner'),
+      caller = await computer(fabric, 'stop-caller')
+    const { joining, request } = await waiting(owner, caller)
+    await caller.dispatch('netEngine.remove', { node: caller.mms.netEngine.status().devices[0]!.node }, true)
+    await eventually(() => expect(caller.mms.netEngine.status().devices).toHaveLength(0))
+    // The no there comes after that, or never.
+    await owner.dispatch('netEngine.approve', { request: request.request, yes: false }, true).catch(() => undefined)
+    expect(await joining).toBe('failed')
+    expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
+  }, 60_000)
+
+  it('knows a link this computer made itself', async () => {
+    const owner = await computer(fabric, 'self-owner'),
+      caller = await computer(fabric, 'self-caller')
+    const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
+    expect(await owner.dispatch('netEngine.join.preview', { ticket: invite.uri }, true)).toMatchObject({ own: true })
+    expect(await caller.dispatch('netEngine.join.preview', { ticket: invite.uri }, true)).not.toHaveProperty('own')
   }, 60_000)
 
   it('goes away when the invitation was cancelled, also when that is only known after a restart', async () => {

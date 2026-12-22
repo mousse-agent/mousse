@@ -129,6 +129,12 @@ export function CheckStep({
         This link is damaged. Ask for a new one.
       </p>
     )
+  if (preview?.own)
+    return (
+      <p role="alert" className="chat-error">
+        This link is from this computer. Open it on the other one.
+      </p>
+    )
   return (
     <div className="engine-check">
       {confirming && device ? (
