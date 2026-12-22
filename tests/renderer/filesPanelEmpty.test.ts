@@ -279,7 +279,7 @@ describe('Files panel without an open file', () => {
     expect(disk).toBe('the agent’s')
   })
 
-  it('offers to open the file again when the thread moved to another folder', async () => {
+  it('offers to give up the edit when the thread moved to another folder', async () => {
     const threadId = 'moved-with-an-edit'
     threadFolders[threadId] = '/repo'
     useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
@@ -296,8 +296,9 @@ describe('Files panel without an open file', () => {
     await act(async () => { expect(await reloadWindow(vi.fn())).toBe('unsaved') })
     expect(host.textContent).toContain('This thread now works in another folder')
     expect(editor()?.value).toBe('mine')
-    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Use disk')!.click())
-    expect(editor()?.value).toBe('from /worktree')
+    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Discard edit')!.click())
+    expect(editor()?.value).toBe('from /repo')
+    expect(host.textContent).not.toContain('This thread now works in another folder')
     await act(async () => { expect(await reloadWindow(vi.fn())).toBe('reloaded') })
   })
 
