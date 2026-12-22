@@ -20,6 +20,7 @@ import { NetError, stageRefusalText, isBlobId, isId, type BlobId, type NodeCapab
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
+import { plainCards } from '../../../shared/bots/personal/cards'
 import { presenceWithThreads } from '../../../shared/bots/personal/presence'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
@@ -806,7 +807,7 @@ function remotePictures(pictures: BotChatMessage['pictures'], botId: string, mes
 
 const bytes = (value: unknown): number => Buffer.byteLength(canonicalJson(value))
 
-/** One message within a reply: a very long text is cut, with a note that the rest is on the computer. */
+/** One message within a reply: a very long text is cut, with a note that the rest is on the computer. Cards that leave the text no room are said by it instead. */
 function fitted(message: RemoteBotMessage, budget = RESULT_BYTES): RemoteBotMessage {
   if (bytes(message) <= budget) return message
   if (message.action) {
@@ -820,6 +821,12 @@ function fitted(message: RemoteBotMessage, budget = RESULT_BYTES): RemoteBotMess
         : action.result?.toolReportedError ? { result: { toolReportedError: true } } : {}), tooLarge: true
     } }
     if (bytes(message) <= budget) return message
+  }
+  if (message.cards && bytes({ ...message, text: '' }) + 256 > budget) {
+    const { cards, ...words } = message
+    const said = plainCards(cards)
+    const at = words.text.indexOf(said, words.plainFrom)
+    return fitted({ ...words, ...(words.plainFrom === undefined || at < 0 ? {} : { plainFrom: at + said.length }) }, budget)
   }
   const over = bytes(message) - budget
   const keep = Math.max(0, Buffer.byteLength(message.text) - over - 256)
