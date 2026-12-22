@@ -167,7 +167,6 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'groups.cached' && options.kept) return { page: await options.kept(input as never) }
     if (live === 'groups.history' && options.history) return options.history(input as never)
     if (live === 'groups.hosted.state' && options.hosted) return options.hosted()
-    if (live === 'groups.hosted.clear' && options.hosted) return { cleared: 0 }
     if (live === 'net.status') return OLDER_SPACES_OFF
     switch (method) {
       case 'groups.list': {
@@ -3969,26 +3968,16 @@ it('takes messages off screen for good when another account signs in, also from 
 it.each(['the account changes', 'access is lost while a leave is unconfirmed'])('shows nothing from a read answered after %s', async (when) => {
   api.group.role = api.group.members[0].role = 'member'
   api.group.members[1].role = 'owner'
-  let account = 'one'
-  const clearing = held<void>(), answer = held<never>()
-  const { open, push, leave, accountChanged, request } = profileClient(management, [], {
-    watch: true,
-    hosted: () => ({ available: true, linked: true, recoveryScope: account, displayName: 'Mina' }) as HostedGroupsState
-  })
+  const answer = held<never>()
+  const { open, push, leave, forget } = profileClient(management, [], { watch: true })
   await openDesign()
   await settle()
-  open.mockImplementation(() => answer.promise)
+  open.mockImplementation(() => new Promise(() => {}))
+  open.mockImplementationOnce(() => answer.promise)
   await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2' })
-  if (when === 'the account changes') {
-    // The old view stays up while the last account's Groups are cleared.
-    const real = request.getMockImplementation()!
-    request.mockImplementation((async (method: string, input: never) => {
-      if (method === 'groups.hosted.clear') await clearing.promise
-      return real(method as never, input)
-    }) as never)
-    account = 'two'
-    await accountChanged()
-  } else {
+  // MMS tells the window before the window itself finds another account.
+  if (when === 'the account changes') await forget({})
+  else {
     leave.mockRejectedValueOnce(Object.assign(new Error(), { code: 'uncertain' }))
     await click('Group info for Atlas')
     await click('Leave Group')
@@ -4001,23 +3990,14 @@ it.each(['the account changes', 'access is lost while a leave is unconfirmed'])(
 })
 
 it('rebuilds nothing of the last account from a read that fails after the account changed', async () => {
-  let account = 'one'
-  const clearing = held<void>(), answer = held<never>()
-  const { open, push, accountChanged, request } = profileClient(undefined, [], {
-    watch: true,
-    hosted: () => ({ available: true, linked: true, recoveryScope: account, displayName: 'Mina' }) as HostedGroupsState
-  })
+  const answer = held<never>()
+  const { open, push, forget } = profileClient(undefined, [], { watch: true })
   await openDesign()
   await settle()
+  open.mockImplementation(() => new Promise(() => {}))
   open.mockImplementationOnce(() => answer.promise)
   await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2' })
-  const real = request.getMockImplementation()!
-  request.mockImplementation((async (method: string, input: never) => {
-    if (method === 'groups.hosted.clear') await clearing.promise
-    return real(method as never, input)
-  }) as never)
-  account = 'two'
-  await accountChanged()
+  await forget({})
   open.mockClear()
   // The one failure a read goes on from by itself: it would join the new answer to what it still holds.
   await answer.refuse({ code: 'invalid_request' })

@@ -24,8 +24,6 @@ export async function hostedCall(hosted: HostedGroups, method: HostedGroupMethod
         return await hosted.cancel((params as { operationId: string }).operationId)
       case 'groups.hosted.sync':
         return await hosted.sync()
-      case 'groups.hosted.clear':
-        return await hosted.clear()
       default:
         throw new SpacesTransportError('unsupported')
     }

@@ -184,7 +184,7 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
   if (code === 'access_denied' || code === 'forbidden')
     return {
       message:
-        'You no longer have access to this Group. If this device was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.',
+        'This device does not have access to this Group. If it was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.',
       retryable: false,
       denied: true,
       malformed: false

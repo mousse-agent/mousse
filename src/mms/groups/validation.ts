@@ -638,8 +638,7 @@ const hostedInputs: Record<HostedGroupMethod, Rule> = {
   ),
   'groups.hosted.status': exact(hostedOp),
   'groups.hosted.cancel': exact(hostedOp),
-  'groups.hosted.sync': exact({}),
-  'groups.hosted.clear': exact({})
+  'groups.hosted.sync': exact({})
 }
 export const hostedMethods = Object.keys(hostedInputs) as HostedGroupMethod[]
 

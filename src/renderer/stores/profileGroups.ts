@@ -845,7 +845,7 @@ export function profileGroups(profile: string) {
           })
         } else {
           chat.forgetAllHistory()
-          if (hadHosted) await call('groups.hosted.clear', {}).catch(() => undefined)
+          // MMS clears an account that left. Here the helper may only be restarting.
           await state().connect(profile, port)
         }
       } else if (!state().connected && next) void discover()
