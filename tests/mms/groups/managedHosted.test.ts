@@ -48,7 +48,10 @@ type Frame = Record<string, unknown>
 /** A child that answers each request from a script: events first, then the reply. */
 class Child extends EventEmitter {
   requests: Req[] = []
-  constructor(private readonly answer: (req: Req) => { events?: Frame[]; result?: unknown; error?: string }) {
+  constructor(
+    private readonly answer: (req: Req) => { events?: Frame[]; result?: unknown; error?: string },
+    private readonly capabilities = CAPS
+  ) {
     super()
   }
   stdin = new Writable({
@@ -57,7 +60,7 @@ class Child extends EventEmitter {
       this.requests.push(req)
       done()
       queueMicrotask(() => {
-        if (req.op === 'hello') return this.out({ re: req.id, result: { version: req.input.version, capabilities: CAPS } })
+        if (req.op === 'hello') return this.out({ re: req.id, result: { version: req.input.version, capabilities: this.capabilities } })
         const { events = [], result, error } = this.answer(req)
         for (const event of events) this.out(event)
         this.out(error ? { re: req.id, error } : { re: req.id, result })
@@ -1584,5 +1587,92 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await groups.close()
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  // Nightly 368 listed Groups with no enrollment gate, and opening one saved a device key the node never bound. The
+  // client keeps that key and lists the Group as discovered each time the node refuses it.
+  it('shows a Group this device never joined only while Plus lets it enroll, and never hides a joined one', async () => {
+    const joined = {
+      groupId: GROUP,
+      name: 'testmaxx',
+      revision: '1',
+      myMemberId: '7'.repeat(32),
+      role: 'owner',
+      membersCanAddChannels: true,
+      membersCanInvite: true,
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    }
+    const refused = {
+      groupId: 'd'.repeat(32),
+      spaceId: SPACE,
+      name: 'Group 222222',
+      discovered: true,
+      owned: true,
+      epoch: 0,
+      channels: []
+    }
+    const caps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    let enrollment: CborValue | undefined
+    let reachable = true
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-refused-'))
+    dirs.push(dir)
+    const start = () => {
+      const child = new Child((req) => {
+        if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+        if (req.op === 'groups.hosted.sync') return { result: { active: 0, pruned: 0 } }
+        if (req.op === 'groups.list')
+          return req.input.cursor ? { result: { groups: [refused] } } : { result: { groups: [joined], next: GROUP } }
+        return { error: 'unsupported' }
+      }, caps)
+      const groups = new GroupService('p', dir, () => undefined, () => child, () => true, () => true)
+      const transport = {
+        available: async () => true,
+        linked: () => true,
+        account: () => 'acc',
+        post: async () => {
+          if (!reachable) throw new SpacesTransportError('unavailable')
+          const reply = new Map<number, CborValue>([[1, []]])
+          if (enrollment !== undefined) reply.set(3, enrollment)
+          return { status: 200, body: encodeCbor(reply) }
+        }
+      }
+      const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+        generation: 1,
+        issuers: [ISSUER]
+      }))
+      const names = async () => [
+        ...(await groups.call('groups.list', {})).groups,
+        ...(await groups.call('groups.list', { cursor: GROUP })).groups
+      ].map((group) => group.name)
+      const stop = async () => {
+        managed.dispose()
+        await groups.close()
+      }
+      return { child, managed, names, stop }
+    }
+
+    let run = start()
+    // Before Plus has answered, and when it answers without enrollment, only the joined Group is listed.
+    expect(await run.names()).toEqual(['testmaxx'])
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx'])
+    // Nothing is erased: the saved key is what lets this device join later.
+    expect(run.child.ops()).not.toContain('groups.hosted.clear')
+    // Plus lets devices enroll: the Group is offered again.
+    enrollment = 1
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    await run.stop()
+    // The last answer holds across a restart while Plus can't be reached.
+    reachable = false
+    run = start()
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    // Enrollment turned off again hides it again.
+    reachable = true
+    enrollment = undefined
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx'])
+    await run.stop()
   })
 })

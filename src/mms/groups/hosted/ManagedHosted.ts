@@ -76,7 +76,7 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 }
 
 /** What the broker needs from the chat Group client. */
-export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker'>
+export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setDiscoveredFilter'>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
 type Reservation = { devicePublicKey: string; spaceId: string }
@@ -87,12 +87,16 @@ type Creation = { name: string; displayName: string } & (
   | ({ state: 'created'; groupId: string; channelId: string } & Reservation)
   | { state: 'failed'; errorCode: string }
 )
-/** `issuerGeneration`: the newest the child acknowledged. `reportedGeneration`: the newest Plus reported. */
+/**
+ * `issuerGeneration`: the newest the child acknowledged. `reportedGeneration`: the newest Plus reported.
+ * `enrollment`: Plus's last list answer let new devices join this account's Groups.
+ */
 type Journal = {
   v: 1
   creations: Record<string, Creation>
   issuerGeneration?: number
   reportedGeneration?: number
+  enrollment?: boolean
 }
 
 const HEX = /^[0-9a-f]+$/u
@@ -184,6 +188,7 @@ export class ManagedHosted {
     private readonly issuers?: () => Promise<PlusIssuers>
   ) {
     child.setPassBroker((events) => this.supplyAll(events))
+    child.setDiscoveredFilter(() => this.enrollmentOn())
   }
 
   /** On only when the helper serves `plus.spaces`, and the child has the managed operations. */
@@ -227,6 +232,28 @@ export class ManagedHosted {
     // across a restart even when Plus cannot be reached.
     if (reported !== undefined) return acked !== undefined && acked >= reported
     return (!!this.home && groupProfileHasIssuers(this.home)) || acked !== undefined
+  }
+
+  /**
+   * Whether Plus lets a new device join this account's Groups. While it does not, the node refuses every Group this
+   * device has not joined, so none is offered. The client can still hold such a Group with a saved key (opened on a
+   * build that listed Groups without asking). It is hidden, never erased: that key joins once enrollment is on.
+   */
+  private enrollmentOn(): boolean {
+    try {
+      return this.load().enrollment === true
+    } catch {
+      return false
+    }
+  }
+
+  private noteEnrollment(on: boolean) {
+    const journal = this.load()
+    if ((journal.enrollment ?? false) === on) return
+    const next: Journal = { ...journal, enrollment: on }
+    mkdirSync(dirname(this.path), { recursive: true })
+    atomicWriteFileSync(this.path, JSON.stringify(next))
+    this.journal = next
   }
 
   /** Saves the newest issuer generation Plus has reported, before any push of it. */
@@ -505,9 +532,17 @@ export class ManagedHosted {
       const items = body?.get(1)
       if (reply.status !== 200 || !body || !Array.isArray(items)) return failed(true)
       // Plus sends top-level key `3: 1` (unsigned int) only when new-device enrollment (auto-bind) is enabled.
-      if (page === 0 && body.get(3) !== 1) {
-        complete = true
-        break
+      if (page === 0) {
+        const enrollment = body.get(3) === 1
+        try {
+          this.noteEnrollment(enrollment)
+        } catch {
+          return failed(true)
+        }
+        if (!enrollment) {
+          complete = true
+          break
+        }
       }
       for (const entry of items) {
         if (!(entry instanceof Map)) continue

@@ -491,6 +491,12 @@ export class GroupService {
     this.broker = broker
   }
 
+  private offersDiscovered: () => boolean = () => true
+  /** Whether `groups.list` shows hosted Groups this device has not joined; joined ones are always listed. */
+  setDiscoveredFilter(offers: () => boolean) {
+    this.offersDiscovered = offers
+  }
+
   /**
    * Whether the chat Group client ships with this app and this profile has a chat profile for it. Most installs and
    * profiles have neither, which is not an error: nothing is started and nothing is reported.
@@ -567,7 +573,9 @@ export class GroupService {
       const result = await this.passing(session, method, input, requireChat, valid)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       if (method === 'groups.list' && result && typeof result === 'object' && 'groups' in result) {
-        const groups = (result as { groups: { groupId: string; discovered?: true }[] }).groups
+        const page = result as { groups: { groupId: string; discovered?: true }[] }
+        if (!this.offersDiscovered()) page.groups = page.groups.filter((group) => !group.discovered)
+        const groups = page.groups
         for (const group of groups) {
           if (group.discovered) this.discoveredIds.add(group.groupId)
           else this.discoveredIds.delete(group.groupId)
