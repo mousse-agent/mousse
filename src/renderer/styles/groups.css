@@ -482,6 +482,13 @@
   user-select: text;
   -webkit-user-select: text;
 }
+/* A bot's question, in its message: its words and answers under what the bot said first. */
+.group-message-text:empty { display: none; }
+.group-question { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 2px; }
+.group-question > .group-message-text { font-weight: 600; }
+.group-question > .bot-question-settled { padding: 0; }
+.group-question-own { display: flex; align-items: flex-end; gap: 6px; scroll-margin: 16px; }
+.group-question-own .bot-card-input { flex: 1; min-width: 0; }
 .group-transcript .bot-from-face {
   display: inline-flex;
 }
