@@ -353,6 +353,19 @@ it('shows the bot face and name for bot replies and mention chips from message h
     drafts: new Map<string, string>(),
     pending: new Map(),
     liveMentions: new Map(),
+    // The messages the chat read, by channel.
+    history: new Map([
+      [
+        'k',
+        {
+          head: '2',
+          messages: [
+            { messageId: '1'.repeat(32), sequence: '1', memberId: jo, text: 'ping', mentions: [botId, otherBot] },
+            { messageId: '2'.repeat(32), sequence: '2', memberId: jo, botId, text: 'on it' }
+          ]
+        }
+      ]
+    ]),
     revision: 0,
     live: 'off' as const
   }))
@@ -360,15 +373,10 @@ it('shows the bot face and name for bot replies and mention chips from message h
     store: chatStore,
     key: () => 'k',
     invalidate: vi.fn(),
-    open: vi.fn(async () => ({
-      groupId,
-      channelId: 'c'.repeat(32),
-      head: '2',
-      messages: [
-        { messageId: '1'.repeat(32), sequence: '1', memberId: jo, text: 'ping', mentions: [botId, otherBot] },
-        { messageId: '2'.repeat(32), sequence: '2', memberId: jo, botId, text: 'on it' }
-      ]
-    })),
+    open: vi.fn(async () => {}),
+    place: () => undefined,
+    sent: () => undefined,
+    keepPlace: vi.fn(),
     forgetDrafts: vi.fn(),
     edit: vi.fn(),
     send: vi.fn(),
@@ -417,6 +425,46 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
     drafts: new Map<string, string>(),
     pending: new Map(),
     liveMentions: new Map(),
+    // The messages the chat read, by channel.
+    history: new Map([
+      [
+        'k',
+        {
+          head: '4',
+          messages: [
+            {
+              messageId: '1'.repeat(32),
+              sequence: '1',
+              memberId: jo,
+              text: 'Person message',
+              botRun: { workedMs: 60000, chips: [{ icon: 'read', text: 'Should stay hidden' }] }
+            },
+            {
+              messageId: '2'.repeat(32),
+              sequence: '2',
+              memberId: jo,
+              botId,
+              text: 'Bot reply with metadata',
+              at: '2026-12-20T18:42:00.000Z',
+              botRun: { workedMs: 72000, chips: [{ icon: 'read', text: 'Read logs' }] }
+            },
+            {
+              messageId: '3'.repeat(32),
+              sequence: '3',
+              memberId: jo,
+              botId,
+              text: 'Plain bot reply'
+            },
+            {
+              messageId: '4'.repeat(32),
+              sequence: '4',
+              memberId: me,
+              text: 'My own message'
+            }
+          ]
+        }
+      ]
+    ]),
     revision: 0,
     live: 'off' as const
   }))
@@ -427,42 +475,10 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
     store: chatStore,
     key: () => 'k',
     invalidate: vi.fn(),
-    open: vi.fn(async () => ({
-      groupId,
-      channelId: 'c'.repeat(32),
-      head: '4',
-      messages: [
-        {
-          messageId: '1'.repeat(32),
-          sequence: '1',
-          memberId: jo,
-          text: 'Person message',
-          botRun: { workedMs: 60000, chips: [{ icon: 'read', text: 'Should stay hidden' }] }
-        },
-        {
-          messageId: '2'.repeat(32),
-          sequence: '2',
-          memberId: jo,
-          botId,
-          text: 'Bot reply with metadata',
-          at: '2026-12-20T18:42:00.000Z',
-          botRun: { workedMs: 72000, chips: [{ icon: 'read', text: 'Read logs' }] }
-        },
-        {
-          messageId: '3'.repeat(32),
-          sequence: '3',
-          memberId: jo,
-          botId,
-          text: 'Plain bot reply'
-        },
-        {
-          messageId: '4'.repeat(32),
-          sequence: '4',
-          memberId: me,
-          text: 'My own message'
-        }
-      ]
-    })),
+    open: vi.fn(async () => {}),
+    place: () => undefined,
+    sent: () => undefined,
+    keepPlace: vi.fn(),
     forgetDrafts: vi.fn(),
     edit,
     send: vi.fn(),

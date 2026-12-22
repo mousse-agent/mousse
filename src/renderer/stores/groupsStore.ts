@@ -930,7 +930,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       // Only a rejected read can be a disconnect. Invalid data always closes the view.
       readingDetails = false
       const view = checkDetails(group, channel.channelId, info, detail)
-      if (detail.adminsOnly && group.role === 'member') chat?.forgetDrafts(group, channel.channelId)
+      if (detail.adminsOnly && group.role === 'member') chat?.forgetDrafts(group, channel.channelId, true)
       prefs().last.set(group.groupId, channel.channelId)
       pendingTarget = null
       resetRetry()
