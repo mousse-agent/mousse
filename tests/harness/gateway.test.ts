@@ -798,7 +798,7 @@ describe('harness gateway: an update that waits for chats', () => {
     harness.stop()
   })
 
-  it('runs once the chats end, and a chat that starts while it replaces the CLI waits for it', async () => {
+  it('runs once the chats end, cannot be cancelled while it replaces the CLI, and a chat that starts meanwhile waits for it', async () => {
     const { harness, chat, operation, ended, ran, reached, go } = await fixture()
     const first = chat('first')
     await first.running()
@@ -807,6 +807,8 @@ describe('harness gateway: an update that waits for chats', () => {
     await first.finish()
     await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress' && event.message.startsWith('Running ')), 5_000)
     expect(operation(started.operationId).at(-1)).not.toHaveProperty('waiting')
+    // A Cancel that arrives now is refused: the command is never stopped halfway through replacing the files.
+    expect(await harness.instances.cancelInstall(started.operationId)).toBe(false)
     // The command is replacing the files: this chat reaches the runtime only once it ended.
     const late = chat('late')
     await new Promise((resolve) => setTimeout(resolve, 100))

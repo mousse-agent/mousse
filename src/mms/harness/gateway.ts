@@ -4117,8 +4117,10 @@ export class Harness implements HarnessGateway {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     const abort = new AbortController()
+    /** An owner's update past its wait for chats: its command may be replacing files, and is not stopped halfway. */
+    let replacing = false
     const work: DriverRuntime['install'] = ownerCommand
-      ? (onProgress) => this.runOwnerUpdate(record, ownerCommand, abort.signal, onProgress, target)
+      ? (onProgress) => this.runOwnerUpdate(record, ownerCommand, abort.signal, onProgress, target, () => { replacing = true })
       : kind === 'rollback'
         ? runtime.restoreInstall?.bind(runtime)
         : runtime.install?.bind(runtime)
@@ -4140,6 +4142,7 @@ export class Harness implements HarnessGateway {
     }
     const cancel = ownerCommand
       ? () => {
+          if (replacing) return false
           abort.abort()
           return true
         }
@@ -4196,13 +4199,17 @@ export class Harness implements HarnessGateway {
    * package's folder is closed when Mousse started or orphaned it; otherwise the update stops before
    * it starts and names what to close. Afterwards the CLI is checked again: an update that left the
    * version as it was failed, whatever the command said (it updated another copy). Rolling back to
-   * `target` succeeds only when the CLI then reads that very version.
+   * `target` succeeds only when the CLI then reads that very version. `onReplacing` is called once the
+   * wait is over: from then on a Cancel is refused, so the command never stops halfway.
    */
-  private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (progress: InstallProgress) => void, target?: string): Promise<void> {
+  private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (progress: InstallProgress) => void, target?: string, onReplacing?: () => void): Promise<void> {
     const binary = this.probes.get(record.instanceId)?.lastGood?.binary
     const sharing = binary?.path ? this.recordsRunning(binary.path) : [record]
     const inPlace = !keepsRunningCopies(binary)
-    if (inPlace && (await this.waitForChats(record, sharing, binary?.version, target, signal, onProgress))) return
+    if (inPlace && (await this.waitForChats(record, sharing, binary, target, signal, onProgress))) return
+    // From here a Cancel is refused: the command may leave the files half replaced.
+    if (signal.aborted) throw new Error('Update cancelled.')
+    onReplacing?.()
     // Held from here, with no wait in between: a chat that starts now waits for the update to end
     // instead of starting the CLI again. The file can be missing for a moment while the command
     // swaps it: no entry on it looks it up or checks it meanwhile, so none falls back to another
@@ -4287,7 +4294,7 @@ export class Harness implements HarnessGateway {
    * fails and says why instead of holding them. True when the CLI reached the version the update was for
    * another way meanwhile (updated in a terminal): there is nothing left to run. Cancelling ends it.
    */
-  private async waitForChats(record: InstanceRecord, sharing: InstanceRecord[], from: string | undefined, target: string | undefined, signal: AbortSignal, onProgress: (progress: InstallProgress) => void): Promise<boolean> {
+  private async waitForChats(record: InstanceRecord, sharing: InstanceRecord[], from: InstanceBinary | undefined, target: string | undefined, signal: AbortSignal, onProgress: (progress: InstallProgress) => void): Promise<boolean> {
     const limitMs = this.options.ownerUpdateWaitMs ?? OWNER_UPDATE_CHAT_WAIT_MS
     const started = Date.now()
     let checked = started
@@ -4297,8 +4304,10 @@ export class Harness implements HarnessGateway {
       if (signal.aborted) throw new Error('Update cancelled.')
       const running = sharing.reduce((sum, other) => sum + other.active, 0)
       if (running === 0) return false
-      const now = this.probes.get(record.instanceId)?.lastGood?.binary?.version
-      if (now && (target ? now === target : from !== undefined && compareVersions(now, from) > 0)) return true
+      // Only the very copy the update is for: the same executable, installed the same way.
+      const found = this.probes.get(record.instanceId)?.lastGood?.binary
+      const now = found?.path !== undefined && found.path === from?.path && found.owner === from.owner ? found.version : undefined
+      if (now && (target ? now === target : from?.version !== undefined && compareVersions(now, from.version) > 0)) return true
       const elapsed = Date.now() - started
       if (elapsed >= limitMs) throw new Error(`${record.driver.label} is still in use by ${chats(running)}. Try again when ${running === 1 ? 'it finishes' : 'they finish'}.`)
       if (running !== shown) {

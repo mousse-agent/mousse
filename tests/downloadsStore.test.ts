@@ -115,12 +115,13 @@ describe('downloads store subscription', () => {
       // Update all moves on to the next agent.
       await first
 
-      // Tried again; this time the update had finished when the service restarted.
+      // Tried again; this time the update had finished when the service restarted, to a version newer than the one it
+      // started from that is still not the newest: the list read again still offers an update, from the new version.
       store.downloadsActions.retry(row()!)
       await vi.waitFor(() => expect(providers.instances.update).toHaveBeenCalledTimes(2))
       emit({ operationId: 'op-2', phase: 'progress', message: 'Running claude update' })
       await vi.waitFor(() => expect(row()).toMatchObject({ phase: 'downloading', sourceId: 'op-2' }))
-      list = [claude({ version: '2.1.320', offered: false })]
+      list = [claude({ version: '2.1.310' })]
       restart()
       await vi.waitFor(() => expect(row()?.phase).toBe('done'))
       store.resetDownloadsStore()

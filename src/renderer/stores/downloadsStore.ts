@@ -164,11 +164,12 @@ export function applyProviderOperation(entries: readonly DownloadEntry[], event:
   switch (event.phase) {
     case 'progress': {
       // Bytes when the download knows them (they also weight the combined percent), else the fraction.
-      // A step without bytes (unpacking) keeps the last ones.
+      // A step without bytes (unpacking) keeps the last ones of this operation, never an earlier one's.
+      const same = current?.sourceId === event.operationId ? current : undefined
       const bytes = event.receivedBytes !== undefined && event.totalBytes ? { receivedBytes: event.receivedBytes, totalBytes: event.totalBytes }
-        : event.fraction === undefined && current?.totalBytes ? { receivedBytes: current.receivedBytes ?? 0, totalBytes: current.totalBytes } : undefined
+        : event.fraction === undefined && same?.totalBytes ? { receivedBytes: same.receivedBytes ?? 0, totalBytes: same.totalBytes } : undefined
       const percent = bytes ? percentOf(bytes.receivedBytes, bytes.totalBytes)
-        : event.fraction !== undefined ? Math.min(100, Math.floor(event.fraction * 100)) : current?.percent
+        : event.fraction !== undefined ? Math.min(100, Math.floor(event.fraction * 100)) : same?.percent
       return replace(entries, {
         ...base, phase: 'downloading', message: event.message, ...(event.waiting ? { waiting: true as const } : {}),
         ...(bytes ?? {}), ...(percent !== undefined ? { percent } : {})
@@ -245,8 +246,10 @@ export function applyRunningOperations(
     running.add(operationId)
     const id = agentId(snapshot.instanceId)
     const current = next.find((entry) => entry.id === id)
-    // A queued row is this window's own update starting: its events follow.
-    if (ended.has(operationId) || current?.phase === 'queued' || (current?.sourceId === operationId && isActiveDownload(current))) continue
+    // A queued row is this window's own update starting, and a row it follows by events gets its steps from them.
+    // A row judged from the list takes its step from it too: events may have been missed.
+    const following = current?.sourceId === operationId && isActiveDownload(current)
+    if (ended.has(operationId) || current?.phase === 'queued' || (following && !judged.has(operationId))) continue
     const kept = current?.offer ? { offer: current.offer, fromVersion: current.fromVersion, toVersion: current.toVersion } : {}
     const percent = progress?.fraction !== undefined ? Math.min(100, Math.floor(progress.fraction * 100)) : undefined
     next = replace(next, {
@@ -257,8 +260,9 @@ export function applyRunningOperations(
   for (const entry of next) {
     if (entry.kind !== 'agent' || !isActiveDownload(entry) || !judged.has(entry.sourceId) || running.has(entry.sourceId)) continue
     const snapshot = snapshots.find((each) => agentId(each.instanceId) === entry.id)
+    // An update with no starting version on record is judged by whether a newer one is still offered.
     const updated = entry.operation === 'update'
-      ? compareVersions(snapshot?.binary?.version, entry.fromVersion) === 1
+      ? (entry.fromVersion !== undefined ? compareVersions(snapshot?.binary?.version, entry.fromVersion) === 1 : snapshot !== undefined && !snapshot.update)
       : snapshot?.install.state === 'installed'
     const { message: _message, waiting: _waiting, ...rest } = entry
     next = replace(next, updated
@@ -278,7 +282,9 @@ export function applyProviderOffers(entries: readonly DownloadEntry[], offers: r
   let next = entries.filter((entry) => entry.kind !== 'agent' || entry.phase !== 'available' || offered.has(entry.id))
   for (const [id, offer] of offered) {
     const current = next.find((entry) => entry.id === id)
-    const details = { offer, label: offer.label, fromVersion: offer.fromVersion, toVersion: offer.toVersion }
+    // A running update keeps the version it started from: its outcome may be judged against it.
+    const running = current && isActiveDownload(current) && current.fromVersion !== undefined
+    const details = { offer, label: offer.label, fromVersion: running ? current.fromVersion : offer.fromVersion, toVersion: offer.toVersion }
     if (current && current.phase !== 'available') next = replace(next, { ...current, ...details })
     else next = replace(next, { id, kind: 'agent', sourceId: offer.instanceId, phase: 'available', operation: 'update', ...details })
   }
@@ -552,6 +558,8 @@ export function receiveDeviceSnapshots(snapshots: readonly InstanceSnapshot[] | 
   for (const operationId of [...judgedOperations]) {
     if (after.some((entry) => entry.sourceId === operationId && isActiveDownload(entry))) continue
     judgedOperations.delete(operationId)
+    // Ended for this window: an older list read later does not bring it back.
+    remember(endedOperations, operationId)
     settleOperation(operationId)
   }
 }
