@@ -206,7 +206,9 @@ function parsed(text: string): unknown {
 
 function isFile(value: unknown): value is File {
   const file = value as File | null | undefined
-  if (file?.v !== 1 || !Number.isInteger(file.next) || !Array.isArray(file.notes)) return false
+  if (file?.v !== 1 || !Array.isArray(file.notes)) return false
+  // A number that can be counted on from, by a whole file of notes.
+  if (!Number.isSafeInteger(file.next) || file.next < 1 || !Number.isSafeInteger(file.next + MAX_GROUP_NOTES)) return false
   // Each note has a number of its own below the next one, or a new note could take it and be forgotten with it.
   const free = (id: unknown) => typeof id === 'string' && /^g[1-9]\d*$/.test(id) && Number(id.slice(1)) < file.next
   return file.notes.every((note) => free(note?.id) && typeof note.text === 'string' && typeof note.at === 'string') && new Set(file.notes.map((note) => note.id)).size === file.notes.length

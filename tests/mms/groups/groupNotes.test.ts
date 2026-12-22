@@ -140,6 +140,7 @@ describe('notes of a Group', () => {
     ['a note without its text', (of: string) => [of, { v: 1, next: 2, notes: [{ id: 'g1' }] }]],
     ['a number the next note would take', (of: string) => [of, { v: 1, next: 1, notes: [{ id: 'g1', text: 'One.', at: '' }] }]],
     ['one number twice', (of: string) => [of, { v: 1, next: 3, notes: [{ id: 'g1', text: 'One.', at: '' }, { id: 'g1', text: 'Two.', at: '' }] }]],
+    ...[0, -1, 1.5, Number.MAX_SAFE_INTEGER, 2 ** 53].map((next): [string, (of: string) => unknown] => [`no notes and ${next} as the next number`, (of) => [of, { v: 1, next, notes: [] }]]),
     ['no list at all', () => 'x']
   ])('are damaged, not absent, when the file opens and holds %s', (_what, holds) => {
     const left = vault.encrypt(JSON.stringify(holds(`${here.botId}/${here.account}/${here.groupId}`)))!
