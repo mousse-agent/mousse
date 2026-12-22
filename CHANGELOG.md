@@ -6,7 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Videos, pictures, PDFs and sounds an agent attaches to its reply now show and play right in the chat instead of as a file name.
+- Files an agent attaches to its reply now show as small previews, the same as files you send, and a video opens in a player over the chat.
+- With Group by status on, the open thread now leaves Working as soon as its work ends.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
