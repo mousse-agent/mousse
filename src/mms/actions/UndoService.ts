@@ -84,7 +84,8 @@ export class UndoService {
    * Takes back the latest action's code by a three-way merge of the files (docs/workspace-snapshots.md): from the
    * action's end snapshot, onto the files as they are now, towards its start snapshot. Redo is the same step on the
    * undo's compensation action. Commits, HEAD, branches and the index are never touched, so edits made since the
-   * action survive unless they overlap with it, in which case nothing changes and the files are named.
+   * action survive unless they overlap with it, in which case nothing changes and the files are named. `reviewed`: see
+   * `RestoreChangeInput`.
    */
   async undoLatest(
     branchId: ConversationBranchId,
@@ -94,7 +95,8 @@ export class UndoService {
     restoreContext?: RestoreActionContext,
     kind: 'undo' | 'redo' = 'undo',
     expectedTurnId?: string,
-    validateTarget?: (action: ThreadAction) => void
+    validateTarget?: (action: ThreadAction) => void,
+    reviewed?: string
   ): Promise<ThreadAction> {
     return withGitMutationLocks(this.threadDirectory, workspacePath, { change: kind }, async () => {
       const receipts = new ChangeReceiptService(this.threadDirectory)
@@ -109,7 +111,8 @@ export class UndoService {
       if (expectedTurnId !== undefined && target.turnId !== expectedTurnId) throw new Error('The requested turn is no longer the latest eligible turn.')
       validateTarget?.(target)
       if (!target.reversible) throw new Error('This action cannot be reversed safely.')
-      new UndoRetentionService(this.threadDirectory).assertAvailable(target)
+      const retention = new UndoRetentionService(this.threadDirectory)
+      retention.assertAvailable(target, false)
       const original = all.find((action) => action.compensationActionId === target.id)
       if (kind === 'redo' && (!original || original.state !== 'undone')) throw new Error('Latest action is not an undo compensation.')
       const contextAction = kind === 'redo' ? original! : target
@@ -127,13 +130,14 @@ export class UndoService {
       const threadId = new ThreadWorkspaceManager(this.threadDirectory).load()?.threadId
       const ours = await takeSnapshotAsync(workspacePath, { reason: `before ${kind}`, threadId, operationId })
       const gitNotice = await gitLeftInPlaceNoticeAsync(workspacePath, label, turnBehind(all, target), this.branchRenamedTo())
-      const restored = await restoreChangeAsync(workspacePath, { reason: `${kind} turn ${target.turnId}`, threadId, operationId, base: target.endSha, ours: ours.sha, theirs: target.startSha, restoredTo: kind === 'redo' ? 'before the Undo' : 'at the start of the turn', keep: { owner: this.threadDirectory, action: label } }, (expectedTree, expectedExactTree) => {
+      const restored = await restoreChangeAsync(workspacePath, { reason: `${kind} turn ${target.turnId}`, threadId, operationId, base: target.endSha, ours: ours.sha, theirs: target.startSha, restoredTo: kind === 'redo' ? 'before the Undo' : 'at the start of the turn', keep: { owner: this.threadDirectory, action: label }, reviewed }, (expectedTree, expectedExactTree) => {
+        retention.assertAvailable(target)
         const intent: UndoIntent = { target, contextAction, kind, compensationId, restoreContext: Boolean(restoreContext), ours: ours.sha, expectedTree, ...(expectedExactTree ? { expectedExactTree } : {}), ...(gitNotice ? { gitNotice } : {}) }
         this.journal.append({ operationId, operationType: kind, state: 'prepared', expectedPreState: { preUndoSha: ours.sha, actionId: target.id }, details: intent })
         target.state = 'undoing'; this.actions.replace(all)
       })
       if ('conflicts' in restored) throw new UndoConflictError(restored.conflicts)
-      const compensation = await this.compensationFor(workspacePath, { target, contextAction, kind, compensationId }, ours.sha, restored.snapshot, new Date().toISOString(), [gitNotice ?? '', restored.preserved ? preservedNotice(restored.preserved, new UndoRetentionService(this.threadDirectory).policy().windowMs) : '', restored.exact ? exactBytesNotice(restored.exact) : '', leftAsIsNotice(restored.leftAsIs) ?? '', coverageNotice(target.git?.coverageGaps, await namedGapsAsync(workspacePath, ours.sha, restored.snapshot.sha, ours.coverageGaps, restored.snapshot.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
+      const compensation = await this.compensationFor(workspacePath, { target, contextAction, kind, compensationId }, ours.sha, restored.snapshot, new Date().toISOString(), [gitNotice ?? '', restored.preserved ? preservedNotice(restored.preserved, new UndoRetentionService(this.threadDirectory).policy().windowMs) : '', restored.exact ? exactBytesNotice(restored.exact) : '', leftAsIsNotice(restored.leftAsIs) ?? '', coverageNotice(await namedGapsAsync(workspacePath, ours.sha, restored.snapshot.sha, target.git?.coverageGaps, ours.coverageGaps, restored.snapshot.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
       const receipt = await receipts.record(workspacePath, { operationId, kind, actor: { kind: 'user' }, actionId: compensation.id,
         beforeSha: ours.sha, afterSha: restored.snapshot.sha, introducedCommits: [],
         contributions: [], externalEffects: target.externalEffects, reversesReceiptId: target.receiptId, git: compensation.git })
@@ -200,7 +204,7 @@ export class UndoService {
             continue
           }
           const target = { ...intent.target, state: 'undone' as const, compensationActionId: intent.compensationId }
-          const compensation = await this.compensationFor(workspacePath, { target, contextAction: intent.contextAction, kind: intent.kind, compensationId: intent.compensationId }, applied.startSha, applied.end, prepared!.createdAt, [intent.gitNotice ?? '', coverageNotice(intent.target.git?.coverageGaps, await namedGapsAsync(workspacePath, applied.startSha, applied.end.sha, applied.end.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
+          const compensation = await this.compensationFor(workspacePath, { target, contextAction: intent.contextAction, kind: intent.kind, compensationId: intent.compensationId }, applied.startSha, applied.end, prepared!.createdAt, [intent.gitNotice ?? '', coverageNotice(await namedGapsAsync(workspacePath, applied.startSha, applied.end.sha, intent.target.git?.coverageGaps, applied.end.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
           const receipt = known ? await receipts.replay(workspacePath, known) : await receipts.record(workspacePath, { operationId: record.operationId, kind: intent.kind, actor: { kind: 'user' }, actionId: compensation.id, beforeSha: applied.startSha, afterSha: applied.end.sha, introducedCommits: compensation.commits, contributions: [], externalEffects: target.externalEffects, reversesReceiptId: target.receiptId, ...(compensation.git ? { git: compensation.git } : {}) })
           compensation.receiptId = receipt.id
           recovery = { actionId: target.id, preUndoSha: applied.startSha, endSha: applied.end.sha, target, compensation, contextAction: intent.contextAction, kind: intent.kind, restoreContext: intent.restoreContext }

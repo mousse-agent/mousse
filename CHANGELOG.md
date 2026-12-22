@@ -13,6 +13,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
+- Undo now shows which files it will change before it does anything, and its button no longer goes missing after a quick reply.
 - A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
 - The terminal now works like the one that comes with your system: full color, copy and paste, links you can open, emoji and 10,000 lines to scroll back to.
 - A terminal you open on another computer now keeps running while you are away from it.

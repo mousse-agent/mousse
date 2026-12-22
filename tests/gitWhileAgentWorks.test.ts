@@ -19,7 +19,6 @@ import { resolvedDefinition } from './fixtures/agent-platform/agent-runtime-poli
 import { git } from './fixtures/gitFoundation'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { piAdapter, waitFor } from './run/phase6Fixture'
-import { PI_TEST_CAPABILITIES } from './support/piStub'
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 
@@ -225,8 +224,6 @@ describe('Git while an agent works in the folder', () => {
   })
 
   it('refuses Undo, Revert code, Redo and a branch switch while another profile\'s agent is in the thread\'s worktree', async () => {
-    // A Mousse-run runtime stands in for strong containment, so Undo restores without a review.
-    vi.spyOn(f.services.orchestrator, 'capabilitiesForThread').mockReturnValue(PI_TEST_CAPABILITIES as never)
     edits = true
     const thread = sends(true)
     await sent
@@ -242,7 +239,12 @@ describe('Git while an agent works in the folder', () => {
     await refusedAtOnce('actions.activateBranch', { threadId: thread.id, conversationBranchId: 'main' })
     expect(content()).toBe('by the agent\n')
     await first.leaves()
-    await f.rpc.request('actions.undoLatest', { threadId: thread.id })
+    const { diffSha } = await f.rpc.request<{ diffSha: string }>('actions.undoLatest', { threadId: thread.id })
+    const between = await bobsAgent(worktree)
+    await refusedAtOnce('actions.undoLatest', { threadId: thread.id, reviewedDiffSha: diffSha })
+    expect(content()).toBe('by the agent\n')
+    await between.leaves()
+    await f.rpc.request('actions.undoLatest', { threadId: thread.id, reviewedDiffSha: diffSha })
     expect(content()).toBe('two\n')
 
     const second = await bobsAgent(worktree)
