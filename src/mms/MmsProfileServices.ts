@@ -175,6 +175,7 @@ import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
+import { GroupNotes } from './bots/memory/GroupNotes'
 import { engineGroupTurns } from './groups/bots/engineTurns'
 import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
@@ -1191,6 +1192,7 @@ export class MmsProfileServices {
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       // Read at every call of a turn that answers in a chat Group (the bindings are made below, like the book).
       groupTools: (turn) => this.groupBotBindings?.toolsFor(turn) ?? [],
+      groupNotes: { account: () => this.managedHosted?.groupsOwner(), purge: (botId) => this.groupNotes.purge(botId) },
       instructions: (bot) => botInstructions({ ...bot, ...(bot.inGroup ? {} : { homeFolder: homedir() }) }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
       // No internet: a bot waits instead of failing. One monitor decides for every bot turn, from what their providers
@@ -1285,6 +1287,7 @@ export class MmsProfileServices {
         context: {
           asksFirstEnabled: () => botAsksFirst(this.settings.get()),
           filesFolder: (botId) => botFilesFolder(homeDir, botId),
+          groupMemory: (activationId) => this.personalBots?.groupMemoryOn(activationId) === true,
           situation: (botId, activationId) => this.botSituation(botId, activationId),
           // The one chat ask (docs/plans/what-bots-call-you.md): only a greeting or a reply to the owner can hold it.
           ownerInvitation: botInvitationClaim(store, this.ownerAddress),
@@ -1490,7 +1493,8 @@ export class MmsProfileServices {
           ownerAsks: personalBots.tools.ownerAsks,
           // A save's or forget's chip, on the caller's current dispatch.
           onAppResult: (at, tool, result) => botActivity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: personalBots.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)
-        }
+        },
+        groupMemory: { turn: (threadId) => personalBots.groupMemoryTurn(threadId), notes: this.groupNotes, memory }
       })
     }
     // Every bot run that ends is settled, whatever path its turn took (no activation stays running).
@@ -1970,6 +1974,11 @@ export class MmsProfileServices {
     sweep.unref()
     this.platform.onDispose(() => clearInterval(sweep))
     this.groupBotBindings = new BotBindings(join(this.homeDir, 'groups', 'bot-bindings.json'))
+    try {
+      this.groupNotes.convert()
+    } catch (error) {
+      console.warn('[groups] some bot notes are not encrypted yet', { code: (error as NodeJS.ErrnoException)?.code })
+    }
     this.startGroupBotBridge()
     this.managedHosted = new ManagedHosted(
       join(this.homeDir, 'groups', 'managed.json'),
@@ -4195,6 +4204,22 @@ export class MmsProfileServices {
     }
   }
 
+  /** What the bots keep from each chat Group, apart from their private memory. */
+  private get groupNotes(): GroupNotes {
+    return new GroupNotes(this.homeDir)
+  }
+  /** The Group notes of the account signed in now, for its owner's window. */
+  groupMemory(): { account: string; keeps: boolean; count: (botId: string, groupId: string) => number; clear: (botId: string, groupId: string) => void } | undefined {
+    const account = this.managedHosted?.groupsOwner()
+    if (account === undefined) return undefined
+    return {
+      account,
+      keeps: this.groupNotes.protects(),
+      count: (botId, groupId) => this.groupNotes.list({ botId, account, groupId }).length,
+      clear: (botId, groupId) => this.groupNotes.clear({ botId, account, groupId })
+    }
+  }
+
   private groupBotBridge?: GroupBotBridge
   /** Before a Group bot is bound: where its channels stand (`GroupBotBridge.note`). */
   async noteGroupBot(binding: GroupBotBinding): Promise<void> {
@@ -4218,7 +4243,14 @@ export class MmsProfileServices {
       engineGroupTurns({ engine, store }),
       fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge')),
       // Read again before each invocation: a person or binding removed meanwhile never invokes the bot.
-      (binding) => bindings().find((b) => b.groupId === binding.groupId && b.botId === binding.botId)
+      (binding) => {
+        try {
+          return this.groupBotBindings.current(binding.groupId, binding.botId, this.managedHosted?.groupsOwner())
+        } catch {
+          // Unreadable: as if unbound (`bindings` says so in the log).
+          return undefined
+        }
+      }
     )
     this.groupBotBridge = bridge
     const start = () => {

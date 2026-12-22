@@ -1739,6 +1739,24 @@ export class BotStore {
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'sandbox-needs:%' AND substr(key, 15) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox')", botId, botId)
   }
 
+  /**
+   * That a Group turn used its memory, and every choice of its owner's that let it: kept as long as the turn itself, through a
+   * restart and a cleared history (`cursor:`, which `BotMemoryStore.wipe` keeps), and never moved with the bot.
+   */
+  markGroupMemory(botId: string, activationId: string, choice: string): void {
+    const marked = this.groupMemoryMarks(botId, activationId)
+    if (marked.includes(choice)) return
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', botId, `cursor:group-memory:${activationId}`, JSON.stringify([...marked, choice]))
+  }
+
+  /** Throws when what was kept can't be read. */
+  groupMemoryMarks(botId: string, activationId: string): string[] {
+    const row = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `cursor:group-memory:${activationId}`)
+    const marks: unknown = row ? JSON.parse(String(row.value)) : []
+    if (!Array.isArray(marks) || marks.some((mark) => typeof mark !== 'string')) throw new Error('Unreadable Group memory mark')
+    return marks
+  }
+
   // -- Grants ----------------------------------------------------------------------------------
 
   /** The bot's active grant: the latest approval not revoked since. */
