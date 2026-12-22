@@ -80,6 +80,16 @@ function backgroundTaskName(rawInput: unknown, subagent: boolean): string {
   return subagent ? subagentRole(rawInput).slice(0, ACTIVITY_DESCRIPTION_CHARS) : commandLine(rawInput).slice(0, 1000)
 }
 
+/**
+ * Whether a `session/update` says a call is over. It is usually a `tool_call_update`, but a `tool_call` may come with
+ * its end in it and nothing after: agy 1.6.1 sends one `failed` for each call it cancels because a parallel one was
+ * refused.
+ */
+function isCallEnd<T extends { sessionUpdate?: string; toolCallId?: string; status?: string }>(event: T): event is T & { toolCallId: string; status: 'completed' | 'failed' } {
+  return (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') &&
+    Boolean(event.toolCallId) && (event.status === 'completed' || event.status === 'failed')
+}
+
 /** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
 function commandActivity(rawInput: unknown, title: string | undefined) {
   return {
@@ -1076,12 +1086,14 @@ export class AcpSessions {
     if (kind && (PROMPT_WORK_UPDATES.has(kind) || kind === 'usage_update')) {
       this.clearContinuationTimers(cont)
     }
-    if (kind === 'tool_call' && event.toolCallId) {
+    if (isCallEnd(event)) {
+      // A call that comes already over opens nothing: the model is still past the commands it left running.
+      cont.openTools.delete(event.toolCallId)
+      if (kind === 'tool_call') cont.sawUsage = false
+    } else if (kind === 'tool_call' && event.toolCallId) {
       cont.openTools.set(event.toolCallId, event.name ?? '')
       cont.modelMovedPastOpenTools = false
       cont.sawUsage = false
-    } else if (kind === 'tool_call_update' && event.toolCallId && (event.status === 'completed' || event.status === 'failed')) {
-      cont.openTools.delete(event.toolCallId)
     } else if (kind === 'agent_message_chunk' && event.content?.type === 'text' && event.content.text) {
       cont.sawText = true
       if (cont.openTools.size > 0) cont.modelMovedPastOpenTools = true
@@ -2167,7 +2179,8 @@ export class AcpSessions {
           ...(updateActivity ? { activity: updateActivity } : {})
         })
       }
-      if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && (event.status === 'completed' || event.status === 'failed')) {
+      // The call is over, in an update or in the `tool_call` that opened its row just above.
+      if (isCallEnd(event)) {
         const tracked = openTools.get(event.toolCallId)
         const bg = current.backgroundTasks?.get(event.toolCallId)
         if (!tracked && bg) {
