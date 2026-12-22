@@ -340,7 +340,7 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
 
     openPanel: async (request) => {
       const { sessionKey } = await api().panel.open(request)
-      get().setActivePanelSession(panelOwnerKey(request.ownerKind, request.ownerId), sessionKey)
+      if (request.focus !== false) get().setActivePanelSession(panelOwnerKey(request.ownerKind, request.ownerId), sessionKey)
       await get().refreshPanelSessions()
     },
 

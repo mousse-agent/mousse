@@ -217,6 +217,11 @@ describe('extension panel sessions', () => {
       await store().closePanel(studio)
       expect(shown()).toEqual([])
       expect(await panels.listSessions()).toEqual([])
+
+      // Opened without switching to it.
+      await store().openPanel({ extensionId: EXT, panelId: 'studio', ownerKind: 'thread', ownerId: 't1', focus: false })
+      expect(shown()).toEqual([studio])
+      expect(store().activePanelSessionByOwner).toEqual({})
     })
   })
 
