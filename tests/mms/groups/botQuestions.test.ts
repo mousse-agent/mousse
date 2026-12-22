@@ -932,6 +932,22 @@ describe('a question in a Group', () => {
     expect(step).toBeLessThan(200)
   }, 240_000)
 
+  it.each([['a quote and a backslash', 'pa"ss\\word'], ['a line break', 'two\nlines'], ['a name of its own fields', 'question']])('forgets a word with %s, and nothing else', async (_name, word) => {
+    vault.answers = false
+    const question = { questionId: id('6'), key: 'k', mousseBotId: binding.mousseBotId, channelId: general, since: '1', asker: ana, text: { question: 'Which colour?', choices: [{ label: 'Blue' }], other: true, asked: `with ${word}` } }
+    const waits = (opId: string, text: string) => ({ opId, channelId: general, memberId: ana, mousseBotId: binding.mousseBotId, text, dispatched: false })
+    const store = kept()
+    store.save(binding, { handled: [], pending: [waits('one', `It is ${word}.`), waits('two', 'Hello.')], questions: [question] })
+    const forgetful = new GroupBotBridge({ call: async () => ({}) as never, capabilities: async () => [] }, { mention: async () => ({}) }, store)
+    forgetful.forget(binding.mousseBotId, (text) => text.replaceAll(word, '[removed]'))
+    const { pending, questions } = store.load(binding)
+    expect(pending).toMatchObject([{ opId: 'one', cut: true }, { opId: 'two', text: 'Hello.' }])
+    expect(pending[0]!.text).toBeUndefined()
+    expect(pending[1]!.cut).toBeUndefined()
+    expect(questions).toMatchObject([{ text: { question: 'Which colour?', asked: 'with [removed]' } }])
+    expect(questions![0]!.quiet).toBeUndefined()
+  })
+
   it('leaves all else as it is when something is forgotten', async () => {
     await askColour()
     busy()
