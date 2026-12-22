@@ -206,8 +206,8 @@ describe('a turn in the thread\'s own worktree', () => {
     await waitFor(() => adapter.turns.length === 2 && idle(), 'the queued message to run and settle', 300_000)
     const secondRunId = d.engine.listRuns(thread.id).find((run) => run.runId !== first.runId)!.runId
     const started = starts.find((line) => line.runId === secondRunId)!
-    // The two reads that tell whether a file changed since, and nothing else.
-    expect(started.git).toBe(2)
+    // The four reads, side by side, that tell whether a file changed since, and nothing else.
+    expect(started.git).toBe(4)
     expect(started.phases.ownWorktree).toBeDefined()
     const firstAction = actionOf(first.runId)!, secondAction = actionOf(secondRunId)!
     expect(secondAction.startSha).toBe(firstAction.endSha)
@@ -236,6 +236,21 @@ describe('a turn in the thread\'s own worktree', () => {
     expect(actionOf(next)?.changedPaths.map((change) => change.path)).toEqual(['two.txt'])
     await undo()
     expect(filesOf(worktree)).toEqual(before)
+  })
+
+  it('an ignored file the person force-adds before Send stays when the turn is undone', async () => {
+    const { actionOf, worktreeOf, turn, undo } = await setup()
+    await turn('write one')
+    const worktree = worktreeOf()
+    writeFileSync(join(worktree, '.gitignore'), 'secret.log\n')
+    await turn('write two')
+    writeFileSync(join(worktree, 'secret.log'), 'mine\n')
+    git(worktree, 'add', '-f', 'secret.log')
+    const next = await turn('write three')
+    expect(actionOf(next)?.changedPaths.map((change) => change.path)).toEqual(['three.txt'])
+    await undo()
+    expect(readFileSync(join(worktree, 'secret.log'), 'utf8')).toBe('mine\n')
+    expect(existsSync(join(worktree, 'three.txt'))).toBe(false)
   })
 
   it('captures a fresh start when the retained snapshot object is missing, so Undo keeps pre-turn edits', async () => {

@@ -127,6 +127,17 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     expect(await outcome()).toMatchObject({ outcome: 'removed' })
   }, 60_000)
 
+  it('a terminal of no thread does not start in a worktree cleanup has said goes', async () => {
+    const { worktreePath } = await liveThread('Being put away')
+    const record = await mms.worktreeList.atPath(worktreePath)
+    const open = () => gui.request<{ ptyId: string }>('pty.create', { threadId: '__unbound__', agentId: 'project-terminal', cwd: worktreePath })
+    await mms.worktreeList.changeState(record!.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: { ref: 'refs/mousse/saved/none', commit: git(f.repo, 'rev-parse', 'HEAD'), branch: record!.branch }, aside: `${worktreePath}.aside`, commonDir: join(f.repo, '.git') })
+    await expect(open()).rejects.toThrow('being put away')
+    expect(mms.ptyManager.runningTerminals()).toEqual([])
+    await mms.worktreeList.changeState(record!.id, ['sweeping'], { kind: 'live' })
+    await closed((await open()).ptyId)
+  }, 60_000)
+
   it('storage.cleanup.run is open to a cli client while storage.configure and the page\'s actions are not', async () => {
     const { list } = await cli.request<{ list: StorageWorktreeList }>('storage.cleanup.run', {})
     expect(list.lastCheck?.at).toBeTruthy()

@@ -19741,7 +19741,7 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * As this process starts, what waits in the queue waits for the lease to be free, as it did in the process that
-   * queued it, while another process holds the lease (a git operation, a terminal, a turn). What a Stop held waits for
+   * queued it, while another process holds the lease (a git operation, a turn). What a Stop held waits for
    * the person instead. In a queue a Stop holds, only what was queued behind the lease (`waitsForLease`) waits: the
    * lease wait's drain puts it first, and its turn lifts the hold. What was added after the Stop otherwise (queued from
    * another window or computer) waits for the person with the rest, as it did before the restart.

@@ -164,7 +164,7 @@ import { UndoRetentionService } from '../actions/UndoRetentionService'
 import { ReceiptRefReleaseService } from '../actions/ReceiptRefReleaseService'
 import { readActions } from '../actions/actionsFile'
 import { releaseSnapshotRefs } from '../actions/SnapshotRefReleaseService'
-import { inThreadSnapshotScopeAsync, snapshotsOffReason } from '../workspace/SnapshotWorkspace'
+import { inThreadSnapshotScopeAsync, snapshotsOffReason, startedInSnapshotStore } from '../workspace/SnapshotWorkspace'
 import { RedoService } from '../actions/RedoService'
 import { CodeRevertService } from '../actions/CodeRevertService'
 import { ConversationBranchService, FIRST_BRANCH_ID } from '../actions/ConversationBranchService'
@@ -1477,7 +1477,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
       const forget = onWorkspaceSettled(directory, () => settled.abort())
       let lease: ThreadLeaseHandle
       try {
-        if (!await workspaceNeedsWriter(manager, manager.load(), placement)) break
+        if (await worksInPlace(directory, manager, project) || !await workspaceNeedsWriter(manager, manager.load(), placement)) break
         lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace', signal: settled.signal, maxAttempts: WORKSPACE_WAIT_ATTEMPTS })
       } catch (error) {
         if (settled.signal.aborted) continue
@@ -1490,6 +1490,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
       }
     }
   }
+  if (await worksInPlace(directory, manager, project)) return
   const workspace = manager.load()
   if (workspace?.prepared) {
     await new WorkspaceResolver(directory, threadId, project, placement).resolve('agent', 'main', undefined, heldThreadLease, branchNameSource(ctx, threadId))
@@ -1512,7 +1513,7 @@ function worktreeLocked(): DomainRpcError {
   return new DomainRpcError('worktree_locked', 'Worktree mode is locked once a workspace is provisioned.')
 }
 
-/** Whether work started in the thread: a turn under way, a message, or a recorded action (a file write, a terminal's). */
+/** Whether work started in the thread: a turn under way, a message, or a recorded action (a file write). */
 function threadStartedWork(ctx: HandlerContext, threadId: string, directory: string): boolean {
   return ctx.mms.orchestrator.isTurnActive(threadId) || ctx.mms.orchestrator.getMessages(threadId).length > 0 || readActions(directory).length > 0
 }
@@ -1520,8 +1521,8 @@ function threadStartedWork(ctx: HandlerContext, threadId: string, directory: str
 /**
  * Whether the thread's workspace keeps it from switching between a worktree and its project folder: a worktree of its
  * own, or a project-folder record of a thread where work started. A project-folder record an empty chat got from a
- * branch switch holds nothing and is dropped by the switch (`dropUnusedProjectFolder`). A terminal on such a chat holds
- * neither the record nor the thread's lease (`terminalBeforeWork`).
+ * branch switch holds nothing and is dropped by the switch (`dropUnusedProjectFolder`). A terminal on such a chat makes
+ * no record (`terminalBeforeWork`).
  */
 function checkoutLocked(ctx: HandlerContext, threadId: string, directory: string, workspace: ThreadWorkspaceMetadata | undefined): boolean {
   if (!workspace || workspace.prepared || (workspace.lifecycle !== 'ready' && workspace.lifecycle !== 'provisioning')) return false
@@ -1532,7 +1533,7 @@ function checkoutLocked(ctx: HandlerContext, threadId: string, directory: string
 /**
  * Whether a terminal opened on the thread starts in its project's folder and leaves the thread's workspace alone: a
  * chat in a project where no work started and that has no worktree of its own (a prepared one is not yet its own). It
- * writes no workspace record or pin and takes no lease, so the checkout stays free until the first send applies it.
+ * writes no workspace record or pin, so the checkout stays free until the first send applies it.
  */
 function terminalBeforeWork(ctx: HandlerContext, threadId: string, directory: string, task: Thread): boolean {
   if (!task.projectId) return false
@@ -1544,6 +1545,14 @@ function terminalBeforeWork(ctx: HandlerContext, threadId: string, directory: st
 /** A worktree saved, being saved or lost on the worktree list (`comesBackOnUse`). */
 function worktreeNeedsRestore(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata): Promise<boolean> {
   return manager.comesBackOnUse(workspace)
+}
+
+/**
+ * Whether the thread works in the project folder whatever its placement: a folder without Git, or one the thread started
+ * in with the folder's hidden store (`WorkspaceResolver.resolve`). It never has a worktree or a record of one.
+ */
+async function worksInPlace(directory: string, manager: ThreadWorkspaceManager, project: string): Promise<boolean> {
+  return !manager.load() && (startedInSnapshotStore(directory) || !(await manager.resolveRepositoryAsync(project)).capability.gitBacked)
 }
 
 /** Whether {@link ensureOwnedTaskWorkspace} has a worktree to claim, make or restore, which needs the thread's lease. */
@@ -3715,8 +3724,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const directory = ctx.mms.threads.getThreadDir(threadId)
       const thread = await setDraftCheckout(directory, { enabled, picked: pickedCheckout }, async ({ enabled, picked }, latest) => {
         await settledPreparation(directory)
-        // Refused at once, without waiting for the lease a terminal open in the thread holds: the window then makes a
-        // new thread for the send.
+        // Refused at once, without waiting for the thread's lease: the window then makes a new thread for the send.
         const shown = ctx.mms.threads.getThread(threadId)
         if (shown && shown.worktreeEnabled !== enabled && checkoutLocked(ctx, threadId, directory, new ThreadWorkspaceManager(directory).load())) {
           if (!latest()) return shown
@@ -4590,7 +4598,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         if (!projectPath) throw new DomainRpcError('thread_has_no_folder', 'Task has no project workspace')
         let folder = projectPath
         if (p.cwd !== undefined) { try { folder = assertEpisodePath(projectPath, cwd) } catch { folder = projectPath } }
-        // Admitted like a terminal that takes the lease: not while the thread is trashed or deleted.
+        // Not while the thread is trashed or deleted.
         const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, startable(folder), command, { threadId, env, shellArgs, ...(label ? { label } : {}) }))
         routed?.onTerminalCreated?.(ptyId)
         ctx.mms.threadRuntimes.registerPty(threadId, ptyId)
@@ -4626,6 +4634,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           mkdirSync(cwd, { recursive: true })
           cwd = assertEpisodePath(directory!, binding.workspaceRelativePath)
         }
+        // A thread's folder is kept by `opening` below. A terminal of no thread is seen by cleanup only once it runs, right
+        // after this, so it does not start in a worktree cleanup has already said goes.
+        if (!task && ctx.mms.worktreeList.leaving(cwd)) throw new DomainRpcError('folder_missing', 'That worktree is being put away, so the terminal cannot start in it.', { threadId })
         return ctx.mms.ptyManager.create(agentId, startable(cwd), command, { threadId, env, shellArgs, ...(label ? { label } : {}) })
       }
       // A terminal is the person's own shell: it takes no lease, records no action and never waits for a turn. It waits only

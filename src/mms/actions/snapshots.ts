@@ -1346,18 +1346,24 @@ export function* takeSnapshotSteps(cwd: string, input: SnapshotInput, checkpoint
 
 
 /**
- * Whether the files of a linked worktree are still those of its last recorded snapshot. Two reads side by side against
- * the index the last snapshot left (or the worktree's own, before its first one), whose stat data lets Git skip every
- * file nobody touched; nothing is written and no lock is needed. Anything unsure counts as changed: a snapshot then says.
+ * Whether the files of a linked worktree are still those of its last recorded snapshot. Reads side by side against the
+ * index the last snapshot left (or the worktree's own, before its first one), whose stat data lets Git skip every file
+ * nobody touched; nothing is written and no lock is needed. An ignored file someone force-added since shows only in the
+ * worktree's own index (`followTrackedFiles`). Anything unsure counts as changed: a snapshot then says.
  */
 export async function filesAreAtSnapshot(worktree: string, gitDir: string, sha: string): Promise<boolean> {
   const index = join(gitDir, 'mousse', 'snapshot-index')
   const env = existsSync(index) ? { GIT_INDEX_FILE: index } : undefined
-  const [tracked, untracked] = await Promise.all([
+  const forced = ['ls-files', '-z', '--cached', '--ignored', '--exclude-standard']
+  const [tracked, untracked, added, known] = await Promise.all([
     tryGitAsync(worktree, ['diff-index', '--quiet', sha, '--'], env),
-    tryGitAsync(worktree, ['ls-files', '--others', '--exclude-standard', '--directory', '--no-empty-directory', '--', '.', NOT_MOUSSE], env)
+    tryGitAsync(worktree, ['ls-files', '--others', '--exclude-standard', '--directory', '--no-empty-directory', '--', '.', NOT_MOUSSE], env),
+    tryGitAsync(worktree, forced),
+    tryGitAsync(worktree, forced, env)
   ])
-  return tracked.ok && untracked.ok && !untracked.stdout
+  if (!tracked.ok || !untracked.ok || untracked.stdout || !added.ok || !known.ok) return false
+  const before = new Set(nul(known.stdout))
+  return nul(added.stdout).every((path) => before.has(path) || !ownPath(path))
 }
 
 /** Records the worktree's files as a snapshot (see `takeSnapshotSteps`), without blocking the daemon. */
