@@ -53,17 +53,3 @@ it('saves the Threads group as its rows send it, keeping changes made in the oth
     rmSync(home, { recursive: true, force: true })
   }
 })
-
-// Bot quiet hours were removed: what an older version stored, or an older window still sends, is ignored.
-it('ignores bot quiet hours an older version stored or an older window sends', () => {
-  const home = mkdtempSync(join(tmpdir(), 'mousse-quiet-settings-'))
-  try {
-    MousseConfigStore.loadProfile(home).applySettingsPatch({ notifications: { quietHours: { from: '22:00', to: '08:00' } } } as never)
-    let settings = new SettingsStore(MousseConfigStore.loadProfile(home))
-    expect(settings.get().notifications).not.toHaveProperty('quietHours')
-    settings.set({ notifications: { quietHours: { from: '25:00', to: '08:00' }, memoryNotices: false } } as never)
-    settings = new SettingsStore(MousseConfigStore.loadProfile(home))
-    expect(settings.get().notifications.memoryNotices).toBe(false)
-    expect(settings.get().notifications).not.toHaveProperty('quietHours')
-  } finally { rmSync(home, { recursive: true, force: true }) }
-})

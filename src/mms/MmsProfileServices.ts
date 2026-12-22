@@ -63,9 +63,7 @@ import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
 import type { ThreadData } from '../shared/types'
-import { backfillSubagentLineage } from './data/subagentLineage'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
-import { ProfileDatabase } from './run/db/ProfileDatabase'
 import { McpCredentials } from './run/mcp/McpCredentials'
 import { MousseMcpServer } from './run/mcp/MousseMcpServer'
 import { EffectWorker } from './run/EffectWorker'
@@ -105,7 +103,7 @@ import { BOT_SUPERVISOR_MISSING, createBotProcessRegistry, type BotProcessRegist
 import { BotScheduleBook, botJobWhenOf } from './scheduled/botJobs'
 import type { BotStore } from './bots/store/BotStore'
 import { botScheduleLabel } from '../shared/scheduleLabel'
-import { RunStore } from './run/RunStore'
+import { openRunStore } from './run/RunStore'
 import { ScheduledJobService, ScheduledWebhookError } from './scheduled/ScheduledJobService'
 import { ScheduledJobStore } from './scheduled/ScheduledJobStore'
 import { ScheduledWebhookServer, scheduledWebhookPort } from './scheduled/ScheduledWebhookServer'
@@ -748,6 +746,8 @@ export class MmsProfileServices {
       /** Whether another profile still has an unmoved provider entry `instanceId` (the profile host's answer for a profile it builds). */
     }
   ) {
+    // First: a profile refused here has nothing else open.
+    const runStore = openRunStore(homeDir)
     this.config = config
     this.ownerHandle = ownerHandle
     this.deferStartupWork = opts?.ownerKind === 'daemon'
@@ -871,7 +871,7 @@ export class MmsProfileServices {
     this.extensions = this.createExtensions(homeDir)
 
     // The run engine and thread store coordinate the transcript and queue for every client.
-    this.runEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: homeDir })) })
+    this.runEngine = new RunEngine({ store: runStore })
     this.orchestrator = new OrchestratorService(
       this.runEngine,
       this.agents,
@@ -1383,14 +1383,6 @@ export class MmsProfileServices {
       }
       ensurePillBots()
       this.snapshotBotDevices()
-    }
-    // A bot's thread from an earlier build, or of a bot that never runs again, is marked as well.
-    if (opened) {
-      try {
-        this.threads.markBotOwned(opened.store.allThreads().map((thread) => thread.threadId))
-      } catch (error) {
-        console.warn('bot threads could not be marked', error instanceof Error ? error.message : String(error))
-      }
     }
     this.personalBots = opened?.engine ?? null
     this.personalBotStore = opened?.store ?? null
@@ -3595,8 +3587,8 @@ export class MmsProfileServices {
 
   /**
    * Boot repair for subagent threads (thread metadata against the run store's lineage rows): a child
-   * whose creation died before its rows committed is discarded while empty, and older children get
-   * the lineage their metadata lacks. A failure here never blocks start.
+   * whose creation died before its rows committed is discarded while empty. A failure here never
+   * blocks start.
    */
   private repairSubagentLineage(): void {
     try {
@@ -3604,7 +3596,6 @@ export class MmsProfileServices {
       // A side chat is a child too; the run store keeps it as a fork.
       const known = new Set([...rows, ...this.runEngine.delegations.listLineage('fork')].map((row) => row.threadId))
       this.threads.discardOrphanedSubagents((threadId) => known.has(threadId))
-      backfillSubagentLineage(this.threads, rows)
     } catch (error) {
       console.warn('subagent lineage repair failed', { error: error instanceof Error ? error.message : String(error) })
     }
