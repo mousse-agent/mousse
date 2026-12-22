@@ -155,7 +155,7 @@ test('a worktree nobody claimed is released with its empty save, but one with an
   const untouched = (path: string) => async () => git(path, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching']) === '' ? undefined : 'written to'
   // Untouched: saved, deleted, and the empty save and the record go.
   const clean = await fixture()
-  const released = await releaseUnusedWorktreeAsync({ list: clean.list, path: clean.path, commonDir: join(clean.repo, '.git'), filters: true, untouched: untouched(clean.path) })
+  const released = await releaseUnusedWorktreeAsync({ list: clean.list, path: clean.path, commonDir: join(clean.repo, '.git'), filters: true, untouched: untouched(clean.path), stillDue: () => undefined })
   expect(released).toEqual({ released: true })
   expect(existsSync(clean.path)).toBe(false)
   expect(await clean.list.get(clean.record.id)).toBeUndefined()
@@ -165,7 +165,7 @@ test('a worktree nobody claimed is released with its empty save, but one with an
   git(f.path, ['update-index', '--assume-unchanged', 'a.txt'])
   writeFileSync(join(f.path, 'a.txt'), 'edited, status says nothing\n')
   expect(await untouched(f.path)()).toBeUndefined()
-  const kept = await releaseUnusedWorktreeAsync({ list: f.list, path: f.path, commonDir: join(f.repo, '.git'), filters: true, untouched: untouched(f.path) })
+  const kept = await releaseUnusedWorktreeAsync({ list: f.list, path: f.path, commonDir: join(f.repo, '.git'), filters: true, untouched: untouched(f.path), stillDue: () => undefined })
   expect(kept).toHaveProperty('saved')
   const record = (await f.list.get(f.record.id))!
   expect(record.state.kind).toBe('saved')

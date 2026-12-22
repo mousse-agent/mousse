@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -6,7 +7,7 @@ import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceMana
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { createQualificationRepository, primaryCheckoutSnapshot } from './fixtures/resource-lifecycle-qualification'
 
-it('provisions first-use task PTY in its owned checkout and fences other writers until terminal settlement', async () => {
+it('a terminal opens in the thread\'s own worktree, and files, commits and turns do not wait for it', async () => {
   const f = await lifecycleHarness()
   let ptyId: string | undefined
   try {
@@ -15,14 +16,9 @@ it('provisions first-use task PTY in its owned checkout and fences other writers
     const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'first terminal', projectId: project.id })
     const directory = f.services.threads.getThreadDir(thread.id), manager = new ThreadWorkspaceManager(directory)
     expect(manager.load()).toBeUndefined()
-    // The thread has its own worktree before a task PTY takes the lease; a terminal opened on an empty chat with
-    // no work started stays in the project folder without taking a lease.
+    // The thread gets its worktree first: a terminal opened on an empty chat stays in the project folder.
     const { worktreePath } = await manager.provision(thread.id, 'main', repo)
     writeFileSync(join(worktreePath, 'workspace-seed.txt'), 'seed\n')
-    const save = async (path: string, content: string) => {
-      const { folder, revision } = await f.rpc.request<FileText>('files.read', { threadId: thread.id, path })
-      return f.rpc.request('files.save', { threadId: thread.id, path, content, folder, revision })
-    }
     const script = join(f.root, 'terminal-writer.cjs')
     writeFileSync(script, 'require("node:fs").writeFileSync("terminal-owned.txt", "terminal result\\n");setInterval(()=>{},1000)')
     const quote = (value: string) => process.platform === 'win32' ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/'/g, `'"'"'`)}'`
@@ -32,27 +28,18 @@ it('provisions first-use task PTY in its owned checkout and fences other writers
     const workspace = manager.load()!.worktreePath
     expect(workspace).not.toBe(repo)
     await vi.waitFor(() => expect(existsSync(join(workspace, 'terminal-owned.txt'))).toBe(true), { timeout: 10_000 })
-    expect(existsSync(join(directory, 'execution.lease'))).toBe(true)
-    // The person's own save does not wait for the terminal.
-    await save('workspace-seed.txt', 'saved beside the terminal\n')
-    let commitSettled = false
-    const commit = f.rpc.request('git.commit', { threadId: thread.id, message: 'serialized terminal commit' })
-      .then((value) => ({ value }), (error: Error) => ({ error })).finally(() => { commitSettled = true })
-    // A commit may queue or reject on the task lease, but may not run while the terminal process still owns it.
-    await new Promise((resolve) => setTimeout(resolve, 250))
-    expect(commitSettled).toBe(false)
-    expect(readFileSync(join(workspace, 'workspace-seed.txt'), 'utf8')).toBe('saved beside the terminal\n')
-    expect(primaryCheckoutSnapshot(repo)).toEqual(primary)
-    const stoppedId = ptyId
-    await f.rpc.request('pty.kill', { ptyId }); ptyId = undefined
-    const outcome = await commit
-    if ('error' in outcome) expect(outcome.error.message).toMatch(/busy|revision|journal|nothing to commit|stale|changed/i)
-    await vi.waitFor(() => expect(existsSync(join(directory, 'execution.lease')), JSON.stringify({ lookup: f.services.ptyManager.lookup(stoppedId), active: f.services.ptyManager.getActiveCount(), lease: existsSync(join(directory, 'execution.lease')) ? readFileSync(join(directory, 'execution.lease'), 'utf8') : null })).toBe(false), { timeout: 10_000 })
+    // The thread is free for the next turn while the terminal is open.
+    expect(existsSync(join(directory, 'execution.lease'))).toBe(false)
+    const { folder, revision } = await f.rpc.request<FileText>('files.read', { threadId: thread.id, path: 'workspace-seed.txt' })
+    await f.rpc.request('files.save', { threadId: thread.id, path: 'workspace-seed.txt', content: 'saved beside the terminal\n', folder, revision })
+    await f.rpc.request('git.commit', { threadId: thread.id, message: 'committed beside the terminal' })
     expect(readFileSync(join(workspace, 'terminal-owned.txt'), 'utf8')).toBe('terminal result\n')
-    const journal = await f.rpc.request<{ actions: Array<{ actor?: { kind: string }; status: string }> }>('actions.list', { threadId: thread.id })
-    expect(journal.actions.length).toBeGreaterThan(0)
-    await save('terminal-owned.txt', 'settled editor\n')
-    expect(readFileSync(join(workspace, 'terminal-owned.txt'), 'utf8')).toBe('settled editor\n')
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: workspace, encoding: 'utf8' })).toBe('')
+    expect(f.services.ptyManager.isAlive(ptyId)).toBe(true)
+    await f.rpc.request('pty.kill', { ptyId }); ptyId = undefined
+    // The terminal is the person's own: nothing it did is an action of the thread.
+    const { actions } = await f.rpc.request<{ actions: Array<{ turnId: string }> }>('actions.list', { threadId: thread.id })
+    expect(actions.filter((action) => action.turnId.startsWith('terminal:'))).toEqual([])
     expect(primaryCheckoutSnapshot(repo)).toEqual(primary)
   } finally { if (ptyId) await f.rpc.request('pty.kill', { ptyId }).catch(() => undefined); await f.close() }
 }, 45_000)
