@@ -87,6 +87,15 @@ describe('a bot on every device', () => {
     }
   }, 60_000)
 
+  it('New bot starts from the last new bot: on every device only when that one is', async () => {
+    const { owner, ids } = await ownerWith('last-owner', { Private: { mode: 'this_computer' }, Shared: { mode: 'every_device' } })
+    const last = async () => ((await owner.dispatch('bots.model.choices', {}, true)) as { lastEveryDevice?: true }).lastEveryDevice
+    expect(await last()).toBe(true)
+    await owner.dispatch('bots.devices.set', { botId: ids.Shared, access: { mode: 'this_computer' } }, true)
+    await owner.dispatch('bots.devices.set', { botId: ids.Private, access: { mode: 'every_device' } }, true)
+    expect(await last()).toBeUndefined()
+  }, 60_000)
+
   it('one device taken out of it stays out, also after a restart; removed and paired again it starts fresh', async () => {
     const { owner, ids } = await ownerWith('except-owner', { Shared: { mode: 'every_device' }, Other: { mode: 'every_device' } })
     const [laptop, tablet] = [await computer('except-laptop'), await computer('except-tablet')]
