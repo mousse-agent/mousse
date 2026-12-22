@@ -1,4 +1,4 @@
-# Pictures from the web in replies
+# Pictures from the web in replies, cards and applets
 
 ## Problem
 
@@ -9,7 +9,7 @@ Rules the design keeps:
 1. The window never requests a picture from the web. It shows only bytes the service hands it (`blob:` or `data:`).
 2. The service fetches only `https:` addresses on port 443, with no cookies, credentials or referrer, under a timeout and a size cap, and keeps the bytes only when they are PNG, JPEG, GIF or WebP by their first bytes.
 3. No fetch reaches a private, loopback, link-local or carrier-NAT address, through DNS or through a redirect.
-4. Neither the window nor another computer can make a service fetch an address of its own choosing: only an address a stored reply of that chat or thread shows as a picture.
+4. Neither the window, an applet's page nor another computer can make a service fetch an address of its own choosing: only an address a stored reply of that chat or thread shows as a picture, in its words, in a gallery card or in an applet.
 5. Another computer gets a picture only with its access to the bot or thread checked, on every request.
 6. Each picture is loading, shown, or failed with a reason.
 
@@ -22,6 +22,19 @@ The service of the computer that has the reply owns every picture from the web i
 - **Reads name a reply, never an address.** `bots.chat.webPicture {botId, messageId, src, offset}` serves a bot's message, written by the bot. `thread.replyImage` (its wire unchanged) serves an assistant reply. Each checks that the reply shows that address as a picture (`replyWebImage`), fetches it, and checks the reply again before answering.
 - **Other computers use the existing routes.** A bot of another computer is read through `BotRouter` to the bot's computer, where the remote row's access gate runs on every page and again after the fetch. A thread of another computer is read through the routed `thread.replyImage`. The viewing computer keeps the bytes only in the window's memory, not on disk, so a device taken off a bot, or a cleared chat, gets nothing from an earlier read.
 - **Window.** `botImageSource` tells `web` (`https:`) from `link` (`http:`). Bot chats (`BotMarkdownImage`) and threads (`ThreadMarkdownImage`) read through `useWebPicture`, which uses the shared `pictureLoad.ts` states in a line of their own (4 at once), apart from other computers' pictures. `MessageImage` itself refuses to load any address outside the window's own pages and bytes, so Markdown without an image rule shows a web picture as its link. A failure shows "Couldn't load", or why, beside the link.
+
+## Cards and applets
+
+- **A gallery card** names a picture by its `https:` address in place of a file's path. It is no file of the message. The chat reads it as it reads one in the words, `bots.chat.webPicture` with the message that shows the card, so a bot of another computer needs nothing new.
+- **An applet's page still has no network.** Mousse reads its source for addresses written out whole where a picture goes (`appletWebPictures`, `src/shared/appletPictures.ts`): an `<img>` and the like, a CSS `url(…)`, or a string in its JavaScript or data whose name or address says it is a picture. The service fetches those, and the page's own session answers its `https:` requests from their bytes and refuses the rest (`src/main/applets/README.md`). A window reads them with `applets.picture`, by the applet, which checks the address against that applet's stored source. An applet of another computer's bot reads them with `bots.chat.webPicture`, by the message that shows it.
+- **A plain link is never fetched.** Reading an address can do what it is for (unsubscribe, confirm), so a string counts only when it is a picture's.
+- **An exported HTML file** holds its pictures as `data:` and asks the web for nothing.
+
+What an address can give away:
+
+- **The request itself** tells the site this computer's internet address and about when the picture was first shown. It carries no cookies, no referrer and nothing of the owner's, and it is sent once per chat.
+- **An address an agent builds from private words** can carry them out, as `web_fetch` and a picture in a reply can. Nothing in Mousse can tell such an address from any other, so cards and applets open no new way out, and close none. A bot's instructions tell it never to put anything private into an address it fetches or shows.
+- **What a person types into an applet can't leave.** Every listed picture is read once as the page starts, whatever the page then does, and an address the page puts together is refused. So neither which addresses are asked for nor when depends on anything typed, clicked or saved. A page could also spell words into a name look-up (`<link rel="dns-prefetch">`), past every check on requests: look-ups by hint are off for applet pages.
 
 ## How it was chosen
 
@@ -47,4 +60,8 @@ Declined:
 - A remote reply trimmed to fit a page can drop a picture near its end.
 - A thread viewer from before this change still loads the address itself, until it updates.
 
-Worth revisiting when the phone app shows bot chat pictures, or when cards gain web pictures. Both would name a reply and read through the same calls.
+- An applet or a card shows PNG, JPEG, GIF and WebP only, as a reply does.
+- At most 64 pictures and 64 MB of them load in one applet.
+- An applet of another computer's bot, opened from the copy here while that computer is away, has no pictures.
+
+Worth revisiting when the phone app shows bot chat pictures. It would name a reply and read through the same calls.

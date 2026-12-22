@@ -20,6 +20,7 @@ export const GIT_ACCESS = {
   'applets.state.get': 'none',
   'applets.state.save': 'none',
   'applets.export': 'none',
+  'applets.picture': 'none',
   'meetings.start': 'none',
   'meetings.append': 'none',
   'meetings.pause': 'none',

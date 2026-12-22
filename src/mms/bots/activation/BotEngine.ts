@@ -193,6 +193,7 @@ import type { RunLevel } from '../../../shared/automationInbox'
 import { statusLineOf } from '../activity/statusLine'
 import type { ChatMessage } from '../../../shared/types'
 import type { WebPictures } from '../../webPictures/WebPictures'
+import type { AppletStore } from '../../applets/AppletStore'
 import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from './dispatcher'
 
 /**
@@ -398,6 +399,8 @@ export interface BotEngineHost {
   profileHome: string
   /** The pictures from the web the bots' chats show, kept by the profile's service; their copies go with a chat. */
   webPictures?(): WebPictures
+  /** The applets the bots' chats show, for the pictures from the web in them. */
+  applets?(): Pick<AppletStore, 'webPictures'>
   settings?: Pick<SettingsStore, 'get' | 'set'>
   settingsChanged?(settings: ReturnType<SettingsStore['get']>): void
   /**
@@ -1440,7 +1443,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(host.deviceAccess ? { deviceAccess: host.deviceAccess } : {}),
       ...(host.offerAccess ? { offerAccess: host.offerAccess } : {}),
       ...(host.devices ? { devices: host.devices } : {}),
-      ...(host.webPictures ? { webPictures: host.webPictures } : {})
+      ...(host.webPictures ? { webPictures: host.webPictures } : {}),
+      ...(host.applets ? { applets: host.applets } : {})
     })
     this.syncItemMemoryListener()
     this.transfer = new BotTransferService({
@@ -13296,9 +13300,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  /** The copies of web pictures a bot's chat showed go: its messages are gone, so nothing could show them again. */
+  /**
+   * The copies of web pictures a bot's chat showed go, those of its applets too (kept by the thread that made each): its
+   * messages are gone, so nothing could show them again.
+   */
   private dropWebPictures(botId: string): void {
-    void this.host.webPictures?.().drop({ kind: 'bot', id: botId }).catch(() => undefined)
+    const pictures = this.host.webPictures?.()
+    for (const scope of [{ kind: 'bot' as const, id: botId }, ...this.store.botThreads(botId).map(({ threadId }) => ({ kind: 'thread' as const, id: threadId }))])
+      void pictures?.drop(scope).catch(() => undefined)
   }
 
   /**

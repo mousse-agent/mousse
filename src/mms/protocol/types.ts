@@ -273,7 +273,7 @@ export type ProtocolEnvelope =
  * Remote/HTTP is out of scope.
  */
 export const PROTOCOL_METHODS = [
-  'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export',
+  'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export', 'applets.picture',
   'meetings.start', 'meetings.append', 'meetings.pause', 'meetings.resume', 'meetings.transcribe', 'meetings.interrupt',
   'meetings.finish', 'meetings.get', 'meetings.list', 'meetings.active',
   'meetings.audio.append', 'meetings.audio.read', 'meetings.audio.delete',
