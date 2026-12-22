@@ -239,8 +239,13 @@ export class OpencodeServer {
   }
 }
 
-function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('Cancelled'))
+/** `promise`, or the signal's reason as soon as it aborts. */
+export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    // Nobody waits for it any more, also when it fails.
+    promise.catch(() => undefined)
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('Cancelled'))
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error('Cancelled'))
     signal.addEventListener('abort', onAbort, { once: true })

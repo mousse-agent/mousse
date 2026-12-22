@@ -23,8 +23,8 @@ let runtime: DriverRuntime
 let up: number
 /** Holds a server's start until it resolves. */
 let starting: Promise<void> | undefined
-const signIn = (n: number, expires = Date.now() + 30_000) => ({ type: 'oauth', methodID: 'm', access: `access-${n}`, refresh: `refresh-${n}`, expires })
-const theirs = () => { const db = new DatabaseSync(database, { readOnly: true }); try { return JSON.parse(String(db.prepare('SELECT value FROM credential').get()!.value)) as unknown } finally { db.close() } }
+const signIn = (n: number, expires = Date.now() + 3_600_000) => ({ type: 'oauth', methodID: 'm', access: `access-${n}`, refresh: `refresh-${n}`, expires })
+const sign = (value: unknown) => { const db = new DatabaseSync(database); db.prepare('UPDATE credential SET value = ?').run(JSON.stringify(value)); db.close() }
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), 'mousse-opencode-unwritten-'))
@@ -44,7 +44,10 @@ beforeEach(async () => {
       await starting
       const started = await fake.start(launch, signal)
       up += 1
-      return { ...started, close: () => { up -= 1; started.close() } }
+      // The stand-in is one server for all: closing one must not end the others.
+      let exit!: () => void
+      const exited = new Promise<void>((resolve) => { exit = resolve })
+      return { ...started, exited, close: () => { up -= 1; exit() } }
     }
   })
   runtime = driver.create({
@@ -76,6 +79,9 @@ it('runs each turn on a server of its own with nothing on disk, which ends with 
 })
 
 it.each(['the server starts', 'it is handed the sign-in'] as const)('starts nothing any more when Mousse stops while %s', async (when) => {
+  const unhandled: unknown[] = []
+  const heard = (error: unknown) => unhandled.push(error)
+  process.on('unhandledRejection', heard)
   let go!: () => void
   const gate = new Promise<void>((resolve) => { go = resolve })
   if (when === 'the server starts') starting = gate
@@ -91,24 +97,26 @@ it.each(['the server starts', 'it is handed the sign-in'] as const)('starts noth
   expect(up).toBe(0)
   expect(prompts()).toEqual([])
   expect(fake.launches.length).toBeLessThanOrEqual(1)
+  process.off('unhandledRejection', heard)
+  expect(unhandled).toEqual([])
 })
 
-it.each(['its turn ends', 'Mousse stops'] as const)('saves a renewed sign-in when %s, though their database is busy just then', async (when) => {
-  const renewed = signIn(2, Date.now() + 3_600_000)
-  const busy = new DatabaseSync(database)
-  let free: Promise<void> | undefined
-  fake.onPrompt = (session) => {
-    fake.credentials[0]!.value = renewed
-    busy.exec('BEGIN IMMEDIATE')
-    // Longer than one try waits (`SIGN_IN_BUSY_MS`).
-    free = new Promise((resolve) => setTimeout(() => { busy.exec('ROLLBACK'); busy.close(); resolve() }, 3_000))
-    if (when === 'its turn ends') fake.reply(session.id, 'ok')
-    else void runtime.stop()
-  }
-  const running = later(turn())
-  if (when === 'its turn ends') expect((await running).text).toBe('ok')
-  else await expect(running).rejects.toThrow()
-  await free
-  expect(theirs()).toEqual(renewed)
+it('lets their own server renew a sign-in that is about to end, once for turns at the same time, and asks it nothing of the Group', async () => {
+  sign(signIn(1, Date.now() + 30_000))
+  fake.onGenerate = () => sign(signIn(2, Date.now() + 3_600_000))
+  expect((await Promise.all([turn('one'), turn('two')])).map((result) => result.text)).toEqual(['ok', 'ok'])
+  const generated = fake.calls.filter((call) => call.path.endsWith('/generate'))
+  expect(generated.map((call) => call.body)).toEqual([{ prompt: 'Reply with OK.' }])
+  const session = generated[0]!.path.split('/')[3]
+  expect(fake.calls.some((call) => call.method === 'DELETE' && call.path.endsWith(`/${session}`))).toBe(true)
+  expect(fake.calls.filter((call) => call.method === 'POST' && call.path === '/api/credential').map((call) => (call.body!.value as { access: string }).access)).toEqual(['access-2', 'access-2'])
+  expect(fake.launches.filter((launch) => launch.env?.OPENCODE_DB !== ':memory:')).toHaveLength(1)
+  // Only their own server is still up.
+  expect(up).toBe(1)
+})
+
+it('is an error, not an empty answer, when its server is stopped while the bot answers', async () => {
+  fake.onPrompt = () => void runtime.stop()
+  await expect(turn()).rejects.toThrow('stopped while the bot answered')
   expect(up).toBe(0)
-}, 30_000)
+})

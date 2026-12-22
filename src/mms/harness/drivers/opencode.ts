@@ -12,14 +12,15 @@ import type { AcpRegistry } from '../agents/registry'
 import { decodeInstanceConfig, packageVersionCommand, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type ManagedInstall } from '../driver'
 import { cliNames, resolveCommand } from '../env'
 import { LATEST_TTL_MS } from '../latest'
-import { OpencodeServer, type OpencodeLaunch, type StartedServer } from '../opencode/server'
+import { raceAbort, OpencodeServer, type OpencodeLaunch, type StartedServer } from '../opencode/server'
 import { OpencodeSessions, type SavedOpencodeSession } from '../opencode/sessions'
 import { OPENCODE_BOT_WITHHELD, OPENCODE_NATIVE_TOOLS, opencodeBotEnv } from '../opencode/botApprovals'
 import { noCommandsBotSandbox } from '../../bots/sandbox/BotSandboxResolver'
 import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
 import type { AcpChatInput } from '../acp/session'
-import { OPENCODE_MEMORY_ENV, handSignIn, opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type HandedSignIn, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
+import type { OpencodeClient } from '../opencode/client'
+import { OPENCODE_MEMORY_ENV, askForRenewal, handSignIn, opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type HandedSignIn, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
 
 /**
  * OpenCode on its own server API (`opencode serve`, `../opencode/`). It runs an executable the user sets, else the copy
@@ -219,10 +220,8 @@ const OPENCODE_CAPABILITIES: ProviderCapabilities = Object.freeze({
   childPolicy: OPENCODE_CAPS.childPolicy
 })
 
-/** How often a sign-in that a Group turn's server may have renewed is read back. */
-const SIGN_IN_TAKE_BACK_MS = 2_000
-/** How long the end of such a server waits for a renewed sign-in to be saved. */
-const SIGN_IN_LAST_TRIES_MS = 15_000
+/** How long a Group turn waits for the user's own OpenCode to renew a sign-in. */
+const RENEWAL_WAIT_MS = 60_000
 
 export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriver {
   /** What each entry's last check read that its single requests' routes depend on (`opencode/oneShot.ts`). */
@@ -443,47 +442,65 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     own = sessionsOn(server, false)
     const signal = input.signal ? AbortSignal.any([input.signal, stopping.signal]) : stopping.signal
     const release = server.hold()
-    let handed: HandedSignIn | undefined
-    /**
-     * Every way this server ends goes through here, and nothing starts it again after. A renewed sign-in is the user's
-     * before it does: while that can't be saved it is tried again, for `SIGN_IN_LAST_TRIES_MS` at most.
-     */
-    const end = async (): Promise<void> => {
-      stopping.abort(new Error('This turn has ended.'))
-      const until = Date.now() + SIGN_IN_LAST_TRIES_MS
-      // One on its way may have read before the last renewal.
-      await handed?.takeBack()
-      while (handed && !await handed.takeBack()) {
-        if (Date.now() >= until) {
-          console.warn(`[opencode] ${label} renewed a sign-in in a Group turn, and it could not be saved: OpenCode may ask to sign in again.`, { instanceId: context.instanceId })
-          break
-        }
-        await new Promise((resolve) => setTimeout(resolve, 250))
+    /** Every way this server ends goes through here, and nothing starts it again after. */
+    const turn = {
+      sessions: own,
+      end: (): Promise<void> => {
+        stopping.abort(new Error('This turn has ended.'))
+        return server.stopped()
       }
-      await server.stopped()
     }
-    let ending: Promise<void> | undefined
-    const turn = { sessions: own, end: () => (ending ??= end()) }
     unwritten.add(turn)
-    const renewals = setInterval(() => { void handed?.takeBack() }, SIGN_IN_TAKE_BACK_MS)
-    renewals.unref?.()
+    const provider = input.model.split('/')[0]!
+    let newer: ReturnType<typeof setTimeout> | undefined
+    const hand = async (client: OpencodeClient, before?: HandedSignIn): Promise<void> => {
+      const handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), provider, () => raceAbort(renewed(input.model), signal), signal, before)
+      // One that could not be renewed is not asked for again and again: the turn goes on while the provider lets it.
+      if (handed?.until === undefined || handed.until <= Date.now() || signal.aborted) return
+      // A long turn gets a newer one before this one ends.
+      const wait = Math.min(handed.until - Date.now(), 2 ** 31 - 1)
+      newer = setTimeout(() => {
+        void hand(client, handed).catch((error: unknown) => {
+          if (!signal.aborted) console.warn(`[opencode] a Group turn could not get a newer sign-in to ${provider}.`, { instanceId: context.instanceId, error: error instanceof Error ? error.message : String(error) })
+        })
+      }, wait)
+      newer.unref?.()
+    }
     try {
       const client = await startedOn(server, signal)
       signal.throwIfAborted()
-      handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), input.model.split('/')[0]!, label, context.instanceId, signal)
+      await hand(client)
       signal.throwIfAborted()
       const text = await own.chat({ ...input, signal })
       // Ended under it, not by its own Stop: what it has is no answer.
       if (stopping.signal.aborted && !input.signal?.aborted) throw new Error(`${label}'s server was stopped while the bot answered.`)
       return text
     } finally {
-      clearInterval(renewals)
       release()
       await turn.end()
-      // It may have been on its way up when it was ended.
-      await server.stopped()
+      clearTimeout(newer)
       unwritten.delete(turn)
     }
+  }
+
+  /** The user's own OpenCode renewing its sign-in to a provider now, by provider: turns that need it wait for the same one. */
+  const renewing = new Map<string, Promise<void>>()
+  const renewed = (model: string): Promise<void> => {
+    const provider = model.split('/')[0]!
+    const running = renewing.get(provider) ?? (async () => {
+      const release = server.hold()
+      try {
+        const signal = AbortSignal.timeout(RENEWAL_WAIT_MS)
+        await askForRenewal(await started(signal), model, standaloneWorkspace('sign-in'), signal)
+      } catch (error) {
+        console.warn(`[opencode] ${label} was asked to renew its sign-in to ${provider}, and the request failed.`, { instanceId: context.instanceId, error: error instanceof Error ? error.message : String(error) })
+      } finally {
+        release()
+        renewing.delete(provider)
+      }
+    })()
+    renewing.set(provider, running)
+    return running
   }
 
   /** Which of OpenCode's providers have a connection (a sign-in or a key), read from the server. */
