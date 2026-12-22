@@ -104,15 +104,20 @@ describe('every way a link is made and ends', () => {
     const node = rowFor(here!, there!)!.localId
     await here!.dispatch('netEngine.remove', { node }, true)
     await eventually(() => expect(listed(there!)).toBe('removed_there'))
-    // Its answer was lost. The account still lets this one in there, and nothing there answers a device it does not list.
+    // Its answer was lost. Its helper still lets this one in, and nothing answers a device it does not list: it does not
+    // read who is let in until the two pair again.
+    const reads = there!.fake!.hold('grants.list')
     const { started } = here!.mms.netEngine as unknown as { started: { peers: EnginePeerStore; pairing: { telling: Map<string, unknown> } } }
     await eventually(() => expect(started.peers.get(node)?.forgetting).toBeUndefined())
+    // It was told over each open connection: the last of them is done too, or its answer would count for the next one.
+    await eventually(() => expect(started.pairing.telling.size).toBe(0))
     started.peers.update(node, { telling: Date.now() })
     fabric.network.grant(there!.endpoint, here!.endpoint, (grants += 1), 'work')
     await eventually(() => expect(started.pairing.telling.size).toBe(1))
     await sleep(300)
     expect(started.pairing.telling.size).toBe(1)
     const from = Date.now()
+    reads()
     await fabric.pair(there!, here!)
     expect(Date.now() - from).toBeLessThan(8_000)
     expect([listed(here!), listed(there!)]).toEqual(['device', 'device'])
