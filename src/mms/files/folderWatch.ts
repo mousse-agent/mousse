@@ -64,8 +64,11 @@ class FolderWatch {
   /** `folders`: a watched folder went. `all`: anything may have changed. */
   private heard = { git: false, branch: false, folders: false, all: false }
   private burstSince: number | undefined
-  /** How long the last cover took: a run of Git commands in a very large repository waits as long for quiet. */
+  /** The next cover for what changed; how long the last took, so a run of Git commands in a huge repository costs little. */
+  private covering: ReturnType<typeof setTimeout> | undefined
   private coverMs = 0
+  /** The cover opened a watch: what changed there before was not heard. */
+  private opened = false
   private timer: ReturnType<typeof setTimeout> | undefined
   private poll: ReturnType<typeof setInterval> | undefined
   /** Everything that touches the watches runs one after the other. */
@@ -87,6 +90,7 @@ class FolderWatch {
     this.state = 'closed'
     this.needed = undefined
     clearTimeout(this.timer)
+    clearTimeout(this.covering)
     clearInterval(this.poll)
     this.unwatch()
   }
@@ -146,6 +150,7 @@ class FolderWatch {
       this.drop(folder)
       try {
         this.watches.set(folder, { id, watcher: this.watch(folder, recursive) })
+        this.opened = true
       } catch (error) {
         // One below that went, or that this user may not read, is left out.
         if (folder === this.top || folder === this.head?.gitDir || !['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
@@ -258,27 +263,32 @@ class FolderWatch {
     if (path !== null) this.touched.set(path, came || this.touched.get(path) === true)
     const now = Date.now()
     this.burstSince ??= now
-    const quiet = heard.git ? Math.max(FOLDER_WATCH.quietMs, this.coverMs) : FOLDER_WATCH.quietMs
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => void this.next(() => this.settle()), Math.max(0, Math.min(quiet, this.burstSince + FOLDER_WATCH.longestMs - now))).unref()
+    this.timer = setTimeout(() => void this.next(() => this.settle()), Math.max(0, Math.min(FOLDER_WATCH.quietMs, this.burstSince + FOLDER_WATCH.longestMs - now))).unref()
   }
 
-  /** The burst is over: covers the folder again when what to watch may be different now, then tells the followers. */
+  /** The burst is over: tells the followers, then covers the folder again when what to watch may be different now. */
   private async settle(): Promise<void> {
     const { touched, heard } = this
     this.touched = new Map()
     this.heard = { git: false, branch: false, folders: false, all: false }
     this.burstSince = undefined
-    const again = heard.all || heard.git || heard.folders || [...touched.keys()].some((path) => basename(path) === '.gitignore')
-    if (again && await this.cover() || heard.all) return this.tell(true)
+    if (heard.all) {
+      await this.cover()
+      return this.tell(true)
+    }
     const inside = this.wants('files') ? [...touched.keys()].filter((path) => path !== this.top && isInsidePath(path, this.top)) : []
     const ignored = await this.ignoredAmong(inside)
-    const seen = inside.filter((path) => !ignored.has(path))
-    if (!again) for (const [path, came] of touched) if (came && (this.onScreen(path, false) || (!ignored.has(path) && await isFolder(path)))) {
-      if (await this.cover()) return this.tell(true)
-      break
-    }
-    this.tell(false, touched, seen.length > 0, heard)
+    this.tell(false, touched, inside.some((path) => !ignored.has(path)), heard)
+    let again = heard.git || heard.folders
+    for (const [path, came] of touched) again ||= basename(path) === '.gitignore' || (came && (this.onScreen(path, false) || (!ignored.has(path) && Boolean(await isFolder(path)))))
+    if (again) this.covering ??= setTimeout(() => {
+      this.covering = undefined
+      void this.next(async () => {
+        this.opened = false
+        if (await this.cover() || this.opened) this.tell(true)
+      })
+    }, 4 * this.coverMs).unref()
   }
 
   private onScreen(path: string, came: boolean, follower?: { shown: Set<string> }): boolean {

@@ -28,8 +28,14 @@ const write = (path: string, text = 'x\n') => { mkdirSync(join(path, '..'), { re
 
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
-/** What `act` makes followers hear: from the first event, however long a busy computer takes, until it has been quiet. */
+/**
+ * What `act` makes followers hear: from the first event, however long a busy computer takes, until it has been quiet.
+ * Left out: that everything is to be read once more, as is said after a new folder came to be watched.
+ */
 async function toldBy(act: () => void): Promise<string[]> {
+  return (await everythingToldBy(act)).filter((event) => event !== 'p: files+git')
+}
+async function everythingToldBy(act: () => void): Promise<string[]> {
   await told()
   events.length = 0
   act()
@@ -39,6 +45,7 @@ async function toldBy(act: () => void): Promise<string[]> {
 /** What they hear of something that is no news. */
 async function heardOf(act: () => void): Promise<string[]> {
   await told()
+  await pause(QUIET)
   events.length = 0
   act()
   await pause(QUIET)
@@ -79,9 +86,9 @@ afterEach(async () => {
 
 it('tells what changed, once per burst, and nothing Git ignores', async () => {
   await followed.follow('window', [{ projectId: 'p', files: true }])
-  expect(await toldBy(() => { for (let n = 0; n < 30; n++) write(join(repo, `src/new${n}.ts`)) })).toEqual(['p: files'])
+  expect(await everythingToldBy(() => { for (let n = 0; n < 30; n++) write(join(repo, `src/new${n}.ts`)) })).toEqual(['p: files'])
   expect(await heardOf(() => { write(join(repo, 'dist/deep/out.js')); appendFileSync(join(repo, 'debug.log'), 'line\n') })).toEqual([])
-  expect(await toldBy(() => git(repo, 'add', '.'))).toEqual(['p: git'])
+  expect(await everythingToldBy(() => git(repo, 'add', '.'))).toEqual(['p: git'])
   expect((await toldBy(() => git(repo, 'checkout', '-qb', 'team/topic')))).toEqual(['p: git'])
   // A commit and a branch made elsewhere change only refs.
   expect(await toldBy(() => git(repo, 'branch', 'team/deeper/other'))).toEqual(['p: git'])
@@ -96,7 +103,9 @@ it('follows folders made, moved and no longer ignored after it began', async () 
   expect(await toldBy(() => renameSync(join(repo, 'empty'), join(repo, 'moved')))).toEqual(['p: files'])
   expect(await toldBy(() => write(join(repo, 'moved/inner/b.ts')))).toEqual(['p: files'])
   write(join(repo, 'dist/deep/out.js'))
-  await toldBy(() => write(join(repo, '.gitignore'), '*.log\n'))
+  // Heard first, then watched: what changed in the new folders in between is read by saying so once more.
+  await everythingToldBy(() => write(join(repo, '.gitignore'), '*.log\n'))
+  await vi.waitFor(() => expect(events.at(-1)).toEqual({ projectId: 'p', changed: ['files', 'git'] }))
   expect(await toldBy(() => write(join(repo, 'dist/deep/out.js'), 'y\n'))).toEqual(['p: files'])
 })
 
@@ -279,9 +288,9 @@ it.runIf(process.platform === 'linux')('reads again on a timer when a checkout h
 it('says everything changed when a folder goes away and once it is back, and follows the new one', async () => {
   FOLDER_WATCH.pollMs = 100
   await followed.follow('window', [{ projectId: 'p', files: true }])
-  expect(await toldBy(() => renameSync(repo, join(dir, 'aside')))).toEqual(['p: files+git'])
+  expect(await everythingToldBy(() => renameSync(repo, join(dir, 'aside')))).toEqual(['p: files+git'])
   expect(await heardOf(() => undefined)).toEqual([])
-  expect((await toldBy(() => renameSync(join(dir, 'aside'), repo))).at(-1)).toBe('p: files+git')
+  expect((await everythingToldBy(() => renameSync(join(dir, 'aside'), repo))).at(-1)).toBe('p: files+git')
   expect(await toldBy(() => write(join(repo, 'src/after.ts')))).toEqual(['p: files'])
 })
 
