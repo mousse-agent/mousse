@@ -4,7 +4,7 @@ import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import type { BotGroupQuestion } from '../../../shared/bots/personal/questions'
 import { qualifyId } from '../../../shared/threadRef'
 import { CHAT_REPLY_WAIT_MS } from '../../bots/activation/unattended'
-import type { GroupBotTurns } from './GroupBotBridge'
+import { TurnUnread, type GroupBotTurns } from './GroupBotBridge'
 
 type MentionInput = Parameters<GroupBotTurns['mention']>[0]
 
@@ -99,10 +99,8 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
             const needs = (original && engine.groupAnswerNeeds?.(original.id)) ?? []
             resolve({ ...(reply ? { reply } : {}), ...(question ? { question } : {}), ...(needs.length && (reply || question) ? { needs } : {}) })
           } catch (error) {
-            // An answer to its question is kept, and carried on with again; a mention was taken, and gets nothing.
-            if (input.answering) return reject(error)
-            console.warn('a Group answer was held back', error instanceof Error ? error.message : String(error))
-            resolve({})
+            console.warn('a Group answer waits', error instanceof Error ? error.message : String(error))
+            reject(new TurnUnread(error))
           }
         }
         const onMessage = (event: { botId: string; message: BotChatMessage }) => {

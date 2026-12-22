@@ -405,11 +405,11 @@ describe('what an answer rests on', () => {
     expect(read.text).not.toContain('window seats')
   })
 
-  it('posts nothing when it cannot be read', async () => {
+  it('posts nothing while it cannot be read', async () => {
     await people()
     await switchMemory(true)
     const { posted, poll } = bridged(() => ({}))
-    const polling = poll()
+    const polling = expect(poll()).rejects.toThrow('unreadable')
     const turn = await running('botmsg:group-')
     turn.use('group_memory_read')
     f.bots.groupAnswerNeeds = () => { throw new Error('unreadable') }

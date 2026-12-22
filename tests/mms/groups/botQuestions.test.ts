@@ -516,6 +516,54 @@ describe('a question in a Group', () => {
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
   })
 
+  /** The bot's own record can't be opened for now. */
+  const unreadable = () => {
+    const { turnReplies, groupQuestion } = f.store
+    f.store.turnReplies = f.store.groupQuestion = () => { throw new Error('vault is down') }
+    return () => Object.assign(f.store, { turnReplies, groupQuestion })
+  }
+
+  it('waits, and holds nothing else up, while neither the vault nor the bot’s record can be read', async () => {
+    vault.answers = false
+    stuck()
+    await askColour()
+    during = undefined
+    const readable = unreadable()
+    for (let i = 0; i < 2; i++) {
+      bridge = restart()
+      await bridge.poll(binding)
+    }
+    expect(byBot()).toEqual([])
+    expect(stands()).toMatchObject({ pending: [{ dispatched: false }], questions: [{ channelId: general }] })
+    readable()
+    await bridge.poll(binding)
+    await bridge.poll(binding)
+    expect(byBot().map((m) => readGroupQuestion(m.text)?.question.question)).toEqual(['Which colour?'])
+  })
+
+  it('posts what a turn said once it can be read, when that failed right as the turn ended', async () => {
+    mention(ana, 'make the poster')
+    const poll = bridge.poll(binding).then(() => 'read', (error: Error) => error.message)
+    const first = await turn()
+    first.ask(COLOUR)
+    const readable = unreadable()
+    await first.end('I can do that.')
+    expect(await poll).toBe('what the bot said cannot be read now: vault is down')
+    expect([byBot().length, stands().asking?.length]).toEqual([0, 1])
+    // Again and again, also after a restart: it stays, and what others write is read.
+    bridge = restart()
+    const chat = mention(eve, 'and hello')
+    await expect(bridge.poll(binding)).rejects.toThrow()
+    expect(stands().handled).toContain(chat.messageId)
+    readable()
+    bridge = restart()
+    await bridge.poll(binding)
+    expect(byBot().filter((m) => readGroupQuestion(m.text))).toHaveLength(1)
+    answer(ben, 'Blue')
+    await carryOn()
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+  }, 60_000)
+
   it('posts a repeated question under the words it was asked in, when they come from the bot’s record', async () => {
     await askColour()
     vault.answers = false

@@ -63,12 +63,12 @@ describe('engineGroupTurns', () => {
     expect(fake.events.listenerCount('changed')).toBe(0)
   })
 
-  it.each([[false], [true]])('says nothing when what it said cannot be read, and fails an answered question so it is tried again (%s)', async (answered) => {
+  it.each([[false], [true]])('fails when what it said cannot be read, so it is read again later, never taken for silence (answered question: %s)', async (answered) => {
     const fake = fakeEngine()
     const store = { ...fake.store, turnReplies: () => { throw new Error('disk') } }
     const answering = answered ? { answering: { question: 'Which?', asker: memberId, asked: 'help' } } : {}
     const reply = engineGroupTurns({ engine: fake.engine as never, store: store as never, replyWaitMs: 5 }).mention({ ...input, ...answering })
-    const settled = answered ? expect(reply).rejects.toThrow('disk') : expect(reply).resolves.toEqual({})
+    const settled = expect(reply).rejects.toThrow('disk')
     await vi.waitFor(() => expect(fake.engine.receiveBotMessage).toHaveBeenCalled())
     fake.end('act-1')
     await settled
