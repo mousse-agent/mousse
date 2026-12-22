@@ -704,6 +704,11 @@
     "digest": "6dfbdcbe438e89a9",
     "security": "033affbc45b2f8b1"
   },
+  "pty.bot.outputSince": {
+    "version": 1,
+    "digest": "2010a452e84ec30c",
+    "security": "fcd749226b70cb0e"
+  },
   "pty.bot.resize": {
     "version": 1,
     "digest": "b38a82e1cb20b6da",
@@ -737,6 +742,11 @@
   "pty.lookup": {
     "version": 1,
     "digest": "357d5db91b806bcd",
+    "security": "bc60125b4460c3cf"
+  },
+  "pty.outputSince": {
+    "version": 1,
+    "digest": "6f8b3a1534b78dbb",
     "security": "bc60125b4460c3cf"
   },
   "pty.resize": {
