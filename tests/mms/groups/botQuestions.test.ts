@@ -831,12 +831,12 @@ describe('a question in a Group', () => {
   })
 
   /** One exchange with the code in every part of it; the owner has it forgotten at the `step`th save or call of the bridge. */
-  it('says nothing of what is forgotten once it is, at whichever step of an exchange that happens', async () => {
+  it.each([['as it is', false], ['with a restart without a vault at each poll, and results that wait', true]] as const)('says nothing of what is forgotten once it is, at whichever step of an exchange that happens (%s)', async (_name, lost) => {
     let step = 1
     for (; step < 200; step++) {
       log = []
       start0 = step * 1000
-      const old = opened(16).map((q, i) => (i < 2 ? { ...q, mousseBotId: binding.mousseBotId } : q))
+      const old = opened(18).map((q, i) => (i < 2 ? { ...q, mousseBotId: binding.mousseBotId } : q))
       // The two that go first hold it too.
       for (const q of old.slice(0, 2)) {
         const question = `Old hunter2 ${q.text.question}`
@@ -845,18 +845,24 @@ describe('a question in a Group', () => {
         q.text = { ...q.text, question, asked: 'about hunter2' }
         q.key = createHash('sha256').update(`${general}\n${question}`).digest('hex').slice(0, 32)
       }
+      vault.answers = true
       seed(old)
+      if (lost) vault.answers = false
+      const waited = new Set<string>()
       const { turnReplies, groupQuestion } = f.store
       let n = 0
       let from: number | undefined
+      /** The request was not in the channel any more by then. */
+      let gone = false
       const at = () => {
         if (++n !== step) return
         from = log.length
+        gone = !log.some((m) => m.text === 'help with hunter2')
         forgetCode()
       }
-      const store = kept()
+      let store = kept()
       let nested = false
-      bridge = new GroupBotBridge(
+      const boot = () => new GroupBotBridge(
         {
           call: (async (method: string, input: Record<string, string>, _signal?: undefined, _chat?: false, guard?: GroupSendGuard) => {
             at()
@@ -864,8 +870,11 @@ describe('a question in a Group', () => {
             // From that check to the write nothing else runs, so nothing is forgotten in this save.
             nested = true
             try { guard?.written?.(true) } finally { nested = false }
-            const done = await callAs(method, input)
-            return done
+            if (lost && method === 'groups.bots.reply' && input.opId!.startsWith('group-settled-') && !waited.has(input.text!)) {
+              waited.add(input.text!)
+              throw Object.assign(new Error('busy'), { code: 'busy' })
+            }
+            return callAs(method, input)
           }) as never,
           capabilities: async () => { at(); return [...GROUP_BOT_METHODS, 'groups.channels.info'] }
         },
@@ -873,9 +882,14 @@ describe('a question in a Group', () => {
         { load: (b) => store.load(b), kept: () => store.kept(), save: (b, state) => { store.save(b, state); if (!nested) { nested = true; try { at() } finally { nested = false } } } },
         () => binding
       )
+      bridge = boot()
       const prompts: string[] = []
       const read = async () => {
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < (lost ? 5 : 3); i++) {
+          if (lost) {
+            store = kept()
+            bridge = boot()
+          }
           let over = false
           const poll = bridge.poll(binding).catch(() => undefined).then(() => { over = true })
           while (!over) {
@@ -894,7 +908,7 @@ describe('a question in a Group', () => {
           await poll
         }
       }
-      const request = mention(ana, 'help')
+      const request = mention(ana, 'help with hunter2')
       await read()
       const open = byBot().flatMap((m) => readGroupQuestion(m.text)?.question ?? []).at(-1)
       if (open?.question.startsWith('Is ')) mention(ben, groupAnswerText({ question: open.question, answer: 'Yes' }))
@@ -904,6 +918,12 @@ describe('a question in a Group', () => {
       const name = `step ${step}`
       if (from === undefined) break
       for (const m of log.slice(from).filter((row) => row.botId)) expect(m.text, name).not.toContain('hunter2')
+      // What the bridge kept is cut. It may only read again what the channel still shows.
+      for (const prompt of prompts.filter((words) => words.includes('Earlier in this channel'))) {
+        const told = prompt.slice(prompt.indexOf('Earlier in this channel'))
+        if (gone) expect(told, name).not.toContain('help with hunter2')
+        if (!lost) expect(told, name).not.toContain('Is hunter2')
+      }
       const left = JSON.stringify(kept().load(binding))
       expect(left, name).not.toContain('hunter2')
       expect(kept().load(binding), name).toMatchObject({ pending: [], asking: [], answered: [] })
