@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpencodeClient } from '../src/mms/harness/opencode/client'
-import { handSignIn, type HandedSignIn } from '../src/mms/harness/opencode/oneShot'
+import { handSignIn, usesSignIn, type HandedSignIn } from '../src/mms/harness/opencode/oneShot'
 import { OpencodeSessions } from '../src/mms/harness/opencode/sessions'
 import { noDelivery } from '../src/mms/orchestrator/DeliveryController'
 import { modelStub, opencodeBinary, opencodeRuntime, STUB_ACCOUNT_METHOD, stubAccount, stubAccountPlugin, stubProviderConfig, throwawayUser } from './harness/realOpencode'
@@ -26,7 +26,7 @@ describe('what is handed over', () => {
   let held: Array<{ id: string; integrationID: string; value: Record<string, unknown> }>
   let made: number
   let deleteFails: boolean
-  let renew: ReturnType<typeof vi.fn<() => Promise<void>>>
+  let renew: ReturnType<typeof vi.fn<(row: string) => Promise<void>>>
   const post = (body: { integrationID: string; value: Record<string, unknown> }) => { const one = { id: `copy_${++made}`, ...structuredClone(body) }; held.push(one); return one }
   const client = {
     request: async (method: string, at: string, more?: { body?: { integrationID: string; value: Record<string, unknown> } }) => {
@@ -119,9 +119,10 @@ describe('what is handed over', () => {
     const first = await hand()
     expect(first).toMatchObject({ row: 'a' })
     expect(held.map((one) => one.value.access)).toEqual(['access-2'])
-    // Their OpenCode uses the other account now, so asking it would renew that one.
+    // Their OpenCode uses the other account now, so asking it would renew that one (`usesSignIn`, before it is asked).
     await hand(first)
-    expect(renew).toHaveBeenCalledOnce()
+    expect(renew.mock.calls).toEqual([['a'], ['a']])
+    expect([await usesSignIn(path, 'openai', 'a'), await usesSignIn(path, 'openai', 'z')]).toEqual([false, true])
   })
 
   it('is a key as it is, and nothing where they have no sign-in', async () => {
