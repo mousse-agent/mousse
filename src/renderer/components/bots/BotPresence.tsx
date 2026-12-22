@@ -1,6 +1,6 @@
 import { botDayLabel, botGroupTime } from './messageGroups'
 import { Fragment, memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
-import { Activity, AppWindow, ArrowRight, Brain, Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleX, Clock, Eye, EyeOff, FileText, Globe, Moon, Pencil, Search, TerminalSquare, X } from '../../lib/icons'
+import { Activity, AppWindow, ArrowRight, Brain, ChevronDown, Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleX, Clock, Eye, EyeOff, FileText, Globe, Moon, Pencil, Search, TerminalSquare, X } from '../../lib/icons'
 import type { BotChip, BotLaunchedThread, BotSummary, BotWorkItem } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { formatAgo } from '../../lib/formatAgo'
@@ -200,25 +200,17 @@ export function BotActivitySticker({ presence }: { presence: BotPresence }) {
 
 /**
  * Under the bot's name in the header: what its presence says it does now ("Working on Price check +1", "Typing…",
- * "Asked: Which flat?", "free"), the whole line on hover when it is cut short. Nothing while it is paused or waiting for
- * the internet (`presenceHeader`).
- */
-export function BotPresenceLine({ presence }: { presence: BotPresence }) {
-  const shown = presenceHeader(presence)
-  if (!shown) return null
-  return <span className="bot-presence" data-tone={shown.tone} role="status" title={shown.text}>{shown.text}</span>
-}
-
-/**
- * The header's jobs button, beside the checklist: how many jobs and threads keep the bot busy; the line under its name
- * says what it does now. It opens their list: work with Stop (running first, then held, queued last), then
+ * "Asked: Which flat?", "free"), the whole line on hover when it is cut short. While the bot has work, or has started
+ * threads, the line opens their list: work with Stop (running first, then held, queued last), then
  * the threads it started that keep it busy (working, then waiting on your answer), under "On hold" those waiting for you
  * to continue them, under "Recent" those that finished in the last six hours, and "See all" at the bottom with every
  * thread it started that is not archived: the sidebar's Threads tab, filtered to this bot. While something keeps it busy,
  * Recent opens folded: Show more unfolds it and Show less folds it again, and each opening of the list starts folded. A
- * row opens its thread. Arrow keys move along the list; Escape or a click away closes it.
+ * row opens its thread. Arrow keys move along the list; Escape or a click away closes it. While it is paused or waits for
+ * the internet, which the chat says (`presenceHeader`), the line only counts its jobs, or shows nothing without a list.
  */
-export function BotJobsButton({ bot }: { bot: BotSummary }) {
+export function BotPresenceLine({ bot, presence }: { bot: BotSummary; presence: BotPresence }) {
+  const shown = presenceHeader(presence)
   const work = bot.work ?? []
   const [now, setNow] = useState(() => Date.now())
   const { active, held, ended } = launchedGroups(bot.threads ?? [], now)
@@ -237,9 +229,9 @@ export function BotJobsButton({ bot }: { bot: BotSummary }) {
   const list = useRef<HTMLDivElement>(null)
   // Opened from the keyboard, focus goes to the first row.
   const focusFirst = useRef(false)
-  // In the floating layer, pinned under the button, its right edge on the button's: a pane or panel around the header never crops it. The header
+  // In the floating layer, pinned under the line: a pane or panel around the header never crops it. The header
   // changes size when the sidebar or a panel opens beside it, which moves the line.
-  const placed = usePinnedPopover({ open, anchorRef: trigger, contentRef: list, side: 'below', align: 'end', maxHeight: 720, watch: '.chat-conversation-header' })
+  const placed = usePinnedPopover({ open, anchorRef: trigger, contentRef: list, side: 'below', maxHeight: 720, watch: '.chat-conversation-header' })
   // Settings covers the app and makes it inert; the list sits outside it, so it closes rather than stay over Settings.
   const covered = useAppStore((s) => s.settingsOpen)
   useEffect(() => { if (!listed || covered) setOpen(false) }, [listed, covered])
@@ -265,18 +257,18 @@ export function BotJobsButton({ bot }: { bot: BotSummary }) {
     document.addEventListener('keydown', escape)
     return () => { window.clearInterval(timer); document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', escape) }
   }, [open])
-  if (!listed) return null
+  if (!listed) return shown ? <span className="bot-presence" data-tone={shown.tone} role="status" title={shown.text}>{shown.text}</span> : null
   // What keeps it busy now: its work and the threads it started that still go.
   const busy = work.length + active.length
-  const label = busy ? `Jobs, ${busy} running` : 'Jobs'
+  const { tone, text } = shown ?? { tone: 'idle', text: busy ? `${busy} ${busy === 1 ? 'job' : 'jobs'}` : 'Jobs' }
   // Running work first, then what waits, then what waits its turn, each in the order it came.
   const ordered = orderedWork(work)
   const close = () => setOpen(false)
   // Recent folds only while something keeps the bot busy (the line says so); otherwise it shows unfolded with no Show more.
   const folds = ordered.length + active.length > 0 && ended.length > 0
   const recentShown = !folds || more
-  return <div className="bot-jobs-root" ref={root}>
-    <button type="button" ref={trigger} className={`bot-header-jobs${open ? ' is-open' : ''}`} aria-label={label} title={label} aria-expanded={open} aria-haspopup="dialog"
+  return <div className="bot-presence-root" ref={root}>
+    <button type="button" ref={trigger} className="bot-presence is-button" data-tone={tone} title={text} aria-expanded={open} aria-haspopup="dialog"
       onClick={(event) => { focusFirst.current = event.detail === 0; setMore(false); setOpen((was) => !was) }}
       onKeyDown={(event) => {
         if (event.key === 'ArrowDown' && !open) { event.preventDefault(); focusFirst.current = true; setMore(false); setOpen(true) }
@@ -285,8 +277,7 @@ export function BotJobsButton({ bot }: { bot: BotSummary }) {
           if (first) { event.preventDefault(); first.focus() }
         }
       }}>
-      <Activity size={15} aria-hidden />
-      {busy > 0 && <span className="bot-header-jobs-count">{busy}</span>}
+      <span role="status">{text}</span><ChevronDown size={12} aria-hidden />
     </button>
     {/* Its tooltips ("Open …", Stop, a model's details) show beside the list, never over the row above. */}
     {open && <FloatingPortal><div className="bot-work" ref={list} style={placed} role="dialog" aria-label={`What ${bot.name} is running`} data-tooltip-placement="outside" onKeyDown={(event) => { moveFocus(event); tabAround(event, trigger.current, root.current, close) }}>
