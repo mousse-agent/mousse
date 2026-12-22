@@ -1,61 +1,79 @@
 /**
- * A bot's models by situation (#673): Talk for the chat, Light, Medium and Hard work for the run lane, each a model the
- * owner picked on one entry, at a reasoning level. Covers the rows as stored (older definitions upgraded on read, a
- * round trip through an older build, rows a later build adds), which row a turn takes, a pick running only on its own
- * entry (never another, never a paid key it was not picked on), a pick that can't run leaving the bot stuck with Pick a
- * model and one line for the owner only, a pick at its usage limit making work wait, `set_depth` and `use_model` on the
- * rows, About saving against a change `use_model` made, and an automation's own pick.
+ * A bot's models (#673): Talk, and Work, an optional second one its work runs on, each a model the owner picked on one
+ * entry, at a reasoning level. Covers the rows as stored (older definitions upgraded on read, the rows from when work had
+ * levels, a round trip through an older build, rows a later build adds), which model a turn takes, a pick running only
+ * on its own entry (never another, never a paid key it was not picked on), a pick that can't run leaving the bot stuck
+ * with Pick a model and one line for the owner only, a pick at its usage limit making work wait, and `use_model`.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
 import type { BotRuntimeHold } from '../../src/mms/bots/seams'
-import { MAX_BOT_CUSTOM_SLOTS, type BotActivationTrigger, type BotModelSlots, type BotThreadSpec } from '../../src/shared/bots/personal/definition'
-import { customSlotsOf, modelSlotsProblem, ownerNamesModel, slotsAllOn, slotsOf, UNPICKED_SLOTS, withImagePick, withSlots } from '../../src/shared/bots/personal/modelSlots'
+import { MAX_BOT_CUSTOM_SLOTS, type BotModelSlots, type BotThreadSpec } from '../../src/shared/bots/personal/definition'
+import { customSlotsOf, modelRowsProblem, modelSlotsProblem, ownerNamesModel, slotsOf, UNPICKED_SLOTS, withImagePick, withSlots } from '../../src/shared/bots/personal/modelSlots'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import type { InstanceModel, RunPolicy } from '../../src/shared/harness/types'
 import type { ModelCatalog } from '../../src/shared/modelCatalog'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const TALK = { instanceId: 'claude', model: 'opus' }
-const LIGHT = { instanceId: 'pi:key', model: 'haiku', effort: 'low' }
-const MEDIUM = { instanceId: 'pi:key', model: 'sonnet' }
-const HARD = { instanceId: 'claude', model: 'opus', effort: 'high' }
-const ROWS: BotModelSlots = { talk: TALK, light: LIGHT, medium: MEDIUM, hard: HARD }
+const WORK = { instanceId: 'pi:key', model: 'sonnet' }
+const OTHER = { instanceId: 'claude', model: 'opus', effort: 'high' }
+const ROWS: BotModelSlots = { talk: TALK, work: WORK }
+/** One model by name for everything, as on a bot from before picks. */
+const byName = (model: string): BotModelSlots => ({ talk: { model }, work: null })
 
 /** A right-to-left override, which a label must never carry. */
 const RTL = String.fromCharCode(0x202e)
 const thread = (model: BotThreadSpec['model'], slots?: BotModelSlots): Pick<BotThreadSpec, 'model' | 'slots'> => ({ model, ...(slots ? { slots } : {}) })
-const work = (level?: 'light' | 'medium' | 'hard') => ({ lane: 'run' as const, trigger: { kind: 'work', input: 'x', title: 'x', from: 'a', ...(level ? { level } : {}) } as BotActivationTrigger })
 
 describe('the rows as stored', () => {
-  it('older definitions are read as rows: Mousse choosing on every row, or one model by name on every row', () => {
-    expect(slotsOf(thread({ mode: 'auto', depth: 'normal' }))).toEqual(UNPICKED_SLOTS)
-    expect(slotsOf(thread({ mode: 'named', model: 'opus', depth: 'deep' }))).toEqual(slotsAllOn({ model: 'opus' }))
+  it('older definitions are read as rows: Mousse choosing, or one model by name for everything', () => {
+    expect(slotsOf(thread({ mode: 'auto' }))).toEqual(UNPICKED_SLOTS)
+    expect(slotsOf(thread({ mode: 'named', model: 'opus' }))).toEqual(byName('opus'))
   })
 
-  it('a round trip through an older build: its rewrite of the model drops the rows for good, even when it writes the same model again; a change of depth keeps them', () => {
-    const written = withSlots(thread({ mode: 'auto', depth: 'normal' }), ROWS)
-    // An older build's set_depth always keeps the mirror as it is and changes the depth only.
-    expect(slotsOf({ ...written, model: { mode: 'named', model: 'opus ', depth: 'quick' } })).toEqual(ROWS)
+  it('a round trip through an older build: its rewrite of the model drops the rows for good, even when it writes the same model again', () => {
+    const written = withSlots(thread({ mode: 'auto' }), ROWS)
+    expect(slotsOf(written)).toEqual(ROWS)
     // Its use_model or single picker writes a name, trimmed: the rows are stale.
-    expect(slotsOf({ ...written, model: { mode: 'named', model: 'sonnet', depth: 'normal' } })).toEqual(slotsAllOn({ model: 'sonnet' }))
+    expect(slotsOf({ ...written, model: { mode: 'named', model: 'sonnet' } })).toEqual(byName('sonnet'))
     // Then the same model as Talk's again: still its own choice, by name, never the old rows.
-    expect(slotsOf({ ...written, model: { mode: 'named', model: 'opus', depth: 'normal' } })).toEqual(slotsAllOn({ model: 'opus' }))
-    expect(slotsOf({ ...written, model: { mode: 'auto', depth: 'normal' } })).toEqual(UNPICKED_SLOTS)
+    expect(slotsOf({ ...written, model: { mode: 'named', model: 'opus' } })).toEqual(byName('opus'))
+    expect(slotsOf({ ...written, model: { mode: 'auto' } })).toEqual(UNPICKED_SLOTS)
   })
 
   it('rows a later build adds are ignored and kept; a malformed known row is refused, and incomplete rows are not read', () => {
-    const written = withSlots(thread({ mode: 'auto', depth: 'normal' }), ROWS)
+    const written = withSlots(thread({ mode: 'auto' }), ROWS)
     const later = { ...written, slots: { ...ROWS, images: { instanceId: 'pi:x', model: 'img', size: 'big' } } as unknown as BotModelSlots }
     expect(modelSlotsProblem(later.slots)).toBeUndefined()
     expect(slotsOf(later)).toEqual(ROWS)
     // This build writing the rows again keeps the later row.
-    expect((withSlots(later, { ...ROWS, talk: MEDIUM }).slots as unknown as Record<string, unknown>).images).toEqual({ instanceId: 'pi:x', model: 'img', size: 'big' })
+    expect((withSlots(later, { ...ROWS, talk: OTHER }).slots as unknown as Record<string, unknown>).images).toEqual({ instanceId: 'pi:x', model: 'img', size: 'big' })
     // A field a later build adds to a pick is ignored too.
     expect(modelSlotsProblem({ ...ROWS, talk: { ...TALK, speed: 'fast' } })).toBeUndefined()
     expect(modelSlotsProblem({ ...ROWS, talk: { instanceId: 'claude' } })).toMatch(/model/)
-    expect(modelSlotsProblem({ ...ROWS, light: 'opus' })).toBeDefined()
-    expect(slotsOf({ ...written, slots: { talk: TALK } as unknown as BotModelSlots })).toEqual(slotsAllOn({ model: 'opus' }))
+    expect(modelSlotsProblem({ ...ROWS, work: 'opus' })).toBeDefined()
+    expect(slotsOf({ ...written, slots: { talk: TALK } as unknown as BotModelSlots })).toEqual(byName('opus'))
+  })
+
+  it.each([
+    ['Medium work on another model', { talk: TALK, light: OTHER, medium: WORK, hard: OTHER }, { talk: TALK, work: WORK }],
+    ['one model for everything', { talk: TALK, light: TALK, medium: TALK, hard: TALK }, { talk: TALK, work: null }],
+    ['Medium work not picked', { talk: TALK, light: OTHER, medium: null, hard: OTHER }, { talk: TALK, work: null }],
+    ['Talk not picked', { talk: null, light: null, medium: WORK, hard: null }, { talk: WORK, work: null }]
+  ] as const)('rows saved while work had levels: %s', (_name, levels, read) => {
+    const stored = { model: { mode: 'named', model: `${(levels.talk ?? levels.medium)!.model} ` }, slots: { ...levels, image: { instanceId: 'pi:x', model: 'img' } } } as unknown as Pick<BotThreadSpec, 'model' | 'slots'>
+    expect(slotsOf(stored)).toEqual(read)
+    // Written again, the levels are gone and the row beside them stays.
+    expect(withSlots(stored, slotsOf(stored)).slots).toEqual({ ...read, image: { instanceId: 'pi:x', model: 'img' } })
+  })
+
+  it('a method may set Work to none, never Talk', () => {
+    expect(modelRowsProblem({ work: null })).toBeUndefined()
+    expect(modelRowsProblem({ talk: TALK, work: null }, { all: true })).toBeUndefined()
+    expect(modelRowsProblem({ talk: null })).toBeDefined()
+    expect(modelRowsProblem({ work: WORK }, { all: true })).toBeDefined()
+    expect(modelRowsProblem({ medium: WORK })).toBeDefined()
   })
 })
 
@@ -63,8 +81,7 @@ describe('custom slots', () => {
   const IOS = { instanceId: 'codex', model: 'gpt-6', effort: 'high', credential: 'subscription' as const, account: 'acct-1' }
   const DOCS = { instanceId: 'pi:key', model: 'haiku' }
   const IMAGE = { instanceId: 'pi:openrouter', model: 'img' }
-  const rows = withImagePick(withSlots(thread({ mode: 'auto', depth: 'normal' }), ROWS), IMAGE)
-  const routed = (slot: string, level?: 'light' | 'medium' | 'hard') => ({ lane: 'run' as const, trigger: { ...work(level).trigger, slot } as BotActivationTrigger })
+  const rows = withImagePick(withSlots(thread({ mode: 'auto' }), ROWS), IMAGE)
 
   it('a stored slot that is malformed is skipped, and the rest are read', () => {
     const stored = (custom: unknown[]) => ({ ...rows, slots: { ...rows.slots, custom } as unknown as BotModelSlots })
@@ -133,43 +150,42 @@ describe('a pick runs on its own entry or not at all', () => {
   const onSub = { instanceId: 'claude', model: 'acme-big-2', credential: 'subscription' as const, account: 'acct-1' }
   const onKey = { instanceId: 'pi:key', model: 'acme-big-2', credential: 'api_key' as const }
 
-  it('runs a pick on the entry it was picked on, at its own level, else the model\'s default at any depth', async () => {
+  it('runs a pick on the entry it was picked on, at its own reasoning level, else the model\'s default', async () => {
     const chooser = resolver()
-    expect(await chooser.resolve({ botId: 'b', pick: onKey, depth: 'normal', policy })).toEqual({ selection: { instanceId: 'pi:key', model: 'acme-big-2', effort: 'medium' } })
-    expect(await chooser.resolve({ botId: 'b', pick: onKey, depth: 'deep', policy })).toEqual({ selection: { instanceId: 'pi:key', model: 'acme-big-2', effort: 'medium' } })
-    expect(await chooser.resolve({ botId: 'b', pick: { ...onKey, effort: 'high' }, depth: 'quick', policy })).toEqual({ selection: { instanceId: 'pi:key', model: 'acme-big-2', effort: 'high' } })
-    expect(await chooser.resolve({ botId: 'b', pick: onSub, depth: 'normal', policy })).toEqual({ selection: { instanceId: 'claude', model: 'acme-big-2', effort: 'medium' } })
+    expect(await chooser.resolve({ botId: 'b', pick: onKey, policy })).toEqual({ selection: { instanceId: 'pi:key', model: 'acme-big-2', effort: 'medium' } })
+    expect(await chooser.resolve({ botId: 'b', pick: { ...onKey, effort: 'high' }, policy })).toEqual({ selection: { instanceId: 'pi:key', model: 'acme-big-2', effort: 'high' } })
+    expect(await chooser.resolve({ botId: 'b', pick: onSub, policy })).toEqual({ selection: { instanceId: 'claude', model: 'acme-big-2', effort: 'medium' } })
     // A pick saved before it remembered the sign-in has nothing to compare, and runs.
-    expect(await chooser.resolve({ botId: 'b', pick: { instanceId: 'claude', model: 'acme-big-2' }, depth: 'normal', policy })).toMatchObject({ selection: { instanceId: 'claude' } })
+    expect(await chooser.resolve({ botId: 'b', pick: { instanceId: 'claude', model: 'acme-big-2' }, policy })).toMatchObject({ selection: { instanceId: 'claude' } })
   })
 
   it('a pick that can\'t run is a problem with why, never a selection on the other entry', async () => {
     const label = 'Big 2 on Anthropic API'
-    expect(await resolver([SUB, snapshot('pi:key', 'Anthropic API', { enabled: false })]).resolve({ botId: 'b', pick: onKey, depth: 'normal', policy })).toEqual({ problem: 'pick_unavailable', missed: { label, reason: 'off' } })
-    expect(await resolver([SUB, snapshot('pi:key', 'Anthropic API', { auth: { state: 'signed_out' } })]).resolve({ botId: 'b', pick: onKey, depth: 'normal', policy })).toMatchObject({ problem: 'pick_unavailable', missed: { reason: 'signed_out' } })
+    expect(await resolver([SUB, snapshot('pi:key', 'Anthropic API', { enabled: false })]).resolve({ botId: 'b', pick: onKey, policy })).toEqual({ problem: 'pick_unavailable', missed: { label, reason: 'off' } })
+    expect(await resolver([SUB, snapshot('pi:key', 'Anthropic API', { auth: { state: 'signed_out' } })]).resolve({ botId: 'b', pick: onKey, policy })).toMatchObject({ problem: 'pick_unavailable', missed: { reason: 'signed_out' } })
     // The entry is gone: no entry name, and the model's id when its models can't be read either.
-    expect(await resolver([SUB]).resolve({ botId: 'b', pick: onKey, depth: 'normal', policy })).toEqual({ problem: 'pick_unavailable', missed: { label: 'Big 2', reason: 'removed' } })
-    expect(await resolver([SUB], { claude: MODELS.claude! }).resolve({ botId: 'b', pick: onKey, depth: 'normal', policy })).toMatchObject({ missed: { label: 'acme-big-2', reason: 'removed' } })
-    expect(await resolver([SUB, KEY], { ...MODELS, 'pi:key': [model('acme-big-2', 'Big 2', true)] }).resolve({ botId: 'b', pick: onKey, depth: 'normal', policy })).toMatchObject({ missed: { reason: 'model_gone' } })
+    expect(await resolver([SUB]).resolve({ botId: 'b', pick: onKey, policy })).toEqual({ problem: 'pick_unavailable', missed: { label: 'Big 2', reason: 'removed' } })
+    expect(await resolver([SUB], { claude: MODELS.claude! }).resolve({ botId: 'b', pick: onKey, policy })).toMatchObject({ missed: { label: 'acme-big-2', reason: 'removed' } })
+    expect(await resolver([SUB, KEY], { ...MODELS, 'pi:key': [model('acme-big-2', 'Big 2', true)] }).resolve({ botId: 'b', pick: onKey, policy })).toMatchObject({ missed: { reason: 'model_gone' } })
     const refuses: BotRuntimeHold = { canHoldBot: (instanceId) => (instanceId === 'pi:key' ? { ok: false, error: { code: 'policy_unenforceable', message: 'no', missing: ['toolControl'] } } : { ok: true }) }
-    expect(await resolver([SUB, KEY], MODELS, refuses).resolve({ botId: 'b', pick: onKey, depth: 'normal', policy })).toMatchObject({ problem: 'pick_unavailable', missed: { reason: 'cant_hold' } })
+    expect(await resolver([SUB, KEY], MODELS, refuses).resolve({ botId: 'b', pick: onKey, policy })).toMatchObject({ problem: 'pick_unavailable', missed: { reason: 'cant_hold' } })
   })
 
   it('a subscription pick whose entry switched to an API key, or signed in to another account, can\'t run', async () => {
     const switched = snapshot('claude', 'Claude Code', { driver: 'claude', auth: { credential: 'api_key', account: { id: 'acct-1', label: 'API key' } } })
-    expect(await resolver([switched, KEY]).resolve({ botId: 'b', pick: onSub, depth: 'normal', policy })).toEqual({ problem: 'pick_unavailable', missed: { label: 'Big 2 on Claude Code', reason: 'sign_in_changed' } })
+    expect(await resolver([switched, KEY]).resolve({ botId: 'b', pick: onSub, policy })).toEqual({ problem: 'pick_unavailable', missed: { label: 'Big 2 on Claude Code', reason: 'sign_in_changed' } })
     // Removed and added again under the same name: the same id, another account.
     const another = snapshot('claude', 'Claude Code', { driver: 'claude', auth: { credential: 'subscription', account: { id: 'acct-2', label: 'them@example.com' } } })
-    expect(await resolver([another, KEY]).resolve({ botId: 'b', pick: onSub, depth: 'normal', policy })).toMatchObject({ problem: 'pick_unavailable', missed: { reason: 'account_changed' } })
+    expect(await resolver([another, KEY]).resolve({ botId: 'b', pick: onSub, policy })).toMatchObject({ problem: 'pick_unavailable', missed: { reason: 'account_changed' } })
     // An account the entry can't tell now is not a change.
     const unknown = snapshot('claude', 'Claude Code', { driver: 'claude', auth: { credential: 'subscription', account: { id: 'unknown', label: 'me' } } })
-    expect(await resolver([unknown, KEY]).resolve({ botId: 'b', pick: onSub, depth: 'normal', policy })).toMatchObject({ selection: { instanceId: 'claude' } })
+    expect(await resolver([unknown, KEY]).resolve({ botId: 'b', pick: onSub, policy })).toMatchObject({ selection: { instanceId: 'claude' } })
   })
 
   it('a pick at its usage limit waits for its reset, even when the same model is free through a paid API key', async () => {
     const limited = resolver()
     limited.markLimited('claude', '2030-06-01T12:00:00.000Z')
-    expect(await limited.resolve({ botId: 'b', pick: onSub, depth: 'normal', policy })).toEqual({ problem: 'all_limited', until: '2030-06-01T12:00:00.000Z', instanceId: 'claude' })
+    expect(await limited.resolve({ botId: 'b', pick: onSub, policy })).toEqual({ problem: 'all_limited', until: '2030-06-01T12:00:00.000Z', instanceId: 'claude' })
   })
 })
 
@@ -199,7 +215,7 @@ describe('the engine on rows', () => {
   }
 
   it('a continuation checks the pick\'s sign-in again: an entry switched to an API key while the chat waited never runs it', async () => {
-    f.bots.setOwnerSlots(botId, slotsAllOn(SUB_TALK))
+    f.bots.setOwnerSlots(botId, { talk: SUB_TALK, work: null })
     const turn = await chat('Hi', 'm1')
     expect(turn.prepared.selection).toEqual({ instanceId: 'claude:sub', model: 'opus' })
     // The turn ends at the turn cap; meanwhile the entry is switched to an API key.
@@ -212,5 +228,34 @@ describe('the engine on rows', () => {
     // The continuation was never sent.
     expect(f.store.dispatches(turn.activation.id).slice(1).every((dispatch) => dispatch.runId === null && dispatch.startedAt === null)).toBe(true)
     expect(chatOf(f, botId).some((message) => message.error?.text === 'I can\'t use Opus on Claude: it signs in another way now.')).toBe(true)
+  })
+
+  /** A piece of work started from chat turn `from`: what its first turn runs on. */
+  async function workOn(from: string, key: string) {
+    const { workId } = await f.bots.tools.work.start(botId, from, { title: key, brief: 'Look it up.', key })
+    const { payload, prepared } = await start(f, workId)
+    await finish(f, payload, 'completed', { text: 'Done.' })
+    return prepared.selection
+  }
+
+  it('work runs on Talk\'s model until the owner picks one for Work, and again once they take it away', async () => {
+    f.bots.setOwnerSlots(botId, { talk: SUB_TALK, work: null })
+    const turn = await chat('Look these up', 'm1')
+    expect(await workOn(turn.activation.id, 'one')).toEqual({ instanceId: 'claude:sub', model: 'opus' })
+    f.bots.setOwnerSlots(botId, { work: WORK })
+    expect(await workOn(turn.activation.id, 'two')).toEqual(WORK)
+    await f.bots.service.modelSlotsSet(botId, { work: null })
+    expect(await workOn(turn.activation.id, 'three')).toEqual({ instanceId: 'claude:sub', model: 'opus' })
+  })
+
+  it('use_model from now on: Talk alone leaves work where it was, Work alone leaves Talk, and all puts both on the one model', () => {
+    f.bots.setOwnerSlots(botId, { talk: TALK, work: null })
+    expect(f.bots.setModel(botId, 'a', 'always', { pick: OTHER, rows: 'talk' })).toEqual({ changed: true })
+    expect(f.bots.ownerSlots(botId)).toEqual({ talk: OTHER, work: TALK })
+    f.bots.setModel(botId, 'a', 'always', { pick: WORK, rows: 'work' })
+    expect(f.bots.ownerSlots(botId)).toEqual({ talk: OTHER, work: WORK })
+    f.bots.setModel(botId, 'a', 'always', { pick: OTHER })
+    expect(f.bots.ownerSlots(botId)).toEqual({ talk: OTHER, work: null })
+    expect(f.bots.setModel(botId, 'a', 'always', { pick: OTHER })).toEqual({ changed: false })
   })
 })

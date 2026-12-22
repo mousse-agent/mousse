@@ -144,7 +144,6 @@ const COMMANDS_GUIDANCE = [
 const FILES_GUIDANCE = 'Read, list and write files by full path; use them for folders your owner allowed.'
 
 const YOU_GUIDANCE = [
-  "When the owner asks you to think harder or be quicker from now on, use set_depth with always; say \"I'll take more time\" or \"I'll be quicker\" only when its answer says something changed, and otherwise say what it tells you.",
   'In the chat, use use_model only when the owner names a model; you may repeat their words, and if it isn\'t available, say so plainly. In work, you may switch your own run to another model model_list offers with use_model and scope now, when the job needs it.',
   'get_profile reads your whole profile: your name, description and look, the path of your face picture, your models, the devices that reach you, the names of the keys and secrets you were given, and what you may do. Read it when your owner asks about you, and before you say you can\'t reach something of your own, such as your picture.',
   'set_profile changes your name, your description or your look (kind, colour, accessory, eyes, eye colour; only the fields given change), when your owner asks. Your face in the app and your face picture change with it.'
@@ -228,7 +227,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
     guidance: COMMANDS_GUIDANCE
   },
   { id: 'files', line: 'read, list and write files by full path', tools: ['files_read', 'files_list', 'files_write'], guidance: FILES_GUIDANCE },
-  { id: 'you', line: 'your profile (get_profile), how much time you take, your model, your name, description and look', tools: ['get_profile', 'set_depth', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
+  { id: 'you', line: 'your profile (get_profile), your model, your name, description and look', tools: ['get_profile', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
   { id: 'memory', line: 'list or forget memory', tools: ['memory_list', 'memory_forget'], guidance: MEMORY_GUIDANCE },
   { id: 'showing', line: 'applets, pictures and files under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image', 'files_attach'], guidance: SHOWING_GUIDANCE },
   // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
@@ -294,7 +293,7 @@ const COMPACT_GROUP_ADDS: Record<string, { tools?: readonly string[]; line?: str
     // The full profile's power note on commands, which a compact turn's system text shortens to one line.
     guidance: "Commands start in your files folder. Ordinary ones just run; a destructive one (deleting, moving or overwriting outside your folders, force-pushing or resetting Git, system or registry changes, sudo, uninstalling, stopping processes) waits for your owner's OK on a card, and once they allow it you're told to run it again exactly as it was. Never work around a held command. For a job that needs many of them, ask for \"full commands\" (permission_ask with the tool shell_full): every command then runs without asking."
   },
-  you: { tools: ['save_owner_name'], line: 'what to call your owner (save_owner_name), your profile (get_profile), how much time you take, your model, your name, description and look' },
+  you: { tools: ['save_owner_name'], line: 'what to call your owner (save_owner_name), your profile (get_profile), your model, your name, description and look' },
   showing: {
     tools: ['show_card'],
     line: 'cards, applets, pictures and files under your message',
@@ -322,7 +321,7 @@ const COMPACT_INDEX_LINES: Readonly<Record<string, string>> = {
   reminders: 'wake (carry on later), your schedules and reminders',
   commands: 'commands you wait on, what runs now',
   files: 'read, list and write files by full path',
-  you: 'save_owner_name, your profile, depth, model and look',
+  you: 'save_owner_name, your profile, model and look',
   memory: 'list or forget memory',
   showing: 'show_card, applets, pictures, attach files',
   bots: "your owner's other bots",

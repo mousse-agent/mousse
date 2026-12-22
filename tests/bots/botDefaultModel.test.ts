@@ -1,7 +1,7 @@
 /**
  * The default bot model (Settings → Models → Bot model): stored like the title model, Automatic by
  * default, and used by the bots' model choice only while a bot's choice is automatic and the model
- * can run it. Anything else falls back to automatic at the same depth.
+ * can run it. Anything else falls back to automatic.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

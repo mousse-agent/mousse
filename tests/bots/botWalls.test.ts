@@ -72,8 +72,8 @@ const definition = (patch: Partial<BotDefinition> = {}): BotDefinition => ({
   owner: { kind: 'person', id: 'self' },
   placement: { kind: 'this_computer' },
   role: 'You keep the site tidy.',
-  main: { key: 'main', title: 'Main', agent: { instructions: 'Answer briefly.' }, model: { mode: 'auto', depth: 'normal' } },
-  context: [{ key: 'docs', title: 'Docs expert', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto', depth: 'normal' }, narrow: { tools: ['read'] } }],
+  main: { key: 'main', title: 'Main', agent: { instructions: 'Answer briefly.' }, model: { mode: 'auto' } },
+  context: [{ key: 'docs', title: 'Docs expert', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto' }, narrow: { tools: ['read'] } }],
   permissions: manifest(),
   triggers: { manual: true },
   ...patch

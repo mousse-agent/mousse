@@ -72,7 +72,7 @@ const definition = (patch: Partial<BotManifest> = {}): BotDefinition => ({
   owner: { kind: 'person', id: 'self' },
   placement: { kind: 'this_computer' },
   role: 'You keep the site tidy.',
-  main: { key: 'main', title: 'Main', agent: { instructions: 'Answer briefly.' }, model: { mode: 'auto', depth: 'normal' } },
+  main: { key: 'main', title: 'Main', agent: { instructions: 'Answer briefly.' }, model: { mode: 'auto' } },
   context: [],
   permissions: manifest(patch),
   triggers: { manual: true }

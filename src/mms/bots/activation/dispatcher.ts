@@ -155,7 +155,7 @@ export class BotWallAbort extends Error {
 }
 
 /**
- * The abort reason of a dispatch ended to change its model (`set_depth`/`use_model` with scope
+ * The abort reason of a dispatch ended to change its model (`use_model` with scope
  * `now`, Bot Phase 1 §5.6): the wall-abort path with no wall. It continues on the same thread.
  */
 export class BotReloadAbort extends BotWallAbort {

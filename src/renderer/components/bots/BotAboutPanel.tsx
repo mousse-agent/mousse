@@ -293,14 +293,14 @@ function useRunsOn(botId: string, refresh: string) {
   // A pick in the header's model menu reads the rows into the store: Runs on shows them too.
   const shared = useBotsStore((state) => state.modelInfo[botId])
   useEffect(() => { if (shared && !saving.current) setChoices(shared) }, [shared])
-  const save = async (shown: BotShownRows, change: Parameters<typeof client.setSlots>[1]) => {
+  const save = async (rows: Partial<BotShownRows>) => {
     if (!choices) return
     const before = choices
     setError(null)
-    setChoices({ ...choices, slots: shown })
+    setChoices({ ...choices, slots: { ...choices.slots, ...rows } })
     saving.current += 1
     try {
-      await client.setSlots(botId, change)
+      await client.setSlots(botId, rows)
     } catch (cause) {
       setChoices(before)
       setError(errorText(cause))
@@ -351,7 +351,6 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
   useOwnerModels(bot)
   if (!choices) return error ? <p className="bot-about-empty" role="alert">{error}</p> : null
   const name = bot.name
-  const slots = choices.slots
   const blocked = botSetupBlock(bot)
   // Build computer list: for a remote bot, RemoteBots strips other computers from bots.model.get, so combine with
   // the viewing computer's known computers. Single-computer setups have <= 1 entry and hide the row completely.
@@ -378,8 +377,7 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
           name={name}
           providers={choices.providers}
           unavailableProviders={choices.unavailableProviders}
-          slots={slots}
-          borrows
+          slots={choices.slots}
           {...(bot.lives ? { offeredBy: bot.lives.node } : {})}
           {...(choices.named ? { named: choices.named } : {})}
           {...(choices.imageProviders ? {
@@ -391,11 +389,7 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
               onPick: (image) => void state.saveImage(image)
             }
           } : {})}
-          onPick={(rows, picked) => {
-            const changed = Object.fromEntries(rows.map((row) => [row, picked])) as Partial<BotShownRows>
-            void state.save({ ...slots, ...changed }, { slots: changed })
-          }}
-          onOneWork={() => void state.save({ ...slots, light: slots.medium, hard: slots.medium }, { oneWork: true })}
+          onPick={(row, picked) => void state.save({ [row]: picked })}
         />
       </div>
     {computerChoices.computers.length > 1 ? (
