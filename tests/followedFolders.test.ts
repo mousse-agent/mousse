@@ -6,6 +6,7 @@
  * is not possible or stopped, followers are still told to read again.
  */
 import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +18,15 @@ import { FOLDER_WATCH } from '../src/mms/files/folderWatch'
 import { enterFolder } from '../src/mms/git/agentFolders'
 import { getWorkspaceIndexRegistry } from '../src/mms/files/WorkspaceIndexRegistry'
 
+/** Where set, a watch of a whole tree is this one, and a test gives it its events (`treeWatch`). */
+const tree = vi.hoisted(() => ({ watch: undefined as ((folder: string, heard: (event: string, name: string) => void) => unknown) | undefined }))
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>()
+  const watch = (folder: string, options: { recursive?: boolean }, heard: (event: string, name: string | null) => void) =>
+    options.recursive && tree.watch ? tree.watch(folder, heard) : real.watch(folder, options, heard)
+  return { ...real, watch }
+})
+
 let dir: string
 let repo: string
 let folders: Record<string, string>
@@ -24,6 +34,9 @@ let followed: FollowedFolders
 let events: FilesChangedEvent[]
 const timing = { ...FOLDER_WATCH }
 const QUIET = 250
+/** Read once: a test that runs into its time-out must not leave another platform to the tests after it. */
+const platform = process.platform
+const onPlatform = (value: NodeJS.Platform) => Object.defineProperty(process, 'platform', { value })
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' })
 const write = (path: string, text = 'x\n') => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text) }
 
@@ -85,6 +98,8 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  onPlatform(platform)
+  tree.watch = undefined
   followed.dispose()
   await vi.waitFor(() => expect(liveFileWatchers()).toBe(0))
   Object.assign(FOLDER_WATCH, timing)
@@ -216,31 +231,30 @@ it('hears the first fetch of a repository, and a branch folder that was made aga
 })
 
 it('hears nothing of a large install in an ignored folder where one watch covers the whole tree', async () => {
-  const platform = process.platform
-  Object.defineProperty(process, 'platform', { value: 'darwin' })
-  try {
-    write(join(repo, 'dist/a.js'))
-    await followed.follow('window', [{ projectId: 'p', files: true }])
-    await pause(QUIET)
-    expect(await heardOf(() => { for (let n = 0; n < 6_000; n++) writeFileSync(join(repo, `dist/${n}.js`), '') })).toEqual([])
-    expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'y\n'))).toEqual(['p: files'])
-  } finally {
-    Object.defineProperty(process, 'platform', { value: platform })
+  onPlatform('darwin')
+  // The events are given here: on Linux, Node makes up a watch of a tree itself and takes a minute for this many files.
+  const watching = new Map<string, (event: string, name: string) => void>()
+  tree.watch = (folder, heard) => {
+    watching.set(folder, heard)
+    const watcher = new EventEmitter()
+    return Object.assign(watcher, { close: () => { watching.delete(folder); watcher.emit('close') } })
   }
+  write(join(repo, 'dist/a.js'))
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  expect([...watching.keys()]).toEqual([repo])
+  expect(liveFileWatchers()).toBe(1)
+  const heard = watching.get(repo)!
+  expect(await heardOf(() => { for (let n = 0; n < 6_000; n++) heard('rename', join('dist', `${n}.js`)) })).toEqual([])
+  expect(await toldBy(() => heard('change', join('src', 'app.ts')))).toEqual(['p: files'])
 })
 
 it('hears of nested files where one watch covers the whole tree, also after only the top folder was on screen', async () => {
-  const platform = process.platform
-  Object.defineProperty(process, 'platform', { value: 'darwin' })
-  try {
-    const list = { root: repo, paths: ['.'] }
-    await followed.follow('window', [list])
-    await followed.follow('window', [list, { projectId: 'p', files: true }])
-    await pause(QUIET)
-    expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'y\n'))).toEqual(['p: files'])
-  } finally {
-    Object.defineProperty(process, 'platform', { value: platform })
-  }
+  onPlatform('darwin')
+  const list = { root: repo, paths: ['.'] }
+  await followed.follow('window', [list])
+  await followed.follow('window', [list, { projectId: 'p', files: true }])
+  await pause(QUIET)
+  expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'y\n'))).toEqual(['p: files'])
 })
 
 it('looks again for a folder that could not be found at first when it is named again', async () => {
