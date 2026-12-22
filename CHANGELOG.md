@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - While an agent works in a folder, the Git buttons that would change it are now off and say why. Push and Fetch keep working, and Push always sends the branch you asked for.
+- A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
+- Files you edit before you send a message now always stay as you left them when you undo that message.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.

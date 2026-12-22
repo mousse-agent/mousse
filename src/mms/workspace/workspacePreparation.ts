@@ -123,6 +123,26 @@ export async function settledPreparation(threadDirectory: string, signal?: Abort
   return { waitedMs: Math.round(performance.now() - began) }
 }
 
+/** Who waits for a turn to finish making or bringing back a thread's worktree ({@link onWorkspaceSettled}). */
+const settling = new Map<string, Set<() => void>>()
+
+/**
+ * Calls `listener` each time a turn is done making, claiming or bringing back the thread's worktree, whether that worked
+ * or not, until the returned function is called. The turn keeps the thread's lease after it, so a terminal opened
+ * meanwhile waits for this and not for the lease.
+ */
+export function onWorkspaceSettled(threadDirectory: string, listener: () => void): () => void {
+  const key = keyOf(threadDirectory)
+  const listeners = settling.get(key) ?? new Set()
+  settling.set(key, listeners.add(listener))
+  return () => { if (listeners.delete(listener) && !listeners.size && settling.get(key) === listeners) settling.delete(key) }
+}
+
+/** Tells {@link onWorkspaceSettled}'s listeners; `WorkspaceResolver` calls it when it has the folder a turn runs in. */
+export function workspaceSettled(threadDirectory: string): void {
+  for (const listener of [...settling.get(keyOf(threadDirectory)) ?? []]) listener()
+}
+
 /**
  * Removes the thread's prepared worktree that no message claimed, when it is untouched (`releasePrepared`), after any
  * preparation of it ends. 'busy' when something else holds the thread.
