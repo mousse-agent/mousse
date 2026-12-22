@@ -74,9 +74,7 @@ import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGui
 import { NativeBrowserHost } from '../src/main/browser/NativeBrowserHost'
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
-import { readThreadEditorFile, writeThreadEditorFile } from '../src/main/mms/guiDaemonCompatibility'
 import { ThreadRouter } from '../src/mms/bridge/routed/ThreadRouter'
-import { FILE_WORKSPACE_BINDING_CAPABILITY } from '../src/mms/protocol/types'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
 import { localOnlyRefusal, type LocalOnlyRefusal } from '../src/shared/bridge/computerErrors'
 import { qualifyId } from '../src/shared/threadRef'
@@ -302,7 +300,6 @@ const request = async (method: string, params?: unknown): Promise<unknown> => {
     throw error
   }
 }
-const editorClient = { hello: { capabilities: [FILE_WORKSPACE_BINDING_CAPABILITY] }, request } as never
 const bus = new EventEmitter()
 /** The profile the window is bound to now; a test switches it. */
 let windowBinding: { profileId: string; epoch: number } | null = { profileId: 'profile', epoch: 1 }
@@ -315,8 +312,6 @@ const guiMms = inert({
   getWindowBindingForSender: () => windowBinding,
   getWindowBinding: () => ({ profileId: 'profile', epoch: 1 }),
   getBaseBinding: () => ({ profileId: 'profile', epoch: 1 }),
-  readThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => readThreadEditorFile(editorClient, params, expectedRoot),
-  writeThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => writeThreadEditorFile(editorClient, params, expectedRoot),
   snapshotThread: (threadId: string) => request('thread.snapshot', { threadId })
 })
 

@@ -32,7 +32,7 @@ const activity = (patch: Partial<DeviceActivity> = {}): DeviceActivity => ({
   refused: 0,
   entries: [
     { at: NOW - 5 * 60_000, method: 'git.push', kind: 'change', outcome: 'ok', thread: { id: 'thread-1', name: 'Fix the build' } },
-    { at: NOW - 3_600_000, method: 'files.write', kind: 'refused', outcome: 'thread_not_found', thread: { id: 'gone', name: null } },
+    { at: NOW - 3_600_000, method: 'files.save', kind: 'refused', outcome: 'thread_not_found', thread: { id: 'gone', name: null } },
     { at: NOW - 2 * 3_600_000, method: 'projects.open', kind: 'change', outcome: 'ok', project: { name: 'docs-site' } },
     { at: NOW - 3 * 3_600_000, method: 'pty.first_open', kind: 'change', outcome: 'first_terminal', thread: { id: 'thread-1', name: 'Fix the build' } }
   ],

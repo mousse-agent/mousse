@@ -231,10 +231,11 @@ describe('what another computer may not change', () => {
     linkSync(join(root, 'a.txt'), join(root, 'b.txt'))
     const files = new FileService()
     await ready(guard, root, 'b.txt')
-    await expect(files.writeFile(root, 'b.txt', 'changed\n', guard)).rejects.toEqual(refusal('path_protected'))
+    const { revision } = await files.readFileDetails(root, 'b.txt', guard)
+    await expect(files.saveFile(root, 'b.txt', 'changed\n', revision, guard)).rejects.toEqual(refusal('path_protected'))
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('one\n')
     unlinkSync(join(root, 'b.txt'))
-    await files.writeFile(root, 'a.txt', 'changed\n', guard)
+    await files.saveFile(root, 'a.txt', 'changed\n', revision, guard)
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('changed\n')
   })
 })
@@ -465,21 +466,20 @@ describe('a path compared with the folder it is in', () => {
 describe('a file written for another computer', () => {
   const files = new FileService()
 
-  it('is created, replaced and counted like a local save', async () => {
+  it('is replaced whole and counted like a local save', async () => {
     const { root } = scratch()
-    await ready(guard, root, 'new.txt')
-    expect(await files.writeFile(root, 'new.txt', 'a\nb\n', guard)).toBeGreaterThan(0)
-    expect(readFileSync(join(root, 'new.txt'), 'utf8')).toBe('a\nb\n')
-    // The lines counted are the same as a window's save of the same change.
-    const local = new FileService()
     writeFileSync(join(root, 'twin.txt'), 'one\n')
-    expect(await files.writeFile(root, 'a.txt', 'one\ntwo\n', guard)).toBe(await local.writeFile(root, 'twin.txt', 'one\ntwo\n'))
+    await ready(guard, root, 'a.txt')
+    const { revision } = await files.readFileDetails(root, 'a.txt', guard)
+    const saved = await files.saveFile(root, 'a.txt', 'one\ntwo\n', revision, guard)
+    // The lines counted are the same as a window's save of the same change.
+    expect(saved).toEqual(await files.saveFile(root, 'twin.txt', 'one\ntwo\n', revision))
     // A shorter file replaces the longer one completely.
-    await files.writeFile(root, 'a.txt', 'x', guard)
+    const short = await files.saveFile(root, 'a.txt', 'x', saved.revision, guard)
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe('x')
     // A multi-byte file is written whole.
     const text = '\u00e9\u4e2d\u6587\ud83d\ude00\n'.repeat(1000)
-    await files.writeFile(root, 'a.txt', text, guard)
+    await files.saveFile(root, 'a.txt', text, short.revision, guard)
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe(text)
   })
 
@@ -492,20 +492,14 @@ describe('a file written for another computer', () => {
       contained: true,
       resolve: () => ({ absolute: join(root, 'swapped'), relative: 'swapped' })
     }
-    await expect(files.writeFile(root, 'swapped', 'overwritten\n', outrun)).rejects.toMatchObject({
+    const { revision } = await files.readFileDetails(outside, 'secret.txt', guard)
+    await expect(files.saveFile(root, 'swapped', 'overwritten\n', revision, outrun)).rejects.toMatchObject({
       name: 'PathContainmentError'
     })
     expect(readFileSync(victim, 'utf8')).toBe('secret\n')
-    // A name taken by a link between the check and the creation is not followed either, and nothing is left behind.
-    const gone = join(outside, 'never-created.txt')
-    if (fileLink(gone, join(root, 'fresh'))) {
-      const fresh: PathGuard = { contained: true, resolve: () => ({ absolute: join(root, 'fresh'), relative: 'fresh' }) }
-      await expect(files.writeFile(root, 'fresh', 'x', fresh)).rejects.toBeTruthy()
-      expect(existsSync(gone)).toBe(false)
-    }
   })
 
-  it('reads and lists through the real path, and stats a file by its real name', async () => {
+  it('reads and lists through the real path', async () => {
     const { root, outside } = scratch()
     mkdirSync(join(root, 'real'))
     writeFileSync(join(root, 'real', 'x.txt'), 'x')
@@ -513,10 +507,8 @@ describe('a file written for another computer', () => {
     folderLink(outside, join(root, 'out'))
     expect((await files.listDir(root, 'alias', guard)).map((entry) => entry.path)).toEqual(['real/x.txt'])
     expect(await files.readFile(root, 'alias/x.txt', guard)).toBe('x')
-    expect(await files.stat(root, 'alias/x.txt', guard)).toMatchObject({ path: 'real/x.txt', kind: 'file' })
     await expect(files.readFile(root, 'out/secret.txt', guard)).rejects.toMatchObject({ code: 'path_outside_folder' })
     await expect(files.listDir(root, 'out', guard)).rejects.toMatchObject({ code: 'path_outside_folder' })
-    await expect(files.stat(root, 'out', guard)).rejects.toMatchObject({ code: 'path_outside_folder' })
     writeFileSync(join(outside, 'pic.png'), 'png')
     await expect(files.readAsset(root, 'out/pic.png', guard)).rejects.toMatchObject({ code: 'path_outside_folder' })
     await expect(files.readAssetRange(root, 'out/pic.png', 0, 10, guard)).rejects.toMatchObject({ code: 'path_outside_folder' })
