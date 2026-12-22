@@ -20,10 +20,11 @@ import type { EngineCaller } from '../net/contracts'
 import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
-import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
+import { MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
 import { approvedHints, loopbackClass, offersRelay, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
 import {
+  accountReservation,
   computerReservation,
   isServingState,
   type EngineLink,
@@ -75,7 +76,7 @@ export interface PairingPort {
   /** Ends only what this computer serves to `node` (its sessions here, their work); its own clients stay. */
   endServing?(node: NodeId): void
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
-  /** `returning`: an automatic computer paired here before, whose bots stay Off if they were. */
+  /** `returning`: an automatic computer paired here before, which stays blocked with its settings, or at bots Off, if it was. */
   applyAccess?(node: NodeId, access: AccessPresetFields, returning?: boolean): void
   /** Whether `endpoint` holds a grant from this computer's Mousse ID account (the helper never removes one here). */
   fromAccount?(endpoint: string): boolean

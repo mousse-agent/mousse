@@ -7,7 +7,9 @@ import { newId, type NodeId } from '../../src/shared/net'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { SqliteNodePolicy } from '../../src/mms/net/store/nodePolicy'
 import { EnginePairing } from '../../src/mms/netEngine/pairing'
-import { EnginePeerStore } from '../../src/mms/netEngine/store'
+import { EnginePeerStore, accountReservation } from '../../src/mms/netEngine/store'
+import type { AccountPort } from '../../src/mms/netEngine/account'
+import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
 
@@ -47,13 +49,14 @@ describe('access under a Plus account grant', () => {
     }
     const reaches = (node: NodeId) => [out, kept].map((bot) => owner.mms.botReach!.canReach(bot, node))
     const policy = (node: NodeId) => owner.mms.net.runtime().policy.get(node)
-    return { owner, laptop, out, kept, link, reaches, policy }
+    const saved = (node: NodeId) => owner.mms.net.runtime().policy.saved(node)
+    return { saved, owner, laptop, out, kept, link, reaches, policy }
   }
 
   it('a computer left out of a bot stays out when its account binding changes; at bots Off, or blocked, it stays that too', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
-    const { owner, kept, link, reaches, policy } = await linked(fabric, 'rebound')
+    const { owner, kept, link, reaches, policy, saved } = await linked(fabric, 'rebound')
     const first = await link(9320, 'a')
     expect(reaches(first)).toEqual([true, true])
     await owner.dispatch('bots.forDevice.set', { node: first, botIds: [kept] }, true)
@@ -67,9 +70,18 @@ describe('access under a Plus account grant', () => {
     expect(policy(third)).toMatchObject({ bots: 'off', blocked: false, maxPermissionMode: 'accept_edits' })
     expect(reaches(third)).toEqual([false, false])
 
+    // Blocked, it comes back blocked: it gets nothing, and the end of the block gives back the settings it had.
+    const custom = { bots: 'full', maxPermissionMode: 'full', terminal: true, editor: false, agentReach: 'all', work: true }
+    await owner.dispatch('bridge.policy', { node: third, ...custom }, true)
     await owner.dispatch('bridge.policy', { node: third, blocked: true }, true)
     const fourth = await link(9323, 'd')
-    expect(policy(fourth)).toMatchObject({ bots: 'off', blocked: true })
+    expect(owner.mms.net.runtime().policy.isBlocked(fourth)).toBe(true)
+    expect(policy(fourth)).toMatchObject({ blocked: true, bots: 'off', maxPermissionMode: 'ask', terminal: false, agentReach: 'none', work: false })
+    expect(reaches(fourth)).toEqual([false, false])
+    expect(saved(fourth)).toMatchObject({ ...custom, blocked: true })
+    await owner.dispatch('bridge.policy', { node: fourth, blocked: false }, true)
+    expect(policy(fourth)).toMatchObject({ ...custom, blocked: false })
+    expect(reaches(fourth)).toEqual([false, true])
   }, 120_000)
 
   it('turning automatic computers off disconnects every one, and one left out of a bot is still left out once they are back', async ({ onTestFinished }) => {
@@ -167,9 +179,10 @@ describe('access under a Plus account grant', () => {
     await eventually(() => expect(rowFor(owner, caller)?.computerBinding).toBe('c'.repeat(64)))
     const returning = rowFor(owner, caller)!.localId
     expect(returning).not.toBe(next)
-    expect(policy(returning)).toMatchObject({ blocked: true, bots: 'off', maxPermissionMode: 'accept_edits' })
+    expect(engine.isEngine(returning) && owner.mms.net.runtime().policy.isBlocked(returning)).toBe(true)
+    expect(policy(returning)).toMatchObject({ blocked: true, bots: 'off', work: false })
     await owner.dispatch('bridge.policy', { node: returning, blocked: false }, true)
-    expect(policy(returning).blocked).toBe(false)
+    expect(policy(returning)).toMatchObject({ blocked: false, bots: 'use', maxPermissionMode: 'accept_edits', work: true })
   }, 120_000)
 
   /**
@@ -186,6 +199,35 @@ describe('access under a Plus account grant', () => {
     fabric.network.grant(owner.endpoint, phone.endpoint, grant, held.role)
     return { owner, phone, ownerOnCaller }
   }
+
+  it('a phone turned off here that signs out and is allowed again on another computer stays off with its settings; Allow here lets it in', async ({ onTestFinished }) => {
+    const fabric = new Fabric()
+    onTestFinished(() => fabric.close())
+    const owner = await computer('phone-back-owner', fabric)
+    const { peers, rt } = (owner.mms.netEngine as unknown as { started: { peers: EnginePeerStore; rt: { policy: SqliteNodePolicy } } }).started
+    const endpoint = '6'.repeat(64)
+    const plus = (owner.mms.netEngine as unknown as { plus: { account: { port: AccountPort } } }).plus
+    const port = plus.account.port
+    const comes = (grant: string) => {
+      const localId = peers.reserved(accountReservation(endpoint))
+      peers.add({ endpoint, fingerprint: 'fp', grant, name: 'Phone', state: 'connected', source: 'account', deviceKind: 'phone', pairedAt: 1 }, accountReservation(endpoint))
+      expect(peers.byEndpoint(endpoint)!.localId).toBe(localId)
+      return localId!
+    }
+    port.saveLevel(endpoint, { ...accessPreset('full').fields })
+    const first = comes('9401')
+    await owner.mms.netEngine.setPolicy(first, { blocked: true }).catch(() => undefined)
+    peers.prune(first)
+    port.saveLevel(endpoint, { ...accessPreset('work').fields }, true)
+    const second = comes('9402')
+    expect(rt.policy.isBlocked(second)).toBe(true)
+    expect(rt.policy.saved(second)).toMatchObject({ ...accessPreset('full').fields, blocked: true })
+    peers.prune(second)
+    port.saveLevel(endpoint, { ...accessPreset('work').fields })
+    const third = comes('9403')
+    expect(rt.policy.isBlocked(third)).toBe(false)
+    expect(rt.policy.get(third)).toMatchObject({ ...accessPreset('work').fields, blocked: false })
+  }, 120_000)
 
   it('serves a connection after the account projects its explicit grant', async () => {
     const { owner, phone, ownerOnCaller } = await letInAgain('next-conn', 9301)

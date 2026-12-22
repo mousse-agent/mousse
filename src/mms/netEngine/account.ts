@@ -31,9 +31,6 @@ const NOTICES_KEPT = 20
 /** The request id of an account phone's approval (`account-<identity>-<endpoint>`). */
 export const ACCOUNT_REQUEST_PREFIX = 'account-'
 
-/** The key the level picked for the phone `identity` is kept under until its row exists. */
-export const accountReservation = (identity: string): string => `account:${identity}`
-
 /** What Remove on an account phone reads as (the helper answers `managed_by_account`). */
 export const MANAGED_BY_ACCOUNT_TEXT =
   'This phone is on your Mousse ID account. Remove it from your account in the dashboard.'
@@ -74,8 +71,11 @@ export const presetOfRole = (role: unknown): 'view' | 'work' | 'full' => levelOf
 export interface AccountPort {
   /** The grant role a level gives. */
   role(access: AccessPresetFields | undefined): string
-  /** Saves the level picked for the phone `identity` before it is let in, under the id its row will take. */
-  saveLevel(identity: string, access: AccessPresetFields): void
+  /**
+   * Saves the level picked for the phone `identity` before it is let in, under the id its row will take. An Allow here
+   * ends a block kept for it; one on another computer of the account (`elsewhere`) leaves it blocked as it was.
+   */
+  saveLevel(identity: string, access: AccessPresetFields, elsewhere?: boolean): void
   reset?(identity: string): void
   /** This computer's name, as the account's other computers and phones show it (`account.label`). */
   label?(): string
@@ -478,7 +478,7 @@ export class EngineAccount {
     const request = event.request as string
     const identity = card?.identity || identityOfRequest(request)
     if (!identity) return
-    if (typeof event.role === 'string') this.port?.saveLevel(identity, { ...accessPreset(presetOfRole(event.role)).fields })
+    if (typeof event.role === 'string') this.port?.saveLevel(identity, { ...accessPreset(presetOfRole(event.role)).fields }, true)
     const by = this.computers.find((computer) => computer.endpoint === event.by)?.label
     this.addNotice({
       id: `allowed-${request}`,

@@ -11,6 +11,8 @@ import { newEnrollment } from './computerProof'
 /** Account reservations survive startup until the helper verifies the same membership again. */
 /** What stays of an automatic computer between two of its pairings: by its identity, or by its binding in an earlier build. */
 export const computerReservation = (of: string): string => `account:computer:${of}`
+/** The key the level picked for the phone `identity`, or its block, is kept under until its row exists. */
+export const accountReservation = (identity: string): string => `account:${identity}`
 
 /**
  * Where a pairing is in its life. Only the serving states may call, be served or be read from disk. The `ssh_*`
@@ -356,6 +358,9 @@ export class DeviceRegistry {
       .all(key) as Array<{ local_id: NodeId }>
     return rows.map((row) => row.local_id)
   }
+
+  /** Called once a policy kept for a device moved to another id (`prune`). */
+  policyMoved?: () => void
 
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
@@ -890,14 +895,19 @@ export class DeviceRegistry {
   prune(localId: NodeId): void {
     this.db.transaction(() => {
       this.db.charge(16)
-      // Opt-out, a changed binding and loss of a grant retire the link, not the owner's Block or bots Off. Move only such
-      // a policy to a fresh id in this transaction, kept for the computer itself. The next grant resets all other access
-      // fields but leaves the denial in place.
+      // Opt-out, a changed binding, signing out and loss of a grant retire the link, not the owner's Block, nor a
+      // computer's bots Off. Move only such a policy to a fresh id in this transaction, kept for the device itself: back
+      // through the account it is still blocked, with the settings it had. A computer at bots Off alone starts over in
+      // every other field.
       const row = this.get(localId)
-      if (row?.computerBinding && this.db.database.prepare("SELECT 1 FROM net_node_policy WHERE node=? AND (blocked=1 OR bots='off')").get(localId)) {
-        const pending = this.pendingAccess(computerReservation(row.endpoint))
-        this.db.charge(1)
+      const key = row?.computerBinding ? computerReservation(row.endpoint) : row?.source === 'account' ? accountReservation(row.endpoint) : undefined
+      const kept = key && this.db.database.prepare('SELECT blocked,bots FROM net_node_policy WHERE node=?').get(localId)
+      if (key && kept && (Number(kept.blocked) === 1 || (row!.computerBinding && kept.bots === 'off'))) {
+        const pending = this.pendingAccess(key)
+        this.db.charge(2)
+        this.db.database.prepare('DELETE FROM net_node_policy WHERE node=?').run(pending)
         this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
+        this.db.afterCommit(() => this.policyMoved?.())
       }
       this.dropRows(localId)
       this.db.database
