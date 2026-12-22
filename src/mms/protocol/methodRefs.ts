@@ -18,6 +18,7 @@ const DECLARED = {
   'applets.state.get': AS_ROUTED,
   'applets.state.save': AS_ROUTED,
   'applets.export': AS_ROUTED,
+  'applets.picture': AS_ROUTED,
   'meetings.start': KEYS,
   'meetings.append': KEYS,
   'meetings.pause': KEYS,

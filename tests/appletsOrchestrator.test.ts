@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -73,15 +73,27 @@ it('keeps interrupted native responses inert even when the complete fence was st
 
 it('admits visible assistant references and denies user-crafted, hidden, cross-thread and cross-profile references', async () => {
   const { main, thread } = await fixture()
+  const chart = 'https://pictures.example/chart.png'
+  const shown = { ...source, html: `<main>Costs</main><img src="${chart}"><a href="https://pictures.example/unsubscribe">Stop</a>` }
   vi.spyOn(main.claudeSubscription, 'chat').mockImplementation(async (input) => {
-    input.onText(fence(source))
-    return fence(source)
+    input.onText(fence(shown))
+    return fence(shown)
   })
   await main.orchestrator.send({ content: 'Illustrate costs', mode: 'agent' }, false, {
     threadId: thread.id
   })
   const ref = reference(main, thread.id)
   const params = { threadId: thread.id, appletId: ref.appletId, revisionId: ref.revisionId }
+  // Its pictures from the web: only an address its own source shows as one is ever fetched.
+  const file = join(main.homeDir, 'chart.png')
+  writeFileSync(file, 'picture bytes')
+  const fetched = vi.spyOn(main.webPictures, 'get').mockResolvedValue({ path: file, size: 13, mimeType: 'image/png' })
+  expect(await request(main, 'applets.picture', { ...params, src: chart, offset: 8, length: 5 })).toEqual({
+    mimeType: 'image/png', size: 13, offset: 8, data: Buffer.from('bytes').toString('base64')
+  })
+  for (const src of ['https://pictures.example/unsubscribe', `${chart}?typed=secret`, 'https://evil.example/x.png'])
+    await expect(request(main, 'applets.picture', { ...params, src })).rejects.toThrow('no such picture')
+  expect(fetched.mock.calls).toEqual([[{ kind: 'thread', id: thread.id }, chart]])
   expect(await request(main, 'applets.state.save', { ...params, state: { slider: 25 } })).toEqual({
     saved: true
   })
@@ -122,13 +134,15 @@ it('admits visible assistant references and denies user-crafted, hidden, cross-t
     'applets.get',
     'applets.state.get',
     'applets.state.save',
-    'applets.export'
+    'applets.export',
+    'applets.picture'
   ]) {
     await expect(
       request(main, method, {
         ...params,
         ...(method === 'applets.state.save' ? { state: {} } : {}),
-        ...(method === 'applets.export' ? { format: 'html' } : {})
+        ...(method === 'applets.export' ? { format: 'html' } : {}),
+        ...(method === 'applets.picture' ? { src: chart } : {})
       })
     ).rejects.toThrow('not available')
   }
