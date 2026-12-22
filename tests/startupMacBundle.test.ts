@@ -2,7 +2,8 @@
  * The macOS login agent names the app bundle it runs from (`AssociatedBundleIdentifiers`), so macOS credits Mousse,
  * not the launcher script or the network helper, for it and for the prompts its processes cause (Apple TN3179).
  */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -365,6 +366,56 @@ describe('a registered LaunchAgent that launchd will not start', () => {
       ok: false,
       detail: kickError.stderr
     })
+  })
+})
+
+describe('reloading the LaunchAgent while its old job is still ending', () => {
+  // As on macOS 15: `bootout` returns first, and until the old job has ended `bootstrap` fails and loads nothing.
+  const ioError = 'Bootstrap failed: 5: Input/output error'
+
+  it('the service reloading itself repeats bootstrap until the job loads', async () => {
+    if (process.platform === 'win32') return
+    const { home } = bundle(INFO)
+    const log = join(home, 'calls')
+    const fake = join(home, 'launchctl')
+    writeFileSync(fake, `#!/bin/sh\necho "$1" >> "${log}"\n[ "$1" = bootstrap ] || exit 0\n[ "$(grep -c bootstrap "${log}")" -ge 3 ] || { echo "${ioError}" >&2; exit 5; }\n`)
+    chmodSync(fake, 0o755)
+    const { reloadLaunchAgent: reload } = await vi.importActual<typeof import('../src/mms/startup/macos')>('../src/mms/startup/macos')
+    let ended: Promise<number | null> | undefined
+    const start = ((cmd: string, args: string[], options: object) => {
+      const child = spawn(cmd, args, { ...options, env: { ...process.env, PATH: `${home}:${process.env.PATH}` } })
+      ended = new Promise((resolve) => child.on('exit', resolve))
+      return child
+    }) as unknown as typeof spawn
+    expect(reload(home, 501, start)).toBe(true)
+    expect(await ended).toBe(0)
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['bootout', 'bootstrap', 'bootstrap', 'bootstrap'])
+  })
+
+  it('the app reloading an old shim job repeats bootstrap, and never kickstarts the job that is ending', async () => {
+    const shim = { code: 0, stdout: 'gui/501/com.ryspa.mousse.mms = {\n\tprogram = /Applications/Mousse.app/Contents/Resources/mousse-cli\n}\n', stderr: '' }
+    const gone = { code: 113, stdout: '', stderr: 'Could not find service' }
+    // Loaded, then still ending, then gone.
+    const prints = [shim, shim, gone]
+    const calls: string[] = []
+    const run = async (_cmd: string, args: string[]) => {
+      calls.push(args[0]!)
+      if (args[0] === 'print') return prints.shift() ?? gone
+      if (args[0] === 'bootstrap') return calls.filter((call) => call === 'bootstrap').length < 3 ? { code: 5, stdout: '', stderr: ioError } : { code: 0, stdout: '', stderr: '' }
+      return { code: 0, stdout: '', stderr: '' }
+    }
+    expect(await startMacosLaunchdService(run, 501, '/Users/alice')).toEqual({ ok: true })
+    expect(calls).toEqual(['print', 'bootout', 'bootstrap', 'print', 'bootstrap', 'print', 'bootstrap'])
+  })
+
+  it('the app gives up with the bootstrap error when the job never loads', async () => {
+    const shim = { code: 0, stdout: 'program = /Applications/Mousse.app/Contents/Resources/mousse-cli', stderr: '' }
+    let prints = 0
+    const run = async (_cmd: string, args: string[]) => {
+      if (args[0] === 'print') return prints++ === 0 ? shim : { code: 113, stdout: '', stderr: 'Could not find service' }
+      return args[0] === 'bootstrap' ? { code: 5, stdout: '', stderr: ioError } : { code: 0, stdout: '', stderr: '' }
+    }
+    expect(await startMacosLaunchdService(run, 501, '/Users/alice', 150)).toEqual({ ok: false, detail: ioError })
   })
 })
 

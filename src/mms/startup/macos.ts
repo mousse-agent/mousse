@@ -186,6 +186,11 @@ export function launchdAgentRunsHome(
   return path.posix.resolve(unescapeXml(raw)) === path.posix.resolve(homeDir)
 }
 
+/**
+ * How long a reload repeats `bootstrap`. `bootout` returns before the old job has ended, and until then `bootstrap`
+ * fails with "5: Input/output error" and loads nothing. The job was gone within half a second on macOS 15.
+ */
+const RELOAD_RETRY_MS = 10_000
 const ALREADY_LOADED_ERROR = /already loaded|already exists|EALREADY/iu
 const SHIM_PROGRAM = /^\s*program = .*\/Contents\/Resources\/mousse-cli$/mu
 const DISABLED_ENTRY = new RegExp(`"${MACOS_LABEL.replace(/\./g, '\\.')}"\\s*=>\\s*(?:disabled|true)\\b`, 'iu')
@@ -220,7 +225,8 @@ export async function launchdJobUsesShim(
  * service runs instead of the app spawning a second copy that fights launchd for `mms.owner.json`.
  *
  * - If launchd still holds a cached job pointing at the old `Contents/Resources/mousse-cli` shim (for example after a
- *   detached start upgraded the plist on disk), reloads the job with `bootout` + `bootstrap`.
+ *   detached start upgraded the plist on disk), reloads the job with `bootout` + `bootstrap`, repeating `bootstrap`
+ *   while the old job is still ending.
  * - If the job is not loaded and `launchctl print-disabled` marks it disabled, returns `{ ok: false, disabled: true }`
  *   so manual launch falls through to the app's own daemon instead of failing.
  * - Otherwise tries `kickstart` first; if the job is not loaded yet, falls back to `bootstrap` (which starts it
@@ -233,7 +239,8 @@ export async function launchdJobUsesShim(
 export async function startMacosLaunchdService(
   run: typeof runCommand = runCommand,
   uid: number = os.userInfo().uid,
-  userHome: string = os.homedir()
+  userHome: string = os.homedir(),
+  reloadRetryMs: number = RELOAD_RETRY_MS
 ): Promise<{ ok: boolean; disabled?: boolean; detail?: string }> {
   try {
     const domain = getGuiDomain(uid)
@@ -242,14 +249,24 @@ export async function startMacosLaunchdService(
     const printed = await run('launchctl', ['print', target]).catch(() => undefined)
     if (printed?.code === 0 && launchdPrintUsesShim(printed.stdout)) {
       await run('launchctl', ['bootout', target]).catch(() => undefined)
-      const reloaded = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
-      if (reloaded.code === 0) return { ok: true }
-      if (ALREADY_LOADED_ERROR.test(`${reloaded.stderr}\n${reloaded.stdout}`)) return kickstartLoaded(run, target)
-      const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
-      if (recheck?.code === 0) return kickstartLoaded(run, target)
-      return {
-        ok: false,
-        detail: reloaded.stderr.trim() || `reload bootstrap exit ${reloaded.code}`
+      const retryUntil = Date.now() + reloadRetryMs
+      for (;;) {
+        const reloaded = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
+        if (reloaded.code === 0) return { ok: true }
+        if (ALREADY_LOADED_ERROR.test(`${reloaded.stderr}\n${reloaded.stdout}`)) return kickstartLoaded(run, target)
+        const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
+        const loaded = recheck?.code === 0
+        // The old job is still ending, or has just gone: a kickstart now would succeed and start nothing.
+        const ending = !loaded || launchdPrintUsesShim(recheck.stdout)
+        if (ending && Date.now() < retryUntil) {
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          continue
+        }
+        if (loaded) return kickstartLoaded(run, target)
+        return {
+          ok: false,
+          detail: reloaded.stderr.trim() || `reload bootstrap exit ${reloaded.code}`
+        }
       }
     }
     if (printed?.code !== 0) {
@@ -342,7 +359,8 @@ export async function tieLaunchAgentToBundle(
 /**
  * Loads the login agent again from its plist, from a process of its own (its own session, so the agent's end does not
  * take it along): `bootout` ends the agent's running service, this one included, and `bootstrap` starts it from the
- * file as it is now. Returns once that process started; false when it could not.
+ * file as it is now, repeated while the old job is still ending (`RELOAD_RETRY_MS`): tried once, it fails and no
+ * service runs until the app opens. Returns once that process started; false when it could not.
  */
 export function reloadLaunchAgent(
   userHome: string = os.homedir(),
@@ -355,11 +373,13 @@ export function reloadLaunchAgent(
       '/bin/sh',
       [
         '-c',
-        'launchctl bootout "$1" >/dev/null 2>&1; launchctl bootstrap "$2" "$3"',
+        'launchctl bootout "$1" >/dev/null 2>&1; n=0; ' +
+          'until launchctl bootstrap "$2" "$3"; do n=$((n+1)); [ "$n" -ge "$4" ] && exit 1; sleep 0.1; done',
         'sh',
         `${getGuiDomain(uid)}/${MACOS_LABEL}`,
         getGuiDomain(uid),
-        plistPath
+        plistPath,
+        String(RELOAD_RETRY_MS / 100)
       ],
       // eslint-disable-next-line mousse/no-console-window -- The macOS service runs launchctl in a session that can outlive it.
       { detached: true, stdio: 'ignore' }
