@@ -158,11 +158,9 @@ export function createGroupOutbox(
         const expired = () => Date.now() - message.since >= GIVE_UP_MS
         if (!held && !missing.has(channel) && port.online() && !(message.waited && expired())) {
           change(channel, id, { maybe: true })
+          const started = Date.now()
           try {
-            const started = Date.now()
             const receipt = await attempt(input)
-            // No answer takes this long: the computer slept meanwhile.
-            if (Date.now() - started >= 2 * GIVE_UP_MS) waitedAll(channel)
             if (!find(channel, id)) continue
             if (
               receipt.clientMessageId === id &&
@@ -175,6 +173,9 @@ export function createGroupOutbox(
             }
           } catch (error) {
             code = (error as { code?: string } | null)?.code
+          } finally {
+            // However it ended, no attempt takes this long: the computer slept meanwhile.
+            if (Date.now() - started >= 2 * GIVE_UP_MS) waitedAll(channel)
           }
           if (!find(channel, id)) continue
           if (NOT_TAKEN.has(code) || !TRANSIENT.has(code)) change(channel, id, { maybe })

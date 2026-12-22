@@ -202,6 +202,27 @@ it.each(['a retry pause', 'an attempt'])('sends nothing late that was written du
   expect(send).toHaveBeenCalledTimes(1)
 })
 
+it.each([
+  ...['offline', 'timeout', 'unavailable', 'access_denied', 'something_else'].flatMap((code) => [[code, 'before'], [code, 'during']]),
+  ['an interruption', 'before'],
+  ['an interruption', 'during']
+])('sends nothing late when an attempt the computer slept through ends with %s, for a message written %s it', async (end, written) => {
+  const answer = Promise.withResolvers<GroupReceipt>()
+  deliver = () => answer.promise
+  outbox.add('c', input(1))
+  if (written === 'during') await pass(500)
+  outbox.add('c', input(2))
+  vi.setSystemTime(Date.now() + 3_600_000)
+  deliver = async (sent) => accept(sent)
+  if (end === 'an interruption') {
+    outbox.interrupt()
+    outbox.listed(new Set(['c']))
+  } else answer.reject(refuse(end))
+  await pass(10_000)
+  expect(states()).toEqual(['failed', 'failed'])
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
 it('sends nothing late after the computer slept between two attempts', async () => {
   deliver = async () => {
     throw refuse('unavailable')
