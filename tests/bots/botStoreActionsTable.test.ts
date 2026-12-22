@@ -1,8 +1,9 @@
-/** Storage inputs: populated v10, fresh/v11 reopen, duplicate call, invalid domains, mid-migration failure,
+/** Storage inputs: a populated bots.db at the starting schema, reopen, duplicate call, invalid domains,
  * purge, another bot, and masked export. No provider or daemon is started. */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BOTS_DB_VERSION, BOTS_MIGRATIONS, BotStore } from '../../src/mms/bots/store/BotStore'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
@@ -13,7 +14,7 @@ import { botFixture, createBot } from './botFixture'
 const dirs: string[] = []
 const stores: BotStore[] = []
 const T = '2026-11-16T08:00:00.000Z'
-function folder() { const dir = mkdtempSync(join(tmpdir(), 'bots-v11-')); dirs.push(dir); return dir }
+function folder() { const dir = mkdtempSync(join(tmpdir(), 'bots-actions-')); dirs.push(dir); return dir }
 function open(profileHome: string) { const store = new BotStore({ profileHome }); stores.push(store); return store }
 function action(store: BotStore, botId = 'b', id = botId) {
   store.run(`INSERT INTO bot_actions(id, call_key, bot_id, activation_id, lane, kind, target_json,
@@ -22,9 +23,9 @@ function action(store: BotStore, botId = 'b', id = botId) {
 }
 afterEach(() => { for (const s of stores.splice(0)) s.close(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
 
-function buildV10(profileHome: string) {
+function buildOldest(profileHome: string) {
   const db = new ProfileDatabase({ profileHome, name: 'bots' })
-  db.migrate(BOTS_MIGRATIONS.filter((m) => m.version <= 10))
+  db.migrate(BOTS_MIGRATIONS.slice(0, 1))
   // Seed every ordinary table, including all optional columns. Respect each closed set in the schema.
   const tables = db.statement("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name LIKE 'bot_%' AND sql LIKE '%STRICT%'").all()
   for (const table of tables) {
@@ -43,9 +44,9 @@ function buildV10(profileHome: string) {
   return before
 }
 
-describe('bots.db v10 → v11', () => {
-  it('preserves every old field in every table, matches a fresh schema, and reopens without changes', () => {
-    const home = folder(), before = buildV10(home), store = open(home)
+describe('bots.db from its starting schema', () => {
+  it('copies the database first, preserves every old field in every table, matches a fresh schema, and reopens without changes', () => {
+    const home = folder(), before = buildOldest(home), store = open(home)
     expect(store.db.userVersion()).toBe(BOTS_DB_VERSION)
     for (const [table, rows] of Object.entries(before)) {
       const columns = Object.keys(rows[0]!).join(',')
@@ -53,14 +54,18 @@ describe('bots.db v10 → v11', () => {
       const expected = table === 'bot_questions' || table === 'bot_actions' ? rows.map((row) => ({ ...row, nudges: 0 })) : rows
       expect(store.all(`SELECT ${columns} FROM ${table}`)).toEqual(expected)
     }
-    expect(store.get('SELECT work_id FROM bot_reminders')).toEqual({ work_id: null })
     const schema = (s: BotStore) => s.all("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")
     expect(schema(store)).toEqual(schema(open(folder())))
-    const copy = readFileSync(join(home, 'bots', `bots.db.pre-v${BOTS_DB_VERSION}`))
+    const copyPath = join(home, 'bots', `bots.db.pre-v${BOTS_DB_VERSION}`)
+    const copied = new DatabaseSync(copyPath)
+    try {
+      expect(copied.prepare('PRAGMA user_version').get()).toEqual({ user_version: BOTS_MIGRATIONS[0]!.version })
+      for (const [table, rows] of Object.entries(before)) expect(copied.prepare(`SELECT * FROM ${table}`).all()).toEqual(rows)
+    } finally { copied.close() }
+    const copy = readFileSync(copyPath)
     store.close()
     const again = open(home)
     expect(again.db.userVersion()).toBe(BOTS_DB_VERSION)
-    expect(again.all('SELECT * FROM bot_actions')).toEqual([])
     expect(readFileSync(join(home, 'bots', `bots.db.pre-v${BOTS_DB_VERSION}`))).toEqual(copy)
     expect(again.get('PRAGMA integrity_check')).toEqual({ integrity_check: 'ok' })
   })
@@ -110,7 +115,6 @@ describe('bots.db v10 → v11', () => {
     expect(JSON.parse(text)).not.toHaveProperty('exec_args')
     const path = join(folder(), 'backup.db')
     store.db.database.exec(`VACUUM INTO '${path}'`)
-    const { DatabaseSync } = await import('node:sqlite')
     const backup = new DatabaseSync(path)
     try { expect(backup.prepare('SELECT * FROM bot_actions').all()).toEqual(store.all('SELECT * FROM bot_actions')) }
     finally { backup.close() }

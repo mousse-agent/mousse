@@ -17,6 +17,8 @@ import { ProfileManager } from './profiles/ProfileManager'
 import { ProfileHost } from './profiles/ProfileHost'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
+import { refuseOldProfile } from './run/db/ProfileDatabase'
+import { RunStoreError } from './run/db/RunStoreError'
 import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
@@ -110,6 +112,7 @@ export class MousseMainService extends MmsProfileServices {
       const defaultId = manager.getDefaultProfileId()
       const defaultPaths = createProfilePaths(installation, defaultId)
       const installationConfig = MousseConfigStore.loadInstallation(home)
+      refuseOldProfile(defaultPaths.root)
       const profileConfig = MousseConfigStore.loadProfile(defaultPaths.root, installationConfig)
       const domains = new DomainHandlerRegistry()
 
@@ -168,7 +171,15 @@ export class MousseMainService extends MmsProfileServices {
     if (!host) return
     for (const record of host.manager.list()) {
       if (record.status !== 'active' || record.id === this.profileId) continue
-      const services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
+      let services: MmsProfileServices
+      try {
+        services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
+      } catch (error) {
+        // Its data is too old to read: the others start, and opening it says why.
+        if (!(error instanceof RunStoreError) || error.code !== 'data_too_old') throw error
+        console.warn(error.message)
+        continue
+      }
       await startupPhase(`profile.${record.id.slice(0, 8)}.start`, () => services.start())
     }
   }

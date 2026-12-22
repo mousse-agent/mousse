@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { MousseConfigStore } from '../config/MousseConfigStore'
 import { MmsProfileServices } from '../MmsProfileServices'
+import { refuseOldProfile } from '../run/db/ProfileDatabase'
 import type { MmsOptions } from '../MmsOptions'
 import type { ProviderAuthService } from '../providers/ProviderAuthService'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
@@ -522,6 +523,7 @@ export class ProfileHost {
       return this.defaultServices
     }
     const paths = createProfilePaths(this.installation, record.id)
+    refuseOldProfile(paths.root)
     const config = MousseConfigStore.loadProfile(paths.root, this.installationConfig)
     const isDefault = record.id === this.getDefaultProfileId()
     const services = new MmsProfileServices(config, this.shared.options, null, paths.root, {

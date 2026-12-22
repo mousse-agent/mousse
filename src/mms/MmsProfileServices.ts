@@ -63,7 +63,6 @@ import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
 import type { ThreadData } from '../shared/types'
-import { backfillSubagentLineage } from './data/subagentLineage'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
 import { ProfileDatabase } from './run/db/ProfileDatabase'
 import { McpCredentials } from './run/mcp/McpCredentials'
@@ -1383,14 +1382,6 @@ export class MmsProfileServices {
       }
       ensurePillBots()
       this.snapshotBotDevices()
-    }
-    // A bot's thread from an earlier build, or of a bot that never runs again, is marked as well.
-    if (opened) {
-      try {
-        this.threads.markBotOwned(opened.store.allThreads().map((thread) => thread.threadId))
-      } catch (error) {
-        console.warn('bot threads could not be marked', error instanceof Error ? error.message : String(error))
-      }
     }
     this.personalBots = opened?.engine ?? null
     this.personalBotStore = opened?.store ?? null
@@ -3595,8 +3586,8 @@ export class MmsProfileServices {
 
   /**
    * Boot repair for subagent threads (thread metadata against the run store's lineage rows): a child
-   * whose creation died before its rows committed is discarded while empty, and older children get
-   * the lineage their metadata lacks. A failure here never blocks start.
+   * whose creation died before its rows committed is discarded while empty. A failure here never
+   * blocks start.
    */
   private repairSubagentLineage(): void {
     try {
@@ -3604,7 +3595,6 @@ export class MmsProfileServices {
       // A side chat is a child too; the run store keeps it as a fork.
       const known = new Set([...rows, ...this.runEngine.delegations.listLineage('fork')].map((row) => row.threadId))
       this.threads.discardOrphanedSubagents((threadId) => known.has(threadId))
-      backfillSubagentLineage(this.threads, rows)
     } catch (error) {
       console.warn('subagent lineage repair failed', { error: error instanceof Error ? error.message : String(error) })
     }

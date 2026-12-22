@@ -75,9 +75,9 @@ export class RunFsck {
       ...receiptsForUnknownRuns(db),
       ...joinedSendsWithoutCopy(db),
       ...multipleActiveRuns(db),
-      ...(db.userVersion() >= 10 ? [...pausedRunsWithLiveAttempt(db), ...pausedRunsWithoutTimer(db)] : [])
+      ...pausedRunsWithLiveAttempt(db),
+      ...pausedRunsWithoutTimer(db)
     ]
-    if (db.userVersion() < 2) return findings
     const now = new Date(db.clock()).toISOString()
     return [
       ...findings,
@@ -86,7 +86,7 @@ export class RunFsck {
       ...activeRunsWithoutEffect(db),
       ...toolsStartedOnTerminalRuns(db),
       ...queuedRunsWithoutEffectOrQueueItem(db, options.queuedRunIds),
-      ...(db.userVersion() >= 3 ? runningDelegationsWithTerminalChild(db) : [])
+      ...runningDelegationsWithTerminalChild(db)
     ]
   }
 }

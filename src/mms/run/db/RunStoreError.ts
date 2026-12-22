@@ -6,6 +6,7 @@ export type RunStoreErrorCode =
   | 'internal'
   | 'conflict'
   | 'downgrade_unsupported'
+  | 'data_too_old'
 
 export class RunStoreError extends Error {
   readonly code: RunStoreErrorCode

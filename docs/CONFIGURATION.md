@@ -6,7 +6,7 @@ Provider credentials in installation `auth.json` and the provider/model catalog 
 
 Electron encrypts provider credentials with its OS-backed vault. GUI and headless Electron use the same user-data directory for an installation, including an explicit `MOUSSE_ELECTRON_USER_DATA` override. An incompatible runtime, unavailable vault, invalid file or stale writer reports an error and preserves the original file. It never quarantines credentials on startup or silently replaces them with an empty/plaintext store. A fresh standalone Node installation may use plaintext credentials; it cannot open an Electron-encrypted store. Normal CLI clients can connect to the owning Electron daemon. See [credential recovery](PROVIDER_CREDENTIALS.md).
 
-Legacy personal data migrates to Default using the durable `migration/journal.json`, staging, and snapshot directories. Preserve these recovery records and back up the whole installation home before an upgrade; do not manually re-run old global writes over migrated profile data. The schema examples below describe the configuration sections, whose ownership is now split as above. See [profile usage and recovery](implementation/agent-platform/usage-and-support.md).
+The schema examples below describe the configuration sections, whose ownership is now split as above. See [profile usage and recovery](implementation/agent-platform/usage-and-support.md).
 
 ## Location and environment
 
@@ -300,18 +300,9 @@ Mousse Main Service / daemon options (used by CLI and launch-on-startup work-gro
 
 ---
 
-## Migration from legacy files
+## Data from old versions
 
-On **first load** when `mousse.conf` is missing, MMS imports configuration and leaves markers next to the originals:
-
-| Legacy file | Imported into | Marker file |
-|-------------|---------------|-------------|
-| `$MOUSSE_HOME/settings.json` | `settings`, `providers`, `agents` | `settings.json.migrated` |
-| `$MOUSSE_HOME/scheduled/jobs.json` | `scheduled.jobs` (definitions) | `jobs.json.migrated` |
-
-Original files are **not deleted**. Runtime from `jobs.json` is copied to `scheduled/jobs-runtime.json` on first access if needed.
-
-After migration, edit **`mousse.conf`** (or use `mousse-cli config`) as the source of truth for configuration. Legacy paths are no longer written by `SettingsStore` or `ScheduledJobStore`.
+Mousse upgrades a profile's databases when it opens them. The oldest it can upgrade are `run/run.db` version 25 and `bots/bots.db` version 13, which v0.1.4 was the first release to write. A profile with an older database is not opened: Mousse says which file is too old, changes nothing in the profile, and opens the other profiles as usual. When it is the default profile, the service does not start. Open such a profile once with Mousse 0.3.0, then with the current version. The versions are in one place, `OLDEST_SCHEMA` in `src/mms/run/db/ProfileDatabase.ts`.
 
 A `channels` section and a `channels/` folder left by builds that had Channels (Telegram, Discord and webhook chats) are not read. The section stays in `mousse.conf` and is written back unchanged; nothing deletes the folder.
 
