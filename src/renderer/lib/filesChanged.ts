@@ -65,6 +65,8 @@ function wanted(): Map<string, FollowedFolder> {
 
 async function name(): Promise<void> {
   naming = undefined
+  // A test's page may be gone by now.
+  if (typeof document === 'undefined') return
   const state = useAppStore.getState()
   // The warm start does not know its profile, so the service could not find its threads.
   if (!state.profileReady && state.warmView !== null) return
