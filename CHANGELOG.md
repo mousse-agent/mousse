@@ -6,10 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
 - A save can no longer leave a file half written, and a file that is not UTF-8 text now opens read-only instead of being damaged by an edit.
 - Bots can now make pictures without you picking an image model first, with an account you already have such as Codex or OpenRouter. The limit of 20 a day is gone, and the chat shows which account made each picture.
+- Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
 - A bot's cards and any applet can now show pictures from the web.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Voice chat now closes the first time you ask, without asking if you are sure.

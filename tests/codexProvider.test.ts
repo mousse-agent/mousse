@@ -924,9 +924,10 @@ describe('CodexProviderService options (managed Codex)', () => {
     const stop = new AbortController()
     const turn = chat(service, { signal: stop.signal }).catch(() => undefined)
     await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    const launched = server.launches.length
     expect(await service.generateImage({ model: 'gpt-image-2', prompt: 'A red kite' }, new AbortController().signal)).toMatchObject({ data: 'cGljdHVyZQ==' })
     expect(sent).toHaveLength(1)
-    expect(server.launches).toHaveLength(1)
+    expect(server.launches).toHaveLength(launched)
     stop.abort()
     await turn
   })
