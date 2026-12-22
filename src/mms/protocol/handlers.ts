@@ -6120,6 +6120,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       try {
         aborted = await new ManagedConflictService(operation.threadDirectory).abort(folder, operationId)
       } catch (error) {
+        if (error instanceof AppError && error.code === 'thread_busy') throw error
         // Why the merge could not be aborted is for the person to read in the banner or the CLI.
         throw new DomainRpcError(isLeaseBusy(error) ? 'thread_busy' : 'abort_failed', isLeaseBusy(error) ? THREAD_BUSY_TEXT : recoveryErrorText(error))
       }

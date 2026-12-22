@@ -2882,7 +2882,8 @@ ${run.output}`))
     if (!current) throw gitErrors.create('git_detached_head')
     // The branch the person saw, by name and never HEAD: an agent or a terminal can switch branches before or during the push.
     const branch = options.expectedBranch ?? current
-    if (branch !== current && !await this.read(cwd, ['show-ref', '--verify', `refs/heads/${branch}`])) throw gitErrors.create('git_branch_changed')
+    // A pull request's branch only takes the one checked out: it belongs to the thread, not to a branch the agent left.
+    if (branch !== current && (options.toBranch !== undefined || !await this.read(cwd, ['show-ref', '--verify', `refs/heads/${branch}`]))) throw gitErrors.create('git_branch_changed')
     await this.onBranch(cwd, branch, () => this.pushBranch(cwd, branch, options, live), live.signal)
   }
 

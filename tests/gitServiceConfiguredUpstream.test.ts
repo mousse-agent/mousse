@@ -155,8 +155,10 @@ describe('GitService push to a named remote and branch', () => {
     expect(git(fixture.origin, 'rev-parse', 'refs/heads/pr-branch')).toBe(git(fixture.cwd, 'rev-parse', 'HEAD'))
   })
 
-  it('refuses a stale expectedBranch before any push', async () => {
+  it('refuses a branch that is gone, or that is not checked out, before any push to a pull request\'s branch', async () => {
     const fixture = repo()
+    git(fixture.cwd, 'branch', 'left')
+    await expect(new GitService().push(fixture.cwd, USER, { expectedBranch: 'left', toRemote: 'origin', toBranch: 'pr-branch' })).rejects.toMatchObject({ code: 'git_branch_changed' })
     await expect(new GitService().push(fixture.cwd, USER, { expectedBranch: 'other', toRemote: 'origin', toBranch: 'pr-branch' })).rejects.toMatchObject({ code: 'git_branch_changed' })
     expect(() => git(fixture.origin, 'rev-parse', '--verify', 'refs/heads/pr-branch')).toThrow()
     // The branch the caller expects is accepted.

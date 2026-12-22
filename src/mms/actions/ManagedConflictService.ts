@@ -2,6 +2,7 @@ import { ThreadJournal } from '../data/ThreadJournal'
 import { ThreadActionService } from './ThreadActionService'
 import { withGitMutationLocks } from './GitOperationCoordinator'
 import { abortKeepingCopy } from './abortKeepingCopy'
+import { assertNoAgentWorks } from '../git/agentFolders'
 import { gitAsync, requireCleanAsync, tryGitAsync } from './git'
 import type { KeptCopy } from './keptCopies'
 import { leftMergeRefusalAsync } from './leftMerge'
@@ -17,6 +18,7 @@ export class ManagedConflictService {
    */
   async abort(workspacePath: string, operationId: string): Promise<{ preservedRef: string; top: string; kind: 'merge' | 'revert'; kept: KeptCopy }> {
     return withGitMutationLocks(this.threadDirectory, workspacePath, 'operation-abort', async () => {
+      await assertNoAgentWorks(workspacePath)
       const journal = new ThreadJournal(this.threadDirectory)
       const record = journal.latestByOperation().get(operationId)
       // A merge an older version left in progress stays abortable after its record was cancelled on upgrade.

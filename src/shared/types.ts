@@ -2628,7 +2628,7 @@ export interface GitCommitSuggestion {
 }
 
 export interface GitPushOptions {
-  /** Refuse with `git_branch_changed` when HEAD is on another branch by now. */
+  /** The branch to send, also when HEAD is on another one by now; `git_branch_changed` when it is gone. Unset: the one checked out. */
   expectedBranch?: string
   /** Names the action so its live output reaches the caller and Cancel can find it. */
   operationId?: string
