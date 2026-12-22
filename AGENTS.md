@@ -2,7 +2,7 @@
 
 ## Before editing, branching, committing, or opening a PR
 
-**Read and follow [`moostack/skills/work/SKILL.md`](moostack/skills/work/SKILL.md) before your first edit.** This applies to every code, test, script, or doc change — bug fixes, features, refactors, resumed work, local PR testing, and the moment a diagnosis or review turns into making edits. `work` is the backbone skill: load it **in addition to** any specialist skill you are using (`mousse-ui`, `test-the-claim`, `check-on-real-data`, `update-model-catalog`, `debug`).
+**Read and follow [`moostack/skills/work/SKILL.md`](moostack/skills/work/SKILL.md) before your first edit.** This covers code, tests, scripts, docs and local PR testing, and a diagnosis or review that turns into edits. Load it alongside any specialist skill.
 
 Discussion, planning, reviews, and diagnosis alone do not authorize code edits or GitHub writes.
 
@@ -47,6 +47,5 @@ Harnesses do not scan `moostack/skills/` automatically unless synced into this c
 - Audits and diagnosis read the latest remote default branch (`git fetch` first). PR reviews read the requested PR revision and check findings against that branch.
 - Issues, PRs and comments follow "Writing PRs and issues" in `docs/team-workflow.md`.
 - Add the `ready` label to a PR once it is ready for review (its checks pass locally and it is no longer a draft): `gh pr edit <n> --add-label ready`. CodeRabbit reviews only PRs with that label; for one review without it, comment `@coderabbitai review`.
-- All skills share `docs/team-workflow.md`. Track meaningful work intended for the shared codebase; reuse existing issues/PRs and record material decisions and handoffs. Local PR testing, temporary integrations, and experiments do not create issues, PRs, or pushed checkpoints unless explicitly requested.
 - For small, low-risk documentation and communication-guidance changes, review the diff and merge promptly without asking again, subject to GitHub requirements. Other changes need task-specific merge authorization.
 - Rust builds: pass `CARGO_INCREMENTAL=0` for one-shot test or review builds, and `CARGO_PROFILE_RELEASE_LTO=thin` with `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` for local `mousse-net` release builds. Pass `CARGO_TARGET_DIR` only to `scripts/build-net-helper.mjs` and `scripts/build-spaces-client.mjs`. Never share a build folder between worktrees: one can silently run the other's code.
