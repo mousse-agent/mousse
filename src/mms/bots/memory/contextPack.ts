@@ -892,8 +892,12 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
 
   const chatContext = (input: BotChatContextInput): BotChatContext => {
     const { botId, activationId } = input
-    // Never an epoch: a Group turn neither reads nor moves the owner's conversation.
-    if (options.scopedTurn?.(botId, activationId)) return { text: GROUP_TURN_PACK, fresh: true, epochId: `g:${activationId}` }
+    // Never an epoch: a Group turn neither reads nor moves the owner's conversation. It clears the notices' thread and
+    // leaves its own words there, so the next notice starts over instead of going on from them.
+    if (options.scopedTurn?.(botId, activationId)) {
+      endChatEpoch(botId, 'cleared', 'notices')
+      return { text: GROUP_TURN_PACK, fresh: true, epochId: `g:${activationId}` }
+    }
     const key = `pack:${activationId}`
     const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean; v?: number; compact?: true }>(botId, key)
     // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds. One frozen
