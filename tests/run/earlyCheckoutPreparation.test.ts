@@ -272,20 +272,21 @@ describe('the first turn in a new worktree', () => {
     const w = world()
     const draft = w.thread()
     const request = { threadId: draft.id, path: 'keep/tracked.txt' }
-    const opened = await w.call('files.read', { ...request, bindRoot: true }) as { workspaceRoot: string }
-    expect(opened.workspaceRoot).toBe(w.repo)
+    const opened = await w.call('files.read', request) as { folder: string; revision: string }
+    expect(opened.folder).toBe(w.repo)
     await w.focus(draft.id)
     await settledPreparation(draft.directory)
     const prepared = draft.manager.load()!
     expect(await w.call('files.root', { threadId: draft.id })).toEqual({ root: w.repo })
-    await w.call('files.writeDirect', { ...request, expectedRoot: opened.workspaceRoot, content: 'before claim' })
+    const { revision } = await w.call('files.save', { ...request, folder: opened.folder, revision: opened.revision, content: 'before claim' }) as { revision: string }
     expect(readFileSync(join(w.repo, request.path), 'utf8')).toBe('before claim')
     expect(readFileSync(join(prepared.worktreePath, request.path), 'utf8')).toBe('keep')
     await w.send(draft.id)
     await waitFor(() => w.pi.turns.length === 1, 'the prepared worktree to be claimed', 50_000)
-    await expect(w.call('files.writeDirect', { ...request, expectedRoot: opened.workspaceRoot, content: 'after claim' }))
-      .rejects.toMatchObject({ code: 'file_workspace_changed' })
+    await expect(w.call('files.save', { ...request, folder: opened.folder, revision, content: 'after claim' }))
+      .rejects.toMatchObject({ code: 'file_folder_changed' })
     expect(readFileSync(join(prepared.worktreePath, request.path), 'utf8')).toBe('keep')
+    expect(readFileSync(join(w.repo, request.path), 'utf8')).toBe('before claim')
   }, 90_000)
 
   it.each([
