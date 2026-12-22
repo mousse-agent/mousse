@@ -123,7 +123,7 @@ export class VoiceSession {
   private preparing = 0
   private partial = ''
   private error: string | undefined
-  /** Confirmed verbal close (`voice_chat_end`): stop listening and close once the reply finishes speaking. */
+  /** The agent was asked to close (`voice_chat_end`): stop listening and close once the reply finishes speaking. */
   private endAfterReply = false
   /** Audio started or was already draining after `requestEnd`, so `end` runs as soon as playback finishes. */
   private spokeDuringEnd = false
@@ -289,7 +289,7 @@ export class VoiceSession {
   }
 
   /**
-   * Closes this voice chat once the current reply finishes speaking (triggered by a confirmed `voice_chat_end`).
+   * Closes this voice chat once the current reply finishes speaking (`voice_chat_end`).
    * Stops listening right away so stray noise cannot interrupt the closing words or start another turn.
    */
   requestEnd(): void {

@@ -6,8 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Opening a web page no longer refuses sites whose names start with fc or fd, and never reaches devices on your own network.
-- A bot you add to a Group now answers when people mention it, also right after you add it. There it uses none of its tools, files or apps.
+- Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
+- Voice chat now closes the first time you ask, without asking if you are sure.
+- Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
 - Files you edit before you send a message now always stay as you left them when you undo that message.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
@@ -182,6 +183,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your replies in a bot chat now keep their quote after they are sent, even right under the message they answer.
 - Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
+- A bot you add to a Group now answers when people mention it, also right after you add it. There it uses none of its tools, files or apps.
+- Opening a web page no longer refuses sites whose names start with fc or fd, and never reaches devices on your own network.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
 - An agent waiting on another thread is now still told when that thread finishes, even if the first try to tell it fails.
