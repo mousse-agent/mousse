@@ -104,6 +104,22 @@ describe('web pages are opened only at public addresses', () => {
     }
   })
 
+  it('leaves the connection to a proxy only when Node is set to use one', async () => {
+    const viaNode = vi.fn(async () => new Response('through the proxy'))
+    vi.stubGlobal('fetch', viaNode)
+    vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:3128')
+    try {
+      const open = () => new WebTools(credentials()).execute('web_fetch', { url: 'http://innocent.example/', timeout: 5 })
+      expect(await open()).toMatchObject({ isError: true })
+      expect(viaNode).not.toHaveBeenCalled()
+      vi.stubEnv('NODE_USE_ENV_PROXY', '1')
+      expect(await open()).toEqual({ text: 'through the proxy' })
+    } finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('goes where a proxy that carries public names under its own range says', () => {
     const found = vi.fn()
     publicLookup(((_name: string, _options: unknown, done: (error: null, all: object[]) => void) => done(null, [{ address: '198.18.0.7', family: 4 }])) as never)('site.example', {}, found)

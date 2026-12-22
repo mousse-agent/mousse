@@ -47,9 +47,20 @@ export function publicLookup(lookup: typeof systemLookup = systemLookup): Lookup
   }
 }
 
+/** Whether Node sends requests through the proxy the environment names (`NODE_USE_ENV_PROXY`, `--use-env-proxy`). */
+function throughProxy(env = process.env): boolean {
+  const on = env.NODE_USE_ENV_PROXY === '1' || process.execArgv.includes('--use-env-proxy') || (env.NODE_OPTIONS ?? '').includes('--use-env-proxy')
+  return on && ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].some((name) => env[name])
+}
+
 let agent: Agent | undefined
-/** `fetch` for a web page: the connection is made only to a public address, whatever name leads to it. */
+/**
+ * `fetch` for a web page: the connection is made only to a public address, whatever name leads to it. Behind a proxy
+ * Node is set to use, the proxy looks names up and connects, often from a network that allows nothing else: the request
+ * goes to it as before, checked by its name alone.
+ */
 export const fetchPublic = ((url: string | URL, init?: RequestInit) => {
+  if (throughProxy()) return fetch(url, init)
   agent ??= new Agent({ connect: { lookup: publicLookup() } })
   return undiciFetch(url, { ...(init as object), dispatcher: agent })
 }) as unknown as typeof fetch
