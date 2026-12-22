@@ -37,7 +37,7 @@ The next batch is built only when the one before left (`drained`), from what is 
 8. A window gets one update per batch, never one older than it shows. A finished message is never followed by its older text. A reader that joins mid-reply sees the reply so far.
 9. Views never take the last places on a connection: 8 of its 32 are left for calls, and 4 of the 16 for bots. A view with no place left waits and asks again. A running turn is never ended to make room.
 10. When a connection moves to a better path, each view opens on the new one from its last batch and moves when the first batch arrives there; the old one closes after.
-11. A remote row moves only when dragged, sent to from here, or moved to the front by its owner. A row is offline only while its computer is; it leaves only when its owner says so. A notification comes only from a change on a view that was already live.
+11. A remote row moves only when dragged, sent to from here, or moved to the front by its owner. A row is offline only while its computer is; it leaves only when its owner says so. A notification comes only from a change on a view that was already live; what a bot told while its computer was away is one silent notice (`remote-bots.md`).
 
 ## The views
 
@@ -45,7 +45,7 @@ The next batch is built only when the one before left (`drained`), from what is 
 
 **A thread** (`kind: 'thread'`). The full state is the newest part of the transcript (200 messages, 16 MiB) with the queue, questions and turn, read off the event loop when the thread is not loaded. Changes keep the event types windows use. A message the reader does not have yet goes to the end; one older than the oldest message it holds belongs to the pages it has not asked for and is left out. A change that is no plain edit or addition (an undo, an edit, a branch switch, a message removed, a transcript read again from disk) starts a new `run`, so readers get the full state.
 
-**A terminal** (`kind: 'terminal'`). The full state is the scrollback and its sequence. Output is keyed by sequence, so none replaces another.
+**A terminal** (`kind: 'terminal'`). The full state is the scrollback and its sequence, also for a while after it ended. Output is keyed by sequence, so none replaces another.
 
 **Bots** (`kind: 'bots'`, `kind: 'bot'`). Rows depend on the reader (its outbox, the models it may see), so each reader has its own view; everything else is the same. The list of bots is sent whole when it changes, being small. A bot's chat is its newest page with the replies being written; the text of a reply is a change that the next one replaces, and each new message of a reply is a notice, so it starts a typing row once.
 

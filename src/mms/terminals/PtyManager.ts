@@ -97,6 +97,8 @@ interface ExitedTerminal {
   scrollback: string
   droppedLines: number
   columns: number
+  /** The number of its last piece of output. */
+  sequence: number
 }
 
 export type PtyLookupResult =
@@ -423,7 +425,8 @@ export class PtyManager extends EventEmitter {
       },
       scrollback: kept,
       droppedLines,
-      columns: session.columns
+      columns: session.columns,
+      sequence: session.sequence
     })
     this.pruneExited()
   }
@@ -476,11 +479,16 @@ export class PtyManager extends EventEmitter {
   }
 
   /** A terminal's kept output (running, or ended and still kept) and how many lines came before it; undefined when gone. */
-  terminalOutput(ptyId: string): { scrollback: string; droppedLines: number; columns: number } | undefined {
+  terminalOutput(ptyId: string): Omit<ExitedTerminal, 'info'> | undefined {
     const session = this.sessions.get(ptyId)
-    if (session) return { scrollback: this.scrollbacks.get(ptyId) ?? '', droppedLines: this.droppedLines.get(ptyId) ?? 0, columns: session.columns }
-    const ended = this.exited.find((entry) => entry.info.ptyId === ptyId)
-    return ended ? { scrollback: ended.scrollback, droppedLines: ended.droppedLines, columns: ended.columns } : undefined
+    if (session)
+      return {
+        scrollback: this.scrollbacks.get(ptyId) ?? '',
+        droppedLines: this.droppedLines.get(ptyId) ?? 0,
+        columns: session.columns,
+        sequence: session.sequence
+      }
+    return this.exited.find((entry) => entry.info.ptyId === ptyId)
   }
 
   /**

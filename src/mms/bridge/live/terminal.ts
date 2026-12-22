@@ -16,14 +16,13 @@ export class TerminalSource implements LiveSource {
 
   full(): unknown {
     const { ptyId, owner } = this
-    const found = this.services.ptyManager.lookup(ptyId)
+    const { ptyManager } = this.services
+    const found = ptyManager.lookup(ptyId)
     if (found.alive && found.threadId !== owner) throw new NetError('stream_unknown')
-    return {
-      ptyId,
-      alive: found.alive,
-      sequence: found.alive ? found.sequence : 0,
-      scrollback: this.services.ptyManager.getScrollback(ptyId)
-    }
+    // One that ended says what it printed last while that is kept, and only to who may read its owner.
+    const kept = found.alive || ptyManager.terminalsOf(owner).some((one) => one.ptyId === ptyId)
+    const { sequence = 0, scrollback = '' } = (kept && ptyManager.terminalOutput(ptyId)) || {}
+    return { ptyId, alive: found.alive, sequence, scrollback }
   }
 
   watch(sink: LiveSink): () => void {

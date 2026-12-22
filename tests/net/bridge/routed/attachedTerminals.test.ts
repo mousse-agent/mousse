@@ -33,7 +33,9 @@ class Shell extends EventEmitter {
   sequence = 0
   scrollback = ''
   lookup = () => (this.alive ? { alive: true, ptyId, threadId, agentId: 'a', sequence: this.sequence } : { alive: false, ptyId })
-  getScrollback = () => this.scrollback
+  /** Its thread's terminals, an ended one while its last output is kept. */
+  terminalsOf = (owner: string) => (owner === threadId ? [{ ptyId }] : [])
+  terminalOutput = () => ({ scrollback: this.scrollback, sequence: this.sequence })
   print(...chunks: string[]): void {
     for (const data of chunks) {
       this.scrollback += data
@@ -43,7 +45,6 @@ class Shell extends EventEmitter {
   }
   exit(exitCode: number): void {
     this.alive = false
-    this.scrollback = ''
     this.emit('exit', { ptyId, exitCode, signal: null })
   }
 }
@@ -222,6 +223,22 @@ describe('the end', () => {
     await vi.waitFor(() => expect(h.types()).toEqual(['pty.data', 'pty.exit']), { timeout: 5000 })
     expect(h.output()).toBe('bye')
     expect(h.events[1].data).toMatchObject({ exitCode: 0 })
+  })
+
+  it('shows the last output of a terminal that ended while this computer was away for long, then its end', async () => {
+    const h = harness()
+    await h.attached()
+    h.shell.print('a')
+    await h.printed('a')
+    // Nobody read the terminal there any more, so its view was let go: this computer gets all that is kept of it.
+    h.there.restart()
+    h.shell.print('bye')
+    h.shell.exit(0)
+    await h.there.connect()
+    await vi.waitFor(() => expect(h.types()).toEqual(['pty.data', 'pty.data', 'pty.exit']), { timeout: 5000 })
+    expect(h.output()).toBe('a\x1bcabye')
+    // Only through its own thread: whoever may read another one is told no more than that it is over.
+    expect(new TerminalSource({ ptyManager: h.shell as never }, 'thread-2', ptyId).full()).toEqual({ ptyId, alive: false, sequence: 0, scrollback: '' })
   })
 
   it('tells what is held for a window before the end', async () => {
