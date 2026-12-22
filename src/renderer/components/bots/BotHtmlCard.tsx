@@ -19,7 +19,8 @@ import { cardPage, cardPageSize, cardPicturePlace, type CardPageInput } from './
  * - **It holds only what is read.** `STILL` keeps text, tables, lists, pictures and drawings. Links, buttons, fields,
  *   other frames and anything that names an address leave only their words.
  * - **It stays in its place.** The frame clips it, and takes no click, key or wheel, so the chat keeps them all.
- * - **It can't hold up the chat.** One that has no size in time (`ANSWER_MS`) is taken out, and its words are shown.
+ * - **It can't hold up the chat.** One that has no size in time (`ANSWER_MS`) is taken out, and its words are shown, as
+ *   they are while it has no height.
  */
 
 /** What a card is made of. A name not here is left out, and its words stay. */
@@ -55,6 +56,8 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
   const [loads, setLoads] = useState(0)
   /** Its page never said how large it is. */
   const [lost, setLost] = useState(false)
+  /** It has no height as it is now: a picture still to come, or a layout with nothing to see. */
+  const [blank, setBlank] = useState(false)
 
   const pictures = useMemo(() => cardWebPictures(card.html).map((src) => ({ src, key: webPictureKey({ kind: 'bot', id: botId ?? '' }, messageId ?? '', src) })), [card.html, botId, messageId])
   const readers = useMemo(() => new Map(botId && messageId ? pictures.map(({ src, key }) => [key, () => readBotWebPicture(botId, messageId, src)] as const) : []), [pictures, botId, messageId])
@@ -62,8 +65,7 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
 
   // Its size, whenever its page says one. A layout wider than the chat gets its width and scrolls sideways in its box;
   // it is asked for once, at the chat's own width, or one that follows its frame's width would grow with it; and again
-  // when what is in it is new. One that is no height at all, with every picture there, shows nothing: its words are.
-  const whole = pictures.every(({ key }) => urls.has(key))
+  // when what is in it is new.
   useEffect(() => {
     if (lost) return
     const missing = setTimeout(() => setLost(true), ANSWER_MS)
@@ -71,7 +73,8 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
       const view = frame.current
       const size = view && source === view.contentWindow ? cardPageSize(data) : null
       if (!view || !size) return
-      if (size.height || !whole) clearTimeout(missing)
+      clearTimeout(missing)
+      setBlank(!size.height)
       view.style.height = `${size.height}px`
       rememberAppletHeight(heightKey, size.height)
       const room = scroller.current?.clientWidth ?? 0
@@ -80,7 +83,7 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
     }
     window.addEventListener('message', hear)
     return () => { clearTimeout(missing); window.removeEventListener('message', hear) }
-  }, [lost, heightKey, whole])
+  }, [lost, heightKey])
 
   // At another width of the chat, its own is asked for again.
   useEffect(() => {
@@ -121,10 +124,9 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
 
   return <section ref={setSection} className="bot-card bot-html" aria-label={card.title ?? 'Card'}>
     {card.title && <p className="bot-card-title">{card.title}</p>}
-    {lost
-      ? <p className="bot-html-words">{cardHtmlText(card.html) || 'A drawing'}</p>
-      : <div ref={scroller} className="bot-html-scroll">
-        <iframe ref={frame} sandbox="allow-scripts" srcDoc={PAGE} title={card.title ?? 'Card'} tabIndex={-1} style={{ height: rememberedAppletHeight(heightKey) ?? 0 }} onLoad={() => setLoads((count) => count + 1)} />
-      </div>}
+    {(lost || blank) && <p className="bot-html-words">{cardHtmlText(card.html) || 'A drawing'}</p>}
+    {!lost && <div ref={scroller} className="bot-html-scroll">
+      <iframe ref={frame} sandbox="allow-scripts" srcDoc={PAGE} title={card.title ?? 'Card'} tabIndex={-1} style={{ height: rememberedAppletHeight(heightKey) ?? 0 }} onLoad={() => setLoads((count) => count + 1)} />
+    </div>}
   </section>
 }

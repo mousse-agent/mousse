@@ -38,8 +38,10 @@ interface Evidence {
   below: Placed
   /** Its frame has a process of its own, and what the window's code gets when it reaches in. */
   apart: boolean; reach: string
-  /** Cards that hang, end their page or show nothing, each in a window of its own for 11 seconds. */
-  bad: Record<'endless' | 'breaks' | 'foot', { early: string | null; stall: number; words: string | null; errors: string[] }>
+  /** A card with nothing to see at the foot of a page, and one that is a picture alone, once it is there. */
+  blank: Record<'foot' | 'picture', { words: string | null; frames: [number, number][] }>
+  /** Cards that hang or end their page, each in a window of its own for 11 seconds. */
+  bad: Record<'endless' | 'breaks', { early: string | null; stall: number; words: string | null; errors: string[] }>
   /** The pictures asked of the bot's computer: for the ordinary card alone, and in all. */
   shown: string[]; askedFor: string[]
   /** What the window's own address was asked for beside its page. */
@@ -137,14 +139,19 @@ it('is as tall as what is in it when all of that is fixed', () => {
   expect(evidence.fixed.frame.height).toBeGreaterThan(40)
 })
 
+it('shows its words while it has no height', () => {
+  expect(evidence.blank.foot).toEqual({ words: 'Sunday itinerary', frames: [[evidence.pair.room, 0]] })
+  expect(evidence.blank.picture).toEqual({ words: null, frames: [[evidence.pair.room, 8]] })
+})
+
 it("comes to rest when its styles follow its own frame's height", () => {
   expect(evidence.follows.said).toBe(0)
   expect(evidence.follows.height).toBeLessThan(500)
 })
 
-it('never holds up the chat: one that hangs, breaks its page or shows nothing is left out, and its words are shown', () => {
+it('never holds up the chat: one that hangs or breaks its page is left out, and its words are shown', () => {
   expect(evidence.apart).toBe(true)
-  for (const [card, words] of [[evidence.bad.endless, /^Columns\na\n/], [evidence.bad.breaks, /^Boxes\nb\n/], [evidence.bad.foot, /^Sunday itinerary$/]] as const) {
+  for (const [card, words] of [[evidence.bad.endless, /^Columns\na\n/], [evidence.bad.breaks, /^Boxes\nb\n/]] as const) {
     expect(card.early).toBeNull()
     expect(card.words).toMatch(words)
     expect(card.stall).toBeLessThan(1_000)

@@ -63,7 +63,7 @@ async function main() {
   const settle = () => delay(250)
   const { window, execute } = await open()
   // Each with a session, and so a process for its cards, of its own.
-  const bad = await Promise.all(['endless', 'breaks', 'foot'].map(async (name) => ({ name, ...(await open(name)) })))
+  const bad = await Promise.all(['endless', 'breaks'].map(async (name) => ({ name, ...(await open(name)) })))
   const control = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition('control'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
   const card = () => window.webContents.mainFrame.frames[0]!
   const drawn = async () => ({ ...(await execute<object>('qa.placed()')), ...((await card().executeJavaScript(INSIDE)) as object) })
@@ -89,6 +89,13 @@ async function main() {
     await settle()
     evidence.larger = await pair()
     await execute("qa.resizeFont('')")
+    const blank: Record<string, unknown> = {}
+    for (const name of ['foot', 'picture']) {
+      await execute(`qa.render('${name}', 600)`)
+      await settle()
+      blank[name] = { words: await execute('qa.words()'), frames: await execute('qa.frames()') }
+    }
+    evidence.blank = blank
     await execute('qa.forget()')
     await execute("qa.render('fixed', 600)")
     await settle()

@@ -26,6 +26,9 @@ export const FIXED = `<div style="position:fixed;top:0;left:0;right:0;padding:20
 /** The same at the foot of a page that has no height. */
 export const FOOT = `<div style="position:fixed;bottom:0;left:0;right:0;padding:20px">Sunday itinerary</div>`
 
+/** Nothing but a picture. */
+export const PICTURE = `<img src="${PHOTO}" style="display:block">`
+
 /** Styles that follow the frame's height, which follows theirs: taller by the frame, and gone once it is tall. */
 export const FOLLOWS = `<style>* { height: 100% } .tall { height: 300px } @media (min-height: 200px) { .tall { display: none } }</style><div class="tall">Tall</div><p>Below</p><p>Last</p>`
 
