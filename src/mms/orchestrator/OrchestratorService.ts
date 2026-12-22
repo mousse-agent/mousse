@@ -3336,7 +3336,7 @@ export class OrchestratorService extends EventEmitter {
       accepted: (token) => {
         const reply = assembler.replyBeforeSteer()
         bot.accepted(token, reply?.content.trim() ? { messageId: reply.id, text: stripActionBlocks(reply.content) } : undefined)
-        if (spokenBotSteers.delete(token)) this.appToolTurns.advanceSpokenTurn(runId)
+        if (spokenBotSteers.delete(token)) this.appToolTurns.update(runId, { spoken: true })
       },
       handedBack: (token) => {
         spokenBotSteers.delete(token)
@@ -3480,8 +3480,8 @@ export class OrchestratorService extends EventEmitter {
       queue.finishConsumed(item.id, token)
     }
     if (!read) return
-    // A spoken steer makes the rest of the turn a spoken one and counts as a fresh spoken reply for confirmation.
-    if (items.some((item) => item.spoken)) this.appToolTurns.advanceSpokenTurn(runId)
+    // A spoken steer makes the rest of the turn a spoken one.
+    if (items.some((item) => item.spoken)) this.appToolTurns.update(runId, { spoken: true })
     session.queue = this.readQueue(threadId)
     this.emitQueueUpdated(threadId, session.queue)
     // The model has the steered message and has not answered it yet.
@@ -9483,7 +9483,8 @@ export class OrchestratorService extends EventEmitter {
         const report = this.delegationResultReport(delegation)
         if (report) return formatSubagentResultReport(report)
         return delegation.workspace === 'shared' ? 'It worked in your own folder, shared with you; Mousse merged nothing.' : undefined
-      }
+      },
+      minutesLeft: (monitorId) => this.monitors?.minutesLeft(monitorId)
     }
   }
 

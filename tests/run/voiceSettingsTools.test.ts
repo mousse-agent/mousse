@@ -13,7 +13,7 @@ import { forwardPillEvent } from '../../src/main/pill/pillEvents'
 import { BotActivityLog } from '../../src/mms/bots/activity/BotActivitySink'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
-import { settingsVoiceHost, VOICE_CHAT_END_CONFIRM_TTL_MS } from '../../src/mms/run/mcp/appTools/voice'
+import { settingsVoiceHost } from '../../src/mms/run/mcp/appTools/voice'
 import type { VoiceConversation } from '../../src/shared/microphone'
 import type { MousseSettings } from '../../src/shared/settings'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
@@ -31,14 +31,16 @@ describe('voice_settings_read and voice_settings_set', () => {
     home = undefined
   })
 
-  const setup = async (options: { spoken?: boolean; readOnlyTurn?: boolean; permissionMode?: 'ask' | 'accept_edits'; speed?: number; botId?: string; botRole?: 'activation' | 'context' | 'subagent' } = {}) => {
+  const setup = async (options: { spoken?: boolean; readOnlyTurn?: boolean; permissionMode?: 'ask' | 'accept_edits'; speed?: number; botId?: string; botRole?: 'activation' | 'context' | 'subagent'; cannotEnd?: boolean } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-voice-tools-'))
     const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     if (options.speed !== undefined) settings.set({ speech: { speed: options.speed as 1 } })
     const broadcasts: MousseSettings[] = []
     const endedChats: VoiceConversation[] = []
-    let clock = 1_000_000
-    const voice = settingsVoiceHost(settings, (saved) => broadcasts.push(saved), (conversation) => endedChats.push(conversation), () => clock)
+    const voice = settingsVoiceHost(settings, (saved) => broadcasts.push(saved), (conversation) => {
+      if (options.cannotEnd) throw new Error('no window')
+      endedChats.push(conversation)
+    })
     fx = delegationFixture()
     const run = await fx.runningRun('parent')
     const fake = fakeAppToolHost({
@@ -62,14 +64,14 @@ describe('voice_settings_read and voice_settings_set', () => {
         return { ok: true as const }
       }
     } as never : undefined
-    const registerTurn = (runId: string, opts: { spoken?: boolean; readOnlyTurn?: boolean; continuation?: boolean } = {}) => {
+    const registerTurn = (runId: string, opts: { spoken?: boolean; readOnlyTurn?: boolean } = {}) => {
       turns.register(appTurn({
         threadId: 'parent',
         runId,
         ...(opts.spoken ? { spoken: true as const } : {}),
         ...(opts.readOnlyTurn ? { mode: 'reviewer', modeFacts: { readOnly: true, agent: false, build: false } } : {}),
         ...(bot ? { bot } : {})
-      }), { continuation: opts.continuation })
+      }))
     }
     registerTurn(run.runId, { spoken: options.spoken, readOnlyTurn: options.readOnlyTurn })
     const call = (name: string, args: Record<string, unknown> = {}, runId = run.runId) =>
@@ -80,16 +82,7 @@ describe('voice_settings_read and voice_settings_set', () => {
       return JSON.parse(outcome.text) as Record<string, unknown>
     }
     const usable = (runId = run.runId) => voiceNames(registry.usableNow(turns.get(runId)!))
-    let currentRunId = run.runId
-    const nextRun = async (opts: { spoken?: boolean; readOnlyTurn?: boolean; continuation?: boolean } = { spoken: true }) => {
-      fx!.finish(currentRunId, 'done')
-      const next = await fx!.runningRun('parent')
-      currentRunId = next.runId
-      registerTurn(next.runId, opts)
-      return next.runId
-    }
-    const advanceMs = (ms: number) => { clock += ms }
-    return { call, parsed, usable, settings, broadcasts, endedChats, activity, turns, runId: run.runId, registerTurn, nextRun, advanceMs }
+    return { call, parsed, usable, settings, broadcasts, endedChats, activity, turns, runId: run.runId, registerTurn }
   }
 
   it('sets an exact speed and the voice chat settings, keeping the pill\'s other settings', async () => {
@@ -144,93 +137,38 @@ describe('voice_settings_read and voice_settings_set', () => {
   })
 
   describe('voice_chat_end', () => {
-    // Inputs: first call, repeat in same turn, continuation of same turn, immediate next spoken turn,
-    // duplicate in closing turn, skipped turn in between, TTL boundary (at vs +1ms), read-only mode,
-    // non-spoken turn, bot activation vs bot consult, and protocol-event forwarding to windows and pill.
-    it('requires confirmation across two consecutive spoken turns, blocking same-turn and continuation repeats', async () => {
+    // Who asks and where: a thread's spoken turn, a read-only mode, a bot's own chat, a turn nobody spoke, a bot's consult.
+    it('closes the thread\'s voice chat on the first call, in a read-only mode too', async () => {
       const w = await setup({ spoken: true })
-      const first = await w.parsed('voice_chat_end')
-      expect(first).toMatchObject({ status: 'confirmation_required', closed: false })
-      expect(w.endedChats).toEqual([])
-
-      // Calling twice inside the same turn cannot skip asking the person.
-      const sameTurn = await w.parsed('voice_chat_end')
-      expect(sameTurn).toMatchObject({ status: 'confirmation_required', closed: false })
-      expect(w.endedChats).toEqual([])
-
-      // A runtime continuation of turn 1 keeps the same turn sequence and cannot close either.
-      const continued = await w.nextRun({ spoken: true, continuation: true })
-      expect(await w.parsed('voice_chat_end', {}, continued)).toMatchObject({ status: 'confirmation_required', closed: false })
-      expect(w.endedChats).toEqual([])
-
-      // The next spoken turn confirms and closes voice chat once; repeating inside that turn does not emit twice.
-      const confirmed = await w.nextRun({ spoken: true })
-      expect(await w.parsed('voice_chat_end', {}, confirmed)).toMatchObject({ status: 'closing', closed: true })
+      expect(await w.parsed('voice_chat_end')).toMatchObject({ status: 'closing' })
       expect(w.endedChats).toEqual([{ threadId: 'parent' }])
-      expect(await w.parsed('voice_chat_end', {}, confirmed)).toMatchObject({ status: 'closing', closed: true })
-      expect(w.endedChats).toHaveLength(1)
-    })
-
-    it('re-arms instead of closing when an unrelated turn happens in between', async () => {
-      const w = await setup({ spoken: true })
-      expect(await w.parsed('voice_chat_end')).toMatchObject({ closed: false })
-      // Turn 2: person declines or talks about something else without calling voice_chat_end.
-      await w.nextRun({ spoken: true })
-      // Turn 3: stale confirmation from turn 1 must not close immediately.
-      const turn3 = await w.nextRun({ spoken: true })
-      expect(await w.parsed('voice_chat_end', {}, turn3)).toMatchObject({ status: 'confirmation_required', closed: false })
-      expect(w.endedChats).toEqual([])
-    })
-
-    it.each([
-      { elapsed: VOICE_CHAT_END_CONFIRM_TTL_MS, expectedClosed: true },
-      { elapsed: VOICE_CHAT_END_CONFIRM_TTL_MS + 1, expectedClosed: false }
-    ])('honors confirmation expiry at $elapsed ms (closed=$expectedClosed)', async ({ elapsed, expectedClosed }) => {
-      const w = await setup({ spoken: true })
-      expect(await w.parsed('voice_chat_end')).toMatchObject({ closed: false })
-      w.advanceMs(elapsed)
-      const turn2 = await w.nextRun({ spoken: true })
-      expect(await w.parsed('voice_chat_end', {}, turn2)).toMatchObject({ closed: expectedClosed })
-      expect(w.endedChats).toHaveLength(expectedClosed ? 1 : 0)
-    })
-
-    it('works in read-only modes on spoken turns, and is refused on non-spoken turns', async () => {
-      const silent = await setup({ spoken: false })
-      expect(silent.usable()).not.toContain('voice_chat_end')
-      expect((await silent.call('voice_chat_end')).isError).toBe(true)
 
       const ro = await setup({ spoken: true, readOnlyTurn: true })
-      expect(ro.usable()).toContain('voice_chat_end')
-      expect(await ro.parsed('voice_chat_end')).toMatchObject({ closed: false })
-      const next = await ro.nextRun({ spoken: true, readOnlyTurn: true })
-      expect(await ro.parsed('voice_chat_end', {}, next)).toMatchObject({ closed: true })
+      expect(await ro.parsed('voice_chat_end')).toMatchObject({ status: 'closing' })
       expect(ro.endedChats).toEqual([{ threadId: 'parent' }])
     })
 
-    it('allows confirming in the same run once a spoken steer advances the turn', async () => {
-      const w = await setup({ spoken: true })
-      expect(await w.parsed('voice_chat_end')).toMatchObject({ status: 'confirmation_required', closed: false })
-      // Without a spoken steer, a repeat in the same run is still refused.
-      expect(await w.parsed('voice_chat_end')).toMatchObject({ status: 'confirmation_required', closed: false })
-      // The person interrupts mid-question and confirms ("yes, close it"): the spoken steer advances the turn.
-      w.turns.advanceSpokenTurn(w.runId)
-      expect(await w.parsed('voice_chat_end')).toMatchObject({ status: 'closing', closed: true })
-      expect(w.endedChats).toEqual([{ threadId: 'parent' }])
-    })
-
-    it('targets the bot conversation for a bot activation, reports chip outcomes, and refuses a bot consult', async () => {
-      const consult = await setup({ spoken: true, botId: 'bot-1', botRole: 'context' })
-      expect(consult.usable()).not.toContain('voice_chat_end')
-      expect((await consult.call('voice_chat_end')).isError).toBe(true)
-
+    it('closes the bot\'s own voice chat on the first call, and its chat says so', async () => {
       const bot = await setup({ spoken: true, botId: 'bot-1', botRole: 'activation' })
-      expect(await bot.parsed('voice_chat_end')).toMatchObject({ closed: false })
-      expect(bot.activity!.drain('d-1').map((chip) => chip.text)).toEqual(['asked to end voice chat'])
-
-      const next = await bot.nextRun({ spoken: true })
-      expect(await bot.parsed('voice_chat_end', {}, next)).toMatchObject({ closed: true })
+      expect(await bot.parsed('voice_chat_end')).toMatchObject({ status: 'closing' })
       expect(bot.endedChats).toEqual([{ botId: 'bot-1' }])
       expect(bot.activity!.drain('d-1').map((chip) => chip.text)).toEqual(['ended voice chat'])
+    })
+
+    it('a call that failed leaves no line saying voice chat ended', async () => {
+      const bot = await setup({ spoken: true, botId: 'bot-1', botRole: 'activation', cannotEnd: true })
+      expect((await bot.call('voice_chat_end')).isError).toBe(true)
+      expect(bot.activity!.drain('d-1')).toEqual([])
+    })
+
+    it.each([
+      { name: 'a turn nobody spoke', options: { spoken: false } },
+      { name: 'a bot\'s consult', options: { spoken: true, botId: 'bot-1', botRole: 'context' as const } }
+    ])('is refused in $name', async ({ options }) => {
+      const w = await setup(options)
+      expect(w.usable()).not.toContain('voice_chat_end')
+      expect((await w.call('voice_chat_end')).isError).toBe(true)
+      expect(w.endedChats).toEqual([])
     })
 
     it('bridges voice.end to main and pill windows on speech:voiceEnd', () => {
