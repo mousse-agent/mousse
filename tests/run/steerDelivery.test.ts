@@ -14,7 +14,8 @@
  *   provider's own mid-turn take where it has one, else as `interrupt`); while a command runs it waits for that command
  *   only, and goes in as it ends;
  * - a review's answer that waits for the person's next message goes with whichever message reaches the agent first: C
- *   steered in takes it (not A, queued earlier); a C that was not read leaves it for the turn that runs next.
+ *   steered in takes it (not A, queued earlier); a C that was not read leaves it for the turn that runs next. A steer
+ *   that missed its turn takes it only when a person typed it: a notice's or an agent's own turn leaves it.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -251,6 +252,37 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     await w.send('go on')
     await waitFor(() => w.adapter.prompts.length > 1, 'next turn')
     expect(w.adapter.prompts[1]).toBe(`${block}go on`)
+  })
+
+  // `returned`: offered to the turn and refused. `late`: it came as the turn had stopped reading.
+  it.each([
+    ['returned', 'notice'], ['returned', 'agent'], ['returned', 'person'], ['late', 'notice'], ['late', 'agent'], ['late', 'person']
+  ] as const)("a %s steer (%s) that runs as its own turn takes the review's answer only when a person typed it", async (missed, from) => {
+    const w = world()
+    w.adapter.mode = 'refuse'
+    w.adapter.holdPrompts.add('first')
+    const first = w.send('first')
+    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
+    const { block, waiting } = waitingAnswer(w)
+    const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
+    const agent = { kind: 'agent' as const, threadId: 'sender', runId: 'sender-run' }
+    let carried: { inboxIds: string[]; effectId: string } | undefined
+    if (from === 'notice') {
+      // A plain notice: the app gets no items for it.
+      const row = w.d.engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'missed' } })
+      w.d.engine.inbox.markDelivered([row.inboxId], 'effect-1')
+      carried = { inboxIds: [row.inboxId], effectId: 'effect-1' }
+    }
+    const origin = from === 'agent' ? agent : undefined
+    if (missed === 'returned') expect(w.d.orch.steerThread(w.thread.id, 'missed', from === 'notice' ? [] : undefined, carried, origin, origin && 'full')).toBe(true)
+    else (w.d.orch as unknown as { enqueueLateSteer(...args: unknown[]): void }).enqueueLateSteer(w.thread.id, 'missed', carried, from === 'notice' ? [] : undefined, runId, origin)
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+    const prompt = w.adapter.prompts[1]!
+    expect(prompt).toContain('missed')
+    expect(prompt.includes(block)).toBe(from === 'person')
+    expect(waiting()).toBe(from === 'person' ? 0 : 1)
   })
 
   it('a second Steer click on the same message changes nothing', async () => {

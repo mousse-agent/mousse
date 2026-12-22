@@ -672,6 +672,8 @@ interface TurnExecutionOptions extends TurnSender {
   runId?: string
   /** The subagent results this turn's message delivers (a wake, a queued steer). */
   subagentNotice?: SubagentNoticeItem[]
+  /** This turn's message is a notice made from inbox rows, whether or not the app shows items for it. */
+  fromInbox?: true
   /** The settle notices this turn's message delivers. */
   settleNotice?: SettleNoticeItem[]
   /** The provider background tasks a continuation's message reports. */
@@ -8910,6 +8912,7 @@ export class OrchestratorService extends EventEmitter {
           admissionHeld: payload.admissionHeld,
           externalSignal: signal,
           subagentNotice: payload.subagentNotice,
+          ...(payload.inboxIds?.length ? { fromInbox: true as const } : {}),
           ...(payload.settleNotice?.length ? { settleNotice: payload.settleNotice } : {}),
           ...(payload.permissionMode ? { permissionMode: payload.permissionMode } : {}),
           ...(payload.refuseQueue ? { refuseQueue: true } : {}),
@@ -18366,7 +18369,7 @@ export class OrchestratorService extends EventEmitter {
       const planning: { failed: boolean; nativeFork?: boolean } = { failed: false }
       const transferMode = transferModeOf(opts?.source, {
         continuationOf: this.runEngine.getRun(engineRunId ?? '')?.outcome?.continuationOf,
-        typed: !opts?.agent && !opts?.subagentNotice?.length
+        typed: !opts?.agent && !opts?.fromInbox
       })
       preparedTransfers = await this.prepareTurnTransfers({
         session, runId: engineRunId, attemptId: activeAttemptId, mode: transferMode,

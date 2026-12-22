@@ -261,8 +261,11 @@ describe('forked subagents in the run engine (issue #3456)', () => {
     expect(transferModeOf(source)).toBe(mode)
   })
 
-  it('a late steer a person typed claims transfers as their message; a notice or a wake never does', () => {
-    expect(transferModeOf('steer-late', { typed: true })).toBe('submit')
+  it('a steer its turn never read claims transfers only when a person typed it', () => {
+    for (const source of ['steer', 'steer-late']) {
+      expect(transferModeOf(source, { typed: true })).toBe('submit')
+      expect(transferModeOf(source, { typed: false })).toBe('join')
+    }
     expect(transferModeOf('wake', { typed: true })).toBe('join')
   })
 
