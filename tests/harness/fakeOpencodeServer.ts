@@ -56,6 +56,8 @@ export interface FakeOpencode {
   integrations: Array<Record<string, unknown>>
   /** The sign-ins it was given (`/api/credential`). */
   credentials: Array<{ id: string; integrationID: unknown; value: unknown }>
+  /** Runs when a session is asked for one text (`generate`), before the answer. */
+  onGenerate?: () => void
   /** Holds the answer to a new sign-in until it resolves. */
   credentialGate?: Promise<void>
   /** A reply of the run of `sessionId`: its text and success. */
@@ -179,6 +181,10 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
         return json(204)
       }
       if (req.method === 'POST' && rest === 'model') return json(204)
+      if (req.method === 'POST' && rest === 'generate') {
+        fake.onGenerate?.()
+        return json(200, { data: { text: 'OK' } })
+      }
       if (req.method === 'POST' && rest === 'prompt') {
         const answer = await fake.promptAnswer(session, body ?? {})
         json(answer.status, answer.value)
