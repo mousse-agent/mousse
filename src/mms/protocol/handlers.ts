@@ -1091,7 +1091,7 @@ async function filesRootContext(ctx: HandlerContext, params: Record<string, unkn
  * The file a `files.read` or `files.save` call names: the real path of its folder, and its path in there. A `folder` the
  * caller sends back from the read that opened the file must still be the one the thread works in.
  */
-async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, browsedRoot: string | undefined): Promise<{ folder: string; path: string }> {
+async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, browsedRoot: string | undefined): Promise<{ root: string; folder: string; path: string }> {
   const root = browsedRoot ?? await filesRootContext(ctx, params)
   const folder = await realpathNative(root)
   const opened = browsedRoot ? undefined : asOptionalString(params.folder, 4096)
@@ -1099,7 +1099,7 @@ async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, 
     throw new DomainRpcError('file_folder_changed', 'This thread now works in another folder than the one this file was opened from.')
   }
   // Held inside the folder as the window spells it (a tab names its file by that path); used at its real path.
-  return { folder, path: requiredContainedPath(ctx, root, params.path) }
+  return { root, folder, path: requiredContainedPath(ctx, root, params.path) }
 }
 
 /** The calls that take a browsed folder (`root`). */
@@ -6233,7 +6233,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const revision = asString(p.revision, 'revision', 128)
       if (!browsedRoot) asString(p.folder, 'folder', 4096)
       return await fileCall(ctx, async () => {
-        const { folder, path } = await openedFile(ctx, p, browsedRoot)
+        const { root, path } = await openedFile(ctx, p, browsedRoot)
         if (browsedRoot) {
           // A folder the person browsed to is any folder of this computer: Git's own files, the Mousse data
           // folders and the folders of the user's sign-ins and keys are never saved into from there.
@@ -6241,9 +6241,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           if (refusal) throw new DomainRpcError('path_protected', refusal)
         }
         const guard = guardFor(ctx)
+        // The name as it was asked for, not where it leads: the guard checks both, and a protected name can be a link.
+        const asked = asString(p.path, 'path', 4096)
         // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
-        await guard.prepare?.(folder, path, 'write').catch(() => undefined)
-        const saved = await ctx.mms.fileService.saveFile(folder, path, content, revision, guard)
+        await guard.prepare?.(root, asked, 'write').catch(() => undefined)
+        const saved = await ctx.mms.fileService.saveFile(root, asked, content, revision, guard)
         ctx.mms.lineEditStats.record('manual', saved.lineEdits)
         return { path, revision: saved.revision }
       })

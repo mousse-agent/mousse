@@ -66,6 +66,13 @@ describe('files and Git reads by thread, through the daemon', () => {
       expect(readFileSync(o.file, 'utf8')).toBe('')
     })
 
+    it('takes one of two saves sent together for the same revision', async () => {
+      const o = await opened()
+      const answers = await Promise.allSettled([o.save('one\n'), o.save('two\n')])
+      expect(answers.map((answer) => answer.status)).toEqual(['fulfilled', 'rejected'])
+      expect(readFileSync(o.file, 'utf8')).toBe('one\n')
+    })
+
     it('writes nothing over a file that changed or went away since it was opened', async () => {
       const o = await opened()
       // Same length and the same time: only what it holds tells.

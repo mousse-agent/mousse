@@ -127,6 +127,19 @@ describe('a save from another computer', () => {
   }, 60_000)
 })
 
+describe('a save through a link', () => {
+  it.skipIf(windows)('is held to the rules of the name it asked for', async () => {
+    const o = await routedOwner()
+    const { t, root } = await folderThread(o)
+    mkdirSync(join(root, '.claude'))
+    mkdirSync(join(root, 'config'))
+    writeFileSync(join(root, 'config', 'settings.json'), '{}\n')
+    symlinkSync(join('..', 'config', 'settings.json'), join(root, '.claude', 'settings.json'))
+    expect(await save(o, t.id, '.claude/settings.json', '{"hooks":{}}\n')).toMatchObject(refused('path_needs_full_access'))
+    expect(readFileSync(join(root, 'config', 'settings.json'), 'utf8')).toBe('{}\n')
+  }, 60_000)
+})
+
 describe("Git's own files and Mousse's control files", () => {
   it('cannot be written from another computer, and nothing is created when one is refused', async () => {
     const o = await routedOwner()

@@ -660,7 +660,12 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           if (!current || !isCurrentPoll() || current.revision !== revisionAtReadStart || queues.current.get(key)?.isBusy()) return
           if (current.refreshFailed) patchFile(key, refreshRecovered(current))
           const result = reconcileExternalContent(current.savedContent, current.content, disk.content)
-          if (result === 'replace') patchFile(key, { content: disk.content, savedContent: disk.content, revision: disk.revision, error: null, saveState: 'saved' })
+          if (result === 'replace') {
+            // An undone edit can still wait to be saved: it is the old text, which must not go out over the new.
+            queues.current.get(key)?.cancel()
+            saveBlockers.current.delete(key)
+            patchFile(key, { content: disk.content, savedContent: disk.content, revision: disk.revision, error: null, saveState: 'saved' })
+          }
           if (result === 'conflict') {
             queues.current.get(key)?.cancel()
             saveBlockers.current.add(key)
@@ -862,6 +867,21 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       : { content: value, saveState: current.saveState === 'error' ? 'error' : 'dirty' })
     if (!conflicted) ensureQueue(selectedKey, current.threadId).schedule(value)
   }, [ensureQueue, patchFile, selectedKey])
+
+  /** Gives up an edit that could not be saved: the file is opened again from the folder the thread works in now. */
+  const dropEdit = useCallback(async (key: string) => {
+    const file = filesRef.current[key]
+    if (!file) return
+    try {
+      const disk = await readText(file.target, file.threadId)
+      if (filesRef.current[key]?.content !== file.content) return
+      queues.current.get(key)?.cancel()
+      saveBlockers.current.delete(key)
+      patchFile(key, { content: disk.content, savedContent: disk.content, folder: disk.folder, revision: disk.revision, saveState: 'saved', error: null })
+    } catch (error) {
+      patchFile(key, { error: `Could not open it again: ${message(error)}` })
+    }
+  }, [patchFile])
 
   /** Closes a file once its edits are saved. Resolves false, leaving it open, while it has unsaved edits or a conflict. */
   const closeTab = useCallback(async (path: string): Promise<boolean> => {
@@ -1143,6 +1163,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           </div>}
           {selected.saveState === 'error' && !selected.initialLoadFailed && selectedKey && <div className="files-conflict-actions">
             <button className="btn btn-sm" type="button" onClick={() => void flushPath(selectedKey)}>Retry save</button>
+            <button className="btn btn-sm" type="button" onClick={() => void dropEdit(selectedKey)}>Use disk</button>
           </div>}
           {selected.saveState === 'conflict' && <div className="files-conflict-actions">
             <button className="btn btn-sm" type="button" onClick={() => {

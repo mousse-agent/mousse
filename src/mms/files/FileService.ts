@@ -26,6 +26,9 @@ const MAX_READ_BYTES = 512 * 1024
  */
 const EXACT_COUNT_BYTES = 2 * 1024 * 1024
 
+/** The last save asked for, by file, over every profile. */
+const saves = new Map<string, Promise<void>>()
+
 /** What a file held when it was read; a save sends it back (`FileService.saveFile`). */
 function fileRevision(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex')
@@ -147,10 +150,19 @@ export class FileService {
   /**
    * Saves an opened file. Nothing is written unless the file still holds what `revision` says the caller read (or already
    * holds `content`: a save whose answer was lost). For another computer (`guard.contained`) the opened file must also be
-   * the one the guard resolved, not a link put there since, with a name of its own.
+   * the one the guard resolved, not a link put there since, with a name of its own. Saves to one file take turns, so a
+   * second one sees what the first wrote.
    */
   async saveFile(root: string, filePath: string, content: string, revision: string, guard: PathGuard = lexicalGuard): Promise<{ revision: string; lineEdits: number }> {
     const { absolute } = guard.resolve(root, filePath, 'write')
+    const saved = (saves.get(absolute) ?? Promise.resolve()).then(() => this.saveNow(absolute, content, revision, guard))
+    const settled = saved.then(() => undefined, () => undefined)
+    saves.set(absolute, settled)
+    void settled.then(() => { if (saves.get(absolute) === settled) saves.delete(absolute) })
+    return saved
+  }
+
+  private async saveNow(absolute: string, content: string, revision: string, guard: PathGuard): Promise<{ revision: string; lineEdits: number }> {
     const swapped = (): PathContainmentError =>
       new PathContainmentError('path_outside_folder', 'That path changed while it was being saved, so nothing was written.')
     let handle: FileHandle

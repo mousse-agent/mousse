@@ -254,6 +254,53 @@ describe('Files panel without an open file', () => {
     expect(disk.get(worktreeFile)).toBe('same bytes')
   })
 
+  it('gives up an undone edit that still waited to be saved when the file changes on disk', async () => {
+    const threadId = 'undone-edit'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
+    let disk = 'opened', online = false
+    window.mousse.fs.readFile = async () => text(disk)
+    window.mousse.fs.saveFile = async (_path, content) => {
+      if (!online) throw new Error('The other computer is offline')
+      disk = content
+      return { revision: content }
+    }
+    await mountFiles()
+    await act(async () => tree().click())
+    await editText('typed')
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('unsaved') })
+    await editText('opened')
+    disk = 'the agent’s'
+    // The panel looks at the open file every two seconds.
+    for (let i = 0; i < 40 && editor()?.value !== disk; i++) await act(async () => { await new Promise((done) => setTimeout(done, 100)) })
+    expect(editor()?.value).toBe('the agent’s')
+    online = true
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('reloaded') })
+    expect(disk).toBe('the agent’s')
+  })
+
+  it('offers to open the file again when the thread moved to another folder', async () => {
+    const threadId = 'moved-with-an-edit'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
+    let folder = '/repo'
+    window.mousse.fs.readFile = async () => ({ ...text(`from ${folder}`), folder })
+    window.mousse.fs.saveFile = async (_path, content, opened) => {
+      if (opened.folder !== folder) throw { code: 'file_folder_changed', message: 'This thread now works in another folder than the one this file was opened from.' }
+      return { revision: content }
+    }
+    await mountFiles()
+    await act(async () => tree().click())
+    folder = '/worktree'
+    await editText('mine')
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('unsaved') })
+    expect(host.textContent).toContain('This thread now works in another folder')
+    expect(editor()?.value).toBe('mine')
+    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Use disk')!.click())
+    expect(editor()?.value).toBe('from /worktree')
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('reloaded') })
+  })
+
   it.each(['Use disk', 'Keep mine'])('keeps the edit when a save finds the file changed on disk, and offers both (%s)', async (choice) => {
     const threadId = 'changed-on-disk'
     threadFolders[threadId] = '/repo'
