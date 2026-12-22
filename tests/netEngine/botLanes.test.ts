@@ -66,11 +66,10 @@ describe('bot lanes on an engine connection', () => {
   it('sends bot calls on mousse.botrpc and every other call on mousse.rpc', async () => {
     const { link, client, dispatched } = pair()
     await expect(client.rpc('bots.get', { botId: 'b1' }, { id: newId('rpc'), deadlineMs: 5_000 })).resolves.toEqual({ ok: 'bots.get' })
-    await expect(client.rpc('bridge.bot.open', { botId: 'b1' }, { id: newId('rpc'), deadlineMs: 5_000 })).resolves.toEqual({ ok: 'bridge.bot.open' })
     await expect(client.rpc('threads.list', {}, { id: newId('rpc'), deadlineMs: 5_000 })).resolves.toEqual({ ok: 'threads.list' })
     const calls = link.crossed.filter((row) => row.header.t === 'call').map((row) => `${row.label} ${String(row.header.method)}`)
-    expect(calls).toEqual(['mousse.botrpc bots.get', 'mousse.botrpc bridge.bot.open', 'mousse.rpc threads.list'])
-    expect(dispatched).toEqual(['bots.get', 'bridge.bot.open', 'threads.list'])
+    expect(calls).toEqual(['mousse.botrpc bots.get', 'mousse.rpc threads.list'])
+    expect(dispatched).toEqual(['bots.get', 'threads.list'])
   })
 
   it('refuses a bot call on the thread label and a thread call on the bot label, before it runs', async () => {

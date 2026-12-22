@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RpcRefusal } from '../../../../src/mms/net/sync/rpcDispatcher'
-import { NetError, newId } from '../../../../src/shared/net'
+import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
 import { REMOTE_BOT_METHODS, fittedBotPage, remoteBotMessage, remoteBotMethods, remoteBotSummary, validateRemoteBotParams, type RemoteBotMethod, type RemoteBotsPort } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
@@ -154,8 +154,7 @@ describe('what a phone sees of a bot', () => {
         personalBots: { service: { list: () => ({ bots: [summary] }) }, feedTelling: () => ({ readSeq: 0 }), liveActivity: () => undefined },
         botReach: reach
       } as unknown as BotStreamsServices
-      const snapshot = botsFeedSource(services, reader).snapshot()
-      return (typeof snapshot === 'string' ? JSON.parse(snapshot) : JSON.parse(JSON.stringify(snapshot))) as { bots: BotSummary[] }
+      return JSON.parse(JSON.stringify(botsFeedSource(services, reader).full(reader as NodeId))) as { bots: BotSummary[] }
     }
     expect(ids(feed('phone').bots[0]!)).toEqual(['here'])
     expect(JSON.stringify(feed('phone'))).not.toContain('computerKey')

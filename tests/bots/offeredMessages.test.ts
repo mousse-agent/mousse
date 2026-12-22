@@ -110,7 +110,7 @@ beforeEach(async () => {
       row: (node: NodeId, botId: string) => (listed && node === mac.node && botId === loki ? { name: 'Loki', node, botId } : undefined),
       rows: () => [],
       onChange: () => () => undefined,
-      chats: { open: vi.fn(), messages: () => copy() }
+      chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => copy() }
     } as never,
     localBots: () => pc.f.bots.service,
     online: () => macOnline,

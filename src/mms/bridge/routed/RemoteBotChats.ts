@@ -1,7 +1,8 @@
-import { NetError, type NetErrorCode, type NodeId, type StreamDescriptor } from '../../../shared/net'
-import type { BridgeHub } from '../hub'
+import { NetError, type NodeId } from '../../../shared/net'
+import type { LiveBatch, LiveChange } from '../../../shared/bridge/live'
+import type { LiveReader, LiveState } from '../../../shared/bridge/liveReader'
+import type { BotReplyEvent } from '../../../shared/bots/personal/methods'
 import type { RoutedClient } from './RoutedClient'
-import { privateRecordSubject } from '../remote/privateStreams'
 import type { BotFeedRow, BotStreamEvents } from '../live/bots'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
 import type { SqliteRemoteBots } from './remoteBotStore'
@@ -12,86 +13,31 @@ const isRecord = (value: unknown): value is Json => !!value && typeof value === 
 /** A chat row as the copy takes it: an object with an id and a sequence, nothing else checked here. */
 const isMessage = (value: unknown): value is RemoteBotMessage =>
   isRecord(value) && typeof value.id === 'string' && value.id !== '' && Number.isSafeInteger(value.seq)
+const isReply = (value: unknown): value is BotReplyEvent =>
+  isRecord(value) && typeof value.messageId === 'string' && typeof value.role === 'string' && typeof value.added === 'boolean'
 
-/** The errors the bot's computer itself answered an open with, as opposed to this computer's own checks. */
-const ownerAnswers = new WeakSet<object>()
-
-/** Runs a call to the bot's computer, marking what it answers with as its answer. */
-export async function askOwner<T>(call: () => Promise<T>): Promise<T> {
-  try {
-    return await call()
-  } catch (error) {
-    if (error && typeof error === 'object') ownerAnswers.add(error)
-    throw error
-  }
-}
-
-/**
- * What the bot's computer said when asked to open a bots stream: `refused` when it does not let this one reach its
- * bots (`forbidden`, with its reason such as `bots_off`, or a blocked computer, which its status says too: the call is
- * then refused with `computer_forbidden` before anything is sent), `gone` when the bot is not there or not
- * reachable by this one (`stream_unknown`: the owner answers both the same, word for word). Undefined for anything
- * else, and for every error this computer raised itself (the Bridge's checks of its copy, a dropped session): those
- * never lose a bot.
- */
-export function ownerSaid(error: unknown): 'refused' | 'gone' | undefined {
-  if (!error || typeof error !== 'object' || !ownerAnswers.has(error)) return undefined
-  const code = (error as { code?: unknown }).code
-  if (code === 'forbidden' || code === 'computer_forbidden') return 'refused'
-  if (code === 'stream_unknown') return 'gone'
-  return undefined
-}
-
-/**
- * How a stream that ended for a passing reason ends: the session went, a deadline, a full room. Any other end while
- * the computer is reached (the Bridge's copy no longer checks, or the bot's computer closed the stream) drops the
- * Bridge's copy of the stream; whether the bots are still reached is the computer's answer to the next open, never the
- * bare code of the end, which this computer's own checks raise too.
- */
-export const PASSING_END_CODES: ReadonlySet<string> = new Set(['cancelled', 'peer_offline', 'computer_offline', 'deadline_exceeded', 'rate_limited'])
-
-/** What a window showing a remote bot's chat hears while it is open. */
+/** What hears a remote bot's chat while it is open. */
 export interface RemoteBotChatListener {
-  /** The copy changed: the chat's snapshot came, or a message was added or changed. Read it with `messages`. */
-  changed?(): void
-  /**
-   * The chat's snapshot came (after `changed`): its newest messages as the bot's computer has them now, which may hold
-   * some the stream did not carry while it was closed.
-   */
+  /** The whole chat came: its newest messages as the bot's computer has them now, which may hold some not heard one by one. */
   snapshot?(): void
-  /** A message was added or changed, as the stream carried it (after `changed`). */
+  /** A message was added or changed (the copy has it already). */
   message?(message: RemoteBotMessage): void
-  /** The bot's row, from its chat stream. */
+  /** The bot's row, from its chat. */
   row?(bot: BotFeedRow): void
-  /**
-   * The usage of the provider the bot talks on, as its computer told it with the bot's row (`talk`, `BotTalkRow`),
-   * unchecked: from the snapshot and each `bots.changed` after it; undefined from a computer too old to tell.
-   */
+  /** The usage of the provider the bot talks on, as its computer told it with the bot's row (`talk`, `BotTalkRow`), unchecked. */
   usage?(usage: unknown): void
-  /** A display-only note (`bots.activity`, `bots.reply`): shown, never kept. */
+  /** Its live chip or its reply as it is written (`bots.activity`, `bots.reply`): shown, never kept. */
   delta?(type: string, data: unknown): void
-  /** The chat stream ended (`code`); the copy stays unless the bot was lost. */
-  ended?(code: string): void
-  /** The open stream starts again from its copy (a dropped connection came back, or a new snapshot): news may be missed. */
-  restarted?(): void
+  /** Where the chat stands. `refused`: this computer lost the bot, or its computer does not show it the chat. */
+  state?(state: LiveState): void
 }
 
 export interface RemoteBotChatsOptions {
-  hub: Pick<BridgeHub, 'attach' | 'dropCopy'>
-  /** Calls to the bots of another computer (`RoutedClient.callBot`), each gated on that computer's one status. */
-  client: Pick<RoutedClient, 'callBot'>
+  /** Follows a chat on the bot's computer (`RoutedClient.follow`). */
+  client: Pick<RoutedClient, 'follow'>
   store: SqliteRemoteBots
-  /** Whether a chat of `botId` may be opened now: its computer lists it, is reached, and did not refuse this one. */
-  openable(node: NodeId, botId: string): boolean
-  /** The bot's computer refused to open its chat: this computer no longer reaches the bot. */
-  lost(node: NodeId, botId: string): void
-  /** Whether `node` is reached now. */
-  online(node: NodeId): boolean
-  /**
-   * The Bridge's copy of these chats' streams is to be reset (the chat's copy went to keep the total, or the stream
-   * ended in a way that leaves the copy in doubt). The caller keeps it until it is done.
-   */
-  resetStreamCopies(node: NodeId, botIds: readonly string[]): void
+  /** Whether the bot's computer lists it to this one, which alone says that this computer has it. */
+  listed(node: NodeId, botId: string): boolean
   /** Best effort writes say what failed, once until they work again. */
   safely<T>(what: string, work: () => T): T | undefined
 }
@@ -100,31 +46,29 @@ interface OpenChat {
   node: NodeId
   botId: string
   listeners: Set<RemoteBotChatListener>
-  handle?: { close(): void }
-  attaching?: Promise<void>
+  /** None while the bot is not listed here: the chat is followed once it is. */
+  reader?: LiveReader
+  /** The replies being written now, by the turn they answer: for a window that opens the chat meanwhile. */
+  writing: Map<string, BotReplyEvent>
 }
 
 const keyOf = (node: NodeId, botId: string): string => `${node}\u0000${botId}`
 
-/** The subject the records of a bot's chat stream carry (`privateRecordSubject` on the bot's computer). */
-export const botChatSubject = (botId: string): string => privateRecordSubject({ reader: '' as NodeId, kind: 'bot', subject: botId })
-
 /**
  * The bounded copy of the chats of other computers' bots, for reading one while its computer is offline. A chat is
- * filled from its stream (`bridge.bot.open`) while it is open here: the stream's snapshot takes the place of the copy,
- * then each message added or changed is written. Display-only notes are passed to the window and never written. The
- * copy holds the newest messages of each bot, within the caps of `REMOTE_BOT_COPY_LIMITS`, and goes with the bot when
- * this computer loses it (`lose`).
+ * filled from its live view (`docs/plans/live-views.md`) while it is open here: the whole state takes the place of the
+ * copy, then each message added or changed is written. Display-only notes are passed on and never written. The copy
+ * holds the newest messages of each bot, within the caps of `REMOTE_BOT_COPY_LIMITS`, and goes with the bot when this
+ * computer loses it (`RemoteBotRegistry`).
  */
 export class RemoteBotChats {
   private readonly chats = new Map<string, OpenChat>()
   private readonly observers = new Set<(node: NodeId, botId: string, messages: readonly RemoteBotMessage[]) => void>()
-  private closed = false
 
   constructor(private readonly options: RemoteBotChatsOptions) {}
 
   /**
-   * Hears every message a chat stream brings into the copy (a snapshot's, then each added or changed), after it is
+   * Hears every message a chat brings into the copy (the whole state's, then each added or changed), after it is
    * written, for whichever window opened it: offered messages are sent on and their outcomes told from it (`BotRouter`).
    */
   observe(listener: (node: NodeId, botId: string, messages: readonly RemoteBotMessage[]) => void): () => void {
@@ -147,102 +91,83 @@ export class RemoteBotChats {
     return this.options.safely('read a bot chat copy', () => this.options.store.messages(node, botId)) ?? []
   }
 
-  /** The chats open here now, for the tests and the Devices screens. */
+  /** The chats open here now, for the tests. */
   openChats(): Array<{ node: NodeId; botId: string; attached: boolean }> {
-    return [...this.chats.values()].map((chat) => ({ node: chat.node, botId: chat.botId, attached: !!chat.handle }))
+    return [...this.chats.values()].map((chat) => ({ node: chat.node, botId: chat.botId, attached: chat.reader?.state === 'live' }))
+  }
+
+  /** Whether the chat is open here and shows what the bot's computer shows. */
+  live(node: NodeId, botId: string): boolean {
+    return this.chats.get(keyOf(node, botId))?.reader?.state === 'live'
+  }
+
+  /** The replies the bot is writing now, as far as they came. */
+  writing(node: NodeId, botId: string): BotReplyEvent[] {
+    return [...(this.chats.get(keyOf(node, botId))?.writing.values() ?? [])]
   }
 
   /**
-   * Opens a bot's chat stream on its computer and keeps the copy filled while `listener` holds it. A chat already open
-   * here takes the listener alongside the others. Refused with `peer_offline` when the bot can't be reached now, and
-   * `stream_unknown` when it is not listed.
+   * Follows a bot's chat on its computer, and keeps the copy filled, while `listener` holds it; a chat already open
+   * here takes the listener alongside the others. The chat of a bot not listed here, or away, comes once it is there.
    */
-  async open(node: NodeId, botId: string, listener: RemoteBotChatListener = {}): Promise<{ close(): void }> {
-    if (this.closed) throw new NetError('cancelled')
-    if (!this.options.openable(node, botId)) throw new NetError('peer_offline')
+  open(node: NodeId, botId: string, listener: RemoteBotChatListener = {}): { close(): void } {
     const key = keyOf(node, botId)
     let chat = this.chats.get(key)
-    if (!chat) {
-      chat = { node, botId, listeners: new Set() }
-      this.chats.set(key, chat)
-    }
+    if (!chat) this.chats.set(key, (chat = { node, botId, listeners: new Set(), writing: new Map() }))
     chat.listeners.add(listener)
-    const release = { close: () => this.release(chat!, listener) }
-    if (chat.handle) return release
-    try {
-      await (chat.attaching ??= this.attach(chat).finally(() => {
-        chat!.attaching = undefined
-      }))
-    } catch (error) {
-      this.release(chat, listener)
-      // The bot's computer said no to this bot: its row and copy go. The Bridge's own failures lose nothing.
-      if (ownerSaid(error)) this.options.lost(node, botId)
-      throw error
-    }
-    return release
+    this.follow(chat)
+    return { close: () => this.release(chat, listener) }
   }
 
-  private async attach(chat: OpenChat): Promise<void> {
+  private follow(chat: OpenChat): void {
     const { node, botId } = chat
-    const handle = await this.options.hub.attach(
-      { nodeId: node, entityId: botChatSubject(botId) },
-      (update) => {
-        if (update.kind === 'snapshot') this.snapshot(chat, update.value)
-        else this.event(chat, update.type, update.data)
-      },
-      (code) => this.ended(chat, code),
-      this.streamOptions(node, botId),
-      // Display only: passed on as it comes, never written.
-      (type, data) => this.each(chat, (listener) => listener.delta?.(type, data)),
-      // The open stream replays from its copy again (a connection that dropped and came back, a new snapshot).
-      (caught) => {
-        if (!caught && chat.handle) this.each(chat, (listener) => listener.restarted?.())
-      }
-    )
-    if (this.closed || this.chats.get(keyOf(node, botId)) !== chat || !chat.listeners.size) {
-      handle.close()
-      return
-    }
-    chat.handle = handle
+    if (!this.options.listed(node, botId)) return
+    // Refused while the bot is listed: one of the two came first, and the list is the newer word now.
+    if (chat.reader) return chat.reader.state === 'refused' ? chat.reader.retry() : undefined
+    chat.reader = this.options.client.follow(node, { kind: 'bot', botId }, {
+      apply: (batch) => this.take(chat, batch),
+      notice: (change) => this.event(chat, change),
+      changed: (state) => this.each(chat, (listener) => listener.state?.(state))
+    })
   }
 
-  /** How a bot's chat stream is attached: in the bots' own room, opened by asking the bot's computer. */
-  private streamOptions(node: NodeId, botId: string) {
-    return {
-      room: 'bots' as const,
-      open: async () => {
-        const opened = await askOwner(() => this.options.client.callBot(node, 'bridge.bot.open', { botId }, { write: false, deadlineMs: 30_000 }))
-        const { descriptor, head } = (isRecord(opened) ? opened : {}) as { descriptor?: StreamDescriptor; head?: { epoch: number; seq: number } }
-        return { descriptor: descriptor as StreamDescriptor, head: head as { epoch: number; seq: number } }
-      }
-    }
-  }
-
-  private snapshot(chat: OpenChat, value: unknown): void {
-    if (!isRecord(value) || value.kind !== 'mousse.bot' || !isRecord(value.page) || !Array.isArray(value.page.messages)) return
-    const messages = value.page.messages.filter(isMessage)
-    this.trimmed(this.options.safely('copy a bot chat',() => this.options.store.replaceChat(chat.node, chat.botId, messages, this.kept())))
-    if (isRecord(value.bot)) this.row(chat, value.bot)
-    this.each(chat, (listener) => listener.changed?.())
+  private take(chat: OpenChat, batch: LiveBatch): void {
+    if ('changes' in batch) return batch.changes.forEach((change) => this.event(chat, change))
+    const { full } = batch
+    if (!isRecord(full) || !isRecord(full.page) || !Array.isArray(full.page.messages))
+      throw new NetError('internal', 'The other computer sent an unreadable chat.')
+    const messages = full.page.messages.filter(isMessage)
+    this.options.safely('copy a bot chat', () => this.options.store.replaceChat(chat.node, chat.botId, messages, this.kept()))
+    if (isRecord(full.bot)) this.row(chat, full.bot)
     this.each(chat, (listener) => listener.snapshot?.())
     this.observed(chat, messages)
+    chat.writing.clear()
+    for (const data of Array.isArray(full.replies) ? full.replies : []) this.event(chat, { type: 'bots.reply', data })
   }
 
-  private event(chat: OpenChat, type: string, data: unknown): void {
+  private event(chat: OpenChat, { type, data }: LiveChange): void {
     if (!isRecord(data) || data.botId !== chat.botId) return
     if (type === 'bots.message') {
       const { message } = data as unknown as BotStreamEvents['bots.message']
       if (!isMessage(message)) return
-      this.trimmed(this.options.safely('copy a bot chat message', () => this.options.store.putMessage(chat.node, chat.botId, message, this.kept())))
-      this.each(chat, (listener) => listener.changed?.())
+      this.options.safely('copy a bot chat message', () => this.options.store.putMessage(chat.node, chat.botId, message, this.kept()))
+      if (message.author === 'bot') chat.writing.clear()
       this.each(chat, (listener) => listener.message?.(message))
       this.observed(chat, [message])
-    } else if (type === 'bots.changed' && isRecord(data.bot)) {
-      this.row(chat, data.bot)
+    } else if (type === 'bots.changed') {
+      if (isRecord(data.bot)) this.row(chat, data.bot)
+    } else if (type === 'bots.activity') {
+      if (!data.chip) chat.writing.clear()
+      this.each(chat, (listener) => listener.delta?.(type, data))
+    } else if (type === 'bots.reply' && isReply(data)) {
+      const turn = data.botMessageActivationId ?? ''
+      if (data.text) chat.writing.set(turn, { ...data, added: false })
+      else if (data.added) chat.writing.delete(turn)
+      this.each(chat, (listener) => listener.delta?.(type, data))
     }
   }
 
-  /** The bot's row from its chat stream: the usage it carries (`talk`) is told apart, and the row goes on without it. */
+  /** The bot's row from its chat: the usage it carries (`talk`) is told apart, and the row goes on without it. */
   private row(chat: OpenChat, bot: Record<string, unknown>): void {
     const { talk, ...row } = bot
     this.each(chat, (listener) => listener.row?.(row as unknown as BotFeedRow))
@@ -252,31 +177,6 @@ export class RemoteBotChats {
   /** The chats open here, which the total cap never takes. */
   private kept(): Array<{ node: NodeId; bot: string }> {
     return [...this.chats.values()].map((chat) => ({ node: chat.node, bot: chat.botId }))
-  }
-
-  /** Chats the total cap took from the copy: the Bridge's copy of their streams goes too, so the cap holds on disk. */
-  private trimmed(dropped: Array<{ node: NodeId; bot: string }> | undefined): void {
-    const byNode = new Map<NodeId, string[]>()
-    for (const each of dropped ?? []) byNode.set(each.node, [...(byNode.get(each.node) ?? []), each.bot])
-    for (const [other, bots] of byNode) this.options.resetStreamCopies(other, bots)
-  }
-
-  /**
-   * The chat stream ended. The copy stays: a bot is lost only when its computer says so, by its feed or by refusing
-   * the next open, never on the bare code of an end, which this computer's own checks raise too. An end for a passing
-   * reason keeps the Bridge's copy of the stream; any other, while the computer is reached, resets it.
-   */
-  private ended(chat: OpenChat, code: NetErrorCode | string): void {
-    chat.handle = undefined
-    if (this.chats.get(keyOf(chat.node, chat.botId)) === chat) this.chats.delete(keyOf(chat.node, chat.botId))
-    this.each(chat, (listener) => listener.ended?.(code))
-    chat.listeners.clear()
-    if (!PASSING_END_CODES.has(code) && this.options.online(chat.node)) this.options.resetStreamCopies(chat.node, [chat.botId])
-  }
-
-  /** Resets the Bridge's copy of a bot chat's stream (the next open reads it fresh). */
-  dropStreamCopy(node: NodeId, botId: string): Promise<boolean> {
-    return this.options.hub.dropCopy({ nodeId: node, entityId: botChatSubject(botId) }, this.streamOptions(node, botId))
   }
 
   private each(chat: OpenChat, call: (listener: RemoteBotChatListener) => void): void {
@@ -292,49 +192,32 @@ export class RemoteBotChats {
   private release(chat: OpenChat, listener: RemoteBotChatListener): void {
     chat.listeners.delete(listener)
     if (chat.listeners.size) return
+    chat.reader?.close()
     if (this.chats.get(keyOf(chat.node, chat.botId)) === chat) this.chats.delete(keyOf(chat.node, chat.botId))
-    const handle = chat.handle
-    chat.handle = undefined
-    handle?.close()
+  }
+
+  /** The bot list of `node` came: the chats open here of the bots on it are followed. */
+  listed(node: NodeId): void {
+    for (const chat of this.chats.values()) if (chat.node === node) this.follow(chat)
   }
 
   /**
-   * This computer lost the bot (its computer dropped it from the feed or refused this one): its open chat ends. The
-   * copies, on disk and the Bridge's, are dropped by the caller (`RemoteBotRegistry`), which tries again until they go.
+   * The chats of `node` that are open here, or those of `botIds`, are followed no longer: this computer lost the bots
+   * (`refused`) or Bridge is off here (`offline`). Whoever holds one hears it again once its bot is listed (`listed`).
+   * The copies are the caller's to drop.
    */
-  lose(node: NodeId, botIds: Iterable<string>): void {
-    for (const botId of botIds) {
-      const chat = this.chats.get(keyOf(node, botId))
-      if (!chat) continue
-      this.chats.delete(keyOf(node, botId))
-      const handle = chat.handle
-      chat.handle = undefined
-      handle?.close()
-      this.each(chat, (listener) => listener.ended?.('stream_unknown'))
-      chat.listeners.clear()
-    }
-  }
-
-  /** Every chat of `node` that is open here ends: its computer went out of reach. The copies stay. */
-  detachComputer(node: NodeId): void {
-    for (const chat of [...this.chats.values()]) {
-      if (chat.node !== node) continue
-      this.chats.delete(keyOf(chat.node, chat.botId))
-      const handle = chat.handle
-      chat.handle = undefined
-      handle?.close()
-      this.each(chat, (listener) => listener.ended?.('peer_offline'))
-      chat.listeners.clear()
+  stop(node: NodeId, state: 'refused' | 'offline', botIds?: ReadonlySet<string>): void {
+    for (const chat of this.chats.values()) {
+      if (chat.node !== node || (botIds && !botIds.has(chat.botId)) || !chat.reader) continue
+      chat.reader.close()
+      chat.reader = undefined
+      chat.writing.clear()
+      this.each(chat, (listener) => listener.state?.(state))
     }
   }
 
   close(): void {
-    this.closed = true
-    for (const chat of this.chats.values()) {
-      const handle = chat.handle
-      chat.handle = undefined
-      handle?.close()
-    }
+    for (const chat of this.chats.values()) chat.reader?.close()
     this.chats.clear()
   }
 }

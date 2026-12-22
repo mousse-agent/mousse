@@ -4,6 +4,7 @@ import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
 import type { BotRuntimeAdapter, Clock, RpcCaller, RpcContext, SyncSession } from '../net/contracts'
 import { systemClock } from '../net/clock'
+import { dropRetiredLater } from '../net/store/retired'
 import {
   NetError,
   isId,
@@ -155,8 +156,8 @@ export class BridgeProfileService {
         (listener) => this.peers.onChange(listener)
       ]
     })
-    // Who last opened each device's bots feed, as the gate checked it: the feed's `grant` is that caller's check now.
-    // A device that changes keys connects again and opens its feed again, so the one kept is its current one.
+    // Who last followed the bots here from each device, as the gate checked it: the feed's `grant` is that caller's check
+    // now. A device that changes keys connects again and follows them again, so the one kept is its current one.
     const feedCallers = new Map<string, RpcCaller>()
     const botReach: BotReachPort = {
       ...reach,
@@ -169,7 +170,7 @@ export class BridgeProfileService {
         try {
           return net.botGrant(caller)
         } catch {
-          // Not enrolled now: the device asks `bridge.access.mine`, which says why.
+          // Not enrolled now: the feed says nothing of it.
           return undefined
         }
       },
@@ -687,6 +688,7 @@ export class BridgeProfileService {
       },
       resolveResult: (...args) => this.artifacts.resolveResult(...args)
     })
+    this.disposers.add(dropRetiredLater(rt.db))
     this.router = new ThreadRouter({
       services,
       net,
@@ -816,7 +818,6 @@ export class BridgeProfileService {
     })
     this.remoteBots = new RemoteBotRegistry({
       alternateRoutes: eligible => this.peers.alternateRoutes(eligible),
-      hub: this.hub,
       client: this.router.client,
       store: new SqliteRemoteBots(join(services.getProfileHomeDir(), 'bots', REMOTE_BOTS_DB), this.clock),
       marks: services.botMarks,
@@ -830,7 +831,6 @@ export class BridgeProfileService {
         if (!known) return undefined
         return { computers: known.computers, ...(known.v1Unknown ? { unsure: (node: NodeId) => !this.peers.isEngine(node) } : {}) }
       },
-      online: (node) => this.router.isOnline(node),
       enabled: () => this.bridgeOn(),
       clock: this.clock
     })
@@ -1057,15 +1057,6 @@ export class BridgeProfileService {
           else this.artifacts.verifyRecord(record, descriptor)
         }
       },
-      onSessionOpened: (session: SyncSession) => {
-        if (
-          !this.stopped &&
-          this.bridgeOn() &&
-          session.peer.user === this.options.runtime.identity.self()?.user
-        ) {
-          this.router.nodeOnline(session.peer.node)
-        }
-      },
       onActivated: () => {
         this.bots.activate()
         this.spaces.local.resume()
@@ -1092,7 +1083,6 @@ export class BridgeProfileService {
   /** An engine pairing's client is ready. */
   peerOnline(node: NodeId): void {
     if (this.stopped || !this.bridgeOn()) return
-    this.router.nodeOnline(node)
     this.peers.changed()
   }
   /** An engine pairing's last client closed. */

@@ -173,7 +173,7 @@ export class ThreadRouter implements ThreadRouterPort {
       listed: (qualified) => this.lists?.row(qualified) as Record<string, unknown> | undefined,
       computer: (node) => this.computer(node)
     })
-    this.terminals = new AttachedTerminals({ services, hub: options.hub, client: this.client })
+    this.terminals = new AttachedTerminals({ services, client: this.client })
     const peers = options.peers
     // The browsers of those threads, watched and used from a window here on the threads' own wire.
     this.browsers = peers.openThreadView
@@ -289,7 +289,7 @@ export class ThreadRouter implements ThreadRouterPort {
     const cutOff = this.cutOff(node)
     if (cutOff) throw computerNeedsUpdate(computer, cutOff)
     // A window let go of a terminal it found there (its tab closed): this computer stops reading it. The terminal is not
-    // that window's to stop, so the owner is told only that the stream is closed; the terminal keeps running there.
+    // that window's to stop, so only its view is closed; the terminal keeps running there.
     if (method === 'pty.detach') {
       const ptyId = split.params.ptyId
       if (typeof ptyId !== 'string' || !ptyId || ptyId.length > 256) throw new DomainRpcError('invalid_params', 'ptyId is required.')
@@ -601,11 +601,6 @@ export class ThreadRouter implements ThreadRouterPort {
   connectionClosed(id: string): void {
     this.attached.dropLeases(id)
     for (const [operation, connection] of this.git) if (connection === id) this.git.delete(operation)
-  }
-
-  /** A session with `node` opened: the terminals windows have in view there are attached again. */
-  nodeOnline(node: NodeId): void {
-    this.terminals.nodeOnline(node)
   }
 
   // ------------------------------------------------------------------ a thread's browser

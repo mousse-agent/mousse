@@ -632,7 +632,7 @@ describe('BotRouter.transfer orchestration', () => {
           { node: NODE_C, name: 'Studio', level: 'full' }
         ],
         levelOn: (node) => (node === NODE_B || node === NODE_C ? 'full' : undefined),
-        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+        chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
       marks,
@@ -734,7 +734,7 @@ describe('BotRouter.transfer orchestration', () => {
         // Studio is online but turned bot access off: no bot feed (`offline` in the registry) and no level.
         computers: () => [{ node: NODE_B, name: 'Laptop', level: 'full' }, { node: NODE_C, name: 'Studio', offline: true }],
         levelOn: (node) => (node === NODE_B ? 'full' : undefined),
-        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+        chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
       online: () => true,

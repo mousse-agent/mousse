@@ -114,7 +114,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'diagnostics.memory.notice': 'none',
   'diagnostics.memory.state': 'none',
   // ---------------------------------------------------------------- one connection's events
-  'bridge.hub.thread': KEYS,
   'mcp.auth-url': 'none',
   'git.operation': KEYS,
   'speech.remote.progress': KEYS,

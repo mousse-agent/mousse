@@ -127,8 +127,7 @@ describe('input and resizes', () => {
     for (const [method, params] of [
       ['pty.isAlive', {}],
       ['pty.lookup', {}],
-      ['pty.scrollback', {}],
-      ['pty.outputSince', { afterSequence: 0 }]
+      ['pty.scrollback', {}]
     ] as const)
       expect(await o.call(method, { threadId: second.t.id, ptyId: ownId, ...params }), method).toMatchObject({ ok: true })
     expect((await o.ok('pty.list', { threadId: second.t.id })).ptys.map((entry: { ptyId: string }) => entry.ptyId)).toEqual([ownId])

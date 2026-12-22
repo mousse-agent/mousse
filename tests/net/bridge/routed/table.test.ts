@@ -177,7 +177,6 @@ describe('the routed method table', () => {
       'pty.bot.create',
       'pty.bot.isAlive',
       'pty.bot.kill',
-      'pty.bot.outputSince',
       'pty.bot.resize',
       'pty.bot.write',
       'pty.create',
@@ -185,7 +184,6 @@ describe('the routed method table', () => {
       'pty.kill',
       'pty.list',
       'pty.lookup',
-      'pty.outputSince',
       'pty.resize',
       'pty.scrollback',
       'pty.write'

@@ -60,12 +60,11 @@ interface Held {
  *
  * It follows each computer's bots feed (`RemoteBotRegistry`), whose rows carry the bot's read mark and the messages
  * that still want the owner (`attention`). A message is news once: when its sequence passes the highest this computer
- * has seen of the bot. What a computer's feed sends until it first catches up after a start only sets what is known,
- * and so does the first row of a bot this computer had not listed (a bot newly in reach): nothing kept on disk is
- * needed for a restart never to repeat a notification. What came while a computer was away (a reconnect, a reopened
- * feed) and arrives as its feed catches up is told then, folded and without a sound, as `BotTellings` tells what came
- * while Mousse was closed; so is what came while no window was open, once one opens, if it is less than a day old. A bot muted or hidden here
- * tells nothing. A notification is withdrawn once none of its messages wants the owner any more: read on any device
+ * has seen of the bot. The first row of a bot this computer had not listed since it started only sets what is known:
+ * nothing kept on disk is needed for a restart never to repeat a notification. What came while the computer was away
+ * and arrives as its feed catches up is told then, folded and without a sound, as `BotTellings` tells what came while
+ * Mousse was closed; so is what came while no window was open, once one opens, if it is less than a day old. A bot
+ * muted or hidden here tells nothing. A notification is withdrawn once none of its messages wants the owner any more: read on any device
  * (the read mark passes it), answered, or gone. A bot this computer loses, or a computer it no longer reaches bots of,
  * takes its notifications and what was known with it.
  *
@@ -74,12 +73,6 @@ interface Held {
  */
 export class RemoteBotTellings {
   private readonly bots = new Map<string, Bot>()
-  /** Computers whose feed caught up since the start: before that, what they send only sets what is known. */
-  private readonly based = new Set<NodeId>()
-  /** Computers catching up after being away: what is new until their feed caught up again is told as a backlog. */
-  private readonly catching = new Set<NodeId>()
-  /** The silent fold each computer's catch-up is told in. */
-  private readonly catchFolds = new Map<NodeId, string>()
   private readonly held = new Map<string, Held>()
   private readonly banners = new Map<string, TellingItem[]>()
   private fold: { id: string; until: number; items: TellingItem[] } | undefined
@@ -114,30 +107,14 @@ export class RemoteBotTellings {
     this.pruneHeld()
   }
 
-  /** The computer's feed is reopening, or the computer went away: what is new once it is back is told as a backlog. */
-  reconnecting(node: NodeId): void {
-    if (!this.based.has(node)) return
-    this.catching.add(node)
-    this.catchFolds.delete(node)
-  }
-
   /**
-   * The computer's feed caught up (what it replays as it opens is in: the Bridge's copy, then what the computer has
-   * that the copy lacks), or the computer is back with its feed still attached: what it sends from now on is live.
+   * What `node`'s bots feed lists now. `live`: this computer was following it already, so what is new in it came just
+   * now; else it came while the computer was away, and is told as a backlog.
    */
-  caughtUp(node: NodeId): void {
-    this.based.add(node)
-    this.catching.delete(node)
-  }
-
-  /**
-   * A snapshot of `node`'s bots feed. Until its feed first caught up since the start, a snapshot only sets what is
-   * known; while it catches up after being away, what is new in it is told as a backlog.
-   */
-  feed(node: NodeId, rows: readonly BotFeedRow[]): void {
+  feed(node: NodeId, rows: readonly BotFeedRow[], live: boolean): void {
     if (this.closed) return
-    const start = !this.based.has(node)
-    const backlog = this.catching.has(node)
+    // What one catch-up brings is told in one fold.
+    const backlog = live ? undefined : `bt_${randomUUID()}`
     const listed = new Set(rows.map((row) => row.id))
     const gone = [...this.bots.values()].filter((bot) => bot.node === node && !listed.has(bot.botId)).map((bot) => bot.botId)
     if (gone.length) this.lose(node, gone)
@@ -157,7 +134,7 @@ export class RemoteBotTellings {
       bot.open = new Map(attention.map((entry) => [entry.id, entry]))
       const top = bot.topSeq
       bot.topSeq = Math.max(top, ...attention.map((entry) => entry.seq))
-      if (start || first) continue
+      if (first) continue
       // An older message coming back into the feed's list (one newer was answered) is not news: it was seen.
       const entries = attention.filter((entry) => entry.seq > top)
       if (entries.length && !this.isQuiet(ref)) fresh.push({ bot, entries: entries.reverse(), row })
@@ -193,11 +170,6 @@ export class RemoteBotTellings {
     const refs = botIds ? new Set([...botIds].map((botId) => qualifyId(node, botId))) : undefined
     for (const [ref, bot] of [...this.bots]) if (bot.node === node && (!refs || refs.has(ref))) this.bots.delete(ref)
     for (const [key, held] of [...this.held]) if (refs ? refs.has(held.ref) : held.ref.startsWith(`${node}:`)) this.held.delete(key)
-    if (!refs) {
-      this.based.delete(node)
-      this.catching.delete(node)
-      this.catchFolds.delete(node)
-    }
     const gone = (item: TellingItem): boolean => refs ? refs.has(item.botId) : item.botId.startsWith(`${node}:`)
     for (const [id, items] of [...this.banners]) {
       if (!items.some(gone)) continue
@@ -234,7 +206,6 @@ export class RemoteBotTellings {
   private withdraw(id: string): void {
     this.banners.delete(id)
     if (this.fold?.id === id) this.fold = undefined
-    for (const [node, fold] of [...this.catchFolds]) if (fold === id) this.catchFolds.delete(node)
     this.emit({ id, rows: [], title: '', body: '', kind: 'completed', sound: false })
   }
 
@@ -261,8 +232,8 @@ export class RemoteBotTellings {
     return this.bots.get(item.botId) === bot && this.stillOpen(item) && !this.isQuiet(item.botId)
   }
 
-  /** Tells the bot's new messages (`entries` oldest first): live, or as the backlog of a computer back from away. */
-  private async tell(bot: Bot, entries: BotAttention[], row: BotFeedRow, backlog: boolean): Promise<void> {
+  /** Tells the bot's new messages (`entries` oldest first): as they come, or in the silent fold `backlog`. */
+  private async tell(bot: Bot, entries: BotAttention[], row: BotFeedRow, backlog: string | undefined): Promise<void> {
     const items = await this.itemsOf(bot, entries, (entry) => fallback(row, entry))
     if (!items.length) return
     if (!this.windows) {
@@ -275,12 +246,9 @@ export class RemoteBotTellings {
       return
     }
     if (backlog) {
-      // What came while the computer was away: one silent fold for its catch-up, as a backlog is told.
-      const id = this.catchFolds.get(bot.node) ?? `bt_${randomUUID()}`
-      this.catchFolds.set(bot.node, id)
-      const folded = [...(this.banners.get(id) ?? []).filter((item) => this.stillOpen(item) && !this.isQuiet(item.botId)), ...items]
-      this.emit(tellingOf(id, folded, false))
-      this.banners.set(id, folded)
+      const folded = [...(this.banners.get(backlog) ?? []).filter((item) => this.stillOpen(item) && !this.isQuiet(item.botId)), ...items]
+      this.emit(tellingOf(backlog, folded, false))
+      this.banners.set(backlog, folded)
       return
     }
     const ref = qualifyId(bot.node, bot.botId)

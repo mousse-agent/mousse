@@ -266,6 +266,7 @@ const router = new ThreadRouter({
       return {}
     },
     openStream: async () => { forwarded(); throw new Error('This test opens no streams.') },
+    follow: () => { forwarded(); return { state: 'loading', close: () => undefined } },
     // Asking which rows that computer takes is not reaching it with the call: only a call counts as routed.
     versionsOrRefusal: async () => advertised
   } as never

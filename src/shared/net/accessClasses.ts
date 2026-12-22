@@ -1,4 +1,3 @@
-import type { StreamKind } from './streams'
 import { botMethodAccess } from '../bots/personal/methodTable'
 
 /**
@@ -242,15 +241,13 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.scrollback': 'terminal',
     'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
-    'pty.outputSince': 'terminal',
     // A thread's browser: watching it is reading the thread; taking it and using it is work on it.
     'browser.view.get': 'view',
     'browser.view.hold': 'work',
     'browser.view.resume': 'work',
     'browser.view.send': 'work',
     'browser.view.tab': 'work',
-    'pty.bot.isAlive': 'terminal',
-    'pty.bot.outputSince': 'terminal'
+    'pty.bot.isAlive': 'terminal'
   }),
 
   // ---------------------------------------------------------------- routed: chat and changes
@@ -435,19 +432,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'devices.remove': 'devices_full',
     'devices.workOnThreads': 'devices_full'
   })
-})
-
-/**
- * Every stream kind. A Space's streams follow its membership; an artifact's stream is checked again against the
- * method it is for, with that method's class.
- */
-export const STREAM_ACCESS: Readonly<Record<StreamKind, AccessClass>> = Object.freeze({
-  'node.thread': 'view',
-  'node.artifact': 'view',
-  'space.meta': 'view',
-  'space.channel': 'view',
-  'space.thread': 'view',
-  'space.private': 'view'
 })
 
 /** A method with no class counts as work: a device that may only view threads never reaches it. */

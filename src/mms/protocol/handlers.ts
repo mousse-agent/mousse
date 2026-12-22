@@ -4747,12 +4747,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         throw error instanceof DomainRpcError ? error : new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
       }
     }
-    case 'pty.outputSince': {
-      const p = isObject(params) ? params : {}
-      const ptyId = asString(p.ptyId, 'ptyId', 256)
-      const afterSequence = asAfterSequence(p.afterSequence)
-      return ctx.mms.ptyManager.getOutputSince(ptyId, afterSequence)
-    }
     // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, made if it is
     // missing. The call names the bot and nothing about where or how the shell runs, so neither a window here nor another
     // computer (behind its terminal switch: the routed row's check) can open one anywhere else. It is kept under the
@@ -4775,7 +4769,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     // The rest act on one of the bot's terminals only: a thread's, or another bot's, is not found by this bot's name.
     case 'pty.bot.isAlive':
-    case 'pty.bot.outputSince':
     case 'pty.bot.write':
     case 'pty.bot.resize':
     case 'pty.bot.kill': {
@@ -4786,7 +4779,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const mine = found.alive && found.threadId === botTerminalOwner(botId)
       if (method === 'pty.bot.isAlive') return { alive: mine, ptyId }
       if (!mine) throw new DomainRpcError('pty_not_found', 'That terminal has ended.', { ptyId })
-      if (method === 'pty.bot.outputSince') return ctx.mms.ptyManager.getOutputSince(ptyId, asAfterSequence(p.afterSequence))
       if (method === 'pty.bot.write') {
         if (typeof p.data !== 'string') throw new Error('data must be a string')
         if (p.data.length > 256_000) throw new Error('data exceeds max size')

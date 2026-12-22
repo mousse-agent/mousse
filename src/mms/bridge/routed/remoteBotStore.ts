@@ -21,8 +21,8 @@ export interface RemoteBotCopyLimits {
   /** One bot's chat in all; its oldest messages go first. */
   chatBytes: number
   /**
-   * Every chat of every computer together; the chats written least recently go first, whole, with the Bridge's copy of
-   * their streams. A chat open here is never taken, so only chats open at once can hold the total over it.
+   * Every chat of every computer together; the chats written least recently go first, whole. A chat open here is never
+   * taken, so only chats open at once can hold the total over it.
    */
   totalChatBytes: number
 }
@@ -31,7 +31,7 @@ export const REMOTE_BOT_COPY_LIMITS: Readonly<RemoteBotCopyLimits> = Object.free
   feedRows: 500,
   feedBytes: 1024 * 1024,
   chatMessages: 200,
-  // A stream record carries at most 56 KiB of message (`fittedBotMessage`).
+  // A message comes in at most 56 KiB (`fittedBotMessage`).
   messageBytes: 64 * 1024,
   chatBytes: 2 * 1024 * 1024,
   totalChatBytes: 16 * 1024 * 1024
@@ -183,27 +183,27 @@ export class SqliteRemoteBots {
   }
 
   /**
-   * The chat as the bot's computer has it now (a stream's snapshot): it takes the place of the copy. Returns the other
-   * chats the total cap took (never one in `open`).
+   * The chat as the bot's computer has it now: it takes the place of the copy. The total cap may take other chats for it,
+   * never one in `open`.
    */
-  replaceChat(node: NodeId, bot: string, messages: readonly RemoteBotMessage[], open: readonly ChatRef[] = []): ChatRef[] {
-    return this.transaction((db) => {
+  replaceChat(node: NodeId, bot: string, messages: readonly RemoteBotMessage[], open: readonly ChatRef[] = []): void {
+    this.transaction((db) => {
       db.prepare('DELETE FROM remote_bot_messages WHERE node=? AND bot=?').run(node, bot)
       this.touch(db, node, bot)
       const write = this.writer(db)
       // Newest first, so the caps keep the newest.
       const sorted = [...messages].sort((a, b) => b.seq - a.seq).slice(0, this.limits.chatMessages)
       for (const message of sorted) write(node, bot, message)
-      return this.trim(db, node, bot, open)
+      this.trim(db, node, bot, open)
     })
   }
 
-  /** A message added or changed in the chat. Returns the other chats the total cap took (never one in `open`). */
-  putMessage(node: NodeId, bot: string, message: RemoteBotMessage, open: readonly ChatRef[] = []): ChatRef[] {
-    return this.transaction((db) => {
+  /** A message added or changed in the chat; the total cap may take other chats for it, never one in `open`. */
+  putMessage(node: NodeId, bot: string, message: RemoteBotMessage, open: readonly ChatRef[] = []): void {
+    this.transaction((db) => {
       this.touch(db, node, bot)
       this.writer(db)(node, bot, message)
-      return this.trim(db, node, bot, open)
+      this.trim(db, node, bot, open)
     })
   }
 
@@ -266,11 +266,8 @@ export class SqliteRemoteBots {
     }
   }
 
-  /**
-   * Holds the caps: the bot's newest `chatMessages` within `chatBytes`, then every chat within `totalChatBytes`.
-   * Returns the chats the total took.
-   */
-  private trim(db: DatabaseSync, node: NodeId, bot: string, open: readonly ChatRef[]): ChatRef[] {
+  /** Holds the caps: the bot's newest `chatMessages` within `chatBytes`, then every chat within `totalChatBytes`. */
+  private trim(db: DatabaseSync, node: NodeId, bot: string, open: readonly ChatRef[]): void {
     db.prepare(
       'DELETE FROM remote_bot_messages WHERE node=? AND bot=? AND id NOT IN (SELECT id FROM remote_bot_messages WHERE node=? AND bot=? ORDER BY seq DESC LIMIT ?)'
     ).run(node, bot, node, bot, this.limits.chatMessages)
@@ -286,8 +283,7 @@ export class SqliteRemoteBots {
       }
     }
     let total = sizeOf('SELECT coalesce(sum(bytes),0) AS bytes FROM remote_bot_messages')
-    const dropped: ChatRef[] = []
-    if (total <= this.limits.totalChatBytes) return dropped
+    if (total <= this.limits.totalChatBytes) return
     // The chats written least recently go first, whole; never the one being written, nor one open here.
     const kept = new Set(open.map((chat) => `${chat.node}\u0000${chat.bot}`))
     const others = db
@@ -301,8 +297,6 @@ export class SqliteRemoteBots {
       db.prepare('DELETE FROM remote_bot_messages WHERE node=? AND bot=?').run(other.node, other.bot)
       db.prepare('DELETE FROM remote_bot_chats WHERE node=? AND bot=?').run(other.node, other.bot)
       total -= size
-      dropped.push(other)
     }
-    return dropped
   }
 }

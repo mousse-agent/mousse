@@ -171,9 +171,6 @@ export interface BridgeRemoteParams {
   'storage.usage': Record<string, never>
   'usage.history': { range: UsageHistoryRange; timeZone?: string; agent?: UsageAgentId }
   'usage.limits': Record<string, never>
-  'bridge.thread.open': {
-    threadId: string
-  }
   'bridge.artifacts.open': {
     forRpcId: RpcId
     forMethod: 'bridge.dispatch'
@@ -181,10 +178,6 @@ export interface BridgeRemoteParams {
   'bridge.dispatch': BridgeDispatchInput
 }
 export type BridgeMethod = keyof BridgeRemoteParams
-export interface BridgeThreadOpenResult {
-  descriptor: StreamDescriptor
-  head: StreamHead
-}
 export interface BridgeHubRequestOptions {
   id?: RpcId
   idem?: string

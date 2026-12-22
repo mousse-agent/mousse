@@ -24,23 +24,8 @@ import { WAL_SIZE_LIMIT_BYTES, WalCheckpointer, type WalCheckpointStatus } from 
 
 export type StoreFault = (point: string) => void
 
-/**
- * The most a database may hold in use for its one-time rewrite (`rewriteToReclaim`): the rewrite holds the
- * connection while it copies that much, so it runs once a tidy has made the database small, not before.
- */
+/** The most a database may hold in use for `rewrite`: it holds the connection while it copies that much. */
 export const REWRITE_MAX_IN_USE_BYTES = 128 * 1024 * 1024
-/** Free pages below this many are left for SQLite to reuse: giving them back is not worth a write. */
-export const RECLAIM_MIN_FREE_PAGES = 256
-
-/** How the database file uses its pages, from `rewriteToReclaim`. */
-export interface Reclaimable {
-  /** `already`: free pages are given back as they come; `rewritten`: set to do so now; `deferred`: not yet. */
-  outcome: 'already' | 'rewritten' | 'deferred'
-  /** Why a rewrite waits: too much is in use, the disk has no room for the copy it writes, or a reader holds the file. */
-  reason?: 'in_use' | 'disk_space' | 'busy'
-  inUseBytes: number
-  freeBytes: number
-}
 export interface DatabaseOptions {
   profileDir: string
   clock?: Clock
@@ -104,27 +89,14 @@ export function assertNetSchemaBeforeMove(profileDir: string): void {
   }
 }
 
-/** Display connection's wait for a write lock another process holds. Nothing in this process can hold it then. */
-const DISPLAY_BUSY_TIMEOUT_MS = 1000
-
-/**
- * One transaction boundary for every participating ledger, on one connection at `synchronous=FULL` that is never
- * changed. Display-stream records commit on a second connection to the same file, always at `synchronous=NORMAL`
- * (`displayTransaction`); SQLite keeps the level per connection, and both share the WAL.
- */
+/** One transaction boundary for every participating ledger, on one connection at `synchronous=FULL` that is never changed. */
 export class NetDatabase {
   readonly path: string
   readonly directory: string
   readonly clock: Clock
   readonly fault?: StoreFault
   private readonly checkpointer: WalCheckpointer
-  /** The ledger connection: `synchronous=FULL`, never changed. */
-  private readonly main: DatabaseSync
-  /** The display connection: `synchronous=NORMAL`, never changed. Opened on the first display transaction. */
-  private display?: DatabaseSync
-  /** A display transaction is open on the display connection. */
-  private inDisplayTransaction = false
-  private displayDeferred: Array<() => void> = []
+  readonly database: DatabaseSync
   private depth = 0
   private rows = 0
   private bytes = 0
@@ -133,10 +105,6 @@ export class NetDatabase {
   private closed = false
   private writeFault?: 'storage_full' | 'storage_corrupt'
 
-  /** The connection SQL runs on: the display connection while a display transaction is open, else the ledger one. */
-  get database(): DatabaseSync {
-    return this.inDisplayTransaction ? this.display! : this.main
-  }
 
   constructor(options: DatabaseOptions) {
     this.clock = options.clock ?? systemClock
@@ -164,12 +132,9 @@ export class NetDatabase {
         'An established net ledger is missing or quarantined; explicit recovery is required.'
       )
     assertDatabaseFile(this.path)
-    this.main = new DatabaseSync(this.path)
+    this.database = new DatabaseSync(this.path)
     try {
       this.database.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL')
-      // SQLite needs this setting before the first write transaction on an empty database.
-      if (!wasEstablished && isEmptySchema(this.database))
-        this.database.exec('PRAGMA auto_vacuum=INCREMENTAL')
       this.database.exec('BEGIN IMMEDIATE')
       try {
         const initialize = checkSchema(this.database, wasEstablished)
@@ -247,29 +212,10 @@ export class NetDatabase {
     if (!this.depth) fail('forbidden', 'Transaction usage requires an active transaction.')
     return Object.freeze({ rows: this.rows, bytes: this.bytes })
   }
-  /** A ledger transaction: commits at FULL on the ledger connection, and cannot run inside a display transaction. */
   transaction<T>(work: () => T): T {
-    return this.runTransaction(work, 'ledger')
-  }
-  /**
-   * A transaction of stream-table writes only (`net_records`, `net_streams`, event ids, blob refs). It may join a
-   * display transaction; on its own, or inside a ledger transaction, it is an ordinary FULL transaction. What runs
-   * inside it is not a stream write by extension: a ledger `transaction()` there is still refused.
-   */
-  streamTransaction<T>(work: () => T): T {
-    return this.runTransaction(work, 'stream')
-  }
-  private runTransaction<T>(work: () => T, kind: 'ledger' | 'stream'): T {
     if (this.closed) fail('internal', 'Net database is closed.')
     if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
     if (this.depth) {
-      // A ledger write inside a display transaction would join the display connection's NORMAL commit, and on the
-      // ledger connection it would wait for the write lock this same thread holds: refused either way.
-      if (this.inDisplayTransaction && kind === 'ledger') {
-        const error = new NetError('internal', 'A ledger write cannot join a display transaction.')
-        this.doomed = error
-        throw error
-      }
       this.depth++
       try {
         const result = work()
@@ -308,63 +254,8 @@ export class NetDatabase {
     }
     const deferred = this.deferred
     this.deferred = []
-    // A display commit's observers run once the display transaction is closed, on the ledger connection.
-    if (this.inDisplayTransaction) this.displayDeferred.push(...deferred)
-    else this.notify(deferred)
-    return result
-  }
-  /**
-   * A transaction of replaceable display-stream records, committed on the display connection at `synchronous=NORMAL`
-   * so its commit does not fsync on the main thread. The ledger connection stays at FULL throughout. Only stream writes
-   * (`streamTransaction`, or a nested `displayTransaction`) may join it; a ledger `transaction()` inside fails. Inside a
-   * ledger transaction it joins that transaction at FULL. Its `afterCommit` observers run after it closes, so what they
-   * write goes to the ledger connection.
-   *
-   * Both connections are used from this one thread and never hold a write transaction at the same time: a display
-   * transaction joins an open ledger one, and a ledger one cannot start inside a display one. So neither waits on the
-   * other's lock; `busy_timeout` only covers another process.
-   */
-  displayTransaction<T>(work: () => T): T {
-    if (this.closed) fail('internal', 'Net database is closed.')
-    if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
-    if (this.depth) return this.streamTransaction(work)
-    // A write transaction a service opened on the ledger connection itself holds the write lock: the display connection
-    // would wait on this same thread for it. Refused at once instead.
-    if (this.main.isTransaction)
-      fail('forbidden', 'Display records cannot be written inside an open ledger transaction.')
-    this.openDisplayConnection()
-    this.inDisplayTransaction = true
-    this.displayDeferred = []
-    let result: T
-    try {
-      result = this.runTransaction(work, 'stream')
-    } finally {
-      this.inDisplayTransaction = false
-    }
-    const deferred = this.displayDeferred
-    this.displayDeferred = []
     this.notify(deferred)
     return result
-  }
-  /** The display connection, opened once: NORMAL durability, and like the ledger one no autocheckpoint. */
-  private openDisplayConnection(): void {
-    if (this.display) return
-    let display: DatabaseSync | undefined
-    try {
-      display = new DatabaseSync(this.path)
-      display.exec(
-        `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=${DISPLAY_BUSY_TIMEOUT_MS}; PRAGMA synchronous=NORMAL; ` +
-          `PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=${WAL_SIZE_LIMIT_BYTES}`
-      )
-    } catch (error) {
-      try {
-        display?.close()
-      } catch {
-        /* Never opened. */
-      }
-      throw this.translate(error)
-    }
-    this.display = display
   }
   private notify(observers: Array<() => void>): void {
     for (const notify of observers) {
@@ -386,13 +277,12 @@ export class NetDatabase {
   /** PASSIVE on this connection without waiting for any lock; `undefined` inside a transaction or once closed. */
   private foregroundPassiveCheckpoint(): { busy: number; log: number; checkpointed: number } | undefined {
     if (this.closed || this.depth) return undefined
-    // One WAL serves both connections, so a checkpoint on the ledger connection covers display commits too.
-    this.main.exec('PRAGMA busy_timeout=0')
+    this.database.exec('PRAGMA busy_timeout=0')
     try {
-      const row = (this.main.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() ?? {}) as Record<string, unknown>
+      const row = (this.database.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() ?? {}) as Record<string, unknown>
       return { busy: Number(row.busy ?? 0), log: Number(row.log ?? 0), checkpointed: Number(row.checkpointed ?? 0) }
     } finally {
-      this.main.exec('PRAGMA busy_timeout=5000')
+      this.database.exec('PRAGMA busy_timeout=5000')
     }
   }
   charge(rows: number, bytes = 0): void {
@@ -409,61 +299,34 @@ export class NetDatabase {
     this.fault?.(point)
   }
   /**
-   * Gives up to `pages` free pages back to the file system, so what a tidy freed stops taking disk space. A step at a
-   * time: the caller pauses between steps. Nothing while fewer than `RECLAIM_MIN_FREE_PAGES` are free, or in a database
-   * not set to give pages back (see `rewriteToReclaim`). Returns how many pages went.
-   */
-  reclaim(pages: number): number {
-    integer(pages, 1)
-    this.assertCompactable()
-    if (this.pragma('auto_vacuum') !== 2) return 0
-    const before = this.pragma('freelist_count')
-    if (before < RECLAIM_MIN_FREE_PAGES) return 0
-    this.compacting(() => this.database.exec(`PRAGMA incremental_vacuum(${pages})`))
-    return Math.max(0, before - this.pragma('freelist_count'))
-  }
-  /**
-   * Once, sets a database made before `reclaim` to give back the pages it frees, by rewriting it (`VACUUM`), which also
-   * gives back every page free now. The rewrite needs room for what is in use, not for the file: it builds the new
-   * content in memory (never in the system temp folder, which may be on a fuller disk), writes it to the write-ahead
-   * log next to the database, then folds the log back in, which only shrinks the file. So it runs only while what is
-   * in use is at most `REWRITE_MAX_IN_USE_BYTES` and the database's disk has room for twice that; otherwise it is
-   * `deferred`, and a later tidy tries again. A rewrite that fails (a full disk included) is rolled back: the database
-   * stays as it was, and writes go on.
+   * Gives every free page back to the disk by rewriting the file (`VACUUM`), after much was deleted at once. Answers
+   * whether it did: not while more than `REWRITE_MAX_IN_USE_BYTES` is in use, the disk has no room for twice what is in
+   * use, or a reader holds the file. The new content is built in memory, never in the system temp folder, and goes
+   * through the write-ahead log, so a rewrite that fails leaves the database as it was.
    *
-   * It runs in one synchronous call: the service's event loop waits for it (about a tenth of a second for 27 MiB in
-   * use; seconds at the 128 MiB limit), and memory grows by up to what is in use while it runs. That is why it waits
-   * for a tidy to have made the database small, and runs once.
-   *
-   * Row ids: a rewrite keeps the row ids of tables with a primary key and may renumber those without one. `net_outbox`
-   * hands its row id out as a cursor (`SpaceProfileService`, `SpaceLocalService`); its `id TEXT PRIMARY KEY` is what
-   * keeps that id across the rewrite. `reclaim` only moves pages, and never changes a row id.
+   * It is one synchronous call (about a tenth of a second for 27 MiB in use). It keeps the row ids of tables with a
+   * primary key: `net_outbox` hands its row id out as a cursor (`SpaceProfileService`, `SpaceLocalService`).
    */
-  rewriteToReclaim(): Reclaimable {
-    this.assertCompactable()
-    const size = this.pragma('page_size'),
-      free = this.pragma('freelist_count'),
-      inUseBytes = (this.pragma('page_count') - free) * size,
-      freeBytes = free * size
-    if (this.pragma('auto_vacuum') === 2) return { outcome: 'already', inUseBytes, freeBytes }
-    if (inUseBytes > REWRITE_MAX_IN_USE_BYTES)
-      return { outcome: 'deferred', reason: 'in_use', inUseBytes, freeBytes }
+  rewrite(): boolean {
+    if (this.closed) fail('internal', 'Net database is closed.')
+    if (this.depth) fail('internal', 'Net storage cannot be rewritten during a transaction.')
+    if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
+    const inUse = (this.pragma('page_count') - this.pragma('freelist_count')) * this.pragma('page_size')
     const disk = statfsSync(this.directory)
-    if (Number(disk.bavail) * Number(disk.bsize) < 2 * inUseBytes + 64 * 1024 * 1024)
-      return { outcome: 'deferred', reason: 'disk_space', inUseBytes, freeBytes }
-    // A reader of a copy holds the file open; the rewrite is then tried at a later tidy rather than waited for.
-    this.database.exec('PRAGMA busy_timeout=0')
+    if (inUse > REWRITE_MAX_IN_USE_BYTES || Number(disk.bavail) * Number(disk.bsize) < 2 * inUse + 64 * 1024 * 1024)
+      return false
+    this.database.exec('PRAGMA busy_timeout=0; PRAGMA temp_store=MEMORY')
     try {
-      this.compacting(() => {
-        this.database.exec('PRAGMA auto_vacuum=INCREMENTAL; PRAGMA temp_store=MEMORY')
-        this.database.exec('VACUUM')
-      })
+      this.database.exec('VACUUM')
+      return true
     } catch (error) {
-      if (((error as { errcode?: number })?.errcode ?? 0) % 256 === 5)
-        return { outcome: 'deferred', reason: 'busy', inUseBytes, freeBytes }
-      throw error
+      const primary = ((error as { errcode?: number })?.errcode ?? 0) & 255
+      if (primary === 5) return false
+      // A full disk here is not a full disk for a write: only corruption stops the writes.
+      if (primary === 13) throw new NetError('storage_full', undefined, { cause: error })
+      throw this.translate(error)
     } finally {
-      // The rewrite went through the write-ahead log: fold it back, and let the log shrink, unless a reader holds it.
+      // Fold the log back in, which shrinks the file, unless a reader holds it: the next checkpoint does it then.
       try {
         this.database.exec('PRAGMA wal_checkpoint(TRUNCATE)')
       } catch {
@@ -471,46 +334,15 @@ export class NetDatabase {
       }
       this.database.exec('PRAGMA busy_timeout=5000; PRAGMA temp_store=DEFAULT')
     }
-    return {
-      outcome: this.pragma('auto_vacuum') === 2 ? 'rewritten' : 'deferred',
-      inUseBytes,
-      freeBytes
-    }
   }
-  private pragma(name: 'auto_vacuum' | 'freelist_count' | 'page_count' | 'page_size'): number {
+  private pragma(name: 'freelist_count' | 'page_count' | 'page_size'): number {
     return Number(Object.values(this.database.prepare(`PRAGMA ${name}`).get()!)[0])
-  }
-  private assertCompactable(): void {
-    if (this.closed) fail('internal', 'Net database is closed.')
-    if (this.depth) fail('internal', 'Net storage cannot be compacted during a transaction.')
-    if (this.writeFault) fail(this.writeFault, 'Net writes are suspended until recovery.')
-  }
-  /**
-   * Runs a step that only moves pages. One that fails leaves the data as it was, so it does not suspend writes the way
-   * a failed transaction does (a full disk here is not a full disk for a write): only corruption is fenced.
-   */
-  private compacting(work: () => void): void {
-    try {
-      work()
-    } catch (error) {
-      const code = (error as { errcode?: number })?.errcode,
-        primary = code === undefined ? undefined : code & 255
-      if (primary === 11 || primary === 26) {
-        this.fenceCorruption()
-        throw new NetError('storage_corrupt', undefined, { cause: error })
-      }
-      if (primary === 13) throw new NetError('storage_full', undefined, { cause: error })
-      throw error
-    }
   }
   close(): void {
     if (this.closed) return
     if (this.depth) fail('internal', 'Cannot close a database during a transaction.')
     this.checkpointer.stop()
-    // The display connection first, so the ledger connection is the last one and checkpoints the WAL as it closes.
-    this.display?.close()
-    this.display = undefined
-    this.main.close()
+    this.database.close()
     this.closed = true
   }
   private assertSynchronous(result: unknown): void {
@@ -545,10 +377,7 @@ export class NetDatabase {
     this.writeFault = 'storage_corrupt'
     // Services composing on this connection may own their transaction boundary.
     // Fence those raw writes too, including statements prepared before the fault.
-    if (!this.closed) {
-      this.main.exec('PRAGMA query_only=ON')
-      this.display?.exec('PRAGMA query_only=ON')
-    }
+    if (!this.closed) this.database.exec('PRAGMA query_only=ON')
     const fence = join(this.directory, 'storage-corrupt-fence')
     if (existsSync(fence)) return
     try {
@@ -585,7 +414,7 @@ CREATE TABLE net_records(generation TEXT NOT NULL REFERENCES net_generations(id)
 CREATE TABLE net_event_ids(stream TEXT NOT NULL REFERENCES net_streams(id), id TEXT NOT NULL, epoch INTEGER NOT NULL, seq INTEGER NOT NULL, recv_ts INTEGER NOT NULL, payload_hash TEXT NOT NULL, signature_hash TEXT NOT NULL, PRIMARY KEY(stream,id)) STRICT;
 CREATE INDEX net_event_positions ON net_event_ids(stream,epoch,seq);
 CREATE INDEX net_record_positions ON net_records(epoch,seq);
--- Its row id is a cursor handed to callers: the TEXT primary key keeps it across a VACUUM (see rewriteToReclaim).
+-- Its row id is a cursor handed to callers: the TEXT primary key keeps it across a VACUUM (see rewrite).
 CREATE TABLE net_outbox(id TEXT PRIMARY KEY, stream TEXT NOT NULL, space_id TEXT, envelope BLOB NOT NULL, sig BLOB NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, created_at INTEGER NOT NULL, error TEXT, epoch INTEGER, seq INTEGER) STRICT;
 CREATE INDEX net_outbox_stream ON net_outbox(stream,created_at,id);
 CREATE TABLE net_executions(id TEXT PRIMARY KEY, scope TEXT NOT NULL, target TEXT NOT NULL, trigger TEXT NOT NULL, payload_hash TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, result TEXT, error TEXT, binding TEXT, UNIQUE(scope,target,trigger)) STRICT;

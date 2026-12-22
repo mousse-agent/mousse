@@ -95,7 +95,7 @@ beforeEach(async () => {
   mac = computer("Avarnic's Mac mini")
   // animatrix-k reaches the Mac mini's bots; the Mac mini never calls animatrix-k.
   pc.port = otherComputersBots({
-    registry: { rows: () => rowsOf(pc, mac), reach: () => [{ node: mac.node, name: mac.name, feed: { kind: 'live' }, bots: 1 }] },
+    registry: { rows: () => rowsOf(pc, mac), reach: () => [{ node: mac.node, name: mac.name, state: 'live' as const, bots: 1 }] },
     callBot: async (_node, method, params) => callBot(pc, mac, method, params),
     offers: async () => true,
     version: async (_node, method) => BOT_METHODS[method as keyof typeof BOT_METHODS]?.remote?.version ?? 1,

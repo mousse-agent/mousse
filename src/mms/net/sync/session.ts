@@ -171,8 +171,6 @@ export interface SyncSessionOptions {
    * that stream alone, and the connection stays up, unlike an authorization failure, which ends it.
    */
   isStreamBlocked?: (stream: StreamId, peer: SyncSession['peer']) => boolean
-  /** The latest delta of each reply in progress on a stream, sent right after its `caughtUp`. */
-  latestDeltas?: (stream: StreamId) => Array<{ data: unknown; key: string }>
 }
 
 type Pending = {
@@ -290,9 +288,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   private estimate?: QualifiedClockEstimate
   private subscriptions = new Map<StreamId, SubscriptionReceiver>()
   private serving = new Map<StreamId, { cancelled: boolean; live: boolean }>()
-  /** Unsent display deltas by stream and key; at most one delta per session is being written. */
-  private deltas = new Map<string, { stream: StreamId; key: string; data: unknown }>()
-  private deltaSending = false
   /** Live publications queued per stream; each starts after the previous one settles. */
   private livePublishing = new Map<StreamId, LiveQueue>()
   private snapshotJobs = new Map<
@@ -783,70 +778,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     this.requireCap('presence.v1')
     this.ephemeralScope(message.stream)
     void this.send(message).catch((error) => this.fail(error))
-  }
-  /** True while the peer holds a subscription to the stream on this session. */
-  serves(stream: StreamId): boolean {
-    return this.serving.has(stream)
-  }
-  /**
-   * Display-only delta for a stream this session is live-serving. Peers that did not negotiate
-   * presence.v1 or are not subscribed get nothing; deltas are never stored or replayed.
-   */
-  publishDelta(stream: StreamId, data: unknown, key = ''): void {
-    if (
-      this.currentState !== 'open' ||
-      !this.negotiatedCaps.includes('presence.v1') ||
-      !this.serving.get(stream)?.live
-    )
-      return
-    try {
-      this.authorizedRead(stream)
-    } catch (error) {
-      if (!this.readLost(error)) throw error
-      void this.endForbidden(stream)
-      return
-    }
-    // One delta per session is written at a time, so deltas never hold more than one message in
-    // the control lane; newer ones replace older unsent ones with the same key. A slow link then
-    // sees fewer deltas instead of a full mux queue that would refuse pings and snapshot requests.
-    // Replacing a waiting delta keeps its place in line, so a thread that updates faster than the
-    // writer drains still gets its turn; a key that was just selected re-enters at the tail.
-    this.deltas.set(`${stream}\u0000${key}`, { stream, key, data })
-    if (!this.deltaSending) this.sendDeltas()
-  }
-  /**
-   * Drops unsent deltas a durable record supersedes. Called before that record is published, so a
-   * stale streaming update never reaches the phone after the settled one.
-   */
-  discardDeltas(stream: StreamId, matches: (key: string) => boolean): void {
-    for (const [id, delta] of this.deltas)
-      if (delta.stream === stream && matches(delta.key)) this.deltas.delete(id)
-  }
-  private sendDeltas(): void {
-    for (const [id, next] of this.deltas) {
-      this.deltas.delete(id)
-      if (this.currentState !== 'open' || !this.serving.get(next.stream)?.live) continue
-      try {
-        // The read right may have gone while the delta waited; it is dropped, and the stream ends.
-        this.authorizedRead(next.stream)
-      } catch (error) {
-        if (this.readLost(error)) void this.endForbidden(next.stream)
-        continue
-      }
-      this.deltaSending = true
-      void this.send({ t: 'ephemeral', stream: next.stream, kind: 'delta', data: next.data })
-        .catch((error) => {
-          // Deltas are best effort: a busy or cancelled send never ends the session.
-          if (error instanceof NetError && ['rate_limited', 'cancelled'].includes(error.code))
-            return
-          this.fail(error)
-        })
-        .finally(() => {
-          this.deltaSending = false
-          this.sendDeltas()
-        })
-      return
-    }
   }
   onEphemeral(
     listener: (message: Extract<WireMessage, { t: 'presence' | 'ephemeral' }>) => void
@@ -1884,12 +1815,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     if (descriptor.authority !== this.peer.node) throw new NetError('forbidden')
     if (this.options.canReceive) {
       if (!this.options.canReceive(descriptor, this.peer)) throw new NetError('forbidden')
-    } else if (
-      descriptor.kind !== 'node.thread' ||
-      this.peer.user !== this.selfIds()?.user ||
-      !this.ownDelegation().caps.includes('read')
-    )
-      throw new NetError('forbidden')
+    } else throw new NetError('forbidden')
     return descriptor
   }
   private verifyRecord(stream: StreamId, record: StoredRecord, snapshot: boolean): void {
@@ -1909,11 +1835,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       envelope.ts,
       'history'
     )
-    if (
-      descriptor.kind === 'node.thread' &&
-      (envelope.author.node !== descriptor.authority || envelope.author.user !== this.peer.user)
-    )
-      throw new NetError('forbidden')
     this.options.verifyRecord?.(record, descriptor, snapshot)
   }
   private authorizedRead(stream: StreamId): void {
@@ -1975,9 +1896,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       if (!attempt.cancelled) {
         this.authorizedRead(stream)
         await this.send({ t: 'caughtUp', stream }, [], signal)
-        // A reply in progress is shown at once, not only with its next update.
-        if (!attempt.cancelled)
-          for (const delta of this.options.latestDeltas?.(stream) ?? []) this.publishDelta(stream, delta.data, delta.key)
       }
     } catch (error) {
       if (!this.readLost(error)) throw error
@@ -2626,7 +2544,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     this.subscriptions.clear()
     for (const attempt of this.serving.values()) attempt.cancelled = true
     this.serving.clear()
-    this.deltas.clear()
     for (const stream of [...this.snapshotJobs.keys()]) this.cancelSnapshot(stream)
     for (const stream of [...this.held.keys()]) this.dropHeld(stream)
     for (const deadline of this.finishDeadlines.values()) deadline.cancel()

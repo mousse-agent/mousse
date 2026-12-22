@@ -2,12 +2,13 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { newId, type NodeId } from '../../src/shared/net'
+import type { NodeId } from '../../src/shared/net'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { EnginePairing } from '../../src/mms/netEngine/pairing'
 import { EnginePeerStore } from '../../src/mms/netEngine/store'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
+import { readView } from './watchedView'
 
 let made = 0
 
@@ -86,8 +87,7 @@ describe('access under a Plus account grant', () => {
     const client = caller.mms.netEngine.client(host)
     // Account access cannot be turned into a permanent outgoing peer by sending pairback.
     await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
-    await expect(client.rpc('bridge.bots.open', {}, { id: newId('rpc'), deadlineMs: 10_000 }))
-      .rejects.toMatchObject({ details: { reason: 'bots_off' } })
+    await expect(readView(client, { kind: 'bots' })).rejects.toMatchObject({ code: 'forbidden' })
     const job = owner.mms.scheduled.createJob({
       name: 'Full access', prompt: 'test', schedule: { kind: 'manual' }, permissionMode: 'full', permissionCeiling: 'full'
     })

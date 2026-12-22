@@ -49,22 +49,20 @@ export interface BotsFeedSnapshot {
   /** A phone may show this when its feed is empty. It reveals nothing about unshared bots. */
   emptyReason?: 'no_bots_shared'
   /**
-   * The reader's bot level here (Settings, Devices), so its window learns at once when it changes. A reader that finds
-   * no `grant` beside it asks `bridge.access.mine` for the level the gate lets through. Absent from an older computer.
+   * The reader's bot level here (Settings, Devices), so its window learns at once when it changes.
    */
   level?: 'use' | 'full'
   /**
    * The level the gate here lets the reader through now (`BotReachPort.grant`): what its window shows it may do with
    * these bots, sent again whenever the device's grant, bot level, block or connection here changes. Every call is
-   * still checked here as it arrives. Absent from an older computer, and while it can't be checked; the reader then
-   * asks `bridge.access.mine`.
+   * still checked here as it arrives. Absent while it can't be checked: the reader keeps the one it has.
    */
   grant?: BotLevel
   /**
    * This computer's model-list revision (#2412) for a reader the gate lets through at Full, which reads and sets its bots'
    * models (`bots.model.get`): it moves when a provider here or its models change, and the feed is sent again then, so
-   * the reader reads a bot's models again whatever "Work on threads" says. Absent at Use, while the grant can't be
-   * checked, and from an older computer.
+   * the reader reads a bot's models again whatever "Work on threads" says. Absent at Use, and while the grant can't be
+   * checked.
    */
   models?: string
 }
@@ -187,17 +185,12 @@ function isPhone(services: BotStreamsServices, reader: string): boolean {
 export function botsFeedSource(services: BotStreamsServices, reader: string, models?: ModelListRevisionPort): LiveSource {
   const read = (): BotsFeedSnapshot => {
     const port = services.personalBots
-    let bots: BotFeedRow[] = []
-    if (port) {
-      try {
-        const hidden = services.botReach?.hiddenFor(reader)
-        const phone = isPhone(services, reader)
-        bots = port.service.list().bots.filter((bot) => !hidden?.(bot.id)).map((bot) => rowOf(port, bot, phone, reader))
-      } catch {
-        // Bots that can't be read are listed as none, as the lists do.
-        bots = []
-      }
-    }
+    // Bots that can't be read are never listed as none: the reader would take them all as gone. The view ends instead,
+    // and is asked for again.
+    if (!port) throw new NetError('internal', 'The bots here could not be read.')
+    const hidden = services.botReach?.hiddenFor(reader)
+    const phone = isPhone(services, reader)
+    const bots = port.service.list().bots.filter((bot) => !hidden?.(bot.id)).map((bot) => rowOf(port, bot, phone, reader))
     let level: BotsFeedSnapshot['level']
     try {
       const raw = services.botReach?.level(reader)
@@ -210,7 +203,7 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
       const raw = services.botReach?.grant?.(reader)
       if (isBotLevel(raw)) grant = raw
     } catch {
-      // Not checkable now: the reader asks `bridge.access.mine`.
+      // Not checkable now: the reader keeps the one it has.
     }
     // Only a reader the gate lets through at Full reads its bots' models; the revision says nothing more than that.
     const revision = grant === 'full' ? models?.revision() : undefined
@@ -225,16 +218,26 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
   return {
     full: read,
     watch: (sink) => {
-      let last = JSON.stringify(read())
+      let last = ''
       let pending: ReturnType<typeof setTimeout> | undefined
       let stopped = false
+      /** The feed, when it is not the one last sent. */
+      const moved = (): BotsFeedSnapshot | undefined => {
+        try {
+          const feed = read()
+          const next = JSON.stringify(feed)
+          if (next === last) return undefined
+          last = next
+          return feed
+        } catch {
+          // Read again at the next change.
+          return undefined
+        }
+      }
+      moved()
       const check = (): void => {
-        if (stopped) return
-        const feed = read()
-        const next = JSON.stringify(feed)
-        if (next === last) return
-        last = next
-        sink.change('feed', 'bots.feed', feed)
+        const feed = stopped ? undefined : moved()
+        if (feed) sink.change('feed', 'bots.feed', feed)
       }
       const poke = (): void => {
         if (stopped || pending !== undefined) return
@@ -397,9 +400,10 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         const turn = botMessageActivationId ?? ''
         if (text) writing.set(turn, { ...event, added: false })
         else if (added) writing.delete(turn)
-        // A message that begins ends the one shown, and comes before any of its text.
+        // A message that begins ends the one shown, and comes before any of its text. It is the turn's newest text too, so
+        // what was written before it never follows it, and a reader that was away has it.
         if (added) sink.notice(`reply\n${message.id}`, 'bots.reply', event)
-        else sink.change(`reply\n${turn}`, 'bots.reply', event, { text: true })
+        sink.change(`reply\n${turn}`, 'bots.reply', { ...event, added: false }, { text: true })
       }
       const added = reply(true)
       const updated = reply(false)

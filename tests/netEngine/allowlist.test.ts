@@ -32,10 +32,8 @@ describe('the engine allow-lists', () => {
       ...UPDATE_NET_METHODS,
       // Remote speech management and TTS/STT service calls (`speech` access class).
       ...Object.values(PHONE_SPEECH_METHODS),
-      // The owner's personal bots: every remote row and both bot streams, held to the device's bot level (`remoteBotMethods`).
-      ...REMOTE_BOT_METHOD_NAMES,
-      'bridge.bots.open',
-      'bridge.bot.open'
+      // The owner's personal bots: every remote row, held to the device's bot level (`remoteBotMethods`).
+      ...REMOTE_BOT_METHOD_NAMES
     ])
     expect([...ENGINE_OWNER_METHODS].sort()).toEqual([...expected].sort())
     // The transport calls it takes are routed ones; the local tunnel methods and Spaces are not on it.

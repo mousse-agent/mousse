@@ -487,11 +487,7 @@ export class SpaceProfileService {
       discovery: this.discovery,
       spaceIdentity: this.options.spaceIdentity,
       canReceive: (descriptor, peer) =>
-        descriptor.kind.startsWith('space.')
-          ? this.client.canReceive(descriptor, peer)
-          : descriptor.kind === 'node.thread' &&
-            peer.user === this.options.runtime.identity.self()?.user &&
-            descriptor.authority === peer.node,
+        descriptor.kind.startsWith('space.') && this.client.canReceive(descriptor, peer),
       verifyRecord: (record, descriptor, snapshot) => {
         if (descriptor.kind.startsWith('space.'))
           this.client.verifyRecord(record, descriptor, snapshot)
