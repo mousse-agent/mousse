@@ -91,12 +91,12 @@ describe('the older part of a long thread in the window', () => {
     expect(useAppStore.getState().earlierByThread['nod_a:t']).toEqual({ before: '7', count: 6 })
   })
 
-  it('records a page for a thread that is not in view without touching the shown transcript', () => {
+  it('drops a page for a thread that is no longer in view, so it is loaded again when the thread is', () => {
     view([message('8'), message('9')])
     useAppStore.setState((s) => ({ earlierByThread: { ...s.earlierByThread, 'nod_b:t': { before: '2', count: 3 } } }))
     useAppStore.getState().applyEarlierMessages('nod_b:t', '2', [message('1')], { before: '1', count: 2 })
     expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['8', '9'])
-    expect(useAppStore.getState().earlierByThread['nod_b:t']).toEqual({ before: '1', count: 2 })
+    expect(useAppStore.getState().earlierByThread['nod_b:t']).toEqual({ before: '2', count: 3 })
   })
 })
 

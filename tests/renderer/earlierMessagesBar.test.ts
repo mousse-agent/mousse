@@ -12,18 +12,21 @@ const message = (id: string): ChatMessage => ({ id, role: 'user', content: id, t
 type Page = { messages: ChatMessage[]; earlier?: { before: string; count: number } }
 const initial = useAppStore.getInitialState()
 let root: Root
-let asked: Array<{ before: string; answer: (page: Page) => void }>
+let asked: Array<{ before: string; answer: (page: Page) => void; fail: (cause: Error) => void }>
 
 const frame = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))) })
 const view = (messages: ChatMessage[], earlier: Page['earlier']) =>
   act(async () => { useAppStore.getState().applyThreadView({ threadId: 't', messages, earlier } as never) })
+/** An undo: the transcript is replaced by what is left of it. */
+const undo = (messages: ChatMessage[], earlier: Page['earlier']) =>
+  act(async () => { useAppStore.getState().applyThreadMessages({ threadId: 't', messages, replace: true, earlier } as never, 'p') })
 
 beforeEach(() => {
   asked = []
   ;(window as unknown as { mousse: unknown }).mousse = {
-    threads: { loadEarlier: (_thread: string, before: string) => new Promise<Page>((answer) => asked.push({ before, answer })) }
+    threads: { loadEarlier: (_thread: string, before: string) => new Promise<Page>((answer, fail) => asked.push({ before, answer, fail })) }
   }
-  useAppStore.setState({ ...initial, activeThreadId: 't', messages: [], earlierByThread: {} })
+  useAppStore.setState({ ...initial, profileId: 'p', activeThreadId: 't', messages: [], earlierByThread: {} })
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
 afterEach(async () => {
@@ -32,12 +35,18 @@ afterEach(async () => {
   useAppStore.setState({ ...initial })
 })
 
-it('loads the page the transcript needs now, also while one for the place it left is still on its way', async () => {
-  await view([message('3'), message('4')], { before: '3', count: 2 })
-  // The bar beside a transcript of one turn, which does not fill the view (jsdom measures every element as 0 high).
+/** The bar beside a transcript of one turn, which does not fill the view (jsdom measures every element as 0 high). */
+const show = async () => {
   const transcript = createElement('div', { className: 'an-message-list' }, createElement('div', { 'data-turn-key': 'a' }))
   await act(async () => root.render(createElement('div', null, transcript, createElement(EarlierMessagesBar))))
   await frame()
+}
+const places = () => asked.map((one) => one.before)
+const failure = () => document.querySelector('[role="alert"]')?.textContent
+
+it('loads the page the transcript needs now, also while one for the place it left is still on its way', async () => {
+  await view([message('3'), message('4')], { before: '3', count: 2 })
+  await show()
   expect(asked.map((one) => one.before)).toEqual(['3'])
 
   await view([message('7'), message('8')], { before: '7', count: 6 })
@@ -51,4 +60,36 @@ it('loads the page the transcript needs now, also while one for the place it lef
   expect(asked).toHaveLength(2)
   await act(async () => { asked[1]!.answer({ messages: ['1', '2', '3', '4', '5', '6'].map(message) }) })
   expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8'])
+})
+
+it('asks for a page once when the transcript comes back to its place while it is on its way', async () => {
+  await view([message('3'), message('4')], { before: '3', count: 2 })
+  await show()
+  await view([message('7'), message('8')], { before: '7', count: 6 })
+  await frame()
+  await undo([message('3'), message('4')], { before: '3', count: 2 })
+  await frame()
+  expect(places()).toEqual(['3', '7'])
+  await act(async () => { asked[0]!.answer({ messages: [message('1'), message('2')] }) })
+  expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['1', '2', '3', '4'])
+})
+
+it('says a page failed only at the place it was for, and loads it when the transcript is back there', async () => {
+  await view([message('3'), message('4')], { before: '3', count: 2 })
+  await show()
+  // It fails after the transcript began elsewhere: nothing to say there.
+  await view([message('7'), message('8')], { before: '7', count: 6 })
+  await act(async () => { asked[0]!.fail(new Error('The other computer is off.')) })
+  expect(failure()).toBeUndefined()
+  await frame()
+
+  // It fails where the reader is: Retry shows, and nothing loads by itself. Back at the first place, that page loads.
+  await act(async () => { asked[1]!.fail(new Error('The other computer is off.')) })
+  expect(failure()).toBe('The other computer is off.')
+  await frame()
+  expect(places()).toEqual(['3', '7'])
+  await undo([message('3'), message('4')], { before: '3', count: 2 })
+  await frame()
+  expect(failure()).toBeUndefined()
+  expect(places()).toEqual(['3', '7', '3'])
 })

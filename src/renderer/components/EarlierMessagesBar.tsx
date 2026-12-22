@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { hydrateMessageImages } from '../lib/messageImages'
 import { ipcErrorLine } from '../lib/errorText'
 import { useAppStore } from '../stores/appStore'
@@ -67,44 +67,40 @@ export function EarlierMessagesBar() {
   const marker = useRef<HTMLSpanElement>(null)
   // A page that failed is not loaded again by scrolling; Retry still loads it.
   const failedAt = useRef<string | null>(null)
-  // The cursor being loaded. A page for a place the transcript has left is dropped, so it holds up no other one.
-  const loading = useRef<string | null>(null)
+  // The pages on their way. One for a place the transcript has left is dropped, so it holds up no other one.
+  const loading = useRef(new Set<string>())
   // The reader moved the transcript (wheel, keys, touch, a scrollbar drag) since the last page came in. The view moves
   // by itself when a page comes in, and a move nobody made asks for nothing: one turn of the wheel, one page at most.
   const readerMoved = useRef(false)
 
+  const before = earlier?.before
+  const load = useCallback((): void => {
+    if (!threadId || before === undefined || loading.current.has(before) || failedAt.current === before) return
+    loading.current.add(before)
+    void loadEarlierPage(threadId, before)
+      .catch((cause: unknown) => {
+        const now = useAppStore.getState()
+        if (now.activeThreadId !== threadId || now.earlierByThread[threadId]?.before !== before) return
+        failedAt.current = before
+        setError(ipcErrorLine(cause) || 'Could not load earlier messages.')
+      })
+      .finally(() => loading.current.delete(before))
+  }, [threadId, before])
+
+  // The transcript begins elsewhere now (a page came in, a newer view, another thread): what failed was for the old place.
   useEffect(() => {
     setError('')
     failedAt.current = null
     readerMoved.current = false
-  }, [threadId])
+  }, [threadId, before])
 
   useEffect(() => {
     // The transcript this loads for: the one in this pane (a side chat's is not).
     const pane = marker.current?.parentElement
-    if (!threadId || !earlier || !pane) return
+    if (!earlier || !pane) return
     const paneList = (target: EventTarget | null): HTMLElement | null => {
       const list = target instanceof Element ? target.closest<HTMLElement>(LIST) : null
       return list && pane.contains(list) ? list : null
-    }
-    const load = (): void => {
-      const { before } = earlier
-      if (loading.current === before || failedAt.current === before) return
-      loading.current = before
-      void loadEarlierPage(threadId, before)
-        .then(() => {
-          if (loading.current !== before) return
-          readerMoved.current = false
-          setError('')
-        })
-        .catch((cause: unknown) => {
-          if (loading.current !== before) return
-          failedAt.current = before
-          setError(ipcErrorLine(cause) || 'Could not load earlier messages.')
-        })
-        .finally(() => {
-          if (loading.current === before) loading.current = null
-        })
     }
     let lastTop = pane.querySelector<HTMLElement>(LIST)?.scrollTop ?? Number.POSITIVE_INFINITY
     const onScroll = (event: Event): void => {
@@ -138,23 +134,12 @@ export function EarlierMessagesBar() {
       document.removeEventListener('wheel', onWheel, true)
       for (const type of ['keydown', 'pointerdown', 'touchmove']) document.removeEventListener(type, onInput, true)
     }
-  }, [threadId, earlier])
+  }, [load, earlier])
 
   const retry = () => {
-    if (!threadId || !earlier || loading.current === earlier.before) return
-    const { before } = earlier
     failedAt.current = null
     setError('')
-    loading.current = before
-    void loadEarlierPage(threadId, before)
-      .catch((cause: unknown) => {
-        if (loading.current !== before) return
-        failedAt.current = before
-        setError(ipcErrorLine(cause) || 'Could not load earlier messages.')
-      })
-      .finally(() => {
-        if (loading.current === before) loading.current = null
-      })
+    load()
   }
   return (
     <>

@@ -1598,11 +1598,11 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   applyEarlierMessages: (threadId, asked, messages, earlier) =>
     set((s) => {
       // The transcript begins elsewhere now: this page would leave a hole after it, and no way to load what is missing.
-      if (s.earlierByThread[threadId]?.before !== asked) return s
+      // Nor for a thread no longer open: its rows have nowhere to go, so the page is asked for again when it is.
+      if (s.activeThreadId !== threadId || s.earlierByThread[threadId]?.before !== asked) return s
       const earlierByThread = { ...s.earlierByThread }
       if (earlier) earlierByThread[threadId] = earlier
       else delete earlierByThread[threadId]
-      if (s.activeThreadId !== threadId) return { earlierByThread }
       const have = new Set(s.messages.map((message) => message.id))
       const merged = sortMessagesDeterministic([...messages.filter((message) => !have.has(message.id)), ...s.messages])
       rememberMessages(threadId, merged)
