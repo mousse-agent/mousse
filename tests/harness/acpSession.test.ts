@@ -976,6 +976,63 @@ describe('ACP sessions', () => {
       expect(bgStates).toEqual([])
     })
 
+    // Hand-authored, after what agy 1.6.1 sends for a call it cancels because a parallel one was refused: one `tool_call`
+    // that already says `failed`, and no update after it.
+    it.each([
+      { call: 'a command it never ran', update: { name: 'run_command', status: 'failed', rawInput: { CommandLine: 'rg --files docs/' } }, row: { kind: 'command', status: 'failed' } },
+      { call: 'a command that is done', update: { name: 'run_command', status: 'completed', rawInput: { CommandLine: 'pwd' } }, row: { kind: 'command', status: 'done' } },
+      { call: 'another tool it never ran', update: { name: 'call_mcp_tool', status: 'failed', rawInput: { ToolName: 'thread_read' } }, row: { kind: 'generic', status: 'failed' } }
+    ])('ends the row of a call the agent reports as already over, and holds no background work: $call', async ({ update, row }) => {
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'over-1', title: 'The call', ...update })
+          await ctx.notify('Final reply.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const bgStates: Array<[string, boolean]> = []
+      sessions.setLiveHost({ backgroundWork: (threadId, active) => bgStates.push([threadId, active]) })
+      const transcript = transcriptSink()
+      const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: GENERIC_ACP_CAPS })
+      await adapter.startTurn(
+        { threadId: 't-over', cwd: process.cwd(), instanceId: 'antigravity', model: 'default', mode: 'agent', permissionMode: 'full', prompt: 'go', messages: [], signal: new AbortController().signal } as unknown as TurnInput,
+        transcript.sink,
+        { heartbeat: vi.fn(), delivery: noDelivery() } as never,
+        { context: { prepareNativeContext: () => undefined, headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost
+      )
+      const activity = transcript.messages.find((message) => message.activity?.callId === 'over-1')?.activity
+      expect(activity).toMatchObject(row)
+      expect(activity?.summary).not.toBe(BACKGROUND_SUMMARY)
+      expect(bgStates).toEqual([])
+    })
+
+    it('ends a reactive turn whose last call came already over, while a command of it still runs in the background', async () => {
+      let notify: ((update: Record<string, unknown>) => Promise<void>) | undefined
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          notify = ctx.update
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-1', name: 'run_command', title: 'Build', status: 'in_progress', rawInput: { CommandLine: 'npm run build' } })
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true, continuationSettleMs: 30 })
+      const continuations: ContinuationInfo[] = []
+      sessions.setLiveHost({ backgroundWork: () => {}, continuationStarted: (_threadId, info) => continuations.push(info) })
+      const turn = { threadId: 't-wake', cwd: process.cwd(), model: 'default', permissionMode: 'full' as const, onText: vi.fn() }
+      await sessions.chat({ ...turn, prompt: 'build' })
+      sessions.commitConversation('t-wake', 'h-1')
+
+      await notify!({ sessionUpdate: 'tool_call', toolCallId: 'cmd-2', name: 'run_command', title: 'Watch', status: 'in_progress', rawInput: { CommandLine: 'npm run watch' } })
+      await notify!({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Watching the files.' } })
+      await notify!({ sessionUpdate: 'tool_call', toolCallId: 'over-1', name: 'call_mcp_tool', title: 'thread_read', status: 'failed' })
+      await notify!({ sessionUpdate: 'usage_update', size: 100000, used: 900 })
+      await vi.waitFor(() => expect(continuations).toHaveLength(1))
+      let reply: string | undefined
+      void sessions.chat({ ...turn, prompt: 'A background task finished.', continuation: true, continuationId: continuations[0]!.id }).then((text) => { reply = text }, () => {})
+      await vi.waitFor(() => expect(reply).toBe('Watching the files.'))
+    })
+
     it('tracks a slow invoke_subagent as background work until reactive wakeup settles it, while a fast in-turn invoke_subagent does not hold backgroundWork', async () => {
       let agentClient: { notify: (method: string, params: unknown) => Promise<void> } | undefined
       const agent = inProcessAgent((app: AgentApp) => {

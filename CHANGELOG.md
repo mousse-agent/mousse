@@ -16,6 +16,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Browser tabs now share the room as you open more, with short names and each site's icon.
 - Links that open a new tab, and middle clicks, now work on every page in the browser, and closing a page keeps the tabs you opened from it.
 - Right-clicking a page in the browser now offers links, images, text editing, search and page actions.
+- An Antigravity thread no longer looks busy for up to an hour after its reply when a command it had asked for was canceled.
 - You can now pick an element of a page, or take a picture of the whole page, and add it to the chat.
 - Clicking a page the agent is using now lights up Take control.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
