@@ -340,7 +340,7 @@ function itemOf(ref: string, name: string, entry: BotAttention, message: Pick<Re
     seq: entry.seq,
     tell: entry.tell,
     needsYou: Boolean(message.ask || message.question || message.error || message.action || action),
-    heading: () => ({ message, asks: Boolean(message.ask || message.question || message.action || action) })
+    heading: () => ({ message: typeof entry.words === 'string' ? { text: entry.words } : message, asks: Boolean(message.ask || message.question || message.action || action) })
   }
 }
 
