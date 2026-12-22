@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The sidebar's Working list opens faster when you point at it, even while the mouse is still moving.
 - Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
 - Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
 - With Group by status on, the open thread now leaves Working as soon as its work ends.
