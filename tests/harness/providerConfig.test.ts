@@ -107,15 +107,13 @@ describe('provider instance configuration', () => {
     await expect(bindTurn(next, 'claude', 'claude-subscription')).rejects.toMatchObject({ code: 'signed_out' })
   })
 
-  it('a change, then a session save, then a restart: the instance keeps the launch settings', async () => {
+  it('a change, then the thread\'s session let go, then a restart: the instance keeps the launch settings', async () => {
     const dir = home()
-    writeVendor(dir, 'claude', { loginPolicy: 'cli', sessions: { t: { sessionId: 's', cwd: dir } } })
+    writeVendor(dir, 'claude', { loginPolicy: 'cli' })
     const store = profileStore()
     const profile = start(dir, store)
     await profile.harness.instances.configure('claude', { args: ['--verbose'], env: { A: '1' } })
-    // A session save updates the separate runtime state.
     profile.claude.forgetConversation('t')
-    expect(readVendor(dir, 'claude')).toEqual({ loginPolicy: 'cli', sessions: {} })
     const next = restart(dir, store)
     expect(next.harness.launchFor('claude')).toEqual({ args: ['--verbose'], env: { A: '1' } })
   })

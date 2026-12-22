@@ -66,6 +66,7 @@ class KillAdapter implements ProviderAdapter {
   readonly driver = 'claude' as const
   readonly capabilities = CLAUDE_SUBSCRIPTION_CAPABILITIES
   ask: ((threadId: string, approval: boolean) => void) | null = null
+  started: ((input: TurnInput) => void) | null = null
 
   configured(): boolean {
     return true
@@ -73,6 +74,7 @@ class KillAdapter implements ProviderAdapter {
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
     appendFileSync(marker('prompts.log'), `${JSON.stringify(`${mode}:${input.prompt}`)}\n`)
+    this.started?.(input)
     sink.providerRef({ provider: input.llmProvider, model: input.model })
     if (mode === 'first' && input.prompt.startsWith('cut')) {
       sink.text({ phase: 'start', content: '', contentIndex: 0 })
@@ -254,6 +256,12 @@ async function restart(): Promise<void> {
   const adapter = new KillAdapter()
   const d = daemon(2, adapter)
   const { id } = JSON.parse(readFileSync(marker('thread.json'), 'utf-8')) as { id: string }
+  /** For each turn told of the restart: whether the line that says so was on disk when its provider started. */
+  const noteSaved: boolean[] = []
+  adapter.started = (input) => {
+    if (input.prompt.includes('The Mousse daemon restarted'))
+      noteSaved.push(d.store.loadThreadData(id).messages.some((message) => message.role === 'system' && message.content.startsWith('The Mousse daemon restarted')))
+  }
   // Run reconciliation and then the profile's startup queue recovery, with fresh question callbacks.
   const repairs = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools }).runOnce()
   d.orch.scheduleStartupQueueRecovery()
@@ -284,6 +292,7 @@ async function restart(): Promise<void> {
   writeFileSync(marker('result.json'), JSON.stringify({
     timedOut,
     held,
+    noteSaved,
     transcript: d.store.loadThreadData(id).messages.filter(visible).map((message) => `${message.role}:${message.content}`),
     cutRanOn: d.store.loadThreadData(id).messages.filter((message) => message.content === 'cut').map((message) => message.modelSelection?.model ?? null),
     modelChanges: d.store.loadThreadData(id).messages.filter((message) => message.kind === 'context_handoff').map((message) => message.contextHandoff?.to.model ?? null),

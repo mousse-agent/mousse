@@ -46,6 +46,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
     timedOut: boolean
     /** In `approval`, a moment after the restart, before the person answers the card. */
     held: { queue: number; sent: string[]; pending: number } | null
+    noteSaved: boolean[]
     transcript: string[]
     /** The model each saved `cut` message says it ran on, and the models the thread's "switched model" lines name. */
     cutRanOn: Array<string | null>
@@ -134,6 +135,8 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
         ...(asking ? [['continue', 'completed', null]] : [])
       ].sort())
       expect(result.note).toEqual([expect.objectContaining({ runIds: rerun(scenario) ? [] : [expect.any(String)], cause: 'crash' })])
+      // Told once, so its line is saved before the agent is: a crash right after must not lose it.
+      expect(result.noteSaved).toEqual([true])
       expect(result.note[0].queuedRunIds ?? []).toHaveLength(rerun(scenario) ? 1 : 0)
       // The one save a turn makes before its message counts as accepted holds its model and the line that says it changed.
       expect(result.cutRanOn).toEqual([scenario === 'accepted' ? 'other-model' : 'vendor-model'])

@@ -42,14 +42,14 @@ export class SavedSessions<T extends object> {
   }
 
   /** The first thread whose session `matches`, its files read one by one: for a fork, which knows a turn and not its thread. */
-  find(matches: (session: T) => boolean): [threadId: string, session: T] | undefined {
+  find(matches: (session: T, threadId: string) => boolean): [threadId: string, session: T] | undefined {
     let files: string[]
     try { files = readdirSync(this.dir) } catch { return undefined }
     for (const name of files) {
       if (!name.endsWith('.json')) continue
       const threadId = this.load(join(this.dir, name))?.threadId
       const session = threadId === undefined ? undefined : this.get(threadId)
-      if (session && matches(session)) return [threadId!, session]
+      if (session && matches(session, threadId!)) return [threadId!, session]
     }
     return undefined
   }

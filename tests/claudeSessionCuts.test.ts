@@ -268,6 +268,31 @@ describe('a fork of a Claude thread', () => {
     expect(f.cli.processes[0].closed).toBe(false)
   })
 
+  // Every fork holds the turns before its cut too, and which file is read first is by chance: one id on each side.
+  it.each([
+    ['fork 20', 'runs a turn'],
+    ['fork 3', 'runs a turn'],
+    ['fork 20', 'has no session file']
+  ])('forks the thread again when an earlier fork of it (%s) %s', async (earlier, state) => {
+    const f = fixture()
+    const turns = await threeTurns(f)
+    const branch = f.service.forkConversation({ prompt: turns.p2 }, earlier)!
+    await f.turn('parent history', 'fork h1', { threadId: earlier })
+    let running: Promise<unknown> | undefined
+    if (state === 'runs a turn') {
+      const end1 = writeTurn(claudeHome, branch, turns.p1, null)
+      writeTurn(claudeHome, branch, f.prompts().at(-1)!, writeTurn(claudeHome, branch, turns.p2, end1))
+      const sent = f.prompts().length
+      f.cli.last.onInput = null
+      running = f.chat({ threadId: earlier, history: 'fork h1', prompt: 'wait here' })
+      await vi.waitFor(() => expect(f.prompts()).toHaveLength(sent + 1))
+    }
+    expect(f.service.forkConversation({ prompt: turns.p2 }, 'again')).toEqual(expect.any(String))
+    expect(f.saved('again').fork).toEqual({ from: SESSION, at: turns.end2 })
+    if (running) measuredAnswer(f.cli.last, f.prompts().at(-1)!)
+    await running
+  })
+
   it('a fork of the latest turn keeps the session as it is now, so later turns of the source stay out', async () => {
     const f = fixture()
     const turns = await threeTurns(f)

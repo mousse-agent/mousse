@@ -1327,22 +1327,30 @@ export class ClaudeSubscriptionProviderService {
    * prompt is `prompt`, cut after that turn, and returns the branch's session id. The cut is read
    * now, so turns the source thread runs later stay out of the fork; the branch itself is made by the
    * fork's first turn (Claude Code copies the session up to the cut into a new one), so the source
-   * session is never changed. Null when no saved session of `instanceId` holds that turn any more, a
-   * turn of the source thread is running, or its session file cannot be read.
+   * session is never changed. Null when no saved session of `instanceId` holds that turn any more, or
+   * each that does is running a turn or has a session file that cannot be read.
    */
   forkConversation(source: { prompt: string; instanceId?: string }, threadId: string): string | null {
     const instanceId = source.instanceId ?? CLAUDE_INSTANCE_ID
     const turnIndex = (saved: SavedSession) => saved.turns?.findIndex((turn) => turn.prompt === source.prompt) ?? -1
-    const found = this.sessions.find((saved) => turnIndex(saved) >= 0 && !saved.fork && sessionBoundTo(saved, instanceId))
-    if (!found) return null
-    const [sourceThread, saved] = found
-    if (this.activeThreads.has(sourceThread)) return null
+    const home = claudeHomeOf(this.environment())
+    const cutAfter = (saved: SavedSession, index: number): string | undefined => {
+      const next = saved.turns?.[index + 1]
+      if (!next) return sessionEnd(home, saved.sessionId)
+      return next.prompt ? cutBefore(home, saved.sessionId, next.prompt) : undefined
+    }
+    // Earlier forks of the thread hold the same turn: the first session that is not running and can be cut will do.
+    let at: string | undefined
+    const found = this.sessions.find((saved, thread) => {
+      const index = turnIndex(saved)
+      if (index < 0 || saved.fork || this.activeThreads.has(thread) || !sessionBoundTo(saved, instanceId)) return false
+      at = cutAfter(saved, index)
+      return at !== undefined
+    })
+    if (!found || !at) return null
+    const [, saved] = found
     const turns = saved.turns ?? []
     const index = turnIndex(saved)
-    const home = claudeHomeOf(this.environment())
-    const next = turns[index + 1]?.prompt
-    const at = index + 1 < turns.length ? (next ? cutBefore(home, saved.sessionId, next) : undefined) : sessionEnd(home, saved.sessionId)
-    if (!at) return null
     const sessionId = randomUUID()
     this.sessions.set(threadId, { sessionId, cwd: saved.cwd, ...(saved.model ? { model: saved.model } : {}), instanceId, credentialIdentity: saved.credentialIdentity, turns: turns.slice(0, index + 1), fork: { from: saved.sessionId, at } })
     return sessionId
