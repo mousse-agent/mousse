@@ -63,6 +63,7 @@ export const NON_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   // Start, stop or hold background work of the thread (issue #1605).
   'monitor_start',
   'background_run',
+  'background_extend',
   'background_stop',
   'keep_working',
   // A bot's hosted file write.

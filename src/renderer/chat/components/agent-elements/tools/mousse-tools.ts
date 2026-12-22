@@ -134,6 +134,7 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   // A thread's monitors and background commands
   monitor_start: ["start", "a monitor in Mousse"],
   background_run: ["start", "a background command in Mousse"],
+  background_extend: ["give", "more time to background work in Mousse"],
   background_stop: ["stop", "background work in Mousse"],
   keep_working: ["keep", "the thread working in Mousse"],
   // Subagents and tasks
