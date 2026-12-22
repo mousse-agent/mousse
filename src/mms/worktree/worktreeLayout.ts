@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
@@ -552,25 +551,6 @@ export async function worktreeRegistrationOf(path: string): Promise<WorktreeRegi
     const back = resolve(admin, (await readFile(join(admin, 'gitdir'), 'utf8')).trim())
     if (!same(await realpath(back).catch(() => back), await realpath(dotGit))) return { problem: `The repository's record of ${path} names another folder` }
     const common = await realpath(resolve(admin, (await readFile(join(admin, 'commondir'), 'utf8').catch(() => '../..')).trim()))
-    if (!same(dirname(admin), join(common, 'worktrees'))) return { problem: `${path} is not a linked worktree of a repository` }
-    return { repositoryId: repositoryKeyOf(common), commonDir: common, adminDir: admin }
-  } catch (error) {
-    return { problem: `${path} is not a worktree Mousse can check (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})` }
-  }
-}
-
-/** {@link worktreeRegistrationOf}, blocking: only for the one caller that cannot wait (`verifySync`). */
-export function worktreeRegistrationOfSync(path: string): WorktreeRegistration {
-  try {
-    const dotGit = join(path, '.git')
-    if (!lstatSync(dotGit).isFile()) return { problem: `${path} is not a linked worktree` }
-    const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'))?.[1]
-    if (!pointer) return { problem: `${path} is not a linked worktree` }
-    const admin = realpathSync(resolve(path, pointer))
-    if (basename(dirname(admin)) !== 'worktrees') return { problem: `${path} is not a linked worktree of a repository` }
-    const back = resolve(admin, readFileSync(join(admin, 'gitdir'), 'utf8').trim())
-    if (!same(existsSync(back) ? realpathSync(back) : back, realpathSync(dotGit))) return { problem: `The repository's record of ${path} names another folder` }
-    const common = realpathSync(resolve(admin, existsSync(join(admin, 'commondir')) ? readFileSync(join(admin, 'commondir'), 'utf8').trim() : '../..'))
     if (!same(dirname(admin), join(common, 'worktrees'))) return { problem: `${path} is not a linked worktree of a repository` }
     return { repositoryId: repositoryKeyOf(common), commonDir: common, adminDir: admin }
   } catch (error) {

@@ -663,7 +663,6 @@ export type ProtocolEventType =
   | 'thread.message-appended'
   | 'net.updated'
   | 'bots.changed'
-  | 'chats.changed'
   | 'bots.message'
   | 'bots.activity'
   | 'bots.reply'

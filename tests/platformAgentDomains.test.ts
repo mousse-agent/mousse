@@ -60,6 +60,16 @@ describe('Agent Editor domain bridge', () => {
     expect((await c.list({ profileId: 'profile-a' }))[0].visual).toEqual(saved.visual)
   })
 
+  it('lists the published name next to the draft name, so Create Group never shows a name that was not published', async () => {
+    const { client } = fixture(), c = client('profile-a')
+    const created = await c.create(input())
+    expect((await c.list({ profileId: 'profile-a' }))[0].publishedName).toBeUndefined()
+    await c.publish({ profileId: 'profile-a', id: created.id, expectedDraftHash: created.draftHash })
+    const { settings } = input()
+    await c.saveDraft({ profileId: 'profile-a', id: created.id, expectedDraftHash: created.draftHash, settings: { ...settings, identity: { ...settings.identity, name: 'Renamed' } } })
+    expect((await c.list({ profileId: 'profile-a' }))[0]).toMatchObject({ name: 'Renamed', publishedName: 'Fixture' })
+  })
+
   it("publish refuses a primary the gateway's check refuses, whichever client publishes, and checks only on request", async () => {
     const { client, a } = fixture(), c = client('profile-a')
     const refusal = "Claude Code can't enforce this agent's workspace and tool limits yet, so it can't run agent definitions."

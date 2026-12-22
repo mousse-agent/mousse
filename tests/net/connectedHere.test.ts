@@ -3,18 +3,15 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { NetService, type NetRuntime } from '../../src/mms/net/NetService'
-import { NodeStreamAuthority } from '../../src/mms/net/sync/nodeAuthority'
-import { systemClock } from '../../src/mms/net/clock'
+import { NetService } from '../../src/mms/net/NetService'
 import type { SyncSupervisor } from '../../src/mms/net/sync/supervisor'
-import { SpaceProfileService } from '../../src/mms/spaces/SpaceProfileService'
-import { newId, spaceMetaStream, type NodeId, type UserId } from '../../src/shared/net'
+import { newId, type NodeId, type UserId } from '../../src/shared/net'
 import type { Device } from '../../src/renderer/lib/netDevices'
 
 /**
  * Each computer keeps its own record of which devices of its user's list are connected here. Two members open no
  * session until each connected the other; the keeper and a member always do, and serve each other nothing but the
- * keeper's control traffic until connected. Another user's device is governed by its Space membership alone.
+ * keeper's control traffic until connected.
  */
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -26,34 +23,25 @@ function directory(): string {
   cleanups.push(() => rmSync(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }))
   return path
 }
-const spaceProfiles = new Map<NetService, SpaceProfileService>()
-function composeSpaces(net: NetService, rt: NetRuntime) {
-  const spaces = new SpaceProfileService({ runtime: rt, net })
-  spaceProfiles.set(net, spaces)
-  return spaces.composition(new NodeStreamAuthority(rt.identity, spaces.store, rt.blobs, systemClock))
-}
-function service(path: string, options: { spaces?: boolean } = {}): NetService {
-  const net: NetService = new NetService({
-    profileDir: path,
-    ...(options.spaces ? { composeRuntime: (rt) => composeSpaces(net, rt) } : {})
-  })
+function service(path: string): NetService {
+  const net = new NetService({ profileDir: path })
   cleanups.push(() => net.shutdown())
   return net
 }
 
 type Computer = { path: string; net: NetService; node: NodeId; user: UserId }
-async function keeper(name = 'Studio Mac', options: { spaces?: boolean } = {}): Promise<Computer> {
+async function keeper(name = 'Studio Mac'): Promise<Computer> {
   const path = directory(),
-    net = service(path, options)
+    net = service(path)
   await net.request('net.init', { name, listen: true, port: 0 })
   await net.request('net.protect', { passphrase: 'connected-keeper' })
   const self = net.runtime().identity.self()!
   return { path, net, node: self.node, user: self.user }
 }
 /** A computer that joins `to` with a link it made, and listens so others can dial it. */
-async function member(to: Computer, name: string, options: { spaces?: boolean; path?: string } = {}): Promise<Computer> {
+async function member(to: Computer, name: string, options: { path?: string } = {}): Promise<Computer> {
   const path = options.path ?? directory(),
-    net = service(path, options)
+    net = service(path)
   const link = (await to.net.request('bridge.invite', {})) as { invite: string }
   const joined = (await net.request('bridge.join', { invite: link.invite, name })) as { node: NodeId; user: UserId }
   await net.request('net.init', { listen: true, port: 0 })
@@ -200,39 +188,4 @@ describe('how a device becomes connected', () => {
     expect(restarted.runtime().connections.state(a.node)).toBe('disconnected')
     expect(restarted.runtime().connections.state(c.node)).toBe('none')
   }, 90_000)
-})
-
-describe('Spaces', () => {
-  it('another user keeps reading a Space after the record, and a same-user device not connected gets none of its streams', async () => {
-    const a = await keeper('Studio Mac', { spaces: true }),
-      b = await member(a, 'Laptop', { spaces: true })
-    const guest = await keeper('Guest Mac', { spaces: true })
-    const host = spaceProfiles.get(a.net)!,
-      space = host.host.create({ name: 'Design review' })
-    const visitor = spaceProfiles.get(guest.net)!
-    await visitor.client.join(visitor.client.prepareJoin(host.host.invite(space.space).text))
-    await visitor.client.connect(space.space)
-    expect(guest.user).not.toBe(a.user)
-
-    // B is A's user, so a member of the Space. A's session with B serves B its streams while B is connected on A,
-    // and none of them once B is disconnected there; the other user's member is untouched by A's records.
-    const meta = spaceMetaStream(space.space)
-    const gate = (on: NetService, node: NodeId) => {
-      const session = on.session(node) as unknown as {
-        peer: never
-        options: { authority: { canRead(stream: typeof meta, peer: never): boolean }; isStreamBlocked(stream: typeof meta, peer: never): boolean }
-      }
-      return {
-        read: session.options.authority.canRead(meta, session.peer),
-        blocked: session.options.isStreamBlocked(meta, session.peer)
-      }
-    }
-    await vi.waitFor(() => expect(open(a.net, guest.node)).toBe(true), { timeout: 15_000 })
-    expect(gate(a.net, b.node)).toEqual({ read: true, blocked: false })
-    expect(gate(a.net, guest.node)).toEqual({ read: true, blocked: false })
-    await a.net.request('bridge.disconnect', { node: b.node })
-    expect(gate(a.net, b.node)).toEqual({ read: false, blocked: true })
-    expect(gate(a.net, guest.node)).toEqual({ read: true, blocked: false })
-    expect(open(a.net, guest.node)).toBe(true)
-  }, 120_000)
 })

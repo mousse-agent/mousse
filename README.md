@@ -28,7 +28,7 @@ Mousse is a free, open-source desktop app for working with AI agents on your own
 
 - **Everywhere you are** — Link computers over encrypted peer-to-peer or self-hosted relay connections ([`mousse-net`](https://github.com/mousse-agent/mousse-net)) and check in from Android, iOS, or the web ([`mousse-client`](https://github.com/mousse-agent/mousse-client)).
 - **Bring your own AI** — Works with Claude Code, Codex, Google Antigravity, Grok Build, any [ACP](https://agentclientprotocol.com) agent, or API keys (Anthropic, OpenAI, Grok, Bedrock, Vertex AI).
-- **Automate & share** — Schedule background jobs, save repeatable workflows, and bring teammates and bots together in **Spaces** using one owner's setup.
+- **Automate & share** — Schedule background jobs, save repeatable workflows, and bring teammates and bots together in **Groups**.
 - **Yours to keep** — MIT licensed, no paywalls, no device limits, no lock-in.
 
 > **Built with Mousse, every day.** We live in Mousse to develop Mousse itself — shipping daily nightlies and catching rough edges fast. It's still early, so [issues and PRs](https://github.com/mousse-agent/mousse/issues) are always welcome.

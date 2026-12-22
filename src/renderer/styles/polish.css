@@ -499,8 +499,7 @@ html[data-theme='high-contrast'] {
   background: var(--ui-hover);
 }
 
-.app .threads-sidebar-recent,
-.app .chat-recent-section {
+.app .threads-sidebar-recent {
   margin-top: 8px;
   padding-top: 2px;
   border-top: 1px solid var(--ui-line);
@@ -510,7 +509,7 @@ html[data-theme='high-contrast'] {
   margin-top: 8px;
 }
 
-/* ---------- Chats: roster, groups, recent ---------- */
+/* ---------- Chats: roster, groups ---------- */
 .app .chats-sidebar-content {
   padding: 0 var(--ui-gutter) 8px;
 }
@@ -531,13 +530,6 @@ html .chat-avatar[class*='chat-color-'] {
   );
 }
 
-/* Groups read as tinted channels of their own hue instead of grey tiles. */
-html .chat-avatar.group[class*='chat-color-'] {
-  border: 1px solid color-mix(in srgb, var(--chat-hue) 34%, transparent);
-  background: color-mix(in srgb, var(--chat-hue) 17%, transparent);
-  color: var(--chat-hue);
-}
-
 .app .chats-sidebar-content .chat-avatar {
   width: 30px;
   height: 30px;
@@ -545,41 +537,9 @@ html .chat-avatar.group[class*='chat-color-'] {
   font-size: 13px;
 }
 
-.app .chat-list-row {
-  position: relative;
-  gap: 10px;
-  padding: 6px var(--ui-row-x);
-  border-radius: var(--ui-row-radius);
-}
-
-.app .chat-list-row:hover {
-  background: var(--ui-hover);
-}
-
-.app .chat-list-row.active {
-  background: color-mix(in srgb, var(--accent) 9%, var(--ui-raised));
-  box-shadow: var(--ui-specular);
-}
-
-.app .chat-list-text {
-  gap: 1px;
-}
-
 .app .chat-list-name {
   font-size: 13px;
   font-weight: 550;
-}
-
-.app .chat-list-preview {
-  font-size: 12px;
-  color: var(--ui-faint);
-}
-
-.app .chat-working-dot {
-  width: 7px;
-  height: 7px;
-  background: var(--status-running);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-running) 20%, transparent);
 }
 
 .app .chat-empty-hint {
@@ -674,8 +634,7 @@ html .chat-avatar.group[class*='chat-color-'] {
   --ui-sheen: radial-gradient(125% 78% at 50% -8%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 34%, transparent 64%);
 }
 
-html[data-theme='blacksphere-plus'] .app .chat-input-area :is(.composer, .bgi),
-html[data-theme='blacksphere-plus'] .app .agent-chat-composer {
+html[data-theme='blacksphere-plus'] .app .chat-input-area :is(.composer, .bgi) {
   --ui-glint: color-mix(in srgb, var(--ui-lift) 36%, transparent);
   --ui-sheen: radial-gradient(125% 80% at 50% -10%, color-mix(in srgb, var(--ui-lift) 10%, transparent) 0%, color-mix(in srgb, var(--ui-lift) 2.5%, transparent) 36%, transparent 66%);
 }
@@ -850,25 +809,6 @@ html[data-theme='light'] .app .chat--empty .chat-input-area .composer {
   border-bottom-color: var(--ui-line);
 }
 
-.app .agent-chat-composer {
-  border-color: var(--ui-line-strong);
-  border-radius: 16px;
-  background: var(--ui-raised);
-  box-shadow: var(--ui-raised-shadow);
-  transition: border-color 0.18s, box-shadow 0.18s, background-position calc(450ms * var(--ui-motion-scale)) ease;
-}
-
-.app .agent-chat-composer:focus-within {
-  border-color: color-mix(in srgb, var(--text-primary) 28%, transparent);
-  box-shadow: var(--ui-raised-shadow);
-}
-
-.app .chat-send-button {
-  background: var(--gradient-accent);
-  color: var(--ui-on-accent);
-  border-radius: 9px;
-}
-
 html .chat-primary-button {
   border-radius: var(--ui-control-radius);
 }
@@ -898,10 +838,7 @@ html :is(
   .side-card-device-menu,
   .files-places-menu,
   .files-reading-menu,
-  .browser-menu,
-  .chat-mention-menu > div,
-  .chat-network-actions > div,
-  .chat-network-publish[open]
+  .browser-menu
 ) {
   border: 1px solid var(--ui-line-strong);
   border-radius: var(--ui-menu-radius);
@@ -964,9 +901,7 @@ html .settings-nav-item.active {
 
 /* ---------- Inputs ---------- */
 /* Composer fields draw focus on their card, not on the bare field. */
-.composer textarea:focus,
-.agent-chat-composer textarea:focus,
-.chat-resource-url input:focus {
+.composer textarea:focus {
   box-shadow: none;
 }
 
@@ -974,8 +909,7 @@ html .settings-nav-item.active {
 /* Raised cards: a soft sheen falling from the top, plus a hairline glint on the
    upper edge that fades out before the corners. padding-box keeps that line
    inside the border, which would otherwise paint over it. */
-.app .chat-input-area :is(.composer, .bgi),
-.app .agent-chat-composer {
+.app .chat-input-area :is(.composer, .bgi) {
   background-color: var(--ui-raised);
   background-image:
     linear-gradient(90deg, transparent, var(--ui-glint), transparent),
@@ -995,16 +929,6 @@ html .settings-nav-item.active {
     var(--ui-sheen);
 }
 
-/* Focusing the agent chat field plays the rim glint once, then leaves it centred. The main composer looks the same focused or not. */
-.app .agent-chat-composer:focus-within {
-  animation: ui-composer-glint calc(640ms * var(--ui-motion-scale)) ease-out 1;
-}
-
-@keyframes ui-composer-glint {
-  from { background-position: 30% 0, center top; }
-  to { background-position: 50% 0, center top; }
-}
-
 html .threads-context-menu,
 html .composer-workspace-menu {
   box-shadow: var(--ui-specular), var(--ui-menu-drop);
@@ -1014,7 +938,6 @@ html .composer-workspace-menu {
 /* Selected rows share the raised material. A hairline on the top edge runs
    once when the selection lands, then the resting specular stays put. */
 .app .threads-sidebar-thread.active,
-.app .chat-list-row.active,
 .app .threads-sidebar-tab.active,
 .app .header-toggle-active,
 .app .header-actions .icon-btn-ghost.header-toggle-active,
@@ -1070,7 +993,6 @@ html[data-theme='high-contrast'] .composer-command-suggestions {
 }
 
 html[data-theme='high-contrast'] .app .threads-sidebar-thread.active,
-html[data-theme='high-contrast'] .app .chat-list-row.active,
 html[data-theme='high-contrast'] .app .main-view-tab.active,
 html[data-theme='high-contrast'] .app .header-toggle-active,
 html[data-theme='high-contrast'] .app .header-actions .icon-btn-ghost.header-toggle-active,
@@ -1081,7 +1003,6 @@ html[data-theme='high-contrast'] .composer-command-suggestion.selected {
 }
 
 html[data-theme='high-contrast'] .app .threads-sidebar-thread.active::before,
-html[data-theme='high-contrast'] .app .chat-list-row.active::before,
 html[data-theme='high-contrast'] .app .main-view-tab.active::before,
 html[data-theme='high-contrast'] .app .threads-sidebar-tab.active::before,
 html[data-theme='high-contrast'] .app .header-toggle-active::before,
@@ -1092,16 +1013,11 @@ html[data-theme='high-contrast'] .composer-command-suggestion.selected::before {
 }
 
 /* Send is the one accent-filled control: a lit, slightly convex button. */
-html .chat-send-button,
 .app .chat-input-area .composer-action-btn-active {
   background-image: var(--ui-sheen-accent), var(--gradient-accent);
   background-origin: padding-box;
   background-clip: padding-box;
   box-shadow: var(--ui-specular-accent), 0 2px 10px rgba(var(--accent-rgb), 0.3);
-}
-
-html .chat-send-button:disabled {
-  box-shadow: none;
 }
 
 /* Primary buttons: the neutral button (surface, specular top light) with a
@@ -1162,7 +1078,7 @@ html :is(
   cursor: default;
 }
 
-html .chat-avatar[class*='chat-color-']:not(.group) {
+html .chat-avatar[class*='chat-color-'] {
   box-shadow: none;
 }
 
