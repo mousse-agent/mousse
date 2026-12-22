@@ -1298,7 +1298,7 @@ export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
 const resultPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:result`
 const promptPlace = (activationId: string, n: number) => `${GROUP_WORDS_PREFIX}${activationId}:d${n}`
-const awaitedPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:awaited`
+const silentPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:silent`
 const againPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:again`
 const messagePlace = (id: string) => `${GROUP_WORDS_PREFIX}message:${id}`
 /**
@@ -2140,30 +2140,24 @@ export class BotStore {
     return moved
   }
 
-  /** Which run of Mousse this is: what an earlier one waited for never comes. */
-  private readonly process = randomUUID()
-
-  /**
-   * A Group's turn ended before its runtime handed over its last message. Said nothing and not said yet look the same
-   * after a stop, so this is noted until the message, or that there is none, is known (`setLateResult`).
-   */
-  awaitLastWords(id: string): void {
+  /** An ended turn's words that came after its end, when it has none. */
+  setLateResult(id: string, text: string): void {
     const group = this.ofGroup(id)
-    if (group) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', group, awaitedPlace(id), JSON.stringify({ by: this.process }))
-  }
-
-  /** An ended turn's words that came after its end, when it has none; undefined: there are none. */
-  setLateResult(id: string, text: string | undefined): void {
-    const group = this.ofGroup(id)
-    const known = () => { if (group) this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', group, awaitedPlace(id)) }
-    if (!text) return known()
     if (group && this.wordsAt(group, resultPlace(id))) return
     this.db.transaction(() => {
       const set = this.run("UPDATE bot_activations SET result = ? WHERE id = ? AND status IN ('done', 'paused', 'waiting_grant', 'blocked') AND (result IS NULL OR result = '')", group ? '' : text, id) > 0
       if (set && group) this.keepWords(group, resultPlace(id), text)
-      known()
     })
   }
+
+  /** The runtime of a Group turn's dispatch `n` said that it has no last message. */
+  setSilent(id: string, n: number): void {
+    const group = this.ofGroup(id)
+    if (group) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', group, silentPlace(id), JSON.stringify({ n }))
+  }
+
+  /** Whether a Group turn's last message is still on its way in this run of Mousse: the bot engine sets it. */
+  groupWordsOwed?: (activationId: string) => boolean
 
   deleteActivation(id: string): void {
     const group = this.ofGroup(id)
@@ -3033,10 +3027,11 @@ export class BotStore {
     const said = this.all("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
     const gone = (id: unknown) => { const kept = this.wordsAt(row.botId, messagePlace(String(id))); return kept !== undefined && 'unreadable' in kept && kept.unreadable === 'gone' }
     if (said.length) return said.some((message) => gone(message.id))
-    // Mousse stopped before the turn's last message came.
-    const awaited = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, awaitedPlace(row.id))
-    if (awaited && (JSON.parse(String(awaited.value)) as { by?: unknown }).by !== this.process) return true
-    return row.wordsUnreadable?.result === 'gone'
+    if (row.wordsUnreadable?.result === 'gone') return true
+    // Nothing is there. It said nothing only if its runtime told so: else its answer never came, or is still on its way.
+    const told = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, silentPlace(row.id))
+    const silent = told !== undefined && (JSON.parse(String(told.value)) as { n?: unknown }).n === this.lastMainDispatch(row.id)?.n
+    return !silent && !this.groupWordsOwed?.(row.id)
   }
 
   /** Group turn `id` stands in for one that was lost: lost too, it is not asked a third time. */

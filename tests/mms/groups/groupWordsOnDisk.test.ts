@@ -12,6 +12,7 @@ import { GroupWordsUnreadable } from '../../../src/mms/bots/store/groupWords'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
 import { TurnUnread } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { questionAsksOf } from '../../../src/shared/bots/personal/questions'
+import type { BotTurnPayload } from '../../../src/mms/run/types'
 import { osVault } from '../../fixtures/osVault'
 import { botFixture, createBot, finish, flush, payloadOf, start, type BotFixture } from '../../bots/botFixture'
 
@@ -349,6 +350,72 @@ describe('a stop or a vault at a bad moment', () => {
     await f.restart({ crashed: true })
     expect(await turns().mention(asking('2'))).toEqual({})
     expect(groupTurns()).toHaveLength(2)
+  })
+
+  /** The run of a turn ended, and its runtime has not handed over the last message. */
+  async function ended(payload: BotTurnPayload) {
+    f.runs.markTerminal(payload.runId, 'completed')
+    await f.bots.settleRun(payload.runId)
+    await flush()
+  }
+
+  it('asks again for an answer lost with a stop right after its run ended, before the turn did', async () => {
+    await open()
+    const { payload } = await begin()
+    f.runs.markTerminal(payload.runId, 'completed')
+    await f.restart({ crashed: true })
+    const answered = turns().mention(asking())
+    await flush()
+    const { payload: again } = await start(f, running().id)
+    await finish(f, again, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
+  })
+
+  it('waits for an answer that is long on its way, and posts it', async () => {
+    await open()
+    const { payload } = await begin()
+    const waits = turns().mention(asking())
+    waits.catch(() => undefined)
+    await ended(payload)
+    for (const timer of f.timers.splice(0)) timer.fn()
+    await expect(waits).rejects.toThrow(TurnUnread)
+    await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
+    f.bots.settle(payload, { text: ANSWER })
+    await flush()
+    expect(await turns().mention(asking())).toEqual({ reply: ANSWER })
+    expect(groupTurns()).toHaveLength(1)
+  })
+
+  it('takes nothing an earlier dispatch says late for what the last one said', async () => {
+    await open()
+    const { row, payload } = await begin()
+    await f.restart()
+    const second = await start(f, row.id, 2)
+    f.bots.settle(payload, {})
+    await ended(second.payload)
+    f.bots.settle(payload, {})
+    await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
+    await f.restart({ crashed: true })
+    const answered = turns().mention(asking())
+    await flush()
+    const next = running()
+    expect(next.id).not.toBe(row.id)
+    await finish(f, (await start(f, next.id)).payload, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
+  })
+
+  it('knows that a turn said nothing, also when that could not be saved at first', async () => {
+    await open()
+    const { payload } = await begin()
+    await ended(payload)
+    f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE '%:silent' BEGIN SELECT RAISE(ABORT, 'cut'); END")
+    f.bots.settle(payload, {})
+    await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
+    f.store.db.database.exec('DROP TRIGGER cut')
+    expect(await turns().mention(asking())).toEqual({})
+    await f.restart({ crashed: true })
+    expect(await turns().mention(asking())).toEqual({})
+    expect(groupTurns()).toHaveLength(1)
   })
 
   it('goes on with a turn an earlier version left on the notices thread, on a thread that keeps no words', async () => {

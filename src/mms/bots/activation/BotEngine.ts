@@ -1330,6 +1330,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A message from one of the owner's own bots reads as the owner's message while Mousse's mark on it holds, checked
     // again on every read of the turn (`ownerBotTrusted`).
     host.store.ownerBotTrust = (row) => this.ownerBotTrusted(row)
+    host.store.groupWordsOwed = (activationId) => this.groupWordsOwed(activationId)
     this.ownerAsks = new OwnerAsks(host.store)
     this.ownerReplies = new OwnerReplies(host.store, (botId) => this.botName(botId))
     this.fileAccess = new BotFileAccess({ store: host.store, profileHome: host.profileHome, ...(host.platform ? { platform: host.platform as NodeJS.Platform } : {}) })
@@ -4097,6 +4098,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(hiddenChatActivity(row) ? { outOfSight: true as const } : {})
     })
     this.liveRuns.set(payload.runId, row.id)
+    if (inGroup) this.owedWords.add(`${row.id}:${dispatch.n}`)
     this.watchDispatch(row.id, dispatch.n)
     const authority = this.authorityFor({
       row, mainN: dispatch.n, role: 'activation', permissions: compiled.permissions, grantDigest: grant.digest, startedWith: effective,
@@ -8036,7 +8038,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           this.store.moveActivation(row.id, ['running'], 'running', { result: text ?? '' })
         } else if (!reload) {
           this.store.moveActivation(row.id, ['running'], 'done', { endReason: null, result: text ?? '' })
-          if (text === undefined && !this.handedOver.has(`${row.id}:${main.n}`)) this.store.awaitLastWords(row.id)
           // A successful dispatch resets the automatic-restart allowance, the failure streak (refused
           // asks included) and the bot's stuck error. Work is not a schedule: it never moves the streak.
           this.store.setAutoRestarts(row.id, 0)
@@ -10090,7 +10091,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A reply the owner's message reached was never posted (`holdReplyBeforeSteer`): the turn's last row is its reply,
     // whether it wrote a new one after their message or that row stayed its last (with an applet added to it, say).
     const text = run.status === 'failed' && !capped ? undefined : outcome.text
-    if (!outcome.runOnly && isGroupTurnKey(row.idempotencyKey)) remember(this.handedOver, key)
+    if (!outcome.runOnly && isGroupTurnKey(row.idempotencyKey)) this.takeLastWords(row, dispatch, capped ? undefined : text)
     if (text !== undefined && !capped && outcome.messageId) this.replyRows.set(key, { messageId: outcome.messageId, text })
     if (dispatch.endedAt !== null) {
       // A capped turn's words that arrive after its end: its work already went on (its next message carries them), or
@@ -10101,8 +10102,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         else if (!carried.text) carried.text = text.trim()
       }
       // Settled from the run's terminal event first: the executor's final message still lands.
-      if (isGroupTurnKey(row.idempotencyKey) && !capped) this.saveLastWords(row.id, text)
-      else if (text !== undefined && !capped) this.store.setLateResult(row.id, text)
+      if (text !== undefined && !capped && !isGroupTurnKey(row.idempotencyKey)) this.store.setLateResult(row.id, text)
       if (text !== undefined && !capped) {
         // Capture may still be running for this dispatch: its reply takes this text when it is written.
         if (!this.pendingReplies.has(key) && !this.store.message(`bm_${row.id}_d${dispatch.n}`)) this.lateTexts.set(key, text)
@@ -10822,8 +10822,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!isGroupTurnKey(row.idempotencyKey) || row.status !== 'done' || this.live.has(row.id)) return
     const main = this.store.lastMainDispatch(row.id)
     if (!main?.endedAt || this.pendingReplies.has(`${row.id}:${main.n}`)) return
-    const unsaved = this.unsaved.get(row.id)
-    if (unsaved !== undefined) this.saveLastWords(row.id, unsaved)
+    const unsaved = this.unsavedWords.get(`${row.id}:${main.n}`)
+    if (unsaved) this.takeLastWords(row, main, unsaved.text)
     const { result } = this.store.activation(row.id) ?? row
     if (!result) return
     this.store.dropLostReply(row, `bm_${row.id}_d${main.n}`)
@@ -10832,22 +10832,34 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.postReply(row, main, result, false)
   }
 
-  /** Dispatches of Group turns whose runtime has handed over its last message, or that there is none. */
-  private readonly handedOver = new Set<string>()
-  /** Last words of Group turns that could not be saved, as with a full disk: tried again when their Group asks. */
-  private readonly unsaved = new Map<string, string>()
+  /**
+   * Dispatches of Group turns that this run of Mousse started and whose runtime has not handed over its last message, or
+   * that there is none, or that could not be saved. After a stop nothing is owed any more: it never comes.
+   */
+  private readonly owedWords = new Set<string>()
+  /** What could not be saved of those, as with a full disk: tried again when their Group asks. */
+  private readonly unsavedWords = new Map<string, { text: string | undefined }>()
   /** Group turns whose answer could not be written to the chat. The answer is kept with the turn. */
   private readonly unposted = new Set<string>()
 
-  /** Saves a Group turn's last message, or that it has none. */
-  private saveLastWords(activationId: string, text: string | undefined): void {
+  /** Keeps a Group turn's last message, or that it has none. One that comes before its turn ended is saved with that end (`advance`). */
+  private takeLastWords(row: BotActivationRow, dispatch: BotDispatchRow, text: string | undefined): void {
+    const key = `${row.id}:${dispatch.n}`
     try {
-      this.store.setLateResult(activationId, text)
-      this.unsaved.delete(activationId)
+      if (!text?.trim()) this.store.setSilent(row.id, dispatch.n)
+      // Only the last dispatch's is the turn's answer: an earlier one may hand over late.
+      else if (dispatch.endedAt !== null && this.store.lastMainDispatch(row.id)?.n === dispatch.n) this.store.setLateResult(row.id, text)
+      this.unsavedWords.delete(key)
+      this.owedWords.delete(key)
     } catch (error) {
-      if (text) this.unsaved.set(activationId, text)
-      console.warn("a Group turn's answer could not be saved", { activationId, error: error instanceof Error ? error.message : String(error) })
+      this.unsavedWords.set(key, { text })
+      console.warn("a Group turn's answer could not be saved", { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  private groupWordsOwed(activationId: string): boolean {
+    const main = this.store.lastMainDispatch(activationId)
+    return main !== undefined && this.owedWords.has(`${activationId}:${main.n}`)
   }
 
   /** Writes to the chat what a Group's turn said and the chat lacks (`postGroupReplyLeft`), before it is read from there. */
@@ -10856,8 +10868,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row) this.postGroupReplyLeft(row)
   }
 
+  /** Whether an ended turn has, or may still get, an answer that the chat lacks. */
   groupReplyUnposted(activationId: string): boolean {
-    if (!this.unposted.has(activationId) && !this.unsaved.has(activationId)) return false
+    if (!this.unposted.has(activationId) && !this.groupWordsOwed(activationId)) return false
     const main = this.store.lastMainDispatch(activationId)
     return !main || !this.store.message(`bm_${activationId}_d${main.n}`)
   }
