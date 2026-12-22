@@ -18,6 +18,7 @@ import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTI
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
 import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
+import { cardWebPictures } from '../../../shared/bots/personal/cardHtml'
 import { BOT_THREADS_PERMISSION, botExtensionIdValid, botGrantTool, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
 
 /** Most extensions New bot connects at once. */
@@ -1738,7 +1739,7 @@ export class BotChatService {
 
   /**
    * `bots.chat.webPicture`: a piece of a picture from the web that a message of the bot shows (`![…](https://…)`, a
-   * gallery card, or an applet), fetched and kept by this computer's service, for this computer's window and the owner's
+   * card, or an applet), fetched and kept by this computer's service, for this computer's window and the owner's
    * other devices alike. Only an address the named message of this bot shows as a picture is ever fetched: in the words
    * of one of its own replies or reports, or in a card or an applet it made, never the owner's words, nor another bot's
    * message posted here (its text comes from that bot's computer). A window or
@@ -1782,11 +1783,11 @@ export class BotChatService {
     return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64'), ...(info ? { info } : {}) }
   }
 
-  /** The web address `src` names when a gallery card or an applet on `row` shows it as a picture; null otherwise. */
+  /** The web address `src` names when a card or an applet on `row` shows it as a picture; null otherwise. */
   private madeWebImage(row: BotMessageRow, src: string): string | null {
     const address = webImageAddress(src)
     if (!address) return null
-    if (row.cards?.some((card) => card.type === 'gallery' && card.files.some((file) => webImageAddress(file.path) === address))) return address
+    if (row.cards?.some((card) => (card.type === 'gallery' ? card.files.some((file) => webImageAddress(file.path) === address) : card.type === 'html' && cardWebPictures(card.html).includes(address)))) return address
     const shows = (row.attachments ?? []).some(({ applet }) => {
       if (!applet?.threadId) return false
       try {

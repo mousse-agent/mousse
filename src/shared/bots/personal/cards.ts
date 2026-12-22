@@ -1,12 +1,14 @@
 /**
- * Small cards on a bot's message (`show_card`, issue #1123): four fixed kinds the app draws from its own components,
- * never HTML, style or script from the bot. Facts (keys and values), a checklist (read-only), progress (a snapshot) and a
- * gallery of pictures, from the bot's own files folder or from the web. Each card is text and numbers only, and reads as plain text too
- * (`plainCard`) for older apps, notifications, other devices, the journal and Forget. Browser-safe.
+ * Small cards on a bot's message (`show_card`, issue #1123). Four fixed kinds the app draws from its own components:
+ * facts (keys and values), a checklist (read-only), progress (a snapshot) and a gallery of pictures, from the bot's own
+ * files folder or from the web. The fifth, `html`, is a layout of the bot's own, drawn as a still picture is: no script
+ * runs in it and nothing in it can be clicked. Each reads as plain text too (`plainCard`) for older apps,
+ * notifications, other devices, the journal and Forget. Browser-safe.
  */
 
 import { isBotSandboxCard, plainSandboxCard, MAX_SANDBOX_DETAIL_CHARS, type BotSandboxCard } from './sandbox'
 import { webImageAddress } from '../../replyImages'
+import { cardHtmlText, cardSizedByFrame } from './cardHtml'
 import { isBotOfferOutcome, isOfferId, isRunToken, offerMessageProblem, plainOffer, MAX_OFFER_TO_CHARS, type BotOfferCard, type BotOfferStored } from './offers'
 
 export type { BotOfferCard } from './offers'
@@ -45,6 +47,13 @@ export interface BotGalleryCard {
   files: Array<{ path: string; caption?: string }>
 }
 
+/** A layout of the bot's own: HTML with its styles and drawings in it, as written. What of it is drawn: `BotHtmlCard.tsx`. */
+export interface BotHtmlCard {
+  type: 'html'
+  title?: string
+  html: string
+}
+
 /**
  * An automation the bot created (`bot_schedule_add`), on the message of the turn that created it. Mousse makes it, never
  * the bot (`show_card` refuses the type); the app draws it with Pause and Open, and reads whether it is paused, or gone,
@@ -80,7 +89,7 @@ export interface BotWatcherResultRef { type: 'watcher_result'; watcherId: string
  * A card as the bot made it, or Mousse for it, and `bots.db` keeps it (`bot_messages.cards_json`). An offer
  * (`bot_offer`) is Mousse's, as an automation's and a background command's are.
  */
-export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotAutomationCard | BotWatcherCard | BotWatcherResultRef | BotOfferCard | BotSandboxCard
+export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotHtmlCard | BotAutomationCard | BotWatcherCard | BotWatcherResultRef | BotOfferCard | BotSandboxCard
 
 /**
  * A gallery as the app gets it: each picture with its file's name too. `remote`: a picture of a bot of another
@@ -92,9 +101,9 @@ export interface BotChatGalleryCard extends Omit<BotGalleryCard, 'files'> {
 }
 
 /** A card on a chat message, as the app draws it. */
-export type BotChatCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotAutomationCard | BotWatcherCard | BotOfferCard | BotSandboxCard
+export type BotChatCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotHtmlCard | BotAutomationCard | BotWatcherCard | BotOfferCard | BotSandboxCard
 
-export const BOT_CARD_TYPES = ['facts', 'checklist', 'progress', 'gallery'] as const
+export const BOT_CARD_TYPES = ['facts', 'checklist', 'progress', 'gallery', 'html'] as const
 export const BOT_CHECKLIST_STATES: readonly BotChecklistState[] = ['done', 'doing', 'todo', 'skipped']
 
 export const MAX_CARD_TITLE_CHARS = 80
@@ -109,8 +118,8 @@ export const MAX_PROGRESS_TOTAL = 1_000_000
 export const MAX_GALLERY_FILES = 8
 export const MAX_GALLERY_CAPTION_CHARS = 120
 export const MAX_GALLERY_PATH_CHARS = 1024
-/** At most this many bytes of cards on one message, as JSON. */
-export const MAX_CARDS_JSON_BYTES = 8 * 1024
+/** At most this many bytes of cards on one message, as JSON: with its words, one answer to another device (56 KB) holds it. */
+export const MAX_CARDS_JSON_BYTES = 24 * 1024
 
 /** `show_card`'s answer once the card is kept: it shows under the turn's next message. */
 export const CARD_SHOWN_TEXT = 'Shown with your next message. Don\'t repeat what it says in your words.'
@@ -121,7 +130,8 @@ const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher' | 'watche
   facts: ['type', 'title', 'rows'],
   checklist: ['type', 'title', 'items'],
   progress: ['type', 'label', 'done', 'total', 'note'],
-  gallery: ['type', 'title', 'files']
+  gallery: ['type', 'title', 'files'],
+  html: ['type', 'title', 'html']
 }
 
 /** Text that is one line: whitespace runs as one space, trimmed. */
@@ -148,15 +158,15 @@ function line(value: unknown, name: string, max: number, optional: boolean): str
 const isProblem = (value: unknown): value is { problem: string } => Boolean(record(value) && typeof (value as { problem?: unknown }).problem === 'string')
 
 /**
- * A card from the bot's arguments, or why not, in words it can act on (`cardProblem`'s work). Strict: one of the four
+ * A card from the bot's arguments, or why not, in words it can act on (`cardProblem`'s work). Strict: one of the five
  * types, only its own fields, each within its limits; text is one line. A gallery's paths are only checked for shape
  * here; the service checks each is a picture inside the bot's files folder.
  */
 export function cardOf(value: unknown): BotCard | { problem: string } {
   const given = record(value)
-  if (!given) return { problem: 'A card is an object with a type: facts, checklist, progress or gallery.' }
+  if (!given) return { problem: 'A card is an object with a type: facts, checklist, progress, gallery or html.' }
   const type = given.type
-  if (typeof type !== 'string' || !(BOT_CARD_TYPES as readonly string[]).includes(type)) return { problem: 'A card\'s type is facts, checklist, progress or gallery.' }
+  if (typeof type !== 'string' || !(BOT_CARD_TYPES as readonly string[]).includes(type)) return { problem: 'A card\'s type is facts, checklist, progress, gallery or html.' }
   const extra = unknownKeys(given, FIELDS[type as keyof typeof FIELDS])
   if (extra.length) return { problem: `A ${type} card has no ${extra.map((key) => `"${key}"`).join(', ')}. It takes ${FIELDS[type as keyof typeof FIELDS].join(', ')}.` }
   const title = type === 'progress' ? undefined : line(given.title, 'the title', MAX_CARD_TITLE_CHARS, true)
@@ -198,6 +208,12 @@ export function cardOf(value: unknown): BotCard | { problem: string } {
     const note = line(given.note, 'the note', MAX_PROGRESS_NOTE_CHARS, true)
     if (isProblem(note)) return note
     return { type, label: label!, done: given.done as number, total: given.total as number, ...(note ? { note } : {}) }
+  }
+  if (type === 'html') {
+    if (typeof given.html !== 'string' || !given.html.trim()) return { problem: 'An html card has its html, as text.' }
+    const sized = cardSizedByFrame(given.html)
+    if (sized.length) return { problem: `The card is as tall as what is in it, so nothing in it can take its height from the window: ${sized.slice(0, 3).join(', ')}. Use pixels, or leave the height out.` }
+    return { type, ...titled, html: given.html }
   }
   if (!Array.isArray(given.files) || given.files.length < 1 || given.files.length > MAX_GALLERY_FILES) return { problem: `A gallery has 1 to ${MAX_GALLERY_FILES} pictures.` }
   const files: BotGalleryCard['files'] = []
@@ -300,7 +316,7 @@ const CHECK_MARKS: Record<BotChecklistState, string> = { done: '[x]', doing: '[~
 
 /**
  * A card as plain text: facts as "Label: value" lines, a checklist as "[x] …" lines, progress as "3 of 5 · label", a
- * gallery as its files' names. Each under its title when it has one.
+ * gallery as its files' names, HTML as its words. Each under its title when it has one.
  */
 export function plainCard(card: BotCard | BotChatCard): string {
   if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
@@ -312,6 +328,7 @@ export function plainCard(card: BotCard | BotChatCard): string {
   if (card.type === 'facts') return [...head, ...card.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')
   if (card.type === 'checklist') return [...head, ...card.items.map((item) => `${CHECK_MARKS[item.state]} ${item.text}`)].join('\n')
   if (card.type === 'progress') return `${card.done} of ${card.total} · ${card.label}${card.note ? `\n${card.note}` : ''}`
+  if (card.type === 'html') return [...head, cardHtmlText(card.html)].filter(Boolean).join('\n') || 'A drawing'
   return [...head, ...card.files.map((file) => `${'name' in file ? file.name : galleryPictureName(file.path)}${file.caption ? ` (${file.caption})` : ''}`)].join('\n')
 }
 
