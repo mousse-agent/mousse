@@ -135,6 +135,11 @@ export interface ThreadAction {
    * big.bin (over 50 MB)". The whole folder (".") when its files could not be recorded at all.
    */
   notCovered?: string
+  /**
+   * Why the files could not be snapshotted when the action started. `startSha` only stood in for them, so the action is
+   * recorded from its end: no file is attributed to it, and Undo restores none.
+   */
+  uncapturedStart?: string
   /** The turn's workspace folder was gone when it ended (the agent removed it): `endSha` is the last snapshot recorded. */
   workspaceRemoved?: true
   /**

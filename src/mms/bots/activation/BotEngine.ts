@@ -16,6 +16,7 @@ import { BotTellings } from '../chat/BotTellings'
 import { BotTypingHolds } from '../chat/typingHolds'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
+import { GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_WEB, type GroupBotTool } from '../../../shared/groups'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
 import { tellingClass } from '../chat/telling'
@@ -148,7 +149,7 @@ import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, botSandboxAllowanceOf, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
-import { BOT_MESSAGE_KEY_PREFIX, isGroupTurnKey, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_KEY_PREFIX, groupMentionInput, groupTurnOf, isGroupTurnKey, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, BOT_CARRY_NOT_YET, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, withoutChips, type BotCarriedMessage, type BotCarryRefusal, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
@@ -174,7 +175,7 @@ import { askFingerprintOf, BotChatProjection, clockTime, starterManifest } from 
 import { BotDefinitionError, type BotDefinitionEntry, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import { isBuiltInBot } from '../builtIn'
 import { chipCallOf } from '../activity/BotActivitySink'
-import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, type BotPermissions, type CompileInput } from '../grants/compile'
+import { botFilesFolder, botManifestDigest, compileBotThread, groupTurnManifest, GROUP_FOLDER_TOOLS, subagentManifest, type GroupTurnTools, type BotPermissions, type CompileInput } from '../grants/compile'
 import { shortModelName } from '../../../shared/modelNames'
 import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
 import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
@@ -397,6 +398,8 @@ export interface BotEngineHost {
   /** The chat's quick-call budgets (`BOT_CHAT_CALL_MS`, `BOT_CHAT_TOOL_MS`) when not the defaults: tests only. */
   chatCallLimits?: Pick<ChatQuickCallsOptions, 'callMs' | 'turnMs'> & { actionMs?: number }
   profileHome: string
+  /** What the owner lets this bot use now when that person mentions it in that Group (`GroupBotTool` ids). Absent: nothing. */
+  groupTools?(turn: { groupId: string; groupBotId: string; memberId: string; mousseBotId: string }): readonly string[]
   /** The pictures from the web the bots' chats show, kept by the profile's service; their copies go with a chat. */
   webPictures?(): WebPictures
   /** The applets the bots' chats show, for the pictures from the web in them. */
@@ -614,7 +617,7 @@ export interface BotEngineHost {
    * instructions and what its owner allows now (`allowed`). Built at each dispatch, never stored, so
    * a rename or a changed permission applies at the next turn. `identity`: its look and face picture in one line.
    */
-  instructions?(bot: { name: string; description: string; filesFolder: string; fileAccess?: string; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string; systemText?: BotSystemText }): string
+  instructions?(bot: { name: string; description: string; filesFolder?: string; fileAccess?: string; inGroup?: { folders: readonly string[] }; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string; systemText?: BotSystemText }): string
   /** The provider family of an instance in plain words ("Claude"), never a model. */
   providerLabel?(instanceId: string): string
   /** The models the owner may pick by hand in About and on the create row (#673): each entry's models, with their reasoning levels. */
@@ -676,6 +679,9 @@ export const BOT_ASK_DUPLICATE_TEXT = "duplicate_ask: Your owner said not now to
 
 /** What an ask in a new bot's first message is answered with: nothing has been asked of it yet. */
 export const BOT_ASK_NOT_YET_TEXT = "Don't ask for permissions yet: the owner hasn't asked for anything that needs one. Your files folder, memory and the web already work. Ask when they want something that needs more."
+
+/** What a Group turn is told of a tool it does not hold there. */
+export const BOT_GROUP_LACKS_TEXT = "You can't use this when you answer in a chat Group. Don't try it again: answer from what you know and the messages you were given."
 
 /**
  * What a chat turn's call of the runtime's own web is answered with when the grant holds the web: its web is Mousse's
@@ -3942,7 +3948,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!selection) return refuse('bot_model_missing', 'No model was chosen for this activation.')
     // What runs: the revision's own permissions held inside the grant, so a narrower revision
     // narrows, plus what the owner allowed for this activation only, less what the owner switched off for the bot.
-    const effective = this.effectiveManifest(row, definition.permissions, grant.manifest)
+    // In a chat Group it holds only what its owner chose for that Group (`inGroup` below), and is told of no more.
+    const inGroup = isGroupTurnKey(row.idempotencyKey) ? this.groupTurnTools(row) : undefined
+    const held = this.effectiveManifest(row, definition.permissions, grant.manifest)
+    // Narrowed first: what the thread leaves out of the web must not come back as Mousse's tool of the same name.
+    const effective = inGroup ? groupTurnManifest(narrowManifest(held, definition.main.narrow), inGroup) : held
     const problem = manifestProblem(effective)
     if (problem) return this.block(row, 'bot_permissions_invalid', problem)
     // Work time has no limit: each turn gets the same window, and one that reaches it goes on in a fresh turn.
@@ -3963,8 +3973,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       nativeNames: (tools) => this.nativeNames(selection.instanceId, tools),
       // The limits that run: the activation's scopes hold the shared counts and spend.
       remaining: { ...limitsOf(manifest), deadlineMs: remainingMs },
-      filesFolder: this.filesFolder(row.botId),
+      // Its files folder holds what the owner attached in their own chat with it: never part of a Group turn.
+      ...(inGroup ? {} : { filesFolder: this.filesFolder(row.botId) }),
       allSkills: !this.defaultsOff(row.botId).skills,
+      ...(inGroup ? { inGroup } : {}),
       // A chat turn is the bot's front desk: it hands what takes long to work (docs/plans/bot-always-free.md).
       // Every chat turn is offered the same tools, whatever started it (#1360): a tool list that changed with the turn's
       // start would change the start of the runtime's prompt, so neither its cache nor a resumed conversation would hold.
@@ -4081,6 +4093,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // What the owner allows now, from the permissions this dispatch runs with: a chat turn is told what its work
     // holds (it hands those jobs off), a run what it holds itself.
     const told = this.instructionsOf(definition, definition.main, row.lane, {
+      ...(inGroup ? { inGroup: { folders: inGroup.folders ? this.fileAccess.sharedFolders(row.botId) : [] } } : {}),
       // MCP servers set up later reach the bot without asking, unless its owner switched MCP off for it.
       canAskMcp: effective.appTools.some((tool) => canonicalGrantName(tool) === 'permission_ask') && !this.defaultsOff(row.botId).mcp, scheduled: row.trigger.kind === 'schedule',
       // Guidance follows the actual local service-read authority; hand-started runs have none.
@@ -4093,7 +4106,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A compact chat's system text keeps one line on turns its owner did not start: such a turn (a wake-up, a notice,
     // another bot's message: by how it started, never by what its text says) gets the whole rule here, unless the owner
     // edited the chat text, which then stands as they wrote it.
-    const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_STARTS.has(row.provenance) && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
+    const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_STARTS.has(row.provenance) && !isGroupTurnKey(row.idempotencyKey) && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
     // A spoken turn's read-aloud instruction is the orchestrator's to add (`spoken` below), as on every spoken turn.
     const preamble = [pack, readOnlyThreads, ifNeeded].filter(Boolean).join('\n\n') || undefined
     // The measurement counts what the provider is sent, the orchestrator's read-aloud instruction included.
@@ -4339,8 +4352,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private noticesToSteer(row: BotActivationRow): { text: string; ids: string[] } | undefined {
     const kind = noticeClass(row)
-    if (!kind) return undefined
-    const waiting = this.noticesLike(row)
+    // A Group mention's turn answers one person in one channel: nothing joins it, and it joins no other turn.
+    if (!kind || isGroupTurnKey(row.idempotencyKey)) return undefined
+    const waiting = this.noticesLike(row).filter((other) => !isGroupTurnKey(other.idempotencyKey))
     const blocks: Array<{ row: BotActivationRow; text: string }> = []
     let total = 0
     for (const other of waiting) {
@@ -4439,7 +4453,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * prompt edit applies at the next turn, while a turn already running keeps the text it was given.
    */
 
-  private instructionsOf(definition: BotDefinition, thread: BotThreadSpec, lane?: BotLane, permissions?: { allowed: BotAllowed; canAskMcp?: boolean; scheduled?: boolean; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[] }, profile: BotPromptProfile = 'full'): { instructions?: string } {
+  private instructionsOf(definition: BotDefinition, thread: BotThreadSpec, lane?: BotLane, permissions?: { allowed: BotAllowed; canAskMcp?: boolean; scheduled?: boolean; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; inGroup?: { folders: readonly string[] } }, profile: BotPromptProfile = 'full'): { instructions?: string } {
     // Only a main turn is compact: a consult and a subagent keep the full text.
     if (!lane || permissions?.subagent) profile = 'full'
     if (permissions) {
@@ -4456,14 +4470,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!permissions?.subagent) {
       try {
         const look = normalizeBotLook(words.look)
-        identity = botIdentityLine(look, this.facePictureOf(definition.id, look))
+        // Its picture is named by its path on this computer, which a Group has no use for.
+        identity = botIdentityLine(look, permissions?.inGroup ? undefined : this.facePictureOf(definition.id, look))
       } catch {
         identity = undefined
       }
     }
     let system: string | undefined
     try {
-      system = this.host.instructions?.({ name: words.name, description: words.description, filesFolder: this.filesFolder(definition.id), fileAccess: this.fileGuidance(definition.id, profile), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}), ...(words.systemText ? { systemText: words.systemText } : {}), ...(profile === 'compact' ? { profile } : {}) })
+      system = this.host.instructions?.({ name: words.name, description: words.description, ...(permissions?.inGroup ? (permissions.inGroup.folders.length ? { fileAccess: `In this Group you may read files in these folders, with files_list and files_read: ${permissions.inGroup.folders.join('; ')}. Never name a folder's path in your answer.` } : {}) : { filesFolder: this.filesFolder(definition.id), fileAccess: this.fileGuidance(definition.id, profile) }), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}), ...(words.systemText ? { systemText: words.systemText } : {}), ...(profile === 'compact' ? { profile } : {}) })
     } catch {
       system = undefined
     }
@@ -4606,6 +4621,64 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // "Allow everything" adds every grantable tool here, before the owner's switches take theirs away again.
     manifest = withFullTrust(manifest)
     return this.lessSwitchedOff(botId, more.defaults ? this.withDefaults(botId, manifest) : manifest)
+  }
+
+  /**
+   * What the owner lets the bot use now where this turn answers. An app's tool counts only while it reads: one that acts,
+   * or asks the owner first, would wait in their own chat for an answer the Group never gets.
+   */
+  private groupTurnTools(row: Pick<BotActivationRow, 'botId' | 'idempotencyKey'>): GroupTurnTools {
+    const turn = groupTurnOf(row.idempotencyKey)
+    let chosen: readonly string[] = []
+    try {
+      chosen = (turn && this.host.groupTools?.({ ...turn, mousseBotId: row.botId })) ?? []
+    } catch {
+      // Unreadable: nothing.
+    }
+    return {
+      web: chosen.includes(GROUP_TOOL_WEB),
+      folders: chosen.includes(GROUP_TOOL_FOLDERS),
+      app: (pair) => chosen.includes(GROUP_TOOL_APP + pair.serverId) && this.appToolReads(row.botId, pair)
+    }
+  }
+
+  /** Whether the app itself says the tool only reads (never guessed from its name), and it does not ask the owner first. */
+  private appToolReads(botId: string, pair: BotManifest['mcp'][number]): boolean {
+    const listed = findServer(this.host.mcp?.servers(botId) ?? [], pair.serverId)?.tools.find((tool) => tool.tool === pair.tool)
+    if (listed?.readOnlyHint !== true) return false
+    return this.actionLevel({ server: pair.serverId, tool: pair.tool }, pair.level, false, botId) === 'allowed'
+  }
+
+  /** Whether the owner's choice for the Group gives this call now. */
+  private groupHolds(row: BotActivationRow, call: NormalisedCall): boolean {
+    const chosen = this.groupTurnTools(row)
+    if (call.kind === 'app') {
+      const tool = botGrantTool(call.tool)
+      return (chosen.web && BOT_WEB_TOOLS.has(tool)) || (chosen.folders && GROUP_FOLDER_TOOLS.includes(tool))
+    }
+    if (call.kind !== 'mcp') return false
+    const grant = this.store.activeGrant(row.botId)
+    const pair = grant && this.heldPair(row.botId, grant.manifest, call.server, call.tool)
+    return Boolean(pair && chosen.app(pair))
+  }
+
+  /** What the owner could let the bot use in a Group: only what the bot may use now. */
+  async groupToolOptions(botId: string): Promise<GroupBotTool[]> {
+    // Apps connect when they are first used: without this, one not used since Mousse started would be missing.
+    await this.host.mcp?.warm().catch(() => undefined)
+    const revision = this.store.registry(botId)?.revision
+    const definition = revision ? this.host.definitions.revision(botId, revision) : undefined
+    const grant = this.store.activeGrant(botId)
+    if (!definition || !grant) return []
+    const held = narrowManifest(this.revisionGives(botId, definition.permissions, grant.manifest, { defaults: true }), definition.main.narrow)
+    const kept = groupTurnManifest(held, { web: true, folders: true, app: (pair) => this.appToolReads(botId, pair) })
+    const folders = this.fileAccess.sharedFolders(botId)
+    const readable = new Set(kept.mcp.map((pair) => pair.serverId))
+    return [
+      ...(kept.appTools.length ? [{ id: GROUP_TOOL_WEB, kind: 'web' as const, name: 'Web' }] : []),
+      ...(folders.length ? [{ id: GROUP_TOOL_FOLDERS, kind: 'folders' as const, name: 'Folders', folders }] : []),
+      ...this.mcpServersNow().filter((server) => readable.has(server.serverId)).map((server) => ({ id: GROUP_TOOL_APP + server.serverId, kind: 'app' as const, name: server.name }))
+    ]
   }
 
   /** `manifest` less every permission the owner switched off for the bot in About (a default's switch is `withDefaults`'). */
@@ -5808,7 +5881,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       role: input.role,
       permissions: input.permissions,
       sandbox: input.sandbox,
-      files: this.fileAccess.scopeOf(row.botId),
+      files: isGroupTurnKey(row.idempotencyKey) ? this.fileAccess.groupScopeOf(row.botId) : this.fileAccess.scopeOf(row.botId),
       waiting: () => this.store.activation(row.id)?.status === 'waiting_grant',
       // Every call: the bot must still hold a grant the turn can be checked against, and the dispatch be live.
       live: () => {
@@ -5833,6 +5906,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       spend: input.spend,
       // What the owner switched off for the bot, on every call: a switch turned off refuses this turn's next call.
       disabled: (call) => {
+        // In a chat Group: what its owner lets it use there now, first of all, so taking it back stops the next call.
+        if (isGroupTurnKey(row.idempotencyKey) && !this.groupHolds(row, call)) return BOT_GROUP_LACKS_TEXT
         const asked = call.kind === 'skill' ? { skill: call.skill } : call.kind === 'mcp' ? { mcp: { serverId: call.server, tool: call.tool } } : { tool: botGrantTool(call.tool) }
         if (this.permissionOff(row.botId, asked)) return this.offText()
         const id = permissionId(grantRequestOf(asked))
@@ -5917,6 +5992,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       if (subagent) return 'refused' in decided || !ESCALATABLE.has(decided.wall.kind) ? decided : { ok: false, refused: { text: BOT_SUBAGENT_LACKS_TEXT, askId: '' } }
       if ('refused' in decided || !ESCALATABLE.has(decided.wall.kind)) return decided
+      // Someone in a chat Group asked for this: it is refused, and never becomes a card in the owner's own chat.
+      if (isGroupTurnKey(row.idempotencyKey)) return { ok: false, refused: { text: BOT_GROUP_LACKS_TEXT, askId: '' } }
       // Only app tools a bot can be granted are worth asking for; any other is just refused.
       if (call.kind === 'app' && !BOT_APP_TOOLS.has(botGrantTool(call.tool))) return decided
       let permission = permissionOfWall(call, decided.wall)
@@ -15760,7 +15837,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const last = this.pastExchangeLimit(Math.max(1, sender.chain) + 1)
     // From a bot of another computer: held to that computer's limit here, and told where it came from.
     const computer = elsewhere?.computer ? { computer: elsewhere.computer, ...(elsewhere.computerVersion ? { computerVersion: elsewhere.computerVersion } : {}) } : {}
-    const input = botMessageInput({ fromName: sender.name, message, last, limit: this.guardrails().botExchangeLimit, ...computer })
+    // A person's mention in a chat Group is no bot's message: they wait for an answer in their channel.
+    const input = isGroupTurnKey(botMessageKey(botId, messageId))
+      ? groupMentionInput(message)
+      : botMessageInput({ fromName: sender.name, message, last, limit: this.guardrails().botExchangeLimit, ...computer })
     // From one of the owner's own bots, as Mousse identified it: Mousse's mark, never the sender's text. The turn starts
     // with the message as the owner's while the mark holds (`turnInput`), naming the owner as this computer does. Never
     // on a webhook's chain.

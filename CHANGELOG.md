@@ -13,6 +13,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
+- Undo now shows which files it will change before it does anything, and its button no longer goes missing after a quick reply.
 - A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
 - The terminal now works like the one that comes with your system: full color, copy and paste, links you can open, emoji and 10,000 lines to scroll back to.
 - A terminal you open on another computer now keeps running while you are away from it.
@@ -22,6 +23,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.
+- A thread that has been working for a long time no longer looks stuck on "Running tools" when you open it: you see its latest steps, with none missing in between.
 - Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
 - Your Groups on this computer are no longer lost when networking restarts or is turned off, and signing in to another Mousse ID never shows the last account's Groups.
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
@@ -192,8 +194,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your replies in a bot chat now keep their quote after they are sent, even right under the message they answer.
 - Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
+- A bot you add to a Group now answers when people mention it, also right after you add it. In Group info, choose which tools it may use there: none until you do.
+- Opening a web page no longer refuses sites whose names start with fc or fd, and never reaches devices on your own network.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
+- Two of your computers now stay connected when the Wi-Fi drops out for a few seconds, once both have this version.
+- After a longer network drop, your computers now find each other on the local network again sooner.
+- A bot on another computer no longer stops taking new chats because one of its chats is busy.
 - An agent waiting on another thread is now still told when that thread finishes, even if the first try to tell it fails.
 - Agents can now see why a subagent or watched thread is still waiting, and whether its last run paused, failed or was stopped.
 - A bot chat no longer jumps while older messages load or replies arrive, and your own scroll stops Go to latest.

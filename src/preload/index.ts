@@ -1194,8 +1194,8 @@ const api = {
       ipcRenderer.on('actions:updated', handler)
       return () => ipcRenderer.removeListener('actions:updated', handler)
     },
-    undoLatest: (threadId: string, expectedJournalGeneration: number, expectedTurnId?: string): Promise<unknown> =>
-      invoke('actions:undoLatest', threadId, expectedJournalGeneration, expectedTurnId),
+    undoLatest: (threadId: string, expectedJournalGeneration: number, expectedTurnId?: string, reviewedDiffSha?: string): Promise<unknown> =>
+      invoke('actions:undoLatest', threadId, expectedJournalGeneration, expectedTurnId, reviewedDiffSha),
     revertCode: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:revertCode', params),
     redo: (threadId: string, expectedJournalGeneration: number): Promise<unknown> =>
       invoke('actions:redo', threadId, expectedJournalGeneration),

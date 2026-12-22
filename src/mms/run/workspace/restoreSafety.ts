@@ -1,8 +1,5 @@
-import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
-import { LISTING, tryGit } from '../../actions/git'
-import { inThreadSnapshotScope } from '../../workspace/SnapshotWorkspace'
 import { isProjectFolderWorkspace, ThreadWorkspaceManager } from '../../workspace/ThreadWorkspaceManager'
 import type { ThreadWorkspaceMetadata } from '../../../shared/workspace'
 import type { RunCapabilities as ProviderCapabilities } from '../../../shared/harness/types'
@@ -11,9 +8,7 @@ import { restoreMode, type RestoreMode } from '../policy/featureGates'
 /**
  * Restore safety for undo and code revert (docs/run-engine/SPEC.md §16.3). A file restore needs a
  * workspace the thread owns that no other thread's worktree or live working directory overlaps
- * (realpath containment either way). A restore there is automatic for every known provider: it is a
- * three-way merge that keeps later edits, refuses an overlap, and keeps a copy of what it replaces.
- * Only unknown capabilities get the diff to review first.
+ * (realpath containment either way).
  */
 
 /** Where another thread works: its own worktree or the directory its live turn runs in. */
@@ -25,7 +20,6 @@ export interface WorkspaceClaim {
 
 export type RestoreDecision =
   | { action: 'proceed'; mode: RestoreMode }
-  | { action: 'review'; mode: 'review_diff' }
   | { action: 'refuse'; reason: 'workspace_shared'; message: string; conflicts: WorkspaceClaim[] }
 
 /** `realpath` when the path exists, otherwise the resolved path. */
@@ -54,19 +48,15 @@ export function ownsWorktree(threadId: string, metadata: ThreadWorkspaceMetadata
 }
 
 /**
- * The decision for one restore. `reviewed` is the user's confirmation of the exact diff they saw
- * (the caller compares `restoreDiffSha`); it lifts the review step but never the ownership check.
- * Unknown capabilities fail closed: the diff is reviewed first. `others` may be a function, read
- * at most once and only when the ownership check passes.
+ * The decision for one restore. `others` may be a function, read at most once and only when the
+ * ownership check passes.
  */
 export function evaluateRestore(input: {
   threadId: string
   caps: ProviderCapabilities | null
   metadata: ThreadWorkspaceMetadata | undefined
   others: WorkspaceClaim[] | (() => WorkspaceClaim[])
-  reviewed?: boolean
 }): RestoreDecision {
-  const mode = input.caps ? restoreMode(input.caps) : 'review_diff'
   if (!ownsWorktree(input.threadId, input.metadata))
     return {
       action: 'refuse',
@@ -87,8 +77,7 @@ export function evaluateRestore(input: {
       message: `Another thread works in this workspace (${conflicts.map((claim) => claim.threadId).join(', ')}); restore refused.`,
       conflicts
     }
-  if (mode === 'review_diff' && !input.reviewed) return { action: 'review', mode }
-  return { action: 'proceed', mode }
+  return { action: 'proceed', mode: restoreMode(input.caps) }
 }
 
 /** Other threads' provisioned worktrees, read from their workspace metadata. */
@@ -103,20 +92,4 @@ export function worktreeClaims(threads: Array<{ threadId: string; threadDirector
     }
   }
   return claims
-}
-
-export const RESTORE_DIFF_MAX_CHARS = 200_000
-
-/** The SHA-256 of a review diff; a reviewed restore names it (`reviewedDiffSha`). */
-export function restoreDiffSha(diff: string): string {
-  return createHash('sha256').update(diff).digest('hex')
-}
-
-/** What restoring `from` → `to` would change in the worktree (`git diff from to`), bounded. */
-export function restoreDiff(threadDirectory: string, worktreePath: string, from: string, to: string): string {
-  const result = inThreadSnapshotScope(threadDirectory, worktreePath, () => tryGit(worktreePath, ['diff', '--no-color', from, to], undefined, LISTING))
-  if (!result.ok) return ''
-  return result.stdout.length > RESTORE_DIFF_MAX_CHARS
-    ? `${result.stdout.slice(0, RESTORE_DIFF_MAX_CHARS)}\n… diff truncated`
-    : result.stdout
 }

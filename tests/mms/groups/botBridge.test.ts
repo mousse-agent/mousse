@@ -162,7 +162,7 @@ describe('GroupBotBridge', () => {
     // A reply kept as pending but never committed.
     store.save(binding, {
       ...store.load(binding),
-      pending: [{ opId: 'group-reply-x', channelId, text: 'kept', dispatched: false }]
+      pending: [{ opId: 'group-reply-x', channelId, text: 'kept', mousseBotId: 'mousse-bot-1', dispatched: false }]
     })
     await bridge.poll(binding)
     expect(fake.calls('groups.bots.reply')).toContainEqual({ groupId, botId, opId: 'group-reply-x', channelId, text: 'kept' })
@@ -192,12 +192,12 @@ describe('GroupBotBridge review fixes', () => {
     const store = memoryBridgeStore()
     const bridge = new GroupBotBridge(fake.groups, turns(), store)
     await bridge.poll(binding)
-    store.save(binding, { ...store.load(binding), pending: [{ opId: 'group-reply-p', channelId, text: 'later', dispatched: false }] })
+    store.save(binding, { ...store.load(binding), pending: [{ opId: 'group-reply-p', channelId, text: 'later', mousseBotId: 'mousse-bot-1', dispatched: false }] })
     fake.call.mockImplementationOnce(async () => {
       throw Object.assign(new Error('pass'), { code: 'pass_required' })
     })
     await bridge.poll(binding)
-    expect(store.load(binding).pending).toEqual([{ opId: 'group-reply-p', channelId, text: 'later', dispatched: false }])
+    expect(store.load(binding).pending).toEqual([{ opId: 'group-reply-p', channelId, text: 'later', mousseBotId: 'mousse-bot-1', dispatched: false }])
     await bridge.poll(binding)
     expect(fake.calls('groups.bots.reply')).toContainEqual({ groupId, botId, opId: 'group-reply-p', channelId, text: 'later' })
     expect(fake.calls('groups.bots.reply.status')).toEqual([])
@@ -235,6 +235,7 @@ describe('GroupBotBridge review fixes', () => {
     const real = fake.call.getMockImplementation()!
     fake.call.mockImplementation(async (method, input) => {
       if (method === 'groups.bots.reply') throw Object.assign(new Error('removed'), { code: 'access_denied' })
+      if (method === 'groups.info') return { bots: [] } as never
       return real(method, input)
     })
     await expect(bridge.poll(binding)).resolves.toBe('revoked')
@@ -332,5 +333,336 @@ describe('GroupBotBridge: the current binding', () => {
     fake.post(mention(2))
     await bridge.poll(binding)
     expect(bot.mention).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('GroupBotBridge: mentions before the first read', () => {
+  const secret = 'd'.repeat(32)
+  type Row = { channelId: string; memberId: string; mentions?: string[]; botId?: string }
+  /**
+   * The client with a Group behind it: the bot's feed starts at its first successful read, as the real client's does.
+   * `secret` is a channel the owner reads and the bot is not in, unless it is added (`added`).
+   */
+  function group(capabilities = [...GROUP_BOT_METHODS, 'groups.info', 'groups.channels.info', 'groups.history', 'groups.messages.meta']) {
+    const rows: (Row & { messageId: string; sequence: string; text: string })[] = []
+    let start: number | undefined
+    const g = { botRefused: undefined as string | undefined, historyRefused: undefined as string | undefined, replies: [] as { channelId: string; text: string }[], read: [] as string[], added: false }
+    const call = async (method: string, i: Record<string, string>) => {
+      const feed = rows.filter((r) => !r.botId && r.mentions?.includes(botId) && (g.added || r.channelId !== secret))
+      switch (method) {
+        case 'groups.info':
+          return { channels: [{ channelId, isGeneral: true }, { channelId: secret, isGeneral: false }] }
+        case 'groups.channels.info':
+          return { channelId: i.channelId, isGeneral: i.channelId === channelId, botIds: g.added && i.channelId === secret ? [botId] : [] }
+        case 'groups.history': {
+          g.read.push(i.channelId)
+          if (g.historyRefused) throw Object.assign(new Error('history'), { code: g.historyRefused })
+          const all = rows.filter((r) => r.channelId === i.channelId)
+          return { channelId: i.channelId, head: String(all.length), messages: all.filter((r) => BigInt(r.sequence) < BigInt(i.before)).slice(-12) }
+        }
+        case 'groups.bots.mentions': {
+          if (g.botRefused) throw Object.assign(new Error('bot pass'), { code: g.botRefused })
+          if (start === undefined) {
+            start = feed.length
+            return { start: String(start), head: String(start), mentions: [] }
+          }
+          const after = Math.max(Number(i.after ?? 0), start)
+          return { start: String(start), head: String(feed.length), mentions: feed.map((r, n) => ({ ...r, cursor: String(n + 1) })).slice(after, after + 12) }
+        }
+        case 'groups.bots.reply':
+          g.replies.push({ channelId: i.channelId, text: i.text })
+          return { messageId: messageId(0), sequence: '99' }
+        default:
+          throw new Error(`unexpected ${method}`)
+      }
+    }
+    const say = (text: string, over: Partial<Row> = {}) => {
+      const row = { channelId, memberId: owner, ...over }
+      rows.push({ ...row, text, messageId: messageId(rows.length + 1), sequence: String(rows.filter((r) => r.channelId === row.channelId).length + 1) })
+    }
+    return Object.assign(g, { say, groups: { call: call as never, capabilities: async () => capabilities } })
+  }
+  const at = { mentions: [botId] }
+
+  it('answers the mentions made while the bot could not be reached, once, and none from before it was added', async () => {
+    const g = group()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(g.groups, bot, store)
+    g.say('before it was added', at)
+    // Just added: Plus does not know the bot yet, so its first read is refused.
+    g.botRefused = 'pass_required'
+    await expect(bridge.poll(binding)).rejects.toThrow('bot pass')
+    g.say('first', at)
+    for (let n = 0; n < 14; n++) g.say(`chatter ${n}`)
+    g.say('not allowed', { ...at, memberId: stranger })
+    g.say('by a bot', { ...at, botId: 'a'.repeat(32) })
+    g.say('second', at)
+    g.say('elsewhere', { ...at, channelId: secret })
+    g.botRefused = undefined
+    // The app restarted meanwhile: what it noted is kept.
+    const restarted = new GroupBotBridge(g.groups, bot, store)
+    await restarted.poll(binding)
+    g.say('third', at)
+    await restarted.poll(binding)
+    await restarted.poll(binding)
+    expect(g.replies).toEqual(['first', 'second', 'third'].map((text) => ({ channelId, text: `answer to ${text}` })))
+    // A channel the bot is not in is never read for it.
+    expect(g.read).not.toContain(secret)
+  })
+
+  it('answers a mention made between binding the bot and its first poll', async () => {
+    const g = group()
+    const bridge = new GroupBotBridge(g.groups, turns(), memoryBridgeStore())
+    g.say('before it was bound', at)
+    await bridge.note(binding)
+    g.say('right after', at)
+    await bridge.poll(binding)
+    expect(g.replies.map((r) => r.text)).toEqual(['answer to right after'])
+  })
+
+  it.each(['storage_unavailable', 'trust_failed', 'busy', 'a code of a later client'])(
+    'notes nothing when a channel fails with %s, so that no mention there is missed',
+    async (code) => {
+      const g = group()
+      const store = memoryBridgeStore()
+      const bridge = new GroupBotBridge(g.groups, turns(), store)
+      g.historyRefused = code
+      await expect(bridge.note(binding)).rejects.toMatchObject({ code })
+      expect(store.load(binding).since).toBeUndefined()
+      g.historyRefused = undefined
+      await bridge.note(binding)
+      g.say('hello', at)
+      await bridge.poll(binding)
+      expect(g.replies.map((r) => r.text)).toEqual(['answer to hello'])
+    }
+  )
+
+  it('answers in a channel it was added to after it was bound, before its first read worked', async () => {
+    const g = group()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(g.groups, turns(), store)
+    await bridge.note(binding)
+    g.botRefused = 'pass_required'
+    await expect(bridge.poll(binding)).rejects.toThrow('bot pass')
+    g.added = true
+    g.say('welcome', { ...at, channelId: secret })
+    g.say('in general', at)
+    g.botRefused = undefined
+    await bridge.poll(binding)
+    await bridge.poll(binding)
+    expect(g.replies).toEqual([
+      { channelId, text: 'answer to in general' },
+      { channelId: secret, text: 'answer to welcome' }
+    ])
+  })
+
+  it('asks nobody again when the first catch-up is cut short', async () => {
+    const g = group()
+    const store = memoryBridgeStore()
+    g.botRefused = 'unavailable'
+    await expect(new GroupBotBridge(g.groups, turns(), store).poll(binding)).rejects.toThrow()
+    g.botRefused = undefined
+    g.say('first', at)
+    g.say('second', at)
+    const failing = { mention: vi.fn(async () => Promise.reject(new Error('bot paused'))) }
+    await expect(new GroupBotBridge(g.groups, failing, store).poll(binding)).rejects.toThrow('bot paused')
+    await new GroupBotBridge(g.groups, turns(), store).poll(binding)
+    expect(g.replies.map((r) => r.text)).toEqual(['answer to second'])
+  })
+
+  it.each([
+    ['a client without message metadata', undefined, [...GROUP_BOT_METHODS]],
+    ['a history the owner may not read', 'access_denied', undefined]
+  ])('still answers from the feed with %s', async (_name, refused, capabilities) => {
+    const g = group(capabilities as never)
+    g.historyRefused = refused
+    const bridge = new GroupBotBridge(g.groups, turns(), memoryBridgeStore())
+    await bridge.poll(binding)
+    g.say('hello', at)
+    await bridge.poll(binding)
+    expect(g.replies.map((r) => r.text)).toEqual(['answer to hello'])
+  })
+})
+
+describe('GroupBotBridge: refused, and permissions that change', () => {
+  const other = '7'.repeat(32)
+  /** A Group whose client can refuse, and whose bots and channels can change. */
+  function changing() {
+    const fake = fakeGroups([...GROUP_BOT_METHODS, 'groups.channels.info'])
+    const real = fake.call.getMockImplementation()!
+    const g = {
+      ...fake,
+      refuse: new Set<string>(),
+      listed: true as boolean | 'unreadable',
+      adminsOnly: false,
+      left: new Set<string>(),
+      allowed: [owner],
+      bound: true
+    }
+    fake.call.mockImplementation(async (method, input) => {
+      if (g.refuse.has(method)) throw Object.assign(new Error('refused'), { code: 'access_denied' })
+      if (method === 'groups.info') {
+        if (g.listed === 'unreadable') throw Object.assign(new Error('refused'), { code: 'access_denied' })
+        return { bots: g.listed ? [{ botId }] : [] } as never
+      }
+      if (method === 'groups.channels.info') {
+        const id = (input as { channelId: string }).channelId
+        return { channelId: id, isGeneral: false, adminsOnly: g.adminsOnly, botIds: g.left.has(id) ? [] : [botId] } as never
+      }
+      if (method === 'groups.history') return { messages: [] } as never
+      return real(method, input)
+    })
+    const current = (b: GroupBotBinding) => (g.bound ? { ...b, allowed: g.allowed } : undefined)
+    return Object.assign(g, { bridge: (bot: GroupBotTurns, store: ReturnType<typeof memoryBridgeStore>) => new GroupBotBridge(fake.groups, bot, store, current) })
+  }
+
+  it.each([
+    ['the owner is signed out: the Group cannot be read either', 'unreadable'],
+    ['only the bot is refused, and the Group still lists it', true]
+  ] as const)('keeps the bot when %s, and answers once it may again', async (_name, listed) => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.listed = listed
+    g.refuse = new Set(['groups.bots.mentions'])
+    g.post(mention(1))
+    await expect(g.bridge(bot, store).poll(binding)).rejects.toMatchObject({ code: 'access_denied' })
+    expect(store.load(binding).revoked).toBeUndefined()
+    // Read again, but the answer is refused; a restart keeps it, and it goes out once.
+    g.refuse = new Set(['groups.bots.reply'])
+    await g.bridge(bot, store).poll(binding)
+    expect(store.load(binding).pending).toHaveLength(1)
+    g.refuse = new Set()
+    g.call.mockClear()
+    await g.bridge(bot, store).poll(binding)
+    await g.bridge(bot, store).poll(binding)
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops for good once the Group no longer lists the bot', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.listed = false
+    g.refuse = new Set(['groups.bots.mentions'])
+    await expect(g.bridge(turns(), store).poll(binding)).resolves.toBe('revoked')
+    expect(store.load(binding).revoked).toBe(true)
+  })
+
+  it('drops an answer the bot may not post there now', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.post(mention(1))
+    g.adminsOnly = true
+    g.refuse = new Set(['groups.bots.reply'])
+    await g.bridge(turns(), store).poll(binding)
+    expect(store.load(binding).pending).toEqual([])
+    expect(store.load(binding).revoked).toBeUndefined()
+  })
+
+  it('never reads a channel the bot left, though its owner still can', async () => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.post({ ...mention(1), channelId: other })
+    g.post(mention(2))
+    g.left.add(other)
+    await g.bridge(bot, store).poll(binding)
+    expect(bot.mention.mock.calls.map(([m]) => m.channelId)).toEqual([channelId])
+    expect((g.calls('groups.history') as { channelId: string }[]).map((i) => i.channelId)).toEqual([channelId])
+  })
+
+  it.each([
+    ['the person is no longer allowed', (g: ReturnType<typeof changing>) => (g.allowed = [])],
+    ['the bot is unbound', (g: ReturnType<typeof changing>) => (g.bound = false)]
+  ])('posts nothing when %s while the bot answers', async (_name, change) => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.post(mention(1))
+    const bot = { mention: vi.fn(async () => (change(g), { reply: 'too late' })) }
+    await g.bridge(bot, store).poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+    expect(g.calls('groups.bots.reply')).toEqual([])
+    expect(store.load(binding).pending).toEqual([])
+  })
+
+  it('drops an answer it could not send once the person is no longer allowed', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.post(mention(1))
+    g.refuse = new Set(['groups.bots.reply'])
+    await g.bridge(turns(), store).poll(binding)
+    expect(store.load(binding).pending).toHaveLength(1)
+    g.refuse = new Set()
+    g.allowed = []
+    g.call.mockClear()
+    await g.bridge(turns(), store).poll(binding)
+    expect(g.calls('groups.bots.reply')).toEqual([])
+    expect(store.load(binding).pending).toEqual([])
+  })
+
+  it('keeps a mention whose channel cannot be checked while the owner is signed out', async () => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.post(mention(1))
+    g.listed = 'unreadable'
+    g.refuse = new Set(['groups.channels.info'])
+    await expect(g.bridge(bot, store).poll(binding)).rejects.toMatchObject({ code: 'access_denied' })
+    expect(bot.mention).not.toHaveBeenCalled()
+    g.listed = true
+    g.refuse = new Set()
+    await g.bridge(bot, store).poll(binding)
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
+  })
+
+  it('sends an answer again that the client had no room for', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.post(mention(1))
+    const real = g.call.getMockImplementation()!
+    let full = true
+    g.call.mockImplementation(async (method, input) => {
+      if (method === 'groups.bots.reply' && full) throw Object.assign(new Error('full'), { code: 'busy' })
+      return real(method, input)
+    })
+    await g.bridge(turns(), store).poll(binding)
+    full = false
+    g.call.mockClear()
+    await g.bridge(turns(), store).poll(binding)
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
+    expect(store.load(binding)).toMatchObject({ pending: [] })
+    expect(store.load(binding).uncertain).toBeUndefined()
+  })
+
+  it('still asks, without the history, when the channel cannot be checked again after it was read', async () => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.post(mention(1))
+    const real = g.call.getMockImplementation()!
+    let read = false
+    g.call.mockImplementation(async (method, input) => {
+      if (method === 'groups.history') {
+        read = true
+        return { messages: [{ memberId: owner, text: 'earlier' }] } as never
+      }
+      if (method === 'groups.channels.info' && read) throw Object.assign(new Error('full'), { code: 'busy' })
+      return real(method, input)
+    })
+    await g.bridge(bot, store).poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+    expect(bot.mention.mock.calls[0][0]).not.toHaveProperty('recent')
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
   })
 })
