@@ -40,6 +40,16 @@ this adapter.
   A profile switch or window close ends that recovery. Reconnecting reloads
   access before showing the channel again.
 
+## What a bot can use in a Group
+
+Each of your bots starts with no tools in a Group. **Group info > Your bots here > Tools** lets you switch on, for that Group only:
+
+- **Web**: search and open pages.
+- **Folders**: read the folders you allowed the bot one by one. Never its own files folder, which holds files from your private chat with it, and not offered to a bot that may use the whole computer.
+- **A connected app**: read it. Only tools the app itself marks as read-only work there. Any other, and any that asks you first, is refused, and an app that marks none is not listed.
+
+Only what the bot may already use is listed, and only on the computer it lives on. The choice is kept in `groups/bot-bindings.json` and read again at every call (`BotEngine.groupHolds`), so switching a tool off, taking a person off, or removing the bot stops the next call of an answer already being written. Threads, memory, secrets, jobs, commands, the browser and asking you for permission are never available in a Group.
+
 ## Messages kept on this computer
 
 `GroupMessageCache` (`src/mms/groups/messageCache.ts`) keeps what `groups.open` and
