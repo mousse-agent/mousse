@@ -146,7 +146,7 @@ describe('bot access with duplicate pairings for one computer', () => {
     await owner.dispatch('bridge.policy', { node, blocked: true }, true).catch(() => undefined)
     expect(policy.get(node)).toMatchObject({ blocked: true, bots: 'off' })
     expect(reaches()).toEqual([false, false])
-    await owner.dispatch('bridge.policy', { node, blocked: false, bots: 'use' }, true).catch(() => undefined)
+    await owner.dispatch('bridge.policy', { node, blocked: false }, true).catch(() => undefined)
     expect(reaches()).toEqual([false, true])
   }, 120_000)
 

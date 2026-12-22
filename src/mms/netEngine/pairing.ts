@@ -20,10 +20,11 @@ import type { EngineCaller } from '../net/contracts'
 import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
-import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
+import { MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
 import { approvedHints, loopbackClass, offersRelay, ownerRoutes, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
 import {
+  accountReservation,
   computerReservation,
   directionOf,
   isServingState,
@@ -85,7 +86,7 @@ export interface PairingPort {
   /** Says to `node` what holds here now (`ended`: the pairing is removed), and waits a moment until it heard. */
   told?(node: NodeId, ended?: boolean): Promise<void>
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
-  /** `returning`: an automatic computer paired here before, whose bots stay Off if they were. */
+  /** `returning`: an automatic computer paired here before, which stays blocked with its settings, or at bots Off, if it was. */
   applyAccess?(node: NodeId, access: AccessPresetFields, returning?: boolean): void
   /** Whether the pairing `row` is this computer's Mousse ID account's (the helper never removes its grant here). */
   fromAccount?(row: EnginePeerRow): boolean

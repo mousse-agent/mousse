@@ -98,6 +98,20 @@ describe('a change from another computer, checked at the save', () => {
     expect(t.roleSets).toEqual([])
   })
 
+  it('saves a block before the helper answers anything, then narrows the role to view; its end gives the role back', async () => {
+    const t = setup(FULL, 'owner')
+    const block = t.roles.change(NODE, { ...FULL, blocked: true }, () => t.set({ ...FULL, blocked: true }))
+    await t.asked()
+    expect(t.level()).toEqual({ ...FULL, blocked: true })
+    expect(t.role()).toBe('owner')
+    t.release()
+    await expect(block).resolves.toBe(true)
+    expect(t.stops).toEqual([NODE])
+    expect(t.role()).toBe('view')
+    await expect(t.roles.change(NODE, FULL, () => t.set(FULL))).resolves.toBe(true)
+    expect(t.role()).toBe('owner')
+  })
+
   it("saves the caller's own cut first and moves its role only on the next turn, after its answer", async () => {
     const t = setup(FULL, 'owner')
     let saved = false

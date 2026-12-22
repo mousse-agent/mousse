@@ -103,7 +103,6 @@ import {
 } from './helper/supervisor'
 import { ManagedCloudflare } from './cloudflare/service'
 import { EnginePlus, enginePlusOn } from './plus'
-import { accountReservation } from './account'
 import { checkPlusAddress, plusUrlFromEnvironment } from './plusAddress'
 import type { LoginStartQuestion } from './loginStart'
 import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
@@ -131,7 +130,7 @@ import {
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { automatic, loopbackClass, ownerRoutes, readJoinHints } from './routes'
-import { DeviceRegistry, directionOf, isServingState, type EnginePeerRow } from './store'
+import { DeviceRegistry, accountReservation, directionOf, isServingState, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
 import { SshAdd } from './ssh/add'
@@ -2321,7 +2320,7 @@ export class NetEngineService implements EngineDirectoryPort {
         return {
           node,
           deviceId: DeviceRegistry.deviceKey(row),
-          ...(shared.has(node) ? { routePolicy: policyView(started.rt.policy.get(node)) } : {}),
+          ...(shared.has(node) ? { routePolicy: policyView(started.rt.policy.saved(node)) } : {}),
           name: nickname ?? row.name,
           ...(nickname && nickname !== row.name ? { realName: row.name } : {}),
           shortId: row.endpoint.slice(0, 8),
@@ -2605,6 +2604,7 @@ export class NetEngineService implements EngineDirectoryPort {
     else if (!net.v1On())
       throw new NetError('forbidden', NON_KEEPER_MESSAGE, { details: { reason: 'not_keeper' } })
     const peers = this.registry(rt.db)
+    peers.policyMoved = () => rt.policy.reread()
     const revocations = new Map<NodeId, AbortController>()
     /**
      * A pairing's row while this run of the engine is on. A helper's pipe can close after the profile's database
@@ -2635,7 +2635,7 @@ export class NetEngineService implements EngineDirectoryPort {
             : DEFAULT_LEVEL
       )
     const mergeAccess = (from: readonly NodeId[], to: NodeId, blocks: readonly NodeId[] = []): void => {
-      const access = commonAccess(from.map((node) => policyView(rt.policy.get(node))))
+      const access = commonAccess(from.map((node) => policyView(rt.policy.saved(node))))
       rt.policy.set(to, { ...access, blocked: access.blocked || blocks.some((node) => rt.policy.isBlocked(node)) })
       void roles.follow(to)
     }
@@ -2829,9 +2829,10 @@ export class NetEngineService implements EngineDirectoryPort {
       told: (node, ended) => access.told(node, ended),
       // The access the owner picked in Allow, saved under the id its row takes before its grant exists.
       applyAccess: (node, access: AccessPresetFields, returning) => {
-        // A computer still blocked when it comes back stays at no bots, as Block left it; so does one at bots Off.
-        const kept = rt.policy.get(node)
-        rt.policy.set(node, kept.blocked || (returning && kept.bots === 'off') ? { ...access, bots: 'off' } : access)
+        // A computer blocked when it comes back stays so, with the settings it had; one at bots Off keeps that alone.
+        const kept = rt.policy.saved(node)
+        if (returning && kept.blocked) return
+        rt.policy.set(node, returning && kept.bots === 'off' ? { ...access, bots: 'off' } : access)
       },
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
       fromAccount: (row) => row.source === 'account',
@@ -2841,14 +2842,17 @@ export class NetEngineService implements EngineDirectoryPort {
       copyAccess: (from, to) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
         const current = peers.get(to)
-        if (saved)
+        // A pairing blocked here keeps its settings with its block; only its own switch changes them.
+        if (saved && !rt.policy.saved(to).blocked)
           rt.policy.set(to, {
             work: saved.work,
             terminal: saved.terminal,
             editor: saved.editor,
             maxPermissionMode: saved.maxPermissionMode,
             agentReach: saved.agentReach,
-            bots: current?.botsPicked ? rt.policy.get(to).bots : saved.bots
+            bots: current?.botsPicked ? rt.policy.saved(to).bots : saved.bots,
+            // Blocked while it waited: the pairing it joins is, with those settings.
+            ...(saved.blocked ? { blocked: true } : {})
           })
       },
       mergeAccess,
@@ -2889,8 +2893,10 @@ export class NetEngineService implements EngineDirectoryPort {
     // Phones on the Plus account: Allow saves the level picked, as an invitation's does, and writes the row at once.
     this.plus.account.connect({
       role: (access) => grantRole(undefined, access),
-      saveLevel: (identity, access) => {
-        rt.policy.set(peers.pendingAccess(accountReservation(identity)), access)
+      saveLevel: (identity, access, elsewhere) => {
+        const node = peers.pendingAccess(accountReservation(identity))
+        if (elsewhere && rt.policy.saved(node).blocked) return
+        rt.policy.set(node, { ...access, blocked: false })
       },
       reset: (identity) => {
         peers.dropAccountReservation(accountReservation(identity))
@@ -3286,7 +3292,8 @@ export class NetEngineService implements EngineDirectoryPort {
   /**
    * `bridge.policy` for an engine pairing: what it may do here, kept in the same table as v1 devices'. The level is
    * the truth and the grant's role follows it, ordered so a stop in between can only leave the role narrower
-   * (`EngineRoles.change`). A role not applied (no helper, one without roles, an edit that failed) is an error here
+   * (`EngineRoles.change`). Blocking saves the block alone: while it stands the level is the narrowest
+   * (`levelNow`), and its end gives back every setting as it was. A role not applied (no helper, one without roles, an edit that failed) is an error here
    * and stays on the row until it is applied.
    */
   async setPolicy(
@@ -3301,8 +3308,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (check && started.peers.serving(node)?.computerBinding) throw new NetError('forbidden')
     this.refuseCutOff(node)
     let saved: NodePolicy | undefined
-    const policyChange = change.blocked ? { ...accessPreset('view').fields, bots: 'off' as const, blocked: true } : change
-    const next = levelAfter(started.rt.policy.get(node), policyChange)
+    const next = levelAfter(started.rt.policy.saved(node), change)
     // `check` (a change from another computer) runs again at the save, after the helper: see `EngineRoles.change`.
     const applied = await started.roles.change(
       node,
@@ -3311,12 +3317,7 @@ export class NetEngineService implements EngineDirectoryPort {
         const row = started.peers.serving(node)
         if (!row) throw new NetError('revoked')
         if (check && row.computerBinding) throw new NetError('forbidden')
-        // One write: the block with its bots Off, and a phone's bots no longer picked. Which bots it is left out of stays:
-        // only Remove forgets that.
-        started.rt.db.transaction(() => {
-          saved = started.rt.policy.set(node, policyChange)
-          if (change.blocked && row.botsPicked) started.peers.update(node, { botsPicked: null })
-        })
+        saved = started.rt.policy.set(node, change)
       },
       check,
       afterReply
@@ -3744,7 +3745,7 @@ export class NetEngineService implements EngineDirectoryPort {
           name: row.name,
           caps: ['read', 'chat', 'write', 'terminal', 'settings'],
           kind: row.deviceKind ? 'phone' : 'computer',
-          policy: policyView(started.rt.policy.get(row.localId)),
+          policy: policyView(started.rt.policy.saved(row.localId)),
           self: false,
           keeper: false,
           connection: online ? 'connected' : 'disconnected',

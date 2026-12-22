@@ -71,6 +71,7 @@ export const DEFAULT_BOT_LEVEL: BotLevel = 'use'
 /** Every device works on threads here until the owner makes it view only (as before the switch existed). */
 export const DEFAULT_WORK_ACCESS = true
 
+/** The saved settings before and after a change; a block shows in `blocked` alone. */
 export interface NodePolicyEvent {
   node: NodeId
   before: NodePolicy
@@ -89,6 +90,15 @@ interface Row {
   created_at: number
 }
 
+/**
+ * What a policy gives the device now: its settings, or the narrowest of every field while it is blocked. The one place
+ * a block is turned into a level. The settings stay stored as they were, so the block's end gives back exactly them.
+ */
+export const levelNow = (policy: NodePolicy): NodePolicy =>
+  policy.blocked
+    ? { ...policy, maxPermissionMode: 'ask', terminal: false, editor: false, bots: 'off', agentReach: 'none', work: false }
+    : policy
+
 const COLUMNS = 'node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at'
 
 /** `net_node_policy`, in the Net database. A node without a row has the defaults. */
@@ -106,13 +116,15 @@ export class SqliteNodePolicy {
     /** What the account's authority recorded each device is, for the defaults of a device with no saved policy. */
     private readonly kindOf?: (node: NodeId) => 'computer' | 'phone' | undefined
   ) {
-    for (const row of this.db.database
-      .prepare('SELECT node FROM net_node_policy WHERE blocked=1')
-      .all())
-      this.blocked.add(String(row.node))
+    this.reread()
   }
 
+  /** What `node` may do here now (`levelNow`): what every check reads. Never saved back: that is `saved`. */
   get(node: NodeId): NodePolicy {
+    return levelNow(this.saved(node))
+  }
+  /** The settings kept for `node`, a blocked one's too: what the owner sees, changes and gets back. */
+  saved(node: NodeId): NodePolicy {
     const row = this.db.database
       .prepare(`SELECT ${COLUMNS} FROM net_node_policy WHERE node=?`)
       .get(node) as Row | undefined
@@ -122,6 +134,13 @@ export class SqliteNodePolicy {
   isBlocked(node: NodeId): boolean {
     return this.blocked.has(node)
   }
+  /** Reads the blocked nodes again, after a policy moved to another id outside `set` (`EnginePeerStore.prune`). */
+  reread(): void {
+    this.blocked.clear()
+    for (const row of this.db.database.prepare('SELECT node FROM net_node_policy WHERE blocked=1').all())
+      this.blocked.add(String(row.node))
+  }
+  /** Every saved policy, as `saved` gives it. */
   list(): NodePolicy[] {
     return (
       this.db.database
@@ -143,7 +162,7 @@ export class SqliteNodePolicy {
       throw new NetError('bad_request')
     let event: NodePolicyEvent | undefined
     this.db.transaction(() => {
-      const before = this.get(node),
+      const before = this.saved(node),
         after: NodePolicy = {
           ...before,
           ...(change.blocked === undefined ? {} : { blocked: change.blocked }),
@@ -173,7 +192,7 @@ export class SqliteNodePolicy {
           after.work ? 1 : 0,
           after.createdAt || this.clock.now()
         )
-      event = { node, before, after: this.get(node) }
+      event = { node, before, after: this.saved(node) }
       // Listeners end live work, so they run only once the row is durable.
       this.db.afterCommit(() => {
         if (event!.after.blocked) this.blocked.add(node)
