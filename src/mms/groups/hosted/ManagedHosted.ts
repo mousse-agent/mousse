@@ -511,7 +511,7 @@ export class ManagedHosted {
     this.clearSyncRetry()
     this.syncLastAttemptAt = 0
     const prevAccount = this.lastAccount
-    this.lastAccount = linked ? account : undefined
+    this.lastAccount = linked ? (account ?? prevAccount) : undefined
     if (!linked) {
       await this.leaveAccount().catch(() => undefined)
       return

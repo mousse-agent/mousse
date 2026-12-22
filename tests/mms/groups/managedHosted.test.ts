@@ -1818,6 +1818,20 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await run.stop()
   })
 
+  it('clears for another account also when Mousse ID named none in between', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    world.linked = true
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    await run.account('account-a')
+    expect(await run.names()).toEqual(['Private', 'Account A plans'])
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private'])
+    await run.stop()
+  })
+
   it('keeps the Groups and their keys while the same account stays signed in across restarts', async () => {
     const world = accountWorld()
     for (let i = 0; i < 2; i++) {
