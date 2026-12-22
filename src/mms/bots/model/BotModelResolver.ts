@@ -1,4 +1,4 @@
-import type { BotDepth, BotModelPick } from '../../../shared/bots/personal/definition'
+import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import type { BotModelOption, BotWorkChoices } from '../../../shared/bots/personal/methods'
 import { isPinned, plainLabel } from '../../../shared/bots/personal/modelSlots'
 import type { InstanceSnapshot } from '../../../shared/harness/status'
@@ -9,7 +9,7 @@ import { modelCatalog } from '../../models/modelCatalog'
 import { UsageLimitTracker } from '../../models/usageLimits'
 import type { BotModelResolution, BotModelResolver, BotPickMiss, BotPickReason, BotRuntimeHold } from '../seams'
 import { botModelCandidates, instanceReady, signInCandidate } from './candidates'
-import { chooseBotModel, effortFor, offeredEfforts, type BotModelCandidate } from './chooseModel'
+import { chooseBotModel, defaultEffortOf, offeredEfforts, selectionOf, type BotModelCandidate } from './chooseModel'
 
 /**
  * The bots' model choice in the daemon (Bot Phase 1 §5.6, #673): `BotEngine` resolves each activation's first dispatch
@@ -58,7 +58,7 @@ export class BotModelChooser implements BotModelResolver {
     this.limits = deps.usageLimits ?? new UsageLimitTracker()
   }
 
-  async resolve(input: { botId: string; pick: BotModelPick | null; depth: BotDepth; policy: RunPolicy }): Promise<BotModelResolution> {
+  async resolve(input: { botId: string; pick: BotModelPick | null; policy: RunPolicy }): Promise<BotModelResolution> {
     const now = this.now()
     const snapshots = await this.deps.snapshots()
     const candidates = botModelCandidates({
@@ -73,13 +73,13 @@ export class BotModelChooser implements BotModelResolver {
     // A bot from before picks, as before: a model by name across entries, which falls back to by usage when it is
     // missing or at its limit; a row on which Mousse chooses, by usage (the Settings default first).
     if (input.pick) {
-      const named = chooseBotModel({ mode: 'named', model: input.pick.model, depth: input.depth }, candidates, now)
+      const named = chooseBotModel({ mode: 'named', model: input.pick.model }, candidates, now)
       if ('selection' in named) return named
     } else {
       const chosen = this.defaultCandidate(candidates, now)
-      if (chosen) return { selection: depthSelection(chosen, input.depth) }
+      if (chosen) return selectionOf(chosen)
     }
-    const result = chooseBotModel({ mode: 'auto', depth: input.depth }, candidates, now)
+    const result = chooseBotModel({ mode: 'auto' }, candidates, now)
     if ('problem' in result && result.problem === 'no_provider') {
       const instanceId = signInCandidate({ snapshots, hold: this.deps.hold, policy: input.policy })
       return instanceId ? { problem: 'no_provider', instanceId } : { problem: 'no_provider' }
@@ -235,14 +235,8 @@ function entryReason(snapshot: InstanceSnapshot): BotPickReason {
 
 /** A pick's selection: its reasoning level while the model offers it, else the model's own default. */
 function pickSelection(candidate: BotModelCandidate, effort: string | undefined): ProviderSelection {
-  const chosen = effort && candidate.efforts.includes(effort) ? effort : effortFor('normal', candidate)
+  const chosen = effort && candidate.efforts.includes(effort) ? effort : defaultEffortOf(candidate)
   return { instanceId: candidate.instanceId, model: candidate.model, ...(chosen ? { effort: chosen } : {}) }
-}
-
-/** By usage on a chosen candidate (the Settings default): the effort the depth gives. */
-function depthSelection(candidate: BotModelCandidate, depth: BotDepth): ProviderSelection {
-  const effort = effortFor(depth, candidate)
-  return { instanceId: candidate.instanceId, model: candidate.model, ...(effort ? { effort } : {}) }
 }
 
 /**

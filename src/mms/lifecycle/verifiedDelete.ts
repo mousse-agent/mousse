@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmdirSync, unlinkSync, type BigIntStats, type Stats } from 'node:fs'
-import { access, lstat, open, readdir, readFile, readlink } from 'node:fs/promises'
+import { closeSync, lstatSync, openSync, readlinkSync, readSync, rmdirSync, unlinkSync, type BigIntStats, type Stats } from 'node:fs'
+import { access, lstat, open, readdir, readlink } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { assertLifecyclePathAsync } from './ResourceLifecycleStore'
 import { lifecycleGitAsync } from './lifecycleGit'
@@ -200,81 +200,6 @@ export function assertFrozenEntryUnchanged(proof: FrozenEntryProof): void {
   if (!proof.coarse || proof.entry.kind === 'directory') return
   const current = proof.entry.kind === 'link' ? hash(readlinkSync(proof.path)) : fileDigestSync(proof.path)
   if (current !== proof.entry.digest) throw new Error('Frozen content changed before mutation')
-}
-
-/**
- * Every entry of a folder as `lstat` describes it (identity, size, mode, links and both times), without its bytes: compared
- * again synchronously right before the folder is deleted, it shows whether anything in it changed since. `coarse` is set
- * when some entry's times cannot show a write (see {@link coarseTimes}).
- */
-export interface FolderSignature { text: string; coarse: boolean }
-
-export async function folderSignatureAsync(root: string, skipRootGit = false): Promise<FolderSignature> {
-  const rows: string[] = []
-  let coarse = false
-  const visit = async (path: string, stat: BigIntStats, rel: string, depth: number): Promise<void> => {
-    if (depth > 64 || rows.length > 100_000) throw new Error('Owned content exceeds bounded inventory limits')
-    rows.push(`${rel}\0${statSignature(stat)}`)
-    coarse ||= coarseTimes(stat)
-    if (!stat.isDirectory()) return
-    const names = (await readdir(path)).sort().filter((name) => !(skipRootGit && !rel && name === '.git'))
-    for (let start = 0; start < names.length; start += STAT_BATCH) {
-      const batch = names.slice(start, start + STAT_BATCH)
-      const stats = await Promise.all(batch.map((name) => lstat(join(path, name), { bigint: true })))
-      for (const [index, name] of batch.entries()) await visit(join(path, name), stats[index]!, rel ? `${rel}/${name}` : name, depth + 1)
-    }
-  }
-  await visit(root, await lstat(root, { bigint: true }), '', 0)
-  return { text: rows.join('\n'), coarse }
-}
-
-/** {@link folderSignatureAsync}, read at once: for the synchronous check right before a delete. The folder is under the Mousse home. */
-export function folderSignatureSync(root: string, skipRootGit = false): FolderSignature {
-  const rows: string[] = []
-  let coarse = false
-  const visit = (path: string, stat: BigIntStats, rel: string, depth: number): void => {
-    if (depth > 64 || rows.length > 100_000) throw new Error('Owned content exceeds bounded inventory limits')
-    rows.push(`${rel}\0${statSignature(stat)}`)
-    coarse ||= coarseTimes(stat)
-    if (!stat.isDirectory()) return
-    for (const name of readdirSync(path).sort()) {
-      if (skipRootGit && !rel && name === '.git') continue
-      visit(join(path, name), lstatSync(join(path, name), { bigint: true }), rel ? `${rel}/${name}` : name, depth + 1)
-    }
-  }
-  visit(root, lstatSync(root, { bigint: true }), '', 0)
-  return { text: rows.join('\n'), coarse }
-}
-
-/**
- * The bytes of every file and link of a folder, read at once: only for {@link FolderSignature}s whose times are too coarse
- * to show a write, right before the folder is deleted. The same entries as {@link walkOwnedContentAsync}.
- */
-function folderContentSync(root: string, skipRootGit = false): ContentEntry[] {
-  const entries: ContentEntry[] = []
-  const visit = (path: string, rel: string): void => {
-    const stat = lstatSync(path)
-    if (stat.isSymbolicLink()) { entries.push({ path: rel, kind: 'link', digest: hash(readlinkSync(path)), bytes: stat.size, mode: stat.mode }); return }
-    if (stat.isDirectory()) {
-      entries.push({ path: rel, kind: 'directory', digest: '', bytes: 0, mode: stat.mode })
-      for (const name of readdirSync(path).sort()) if (!(skipRootGit && !rel && name === '.git')) visit(join(path, name), rel ? `${rel}/${name}` : name)
-      return
-    }
-    entries.push({ path: rel, kind: 'file', digest: hash(readFileSync(path)), bytes: stat.size, mode: stat.mode })
-  }
-  visit(root, '')
-  return entries
-}
-
-/**
- * Right before a folder is deleted, synchronously and with nothing awaited before the delete starts: nothing in it changed
- * since `signature` was read. With coarse times its bytes are compared with `content` too. Throws {@link FolderChanged}.
- */
-export function assertFolderUnchanged(root: string, signature: FolderSignature, content: readonly ContentEntry[], skipRootGit = false): void {
-  let now: FolderSignature
-  try { now = folderSignatureSync(root, skipRootGit) } catch { throw new FolderChanged() }
-  if (now.text !== signature.text) throw new FolderChanged()
-  if ((signature.coarse || now.coarse) && JSON.stringify(folderContentSync(root, skipRootGit)) !== JSON.stringify(content)) throw new FolderChanged()
 }
 
 /** A folder changed between the check that allowed its deletion and the moment the deletion would start. Nothing was deleted. */

@@ -141,33 +141,3 @@ export function lazyNamed<M extends { [P in K]: ComponentType<any> }, K extends 
   SplitComponent.displayName = `Split(${String(name)})`
   return Object.assign(SplitComponent, { preload })
 }
-
-const idle = (): Promise<void> => new Promise((resolve) => {
-  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(() => resolve(), { timeout: 2_000 })
-  else setTimeout(resolve, 50)
-})
-
-/** How long the warm-up waits for one module before going on to the next; the slow one keeps loading. */
-const PRELOAD_STEP_DEADLINE_MS = 10_000
-
-/**
- * Loads split-out modules one at a time while the renderer is idle, after the window has painted, so the first
- * paint never waits for them and opening them later is instant. A module that has not loaded within the deadline
- * does not hold up the rest. Failures are left for the real render to retry.
- */
-export function preloadWhenIdle(loaders: ReadonlyArray<() => Promise<unknown>>, deadlineMs = PRELOAD_STEP_DEADLINE_MS): Promise<void> {
-  return (async () => {
-    for (const load of loaders) {
-      // A window that is gone (closed, or a test's torn down) has nothing left to warm.
-      if (typeof window === 'undefined') return
-      await idle()
-      if (typeof window === 'undefined') return
-      let timer: ReturnType<typeof setTimeout> | undefined
-      await Promise.race([
-        Promise.resolve().then(load).catch(() => undefined),
-        new Promise((done) => { timer = setTimeout(done, deadlineMs) })
-      ])
-      clearTimeout(timer)
-    }
-  })()
-}

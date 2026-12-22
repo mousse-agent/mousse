@@ -27,7 +27,7 @@ import { buildConnectionKey, mcpInstallationId } from './connectionKey'
 import { mapMcpToolResult } from './mcpResults'
 import type { IntegrationRuntimeContext } from '../profileContext'
 import { getManagedMcpOAuthDir } from '../nativePaths'
-import { missingReferences, redactSensitiveText, resolveRecord } from '../secrets'
+import { redactSensitiveText, resolveRecord } from '../secrets'
 import {
   isMcpToolAllowedForActor,
   resolveEffectiveMcpServers
@@ -1538,5 +1538,3 @@ function describeSchemaError(schema: Record<string, unknown> | undefined): strin
 function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
-
-export { missingReferences }

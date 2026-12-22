@@ -29,7 +29,7 @@ export function projectGitToolDefinitions(): Tool[] {
   ]
 }
 
-export { runProjectGitTool, type ProjectGitScope } from '../../../git/scopedRead'
+export { runProjectGitTool } from '../../../git/scopedRead'
 
 /**
  * A personal bot's `git_status` or `git_diff`: on the thread or project it names (the registry already held a thread to

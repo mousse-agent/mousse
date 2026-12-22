@@ -12,7 +12,7 @@ import { deleteVerifiedAsync, unregisterDeletedAsync, walkOwnedContentAsync, typ
 import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
 import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing, sizeText } from './ignoredContent'
 import { chosenFolderHolding, driveNotConnectedText, folderConnectedReadOnly, worktreeRegistrationOf } from './worktreeLayout'
-import type { WorktreeList, WorktreeRecord, WorktreeSave, WorktreeState } from './WorktreeList'
+import type { WorktreeList, WorktreeRecord, WorktreeSave } from './WorktreeList'
 
 /**
  * Save, then delete, and bring back: how an unused worktree leaves the disk without losing anything, and comes back on use.
@@ -584,7 +584,7 @@ async function saveHoldsOnlyItsCommit(path: string, commonDir: string, save: Wor
  * has its registration and record dropped (`released`). `stillDue` runs right before the folder is renamed aside. The
  * caller holds the thread's lease, when there is a thread, and the repository's.
  */
-export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; path: string; commonDir: string; filters: boolean; untouched: () => Promise<string | undefined>; stillDue?: () => string | undefined }): Promise<ReleaseOutcome> {
+export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; path: string; commonDir: string; filters: boolean; untouched: () => Promise<string | undefined>; stillDue: () => string | undefined }): Promise<ReleaseOutcome> {
   const { list } = input
   const record = await list.atPath(input.path)
   if (!record || record.state.kind === 'lost' || (record.state.kind === 'live' || record.state.kind === 'trimmed') && !await present(input.path)) {
@@ -605,7 +605,7 @@ export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; pa
   let made: string | undefined
   let holdsNothing = false
   const swept = await sweepWorktreeAsync({
-    list, record, stillDue: input.stillDue ?? (() => undefined),
+    list, record, stillDue: input.stillDue,
     afterSave: async (save) => {
       made = save.commit
       const touched = await input.untouched()
@@ -621,9 +621,4 @@ export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; pa
   await dropSave(saved.state.commonDir, saved.state.save)
   await list.forget(saved.id)
   return { released: true }
-}
-
-/** Whether a state is one a worktree comes back from on use: saved, being swept, or lost. */
-export function comesBackOnUse(state: WorktreeState): boolean {
-  return state.kind === 'saved' || state.kind === 'sweeping' || state.kind === 'lost'
 }

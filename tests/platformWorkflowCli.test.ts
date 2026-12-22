@@ -12,7 +12,7 @@ import { publishOwnRuntimeRecord, removeOwnRuntimeRecord } from '../src/cli/mmsR
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { LocalMmsClient, MmsProtocolServer } from '../src/mms/protocol'
-import { createWorkflowDefinitionsClient } from '../src/renderer/services/workflowDefinitionsClient'
+import { createWorkflowDefinitionsClient } from './fixtures/agent-platform/workflowDefinitionsClient'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../src/shared/workflowPlatform'
 import { WORKFLOW_RUN_CAPABILITY, type WorkflowRunView } from '../src/shared/workflowRunPlatform'
 import type { WorkflowBundle, WorkflowNode } from '../src/shared/workflows'

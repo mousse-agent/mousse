@@ -1,4 +1,3 @@
-import { isJsonPointer } from './jsonPointer'
 import { WORKFLOW_MAX_EXPRESSION_ARGS, WORKFLOW_MAX_EXPRESSION_DEPTH } from './limits'
 import { isPlainObject } from './util'
 import { parseWorkflowBinding, type WorkflowBinding } from './bindings'
@@ -138,8 +137,4 @@ export function expressionNodeRefs(expression: WorkflowExpression): string[] {
     return expression.items.flatMap((item) => expressionNodeRefs(item))
   }
   return []
-}
-
-export function isJsonPointerExpr(value: unknown): boolean {
-  return typeof value === 'string' && isJsonPointer(value)
 }

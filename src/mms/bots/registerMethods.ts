@@ -66,7 +66,7 @@ function look(value: unknown): BotLook {
   return { colour: given.colour, accessory: given.accessory, ...(given.kind !== undefined ? { kind: given.kind } : {}), ...(given.eyes !== undefined ? { eyes: given.eyes } : {}), ...(given.eyeColour !== undefined ? { eyeColour: given.eyeColour } : {}) }
 }
 
-/** A bot's rows (#673): some of Talk, Light, Medium and Hard work (all four with `all`), each a pick on an entry. */
+/** A bot's rows (#673): Talk, Work or both (`all`: Talk at least), each a pick on an entry, or null for Work. */
 function slots(value: unknown, options: { all?: boolean } = {}): void {
   const problem = modelRowsProblem(value, options)
   if (problem) throw new DomainRpcError('invalid_params', problem)
@@ -124,9 +124,7 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.pick !== null) imagePick(p.pick)
       break
     case 'bots.model.setSlots':
-      if ((p.slots === undefined) === (p.oneWork === undefined)) throw new DomainRpcError('invalid_params', 'Give the rows, or oneWork')
-      if (p.slots !== undefined) slots(p.slots)
-      if (p.oneWork !== undefined && p.oneWork !== true) throw new DomainRpcError('invalid_params', 'oneWork is true')
+      slots(p.slots)
       break
     case 'bots.update':
       if (p.name === undefined && p.look === undefined && p.description === undefined) throw new DomainRpcError('invalid_params', 'Give a name, a look or a description')
@@ -338,7 +336,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.model.get': return bots.modelGet(botId)
     case 'bots.model.choices': return bots.modelChoices()
     case 'bots.reach.list': return bots.reachList(botId)
-    case 'bots.model.setSlots': return bots.modelSlotsSet(botId, p.oneWork === true ? { oneWork: true } : { slots: p.slots as Partial<BotModelSlots> })
+    case 'bots.model.setSlots': return bots.modelSlotsSet(botId, p.slots as Partial<BotModelSlots>)
     case 'bots.model.setImage': return bots.modelImageSet(botId, p.pick as BotModelPick | null)
     case 'bots.model.setCustom': return bots.modelCustomSet(botId, p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)
     case 'bots.chat.clear': return bots.chatClear(botId)

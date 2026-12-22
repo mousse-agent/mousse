@@ -212,7 +212,7 @@ try {
       name: `Probe ${model}`,
       description: 'A test helper that does what I ask.',
       clientRequestId: `bot-e2e-${Date.now()}`,
-      slots: { talk: pick, light: pick, medium: pick, hard: pick }
+      slots: { talk: pick, work: null }
     })
     botId = created.bot.id
     log(`created ${botId} on ${instanceId} · ${model}`)

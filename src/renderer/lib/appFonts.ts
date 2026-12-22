@@ -48,10 +48,6 @@ export function codeFontStack(): string {
   return stacks.code
 }
 
-export function interfaceFontStack(): string {
-  return stacks.interface
-}
-
 /**
  * Point the two variables at the chosen fonts. A Google font is read from the local cache only;
  * when it is not cached or fails to load, the stack falls through to the system font.

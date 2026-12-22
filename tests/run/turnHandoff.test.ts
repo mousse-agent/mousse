@@ -1,9 +1,10 @@
 /**
- * A turn in the thread's own worktree starts from the last state Mousse recorded there (the baseline), with no Git
+ * A turn in the thread's own worktree starts from the last state Mousse recorded there (the baseline), with no snapshot
  * before the provider, while the worktree is still as Mousse left it (`OrchestratorService.ownWorktreeStart`): the
- * retained ref points at the baseline, the folder is the same physical checkout, and HEAD is where the baseline left it.
- * Every start is checked the same way, a queued message's and a wake's included; any mismatch reads the files first.
- * An edit made there between turns is the next turn's. A thread in the project folder always reads its folder first.
+ * retained ref points at the baseline, the folder is the same physical checkout, HEAD is where the baseline left it, and
+ * no file changed since. Every start is checked the same way, a queued message's and a wake's included; any mismatch
+ * reads the files first. An edit made there before Send is the person's, so Undo of the turn leaves it. A thread in the
+ * project folder always reads its folder first.
  *
  * Runs a real orchestrator, Run Engine and effect worker over a Git project, with a scripted provider. The idle Send
  * counts every process up to provider receipt in Git's trace. Queued turns measure setup after the previous checkpoint.
@@ -195,7 +196,7 @@ describe('a turn in the thread\'s own worktree', () => {
     return { d, adapter, thread, threadDir, projectDir, starts, actionOf, idle, settled, worktreeOf, turn, undo, gitCount, releaseWakes: () => releaseWakes() }
   }
 
-  it('a message queued behind the turn starts from its end, with no Git up to the provider, and its diff holds only its own work', async () => {
+  it('a message queued behind the turn starts from its end, with no snapshot up to the provider, and its diff holds only its own work', async () => {
     const { d, adapter, thread, threadDir, starts, actionOf, idle, worktreeOf, undo } = await setup()
     const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
     await waitFor(() => adapter.turns.length === 1, 'the first turn to reach the provider', 180_000)
@@ -205,7 +206,8 @@ describe('a turn in the thread\'s own worktree', () => {
     await waitFor(() => adapter.turns.length === 2 && idle(), 'the queued message to run and settle', 300_000)
     const secondRunId = d.engine.listRuns(thread.id).find((run) => run.runId !== first.runId)!.runId
     const started = starts.find((line) => line.runId === secondRunId)!
-    expect(started.git).toBe(0)
+    // The four reads, side by side, that tell whether a file changed since, and nothing else.
+    expect(started.git).toBe(4)
     expect(started.phases.ownWorktree).toBeDefined()
     const firstAction = actionOf(first.runId)!, secondAction = actionOf(secondRunId)!
     expect(secondAction.startSha).toBe(firstAction.endSha)
@@ -216,6 +218,51 @@ describe('a turn in the thread\'s own worktree', () => {
     await undo()
     expect(readFileSync(join(worktreeOf(), 'first.txt'), 'utf8')).toBe('first\n')
     expect(existsSync(join(worktreeOf(), 'second.txt'))).toBe(false)
+  })
+
+  it('files the person edits, adds or removes before Send stay when the turn is undone', async () => {
+    const { starts, actionOf, worktreeOf, turn, undo } = await setup()
+    // The first turn makes the worktree; the second starts with nothing changed, the third after the person's edits.
+    await turn('write one')
+    expect(starts.find((line) => line.phases.ownWorktree !== undefined)).toBeDefined()
+    const worktree = worktreeOf()
+    const tracked = git(worktree, 'ls-files').split('\n')[0]!
+    writeFileSync(join(worktree, tracked), 'edited before Send\n')
+    writeFileSync(join(worktree, 'mine.txt'), 'added before Send\n')
+    rmSync(join(worktree, 'one.txt'))
+    const before = filesOf(worktree)
+    const next = await turn('write two')
+    expect(starts.find((line) => line.runId === next)!.phases.snapshotIndex).toBeDefined()
+    expect(actionOf(next)?.changedPaths.map((change) => change.path)).toEqual(['two.txt'])
+    await undo()
+    expect(filesOf(worktree)).toEqual(before)
+  })
+
+  it('an ignored file the person force-adds before Send stays when the turn is undone', async () => {
+    const { actionOf, worktreeOf, turn, undo } = await setup()
+    await turn('write one')
+    const worktree = worktreeOf()
+    writeFileSync(join(worktree, '.gitignore'), 'secret.log\n')
+    await turn('write two')
+    writeFileSync(join(worktree, 'secret.log'), 'mine\n')
+    git(worktree, 'add', '-f', 'secret.log')
+    const next = await turn('write three')
+    expect(actionOf(next)?.changedPaths.map((change) => change.path)).toEqual(['three.txt'])
+    await undo()
+    expect(readFileSync(join(worktree, 'secret.log'), 'utf8')).toBe('mine\n')
+    expect(existsSync(join(worktree, 'three.txt'))).toBe(false)
+  })
+
+  it('an ignored file the person stops tracking before Send is not named as removed by the turn', async () => {
+    const { actionOf, worktreeOf, turn } = await setup()
+    await turn('write one')
+    const worktree = worktreeOf()
+    writeFileSync(join(worktree, '.gitignore'), 'secret.log\n')
+    writeFileSync(join(worktree, 'secret.log'), 'mine\n')
+    git(worktree, 'add', '-f', 'secret.log')
+    await turn('write two')
+    git(worktree, 'rm', '-q', '--cached', 'secret.log')
+    expect(actionOf(await turn('write three'))?.changedPaths.map((change) => change.path)).toEqual(['three.txt'])
   })
 
   it('captures a fresh start when the retained snapshot object is missing, so Undo keeps pre-turn edits', async () => {

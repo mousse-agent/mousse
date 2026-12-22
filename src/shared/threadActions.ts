@@ -1,4 +1,4 @@
-import type { ActionId, ConversationBranchId, OperationId, TurnId, WorkspaceActor } from './workspace'
+import type { ActionId, ConversationBranchId, TurnId, WorkspaceActor } from './workspace'
 
 /**
  * What the thread's own Git did while a change was recorded. Mousse never moves HEAD or a branch for a
@@ -172,19 +172,4 @@ export interface ConversationBranch {
   lifecycle: 'active' | 'inactive' | 'tombstoned'
   creationReason: 'initial' | 'fork' | 'undo' | 'recovery'
   createdAt: string
-}
-
-export interface ThreadOperation {
-  id: OperationId
-  type: 'checkpoint' | 'integrate' | 'publish' | 'undo' | 'revert' | 'fork' | 'redo' | 'trash' | 'restore'
-  actionId?: ActionId
-  conversationBranchId: ConversationBranchId
-  state: string
-  owner: string
-  expectedGitState?: unknown
-  conflictFiles?: string[]
-  error?: string
-  recoveryDecision?: string
-  createdAt: string
-  updatedAt: string
 }

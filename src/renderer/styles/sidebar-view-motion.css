@@ -6,15 +6,13 @@
    (that setting or the OS reduced-motion setting) views swap without moving (lib/motion.ts, global.css).
    `.view-swap` gives another tab bar's panels the same settle. */
 
-.threads-sidebar-scroll > .threads-sidebar-section[role='tabpanel'],
-.view-swap > [role='tabpanel'] {
+.threads-sidebar-scroll > .threads-sidebar-section[role='tabpanel'] {
   transform-origin: 50% 0;
   transition: transform calc(180ms * var(--ui-motion-scale, 1)) var(--ui-collapse-ease);
 }
 
 @starting-style {
-  .threads-sidebar-scroll > .threads-sidebar-section[role='tabpanel'],
-  .view-swap > [role='tabpanel'] {
+  .threads-sidebar-scroll > .threads-sidebar-section[role='tabpanel'] {
     transform: translateY(-4px);
   }
 }
@@ -81,7 +79,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .threads-sidebar-scroll > .threads-sidebar-section[role='tabpanel'],
-  .view-swap > [role='tabpanel'],
   .threads-sidebar-tabs .threads-sidebar-tab,
   .threads-sidebar-tabs .threads-sidebar-tab .threads-sidebar-tab-label,
   .app-workspace[data-workspace-swap] > * {

@@ -416,21 +416,18 @@
   padding-left: var(--ui-menu-row-x);
 }
 
-.composer-mode-menu.composer-run-menu .composer-mode-menu-item.selected,
-.composer-run-menu-segment.selected {
+.composer-mode-menu.composer-run-menu .composer-mode-menu-item.selected {
   background: color-mix(in srgb, var(--text-primary) 11%, transparent);
   box-shadow: var(--ui-specular);
   color: var(--text-primary);
 }
 
-:is(.composer-run-menu, .model-picker-run) .composer-mode-menu-item:focus-visible,
-.composer-run-menu-segment:focus-visible {
+:is(.composer-run-menu, .model-picker-run) .composer-mode-menu-item:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
 }
 
-.composer-mode-menu.composer-run-menu .composer-mode-menu-item.selected:focus-visible,
-.composer-run-menu-segment.selected:focus-visible {
+.composer-mode-menu.composer-run-menu .composer-mode-menu-item.selected:focus-visible {
   outline: none;
   box-shadow: var(--ui-specular);
   background-image: var(--ui-focus-layer);
@@ -451,37 +448,9 @@
   padding: 2px var(--ui-menu-pad) 0;
 }
 
-.composer-run-menu-segment {
-  display: inline-flex;
-  flex: 1 1 0;
-  align-items: center;
-  justify-content: center;
-  height: var(--ui-row-height, 30px);
-  border-radius: var(--ui-menu-row-radius);
-  color: var(--text-secondary);
-  transition: background 0.12s, color 0.12s;
-}
-
-.composer-run-menu-segment:hover:not(:disabled):not(.selected) {
-  background: var(--ui-hover);
-  color: var(--text-primary);
-}
-
 /* Speed: the heading and one line of segments, no description under it. */
 .composer-run-menu-segments {
   padding-bottom: 2px;
-}
-
-.composer-run-menu-segment {
-  min-width: 0;
-  padding: 0 6px;
-  font-size: 12.5px;
-  white-space: nowrap;
-}
-
-.composer-run-menu-segment:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 /* The Full/Compact chip, left of the context ring once the thread's prompt cache has gone cold: a quiet

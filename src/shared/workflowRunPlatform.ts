@@ -182,40 +182,7 @@ export type WorkflowStartRequest = WorkflowStartRequestBase &
       }
   )
 
-export interface WorkflowApproveRequest {
-  profileId: string
-  runId: string
-  approvalId: string
-  nodeId: string
-  instanceKey: string
-  attempt: number
-  approved: boolean
-}
-
-export interface WorkflowAnswerRequest {
-  profileId: string
-  runId: string
-  nodeId: string
-  instanceKey: string
-  data: unknown
-}
-
-export interface WorkflowReconcileRequest {
-  profileId: string
-  runId: string
-  nodeId: string
-  instanceKey: string
-  attempt: number
-  decision: 'retry' | 'fail' | 'accept'
-}
-
-export interface WorkflowSubscribeHandle {
-  unsubscribe(): void
-}
-
 /** Generated once by an interactive client; a retry reuses the same requestId. */
 export type WorkflowRunStartParams = WorkflowStartRequest
-export interface WorkflowRunListParams { profileId: string; definitionId?: string; threadId?: string; before?: string; limit?: number }
 export interface WorkflowRunListPage { runs: WorkflowRunView[]; nextCursor?: string }
-export interface WorkflowRunTraceParams { profileId: string; runId: string; afterSequence?: number; limit?: number }
 export interface WorkflowRunTracePage { events: WorkflowRunEvent[]; afterSequence: number; hasMore: boolean }

@@ -84,7 +84,7 @@ const panelArea = () => createElement('div', null, createElement(MainViewPanel))
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const surfaces = await import('../../src/renderer/lib/lazySurfaces')
-const { failedChunkUrl, lazyNamed, preloadWhenIdle } = await import('../../src/renderer/lib/lazyComponent')
+const { failedChunkUrl, lazyNamed } = await import('../../src/renderer/lib/lazyComponent')
 
 let host: HTMLDivElement
 let root: Root
