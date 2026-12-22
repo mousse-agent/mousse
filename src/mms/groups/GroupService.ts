@@ -499,18 +499,22 @@ export class GroupService {
     this.listFilter = filter
   }
 
-  private gate?: () => Promise<void>
-  /** Runs before every request but the clear itself. While it fails, no Group is read, watched or changed. */
-  setGate(gate: () => Promise<void>) {
+  private gate?: () => Promise<void> | undefined
+  /**
+   * Asked before every request but the clear itself: what the request has to wait for, if anything. When that fails,
+   * the request does too, so no Group is read, watched or changed.
+   */
+  setGate(gate: () => Promise<void> | undefined) {
     this.gate = gate
   }
 
-  private async pass() {
+  private async opened(wait: Promise<void>, signal?: AbortSignal) {
     try {
-      await this.gate?.()
+      await wait
     } catch {
       throw failure()
     }
+    if (this.disposed || signal?.aborted) throw failure()
   }
 
   /**
@@ -580,8 +584,8 @@ export class GroupService {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validInput(method, params)) throw failure('invalid_params')
     const input = structuredClone(params)
-    await this.pass()
-    if (this.disposed || signal?.aborted) throw failure()
+    const wait = this.gate?.()
+    if (wait) await this.opened(wait, signal)
     if (this.slots.active >= 8) {
       console.warn('[groups] client busy', { op: method, active: this.slots.active })
       throw failure('busy')
@@ -633,7 +637,8 @@ export class GroupService {
   ): Promise<GroupWatchReply> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validWatchInput(input)) throw failure('invalid_params')
-    await this.pass()
+    const wait = this.gate?.()
+    if (wait) await this.opened(wait, signal)
     if (!(await this.capabilities()).includes(GROUP_WATCH)) throw failure('unsupported')
     if (signal?.aborted) throw failure()
     const session = this.connect()
@@ -980,8 +985,8 @@ export class GroupService {
     // The clear of an account that left must not wait for a free slot either.
     const clear = op === 'groups.hosted.clear'
     const internal = clear || op === 'groups.pass.supply' || op === 'groups.issuers.set'
-    if (!clear) await this.pass()
-    if (this.disposed) throw failure()
+    const wait = clear ? undefined : this.gate?.()
+    if (wait) await this.opened(wait)
     if (!internal && this.slots.active >= 8) {
       console.warn('[groups] client busy', { op, active: this.slots.active })
       throw failure('busy')

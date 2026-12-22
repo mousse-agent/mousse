@@ -303,15 +303,15 @@ export class ManagedHosted {
     return this.runClear(this.child.retire())
   }
 
-  /** Settles once no earlier account's Groups are left, trying a clear that failed again. */
-  private settle(): Promise<void> {
+  /** What to wait for until no earlier account's Groups are left: a clear that failed is tried again. */
+  private settle(): Promise<void> | undefined {
     if (this.clearRun) return this.clearRun
     try {
       this.clearing ??= this.load().clearing === true
     } catch {
-      return Promise.resolve()
+      return undefined
     }
-    return this.clearing ? this.runClear() : Promise.resolve()
+    return this.clearing ? this.runClear() : undefined
   }
 
   private runClear(retired?: Promise<void>): Promise<void> {
