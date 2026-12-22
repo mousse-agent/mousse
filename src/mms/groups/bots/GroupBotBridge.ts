@@ -196,9 +196,9 @@ export function fileBridgeStore(
     replace(name, { ...state, pending: state.pending.map((p) => sealReply(name, p)) })
     // Only now is it on disk: a value stays in memory until its encrypted form is, or it is not used any more.
     const used = new Set(state.pending.map((p) => at(name, p.opId)))
-    const gone = (id: string) => (JSON.parse(id) as string[])[0] === name && !used.has(id)
-    for (const id of known.keys()) if (gone(id)) known.delete(id)
-    for (const id of unsealed.keys()) if (gone(id) || known.has(id)) unsealed.delete(id)
+    const ours = (id: string) => (JSON.parse(id) as string[])[0] === name
+    for (const id of known.keys()) if (ours(id) && !used.has(id)) known.delete(id)
+    for (const id of unsealed.keys()) if (ours(id) && (!used.has(id) || known.has(id))) unsealed.delete(id)
   }
   const valid = (state: GroupBotBridgeState | undefined) => Array.isArray(state?.handled) && Array.isArray(state.pending)
   function convertFile(name: string) {

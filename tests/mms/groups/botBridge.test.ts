@@ -403,7 +403,10 @@ describe('GroupBotBridge: no reply text on disk', () => {
     // The vault answers for one read, whose write fails: the text is still in memory.
     on.now = locked = true
     expect(() => store.load(binding)).toThrow('EBUSY')
-    on.now = locked = false
+    // Another bot's file is written meanwhile. That says nothing of this one.
+    locked = false
+    store.save({ ...binding, botId: '9'.repeat(32) }, { handled: [], pending: [reply(false, 3)] })
+    on.now = false
     expect(store.load(binding).pending[0]!.text).toBe(secret)
     // It answers for one more, and is gone before the next save of what that read gave.
     on.now = true
