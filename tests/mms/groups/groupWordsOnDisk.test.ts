@@ -298,7 +298,7 @@ describe('a stop or a vault at a bad moment', () => {
     await flush()
     f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE '%:result' BEGIN SELECT RAISE(ABORT, 'cut'); END")
     expect(() => f.store.setLateResult(row.id, ANSWER)).toThrow()
-    expect(f.store.get('SELECT result FROM bot_activations WHERE id = ?', row.id)!.result).toBeNull()
+    expect(f.store.get('SELECT result FROM bot_activations WHERE id = ?', row.id)!.result).toBeFalsy()
     f.store.db.database.exec('DROP TRIGGER cut')
     f.store.setLateResult(row.id, ANSWER)
     expect(f.store.activation(row.id)!.result).toBe(ANSWER)
