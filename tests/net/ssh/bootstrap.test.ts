@@ -472,27 +472,18 @@ describe('undo', () => {
   })
 })
 
-/** Waits until the machine has seen no new call for a moment. */
-async function settle(b: Bed) {
-  let last = -1,
-    stable = 0
-  for (let i = 0; i < 200 && stable < 4; i++) {
-    const count = (await b.calls()).length
-    stable = count === last ? stable + 1 : 0
-    last = count
-    await new Promise((resolve) => setTimeout(resolve, 60))
-  }
-}
-
 describe('crashes and retries are recoverable from the journal', () => {
   /** A bootstrap whose `fault` hook throws once at `point`: the process "dies" there. */
   async function crashAt(point: string, overrides = {}) {
     const b = await make(overrides)
     let armed = true
+    let crash!: () => void
+    const crashed = new Promise<void>((resolve) => { crash = resolve })
     const first = b.make({
       fault: (name) => {
         if (armed && name === point) {
           armed = false
+          crash()
           throw new Error('crash')
         }
       }
@@ -502,7 +493,7 @@ describe('crashes and retries are recoverable from the journal', () => {
     await first.check('box')
     const { id } = await first.begin({ host: 'box', name: 'x' })
     // A crash leaves the manifest `running` on disk and writes nothing more.
-    await settle(b)
+    await crashed
     const text = JSON.parse(await readFile(join(b.profileDir, 'net', 'ssh', `${id}.json`), 'utf8'))
     return { b, id: id!, text }
   }
