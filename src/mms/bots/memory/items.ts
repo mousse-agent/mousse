@@ -8,7 +8,7 @@ import type { BotJob } from '../../../shared/bots/personal/jobs'
 import { namesPromise, promiseParts, replyPromises } from '../../../shared/bots/personal/promises'
 import { threadLink } from '../../../shared/threadLink'
 import type { BotMemoryStore } from './BotMemoryStore'
-import { guardMemoryText } from './guard'
+import { guardItemText } from './guard'
 
 /**
  * Where a bot's open items live (docs/bot-memory.md, "Open items"): one row each in `bot_memory_state` (`item:<n>`), so
@@ -86,7 +86,7 @@ const refuse = (reason: string): BotItemSaveResult => ({ error: 'refused', reaso
 function checkedText(text: string, max: number, what: string): string | BotItemSaveResult {
   const line = oneLine(text)
   if (line.length > max) return refuse(`Keep ${what} to one line of at most ${max} characters (got ${line.length}): the details are in the chat row it points to.`)
-  const guard = guardMemoryText(line)
+  const guard = guardItemText(line)
   return guard.ok ? line : refuse(guard.message)
 }
 
@@ -116,7 +116,7 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
     const link = oneLine(value)
     if (!link) continue
     if (link.length > MAX_BOT_ITEM_LINK_CHARS) return refuse(`A link is at most ${MAX_BOT_ITEM_LINK_CHARS} characters (got ${link.length}).`)
-    const guard = guardMemoryText(link)
+    const guard = guardItemText(link)
     if (!guard.ok) return refuse(guard.message)
     if (!links.includes(link)) links.push(link)
   }

@@ -60,6 +60,21 @@ describe('the chat pack', () => {
     expect(pack).not.toContain('What is the weather?')
   })
 
+  it('shows where a saved password is, in the chat and to a run, never the password', async () => {
+    const fx = memoryFixture()
+    const { packs } = provider(fx)
+    fx.store.save('ada', { lane: 'chat', kind: 'owner', text: 'Statement PDFs open with password: sunshine rain' })
+    fx.store.save('ada', { lane: 'run', kind: 'note', text: 'The router PIN is 4471.' })
+    for (const pack of [
+      await packs.chatPreamble({ botId: 'ada', activationId: 'act-1' }),
+      await packs.runPreamble({ botId: 'ada', activationId: 'act-2', input: 'Open the statement.' })
+    ]) {
+      expect(pack).toContain('Statement PDFs open with password: [hidden: memory_read m1 shows it]')
+      expect(pack).toContain('The router PIN is [hidden: memory_read m2 shows it]')
+      expect(pack).not.toMatch(/sunshine|4471/)
+    }
+  })
+
   it('a run report and a forgotten row appear as they are now', async () => {
     const fx = memoryFixture()
     const { packs } = provider(fx)

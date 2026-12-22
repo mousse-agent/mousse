@@ -38,7 +38,7 @@ import { BOT_ITEM_KEY } from '../../../shared/bots/personal/items'
 import type { BotJournalInput, BotStoreTx } from '../seams'
 import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, foldChatSummary, staleDigests } from './chatSummary'
 import { shortChipText } from '../../../shared/bots/personal/chips'
-import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, relativeDateRefusal } from './guard'
+import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, maskMemoryEntry, memoryChipText, memoryEntryText, MEMORY_OUTSIDE_MARKER, relativeDateRefusal } from './guard'
 import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, runNotesGauge, usedTokens, zonedDayBound } from './render'
 
 /**
@@ -296,13 +296,13 @@ export class BotMemoryStore {
     // Connection-local only: no persistent schema, data or database-version change.
     let lastQuery = ''
     let queryTerms: string[] = []
-    this.db.database.function('bot_memory_search_class', { deterministic: true }, (text, query, allWords) => {
+    this.db.database.function('bot_memory_search_class', { deterministic: true }, (text, query, allWords, entry) => {
       if (typeof text !== 'string' || typeof query !== 'string') return 0
       if (query !== lastQuery) {
         lastQuery = query
         queryTerms = query.split('\n')
       }
-      return classifyMemorySearchText(text, queryTerms, allWords === 1)
+      return classifyMemorySearchText(text, queryTerms, allWords === 1, entry === 1)
     })
     this.clock = options.clock ?? Date.now
     this.timeZone = options.timeZone ?? (() => undefined)
@@ -593,9 +593,8 @@ export class BotMemoryStore {
     }
     // FTS snippets can cut a credential or insert highlights inside it. Mask the full text
     // first; when it contains a secret, use that safe text rather than the raw FTS excerpt.
-    const snippet = (row: Row, fallback: (text: string) => string): string => {
+    const snippet = (row: Row, masked: string, fallback: (text: string) => string): string => {
       const text = row.text as string
-      const masked = maskMemoryCredentials(text)
       return masked === text ? str(row.snip) ?? fallback(text) : cut(masked, 240)
     }
     const memoryHit = (row: Row): BotMemoryHit => ({
@@ -604,7 +603,7 @@ export class BotMemoryStore {
       ago: agoLabel(row.learned_at as string, now),
       kind: `memory:${row.kind as string}${row.status === 'expired' ? ' (expired)' : ''}`,
       who: row.written_in === 'run' ? 'bot' : 'owner',
-      snippet: snippet(row, (text) => text)
+      snippet: snippet(row, memoryEntryText(versionOf(row)), (text) => text)
     })
     const journalHit = (row: Row): BotMemoryHit => ({
       ref: `j${num(row.seq)!}`,
@@ -613,7 +612,7 @@ export class BotMemoryStore {
       // A digest of the chat is a notice row of its own key: the hit says what it is.
       kind: String(row.source_key).startsWith(CHAT_DIGEST_KEY) ? 'chat digest' : row.kind as string,
       who: row.who as string,
-      snippet: snippet(row, (text) => cut(text, 240))
+      snippet: snippet(row, maskMemoryCredentials(row.text as string), (text) => cut(text, 240))
     })
     const journalWhere = `j.bot_id = ? AND j.redacted_at IS NULL AND j.kind NOT IN (${HIDDEN_KINDS}) AND (${journalKinds.join(' OR ')}) AND j.at >= ? AND j.at <= ?`
     if (!terms.length) {
@@ -636,7 +635,7 @@ export class BotMemoryStore {
       const rows = memory
         ? this.db.statement(`WITH classified AS MATERIALIZED (
           SELECT m.*, snippet(bot_memories_fts, 0, '«', '»', '…', 16) AS snip, bm25(bot_memories_fts) AS score,
-            bot_memory_search_class(m.text, ?, ?) AS search_class
+            bot_memory_search_class(m.text, ?, ?, 1) AS search_class
           FROM bot_memories_fts JOIN bot_memories m ON m.row_id = bot_memories_fts.rowid
           WHERE bot_memories_fts MATCH ? AND m.bot_id = ? AND m.status IN ('active','expired') AND m.learned_at >= ? AND m.learned_at <= ?
         ) SELECT * FROM classified WHERE search_class > 0
@@ -644,7 +643,7 @@ export class BotMemoryStore {
           .iterate(query, allWords ? 1 : 0, match, botId, since, until)
         : this.db.statement(`WITH classified AS MATERIALIZED (
           SELECT j.*, snippet(bot_journal_fts, 0, '«', '»', '…', 16) AS snip, bm25(bot_journal_fts) AS score,
-            bot_memory_search_class(j.text, ?, ?) AS search_class
+            bot_memory_search_class(j.text, ?, ?, 0) AS search_class
           FROM bot_journal_fts JOIN bot_journal j ON j.seq = bot_journal_fts.rowid
           WHERE bot_journal_fts MATCH ? AND ${journalWhere}
         ) SELECT * FROM classified WHERE search_class > 0
@@ -691,9 +690,10 @@ export class BotMemoryStore {
   /**
    * `memory_read`: rows around a hit (`j123`, at most 20 each side), a memory entry's versions
    * (`m12`), or one activation's rows page by page. A page holds about 8k tokens at most; a
-   * redacted row shows its tombstone.
+   * redacted row shows its tombstone. A password in a memory entry shows only with `secrets`: naming the entry is the
+   * one way to see it.
    */
-  read(botId: string, input: { ref: string; before?: number; after?: number } | { activationId: string; cursor?: string }): { rows: BotMemoryRow[]; cursor?: string; guidance?: string } | { error: string } {
+  read(botId: string, input: { ref: string; before?: number; after?: number; secrets?: boolean } | { activationId: string; cursor?: string }): { rows: BotMemoryRow[]; cursor?: string; guidance?: string } | { error: string } {
     const budget = BOT_MEMORY_READ_PAGE_TOKENS * 4
     const rowOf = (row: BotJournalRow, max: number): BotMemoryRow => {
       const text = maskMemoryCredentials(row.text)
@@ -732,7 +732,7 @@ export class BotMemoryStore {
           at: version.learnedAt,
           kind: `memory:${version.kind} (${version.status}${version.reason?.startsWith('merged into ') ? `, ${version.reason}` : ''})`,
           who: version.writtenIn === 'run' ? 'bot' : 'owner',
-          text: maskMemoryCredentials(version.text ?? '[removed at your request]')
+          text: version.text === null ? '[removed at your request]' : input.secrets ? version.text : maskMemoryEntry(version.text, MEMORY_OUTSIDE_MARKER)
         }))
       }
     }
@@ -1083,7 +1083,7 @@ export class BotMemoryStore {
         for (const text of texts) {
           copiesOf(text).forEach(redact)
           this.memoryCallsOf(botId, id, text).forEach(redact)
-          this.dropChip(botId, shortChipText(text))
+          for (const words of new Set([text, memoryChipText(text)])) this.dropChip(botId, shortChipText(words))
         }
       }
       const progressRows = this.all("SELECT * FROM bot_journal WHERE bot_id = ? AND json_extract(json, '$.op') = 'progress' AND redacted_at IS NULL", botId).map(journalRowOf)

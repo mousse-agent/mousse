@@ -84,3 +84,35 @@ it.each([
   await finish(f, payload)
   expect(memory.store.active(botId).filter((entry) => entry.kind === 'owner')).toHaveLength(ownerStarted ? 1 : 0)
 })
+
+// Who started the turn: the owner, their schedule, another bot's message, and a webhook.
+it('memory_read shows a saved password in the owner\'s turns, and not in one something outside started', async () => {
+  f = botFixture()
+  await f.bots.reconcileOnStartup()
+  const { botId } = await createBot(f, { reply: 'Hello' })
+  const { store } = memoryFixture()
+  store.save(botId, { lane: 'chat', kind: 'owner', text: 'Statement PDFs open with password: ABCD1234' })
+  const read = botMemoryTools({ activationOf: (id) => f!.bots.tools.activationOf(id), memory: store }).find((tool) => tool.name === 'memory_read')!
+  const shows = async (activationId: string) => {
+    await flush()
+    const { payload } = await start(f!, activationId)
+    const result = await read.handler({ ref: 'm1' }, {
+      caller: { threadId: payload.threadId, runId: payload.runId, provider: 'pi', accessLevel: 'lineage' },
+      turn: { turnToken: 't', ...appTurn({ threadId: payload.threadId, runId: payload.runId }) },
+      toolCallId: 'call', signal: new AbortController().signal, transport: 'mcp'
+    })
+    expect(result.text).toContain('Statement PDFs open with password: ')
+    await finish(f!, payload)
+    return result.text.includes('ABCD1234')
+  }
+  expect(await shows((await f.bots.enqueueChat(botId, 'chat:message', 'Open it')).id)).toBe(true)
+  expect(await shows((await f.bots.enqueueChat(botId, 'botmsg:sender:message', 'Open it')).id)).toBe(false)
+  const { scheduleId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
+  const occurrence = async (occurrenceKey: string) => {
+    const before = new Set(f!.store.listActivations(botId).map((row) => row.id))
+    expect(f!.bots.runScheduledOccurrence({ botId, scheduleId, prompt: 'Open the statement.', occurrenceAt: new Date(f!.clock.now).toISOString(), occurrenceKey }).kind).toBe('started')
+    return shows(f!.store.listActivations(botId).find((row) => !before.has(row.id))!.id)
+  }
+  expect(await occurrence('2026-11-07T11:00')).toBe(true)
+  expect(await occurrence('webhook:delivery-1')).toBe(false)
+})

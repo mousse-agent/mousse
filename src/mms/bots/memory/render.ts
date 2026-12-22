@@ -8,6 +8,7 @@ import {
   type BotMemoryEntry,
   type BotMemoryKindCapacity
 } from '../../../shared/bots/personal/memory'
+import { memoryEntryText } from './guard'
 
 /**
  * Pure rendering shared by the packs, the tools and the export: dates, ages and the memory blocks.
@@ -132,12 +133,12 @@ export function dayTimeLabel(at: number | string, timeZone?: string): string {
 
 /**
  * `[m12 · 3 Nov 2026, 14:05] text (until 12 Nov 2026)`: when it was learned, to the minute, on the owner's clock; an
- * entry given a day it became true (`validFrom`) shows that day only.
+ * entry given a day it became true (`validFrom`) shows that day only. A password in it is not part of the line.
  */
 export function memoryLine(entry: Pick<BotMemoryEntry, 'id' | 'version' | 'text' | 'since' | 'until' | 'learnedAt'>, timeZone?: string): string {
   const until = entry.until ? ` (until ${dayLabel(entry.until, timeZone)})` : ''
   const when = entry.since === entry.learnedAt ? dayTimeLabel(entry.since, timeZone) : dayLabel(entry.since, timeZone)
-  return `[${memoryRef(entry.id, entry.version)} · ${when}] ${entry.text ?? ''}${until}`
+  return `[${memoryRef(entry.id, entry.version)} · ${when}] ${memoryEntryText(entry)}${until}`
 }
 
 /** Estimated tokens a kind's active entries use against its cap. */

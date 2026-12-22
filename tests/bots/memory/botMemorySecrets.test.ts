@@ -64,18 +64,19 @@ describe('held-back credentials', () => {
     expect(ok(store.read('ada', { ref: `j${long}`, before: 0, after: 0 })).rows[0]!.text).toBe(`password: ${MARK}\nDone`)
   })
 
-  it('masks legacy entry versions and search hits while owner listing and export keep the original', async () => {
+  it('masks saved entries in search and in a turn from outside, while memory_read, owner listing and export keep the original', async () => {
     const fx = memoryFixture()
     const { store, db } = fx
     ok(store.save('ada', { lane: 'chat', kind: 'note', text: 'First note.' }))
     ok(store.save('ada', { lane: 'chat', kind: 'note', text: 'Second note.', replaces: 'm1' }))
-    // Older/imported entries can contain credentials even though current saves reject them.
+    // A save puts an entry on one line; these keep the lines of the table above.
     db.statement('UPDATE bot_memories SET text = ? WHERE bot_id = ?').run(text, 'ada')
-    expect(ok(store.read('ada', { ref: 'm1' })).rows.map((row) => row.text)).toEqual([masked, masked])
+    expect(ok(store.read('ada', { ref: 'm1', secrets: true })).rows.map((row) => row.text)).toEqual([text, text])
+    for (const row of ok(store.read('ada', { ref: 'm1' })).rows) for (const [, secret] of secrets) expect(row.text).not.toContain(secret)
     for (const query of ['', 'password', 'sk', 'Document']) {
       const hit = store.search('ada', { query, kinds: ['memory'] })[0]!
       expect(hit).toBeDefined()
-      expect(hit.snippet).toContain(MARK)
+      expect(hit.snippet).toContain('memory_read m1v2')
       for (const [, secret] of secrets) expect(hit.snippet).not.toContain(secret)
     }
     const admin = createBotMemoryAdmin({ store })
@@ -138,7 +139,7 @@ describe('held-back credentials', () => {
     for (const query of ['wifi', 'wifi router', 'wifi absent', 'wifi sunflower42']) {
       const hits = await search(query)
       expect(hits).toHaveLength(1)
-      expect(hits[0].snippet).toContain(`password: ${MARK}`)
+      expect(hits[0].snippet).toContain(`password: ${kind === 'chat' ? MARK : '[hidden: memory_read m1 shows it]'}`)
     }
   })
 
