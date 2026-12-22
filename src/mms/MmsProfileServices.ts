@@ -4263,6 +4263,7 @@ export class MmsProfileServices {
       }
     )
     this.groupBotBridge = bridge
+    store.onGroupWordsCut = (botId, cut) => bridge.forget(botId, cut)
     const start = () => {
       const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
       void runner.start()
