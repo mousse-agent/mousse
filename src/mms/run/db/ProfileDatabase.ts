@@ -45,27 +45,33 @@ export const OLDEST_SCHEMA: Readonly<Record<string, number>> = { run: 25, bots: 
 /**
  * Refuses `<profileHome>/<name>/<name>.db` when its schema is older than `OLDEST_SCHEMA`, or when it has tables but no
  * schema version, before anything writes to it: the database and its WAL are only read. A missing or empty file is a new
- * database, and one that cannot be read is left to the open that follows, which says why.
+ * database. One that cannot be read (locked, damaged, no permission) is refused as `storage_unreadable`: its version is
+ * not known.
  */
 export function refuseOldDatabase(profileHome: string, name: string): void {
   const path = join(profileHome, name, `${name}.db`)
-  if (!existsSync(path)) return
   let version: number
   let tables: number
   try {
-    // What a crash left in the WAL counts, so SQLite reads it. Without one, `immutable` keeps SQLite from making a
-    // `-wal` and a `-shm` beside the file.
+    if (!statSync(path, { throwIfNoEntry: false })) return
+    // What a crash left in the WAL counts, so SQLite reads it. That makes the scratch file `-shm`, which holds no data;
+    // avoiding it would take a copy of a database of several GB. Without a WAL, `immutable` keeps SQLite from making any file.
     const url = pathToFileURL(path)
     if (!statSync(`${path}-wal`, { throwIfNoEntry: false })?.size) url.searchParams.set('immutable', '1')
     const database = new DatabaseSync(url, { readOnly: true })
     try {
+      database.exec('PRAGMA busy_timeout=5000')
       version = Number(database.prepare('PRAGMA user_version').get()!.user_version)
       tables = Number(database.prepare('SELECT count(*) AS n FROM sqlite_master').get()!.n)
     } finally {
       database.close()
     }
-  } catch {
-    return
+  } catch (error) {
+    throw new RunStoreError(
+      'storage_unreadable',
+      `Mousse did not open this profile because it could not read ${path}: ${error instanceof Error ? error.message : String(error)}.`,
+      { cause: error }
+    )
   }
   if (version === 0 ? tables === 0 : version >= (OLDEST_SCHEMA[name] ?? 1)) return
   fail(
@@ -76,7 +82,7 @@ export function refuseOldDatabase(profileHome: string, name: string): void {
   )
 }
 
-/** Refuses a profile with a database too old to upgrade. Called before anything of the profile is opened, its settings included. */
+/** Refuses a profile with a database too old to upgrade, or unreadable. Called before anything of the profile is opened or written, its settings included. */
 export function refuseOldProfile(profileHome: string): void {
   for (const name of Object.keys(OLDEST_SCHEMA)) refuseOldDatabase(profileHome, name)
 }

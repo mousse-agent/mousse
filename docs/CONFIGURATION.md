@@ -302,7 +302,7 @@ Mousse Main Service / daemon options (used by CLI and launch-on-startup work-gro
 
 ## Data from old versions
 
-Mousse upgrades a profile's databases when it opens them. The oldest it can upgrade are `run/run.db` version 25 and `bots/bots.db` version 13, which v0.1.4 was the first release to write. A profile with an older database is not opened: Mousse says which file is too old, changes nothing in the profile, and opens the other profiles as usual. When it is the default profile, the service does not start. Open such a profile once with Mousse 0.3.0, then with the current version. The versions are in one place, `OLDEST_SCHEMA` in `src/mms/run/db/ProfileDatabase.ts`.
+Mousse upgrades a profile's databases when it opens them. The oldest it can upgrade are `run/run.db` version 25 and `bots/bots.db` version 13, which v0.1.4 was the first release to write. A profile with an older database is not opened: Mousse says which file is too old, changes nothing in the profile, and opens the other profiles as usual. When it is the default profile, the service does not start. A profile with a database that cannot be read (locked or damaged) is not opened either, with its own message. Open such a profile once with Mousse 0.3.0, then with the current version. The versions are in one place, `OLDEST_SCHEMA` in `src/mms/run/db/ProfileDatabase.ts`.
 
 A `channels` section and a `channels/` folder left by builds that had Channels (Telegram, Discord and webhook chats) are not read. The section stays in `mousse.conf` and is written back unchanged; nothing deletes the folder.
 

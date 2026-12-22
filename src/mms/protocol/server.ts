@@ -53,6 +53,7 @@ import { DomainRpcError, type TrustedProfileBinding } from './domainRegistry'
 import type { ProtocolEventRequest } from '../events'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { ProfileError } from '../../shared/profiles/errors'
+import { isProfileRefused } from '../run/db/RunStoreError'
 import { INTEGRATION_CAPABILITY } from '../../shared/integrationPlatform'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import { BROWSER_HOST_CAPABILITY, BROWSER_HOST_CONNECTION_EVENT } from '../../shared/browserHostTransport'
@@ -1438,7 +1439,9 @@ export class MmsProtocolServer {
             ? knownAppError({ code: err.code, message, details: { ...err.details, ...(err.pointer ? { pointer: err.pointer } : {}) } }, { category: err.code === 'SETTINGS_UNSUPPORTED' ? 'unsupported' : 'invalid', retryable: err.retryable })
           : err instanceof ProfileError
             ? knownAppError({ code: err.code.toLowerCase(), message, details: err.details }, { category: 'invalid', retryable: false })
-            : normalizeAppError(err, 'handler_error', method))
+            : isProfileRefused(err)
+              ? knownAppError({ code: err.code, message }, { category: 'unavailable', retryable: false })
+              : normalizeAppError(err, 'handler_error', method))
       }
       if (response.error) console.error('MMS request failed', errorDiagnostic(response.error, method))
       this.sendRaw(session, response)

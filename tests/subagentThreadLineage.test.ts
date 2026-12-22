@@ -56,6 +56,22 @@ describe('subagent thread metadata and ownership', () => {
     expect(threads.lifecycleStore.require(sub.id).parentTaskId).toBe(parent.id)
   })
 
+  it('a bot\'s subagent thread gets its lineage when it is made, rooted where the thread that started it is', () => {
+    const f = fixture()
+    const work = f.threads.ensureExecutionThread('bot:b:act:a', 'Bot: Work', undefined, undefined, { botOwned: true })
+    const make = (threads: ThreadDataStore, key: string, by: string) => threads.ensureExecutionThread(key, 'Bot: Sub', undefined, { parentTaskId: by, subagentOf: by }, { botOwned: true })
+    const sub = make(f.threads, 'bot:b:act:a:sub:1', work.id)
+    const nested = make(f.threads, 'bot:b:act:a:sub:2', sub.id)
+    // Read again after a restart, from the thread and from the list.
+    const restarted = open(f.home).threads
+    for (const [id, parentThreadId] of [[sub.id, work.id], [nested.id, sub.id]] as const) {
+      const lineage = { parentThreadId, rootThreadId: work.id, relationship: 'subagent' }
+      expect(restarted.getThread(id)?.lineage).toEqual(lineage)
+      expect(restarted.listAllThreads().find((thread) => thread.id === id)?.lineage).toEqual(lineage)
+    }
+    expect(restarted.getThread(work.id)?.lineage).toBeUndefined()
+  })
+
   it('registers an owner that had no lifecycle record yet', () => {
     const { threads } = fixture()
     const parent = threads.createThread('Parent')

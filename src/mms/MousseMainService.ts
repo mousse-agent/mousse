@@ -18,7 +18,7 @@ import { ProfileHost } from './profiles/ProfileHost'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
 import { refuseOldProfile } from './run/db/ProfileDatabase'
-import { RunStoreError } from './run/db/RunStoreError'
+import { isProfileRefused } from './run/db/RunStoreError'
 import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
@@ -175,8 +175,8 @@ export class MousseMainService extends MmsProfileServices {
       try {
         services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
       } catch (error) {
-        // Its data is too old to read: the others start, and opening it says why.
-        if (!(error instanceof RunStoreError) || error.code !== 'data_too_old') throw error
+        // Its data is too old or cannot be read: the others start, and opening it says why.
+        if (!isProfileRefused(error)) throw error
         console.warn(error.message)
         continue
       }

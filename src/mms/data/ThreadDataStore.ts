@@ -44,6 +44,7 @@ import { holdThreadDataMutationLock, withThreadDataMutationLock } from '../queue
 import { backgroundSaveAt, finishAllBackgroundSaves, finishBackgroundSaveAt, registerBackgroundSave, unregisterBackgroundSave } from './backgroundSaves'
 import type { ProjectManager } from './ProjectManager'
 import { getMousseHomeDir } from './paths'
+import { lineageForChild } from './subagentLineage'
 import { atomicWriteJsonAsync, atomicWriteJsonSync } from './AtomicFs'
 import { ThreadStorageLayout } from './ThreadStorageLayout'
 import { ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
@@ -1364,8 +1365,9 @@ export class ThreadDataStore extends EventEmitter {
   /**
    * Daemon-owned execution admission: retry/crash recovery keeps one thread and its data.
    * `botOwned` marks a personal bot's thread (`Thread.botOwned`), also one made before the mark existed.
+   * `subagentOf` is the thread that started this one as its subagent: a new thread gets its lineage from it.
    */
-  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean }): Thread {
+  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean }): Thread {
     const project = projectId ? this.projectManager.getProject(projectId) : undefined
     if (projectId && !project) throw new Error('Execution project is unavailable')
     const id = executionThreadId(executionKey)
@@ -1373,6 +1375,7 @@ export class ThreadDataStore extends EventEmitter {
     const initial: ThreadMeta = { id, name, projectId, createdAt: now, updatedAt: now, startedAt: now, order: this.nextThreadOrder(projectId) }
     if (opts?.localOnly === true) initial.localOnly = true
     if (opts?.botOwned === true) initial.botOwned = true
+    if (ownership?.subagentOf) initial.lineage = lineageForChild(this.getThread(ownership.subagentOf) ?? { id: ownership.subagentOf })
     if (opts?.automationManager === true) initial.automationManager = true
     const threadDir = this.resolveThreadDir(initial)
     this.lifecycleStore.registerTask({ taskId: id, location: threadDir, parentTaskId: ownership?.parentTaskId, creating: true })

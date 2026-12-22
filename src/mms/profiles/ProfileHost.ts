@@ -327,6 +327,12 @@ export class ProfileHost {
     }
   }
 
+  /** Makes an archived profile active again. One whose data cannot be opened is refused before anything is written. */
+  restore(profileRef: string, expectedRevision: number): ProfileRecord {
+    refuseOldProfile(this.manager.getPaths(profileRef).root)
+    return this.manager.restore(profileRef, expectedRevision)
+  }
+
   async remove(profileRef: string, expectedRevision: number): Promise<ProfileRemovePreview> {
     const preview = this.previewRemove(profileRef)
     if (preview.profileId === this.getDefaultProfileId()) {
