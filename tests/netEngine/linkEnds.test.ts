@@ -3,8 +3,9 @@
  * themselves after a failure or a stop at any point.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { eventually } from './checks/harness'
-import { computer, crashOnce, device, fabricOf, stored } from './linkStateKit'
+import { NetError } from '../../src/shared/net/errors'
+import { eventually, type Computer } from './checks/harness'
+import { computer, crashOnce, device, fabricOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -13,8 +14,24 @@ vi.hoisted(() => {
   })
 })
 
+/** The helper of `on` cannot save the end of a grant until the answer is called. */
+function cannotEndGrants(on: Computer): () => void {
+  const helper = on.mms.netEngine.currentHelper()!
+  const request = helper.request.bind(helper)
+  let failing = true
+  vi.spyOn(helper, 'request').mockImplementation(async (op, fields, options) => {
+    if (failing && (op === 'grant.remove' || op === 'grant.revoke_local')) throw new NetError('internal', 'journal_failed')
+    return request(op, fields, options)
+  })
+  return () => {
+    failing = false
+  }
+}
+
 describe('Remove and Stop finish whatever happens', () => {
   const fabric = fabricOf()
+  // As the helper: a device let in again gets a new grant, never the old one.
+  fabric.network.strict = true
   afterAll(() => fabric.close(), 60_000)
 
   it('retries a Remove the helper could not save, with nothing pressed again', async () => {
@@ -122,5 +139,48 @@ describe('Remove and Stop finish whatever happens', () => {
     await eventually(() => expect(['removed', undefined]).toContain(stored(owner, old.localId)?.state))
     await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
     expect(owner.mms.netEngine.status().devices).toHaveLength(0)
+  }, 60_000)
+
+  it('paired again before it heard of a Remove, keeps what the new pairing approved and stays connected', async () => {
+    const owner = await computer(fabric, 'since-owner'),
+      caller = await computer(fabric, 'since-caller')
+    const { ownerOnCaller } = await fabric.pair(owner, caller)
+    // The old pairing's grant cannot go yet, so its end comes after the new pairing is up.
+    const save = cannotEndGrants(caller)
+    fabric.decide = (row) => (row.from === owner.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
+    await owner.dispatch('netEngine.remove', { node: owner.mms.netEngine.status().devices[0]!.node }, true)
+    const again = await fabric.pair(owner, caller, { back: false })
+    fabric.decide = undefined
+    expect(again.ownerOnCaller).not.toBe(ownerOnCaller)
+    expect(stored(caller, ownerOnCaller)?.state).toBe('replaced')
+    const approved = () => fabric.network.knownFor(caller.endpoint, owner.endpoint).approved
+    approved().add('tcp://100.101.9.1:47100')
+    save()
+    await eventually(() => expect(['removed', undefined]).toContain(stored(caller, ownerOnCaller)?.state))
+    expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(false)
+    expect([...approved()]).toContain('tcp://100.101.9.1:47100')
+    expect(caller.mms.netEngine.online(again.ownerOnCaller)).toBe(true)
+    expect(device(owner, again.callerOnOwner)?.state).toBe('connected')
+  }, 60_000)
+
+  it('does not take the end of the old grant for the end of the pairing made since', async () => {
+    const owner = await computer(fabric, 'word-owner'),
+      caller = await computer(fabric, 'word-caller')
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
+    const save = cannotEndGrants(owner)
+    await caller.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
+    await eventually(() => expect(stored(owner, callerOnOwner)?.state).toBe('removing'))
+    // The caller only uses the owner this time: the owner's row is let in under the new grant, with the old one to end.
+    const again = await fabric.pair(owner, caller, { back: false })
+    expect(stored(owner, again.callerOnOwner)?.revoking).toBeTruthy()
+    const heard = vi.spyOn(caller.mms.netEngine.access(), 'receive')
+    owner.mms.netEngine.access().refresh()
+    await sleep(500)
+    save()
+    await eventually(() => expect(stored(owner, again.callerOnOwner)?.revoking).toBeUndefined())
+    expect(heard.mock.calls.filter(([, header]) => header.t === 'access.state' && !header.granted)).toEqual([])
+    expect(device(caller, again.ownerOnCaller)?.state).toBe('connected')
+    expect(device(owner, again.callerOnOwner)?.state).toBe('connected')
+    expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
   }, 60_000)
 })
