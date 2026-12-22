@@ -1,0 +1,54 @@
+/** A thread that keeps no words (`Thread.unwritten`): what is said on it is in no file, while it runs and after a restart. */
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { ProjectManager } from '../src/mms/data/ProjectManager'
+import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
+import type { ChatMessage, ThreadData } from '../src/shared/types'
+
+const WORD = 'canary-word'
+let home: string
+let store: ThreadDataStore
+const open = () => new ThreadDataStore(new ProjectManager(home), home)
+beforeEach(() => { home = realpathSync(mkdtempSync(join(tmpdir(), 'thread-unwritten-'))); store = open() })
+afterEach(async () => { await store.closeSearchIndex(); store.closeThreadStorage(); rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }) })
+
+const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => { const path = join(dir, name); return statSync(path).isDirectory() ? files(path) : [path] })
+const onDisk = () => files(home).filter((path) => readFileSync(path).includes(WORD))
+const at = '2026-12-23T00:00:00.000Z'
+const said = (n: number, more: Partial<ChatMessage> = {}) => ({ id: `m${n}`, role: n % 2 ? 'user' : 'assistant', content: `${WORD} ${n}`, timestamp: at, turnId: 'run-1', ...more }) as ChatMessage
+const talk = () => [said(1), said(2, { kind: 'tool_call', toolCall: { toolName: 'web_search', input: { query: WORD }, response: `${WORD} `.repeat(20_000) } } as never), said(3, { hidden: true }), said(4)]
+const save = (id: string, messages: ChatMessage[], more: Partial<ThreadData> = {}) => store.mutateThreadData(id, () => ({ messages, tasks: [{ id: 't', title: WORD }] as never, ...more }))
+
+it('keeps that a message was there, whose and when, and never what it was', async () => {
+  const thread = store.ensureExecutionThread('quiet', 'Quiet', undefined, undefined, { unwritten: true })
+  const messages = talk()
+  save(thread.id, messages)
+  save(thread.id, [...messages, said(5)])
+  await store.mutateThreadDataInBackground(thread.id, () => ({ messages: [...messages, said(5), said(6)] }))
+  await store.flushSearchIndex()
+  expect(onDisk()).toEqual([])
+  expect((await store.searchThreadsAsync(WORD)).filter((hit) => hit.threadId === thread.id)).toEqual([])
+  await store.closeSearchIndex()
+  store.closeThreadStorage()
+  expect(onDisk()).toEqual([])
+  store = open()
+  const kept = store.loadThreadData(thread.id)
+  expect(kept.messages).toEqual([1, 2, 3, 4, 5, 6].map((n) => ({ id: `m${n}`, role: n % 2 ? 'user' : 'assistant', content: '', timestamp: at, turnId: 'run-1', ...(n === 3 ? { hidden: true } : {}) })))
+  expect(kept.tasks).toEqual([])
+  // Still so for the thread a restart opened.
+  save(thread.id, [...kept.messages, said(7)])
+  expect(onDisk()).toEqual([])
+})
+
+it('leaves every other thread as it was', async () => {
+  store.ensureExecutionThread('quiet', 'Quiet', undefined, undefined, { unwritten: true })
+  const other = store.ensureExecutionThread('other', 'Other')
+  save(other.id, talk())
+  expect(onDisk()).not.toEqual([])
+  await store.closeSearchIndex()
+  store.closeThreadStorage()
+  store = open()
+  expect(store.loadThreadData(other.id).messages.map((m) => m.content)).toEqual(talk().map((m) => m.content))
+})
