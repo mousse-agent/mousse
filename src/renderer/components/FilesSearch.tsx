@@ -315,6 +315,8 @@ export interface FilesSearchOpenRequest {
 }
 
 export interface UseFilesSearchOptions {
+  /** Whether the panel is on screen. While it is not, nothing is followed or searched. */
+  showing: boolean
   open: boolean
   openRequest: FilesSearchOpenRequest
   /** The thread and project searched; a change drops the rows of the old one. */
@@ -344,7 +346,7 @@ export interface FilesSearchController {
 
 /** File names are searched as you type (after a short pause); text in files when Enter is pressed. */
 export function useFilesSearch(options: UseFilesSearchOptions): FilesSearchController {
-  const { open, openRequest, projectId, threadId, browseRoot, listRoot, indexRoot } = options
+  const { showing, open, openRequest, projectId, threadId, browseRoot, listRoot, indexRoot } = options
   // Rows belong to the thread and to the folder searched: another folder drops them.
   const scopeKey = `${options.scopeKey}|${browseRoot}`
   const [state, dispatch] = useReducer(filesSearchReducer, undefined, () => createFilesSearchState(openRequest.mode, scopeKey))
@@ -447,21 +449,27 @@ export function useFilesSearch(options: UseFilesSearchOptions): FilesSearchContr
     dispatch({ type: 'scope-changed', scopeKey })
   }, [scopeKey])
 
-  // File names are searched as you type, after a short pause; an empty field shows the tree instead.
+  // File names are searched as you type, after a short pause, and again when the panel is back on screen; an empty
+  // field shows the tree instead.
   useEffect(() => {
-    if (!open || state.mode !== 'files' || state.scopeKey !== scopeKey || !state.query.trim()) {
+    if (!showing || !open || state.mode !== 'files' || state.scopeKey !== scopeKey || !state.query.trim()) {
       walk.current?.abort()
       return
     }
     const timer = window.setTimeout(() => void run(stateRef.current), FILES_DEBOUNCE_MS)
     // A changed query stops the walk for the old one at once.
     return () => { window.clearTimeout(timer); walk.current?.abort() }
-  }, [open, state.mode, state.query, state.scopeKey, scopeKey, projectId, threadId, listRoot, indexRoot, run])
+  }, [showing, open, state.mode, state.query, state.scopeKey, scopeKey, projectId, threadId, listRoot, indexRoot, run])
+
+  // The index a text search waits for may have been built while the panel was hidden.
+  useEffect(() => {
+    if (showing && stateRef.current.mode === 'text' && stateRef.current.status === 'indexing') void run(stateRef.current)
+  }, [showing, run])
 
   // The rows follow the files, and an answer from an index still being built is replaced once it is ready. A text
   // search, which reads every file, is only made again for that.
   const indexed = Boolean(indexRoot && browseRoot && pathInside(browseRoot, indexRoot) !== null)
-  useFilesChanged(open && indexed && state.query.trim() ? searchedFolders(threadId, projectId) : null, (changed) => {
+  useFilesChanged(showing && open && indexed && state.query.trim() ? searchedFolders(threadId, projectId) : null, (changed) => {
     const { mode, status } = stateRef.current
     if (mode === 'text' ? status === 'indexing' && changed.has('search') : changed.has('search') || changed.has('files')) void run(stateRef.current)
   })

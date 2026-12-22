@@ -137,11 +137,11 @@ it('leaves nothing watched when a view closes before its folder is watched', asy
   expect(liveFileWatchers()).toBe(0)
 })
 
-it('watches only HEAD for a card that shows a branch, in a worktree too', async () => {
+it('watches only HEAD, and the checkout being replaced, for a card that shows a branch, in a worktree too', async () => {
   folders.t = join(dir, 'tree')
   git(repo, 'worktree', 'add', '-q', '-b', 'card', folders.t)
   await followed.follow('window', [{ threadId: 't' }])
-  expect(liveFileWatchers()).toBe(1)
+  expect(liveFileWatchers()).toBe(2)
   expect(await heardOf(() => { write(join(folders.t!, 'a.ts')); git(folders.t!, 'add', '.') })).toEqual([])
   expect(await toldBy(() => git(folders.t!, 'checkout', '-q', '--detach'))).toEqual(['t: git'])
 })
@@ -208,6 +208,20 @@ it('hears nothing of a large install in an ignored folder where one watch covers
   }
 })
 
+it('hears of nested files where one watch covers the whole tree, also after only the top folder was on screen', async () => {
+  const platform = process.platform
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  try {
+    const list = { root: repo, paths: ['.'] }
+    await followed.follow('window', [list])
+    await followed.follow('window', [list, { projectId: 'p', files: true }])
+    await pause(QUIET)
+    expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'y\n'))).toEqual(['p: files'])
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform })
+  }
+})
+
 it('looks again for a folder that could not be found at first when it is named again', async () => {
   delete folders.p
   await followed.follow('window', [{ projectId: 'p', files: true }])
@@ -235,14 +249,15 @@ it('follows a folder a rule ignores from the moment a file in it is tracked', as
   expect(await toldBy(() => write(join(repo, 'dist/config.json'), 'y\n'))).toEqual(['p: files'])
 })
 
-it('follows the checkout that is at the path now once a window looks again', async () => {
-  folders.t = join(dir, 'again/tree')
-  mkdirSync(join(dir, 'again'))
-  git(dir, 'clone', '-q', repo, folders.t)
+it('hears that another checkout took the place of one whose branch alone is followed, and follows that one', async () => {
+  folders.t = join(dir, 'tree')
+  for (const name of ['tree', 'other']) git(dir, 'clone', '-q', repo, join(dir, name))
+  git(join(dir, 'other'), 'checkout', '-qb', 'another')
   await followed.follow('window', [{ threadId: 't' }])
-  renameSync(folders.t, join(dir, 'again/aside'))
-  git(dir, 'clone', '-q', repo, folders.t)
-  await followed.follow('window', [{ threadId: 't' }], { again: true })
+  expect(await toldBy(() => {
+    renameSync(folders.t!, join(dir, 'aside'))
+    renameSync(join(dir, 'other'), folders.t!)
+  })).toEqual(['t: git'])
   expect(await toldBy(() => git(folders.t!, 'checkout', '-qb', 'new'))).toEqual(['t: git'])
 })
 
@@ -266,15 +281,13 @@ it.runIf(process.platform === 'linux')('covers every folder again when a burst i
   mkdirSync(quiet)
   git(quiet, 'init', '-q')
   folders.q = quiet
-  mkdirSync(join(repo, 'many'))
+  // As if the system's queue were this small: a burst that fills half of it may have pushed out anyone's events.
+  FOLDER_WATCH.queuedMax = 200
   await followed.follow('window', [{ projectId: 'p', files: true }, { projectId: 'q', files: true }])
-  await toldBy(() => {
-    // More than the queue holds, before the service gets to read it: the system drops the folder made last.
-    for (let n = 0; n < 17_000; n++) writeFileSync(join(repo, `many/${n}`), '')
-    mkdirSync(join(quiet, 'late'))
-  })
-  expect(await toldBy(() => write(join(quiet, 'late/file.ts')))).toEqual(['q: files'])
-}, 30_000)
+  const burst = (files: number) => () => { for (let n = 0; n < files; n++) writeFileSync(join(repo, `src/${n}`), '') }
+  expect(await toldBy(burst(10))).toEqual(['p: files'])
+  expect(await toldBy(burst(150))).toContain('q: files+git')
+})
 
 it.runIf(process.platform === 'linux')('reads again on a timer when a checkout has too many folders to watch', async () => {
   FOLDER_WATCH.pollMs = 100
@@ -312,4 +325,16 @@ it('says when a newer file index replaced the one a search answered from', async
   expect(await toldBy(() => void index.get(repo).then(({ snapshot }) => { stale = snapshot!.files }))).toEqual(['p: search'])
   expect(stale).not.toContain('src/found.ts')
   expect((await index.get(repo)).snapshot!.files).toContain('src/found.ts')
+})
+
+it('has the file index built again for what changed while nobody followed', async () => {
+  const index = getWorkspaceIndexRegistry()
+  await index.getComplete(repo, { deadline: Date.now() + 5_000 })
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  await followed.follow('window', [])
+  await index.getComplete(repo, { deadline: Date.now() + 5_000 })
+  write(join(repo, 'src/meanwhile.ts'))
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  expect(await toldBy(() => void index.get(repo))).toEqual(['p: search'])
+  expect((await index.get(repo)).snapshot!.files).toContain('src/meanwhile.ts')
 })

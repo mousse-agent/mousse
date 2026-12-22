@@ -21,14 +21,11 @@ export interface FolderFollower {
 }
 
 /** A burst is told once it was quiet this long, or lasted `longestMs`. At most `foldersMax` folders are watched one by one. */
-export const FOLDER_WATCH = { quietMs: 100, longestMs: 1_000, pollMs: 5_000, foldersMax: 10_000 }
+export const FOLDER_WATCH = { quietMs: 100, longestMs: 1_000, pollMs: 5_000, foldersMax: 10_000, queuedMax: Infinity }
 /** Linux file systems that do not tell this computer what another one changed: NFS, SMB, 9P (WSL drives), FUSE. */
 const REMOTE_FILE_SYSTEMS = new Set([0x6969, 0x517b, 0xff534d42, 0xfe534d42, 0x01021997, 0x65735546])
 /** What a checkout's own Git folder holds that a view shows. Locks, `FETCH_HEAD` and Mousse's own files are not. */
 const GIT_FILES = new Set<string>(['HEAD', 'index', 'packed-refs', 'config', ...IN_PROGRESS_GIT_MARKERS])
-
-/** The watch is not possible or too large: the folder is read again on a timer instead. */
-class CannotWatch extends Error {}
 
 /** What Linux allows, or no limit where there is none. */
 const inotifyLimit = (name: string): Promise<number> => readFile(`/proc/sys/fs/inotify/${name}`, 'utf8').then(Number, () => Infinity)
@@ -43,7 +40,8 @@ const isFolder = (path: string): Promise<string | undefined> =>
  * not ignore gets its own (`node_modules` never does). `cover` alone decides what is watched, from what is on disk now.
  *
  * The one fallback, for a checkout with too many folders, a system out of watches or that refuses one, and a network
- * drive: followers are told to read again every `pollMs`. A folder that is not there is looked for as often.
+ * drive: followers are told to read again every `pollMs`. A folder that is not there is looked for as often. A followed
+ * folder that is a link, and is pointed elsewhere while it shows, is only looked up again when the window gets focus.
  */
 class FolderWatch {
   /** Each follower, the paths it named, and those with what their links name now. */
@@ -52,7 +50,7 @@ class FolderWatch {
   private head: Extract<FolderHead, { repo: true }> | undefined
   /** The top of the checkout, or the folder itself outside a repository. */
   private top: string
-  private readonly watches = new Map<string, { id: string; watcher: FSWatcher }>()
+  private readonly watches = new Map<string, { id: string; recursive: boolean; watcher: FSWatcher }>()
   /** The folders the cover that runs now needs. */
   private needed: Set<string> | undefined
   /** Which folder `top` is, and which its Git folder is. */
@@ -124,17 +122,18 @@ class FolderWatch {
     return state !== 'watching' || before !== this.id
   }
 
+  /** Throws when the folder cannot be watched or is too large: it is read again on a timer instead. */
   private async openNeeded(needed: Set<string>): Promise<'watching' | 'missing'> {
     const most = Math.min(FOLDER_WATCH.foldersMax, await inotifyLimit('max_user_watches') / 4)
-    queued = await inotifyLimit('max_queued_events')
-    const answers = await waitForFolderAccess([this.folder], { whenNotAnswering: 'fail' }).then(() => true, () => false)
-    if (!answers || !await isFolder(this.folder)) return 'missing'
-    if (await isRemote(this.folder)) throw new CannotWatch()
+    queued = Math.min(FOLDER_WATCH.queuedMax, await inotifyLimit('max_queued_events'))
+    if (!await waitForFolderAccess([this.folder], { whenNotAnswering: 'fail' }).then(() => isFolder(this.folder), () => false)) return 'missing'
+    const remote = process.platform === 'win32' ? this.folder.startsWith('\\\\') : process.platform === 'linux' && REMOTE_FILE_SYSTEMS.has((await statfs(this.folder)).type)
+    if (remote) throw new Error('Not to be watched')
     const files = this.wants('files')
     const repository = files || this.wants('branch')
     const head = repository ? await readFolderHead(this.folder) : { repo: false as const }
     // A layout only Git itself can read (`gitHead`).
-    if (!head) throw new CannotWatch()
+    if (!head) throw new Error('Not to be watched')
     this.head = head.repo ? head : undefined
     this.top = head.repo ? head.top : this.folder
     this.id = `${await isFolder(this.top)} ${head.repo && await isFolder(head.gitDir)}`
@@ -144,12 +143,13 @@ class FolderWatch {
       if (needed.has(folder) || whole.some((root) => isInsidePath(folder, root))) return
       const id = await isFolder(folder)
       if (!id || this.needed !== needed) return
-      if (needed.add(folder).size > most) throw new CannotWatch()
+      if (needed.add(folder).size > most) throw new Error('Not to be watched')
       if (recursive) whole.push(folder)
-      if (this.watches.get(folder)?.id === id) return
+      const known = this.watches.get(folder)
+      if (known?.id === id && known.recursive === recursive) return
       this.drop(folder)
       try {
-        this.watches.set(folder, { id, watcher: this.watch(folder, recursive) })
+        this.watches.set(folder, { id, recursive, watcher: this.watch(folder, recursive) })
         this.opened = true
       } catch (error) {
         // One below that went, or that this user may not read, is left out.
@@ -178,12 +178,13 @@ class FolderWatch {
         return folders.filter((folder) => !ignored.has(folder))
       })
     }
-    if (this.head) {
-      await open(this.head.gitDir)
-      if (files) await open(this.head.commonDir)
-      if (files) await openBelow(join(this.head.commonDir, 'refs'), async (folders) => folders.filter((folder) => this.isShownRef(folder)))
-    // No repository yet: `git init` makes `.git` in the folder.
-    } else if (repository) await open(this.top)
+    // Also for the branch alone: `git init` makes `.git` in there, and another checkout can take its place.
+    if (repository) await open(this.top)
+    if (this.head) await open(this.head.gitDir)
+    if (this.head && files) {
+      await open(this.head.commonDir)
+      await openBelow(join(this.head.commonDir, 'refs'), async (folders) => folders.filter((folder) => this.isShownRef(folder)))
+    }
     for (const each of this.followers.values()) {
       const shown = new Set(each.paths)
       for (const path of each.paths) shown.add(await physicalPath(path).catch(() => path))
@@ -304,11 +305,6 @@ class FolderWatch {
       if (what.length) follower.changed(what)
     }
   }
-}
-
-async function isRemote(folder: string): Promise<boolean> {
-  if (process.platform === 'win32') return folder.startsWith('\\\\')
-  return process.platform === 'linux' && REMOTE_FILE_SYSTEMS.has((await statfs(folder)).type)
 }
 
 /** Every folder watched in this service, by its real path: threads, windows and profiles on one folder share a watch. */

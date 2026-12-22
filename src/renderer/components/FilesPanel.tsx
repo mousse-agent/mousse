@@ -576,7 +576,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   }, [activeThreadId])
   // Search looks in the folder the path bar shows: through the project's index when that folder is in it, else by walking it.
   const search = useFilesSearch({
-    open: searchOpen, openRequest: searchRequest, scopeKey: scope, projectId, threadId: activeThreadId,
+    showing, open: searchOpen, openRequest: searchRequest, scopeKey: scope, projectId, threadId: activeThreadId,
     browseRoot, listRoot, indexRoot: projectId && filesRoot ? filesRoot : null
   })
   const searchRoot = search.state.meta?.root || filesRoot
@@ -698,6 +698,10 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   rereadRef.current = reread
   // A tab that comes on screen: a preview, and a file of another computer, is only read again while it shows.
   useEffect(() => {
+    if (!showing) {
+      for (const timer of rereads.current.values()) clearTimeout(timer)
+      rereads.current.clear()
+    }
     if (showing && selectedPath && !filesRef.current[fileKey(selectedPath)]?.loading) rereadRef.current([selectedPath])
   }, [fileKey, selectedPath, showing])
   // A save that had no answer changes nothing more on disk to be told of, so the disk is asked until it settles that save.

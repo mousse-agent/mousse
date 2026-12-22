@@ -91,6 +91,8 @@ export class FollowedFolders extends EventEmitter {
         }
       })
       if (one.started !== started) return release()
+      // Built while nobody followed, an index may miss what changed since.
+      if (followed.files) getWorkspaceIndexRegistry().invalidate(place.folder)
       one.release?.()
       Object.assign(one, { place, release })
     }

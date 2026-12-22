@@ -680,6 +680,49 @@ describe('an open file that something else changed', () => {
     await later()
     expect(reads).toHaveLength(3)
   })
+
+  it('follows nothing and reads nothing while the panel is hidden, an open search included, and searches again once it shows', async () => {
+    const threadId = 'hidden-panel'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ ...filesOpen, profileReady: true, activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
+    const follow = vi.fn(async (_folders: unknown[], _again?: boolean) => undefined)
+    const search = vi.fn(async () => ({ root: '/repo', source: null, results: [], indexed: 1, indexedAt: 1, truncated: false, indexing: false, complete: true }))
+    Object.assign(window.mousse.fs, { follow, search })
+    const show = (showing: boolean) => act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel, { showing }))))
+    const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)) })
+    await show(true)
+    await act(async () => tree().click())
+    await act(async () => host.querySelector<HTMLButtonElement>('.main-view-tab-select[title="Files"]')!.click())
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Search files"]')!.click())
+    await act(async () => {
+      const input = host.querySelector<HTMLInputElement>('.files-header-search input')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'notes')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await wait(500)
+    expect(search).toHaveBeenCalled()
+    expect(follow.mock.lastCall![0]).toContainEqual({ threadId, files: true })
+
+    // Changed twice while it is read, so it is to be read once more; but the panel is hidden before that.
+    const reads: Array<() => void> = []
+    window.mousse.fs.readFile = () => new Promise((done) => { reads.push(() => done(text('hello'))) })
+    await act(async () => filesChanged?.({ root: '/repo', changed: ['files'] }))
+    await act(async () => filesChanged?.({ root: '/repo', changed: ['files'] }))
+    expect(reads).toHaveLength(1)
+    search.mockClear()
+    await show(false)
+    await act(async () => reads[0]!())
+    await wait(500)
+    expect(reads).toHaveLength(1)
+    expect(follow.mock.lastCall![0]).toEqual([])
+
+    await act(async () => filesChanged?.({ threadId, changed: ['files', 'search'] }))
+    await wait(300)
+    expect(search).not.toHaveBeenCalled()
+    await show(true)
+    await wait(500)
+    expect(search).toHaveBeenCalled()
+  })
 })
 
 describe('the folder the Files tree shows', () => {
