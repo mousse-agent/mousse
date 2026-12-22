@@ -136,7 +136,13 @@ export class ProfileHost {
     this.live.set(record.id, services)
     // Creation and restore publish the active record before startup has finished.
     if (this.daemonReady && services !== this.defaultServices) {
-      await services.start()
+      try {
+        await services.start()
+      } catch (error) {
+        // Let go of, so the next open tries again. A profile that is already closing is left to that.
+        await this.disposeProfile(record.id).catch(() => undefined)
+        throw error
+      }
       this.assertAvailable(record.id)
     }
     return services

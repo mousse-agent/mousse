@@ -18,7 +18,6 @@ import { ProfileHost } from './profiles/ProfileHost'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
 import { refuseOldProfile } from './run/db/ProfileDatabase'
-import { RunStoreError, isProfileRefused } from './run/db/RunStoreError'
 import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
@@ -175,13 +174,9 @@ export class MousseMainService extends MmsProfileServices {
         const services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
         await startupPhase(`profile.${record.id.slice(0, 8)}.start`, () => services.start())
       } catch (error) {
-        // Its data is too old or did not open: the others start, and opening it says why.
-        if (isProfileRefused(error)) console.warn(error.message)
-        else if (error instanceof RunStoreError && error.code === 'storage_corrupt') {
-          // After a clean stop the open skips the integrity check, so damage shows only now. The next open checks and refuses.
-          console.warn(`Mousse closed the profile ${record.id} again: ${error.message}`)
-          await host.disposeProfile(record.id)
-        } else throw error
+        // Whatever stopped it stops only it: it is closed again, the others start, and opening it tries again.
+        console.warn(`Profile ${record.id} did not start: ${error instanceof Error ? error.message : String(error)}`)
+        await host.disposeProfile(record.id).catch((failed) => console.warn(`Profile ${record.id} did not close`, failed))
       }
     }
   }

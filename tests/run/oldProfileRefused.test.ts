@@ -208,7 +208,7 @@ function damagePage(path: string, table: string): () => void {
   return () => rmSync(join(path, '..'), { recursive: true })
 }
 
-/** What keeps run.db from opening though its version reads fine; each returns what ends it. */
+/** What keeps a profile from opening or starting though its version reads fine; each returns what ends it. */
 const CANNOT_OPEN = [
   {
     why: 'another process holds it locked',
@@ -216,6 +216,17 @@ const CANNOT_OPEN = [
     stop: (path: string) => {
       const holder = new DatabaseSync(path)
       holder.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE')
+      return () => holder.close()
+    }
+  },
+  {
+    why: 'another connection holds the write lock, which only the start runs into',
+    code: 'handler_error',
+    told: 'Something went wrong',
+    reason: 'database is locked',
+    stop: (path: string) => {
+      const holder = new DatabaseSync(path)
+      holder.exec('BEGIN IMMEDIATE')
       return () => holder.close()
     }
   },
@@ -230,7 +241,10 @@ const CANNOT_OPEN = [
   }
 ]
 
-it.each(CANNOT_OPEN)('run.db does not open because $why: the service and the other profiles run, this one is listed and says why, and it opens afterwards', async ({ reason, stop }) => {
+it.each(CANNOT_OPEN)('$why: the service and the other profiles run, this one is listed with its reason in the log, and it opens afterwards', async ({ code = 'storage_unreadable', reason, told = reason, stop }) => {
+  // A lock is waited for 5 s; here 200 ms.
+  const exec = DatabaseSync.prototype.exec
+  vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql) { exec.call(this, sql.replace('busy_timeout=5000', 'busy_timeout=200')) })
   const first = await create()
   const manager = first.getInstallationHost()!.manager
   const held = manager.create({ displayName: 'Held', slug: 'held' })
@@ -251,18 +265,17 @@ it.each(CANNOT_OPEN)('run.db does not open because $why: the service and the oth
     await main.start()
     connection = await connect(main)
     const host = main.getInstallationHost()!
+    host.startAfterReadyWork()
     expect(main.threads.createThread('Works').name).toBe('Works')
     expect(host.getLive(other.id)).toBeDefined()
     expect(host.getLive(held.id)).toBeUndefined()
-    const says = expect.stringMatching(new RegExp(`could not open .*run\\.db: .*${reason}`))
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(reason))
     const { profiles } = await connection.client.request<{ profiles: Array<{ id: string; status: string }> }>('profiles.list')
     expect(profiles).toContainEqual(expect.objectContaining({ id: held.id, status: 'active' }))
-    await expect(connection.client.request('profiles.bind', { profile: held.id })).rejects.toMatchObject({ code: 'storage_unreadable', message: says })
+    await expect(connection.client.request('profiles.bind', { profile: held.id })).rejects.toMatchObject({ code, message: expect.stringContaining(told) })
 
     end()
     const services = await main.getProfileServices(held.id)
-    await services.start()
     expect(services.threads.createThread('Back').name).toBe('Back')
   } finally {
     await connection?.close()
