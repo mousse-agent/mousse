@@ -262,6 +262,9 @@ export type EnginePeerChange = Partial<
   proofRefused?: ProofRefused | null
 }
 
+/** What a row says of a use that ended, or was never finished ending, once this computer uses the device again. */
+export const USED_AGAIN = { stoppedUsing: null, outEnded: null, forgetting: null, notAccepted: null } as const
+
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
   endpoint: 'endpoint',
   fingerprint: 'fingerprint',
@@ -927,6 +930,26 @@ export class DeviceRegistry {
           (!!row.endpoint && other.endpoint === row.endpoint) ||
           (!!computer && other.state === 'key_replaced' && this.computerColumn(other.localId) === computer))
     )
+  }
+
+  /**
+   * Two rows of one device become one, in one write: `into` takes `change` (and `addresses`, and the computer the
+   * others proved when it has none), and the others end, with what this profile kept for each.
+   */
+  absorb(
+    others: readonly NodeId[],
+    into: NodeId,
+    change: EnginePeerChange,
+    addresses?: string[]
+  ): EnginePeerRow | undefined {
+    this.db.transaction(() => {
+      const proven = this.computerColumn(into) ?? others.map((node) => this.computerColumn(node)).find(Boolean)
+      for (const other of others) this.prune(other)
+      if (proven) this.db.database.prepare('UPDATE net_engine_peers SET computer=? WHERE local_id=?').run(proven, into)
+      this.update(into, change)
+      if (addresses) this.setAddresses(into, addresses)
+    })
+    return this.get(into)
   }
 
   /** Marks pairings as being removed, all in one write: from here none of them serves, and a start finishes each. */
