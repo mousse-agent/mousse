@@ -215,7 +215,7 @@
 /* The person pressed the picture without control: Take control is ringed for a moment. */
 .remote-browser-btn.is-calling {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
-  animation: remote-browser-call 1.4s ease-out infinite;
+  animation: remote-browser-call 1.4s steps(21, jump-none) infinite;
 }
 
 @keyframes remote-browser-call {
