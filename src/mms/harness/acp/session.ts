@@ -679,6 +679,8 @@ export interface AcpChatInput {
    * history in its first prompt, as Codex starts a new thread.
    */
   bot?: true
+  /** Nothing of the turn may stay on disk (`TurnInput.unwritten`). */
+  unwritten?: true
   /** The bot's authority (`AdapterHost.bot`): it answers the turn's permission and file requests (`botApprovals.ts`). */
   botAuthority?: Pick<BotAuthority, 'check' | 'sandbox'>
   /** True when the thread is a delegated child (`TurnInput.child`): shorter idle grace and evicted first under cap pressure. */
