@@ -1,4 +1,5 @@
 import { computerIdOf } from '../identity/computer'
+import type { StatementSync } from 'node:sqlite'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId, type StreamId } from '../../shared/net'
 import type { NetDatabase } from '../net/store/database'
@@ -439,10 +440,11 @@ export class DeviceRegistry {
     return saved
   }
 
+  /** Asked several times for every call and every batch of a live view, so it is prepared once. */
+  private byLocalId?: StatementSync
   get(localId: NodeId): EnginePeerRow | undefined {
-    const row = this.db.database
-      .prepare('SELECT * FROM net_engine_peers WHERE local_id=?')
-      .get(localId)
+    this.byLocalId ??= this.db.database.prepare('SELECT * FROM net_engine_peers WHERE local_id=?')
+    const row = this.byLocalId.get(localId)
     return row ? toRow(row) : undefined
   }
 

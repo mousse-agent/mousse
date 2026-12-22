@@ -1,3 +1,4 @@
+import type { StatementSync } from 'node:sqlite'
 import { NetError, isId } from '../../../shared/net'
 import type { NodeId } from '../../../shared/net'
 import { isPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
@@ -113,10 +114,11 @@ export class SqliteNodePolicy {
       this.blocked.add(String(row.node))
   }
 
+  /** Asked for every call and every batch of a live view, so it is prepared once. */
+  private byNode?: StatementSync
   get(node: NodeId): NodePolicy {
-    const row = this.db.database
-      .prepare(`SELECT ${COLUMNS} FROM net_node_policy WHERE node=?`)
-      .get(node) as Row | undefined
+    this.byNode ??= this.db.database.prepare(`SELECT ${COLUMNS} FROM net_node_policy WHERE node=?`)
+    const row = this.byNode.get(node) as Row | undefined
     return row ? this.read(row) : this.defaults(node)
   }
   /** Read on every Bridge call and record push; answered from memory. */

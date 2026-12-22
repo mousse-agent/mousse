@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { accessPresetOf } from '../../../shared/net/accessPresets'
-import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { otherComputersSee } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
 import { NetError, isBlobId, isId, type BlobId, type NodeId } from '../../../shared/net'
@@ -1014,7 +1013,7 @@ export class OwnerRoutes {
   private sharedThread(threadId: string): boolean {
     const { threads } = this.options.services
     const thread = threads.getThread(threadId)
-    return Boolean(thread) && !thread!.botOwned && !isLocalOnlyThread(thread!, threads.listAllThreads()) && otherComputersSee(threads)(threadId, thread)
+    return Boolean(thread) && otherComputersSee(threads)(threadId, thread)
   }
 
   /** Whether another of the user's computers may reach `threadId` here (`sharedThread`). */
