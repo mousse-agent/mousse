@@ -2745,7 +2745,8 @@ export class NetEngineService implements EngineDirectoryPort {
       copyAccess: (from, to) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
         const current = peers.get(to)
-        if (saved)
+        // A pairing blocked here keeps its settings with its block; only its own switch changes them.
+        if (saved && !rt.policy.saved(to).blocked)
           rt.policy.set(to, {
             work: saved.work,
             terminal: saved.terminal,
@@ -2753,7 +2754,7 @@ export class NetEngineService implements EngineDirectoryPort {
             maxPermissionMode: saved.maxPermissionMode,
             agentReach: saved.agentReach,
             bots: current?.botsPicked ? rt.policy.saved(to).bots : saved.bots,
-            // Blocked on either, the one pairing left is.
+            // Blocked while it waited: the pairing it joins is, with those settings.
             ...(saved.blocked ? { blocked: true } : {})
           })
       },

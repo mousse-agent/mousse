@@ -229,6 +229,27 @@ describe('access under a Plus account grant', () => {
     expect(rt.policy.get(third)).toMatchObject({ ...accessPreset('work').fields, blocked: false })
   }, 120_000)
 
+  it.each(['pairing', 'account'] as const)('two pairings of one device merged while its %s one is blocked: it stays blocked, with that one\'s settings', async (blocked) => {
+    const { owner, phone } = await letInAgain(`merge-${blocked}`, blocked === 'pairing' ? 9311 : 9312)
+    const { policy } = owner.mms.net.runtime()
+    const { peers } = (owner.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started
+    const { port } = (owner.mms.netEngine as unknown as { plus: { account: { port: AccountPort } } }).plus.account
+    const custom = { ...accessPreset('work').fields, terminal: true, agentReach: 'all' as const, bots: 'full' as const }
+    const node = rowFor(owner, phone)!.localId
+    // The level the account's Allow on another computer left for it, under the id reserved until the merge.
+    port.saveLevel(phone.endpoint, { ...accessPreset('full').fields }, true)
+    const reserved = peers.reserved(accountReservation(phone.endpoint))!
+    policy.set(blocked === 'pairing' ? node : reserved, { ...custom, blocked: true })
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(owner, phone)!.grant).toBe(blocked === 'pairing' ? '9311' : '9312'))
+    expect(rowFor(owner, phone)!.localId).toBe(node)
+    expect(policy.isBlocked(node)).toBe(true)
+    expect(policy.saved(node)).toMatchObject({ ...custom, blocked: true })
+    expect(policy.get(node)).toMatchObject({ work: false, terminal: false, bots: 'off', agentReach: 'none' })
+    await owner.dispatch('bridge.policy', { node, blocked: false }, true)
+    expect(policy.get(node)).toMatchObject({ ...custom, blocked: false })
+  }, 120_000)
+
   it('serves a connection after the account projects its explicit grant', async () => {
     const { owner, phone, ownerOnCaller } = await letInAgain('next-conn', 9301)
     const release = owner.fake!.hold('grants.list')
