@@ -295,7 +295,8 @@ describe('thread.db maintenance lane and quiesce', () => {
       client.quiesce(dir)
       // Quiesce gave up waiting: the request is marked so a worker that has not reached the database drops it.
       expect(Atomics.load(held, 0)).toBe(4)
-      rmSync(dir, { recursive: true, force: true })
+      // Moved, not removed: the disk could give the new database the removed one's number (its inode).
+      renameSync(dir, `${dir}-moved`)
       mkdirSync(dir, { recursive: true })
       new threadDbEngine.ThreadDbEngine({ idleCloseMs: 0 }).create(dir)
       const replaced = statSync(join(dir, 'thread.db'))
