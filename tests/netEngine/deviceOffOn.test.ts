@@ -23,7 +23,7 @@ describe('a device turned off and on again', () => {
     return fabric.computer(name)
   }
 
-  it('off refuses every call, across a restart; on gives back its access, every custom switch, its bots and its role', async () => {
+  it('off refuses every call, across a restart; on gives back its access, every custom switch and its bots', async () => {
     const owner = await computer('switch-owner')
     // An identity of 32 bytes, as a real one.
     const laptop = await computer('switch-laptop'.padEnd(23, '-'))
@@ -46,13 +46,11 @@ describe('a device turned off and on again', () => {
     /** The code a call is refused with, or `answered`. */
     const answer = (method: string, params?: Record<string, unknown>) =>
       call(method, params).then(() => 'answered', (error: { code?: string }) => String(error.code))
-    const role = () => fabric.network.grantsAt(owner.endpoint).find((grant) => grant.caller === laptop.endpoint)?.role
     const bothSides = async () => ({
       stored: owner.mms.net.runtime().policy.saved(node),
       applies: owner.mms.net.runtime().policy.get(node),
       row: ((await owner.dispatch('bridge.nodes', {}, true)) as { nodes: Array<{ node: NodeId; policy: unknown }> }).nodes.find((row) => row.node === node)?.policy,
       bots: ((await owner.dispatch('bots.forDevice.get', { node }, true)) as BotsForDeviceView).bots.map((bot) => bot.on),
-      role: role(),
       there: await call('bridge.access.mine'),
       opens: await Promise.all(bots.map((botId) => answer('bridge.bot.open', { botId }))),
       threads: await answer('routed.threads.list')
@@ -60,7 +58,7 @@ describe('a device turned off and on again', () => {
     await fabric.connect(laptop, host)
     const before = await bothSides()
     expect(before).toMatchObject({
-      row: custom, bots: [false, true, false, true, false], role: 'work', threads: 'answered',
+      row: custom, bots: [false, true, false, true, false], threads: 'answered',
       there: { blocked: false, threads: true, work: true, terminal: true, editor: true, bots: 'full', maxPermissionMode: 'full', agentReach: 'launched' },
       opens: ['stream_unknown', 'answered', 'stream_unknown', 'answered', 'stream_unknown']
     })
@@ -80,7 +78,6 @@ describe('a device turned off and on again', () => {
         ['routed.editor.folder', { threadId: thread }],
         ['devices.read', {}]
       ] as const) expect(['forbidden', 'policy_denied'], method).toContain(await answer(method, params))
-      expect(role()).toBe('view')
     }
     await refusesAll()
     // Only the block is saved: the page still knows what it had.
@@ -99,9 +96,9 @@ describe('a device turned off and on again', () => {
     ;(owner.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers.update(node, { deviceKind: 'phone' })
     owner.mms.netEngine.botsPickedFor(node)
     expect(owner.mms.netEngine.phoneBotsPicked(node)).toBe(true)
-    await owner.dispatch('bridge.policy', { node, blocked: true }, true).catch(() => undefined)
+    await owner.dispatch('bridge.policy', { node, blocked: true }, true)
     expect(owner.mms.botReach!.level(node)).toBe('off')
-    await owner.dispatch('bridge.policy', { node, blocked: false }, true).catch(() => undefined)
+    await owner.dispatch('bridge.policy', { node, blocked: false }, true)
     expect(owner.mms.netEngine.phoneBotsPicked(node)).toBe(true)
     expect(owner.mms.botReach!.level(node)).toBe('use')
   }, 60_000)

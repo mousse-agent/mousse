@@ -265,7 +265,6 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
                 ),
                 note: (
                   <>
-                    {row.pending && <p className="dp-warn">Saved on {name}, not applied yet</p>}
                     {lines(prefix)}
                   </>
                 )

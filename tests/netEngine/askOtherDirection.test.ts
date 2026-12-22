@@ -15,8 +15,7 @@ const limits = vi.hoisted(() => {
     MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS: '600',
     MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS: '600',
     MOUSSE_NET_ENGINE_ACCESS_SEEN_MS: '4000',
-    MOUSSE_NET_ENGINE_ACCESS_SEEN_IDS: '8',
-    MOUSSE_NET_ENGINE_ROLE_RETRY_MS: '400'
+    MOUSSE_NET_ENGINE_ACCESS_SEEN_IDS: '8'
   }
   Object.assign(process.env, set)
   return { askMs: 2500, gapMs: 600, seenMs: 4000, seenIds: 8 }

@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings > Devices is new. It shows this computer and one device side by side: what each may do on the other, and every way they connect, which you add, turn off or test in one place.
 - Each device now shows once in Devices, however many times it was paired, and there is one Remove that ends both sides and says which computers it couldn't reach.
 - Adding a device is one page: the code to scan is already there, and a link, an address or an SSH name from the other computer goes in the same box.
+- Changing what a device may do here now applies at once, without the device dropping off and coming back.
 - What needs you in Devices, such as a device asking to connect or one to pair again, is listed at the top in plain words with its button.
 - Turn on Tailscale or a tunnel on two paired computers and they now use it by themselves. A device is no longer held to the way it was paired over, and nobody types an address.
 - When connecting to a device fails, Mousse now says what went wrong and what to do in plain words, never with an internal code.

@@ -216,7 +216,7 @@ describe('access under a Plus account grant', () => {
     }
     port.saveLevel(endpoint, { ...accessPreset('full').fields })
     const first = comes('9401')
-    await owner.mms.netEngine.setPolicy(first, { blocked: true }).catch(() => undefined)
+    await owner.mms.netEngine.setPolicy(first, { blocked: true })
     peers.prune(first)
     port.saveLevel(endpoint, { ...accessPreset('work').fields }, true)
     const second = comes('9402')

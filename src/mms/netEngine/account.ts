@@ -12,6 +12,7 @@ import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { shortDeviceId } from './pairing'
+import { grantRole, sharedRole } from './roles'
 import { DeviceRegistry } from './store'
 
 type Json = Record<string, unknown>
@@ -69,8 +70,6 @@ export const presetOfRole = (role: unknown): 'view' | 'work' | 'full' => levelOf
 
 /** What the account module asks of the rest of the daemon. */
 export interface AccountPort {
-  /** The grant role a level gives. */
-  role(access: AccessPresetFields | undefined): string
   /**
    * Saves the level picked for the phone `identity` before it is let in, under the id its row will take. An Allow here
    * ends a block kept for it; one on another computer of the account (`elsewhere`) leaves it blocked as it was.
@@ -335,9 +334,8 @@ export class EngineAccount {
       let fields: Json
       const shared = choice === 'allow' && !!computers?.length && this.shares()
       if (choice === 'allow') {
-        const role = this.port?.role(access) ?? 'work'
         if (access) this.port?.saveLevel(card.identity, access)
-        fields = { request, yes: true, role, ...(shared ? { computers } : {}) }
+        fields = { request, yes: true, ...(shared ? { role: sharedRole(access), computers } : { role: grantRole(access) }) }
       } else {
         fields = choice === 'block' ? { request, yes: false, deny: true } : { request, yes: false }
       }
@@ -351,8 +349,7 @@ export class EngineAccount {
           // for this helper's run, and say calmly that they still ask.
           this.sharedRefused = true
           sharedSent = false
-          const { computers: _computers, ...alone } = fields
-          await helper.request('approval.answer', alone)
+          await helper.request('approval.answer', { request, yes: true, role: grantRole(access) })
           this.addNotice({
             id: `shared-${request}`,
             kind: 'shared_failed',

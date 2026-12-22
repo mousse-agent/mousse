@@ -109,7 +109,7 @@ import { checkPlusAddress, plusUrlFromEnvironment } from './plusAddress'
 import type { LoginStartQuestion } from './loginStart'
 import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
 import { EngineAccess } from './access'
-import { DEFAULT_LEVEL, EngineRoles, levelAfter, roleForLevel } from './roles'
+import { dropOwnerRoles, grantRole } from './roles'
 import { EngineEditor, engineEditorRefusal, type EngineEditorRights, type EngineEditorTestOptions } from './editor'
 import { TunnelError } from '../net/editor/tunnel'
 import {
@@ -218,8 +218,6 @@ interface Started {
   pairing: EnginePairing
   /** The other direction of one-way pairings: requests, answers and what each side grants. */
   access: EngineAccess
-  /** Each grant's role, following its device's level. */
-  roles: EngineRoles
   /** The engine's own editor tunnels and SSH endpoint (Phase 1b §9.2). */
   editor: EngineEditor
   /** What reads a right for the editor refusal, live. */
@@ -1757,8 +1755,7 @@ export class NetEngineService implements EngineDirectoryPort {
           ssh: { requestId: request.requestId, issuedAt: request.issuedAt },
           pairedAt: Date.now()
         })
-        // A computer that added this one over SSH starts at Full control (its grant is `owner`); a later change of
-        // its level moves its role like any other row's. Saved before the grant, so the role is never the wider.
+        // A computer that added this one over SSH starts at Full control, saved before its grant.
         started.rt.policy.set(row.localId, { ...accessPreset('full').fields, blocked: false })
         this.helper?.claim(request.joiner)
         this.changed()
@@ -1772,7 +1769,7 @@ export class NetEngineService implements EngineDirectoryPort {
           identity: request.joiner,
           name: request.joinerName,
           receipt: request.requestId,
-          ...(row ? { role: roleForLevel(started.rt.policy.get(row.localId)) } : {}),
+          role: grantRole(),
           ways: ['ssh']
         })
         if (typeof answer.grant !== 'number' && typeof answer.grant !== 'string')
@@ -1799,7 +1796,6 @@ export class NetEngineService implements EngineDirectoryPort {
                 : {})
           })
         this.helper?.claim(row.endpoint)
-        void started.roles.follow(row.localId)
         this.changed()
       },
       allowSsh: async (key) => {
@@ -2157,6 +2153,22 @@ export class NetEngineService implements EngineDirectoryPort {
     return this.require().access
   }
 
+  /**
+   * A row took a grant: the ways kept for the device go on it, and the role `owner` a shared Allow gave it goes.
+   */
+  private granted(node: NodeId): void {
+    this.deviceWays.granted(node)
+    if (this.helper) void this.dropOwnerRoles(this.helper)
+  }
+
+  /** Every grant with a row here loses the role `owner`; one whose row is still to be written keeps it until then. */
+  private async dropOwnerRoles(helper: EngineHelper): Promise<void> {
+    const peers = this.require().peers
+    await dropOwnerRoles(helper, (identity, grant) => peers.holdsGrant(grant, identity)).catch((error) =>
+      console.warn('[netEngine] a device keeps the owner role until networking starts again', helperCode(error))
+    )
+  }
+
   /** The owner picked this device's bots here: a phone is from then on known to be one (`EnginePeerRow.botsPicked`). */
   botsPickedFor(node: NodeId): void {
     const peers = this.started?.peers
@@ -2309,7 +2321,6 @@ export class NetEngineService implements EngineDirectoryPort {
     started?.peers.dropKeptAccess(node)
     if (!started?.rt.policy.isBlocked(node)) return
     started.rt.policy.set(node, { blocked: false })
-    void started.roles.follow(node)
   }
 
   private devices(): NetEngineDevice[] {
@@ -2450,7 +2461,6 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(unreachable ? { unreachable } : {}),
           ...(started.pairing.certificateWindow(node) ? { certificateWindow: true } : {}),
           ...(listsError ? { listsError } : {}),
-          ...(started.roles.pending(node) ? { accessPending: true } : {}),
           ...(started.pairing.sshParked(node) ? { sshParked: started.pairing.sshParked(node) } : {}),
           ...(row.addresses?.length ? { addresses: row.addresses } : {}),
           ...(approvedAddresses.length ? { approvedAddresses } : {}),
@@ -2730,26 +2740,9 @@ export class NetEngineService implements EngineDirectoryPort {
         return undefined
       }
     }
-    // Each grant's role follows its device's level here (§8); a narrowing stops serving the device first.
-    const roles = new EngineRoles({
-      peers,
-      helper: () => this.helper,
-      level: (node) => rt.policy.get(node),
-      stopServing: (node) => this.stopServing(node),
-      changed: () => this.changed()
-    })
-    const grantRole = (node: NodeId | undefined, access?: AccessPresetFields): string =>
-      roleForLevel(
-        access
-          ? { ...access, blocked: node ? rt.policy.get(node).blocked : false }
-          : node
-            ? rt.policy.get(node)
-            : DEFAULT_LEVEL
-      )
     const mergeAccess = (from: readonly NodeId[], to: NodeId, blocks: readonly NodeId[] = []): void => {
       const access = commonAccess(from.map((node) => policyView(rt.policy.saved(node))))
       rt.policy.set(to, { ...access, blocked: access.blocked || blocks.some((node) => rt.policy.isBlocked(node)) })
-      void roles.follow(to)
     }
     const proof = this.options.computer
       ? helloProofPort({
@@ -2879,8 +2872,6 @@ export class NetEngineService implements EngineDirectoryPort {
             peers.advance(node, ['ssh_granted'], { state: 'connected' })
           this.changed()
         },
-        // The other computer said this computer's role there: the helper's record of it follows (§8.4).
-        onRoleThere: (node, role) => void roles.recordThere(node, role),
         // This computer's own connection is saying hello, or one closed: its status follows at once.
         onOutboundChanged: (node) => void this.syncStatuses(node),
         onPairingPathReady: (connection) => {
@@ -2973,11 +2964,8 @@ export class NetEngineService implements EngineDirectoryPort {
           })
       },
       mergeAccess,
-      grantRole,
-      followRole: (node) => {
-        this.deviceWays.granted(node)
-        return roles.follow(node)
-      },
+      accessNow: (node) => rt.policy.get(node),
+      granted: (node) => this.granted(node),
       changed: () => this.changed(),
       crashAt: (step) => !!this.pairingCrash?.(step),
       sshRequest: (receipt) => this.sshHost?.requests.get(receipt)?.state,
@@ -3012,7 +3000,6 @@ export class NetEngineService implements EngineDirectoryPort {
     })
     // Phones on the Plus account: Allow saves the level picked, as an invitation's does, and writes the row at once.
     this.plus.account.connect({
-      role: (access) => grantRole(undefined, access),
       saveLevel: (identity, access, elsewhere) => {
         const node = peers.pendingAccess(accountReservation(identity))
         if (elsewhere && rt.policy.saved(node).blocked) return
@@ -3048,8 +3035,7 @@ export class NetEngineService implements EngineDirectoryPort {
       applyAccess: (node, fields) => {
         rt.policy.set(node, fields)
       },
-      grantRole: (node) => grantRole(node),
-      followRole: (node) => roles.follow(node),
+      granted: (node) => this.granted(node),
       // Over the other computer's own connection: this computer holds no address of it.
       dial: async (node) => {
         const row = peers.serving(node)
@@ -3099,7 +3085,7 @@ export class NetEngineService implements EngineDirectoryPort {
         for (const stream of released) sessions.fail(stream, 'forbidden')
       })
     ]
-    this.started = { rt, peers, sessions, timer, revocations, pairing, access, roles, editor, rights, release }
+    this.started = { rt, peers, sessions, timer, revocations, pairing, access, editor, rights, release }
     try {
       this.options.botDeviceAccess?.migrateDeviceKeys()
     } catch {
@@ -3330,7 +3316,6 @@ export class NetEngineService implements EngineDirectoryPort {
     this.own = undefined
     started.pairing.stop()
     started.access.stop()
-    started.roles.stop()
     for (const release of started.release.splice(0)) release()
     this.options.net.setEngineEditor(undefined)
     this.options.net.setEngineReach(undefined)
@@ -3380,8 +3365,8 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * Engine RPC authorization uses the caller's current grant and its authenticated role. The app's allowlist and
-   * per-device policy narrow that grant for the operation being requested.
+   * Engine RPC authorization uses the caller's current grant. The app's allowlist and per-device policy narrow that
+   * grant for the operation being requested.
    */
   authorizeEngine(method: RpcMethod, caller: EngineCaller, _capability: NodeCapability): void {
     const started = this.started
@@ -3392,14 +3377,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (row.grant !== caller.grant) throw new NetError('stale_generation')
     if (needsUpdate(this.refusals?.get(row.endpoint.toLowerCase()), false))
       throw new NetError('update_needed')
-    const access = methodAccess(method.method)
-    if (caller.role !== 'owner' && caller.role !== 'work' && caller.role !== 'view')
-      throw new NetError('policy_denied')
     if (!ENGINE_OWNER_METHODS.has(method.method)) throw new NetError('policy_denied')
-    if (caller.role !== 'owner' && (access === 'devices_full' || access === 'update'))
-      throw new NetError('policy_denied', undefined, { details: { reason: 'full_control_needed' } })
-    if (caller.role === 'view' && (access === 'work' || access === 'terminal' || access === 'editor'))
-      throw new NetError('policy_denied', undefined, { details: { reason: 'work_off' } })
     try {
       checkNodePolicy(method, caller.node, started.rt.policy, this.options.net.nodePolicyConfig())
     } catch (error) {
@@ -3419,43 +3397,24 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * `bridge.policy` for an engine pairing: what it may do here, kept in the same table as v1 devices'. The level is
-   * the truth and the grant's role follows it, ordered so a stop in between can only leave the role narrower
-   * (`EngineRoles.change`). Blocking saves the block alone: while it stands the level is the narrowest
-   * (`levelNow`), and its end gives back every setting as it was. A role not applied (no helper, one without roles, an edit that failed) is an error here
-   * and stays on the row until it is applied.
+   * `bridge.policy` for an engine pairing: what it may do here, kept in the same table as v1 devices' and read on every
+   * call, so a change applies at once and nothing of the connection is touched. A block alone also ends what this
+   * computer runs for the device now. It saves the block alone: while it stands the level is the narrowest
+   * (`levelNow`), and its end gives back every setting as it was. `check`, for a change from another computer, throws
+   * to refuse it.
    */
-  async setPolicy(
-    node: NodeId,
-    change: NodePolicyChange,
-    check?: () => void,
-    afterReply = false
-  ): Promise<{ policy: BridgeNodePolicy }> {
+  async setPolicy(node: NodeId, change: NodePolicyChange, check?: () => void): Promise<{ policy: BridgeNodePolicy }> {
     const started = this.require()
-    if (!started.peers.serving(node)) throw new NetError('bad_request', 'Unknown device.')
+    const row = started.peers.serving(node)
+    if (!row) throw new NetError('bad_request', 'Unknown device.')
     // Only the local Devices window may grant privileges to an automatically linked computer.
-    if (check && started.peers.serving(node)?.computerBinding) throw new NetError('forbidden')
+    if (check && row.computerBinding) throw new NetError('forbidden')
     this.refuseCutOff(node)
-    let saved: NodePolicy | undefined
-    const next = levelAfter(started.rt.policy.saved(node), change)
-    // `check` (a change from another computer) runs again at the save, after the helper: see `EngineRoles.change`.
-    const applied = await started.roles.change(
-      node,
-      next,
-      () => {
-        const row = started.peers.serving(node)
-        if (!row) throw new NetError('revoked')
-        if (check && row.computerBinding) throw new NetError('forbidden')
-        saved = started.rt.policy.set(node, change)
-      },
-      check,
-      afterReply
-    )
-    if (!applied)
-      throw new NetError('peer_offline', "Saved, but networking hasn't applied it yet. Retrying.", {
-        details: { reason: 'role_pending' }
-      })
-    return { policy: policyView(saved!) }
+    check?.()
+    const blocking = change.blocked === true && !started.rt.policy.isBlocked(node)
+    const saved = started.rt.policy.set(node, change)
+    if (blocking) this.stopServing(node)
+    return { policy: policyView(saved) }
   }
 
   /** Saves a pairing (the end of the ceremony in later slices; tests pair directly). */
@@ -3549,10 +3508,8 @@ export class NetEngineService implements EngineDirectoryPort {
     await this.useFront(helper, front)
     if (this.helper !== helper) throw new NetError('peer_offline')
     if (replaced) this.keyReplaced(recovery)
-    // Straight after the hello, before the helper reads as running: every grant's role follows its device's level
-    // (a role an older build made `owner` under a lower level, or a write that failed). One not applied stays
-    // pending on its row and is tried again until it is.
-    await started.roles.followAll().catch(() => undefined)
+    // Straight after the hello, before the helper reads as running, so no device is cut off by it.
+    await this.dropOwnerRoles(helper)
     if (this.helper !== helper) throw new NetError('peer_offline')
     this.plus.attach(helper)
     this.toldName = told
@@ -3849,9 +3806,8 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * Before its grant narrows (§8.3): what this computer runs for the device ends (its calls, subscriptions,
-   * private streams and terminals), as at a revocation. Its connections stay: the helper's role edit closes them,
-   * and the device connects again under the new role.
+   * At a block: what this computer runs for the device ends (its calls, subscriptions, private streams and terminals),
+   * as at a revocation. Its connections stay, and every call on them is refused.
    */
   private stopServing(node: NodeId): void {
     const started = this.started
@@ -4208,13 +4164,10 @@ export class NetEngineService implements EngineDirectoryPort {
       throw new NetError('revoked')
     }
     if (row.grant !== connection.grant) throw new NetError('stale_generation')
-    const role = connection.role ?? roleForLevel(started.rt.policy.get(row.localId))
-    if (role !== 'owner' && role !== 'work' && role !== 'view') throw new NetError('update_needed')
     return {
       source: 'engine',
       node: row.localId,
       user: self.user,
-      role,
       grant: row.grant,
       endpoint: row.endpoint
     }
@@ -4250,7 +4203,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (isBotStreamKind(access.kind)) return
     if (this.options.net.nodePolicyConfig().workOnThreads === false)
       throw new NetError('policy_denied', undefined, { details: { reason: 'setting_off' } })
-    if (access.kind === 'terminal' && (!policy.terminal || caller.role === 'view'))
+    if (access.kind === 'terminal' && !policy.terminal)
       throw new NetError('policy_denied', undefined, { details: { reason: 'terminal_off' } })
   }
 

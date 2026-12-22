@@ -38,7 +38,7 @@ describe('Settings → Devices of another computer', () => {
     expect(row.device).toBe(t.callerNode)
     expect(row.policy.terminal).toBe(true)
     // Only these fields travel: no keys, addresses, routes or route kinds, SSH records or invitations.
-    const allowed = new Set(['device', 'name', 'kind', 'direction', 'online', 'version', 'platform', 'policy', 'revision', 'caller', 'pending', 'removing'])
+    const allowed = new Set(['device', 'name', 'kind', 'direction', 'online', 'version', 'platform', 'policy', 'revision', 'caller', 'removing'])
     for (const entry of view.devices) for (const key of Object.keys(entry)) expect(allowed, key).toContain(key)
     expect(Object.keys(view).sort()).toEqual(['devices', 'level', 'v', 'workOnThreads'])
     // No device of the owner is listed by its own entry: the owner itself is not on its own page.

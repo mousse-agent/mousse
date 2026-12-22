@@ -27,8 +27,6 @@ export interface EngineSessionHooks {
   onPathInUse?(connection: EngineConnection): void
   /** An inbound connection of this pairing came up or closed (whether it can reach this computer). */
   onServingChanged?(node: NodeId): void
-  /** The other computer's hello said this computer's role there (§8.4), on a connection made now. */
-  onRoleThere?(node: NodeId, role: string): void
   /** An outbound connection of this pairing came up (its hello pending) or a client of it closed: `outbound(node)` may differ. */
   onOutboundChanged?(node: NodeId): void
 }
@@ -220,7 +218,6 @@ export class EngineSessions {
   private publishHello(client: EngineClient): void {
     const said = this.handoffReady.get(client)!
     this.said.set(client.node, said.features)
-    if (said.role) this.options.hooks.onRoleThere?.(client.node, said.role)
     this.options.hooks.onPairingPathReady?.(client.connection)
   }
   private comparePaths(a: EngineClient, b: EngineClient): number {

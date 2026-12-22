@@ -304,7 +304,7 @@ export class EngineHost {
     this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features, deviceKind, helloAbout(h))
   }
 
-  /** Today's hello reply. The caller's role here now (§8.4): it records it; this side enforces from its own grant. */
+  /** Today's hello reply. It names the role of the caller's grant (§8.4); what the caller may do is its access here. */
   private helloReply(role: string | undefined): EngineMessage['header'] {
     return {
       t: 'hello',

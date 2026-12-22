@@ -7,10 +7,9 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { engineLimits } from '../../src/mms/netEngine/limits'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { accessPreset, accessPresetOf } from '../../src/shared/net/accessPresets'
 import { NetError } from '../../src/shared/net'
 import { EngineAccount, type AccountPort } from '../../src/mms/netEngine/account'
-import { roleForLevel } from '../../src/mms/netEngine/roles'
 import { registerNetEngineMethods } from '../../src/mms/netEngine/registerMethods'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import type { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
@@ -69,8 +68,7 @@ const settle = async () => {
 async function setup(replies: Record<string, Reply> = {}, waiting: Json[] = []) {
   const calls: string[] = []
   const port: AccountPort = {
-    role: (access) => roleForLevel({ ...(access ?? accessPreset('work').fields), blocked: false }),
-    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${roleForLevel({ ...access, blocked: false })}`),
+    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${accessPresetOf(access)}`),
   }
   const h = helper({
     'account.status': ACTIVE,
@@ -114,13 +112,13 @@ describe('the card', () => {
 })
 
 describe('the answers', () => {
-  it('Allow saves the level, then sends the role it gives, and clears the answered card', async () => {
+  it('Allow saves the level, lets the phone in as no owner, and clears the answered card', async () => {
     const { account, h, calls } = await setup()
     h.emit({ ev: 'approval', ...CARD })
     await account.answer(REQUEST, 'allow', accessPreset('full').fields)
     expect(calls).toEqual([
-      `saveLevel aaaa owner`,
-      `answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'owner' })}`,
+      `saveLevel aaaa full`,
+      `answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'work' })}`,
     ])
     expect(account.approvals()).toEqual([])
   })

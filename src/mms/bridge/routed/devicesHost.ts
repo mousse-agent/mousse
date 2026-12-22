@@ -33,17 +33,15 @@ export interface DevicesHostPorts {
   workOnThreads(): boolean
   /** The `bridge.nodes` rows: both networkings' devices. */
   rows(): Promise<PeerRow[]>
-  /** The engine's pairings as its Devices page reads them (which way, removing, a level not applied yet); none while off. */
+  /** The engine's pairings as its Devices page reads them (which way, removing); none while off. */
   engineDevices(): NetEngineDevice[]
   /** Whether `node` is one of this computer's paired computers in its own records (never a phone, never unknown). */
   isComputer(node: NodeId): boolean
   /**
    * `bridge.policy` for one device. `check` runs in the owner operation itself, after any wait for the helper or for
-   * an earlier change, right before the save: throwing refuses the change there. `applied: false`: saved, but
-   * networking has not applied it yet. `ownCut`: it ends the caller's own Full control, whose answer must still reach it
-   * (`EngineRoles.change`).
+   * an earlier change, right before the save: throwing refuses the change there.
    */
-  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, ownCut: boolean): Promise<{ applied: boolean }>
+  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void): Promise<unknown>
   /** Removes the device (the whole pairing). `finished: false`: the removal started and is not done yet. */
   remove(device: NodeId): Promise<{ finished: boolean }>
   setWorkOnThreads(on: boolean): void
@@ -156,7 +154,6 @@ export class DevicesHost {
       policy,
       revision: policyRevision(policy),
       ...(row.node === caller ? { caller: true as const } : {}),
-      ...(engine?.accessPending ? { pending: true as const } : {}),
       ...(engine?.state === 'removing' ? { removing: true as const } : {})
     }
   }
@@ -225,15 +222,15 @@ export class DevicesHost {
     // A pairing being removed takes no other change.
     if (row.removing) throw refused('removing', 'That device is being removed. Remove it again to finish.')
     const change: NodePolicyChange = operation.kind === 'block' ? { blocked: operation.blocked } : operation.change
-    const { applied } = await this.ports.setPolicy(device, change, check, Boolean(cut.cut)).catch((error) => { throw asRefusal(error) })
+    await this.ports.setPolicy(device, change, check).catch((error) => { throw asRefusal(error) })
     this.ports.changed()
     const stored = (await this.devices(caller)).find((entry) => entry.device === row.device)
-    return { applied, ...(stored ? { device: stored } : {}), ...cut }
+    return { applied: true, ...(stored ? { device: stored } : {}), ...cut }
   }
 
   /**
    * The revision of this computer's Devices page the private lists carry: a digest of every fact the page projects
-   * (each device's name, kind, direction, connection, version, access, pending level and removal, and "Let my other
+   * (each device's name, kind, direction, connection, version, access and removal, and "Let my other
    * devices work here"), read with the page's own reads.
    */
   async digest(): Promise<string> {
@@ -308,21 +305,10 @@ export function devicesHostPorts(
         return false
       }
     },
-    setPolicy: async (device, change, check, ownCut) => {
-      if (!services.netEngine.isEngine(device)) {
-        await services.net.policyChecked(device, { ...change }, check)
-        return { applied: true }
-      }
-      try {
-        await services.netEngine.setPolicy(device, change, check, ownCut)
-        return { applied: true }
-      } catch (error) {
-        // Saved, but networking has not applied it yet: a receipt, never a failure (the row says so until it is).
-        const reason = (error as { details?: { reason?: unknown } } | undefined)?.details?.reason
-        if (error instanceof NetError && reason === 'role_pending') return { applied: false }
-        throw error
-      }
-    },
+    setPolicy: async (device, change, check) =>
+      services.netEngine.isEngine(device)
+        ? services.netEngine.setPolicy(device, change, check)
+        : services.net.policyChecked(device, { ...change }, check),
     remove: async (device) => {
       if (!services.netEngine.isEngine(device)) {
         await services.net.request('bridge.revoke', { node: device })

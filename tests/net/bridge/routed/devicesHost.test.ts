@@ -44,7 +44,6 @@ function setup() {
       check()
       saves.push({ device, change })
       policies.set(device, { ...policies.get(device)!, ...(change as object) })
-      return { applied: true }
     },
     remove: async (device) => {
       engine = [{ node: device, name: 'Laptop', state: 'removing', online: false, direction: 'both' } as unknown as NetEngineDevice]
@@ -131,13 +130,13 @@ describe('Settings → Devices from another computer, on the target', () => {
     // A device of the older networking removed here (no policy change).
     t.setRows([peer(CALLER), peer(LAPTOP)])
     await moved()
-    // An engine pairing's direction, then a level saved and not applied yet.
+    // An engine pairing's direction, then its removal.
     t.setEngine([{ node: LAPTOP, name: 'Laptop', state: 'paired', online: true, direction: 'in' } as unknown as NetEngineDevice])
     await moved()
-    t.setEngine([{ node: LAPTOP, name: 'Laptop', state: 'paired', online: true, direction: 'in', accessPending: true } as unknown as NetEngineDevice])
+    t.setEngine([{ node: LAPTOP, name: 'Laptop', state: 'removing', online: true, direction: 'in' } as unknown as NetEngineDevice])
     await moved()
     const laptop = await laptopOf(t)
-    expect(laptop).toMatchObject({ direction: 'in', pending: true })
+    expect(laptop).toMatchObject({ direction: 'in', removing: true })
     expect(Object.keys(laptop)).not.toContain('route')
   })
 })

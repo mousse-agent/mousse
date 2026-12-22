@@ -26,6 +26,7 @@ import { engineLimits } from './limits'
 import { MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
 import { approvedHints, loopbackClass, ownerRoutes, pairbackRoutes, privateRoute, splitPairback } from './routes'
 import { allowedWays } from './deviceWays'
+import { grantRole } from './roles'
 import type { EngineSessions } from './sessions'
 import type { EngineConnection } from './session/transport'
 import {
@@ -107,13 +108,10 @@ export interface PairingPort {
   copyAccess?(from: NodeId, to: NodeId): void
   /** Gives `to` what every one of `from` allows, blocked when any of `from` or `blocks` is: the narrowest of each setting. */
   mergeAccess?(from: readonly NodeId[], to: NodeId, blocks?: readonly NodeId[]): void
-  /**
-   * The role a grant made now takes (§8): for `node`'s level here, or for `access` when it is given (a device not
-   * known yet takes the default level).
-   */
-  grantRole?(node: NodeId | undefined, access?: AccessPresetFields): string
-  /** A row took a grant: its role follows the row's level (`EngineRoles.follow`). True once it does. */
-  followRole?(node: NodeId): Promise<boolean>
+  /** What `node` may do here now, for the role of a grant made for it (`grantRole`). */
+  accessNow?(node: NodeId): Pick<AccessPresetFields, 'work'>
+  /** A row took a grant. */
+  granted?(node: NodeId): void
   changed(): void
   /** A test stops this computer at `step` when this answers true. */
   crashAt?(step: PairingStep): boolean
@@ -577,11 +575,9 @@ export class EnginePairing {
     attemptsLeft?: number
     ways?: NetEngineWay[]
   }> {
-    // The role is fixed in the invitation (§8.1): for a link, at the level picked with it, since it has no Allow; in
-    // person, at the default level until the Allow names its own. The way is the one the device comes in by
-    // to pair; once paired it may use every way this computer has on, except the ones turned off for it.
-    const role = this.roleOf(undefined, kind === 'link' ? access : undefined)
-    const wayFields = { way, ...(role ? { role } : {}) }
+    // The way is the one the device comes in by to pair; once paired it may use every way this computer has on, except
+    // the ones turned off for it.
+    const wayFields = { way, role: grantRole(kind === 'link' ? access : undefined) }
     const ways = (answer: Record<string, unknown>): { ways: NetEngineWay[] } => {
       const listed = Array.isArray(answer.ways) ? answer.ways.filter(isNetEngineWay) : []
       return { ways: listed.length ? listed : [way] }
@@ -650,14 +646,12 @@ export class EnginePairing {
   /**
    * Pair with IP (pair-with-IP design §4): a kind-3 invitation for one way (`lan` or `tailnet`), with no ticket. It
    * shows the way's first address (the others under it), the code to read out, the tries left and the expiry. The
-   * role is the default level's until the Allow names its own, as for a QR code. The code is in this reply only: the
-   * status lists the invitation without it.
+   * code is in this reply only: the status lists the invitation without it.
    */
   async inviteDirect(way: 'lan' | 'tailnet'): Promise<NetEngineDirectInvite & { code: string }> {
     const helper = this.helper()
-    const role = this.roleOf(undefined)
     return this.inSlot(async () => {
-      const answer = await helper.request('invite.create', { kind: 'direct', way, ...(role ? { role } : {}) })
+      const answer = await helper.request('invite.create', { kind: 'direct', way, role: grantRole() })
       const shown: NetEngineDirectInvite = {
         invitation: String(answer.invitation),
         way,
@@ -756,9 +750,7 @@ export class EnginePairing {
   ): Promise<void> {
     if (approval && yes) this.approvedNames.set(approval.invitation, approval.name)
     const known = approval?.identity && yes ? this.keptRow(approval.identity, approval.invitation) : undefined
-    // The grant takes the role of the level picked (a computer known here keeps its own, unless Allow named one);
-    // read before the level is saved, so a helper that cannot take it refuses with nothing changed.
-    const role = yes ? this.roleOf(known?.localId, access) : undefined
+    const role = this.roleOf(known?.localId, access)
     if (approval && yes && access && this.port.applyAccess) {
       const node = known?.localId ?? this.port.peers.pendingAccess(approval.invitation)
       try {
@@ -773,7 +765,7 @@ export class EnginePairing {
       }
     }
     try {
-      await this.helper().request('approval.answer', { request, yes, ...(role ? { role } : {}) })
+      await this.helper().request('approval.answer', { request, yes, ...(yes ? { role } : {}) })
     } finally {
       this.approvals.delete(request)
       this.port.changed()
@@ -797,7 +789,7 @@ export class EnginePairing {
         details: { reason: 'answered' }
       })
     const known = yes && approval.identity ? peers.byEndpoint(approval.identity) : undefined
-    const role = yes ? this.roleOf(known?.localId, access) : undefined
+    const role = this.roleOf(known?.localId, access)
     if (yes)
       peers.addDirectChoice({
         request,
@@ -807,7 +799,7 @@ export class EnginePairing {
         ...(access ? { access } : {})
       })
     try {
-      await this.helper().request('approval.answer', { request, yes, ...(role ? { role } : {}) })
+      await this.helper().request('approval.answer', { request, yes, ...(yes ? { role } : {}) })
     } catch (error) {
       if (yes)
         try {
@@ -1180,13 +1172,7 @@ export class EnginePairing {
       }
       if (row.state === 'granted') {
         this.at('granted')
-        // A grant the host held here already comes back with its own role: the ceremony goes on only once that role
-        // follows the row's level (pending on the row until then, and this step is tried again).
-        if (this.port.followRole && !(await this.port.followRole(node)))
-          throw new NetError('peer_offline', "Networking hasn't applied its access yet.", {
-            details: { reason: 'role_pending' }
-          })
-        this.alive()
+        this.port.granted?.(node)
         await this.waitOnline(node, engineLimits().pairbackDeadlineMs, () => this.dial(row))
         this.alive()
         // Its LAN routes, and only the ticked ones of the rest (§1.3).
@@ -1251,7 +1237,7 @@ export class EnginePairing {
       identity: row.endpoint,
       name: row.name,
       ...(row.receipt ? { receipt: row.receipt } : {}),
-      ...(role ? { role } : {}),
+      role,
       ways: allowedWays(row.waysOff)
     }
     let answer: Record<string, unknown>
@@ -1972,7 +1958,7 @@ export class EnginePairing {
       this.retired(added, grant)
       this.helper().claim(identity)
       this.helper().reattach(identity, true)
-      void this.port.followRole?.(row.localId)
+      this.port.granted?.(row.localId)
       this.port.changed()
     } else this.owe(identity, grant, name, invitation)
   }
@@ -2045,7 +2031,7 @@ export class EnginePairing {
         if (!account) this.port.unblock?.(existing.localId)
         if (existing.grant && existing.grant !== grant) this.port.teardown(existing.localId)
         this.helper().claim(identity)
-        void this.port.followRole?.(existing.localId)
+        this.port.granted?.(existing.localId)
         this.port.changed()
       }
       return
@@ -2090,7 +2076,7 @@ export class EnginePairing {
       // The replaced pairing's connections belong to this row now.
       this.helper().reattach(identity, true)
     }
-    void this.port.followRole?.(row.localId)
+    this.port.granted?.(row.localId)
     this.clearOld(row.localId)
     this.port.changed()
   }
@@ -2122,9 +2108,9 @@ export class EnginePairing {
     }
   }
 
-  /** The role a grant made now takes: its device's level's. */
-  private roleOf(node: NodeId | undefined, access?: AccessPresetFields): string | undefined {
-    return this.port.grantRole?.(node, access)
+  /** The role of a grant made now: for `access` when the owner picked it, else for what `node` may do here already. */
+  private roleOf(node: NodeId | undefined, access?: AccessPresetFields): string {
+    return grantRole(access ?? (node && this.port.accessNow?.(node)))
   }
 
   /**
@@ -2284,7 +2270,7 @@ export class EnginePairing {
     if (row.grant !== grant) this.port.endServing?.(row.localId)
     peers.updateReleasing(row.localId, { grant, accountGrant: binding, regrant: null }, reservation)
     this.helper().claim(identity)
-    void this.port.followRole?.(row.localId)
+    this.port.granted?.(row.localId)
     this.port.changed()
     return true
   }
@@ -2588,7 +2574,7 @@ export class EnginePairing {
       )
       this.helper().claim(endpoint)
       this.helper().reattach(endpoint, true)
-      void this.port.followRole?.(keep.localId)
+      this.port.granted?.(keep.localId)
     }
     this.port.changed()
   }
@@ -3161,7 +3147,7 @@ export class EnginePairing {
     const answer = held ?? (await helper.request('grant.add', {
       identity: row.endpoint,
       name: grantName(row.name, shortName(row.endpoint)),
-      ...(role ? { role } : {}),
+      role,
       ways: ways.length ? ways : ['lan']
     }))
     this.alive()
@@ -3169,7 +3155,7 @@ export class EnginePairing {
     if (!peers.serving(node)?.regrant) return
     peers.update(node, { grant: String(answer.grant), regrant: null })
     helper.claim(row.endpoint)
-    void this.port.followRole?.(node)
+    this.port.granted?.(node)
     this.port.changed()
   }
 

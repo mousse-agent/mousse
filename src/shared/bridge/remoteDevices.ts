@@ -69,8 +69,6 @@ export interface RemoteDevice {
   revision: string
   /** This row is the computer that reads it. */
   caller?: true
-  /** Its access there was saved, but networking there has not applied it yet. */
-  pending?: true
   /** Its removal there started and has not finished (Remove again finishes it). */
   removing?: true
 }
