@@ -17044,7 +17044,8 @@ export class OrchestratorService extends EventEmitter {
       this.settleRunAfterTurn(opts?.runId, requeued, turnFailure, !opts?.bot && (this.lifecycle.stopping || this.isShutdownAbort(opts?.externalSignal?.reason)))
       if (opts?.schedule && opts.runId && !requeued) this.reportScheduledOccurrence(session, opts.schedule, opts.runId, turnResponse)
       if (opts?.schedule) this.scheduledTurnThreads.delete(session.threadId)
-      // Its own: the admission, which ends just below, keeps every other turn out.
+      // The one place a turn lets go of its thread, in the same step that ends its admission: what waits for the lease
+      // never finds a finished turn still running, and no other turn can hold the lease yet.
       this.releaseTurnLease(session, session.executionLease)
       // Read before the reset below: a Stop that reached this turn wakes nothing at its settle (`settleTurnHandoff`).
       const stoppedAtSettle = session.abortRequested || session.stopping
@@ -17252,7 +17253,6 @@ export class OrchestratorService extends EventEmitter {
     session: ThreadSession,
     request: NormalizedOrchestratorSendRequest,
     turnAbort: AbortController,
-    lease: ThreadLeaseHandle | null,
     onAccepted: () => void,
     opts?: { runId?: string; queueItemId?: string; claimOwnerToken?: string; suppressAutoQueueDrain?: boolean; externalSignal?: AbortSignal; onTurnSettled?: (aborted: boolean) => void; onUserInputAccepted?: () => void }
   ): Promise<OrchestratorResponse> {
@@ -17318,7 +17318,6 @@ export class OrchestratorService extends EventEmitter {
         outcome === 'stopped' ? 'turn-interrupted' : outcome === 'completed' ? 'turn-completed' : 'turn-failed',
         { threadId: session.threadId }
       )
-      this.releaseTurnLease(session, lease)
       if (accepted && !opts?.suppressAutoQueueDrain) session.drainAfterSettle = true
     }
   }
@@ -17727,7 +17726,7 @@ export class OrchestratorService extends EventEmitter {
       this.endSetupStep(session.threadId)
       closeRepositoryFacts()
       setupSignal.throwIfAborted()
-      return await this.executeWorkflowChatTurn(session, request, turnAbort, lease, () => {
+      return await this.executeWorkflowChatTurn(session, request, turnAbort, () => {
         admission.accepted = true
         nameAcceptedFirstBranch()
       }, opts)
@@ -18784,7 +18783,6 @@ export class OrchestratorService extends EventEmitter {
       await this.persistDurable()
       this.emitTurnMessages(session, rowsAtStart)
       settleOnce(false, false, true)
-      this.releaseTurnLease(session, lease)
       // The queue is held while the run is paused (`scheduleQueueDrain`); this drain is what picks up the continue
       // message of a pause whose timer or Resume now fired before the turn had finished settling.
       if (!suppressAutoQueueDrain) session.drainAfterSettle = true
@@ -18830,7 +18828,6 @@ export class OrchestratorService extends EventEmitter {
       const response: OrchestratorResponse = { message, actions: [], error: providerError, ...(capped ? { partial: capped } : {}) }
       this.emit('response', response)
       settleOnce(false, true)
-      this.releaseTurnLease(session, lease)
       if (!suppressAutoQueueDrain) session.drainAfterSettle = true
       return response
     }
@@ -19120,7 +19117,6 @@ export class OrchestratorService extends EventEmitter {
     this.emit('response', response)
     this.emitTurnMessages(session, rowsAtStart)
     settleOnce(aborted, executionFailed)
-    this.releaseTurnLease(session, lease)
     if (!suppressAutoQueueDrain) session.drainAfterSettle = true
     return response
     } finally {
@@ -20647,24 +20643,22 @@ export class OrchestratorService extends EventEmitter {
       }
       this.emitThreadMessages(threadId, session.messages)
 
-      // Admit before the workflow/admission awaits below so a concurrent send queues instead of
-      // starting a second turn on this session.
-      if (session.turnAdmitted) {
-        return { text: '', silent: false, error: `Thread already has a running turn: ${threadId}` }
-      }
       const input: OrchestratorSendRequest = {
         content,
         mode: opts?.mode ?? 'agent',
         ...(opts?.images?.length ? { images: opts.images } : {}),
         ...(opts?.spoken ? { spoken: true } : {})
       }
-      // A card left by a restart has no turn to hold the message. Queue it through the ordinary send path.
-      // If the answer lands during admission, the queued input still waits behind its continuation.
-      if (this.awaitsAnswer(threadId) || this.runEngine.approvals.continuationWaits(threadId)) {
+      // Another turn was admitted while this waited (a queued message's, as the last turn ended): the message goes
+      // behind it, as one from a window does. A card left by a restart has no turn to hold the message: it takes the
+      // same path, and if the answer lands meanwhile, it still waits behind the continuation.
+      if (session.turnAdmitted || this.awaitsAnswer(threadId) || this.runEngine.approvals.continuationWaits(threadId)) {
         releaseExecutionLeaseHandle(lease)
         lease = null
         return await this.queueRemoteSend(threadId, input, signal, opts)
       }
+      // Admit before the workflow/admission awaits below so a concurrent send queues instead of
+      // starting a second turn on this session.
       session.turnAdmitted = true
       admittedSession = session
       // The turn gives it back as it ends; the end of this call does when no turn ran.
@@ -20691,7 +20685,6 @@ export class OrchestratorService extends EventEmitter {
         true,
         {
           admissionHeld: true,
-          suppressAutoQueueDrain: true,
           source: 'remote',
           sentFrom: opts?.sentFrom,
           externalSignal: signal,
@@ -20834,7 +20827,6 @@ export class OrchestratorService extends EventEmitter {
         false,
         true,
         {
-          suppressAutoQueueDrain: true,
           source: input.source,
           sentFrom: input.sentFrom,
           externalSignal: input.signal,

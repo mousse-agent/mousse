@@ -6,8 +6,8 @@
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { isExecutionLeaseHeld } from '../src/mms/queue/ThreadExecutionLease'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as executionLease from '../src/mms/queue/ThreadExecutionLease'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
@@ -56,9 +56,18 @@ describe('per-thread turn admission', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
   })
+
+  /** Sends a message from a phone and returns its answer once it stands in line for the running thread. */
+  async function sendFromPhone(threadId: string, text: string): Promise<{ answer: ReturnType<OrchestratorService['runRemoteTurn']> }> {
+    const waits = vi.spyOn(executionLease, 'waitAcquireExecutionLease')
+    const answer = orch.runRemoteTurn(threadId, text, store)
+    await waitFor(() => waits.mock.calls.some(([, opts]) => opts?.source === 'remote'))
+    return { answer }
+  }
 
   const settled = (threadId: string): boolean => !orch.isConversationHistoryBusy(threadId)
 
@@ -79,10 +88,10 @@ describe('per-thread turn admission', () => {
     expect(signalsAtCall.every(Boolean)).toBe(true)
     const session = (orch as any).sessions.get(thread.id) ?? (orch as any).boundSession
     expect(session.abortRequested).toBe(false)
-    expect(isExecutionLeaseHeld(store.getThreadDir(thread.id))).toBe(false)
+    expect(executionLease.isExecutionLeaseHeld(store.getThreadDir(thread.id))).toBe(false)
   }, 30_000)
 
-  it('queues a send that arrives while a remote turn is admitted, and clears admission afterwards', async () => {
+  it('queues a send that arrives while a remote turn is admitted, and runs it once that turn ends', async () => {
     const thread = store.createThread('D')
     const realExecute = (orch as any).executeTurn.bind(orch)
     const gate = deferred()
@@ -97,9 +106,57 @@ describe('per-thread turn admission', () => {
     gate.resolve()
     const result = await remote
     expect(result.error).toBeUndefined()
-    // Remote turns never chain queue drains; the queued message stays durable for the next drain.
+    await waitFor(() => chatCalls.length === 2 && settled(thread.id))
+    expect(chatCalls[1]).toContain('msg-b')
     expect(maxInFlight).toBe(1)
-    expect(chatCalls).toHaveLength(1)
-    expect(orch.isActiveTurnRunning(thread.id)).toBe(false)
+  }, 30_000)
+
+  it('runs a phone message that waited for a turn which is still settling', async () => {
+    const thread = store.createThread('F')
+    const realExecute = (orch as any).executeTurn.bind(orch)
+    const running = deferred()
+    chatGate = running.promise
+    // Everything of the first turn is done but the end of its admission.
+    const settling = deferred()
+    const settle = deferred()
+    ;(orch as any).executeTurn = async (...args: unknown[]) => {
+      const response = await realExecute(...args)
+      settling.resolve()
+      await settle.promise
+      return response
+    }
+
+    const first = orch.send('from-window', false, { threadId: thread.id })
+    await waitFor(() => chatCalls.length === 1)
+    const phone = await sendFromPhone(thread.id, 'from-phone')
+    running.resolve()
+    await settling.promise
+    // Time for a phone message that was let in too early to be answered.
+    await new Promise((r) => setTimeout(r, 50))
+    settle.resolve()
+
+    await first
+    expect(await phone.answer).toEqual({ text: 'reply', silent: false })
+    expect(chatCalls).toHaveLength(2)
+    expect(maxInFlight).toBe(1)
+  }, 30_000)
+
+  it('queues a phone message that gets the thread as a queued message starts', async () => {
+    const thread = store.createThread('G')
+    const running = deferred()
+    chatGate = running.promise
+    const first = orch.send('msg-1', false, { threadId: thread.id })
+    await waitFor(() => chatCalls.length === 1)
+    expect((await orch.send('msg-2', false, { threadId: thread.id })).queued).toBe(true)
+    const phone = await sendFromPhone(thread.id, 'msg-3')
+
+    // The first turn's end hands the thread to the phone message and starts the queued one in the same step.
+    running.resolve()
+    await first
+    expect(await phone.answer).toMatchObject({ status: 'queued' })
+    await waitFor(() => chatCalls.length === 3 && settled(thread.id))
+    expect(chatCalls[1]).toContain('msg-2')
+    expect(chatCalls[2]).toContain('msg-3')
+    expect(maxInFlight).toBe(1)
   }, 30_000)
 })
