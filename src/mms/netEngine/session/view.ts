@@ -20,6 +20,12 @@ export interface ViewHandlers {
   ended(error: NetError): void
 }
 
+/** A view opened on a renewed connection, waiting to move there. */
+export interface PreparedView {
+  commit(): void
+  abort(): void
+}
+
 /** A stream refused before it opened: there was no place for it, here or on the other computer. */
 const NO_PLACE: ReadonlySet<string> = new Set(['refused', 'refused_stream', REFUSED_HERE])
 
@@ -68,7 +74,7 @@ export class ClientView {
   }
 
   /** Opens the view on `next` too, and resolves once its first message is there; `commit` moves the view. */
-  prepare(next: EngineConnection, deadlineMs: number): Promise<{ commit(): void; abort(): void } | undefined> {
+  prepare(next: EngineConnection, deadlineMs: number): Promise<PreparedView | undefined> {
     if (this.stopped) return Promise.resolve(undefined)
     return new Promise((resolve, reject) => {
       const early: EngineMessage[] = []

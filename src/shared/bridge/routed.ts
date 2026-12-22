@@ -1400,8 +1400,8 @@ export function routedKeysAt(rowOf: RoutedRow, version: number): string[] {
 }
 
 /**
- * The Net methods that carry the routed API itself rather than one protocol method: they open a
- * private stream, fetch a page of a large reply, and stage a large value. Each is registered as
+ * The Net methods that carry the routed API itself rather than one protocol method: they
+ * fetch a page of a large reply, and stage a large value. Each is registered as
  * `routed.<name>` with the same checks as a row, and advertised in `net.info` beside the rows.
  */
 export interface RoutedTransportRow {
@@ -1417,35 +1417,8 @@ export interface RoutedTransportRow {
  * references, read with that row's declaration once whole.
  */
 const CARRIES_A_ROW: MethodRefs = 'none'
-/**
- * A private stream's open and close: the thread or the bot whose stream it is. The result's `subject` is not declared: it
- * is the owner's thread for a thread's stream but a marker for the others (`mousse:lists`), read with the stream's kind.
- */
-const STREAM_REFS: MethodRefs = {
-  target: ['threadId', 'botId'],
-  params: { threads: ['threadId'], bots: ['botId'] }
-}
 export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRow>> = Object.freeze(
   {
-    /**
-     * A stream only the calling computer may read: `thread`, `lists`, `channel` or `terminal`. A terminal is a thread's
-     * (`threadId`) or, from version 2, a bot's (`botId`).
-     */
-    'stream.open': {
-      capability: 'read',
-      version: 2,
-      keys: ['kind', 'threadId', 'botId', 'ptyId'],
-      required: ['kind'],
-      refs: STREAM_REFS
-    },
-    /** Lets go of a stream this computer opened and no longer reads, to make room for another. */
-    'stream.close': {
-      capability: 'read',
-      version: 2,
-      keys: ['kind', 'threadId', 'botId', 'ptyId'],
-      required: ['kind'],
-      refs: { params: STREAM_REFS.params }
-    },
     page: { capability: 'read', version: 1, keys: ['id', 'index'], required: ['id', 'index'], refs: CARRIES_A_ROW },
     /**
      * Starts or resumes a value sent a part at a time: names its size and digest (`blob`) and is answered with the id
@@ -1477,31 +1450,6 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
     'send.open': { capability: 'chat', version: 1, keys: ['send', 'method', 'items'], required: ['send', 'method', 'items'], refs: CARRIES_A_ROW }
   }
 )
-
-/** The kinds of private stream a computer opens with `routed.stream.open`: its work on this computer's threads. */
-export const ROUTED_STREAM_KINDS = ['thread', 'lists', 'channel', 'terminal'] as const
-export type RoutedStreamKind = (typeof ROUTED_STREAM_KINDS)[number]
-/**
- * The bot streams one device opens on the bot's computer, each for itself: `bots`, the feed of the bots it reaches
- * (`bridge.bots.open`), and `bot`, one bot's chat (`bridge.bot.open`). They stand apart from thread sharing: admitted
- * and kept by the device's bot level and each bot's Devices alone, with their own room (`PRIVATE_BOT_STREAMS_TOTAL`).
- */
-export const BOT_STREAM_KINDS = ['bots', 'bot'] as const
-export type BotStreamKind = (typeof BOT_STREAM_KINDS)[number]
-/** Every kind of private stream: the routed ones and the bot ones. */
-export const PRIVATE_STREAM_KINDS = [...ROUTED_STREAM_KINDS, ...BOT_STREAM_KINDS] as const
-export type PrivateStreamKind = RoutedStreamKind | BotStreamKind
-export const isBotStreamKind = (kind: string | undefined): kind is BotStreamKind =>
-  kind === 'bots' || kind === 'bot'
-
-/** What `routed.stream.open` answers. */
-export interface RoutedStreamOpened {
-  descriptor: unknown
-  head: { epoch: number; seq: number }
-  kind: RoutedStreamKind
-  /** The `threadId` every record of the stream carries in its body. */
-  subject: string
-}
 
 /**
  * The declaration of a method registered beside the routed rows (a domain method): its routed row's when it is one, so

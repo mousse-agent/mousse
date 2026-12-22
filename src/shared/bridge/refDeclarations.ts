@@ -231,12 +231,10 @@ export const THREAD_AND_PROJECT: MethodRefFields = Object.freeze<MethodRefFields
 export const TRANSCRIPT: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'routed', result: { transcript: true } })
 
 /**
- * Results that are not a routed row's: the snapshot of the private lists stream, and the details of a refusal. A
+ * Results that are not a routed row's: the details of a refusal. A
  * routed row's result is declared on its row (`RoutedRow.refs`).
  */
 export const ROUTED_OTHER_RESULT_REFS = Object.freeze({
-  // Another computer's projects, threads, statuses and marks.
-  'lists.snapshot': { keys: 'routed', result: { threads: ['threads[].id', 'status{}', 'marks{}'], projects: ['projects[].id'] } },
   error: KEYS
 } satisfies Record<string, MethodRefs>)
 

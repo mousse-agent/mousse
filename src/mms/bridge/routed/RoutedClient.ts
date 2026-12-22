@@ -16,8 +16,6 @@ import {
   type RoutedPaged,
   type RoutedReply,
   type RoutedRow,
-  type RoutedStreamKind,
-  type RoutedStreamOpened
 } from '../../../shared/bridge/routed'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { ROUTED_FILES_KEY, ROUTED_VIDEO_FILES_SINCE, threadFilesHaveVideo } from '../../../shared/bridge/threadFiles'
@@ -622,50 +620,8 @@ export class RoutedClient {
     for (const reader of [...(this.readers.get(node) ?? [])]) reader.statusChanged()
   }
 
-  /** Opens (or reopens) a stream only this computer reads, on `node`. */
-  async openStream(
-    node: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; botId?: string; ptyId?: string }
-  ): Promise<RoutedStreamOpened> {
-    const computer = this.deps.computer(node)
-    const session = await this.sessionFor(node, computer)
-    const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-    if (versions?.['stream.open'] === undefined) throw computerOutdated(computer, 'stream.open')
-    // A bot's terminal is read from version 2.
-    if (request.botId !== undefined && versions['stream.open'] < 2) throw computerOutdated(computer, 'stream.open', 'botId')
-    const reply = await this.guard(node, session, computer, () =>
-      session.rpc(routedNetMethod('stream.open'), request, {
-        id: newId('rpc'),
-        deadlineMs: 30_000,
-        signal: this.deps.signal
-      })
-    )
-    if (!isRoutedReply(reply)) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable reply.')
-    if (!reply.ok) throw refusalError(reply.error)
-    return reply.result as RoutedStreamOpened
-  }
-
-  /** Tells the owner this computer no longer reads a stream, so the room it held is free. Best effort. */
-  async closeStream(
-    node: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; botId?: string; ptyId?: string }
-  ): Promise<void> {
-    try {
-      const session = this.deps.session(node)
-      const versions = await this.versions(node, session)
-      if (versions?.['stream.close'] === undefined) return
-      await session.rpc(routedNetMethod('stream.close'), request, {
-        id: newId('rpc'),
-        deadlineMs: 10_000,
-        signal: this.deps.signal
-      })
-    } catch {
-      // The owner lets an unread stream go after ten idle minutes anyway.
-    }
-  }
-
   /**
-   * The session with `node`, gated on its status, for every call, bot call, version read and stream open. Online, the
+   * The session with `node`, gated on its status, for every call, bot call, version read and live view. Online, the
    * session is used. Connecting, the call waits for the status to change, at most `connectWaitMs`, and is "connecting" if
    * it still is then. Offline, cut off for its version, or no longer letting this computer in, it fails at once with that
    * kind and nothing is sent (`statusRefusal`). A computer without a status (a v1 device) is asked for its session.

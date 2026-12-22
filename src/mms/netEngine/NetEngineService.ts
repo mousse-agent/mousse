@@ -19,7 +19,7 @@ import { newId, type BlobId, type NodeCapability, type NodeId, type StoredRecord
 import type { BridgeNodePolicy } from '../../shared/net/local'
 import { methodAccess } from '../../shared/net/accessClasses'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
-import { isBotStreamKind, THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
+import { THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
 import {
   GRANT_WAYS,
   isNetEngineWay,
@@ -2605,9 +2605,6 @@ export class NetEngineService implements EngineDirectoryPort {
       name: () => this.selfName(),
       host: {
         rpc: rt.rpc,
-        get store() {
-          return bridge().threads.store
-        },
         blobs: rt.blobs,
         now: () => Date.now(),
         caller: (connection) => this.callerOf(connection),
@@ -2616,24 +2613,21 @@ export class NetEngineService implements EngineDirectoryPort {
           if (!controller) revocations.set(caller.node, (controller = new AbortController()))
           return controller.signal
         },
-        assertReadable: (stream, caller) => this.assertReadable(stream, caller),
-        latestDeltas: (stream) => bridge().peers.latestDeltas(stream),
-        canFetchBlob: (stream, blob, caller) => this.canFetchBlob(stream, blob, caller),
         view: (caller, channel, subject, after, current) => bridge().openView(caller, channel, subject, after, current),
         heldReply: (caller, id) => bridge().heldReply(caller, id),
         botFile: (caller, request) => bridge().botFile(caller, request),
         artifacts: {
           acceptBlob: (...args) => bridge().artifacts.acceptBlob(...args),
           blobCommitted: (...args) => bridge().artifacts.blobCommitted(...args),
-          append: (...args) => bridge().artifacts.append(...args)
+          append: (...args) => bridge().artifacts.append(...args),
+          canFetchBlob: (...args) => bridge().artifacts.canFetchBlob(...args)
         },
         name: () => this.selfName(),
         stagedWrite: (caller, request, events) => bridge().stagedWrite(caller, request, events),
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
-        // Bot streams and bot calls ride on the bot labels alone (`mousse.botsub`, `mousse.botrpc`), and a bot's
-        // browser view on its own (`mousse.botview`), served by the Bridge under the bot level and the bot's Devices.
-        botStream: (stream) => isBotStreamKind(bridge().threads.privateAccess(stream)?.kind),
+        // Bot calls ride on the bot label alone (`mousse.botrpc`), and a bot's browser view on its own (`mousse.botview`),
+        // served by the Bridge under the bot level and the bot's Devices.
         callMethod: (id, caller) => rt.rpc.methodOf(id, caller),
         botview: (connection, stream) => {
           const views = this.options.bridge()?.botViews
@@ -2667,10 +2661,6 @@ export class NetEngineService implements EngineDirectoryPort {
         }
       },
       client: {
-        get store() {
-          return bridge().threads.store
-        },
-        verify: (stream, _record, _snapshot, client) => this.verifyIngest(stream, client),
         features: () => access.features(),
         // Said in each hello, so the other computer knows what this one runs even when it never asks (`net.info`).
         about: () => ({ version: mousseVersion(), platform: process.platform, arch: process.arch }),
@@ -2906,11 +2896,7 @@ export class NetEngineService implements EngineDirectoryPort {
         sessions.accessChanged()
         this.changed()
       }) ?? (() => undefined),
-      net.onWorkOnThreadsOff((released) => {
-        editor.reconcile()
-        // A computer reading a private stream here (its lists, a thread) hears at once that it was refused.
-        for (const stream of released) sessions.fail(stream, 'forbidden')
-      })
+      net.onWorkOnThreadsOff(() => editor.reconcile())
     ]
     this.started = { rt, peers, sessions, timer, revocations, pairing, access, roles, editor, rights, release }
     try {
@@ -3612,7 +3598,6 @@ export class NetEngineService implements EngineDirectoryPort {
     started.revocations.get(node)?.abort()
     started.revocations.delete(node)
     started.rt.rpc.abortCaller(node)
-    started.sessions.endServing(node)
     started.editor.reconcile()
     this.options.bridge()?.releaseNode(node)
   }
@@ -3822,35 +3807,6 @@ export class NetEngineService implements EngineDirectoryPort {
   online(node: NodeId): boolean {
     return this.computerStatus(node)?.kind === 'online'
   }
-  /** Binds a stream this computer reads to the pairing it reads it from (in the caller's transaction). */
-  bind(stream: StreamId, node: NodeId): void {
-    this.require().peers.bind(stream, node)
-  }
-  /** A stream read from a pairing reads only while it is bound to one that is still serving (§3.4, on reopen). */
-  verifyStream(stream: StreamId): void {
-    const started = this.started
-    const node = started?.peers.binding(stream)
-    if (!started || !node || !started.peers.serving(node)) throw new NetError('forbidden')
-  }
-  publish(stream: StreamId, _record: StoredRecord): void {
-    this.started?.sessions.notify(stream)
-  }
-  publishDelta(stream: StreamId, data: unknown, key?: string): void {
-    this.started?.sessions.publishDelta(stream, data, key)
-  }
-  failStream(stream: StreamId, code: import('../../shared/net').NetErrorCode): void {
-    this.started?.sessions.fail(stream, code)
-  }
-  isSubscribed(stream: StreamId, node?: NodeId): boolean {
-    return !!this.started?.sessions.isSubscribed(stream, node)
-  }
-  isRead(stream: StreamId, node?: NodeId): boolean {
-    return !!this.started?.sessions.isRead(stream, node)
-  }
-  endServing(node: NodeId, filter?: (stream: StreamId) => boolean): void {
-    this.started?.sessions.endServing(node, filter)
-  }
-
   // ---------------------------------------------------------------- checks
 
   private require(): Started {
@@ -3963,61 +3919,6 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
-  /**
-   * §4.4: an engine caller reads only a private stream bound to it (open, its reader, its bound reader, and allowed by
-   * current policy for the stream's kind: thread sharing for the routed kinds, the bot level and the bot's Devices for
-   * the bot streams) or a request artifact of its own.
-   */
-  private assertReadable(stream: StreamId, caller: EngineCaller): void {
-    const started = this.require()
-    const bridge = this.options.bridge()
-    const row = started.peers.serving(caller.node)
-    if (!row || !row.grant) throw new NetError('revoked')
-    if (row.grant !== caller.grant) throw new NetError('stale_generation')
-    if (!bridge) throw new NetError('policy_denied')
-    const descriptor = bridge.threads.store.getStream(stream)
-    if (!descriptor) throw new NetError('policy_denied')
-    if (descriptor.kind === 'node.artifact') {
-      if (!bridge.artifacts.canRead(stream, caller)) throw new NetError('policy_denied')
-      return
-    }
-    const access = bridge.threads.privateAccess(stream)
-    if (!access || !access.open || access.reader !== caller.node) throw new NetError('policy_denied')
-    const bound = bridge.threads.boundReader(stream)
-    if (bound !== undefined && bound !== caller.node) throw new NetError('policy_denied')
-    const policy = started.rt.policy.get(caller.node)
-    if (policy.blocked)
-      throw new NetError('forbidden', undefined, { details: { reason: 'blocked' } })
-    // A bot stream (the bots feed, a bot's chat) stands apart from thread sharing: the device's bot level and the bot's
-    // Devices keep it, read on every batch through `access.open` above.
-    if (isBotStreamKind(access.kind)) return
-    if (this.options.net.nodePolicyConfig().workOnThreads === false)
-      throw new NetError('policy_denied', undefined, { details: { reason: 'setting_off' } })
-    if (access.kind === 'terminal' && (!policy.terminal || caller.role === 'view'))
-      throw new NetError('policy_denied', undefined, { details: { reason: 'terminal_off' } })
-  }
-
-  private canFetchBlob(stream: StreamId, blob: BlobId, caller: EngineCaller): boolean {
-    const bridge = this.options.bridge()
-    if (!bridge) return false
-    try {
-      this.assertReadable(stream, caller)
-    } catch {
-      return false
-    }
-    return this.started!.rt.blobs.isReferenced(blob, stream)
-  }
-
-  /** The engine `verify` callback: the stream is bound to this client's pairing, which is serving and live. */
-  private verifyIngest(stream: StreamId, client: EngineClient): void {
-    const started = this.require()
-    if (
-      started.peers.binding(stream) !== client.node ||
-      !started.peers.serving(client.node) ||
-      client.state() !== 'open'
-    )
-      throw new NetError('forbidden')
-  }
 }
 
 /** Whether the profile at `home` has the new networking's switch on. */

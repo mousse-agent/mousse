@@ -1,11 +1,10 @@
 import { NetError } from '../../../shared/net'
 import type { ChatSummary, LocalChatConversation } from '../../../shared/chats'
-import type { RpcContext, RpcMethod } from '../../net/contracts'
+import type { RpcMethod } from '../../net/contracts'
 import { canonicalJson } from '../../net/sync/codec'
 
-/** The phone's sidebar methods: open the live lists stream, and send to or stop an agent chat. */
+/** The phone's sidebar methods: send to or stop an agent chat. */
 export const REMOTE_LIST_METHODS = {
-  'bridge.lists.open': { capability: 'read', mutating: false },
   'chats.send': { capability: 'chat', mutating: true },
   'chats.cancel': { capability: 'chat', mutating: true }
 } as const
@@ -85,18 +84,9 @@ function result(conversation: LocalChatConversation): unknown {
 }
 
 export function remoteListMethods(options: {
-  /** Opens the calling device's own lists stream. */
-  openLists(context: RpcContext): unknown
   chats(): RemoteChatsPort
 }): RpcMethod[] {
   return [
-    {
-      method: 'bridge.lists.open',
-      family: 'bridge',
-      ...REMOTE_LIST_METHODS['bridge.lists.open'],
-      validate: (value) => exact(value, []),
-      handle: async (_value, context) => options.openLists(context)
-    },
     {
       method: 'chats.send',
       family: 'bridge',

@@ -228,8 +228,6 @@ export const BRIDGE_HUB_LOCAL_METHODS = [
   'bridge.hub.steer',
   'bridge.hub.abort',
   'bridge.hub.questions',
-  'bridge.hub.attach',
-  'bridge.hub.detach',
   'bridge.hub.dispatch',
   'bridge.hub.result',
   'bridge.hub.cancel',
@@ -315,12 +313,6 @@ export interface BridgeHubLocalParams {
   'bridge.hub.questions': {
     ref: BridgeEntityRef
   }
-  'bridge.hub.attach': {
-    ref: BridgeEntityRef
-  }
-  'bridge.hub.detach': {
-    ref: BridgeEntityRef
-  }
   'bridge.hub.dispatch': {
     target: NodeId
     input: BridgeDispatchInput
@@ -349,5 +341,3 @@ export interface BridgeHubLocalParams {
     target: NodeId
   }
 }
-export type BridgeHubThreadEvent = import('./display').BridgeDisplayPart
-export const BRIDGE_HUB_THREAD_EVENT = 'bridge.hub.thread'
