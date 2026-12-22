@@ -188,6 +188,20 @@ it('lets the delivery of one held message release no other past its time', async
   expect(send).toHaveBeenCalledTimes(1)
 })
 
+it.each(['a retry pause', 'an attempt'])('sends nothing late that was written during %s in which the computer slept', async (during) => {
+  const answer = Promise.withResolvers<GroupReceipt>()
+  deliver = () => (during === 'an attempt' ? answer.promise : Promise.reject(refuse('unavailable')))
+  outbox.add('c', input(1))
+  await pass(500)
+  outbox.add('c', input(2))
+  vi.setSystemTime(Date.now() + 3_600_000)
+  deliver = async (sent) => accept(sent)
+  answer.resolve(accept(input(1)))
+  await pass(1000)
+  expect(states()).toEqual([during === 'an attempt' ? 'sent' : 'failed', 'failed'])
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
 it('sends nothing late after the computer slept between two attempts', async () => {
   deliver = async () => {
     throw refuse('unavailable')

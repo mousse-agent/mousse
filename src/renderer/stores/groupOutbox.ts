@@ -97,6 +97,11 @@ export function createGroupOutbox(
       channel,
       list(channel).map((m) => (m.input.clientMessageId === id ? { ...m, ...next } : m))
     )
+  const waitedAll = (channel: string) =>
+    put(
+      channel,
+      list(channel).map((m) => (m.state === 'queued' && !m.waited ? { ...m, waited: true } : m))
+    )
   function wake() {
     for (const end of [...wakes]) end()
   }
@@ -154,7 +159,10 @@ export function createGroupOutbox(
         if (!held && !missing.has(channel) && port.online() && !(message.waited && expired())) {
           change(channel, id, { maybe: true })
           try {
+            const started = Date.now()
             const receipt = await attempt(input)
+            // No answer takes this long: the computer slept meanwhile.
+            if (Date.now() - started >= 2 * GIVE_UP_MS) waitedAll(channel)
             if (!find(channel, id)) continue
             if (
               receipt.clientMessageId === id &&
@@ -178,9 +186,9 @@ export function createGroupOutbox(
           if (code === 'access_denied') port.denied(channel)
           continue
         }
-        // Every message here waits now, not only the first.
-        put(channel, list(channel).map((m) => (m.state === 'queued' && !m.waited ? { ...m, waited: true } : m)))
         await pause(RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]!)
+        // Every message here waited, also one written meanwhile.
+        waitedAll(channel)
       }
     } finally {
       running.delete(channel)
