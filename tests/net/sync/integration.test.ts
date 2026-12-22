@@ -973,35 +973,6 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     })
     expect(heard.a).toHaveBeenCalledTimes(1)
   })
-  it('stops a chunk part way when its space is archived, so the archive drains and the reader is not left waiting', async () => {
-    const p = await profiles()
-    appendLarge(p, 20, 40 * 1024)
-    const connection = await sessions(p)
-    await Promise.all([connection.a.opened, connection.b.opened])
-    const owner = internals(connection.a)
-    connection.pair.backward.slow(4 * 1024)
-    vi.spyOn(p.aStore, 'snapshotReason').mockReturnValueOnce('cursorTooOld')
-    const h = handlers()
-    connection.b.subscribe(p.stream.id, h)
-    await vi.waitFor(() => expect(owner.mux.lanes.bulk.active?.offset ?? 0).toBeGreaterThan(0), {
-      interval: 1,
-      timeout: 10_000
-    })
-    // A member that stops reading cannot hold the archive up.
-    connection.pair.backward.stall()
-    const space = 'spc_archive' as never
-    connection.a.cancelSpaceStreams(space, [p.stream.id])
-    const drained = await Promise.race([
-      Promise.allSettled(connection.a.archiveTasks(space, [p.stream.id])).then(() => 'drained'),
-      new Promise((resolve) => setTimeout(() => resolve('stuck'), 2_000))
-    ])
-    expect(drained).toBe('drained')
-    // The reader learns at once: its staged snapshot is dropped and it can reconnect.
-    await vi.waitFor(() => expect(h.onError).toHaveBeenCalledOnce())
-    expect(connection.b.state()).toBe('closed')
-    expect(h.onSnapshotInstalled).not.toHaveBeenCalled()
-    expect(p.bStore.cursor(p.stream.id).seq).toBe(0)
-  })
   it('closes at once on revocation while a stopped chunk is still being written', async () => {
     const p = await profiles()
     appendLarge(p, 30, 40 * 1024)

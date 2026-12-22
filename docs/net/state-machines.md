@@ -1,5 +1,7 @@
 # Mousse Net state machines
 
+> Spaces and the bots in them were removed from the desktop app. What this document says about them describes how they worked, not code that exists.
+
 This is a P0 contract, not a claim that P1–P9 behavior exists. MUST, MUST NOT and MAY are normative. [protocol.md](protocol.md) defines encoding and transport limits; [PLAN.md](PLAN.md) defines scope. Service owners below refer to `src/mms/net/contracts.ts`. State names finer than a public union are internal substates, not additional public API values. Decisions filling an underspecified plan rule are marked **P0 decision**.
 
 ## Shared rules
@@ -259,7 +261,7 @@ Owner: `PrivateStreamKeys`, `KeyStore`, private-stream domain controller and com
 
 Same-epoch rewrap controls contain the complete cumulative recipient/writer lists, never an implicit replacement or delta. Existing wraps, agreement-key bindings and nonce-prefix assignments MUST remain byte-identical; additions require controller signature and current same-participant node evidence. The controller allocates a unique never-before-used prefix for each newly writable node before signing; recipients do not allocate their own prefixes. `rewrap` produces one wrap; the controller composes/signs the full control after allocation. Removing or changing an existing recipient/writer/assignment requires a new key epoch; same-epoch rewrap cannot change the content key or visibility epoch. Prefix assignments already used in the epoch cannot be recycled.
 
-Rewrap of old epochs to newly added participants is forbidden. A participant's new node may obtain old epochs only through one of that participant's previously authorized nodes and explicit same-user proof; rewrap cannot introduce a new user into an old audience. All bot context resets on participant-set change; cryptographic rotation alone preserves compartment identity. See [compartments.md](compartments.md).
+Rewrap of old epochs to newly added participants is forbidden. A participant's new node may obtain old epochs only through one of that participant's previously authorized nodes and explicit same-user proof; rewrap cannot introduce a new user into an old audience. All bot context resets on participant-set change; cryptographic rotation alone preserves compartment identity. See compartments.md.
 
 **P0 decision: key-wrap construction.** For each recipient node and key epoch, generate fresh ephemeral X25519 keypair. Derive `shared = X25519(ephemeralPrivate, recipientAgreementPublic)` and reject invalid/all-zero output. Use HKDF-SHA256 with salt `SHA256(UTF8("mousse-net/private-wrap/v1"))`, IKM shared and info equal to deterministic JSON bytes `{space,stream,keyEpoch,visibilityEpoch,node,ephemeral,recipientAgreementKey}`. Output is 32 bytes. Wrap the 32-byte content key using AES-256-GCM, fresh 12-byte nonce, 16-byte tag appended to ciphertext. AAD is the same info bytes prefixed by UTF8 `mousse-net/private-wrap/v1\0`. Controller signature covers entire participants.changed envelope/wrap contexts. Ephemeral key, recipient agreement key, epochs and stream are authenticated; a host cannot swap a wrap across streams/recipients/epochs. Wrapped ciphertext is 48 bytes; base64url unpadded encodings follow protocol.
 

@@ -39,8 +39,7 @@ const ENTRY_POINTS = [
   'tests/fixtures/native-tabs/input.ts',
   'tests/fixtures/native-tabs/main.ts',
   'tests/fixtures/native-tabs/takeover.ts',
-  'tests/fixtures/net-gui/mounted-lifecycle/main.ts',
-  'tests/fixtures/net-gui/task-picker-electron.ts',
+  'tests/fixtures/preload-isolation-electron.ts',
   'tests/fixtures/profile-footer/main.ts',
   'tests/fixtures/profile-isolation/profile-production-main.ts',
   'tests/fixtures/prompt-markers/main.ts',
@@ -48,7 +47,6 @@ const ENTRY_POINTS = [
   'tests/fixtures/provider-credentials/vault-probe-electron.ts',
   'tests/fixtures/renderer-startup/main.ts',
   'tests/fixtures/reply-fold-blank/main.ts',
-  'tests/fixtures/repository-upgrades/electron-net-chats-bridge.ts',
   'tests/fixtures/resource-lifecycle-full-shell-driver.mjs',
   'tests/fixtures/shell-scroll/main.ts',
   'tests/fixtures/sidebar-peek/main.ts',
@@ -111,10 +109,10 @@ const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/renderer/live-row-spacing-electron.test.ts:28': { starts: 'tests/fixtures/live-row-spacing/main.ts', how: 'esbuild bundle of tests/fixtures/live-row-spacing/main.ts (line 25) in a temporary folder' },
   'tests/renderer/thread-card-title-electron.test.ts:48': { starts: 'tests/fixtures/thread-card-title/main.ts', how: 'esbuild bundle of tests/fixtures/thread-card-title/main.ts (line 45) in a temporary folder' },
   'tests/renderer/style-recalc-scope-electron.test.ts:24': { starts: 'tests/fixtures/style-recalc-scope/main.ts', how: 'esbuild bundle of tests/fixtures/style-recalc-scope/main.ts (line 21) in a temporary folder' },
+  'tests/preloadIsolation-electron.test.ts:32': { starts: 'tests/fixtures/preload-isolation-electron.ts', how: 'esbuild bundle of tests/fixtures/preload-isolation-electron.ts (line 27) in a temporary folder' },
   'tests/renderer/dialog-surface-electron.test.ts:32': { starts: 'tests/fixtures/dialog-surface/main.ts', how: 'esbuild bundle of tests/fixtures/dialog-surface/main.ts (line 29) in a temporary folder' },
   'tests/renderer/file-viewer-keys-electron.test.ts:33': { starts: 'tests/fixtures/file-viewer-keys/main.ts', how: 'esbuild bundle of tests/fixtures/file-viewer-keys/main.ts (line 28) in a temporary folder' },
   'tests/renderer/menu-shortcut-gate-electron.test.ts:26': { starts: 'tests/fixtures/menu-shortcuts/main.ts', how: 'esbuild bundle of tests/fixtures/menu-shortcuts/main.ts (line 16) in a temporary folder' },
-  'tests/renderer/networkTaskPicker-electron.test.ts:21': { starts: 'tests/fixtures/net-gui/task-picker-electron.ts', how: 'esbuild bundle of tests/fixtures/net-gui/task-picker-electron.ts (line 14) in a temporary folder' },
   'tests/renderer/profile-footer-electron.test.ts:18': { starts: 'tests/fixtures/profile-footer/main.ts', how: 'esbuild bundle of tests/fixtures/profile-footer/main.ts (line 15) in a temporary folder' },
   'tests/renderer/profileReady-startup-electron.test.ts:43': { starts: 'tests/fixtures/renderer-startup/main.ts', how: 'esbuild bundle of tests/fixtures/renderer-startup/main.ts (line 40) in a temporary folder' },
   'tests/renderer/prompt-rail-electron.test.ts:33': { starts: 'tests/fixtures/prompt-rail/main.ts', how: 'esbuild bundle of tests/fixtures/prompt-rail/main.ts (line 30) in a temporary folder' },
@@ -125,8 +123,6 @@ const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/renderer/thread-open-blank-electron.test.ts:27': { starts: 'tests/fixtures/thread-open-blank/main.ts', how: 'esbuild bundle of tests/fixtures/thread-open-blank/main.ts (line 24) in a temporary folder' },
   'tests/renderer/turn-window-electron.test.ts:100': { starts: 'tests/fixtures/turn-window/main.ts', how: 'esbuild bundle of tests/fixtures/turn-window/main.ts in a temporary folder' },
   'tests/renderer/warm-start-column-electron.test.ts:39': { starts: 'tests/fixtures/warm-start-column/main.ts', how: 'esbuild bundle of tests/fixtures/warm-start-column/main.ts (line 36) in a temporary folder' },
-  'tests/net/chats/gui-electron.test.ts:37': { starts: 'tests/fixtures/repository-upgrades/electron-net-chats-bridge.ts', how: 'esbuild bundle of tests/fixtures/repository-upgrades/electron-net-chats-bridge.ts (line 32) in a temporary folder' },
-  'tests/net/chats/gui-renderer-lifecycle.test.ts:19': { starts: 'tests/fixtures/net-gui/mounted-lifecycle/main.ts', how: 'esbuild bundle of tests/fixtures/net-gui/mounted-lifecycle/main.ts (line 16) in a temporary folder' },
 }
 
 const READY_EVENT_METHODS = new Set(['on', 'once', 'addListener', 'prependListener'])

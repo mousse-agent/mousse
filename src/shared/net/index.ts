@@ -6,7 +6,6 @@ export * from './ids'
 export * from './limits'
 export * from './streams'
 export * from './tunnel'
-export * from './spaceIds'
 export * from './wire'
 export * from './schemas'
 

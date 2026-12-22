@@ -20,11 +20,6 @@ import { shownFileRef } from '../../src/shared/bots/personal/remoteFiles'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/chats/OpenNetworkChatDialog', () => ({ OpenNetworkChatDialog: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -71,10 +66,7 @@ async function type(element: HTMLTextAreaElement, value: string) {
 
 async function show(bots: BotSummary[], pane = false) {
   fake.bots = bots
-  await act(async () => {
-    useChatsStore.getState().activate('p1')
-    useChatsStore.setState({ snapshot: { agents: [], chats: [], devices: [] } })
-  })
+  await act(async () => useChatsStore.getState().activate('p1'))
   await act(async () => root.render(createElement('div', null, createElement(ChatsSidebar), pane && createElement(ChatWorkspace))))
   await settle()
 }

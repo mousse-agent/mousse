@@ -1,4 +1,4 @@
-> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it. Spaces were removed too.
 
 # Mousse Net recovery status
 
@@ -165,7 +165,7 @@ export/retirement, Root handoff, hidden import, physical SIGKILL after protected
 key preparation before SQL, locked restart, refreshed routes and identical
 original higher-epoch activation. Its subsequent private-content probe uses a
 serialized actual MMS lifetime; it is not a private-post CLI qualification.
-See [operator limits](space-archive-operations.md) for unsupported recovery cases.
+See operator limits for unsupported recovery cases.
 
 I reproduced private re-export failures after both an epoch reset and actual
 Root/Host handoff. Archive replay now carries verified private controls across

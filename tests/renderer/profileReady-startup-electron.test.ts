@@ -55,7 +55,6 @@ it('paints the real shell and retryable skeleton before trusted binding, then pr
     expect(report.after).toMatchObject({ ready: true, profile: 'prf_startup-bound', scheduled: true, main: true, errors: [], workspaceReady: false, skeleton: true, transcript: false })
     expect(report.hydrated).toMatchObject({ workspaceReady: true, transcript: true, errors: [] })
     expect(report.after.calls.some((row: any) => row.method === 'settings.get')).toBe(true)
-    expect(report.after.calls.some((row: any) => row.method === 'platformRequest.request' && row.params === 'chats.snapshot')).toBe(true)
     for (const sample of report.acrylic) {
       expect(sample.root.background).not.toBe('rgba(0, 0, 0, 0)')
       // The shell is the glass itself; the chat pane is a faint lift of it (frameless-shell.css).

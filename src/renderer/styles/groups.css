@@ -7,9 +7,6 @@
   padding: 4px 20px;
   color: var(--text-secondary);
 }
-.group-workspace .agent-chat-composer-controls {
-  flex-wrap: wrap;
-}
 .groups-tree,
 .group-details,
 .group-dialog,

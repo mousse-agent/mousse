@@ -289,7 +289,7 @@ let linkClicks = 0
 function navigationMark(): string {
   const app = useAppStore.getState()
   const chats = useChatsStore.getState()
-  return JSON.stringify([app.profileId, app.activeThreadId, app.sidebarMode, chats.activeChatId, chats.activeBotId])
+  return JSON.stringify([app.profileId, app.activeThreadId, app.sidebarMode, chats.activeBotId])
 }
 
 /**
