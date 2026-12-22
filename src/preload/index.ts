@@ -1788,7 +1788,7 @@ const api = {
       ipcRenderer.on('speech:remoteProgress', handler)
       return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
     },
-    /** Fired when a confirmed `voice_chat_end` tool call asks to close voice chat for `conversation`. */
+    /** Fired when a `voice_chat_end` tool call asks to close voice chat for `conversation`. */
     onVoiceEnd: (
       cb: (conversation: import('../shared/microphone').VoiceConversation) => void
     ): (() => void) => {

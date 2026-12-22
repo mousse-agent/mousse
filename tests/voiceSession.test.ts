@@ -344,7 +344,7 @@ it('closes after the closing reply finishes playing when voice.end targets this 
   for (const listener of voiceEndListeners) listener({ botId: 'other-bot' })
   expect(session.snapshot.state).toBe('listening')
 
-  // Simulate confirmed turn in progress, then voice.end arrives before the closing reply finishes.
+  // Simulate a turn in progress, then voice.end arrives before the closing reply finishes.
   frames(6, 0.9)
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())

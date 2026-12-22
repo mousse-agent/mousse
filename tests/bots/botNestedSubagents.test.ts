@@ -42,6 +42,14 @@ describe('a bot\'s subagents nest past one level', () => {
   const tree = (threadId: string) => buildSubagentView({ delegations: f.runs.delegations, inbox: new Inbox(f.runs.store), store: f.runs.store, thread: (id) => ({ name: id }), hasPendingQuestion: () => false }, threadId)
   const named = (answer: { subagents: Array<{ subagent: string }> } | { refused: string }) => 'refused' in answer ? answer : answer.subagents.map((view) => view.subagent)
 
+  it('each subagent\'s thread is made as the subagent of the thread whose turn started it, as the run database records it', async () => {
+    const made = vi.spyOn(f.host.threads, 'ensureExecutionThread')
+    const { job, prices, shops } = await family()
+    const startedBy = made.mock.calls.filter(([key]) => key.includes(':sub:')).map(([, , , ownership]) => ownership?.subagentOf)
+    expect(startedBy).toEqual([job.payload.threadId, prices.payload.threadId])
+    expect(startedBy).toEqual([prices, shops].map((turn) => f.runs.delegations.getLineage(turn.payload.threadId)?.parentThreadId))
+  })
+
   describe('refusals', () => {
     it('a permission removed mid-run applies at every depth\'s next call, and nobody below asks the owner for it', async () => {
       const { job, prices, shops } = await family()

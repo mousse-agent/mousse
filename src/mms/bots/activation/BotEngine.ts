@@ -410,7 +410,8 @@ export interface BotEngineHost {
   store: BotStore
   definitions: BotDefinitionStore
   threads: {
-    ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string }): { id: string }
+    /** `subagentOf`: the thread that started this one as its subagent (its lineage). */
+    ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; subagentOf?: string }): { id: string }
     /** Whether a thread is in use, in the trash, or gone; absent: always `active`. */
     threadState?(threadId: string): 'active' | 'trashed' | 'missing'
     /** Removes a thread `ensureExecutionThread` made that nothing used (owned by `ownedBy`); refuses one with messages. */
@@ -3214,7 +3215,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * back, the same keys come again (its home, a context generation counted from zero), so an archived one is brought
    * back and used. A bot's threads are in no list, so nothing else archives them.
    */
-  private ensureBotThread(key: string, name: string, projectId?: string, ownership?: { parentTaskId: string }): { id: string } {
+  private ensureBotThread(key: string, name: string, projectId?: string, ownership?: { parentTaskId: string; subagentOf?: string }): { id: string } {
     try {
       return this.host.threads.ensureExecutionThread(key, name, projectId, ownership)
     } catch (error) {
@@ -9041,7 +9042,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const k = this.store.botThreads(row.botId).filter((entry) => entry.role === 'subagent' && entry.activationId === row.id).length + 1
     // Under its parent in the tree: the work's thread, or the thread of the subagent that started it.
     const parent = main.sub?.threadId ?? current.threadId ?? this.store.registry(row.botId)?.homeThreadId
-    const thread = this.ensureBotThread(`bot:${row.botId}:act:${row.id}:sub:${k}`, `${definition?.name ?? 'Bot'}: ${title}`.slice(0, 120), undefined, parent ? { parentTaskId: parent } : undefined)
+    const from = this.parentRun(current, main)?.threadId
+    const thread = this.ensureBotThread(`bot:${row.botId}:act:${row.id}:sub:${k}`, `${definition?.name ?? 'Bot'}: ${title}`.slice(0, 120), undefined, parent ? { parentTaskId: parent, ...(from ? { subagentOf: from } : {}) } : undefined)
     this.putThread({ threadId: thread.id, botId: row.botId, role: 'subagent', key: `${row.id}:${k}`, activationId: row.id })
     const lacks = held.hold.withheld.map((power) => BOT_HELD_POWER_TEXT[power])
     const spec: BotSubagentSpec = {

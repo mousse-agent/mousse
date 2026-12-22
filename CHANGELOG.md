@@ -6,8 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
+- Voice chat now closes the first time you ask, without asking if you are sure.
+- Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
 - Files you edit before you send a message now always stay as you left them when you undo that message.
+- Mousse no longer opens a profile last used with a version older than 0.1.4. It tells you so and leaves the data as it is. Open the profile once with Mousse 0.3.0 first, then with this version.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Settings > Devices is new. It shows this computer and one device side by side: what each may do on the other, and every way they connect, which you add, turn off or test in one place.

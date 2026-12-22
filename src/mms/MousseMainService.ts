@@ -17,6 +17,7 @@ import { ProfileManager } from './profiles/ProfileManager'
 import { ProfileHost } from './profiles/ProfileHost'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
+import { refuseOldProfile } from './run/db/ProfileDatabase'
 import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
@@ -111,6 +112,7 @@ export class MousseMainService extends MmsProfileServices {
       const defaultId = manager.getDefaultProfileId()
       const defaultPaths = createProfilePaths(installation, defaultId)
       const installationConfig = MousseConfigStore.loadInstallation(home)
+      refuseOldProfile(defaultPaths.root)
       const profileConfig = MousseConfigStore.loadProfile(defaultPaths.root, installationConfig)
       const domains = new DomainHandlerRegistry()
 
@@ -169,8 +171,14 @@ export class MousseMainService extends MmsProfileServices {
     if (!host) return
     for (const record of host.manager.list()) {
       if (record.status !== 'active' || record.id === this.profileId) continue
-      const services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
-      await startupPhase(`profile.${record.id.slice(0, 8)}.start`, () => services.start())
+      try {
+        const services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
+        await startupPhase(`profile.${record.id.slice(0, 8)}.start`, () => services.start())
+      } catch (error) {
+        // Whatever stopped it stops only it: it is closed again, the others start, and opening it tries again.
+        console.warn(`Profile ${record.id} did not start: ${error instanceof Error ? error.message : String(error)}`)
+        await host.disposeProfile(record.id).catch((failed) => console.warn(`Profile ${record.id} did not close`, failed))
+      }
     }
   }
 

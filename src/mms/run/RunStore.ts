@@ -1,9 +1,10 @@
+import { join } from 'node:path'
 import type { SQLInputValue } from 'node:sqlite'
 import type { ExecutionBinding } from '../../shared/harness/types'
-import type { ProfileDatabase } from './db/ProfileDatabase'
+import { ProfileDatabase } from './db/ProfileDatabase'
 import { RUN_MIGRATIONS } from './db/migrations'
 import { json, str, type Row } from './db/rows'
-import { fail } from './db/RunStoreError'
+import { RunStoreError, fail, isProfileRefused } from './db/RunStoreError'
 import { settleWaitingDelegations } from './delegation/hold'
 import { isAgentAccessLevel, narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
 import { stableStringify } from './json'
@@ -31,6 +32,24 @@ export type RunPatch = Partial<
 const TERMINAL_LIST = [...TERMINAL_RUN_STATUSES]
 // SQL literals (not `?` parameters) so SQLite matches the partial index `runs_non_terminal` at prepare time.
 const TERMINAL_SQL = TERMINAL_LIST.map((status) => `'${status}'`).join(',')
+
+/**
+ * Opens a profile's run.db. Whatever stops it (locked, damaged, no permission, from a newer version) refuses the profile
+ * with that reason (`isProfileRefused`), with nothing left open, so a later try works once the cause is gone.
+ */
+export function openRunStore(profileHome: string): RunStore {
+  let db: ProfileDatabase | undefined
+  try {
+    db = new ProfileDatabase({ profileHome })
+    return new RunStore(db)
+  } catch (error) {
+    db?.close()
+    if (isProfileRefused(error)) throw error
+    const path = join(profileHome, 'run', 'run.db')
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new RunStoreError('storage_unreadable', `Mousse did not open this profile because it could not open ${path}: ${reason}`, { cause: error })
+  }
+}
 
 /**
  * Typed, synchronous data access for runs, attempts, receipts and thread events.
