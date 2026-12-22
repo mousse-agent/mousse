@@ -11,7 +11,7 @@ const CARRY_ON_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continu
  */
 function carriedOn(store: RunStore, threadId: string, source: string, continuationOf?: string): RunRecord | null | undefined {
   if (continuationOf && (isResumeSource(source) || source === 'restart')) return store.getRun(continuationOf)
-  if (CARRY_ON_SOURCES.has(source)) return store.listRuns(threadId, { limit: 1 })[0]
+  if (CARRY_ON_SOURCES.has(source)) return store.latestRun(threadId)
   return undefined
 }
 

@@ -2260,7 +2260,7 @@ export class MmsProfileServices {
       reachable,
       working: (id) => this.orchestrator.isTurnActive(id) || this.runEngine.getActiveRun(id) !== null || this.runEngine.store.getPausedRun(id) !== null,
       lastRun: (id) => {
-        const run = this.runEngine.listRuns(id, { limit: 1 })[0]
+        const run = this.runEngine.store.latestRun(id)
         return run ? { status: run.status, endedAt: run.completedAt } : undefined
       },
       // A turn still saving a run that already ended holds that run, not the message queued behind it (which may be

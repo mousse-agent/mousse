@@ -263,13 +263,22 @@ export const ROUTED_AGENT_BOT_KEY = 'agentBot'
 export const ROUTED_AGENT_BOT_SINCE = 9
 
 /**
- * The keys of a routed write that are display only (a bot's name and face): left out of what the owner's ledger matches a
- * retry on, so a retry under the same request id after they changed (the bot renamed, or the owner updated to a version
- * that takes them since the first attempt) finds the first result instead of being refused as a key used for other
- * arguments (#2010).
+ * On an agent's `orchestrator.send` (with `agent`), set only by the calling computer's daemon: the message joins the reply
+ * running there at its next safe point when that computer lets it (its own checks decide, as for an agent of its own),
+ * and waits in the queue otherwise. Without it, and on a computer from before it, the message waits as it always did.
+ */
+export const ROUTED_AGENT_JOIN_KEY = 'agentJoin'
+/** The version of `orchestrator.send` that added `agentJoin`. */
+export const ROUTED_AGENT_JOIN_SINCE = 15
+
+/**
+ * The keys of a routed write that change no request (a bot's name and face, display only; whether a message may join the
+ * running reply): left out of what the owner's ledger matches a retry on, so a retry under the same request id after they
+ * changed (the bot renamed, or the owner updated to a version that takes them since the first attempt) finds the first
+ * result instead of being refused as a key used for other arguments (#2010).
  */
 export const ROUTED_DISPLAY_ONLY_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  'orchestrator.send': [ROUTED_AGENT_BOT_KEY]
+  'orchestrator.send': [ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_JOIN_KEY]
 })
 
 /**
@@ -577,6 +586,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       ROUTED_DEADLINE_KEY,
       ROUTED_AGENT_BOT_KEY,
       ROUTED_AGENT_CHAIN_KEY,
+      ROUTED_AGENT_JOIN_KEY,
       ROUTED_FILES_KEY,
       'steer',
       'steerRunId',
@@ -597,7 +607,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // set up, as a window's send there does), and `spoken`, a voice chat's message whose reply is read aloud. A window's
     // keys only: never with `agent` (`ROUTED_SEND_PERSON_KEYS`).
     // Version 14: `sentFiles`, files sent raw with the message, each a value of its send (`ROUTED_SENT_FILES_KEY`).
-    { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SENT_FILES_SINCE['orchestrator.send'], since: { [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['orchestrator.send'], [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
+    // Version 15: `agentJoin`, an agent's message that joins the reply running there (`ROUTED_AGENT_JOIN_KEY`).
+    { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_AGENT_JOIN_SINCE, since: { [ROUTED_AGENT_JOIN_KEY]: ROUTED_AGENT_JOIN_SINCE, [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['orchestrator.send'], [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
   // Version 4 (steer): `spoken`, a voice chat's steer whose reply is read aloud (person only, never with `agent`).

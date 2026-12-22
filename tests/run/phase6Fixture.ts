@@ -140,7 +140,8 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
     new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), new PtyManager(),
     { get: () => settings } as never, {} as never,
     undefined, undefined, undefined, undefined, undefined, projects,
-    { questions }
+    // Recovering as the profile does, with its threads from the start as there: what the last daemon left is read at once.
+    { questions, ...(options.orchestratorBoot ? { threadStore: store } : {}) }
   )
   orch.setThreadStore(store)
   orch.setHarness(testHarness({ adapters, ...(options.drivers ? { drivers: options.drivers } : {}), ...(options.instances ? { instances: options.instances } : {}), profileHome: home }))

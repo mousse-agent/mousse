@@ -148,11 +148,21 @@ export class SettleNotices {
     targetNode?: string | null
     runId: string
   }): ThreadWatchRecord | null {
-    const watch = this.watches.findActiveForWatcherAndRun(input)
+    const watch = this.watches.findActiveForWatcherAndRun(input) ?? this.watchJoining(input)
     if (!watch) return null
     if (Date.parse(watch.expiresAt) <= this.now().getTime()) return null
     if (this.held(watch, 'ended')) return null
     return watch
+  }
+
+  /** The watcher's watch on a message sent into run `runId`, which has not read it yet: the watch still names the message's own run. */
+  private watchJoining(input: { watcherThreadId: string; targetThreadId: string; targetNode?: string | null; runId: string }): ThreadWatchRecord | undefined {
+    if (input.targetNode) return undefined
+    return this.watches.listActive(input.targetThreadId).find((watch) => {
+      if (watch.watcherThreadId !== input.watcherThreadId || watch.targetNode) return false
+      const followed = followMessage(this.host.target, watch.targetThreadId, watch.runId, watch.queueItemId)
+      return followed.kind === 'live' && followed.joins === input.runId
+    })
   }
 
   /**
@@ -238,7 +248,7 @@ export class SettleNotices {
       // The work waits on a person: a question or an approval of the thread while the message's run is its active one.
       if (followed.kind === 'live' && watch.needsInput === null && this.host.waitingForPerson(watch.targetThreadId)) {
         const active = this.host.target.activeRun(watch.targetThreadId)
-        if (active?.runId === followed.runId && this.watches.markNeedsInput(watch.watchId)) this.deliverDue(this.watches.get(watch.watchId)!)
+        if (active && (active.runId === followed.runId || active.runId === followed.joins) && this.watches.markNeedsInput(watch.watchId)) this.deliverDue(this.watches.get(watch.watchId)!)
       }
     } catch (error) {
       console.warn('a settle watch could not be read', { watchId: watch.watchId, error: error instanceof Error ? error.message : String(error) })

@@ -1223,6 +1223,8 @@ export interface OrchestratorResponse {
   heldByPause?: boolean
   /** With `queued`: the send's Steer (`OrchestratorSendRequest.steer`) was applied to the queued message by the service. */
   steerApplied?: boolean
+  /** An agent's message that was to join the running reply and waits in the queue instead: why. */
+  notJoined?: string
   /**
    * With `queued`, from a computer whose Mousse takes no Steer with a send: the message went without it, and Send now on
    * it was refused, for this reason. It waits in the queue.

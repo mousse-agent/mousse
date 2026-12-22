@@ -10,7 +10,7 @@ import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus } from './types'
  * MCP request: nothing an agent elsewhere may answer), and answers from this computer's run events.
  *
  * - With `runId`, that run; a usage-limit pause, or a restart, that hands it on to the run continuing it is followed, as
- *   on one computer.
+ *   on one computer, and so is a message that joined a running reply into the run that read it.
  * - Without, the run that is active or paused now, else the next one waiting to start. A thread with no run but a message
  *   in its queue is never answered `idle`: the wait goes on until a run starts (or it times out).
  */
@@ -106,6 +106,13 @@ export async function waitOnRun(
   const followed = (run: RunRecord): RunRecord => {
     let current = run
     for (let hops = 0; hops < 20 && TERMINAL_RUN_STATUSES.has(current.status); hops++) {
+      // Its message joined a running reply: that run answers it.
+      const joined = current.outcome?.joinedRunId ? engine.getRun(current.outcome.joinedRunId) : null
+      if (joined) {
+        continuedFrom ??= current.runId
+        current = joined
+        continue
+      }
       const handOff = handOffOf(current)
       if (!handOff) break
       const from = current.runId

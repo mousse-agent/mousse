@@ -238,7 +238,7 @@ export function launchedThreadsIn(profile: {
     // Only the runs of the threads looked at, through the thread index: each bot summary and job check reads these, and
     // reading every run of the profile took 10–30 ms each time on a profile with thousands of runs.
     activeRuns: (threadIds) => profile.engine.store.listNonTerminalRunsOf(threadIds),
-    lastRun: (id) => profile.engine.store.listRuns(id, { limit: 1 })[0],
+    lastRun: (id) => profile.engine.store.latestRun(id),
     asks: profile.asks,
     standing: (run) => runStanding(profile.engine, run, queue),
     ...(profile.projectName ? { projectName: profile.projectName } : {}),

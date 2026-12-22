@@ -78,13 +78,14 @@ const EXECUTING: ReadonlySet<string> = new Set(['starting', 'running', 'finalizi
  * run, else its latest. Ordinal alone would be wrong: Resume now runs a pause's continuation ahead of messages queued
  * during the pause, so a held message can be older than the run that works.
  */
-export function pickCurrentRun<R extends Pick<RunRecord, 'status' | 'ordinal'>>(runs: readonly R[]): R | undefined {
+export function pickCurrentRun<R extends Pick<RunRecord, 'status' | 'ordinal'> & Partial<Pick<RunRecord, 'outcome'>>>(runs: readonly R[]): R | undefined {
   const by = (match: (run: R) => boolean, newest: boolean) =>
     runs.filter(match).reduce<R | undefined>((pick, run) => (!pick || (newest ? run.ordinal > pick.ordinal : run.ordinal < pick.ordinal) ? run : pick), undefined)
   return (
     by((run) => EXECUTING.has(run.status), false) ??
     by((run) => run.status === 'paused', false) ??
     by((run) => !TERMINAL_RUN_STATUSES.has(run.status), false) ??
+    by((run) => !run.outcome?.joinedRunId, true) ??
     by(() => true, true)
   )
 }
@@ -102,7 +103,7 @@ export function currentRun(store: RunStore, threadId: string): RunRecord | null 
     )
     .get(threadId, ...TERMINAL_LIST)
   if (typeof live?.run_id === 'string') return store.getRun(live.run_id)
-  return store.listRuns(threadId, { limit: 1 })[0] ?? null
+  return store.latestRun(threadId) ?? store.listRuns(threadId, { limit: 1 })[0] ?? null
 }
 
 /**
@@ -296,12 +297,14 @@ function startedSubagents(store: RunStore, threadId: string, runs: readonly RunR
 }
 
 /**
- * A run another thread's agent can wait on: a message an agent sent (`mcp`), or the run that continues
- * one (the resume after a usage-limit pause). Outside a subagent, only these and a person's send from another
+ * A run another thread's agent can wait on: a message an agent sent (`mcp`), a run such a message joined, or the run
+ * that continues one (the resume after a usage-limit pause). Outside a subagent, only these and a person's send from another
  * computer keep their final text (`recordRunResultText`): a person's turns here and a schedule's are not retained.
  */
-function waitableRun(store: RunStore, run: Pick<RunRecord, 'source' | 'outcome'>, depth = 0): boolean {
+function waitableRun(store: RunStore, run: Pick<RunRecord, 'threadId' | 'runId' | 'source' | 'outcome'>, depth = 0): boolean {
   if (run.source === 'mcp' || run.outcome?.sentByAgent) return true
+  // A run an agent's message joined: its sender waits for this reply, whoever started it.
+  if (store.agentMessageJoined(run.threadId, run.runId)) return true
   const earlier = run.outcome?.continuationOf
   if (!earlier || depth >= 5) return false
   const continued = store.getRun(earlier)

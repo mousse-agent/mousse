@@ -218,6 +218,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     // Only the calling computer's daemon names a chain, and only with the mark.
     await expect(call('orchestrator.send', { threadId: id, content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'bad_request' })
     await expect(t.dispatch('orchestrator.send', { threadId: t.qualified(id), content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(t.dispatch('orchestrator.send', { threadId: t.qualified(id), content: 'hi', agentJoin: true })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(runs()).toHaveLength(3)
   }, 120_000)
 

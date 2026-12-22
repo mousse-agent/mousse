@@ -26,6 +26,30 @@ export function heldResult(threadId: string, intent: 'work' | 'note', error: Err
 /** What a sender is told when its message joined the same message it sent before, which still waits (issue #2044). */
 export const JOINED_NOTE = 'You already sent this same message, and it still waits there, so this call joined it: one message, one result, which is the one shown here. Do not send it again.'
 
+/** What the sender of work is told when it goes into the reply the thread is writing (`AgentSendResult.joinedRunId`). */
+export const JOINS_REPLY_NOTE = 'The thread is working, so your message goes into the reply it is writing now (joinedRunId), at its next safe point; nothing it runs is stopped. If that reply ends before it reads the message, the message runs as the thread\'s next turn.'
+
+/** Why work waits in the thread's queue instead of joining its running reply (`AgentSendResult.notJoined`), in words. */
+const NOT_JOINED: Readonly<Record<string, string>> = {
+  questions_pending: 'the thread waits for the person to answer a question or an approval, which your message never answers',
+  run_paused: 'a usage limit paused the thread',
+  ceiling_exceeded: 'the running reply has a looser permission mode than yours, and a running reply cannot be narrowed',
+  steer_target_not_ready: 'the reply there is still starting or has just ended',
+  run_not_active: 'the reply there has just ended',
+  run_input_closed: 'the reply there has just ended',
+  run_stopping: 'the reply there is being stopped',
+  compacting: 'the thread is compacting its context',
+  runs_in_another_process: 'the reply there runs in another process',
+  started_by_webhook: 'a webhook started your work, which stays in turns of its own',
+  bot_reach_required: 'the running reply answers as a bot this thread may not message',
+  computer_outdated: 'that computer has an older version of Mousse, which queues messages'
+}
+
+/** What the sender of queued work is told: why it waits, or undefined when it asked to queue (`queue: true`). */
+export function notJoinedNote(reason: string | undefined): string | undefined {
+  return reason && `Your message waits in the thread's queue and runs as a turn of its own${NOT_JOINED[reason] ? `: ${NOT_JOINED[reason]}` : ''}.`
+}
+
 /** How long a note's sender waits to see the note reach a running turn, or start a notice turn, before it is told where the note waits. */
 export const NOTE_PRESENT_WAIT_MS = 1_500
 

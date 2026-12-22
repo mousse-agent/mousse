@@ -108,6 +108,14 @@ export type RunCommand =
       /** Recoverable queue payload of a person's Steer, written with the send's receipt. */
       steer?: { runId: string; message: Omit<EnqueueMessageInput, 'threadId' | 'runId' | 'clientRequestId' | 'steerRunId' | 'intent'> }
       /**
+       * With `steer`: an agent's message that joins the thread's running reply when it may (`thread_send`), and is an
+       * ordinary send when it may not. Decided inside the transaction, so no start, binding or pause slips in between:
+       * the run must be the thread's active one with its turn bound to a mode no looser than `ceiling`, the sender's
+       * mode (a running turn cannot be narrowed). `refusal` is the host's part (a waiting question, a turn that takes
+       * nothing more), read in the same transaction. Why it did not join is the result's `notJoined`.
+       */
+      agentJoin?: { ceiling: PermissionMode; refusal: () => string | undefined }
+      /**
        * SPEC §17.3: the run takes the answers of a dead run's approval requests that no turn was given yet, inside the
        * send's own admission, when no request of the thread still waits. A send never answers a request.
        */
@@ -213,6 +221,8 @@ export type CommandResult =
       endedPause?: { runId: string; resumeItemId?: string }
       /** A send with `queueBehindPause` that found the thread paused: the paused run, whose pause it left in place. */
       heldByPause?: { runId: string }
+      /** A send with `agentJoin` that did not join the running reply, and why; it was admitted as an ordinary send. */
+      notJoined?: string
       /** A steer that reached the run after its provider's turn was over: it runs as the next turn instead (set by the orchestrator). */
       followUp?: true
     }
@@ -2797,7 +2807,7 @@ un_time_limits). */
     if (this.delegationHost?.threadLive && !this.delegationHost.threadLive(lineage.parentThreadId)) return undefined
     const tasks = this.delegations.listForChildThread(command.threadId)
     const first = tasks.find((task) => task.parentThreadId === lineage.parentThreadId)
-    const parentRun = this.store.listRuns(lineage.parentThreadId, { limit: 1 })[0]
+    const parentRun = this.store.latestRun(lineage.parentThreadId)
     if (!first || !parentRun) return undefined
     return {
       parentThreadId: lineage.parentThreadId,
@@ -2814,6 +2824,20 @@ un_time_limits). */
       effort: first.effort,
       ...(isDirectForkDelegation(first.delegationId) ? { directFork: true as const } : {})
     }
+  }
+
+  /** Why an agent's message may not join run `runId` of the thread now (`agentJoin`); undefined when it may. */
+  private agentJoinRefusal(threadId: string, runId: string, join: { ceiling: PermissionMode; refusal: () => string | undefined }): string | undefined {
+    if (this.store.getPausedRun(threadId)) return 'run_paused'
+    const run = this.store.getRun(runId)
+    if (!run || run.threadId !== threadId || TERMINAL_RUN_STATUSES.has(run.status)) return 'run_not_active'
+    const binding = this.bindingForRun(runId)
+    // A run that has not bound its turn yet has no mode to compare with: unknown, never "strictest".
+    if (this.store.getActiveRun(threadId)?.runId !== runId || !binding) return 'steer_target_not_ready'
+    if (run.outcome?.stopRequested) return 'run_stopping'
+    const refusal = join.refusal()
+    if (refusal) return refusal
+    return isStricter(join.ceiling, binding.policy.permissionMode ?? 'ask') ? 'ceiling_exceeded' : undefined
   }
 
   private commitSend(command: Extract<RunCommand, { kind: 'send' }>, tracked?: SendDelegation): CommandResult {
@@ -2919,15 +2943,18 @@ un_time_limits). */
           runId: run.runId,
           ...(command.prompt !== undefined ? { length: command.prompt.length } : {})
         })
+      // An agent's message joins the running reply only when it may; otherwise it is the ordinary send it was before.
+      const notJoined = command.steer && command.agentJoin ? this.agentJoinRefusal(command.threadId, command.steer.runId, command.agentJoin) : undefined
+      const steer = notJoined ? undefined : command.steer
       // A person's Steer of a run still being set up: a steer row bound to that run, which its turn takes once it runs.
-      const steerItem: QueuedMessage | undefined = command.steer && {
+      const steerItem: QueuedMessage | undefined = steer && {
         ...enqueueMessage([], {
-          ...command.steer.message,
+          ...steer.message,
           threadId: command.threadId,
           runId: run.runId,
           clientRequestId: command.clientRequestId,
           intent: 'steer',
-          steerRunId: command.steer.runId
+          steerRunId: steer.runId
         }).item,
         state: 'steering'
       }
@@ -2940,9 +2967,10 @@ un_time_limits). */
         ...(endedPause ? { endedPause } : {}),
         ...(heldByPause ? { heldByPause } : {}),
         ...(command.prompt !== undefined ? { promptDigest: promptDigest(command.prompt) } : {}),
-        ...(steerItem ? { steerRunId: command.steer!.runId, steerMessageId: steerItem.id } : {})
+        ...(steerItem ? { steerRunId: steer!.runId, steerMessageId: steerItem.id } : {}),
+        ...(notJoined ? { notJoined } : {})
       })
-      return { status: 'accepted', runId: run.runId, sequence, replayed: false, ...(steerItem ? { steerMessageId: steerItem.id } : {}), ...(endedPause ? { endedPause } : {}), ...(heldByPause ? { heldByPause } : {}) }
+      return { status: 'accepted', runId: run.runId, sequence, replayed: false, ...(steerItem ? { steerMessageId: steerItem.id } : {}), ...(notJoined ? { notJoined } : {}), ...(endedPause ? { endedPause } : {}), ...(heldByPause ? { heldByPause } : {}) }
     })
   }
 
@@ -3193,6 +3221,7 @@ function replay(receipt: ReceiptRecord): CommandResult {
     steerDeliveredRunId?: string
     endedPause?: { runId: string; resumeItemId?: string }
     heldByPause?: { runId: string }
+    notJoined?: string
   }
   const sequence = stored.sequence ?? 0
   if (receipt.status === 'accepted')
@@ -3204,7 +3233,8 @@ function replay(receipt: ReceiptRecord): CommandResult {
       ...(stored.steerMessageId ? { steerMessageId: stored.steerMessageId } : {}),
       ...(stored.steerDeliveredRunId ? { steerDeliveredRunId: stored.steerDeliveredRunId } : {}),
       ...(stored.endedPause ? { endedPause: stored.endedPause } : {}),
-      ...(stored.heldByPause ? { heldByPause: stored.heldByPause } : {})
+      ...(stored.heldByPause ? { heldByPause: stored.heldByPause } : {}),
+      ...(stored.notJoined ? { notJoined: stored.notJoined } : {})
     }
   if (receipt.status === 'rejected')
     return { status: 'rejected', reason: stored.reason ?? 'rejected', sequence, replayed: true }

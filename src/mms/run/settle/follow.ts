@@ -21,7 +21,8 @@ export interface WatchTarget {
 
 /** Where the message is: in a run that has not ended, waiting in the queue for its run, or done. */
 export type Followed =
-  | { kind: 'live'; runId: string }
+  /** `joins`: the message was sent into that running reply, which has not read it yet; `runId` is its own run, used if it never does. */
+  | { kind: 'live'; runId: string; joins?: string }
   | { kind: 'awaiting'; runId: string | null }
   | { kind: 'ended'; runId: string | null; status: string }
 
@@ -34,13 +35,24 @@ const MAX_HOPS = 32
  * - a queued message keeps its queue item through a person's edit (its run is cancelled and it gets a fresh one,
  *   `queue:<itemId>`, when it drains), a promotion to a steer (it joins the run it steers, or goes back to the queue and
  *   runs as its own turn when that run ends before reading it);
+ * - a message that joined a running reply goes on in the run that read it (`RunOutcome.joinedRunId`);
  * - a queued message that left the queue before it ran (removed, cleared by a Stop) ended as `removed`.
  */
 export function followMessage(target: WatchTarget, threadId: string, runId: string | null, queueItemId: string | null): Followed {
   let current = runId
   for (let hop = 0; hop < MAX_HOPS; hop++) {
     const run = current ? target.getRun(current) : null
-    if (run && !TERMINAL_RUN_STATUSES.has(run.status)) return { kind: 'live', runId: run.runId }
+    if (run && !TERMINAL_RUN_STATUSES.has(run.status)) {
+      const item = run.status === 'queued' && queueItemId ? target.queueItem(threadId, queueItemId) : undefined
+      const joins = item?.runId === run.runId && item.intent === 'steer' ? item.steerRunId : undefined
+      return { kind: 'live', runId: run.runId, ...(joins ? { joins } : {}) }
+    }
+    if (run?.outcome?.joinedRunId && target.getRun(run.outcome.joinedRunId)) {
+      current = run.outcome.joinedRunId
+      // Read: the message's queue item says nothing more, also when its row is still there.
+      queueItemId = null
+      continue
+    }
     if (run) {
       const handOff = handOffOf(run)
       if (handOff) {

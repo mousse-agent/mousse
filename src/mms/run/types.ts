@@ -117,6 +117,11 @@ export interface RunOutcome {
   agentChain?: string
   /** SPEC §16.4: the interrupted run this send continues ("Continue" after a restart). */
   continuationOf?: string
+  /**
+   * On a cancelled run made for a message that joined a running reply (a person's Steer, an agent's `thread_send`): the
+   * run that read the message. This run never started; what follows the message goes on in that one.
+   */
+  joinedRunId?: string
   /** Set while the run is `paused`, and kept after the pause ended. */
   pause?: RunPause
   /** On the run that continues a paused one: whether the timer (`auto`) or a person (`user`) resumed it. */
