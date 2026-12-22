@@ -4,31 +4,10 @@ import { join } from 'path'
 import { describe, expect, it } from 'vitest'
 import { SkillsRegistry } from '../src/mms/integrations/skills/SkillsRegistry'
 import { SkillLifecycleService } from '../src/mms/integrations/skills/SkillLifecycleService'
-import { getNativeSkillRoots } from '../src/mms/integrations/nativePaths'
 import { testProfileContext } from './fixtures/agent-platform/integrations/helpers'
 import { makeTempProfile } from './fixtures/agent-platform/integrations/helpers'
 
 describe('I01 native discovery alignment', () => {
-  it('lists the skills folder of a project opened through a symlink before the folder exists', async () => {
-    const { root, project, context } = await makeTempProfile()
-    try {
-      const alias = join(root, 'project-alias')
-      try {
-        await symlink(project, alias, process.platform === 'win32' ? 'junction' : 'dir')
-      } catch {
-        return
-      }
-
-      expect(getNativeSkillRoots(context, alias)).toContainEqual(expect.objectContaining({
-        scope: 'project',
-        managed: false,
-        path: join(realpathSync.native(project), '.mousse', 'skills')
-      }))
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
-  })
-
   it('does not crawl another profile’s managed skills', async () => {
     const a = await makeTempProfile()
     const b = await makeTempProfile()

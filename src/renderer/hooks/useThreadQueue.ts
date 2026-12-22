@@ -6,7 +6,6 @@ import { canEditQueued, isOptimisticQueueItem, queuedWords, splitQueuedContent, 
 import { useAppStore } from '../stores/appStore'
 
 export { isOptimisticQueueItem }
-export type { QueueEditDraft }
 
 /** Waits before the first tries of a queue load that failed; after these it tries every `QUEUE_LOAD_RETRY_CAP_MS`. */
 export const QUEUE_LOAD_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000]

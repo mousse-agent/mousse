@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { deriveEffectiveAuthority, diffEffectiveAuthority, safeSessionStoragePath, satisfiesEngineRange, validateArchiveEntries, validateArchiveEntryPath, validateCatalogSignatureEnvelope, validateExtensionCatalog, validateExtensionManifest, type ExtensionManifest } from '../../src/shared/extensions'
+import { deriveEffectiveAuthority, diffEffectiveAuthority, satisfiesEngineRange, validateCatalogSignatureEnvelope, validateExtensionCatalog, validateExtensionManifest } from '../../src/shared/extensions/manifest'
+import { safeSessionStoragePath, validateArchiveEntries, validateArchiveEntryPath } from '../../src/shared/extensions/pathSafety'
+import { type ExtensionManifest } from '../../src/shared/extensions/types'
 
 /** The video-editor manifest from the design (docs/plans/mousse-extensions.md §3.4). */
 function videoEditor(): Record<string, any> {

@@ -49,9 +49,6 @@ export function parsedTreeBytes(tree: ReactNode, key: string): number {
 
 const cache = new ByteLruCache<string, ReactNode | string[]>(MARKDOWN_CACHE_BYTES);
 
-/** The parsed-Markdown cache, for the profiler and tests. */
-export const markdownCache: Pick<ByteLruCache<string, unknown>, "bytes" | "size" | "hits" | "misses" | "budgetBytes" | "clear"> = cache;
-
 // The profiler's window breakdown reads the Markdown cache's size.
 registerByteCache("markdown", cache);
 

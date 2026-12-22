@@ -38,8 +38,6 @@ function RollbackButton({ rollback }: { rollback: RollbackAction }) {
   );
 }
 
-export { splitErrorReference };
-
 /**
  * A failed request in the transcript: the title in the danger colour, then the message as the provider or Mousse gave
  * it. A reference the error was logged under goes on a quiet line under it, with Retry.

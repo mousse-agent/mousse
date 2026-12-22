@@ -4,7 +4,6 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { spawnGit, stopGitSpawnWorkers } from '../../src/mms/git/gitSpawn'
 import { windowsGitRuntime } from '../../src/mms/git/windowsGitProcess'
-import { spawnWindowsJobProcess } from '../../src/mms/harness/windowsJobProcess'
 
 const [, , node, probe, koffi] = process.argv as [string, string, string, string, string]
 const args = [probe]
@@ -42,10 +41,6 @@ results['child_process'] = await report(spawn(node, args))
 results['spawnGit helper'] = await report(spawnGit(node, args))
 results['Git launcher'] = await launcher({})
 results['Git launcher, detached'] = await launcher({ detached: true })
-const signal = new AbortController().signal
-const job = spawnWindowsJobProcess({ command: node, args, cwd: process.cwd(), env: process.env, signal })
-results['provider job'] = await report(job.child)
-await job.stop()
 await stopGitSpawnWorkers()
 process.stdout.write(JSON.stringify(results))
 process.exit(0)

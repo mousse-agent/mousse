@@ -1,10 +1,5 @@
 import type { OpenDialogOptions, OpenDialogReturnValue } from 'electron'
 
-export interface PickExecutableRequest {
-  title?: string
-  defaultPath?: string
-}
-
 const MAX_TEXT = 4096
 
 function text(value: unknown): string | undefined {

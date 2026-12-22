@@ -251,9 +251,3 @@ export function tryAcquireTickLock(lockPath: string): (() => void) | null {
     releaseOwnedFileLock(lockPath, fd, owner.token, file)
   }
 }
-
-/** Test helper: clear reentrant depth / held tokens. */
-export function resetFileLockStateForTests(): void {
-  lockDepth.clear()
-  heldTokens.clear()
-}

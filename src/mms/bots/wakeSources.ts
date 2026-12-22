@@ -258,15 +258,6 @@ export function threadWakeOutcome(event: ThreadWakeEvent, seen: WakeThreadState 
 }
 
 /**
- * What happened to a wake's pull request by now, from one read, or undefined while it is still to come or the read
- * failed (tried again later, until the wake gives up). `setAt`: when the wake was set, the cutoff of an older review
- * wake that has no GitHub cursor.
- */
-export function pullRequestWakeOutcome(event: PullRequestWakeEvent, read: WakePullRequestState | { none: true } | { problem: string } | undefined, setAt: string): BotWakeFired | undefined {
-  return pullRequestWakeHappened(event, read, setAt)?.fired
-}
-
-/**
  * As `pullRequestWakeOutcome`, with when it happened by the host's own clock (`at`, ms): the merge, the close, the last
  * check to finish, the review. No `at` when the read gives no time for it (a status check, an older code host).
  */

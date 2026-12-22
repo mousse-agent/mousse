@@ -6,12 +6,6 @@ export function truncateFileName(name: string, max = 24): string {
   return `${base.slice(0, Math.max(keep, 8))}…${ext}`
 }
 
-export function truncateLabel(text: string, max = 40): string {
-  const trimmed = text.trim()
-  if (trimmed.length <= max) return trimmed
-  return `${trimmed.slice(0, Math.max(max - 1, 1))}…`
-}
-
 /** Structured browser element extracted from a sent user message. */
 export interface ParsedBrowserElement {
   url: string
@@ -173,10 +167,6 @@ export function formatBrowserElementBlock(element: {
     '[/Selected browser element]'
   ]
   return lines.filter(Boolean).join('\n')
-}
-
-export function browserElementLabel(element: Pick<ParsedBrowserElement, 'text' | 'ariaLabel' | 'tagName'>): string {
-  return element.text?.trim() || element.ariaLabel?.trim() || `<${element.tagName}>`
 }
 
 /**

@@ -18,10 +18,6 @@ export function decodeJsonPointerToken(token: string): string {
   return token.replace(/~1/g, '/').replace(/~0/g, '~')
 }
 
-export function encodeJsonPointerToken(token: string): string {
-  return token.replace(/~/g, '~0').replace(/\//g, '~1')
-}
-
 export type JsonPointerLookup =
   | { ok: true; value: unknown }
   | { ok: false; error: string }
