@@ -27,6 +27,8 @@ export interface PairWay {
   chosen?: true
   /** Relay: the two talk directly now, over a path the relay set up. */
   straight?: true
+  /** This computer finds the device this way by itself, so it can't be turned off (the service refuses it). */
+  always?: true
 }
 
 /** Each way by name. */
@@ -161,7 +163,8 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
   const off = new Set(device.waysOff ?? [])
   return DEVICE_WAYS.flatMap((way) => {
     const found = best.get(way)
-    return found && !off.has(way) ? [found] : []
+    if (!found || off.has(way)) return []
+    return [way === 'lan' && device.direction !== 'in' ? { ...found, always: true as const } : found]
   })
 }
 

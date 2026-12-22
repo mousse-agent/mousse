@@ -101,7 +101,9 @@ function Way({ way, view, open, onToggle }: { way: PairWay; view: DeviceView; op
       ? `It’s the only way left. ${view.name} can’t connect until you turn one on.`
       : way.straight
         ? 'The relay set up a straight line between them.'
-        : way.address
+        : way.always
+          ? `This computer finds ${view.name} by itself when both are on the same network.`
+          : way.address
   return (
     <div className={`dp-way ${way.state}${way.way === 'relay' ? ' relay' : ''}`} data-way={way.way}>
       <button
@@ -146,7 +148,7 @@ function Way({ way, view, open, onToggle }: { way: PairWay; view: DeviceView; op
                 Try again
               </button>
             )}
-            {sure && last ? (
+            {way.always ? null : sure && last ? (
               <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={() => off(true)}>
                 Turn off anyway
               </button>

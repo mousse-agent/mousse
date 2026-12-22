@@ -165,7 +165,7 @@ export function HereCard({
         </>
       ) : (
         <p className="dp-muted">
-          {view.inside === 'blocked' ? 'Blocked. It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'}
+          {view.inside === 'blocked' ? 'It can’t do anything here. Its settings are kept.' : 'It can’t do anything here.'}
         </p>
       )}
       {view.engine?.accessPending && <p className="dp-warn">Saved, but not applied yet. Mousse keeps trying.</p>}

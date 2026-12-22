@@ -10,7 +10,7 @@ import type { PanelId } from './HereCard'
 import { DeviceIcon, MousseMark } from './marks'
 import { usePage } from './pageApi'
 import { CardHead, IconButton, Line, TextButton } from './parts'
-import { useAccessThere } from './useAccessThere'
+import { offThere, useAccessThere } from './useAccessThere'
 
 /** What this computer may do there, in the same words as the left card; undefined until the device said so. */
 export function accessThereWords(there: BridgeAccessThere | undefined): string | undefined {
@@ -20,10 +20,6 @@ export function accessThereWords(there: BridgeAccessThere | undefined): string |
   const choice: AccessChoice = !access.work ? 'view' : access.terminal && access.editor ? 'full' : access.terminal || access.editor ? 'custom' : 'work'
   return accessName(choice)
 }
-
-/** Whether the device's owner switched this computer off there: the pairing stays, and nothing works until it is on again. */
-export const offThere = (there: BridgeAccessThere | undefined): boolean =>
-  there?.state === 'refused' || there?.state === 'not_connected' || (there?.state === 'known' && there.access.blocked)
 
 /** The right card: the device, and what this computer can do on it. The device decides that, so nothing here edits it. */
 export function ThereCard({

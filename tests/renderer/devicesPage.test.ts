@@ -183,6 +183,14 @@ describe('the ways to a device', () => {
     expect(d.called('netEngine.way.set')).toEqual([{ node: 'n1', way: 'relay', on: false, force: true }])
   })
 
+  it('the same network can’t be turned off where this computer finds the device by itself, so nothing offers it', async () => {
+    daemon({ devices: [device({ node: 'n1', route: 'lan' })] })
+    await page()
+    await click(document.querySelector<HTMLElement>('[data-way="lan"] button'))
+    expect(text()).toContain('finds Studio by itself')
+    expect(button('Turn off')).toBeUndefined()
+  })
+
   it('one of several is turned off for both directions at once, and can be turned on again', async () => {
     const devices = (waysOff?: string[]) => [
       device({ node: 'n1', route: 'lan', addresses: ['tcp://192.168.1.20:47100'], relay: { allowed: [relay], offered: [], kinds: { [relay]: 'own' } }, ...(waysOff ? { waysOff } : {}) } as never)
