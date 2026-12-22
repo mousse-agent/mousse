@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { NetError } from '../../../shared/net/errors'
 import { isSshParked, type NetEngineSshParked } from '../../../shared/netEngine/local'
-import { helperCode, helperWhy } from '../helper/appChannel'
+import { HELPER_FAILED, helperCode, helperWhy } from '../helper/appChannel'
 import type { EngineHelper } from '../helper/connections'
 import { engineLimits } from '../limits'
 import {
@@ -104,12 +104,20 @@ export function sshErrorText(reason: string, host = 'the other computer', user =
       return `Couldn't reach ${host} over SSH.`
     case 'busy':
       return `${host} is still removing this computer. Try again in a moment.`
+    case 'bad_target':
+      return `SSH on this computer can't use ${host}. Check the name and your SSH settings.`
+    case 'ssh_failed':
+      return "SSH didn't start on this computer. Check that it is installed."
+    case 'no_route':
+      return 'That SSH login is gone. Type it again.'
+    case 'store_failed':
+      return "Couldn't save that SSH login. Try again."
     default:
       return `Mousse on ${host} didn't answer as expected.`
   }
 }
 
-/** The §3.5 reasons the helper's `ssh.*` replies name, each with its own line in `sshErrorText`. */
+/** The reasons whose own line in `sshErrorText` says all there is to say: what the program said stays a detail. */
 const SSH_REASONS = new Set([
   'auth_denied',
   'host_key_changed',
@@ -118,14 +126,18 @@ const SSH_REASONS = new Set([
   'remote_not_installed',
   'remote_not_running',
   'remote_no_endpoint',
-  'remote_failed',
   'removed',
   'ssh_proxy_unsupported',
   'windows_remote_unsupported',
   'unreachable',
   'timeout',
-  'busy'
+  'busy',
+  'no_route',
+  'store_failed'
 ])
+
+/** One word or several joined by `_`: a code, never something to read. */
+const BARE_CODE = /^[a-z0-9]+(?:_[a-z0-9]+)*$/
 
 /** How often a computer that is still removing this one is asked to let it in, and the wait in between. */
 const BUSY_TRIES = 8
@@ -139,15 +151,17 @@ const BUSY_WAIT_MS = 1_000
 export function sshError(error: unknown, host?: string, user?: string): NetError {
   const code = helperCode(error)
   if (!code && error instanceof NetError && typeof reasonOf(error) === 'string') return error
-  return refusal(code ?? 'remote_failed', error instanceof Error ? error.message : undefined, host, user)
+  const message = error instanceof Error && error.message !== HELPER_FAILED ? error.message : undefined
+  return refusal(code ?? 'remote_failed', (error as { details?: { said?: unknown } } | undefined)?.details?.said ?? message, host, user)
 }
 
 /** The most of a remote's own output a refusal carries. */
 const DETAIL_MAX = 300
 
 /**
- * A refusal by its reason, with what the helper or the remote itself said as `detail`. A reason with a line of its own
- * reads as that line; any other one names itself and that detail, so nobody is left with only "didn't answer as expected".
+ * A refusal by its reason, with what the helper, ssh or the remote itself said as `detail`. A reason with a line of its
+ * own reads as that line. Any other one adds that detail, so nobody is left with only "didn't answer as expected", but
+ * never the reason's own code.
  */
 function refusal(reason: string, said: unknown, host?: string, user?: string): NetError {
   const text = (typeof said === 'string' ? said : '')
@@ -156,9 +170,8 @@ function refusal(reason: string, said: unknown, host?: string, user?: string): N
     .slice(0, DETAIL_MAX)
   const detail = text && text !== reason ? text : undefined
   const line = sshErrorText(reason, host, user)
-  const known = SSH_REASONS.has(reason) && reason !== 'remote_failed'
-  const raw = [known || reason === 'remote_failed' ? undefined : reason, known ? undefined : detail].filter(Boolean).join(': ')
-  return new NetError('bad_request', raw ? `${line.replace(/\.$/, '')} (${raw}).` : line, {
+  const more = !SSH_REASONS.has(reason) && detail && !BARE_CODE.test(detail) ? detail.replace(/\.$/, '') : ''
+  return new NetError('bad_request', more ? `${line.replace(/\.$/, '')} (${more}).` : line, {
     details: { reason, ...(detail ? { detail } : {}) }
   })
 }

@@ -611,7 +611,7 @@ const HELPER_TEXT: Partial<Record<string, string>> = {
   unreachable: "Couldn't reach the other device."
 }
 /** The same for a code the app has no words of its own for. */
-const HELPER_FAILED = "Networking couldn't do that. Try again."
+export const HELPER_FAILED = "Networking couldn't do that. Try again."
 
 /**
  * A helper's error reply as a Net error: its code when the app knows it, with its reason; `details.helper` is the

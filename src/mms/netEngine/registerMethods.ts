@@ -417,7 +417,7 @@ export function registerNetEngineMethods(
               await engine.removeHostTunnel(p.route)
               return engine.status()
             case 'netEngine.routes.test':
-              return engine.testRoute(p.route)
+              return await engine.testRoute(p.route)
             case 'netEngine.cloudflare.connect':
               engine.cloudflare.start()
               return engine.status()
@@ -427,15 +427,16 @@ export function registerNetEngineMethods(
             case 'netEngine.cloudflare.forget':
               await engine.cloudflare.forget()
               return engine.status()
+            // Awaited here, as every other call: a failure is worded for the person below.
             case 'netEngine.ssh.resolve':
-              return engine.sshAdd().resolve(p.target)
+              return await engine.sshAdd().resolve(p.target)
             case 'netEngine.ssh.probe':
-              return engine.sshAdd().probe(p.routeId, text(p.host))
+              return await engine.sshAdd().probe(p.routeId, text(p.host))
             case 'netEngine.ssh.trust':
               await engine.sshAdd().trust(p.routeId, p.sha256, text(p.host))
               return {}
             case 'netEngine.ssh.profiles':
-              return engine.sshAdd().profiles(p.routeId, text(p.host), text(p.user))
+              return await engine.sshAdd().profiles(p.routeId, text(p.host), text(p.user))
             case 'netEngine.ssh.connect': {
               const row = await engine.sshConnect({
                 routeId: p.routeId,

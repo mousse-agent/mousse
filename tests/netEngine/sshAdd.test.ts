@@ -257,17 +257,17 @@ describe('Add over SSH (A)', () => {
     })
   })
 
-  it('names a failure it has no line for, and what was said with it', async () => {
+  it('says what was said with a failure it has no line for, never its code', async () => {
     const s = a({
       prepare: () => ({ error: 'remote_failed', message: 'the profile\nis locked' }),
       refuse: (op) =>
         op === 'ssh.resolve'
-          ? new NetError('internal', 'no SSH route r1', { details: { reason: 'no_route', helper: 'no_route' } })
+          ? new NetError('internal', 'the config is odd', { details: { reason: 'some_new_code', helper: 'some_new_code' } })
           : undefined
     })
     await expect(s.ssh.resolve('me@b')).rejects.toMatchObject({
-      message: "Mousse on me@b didn't answer as expected (no_route: no SSH route r1).",
-      details: { reason: 'no_route', detail: 'no SSH route r1' }
+      message: "Mousse on me@b didn't answer as expected (the config is odd).",
+      details: { reason: 'some_new_code', detail: 'the config is odd' }
     })
     await expect(s.ssh.connect(choice)).rejects.toMatchObject({
       message: "Mousse on b didn't answer as expected (the profile is locked).",

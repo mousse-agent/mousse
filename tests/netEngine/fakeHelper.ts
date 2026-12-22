@@ -911,9 +911,9 @@ export class FakeHelper {
     return this.gates.get(op)?.length ?? 0
   }
   /** Ops whose next request is answered with this error and not taken up (a request that never went through). */
-  private readonly refusals = new Map<string, string>()
-  refuse(op: string, error: string): void {
-    this.refusals.set(op, error)
+  private readonly refusals = new Map<string, { error: string; reason: string }>()
+  refuse(op: string, error: string, reason = 'refused by the test'): void {
+    this.refusals.set(op, { error, reason })
   }
   /** What it answers to an op it knows nothing of by itself (the account's), from a test. */
   private readonly answers = new Map<string, () => Record<string, unknown>>()
@@ -1649,7 +1649,7 @@ export class FakeHelper {
       const refusal = this.refusals.get(op)
       if (refusal) {
         this.refusals.delete(op)
-        return reply({ error: refusal, reason: 'refused by the test' })
+        return reply(refusal)
       }
       if (this.helloed && (op.startsWith('relay.') || op.startsWith('peer.relay.'))) {
         if (!this.relays) return reply({ error: 'unknown_op', reason: op })
