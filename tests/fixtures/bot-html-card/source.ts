@@ -17,6 +17,12 @@ export const LAYOUT = `<!doctype html><html><head><title>Rome</title><style>
 /** Words, and a table too wide for any chat. */
 export const WIDE = `<p>Prices</p><table><tr>${Array.from({ length: 24 }, (_, index) => `<td style="min-width:90px">Column ${index}</td>`).join('')}</tr></table>`
 
+/** A line that can't wrap, so its width is its font's. */
+export const LINE = `<p style="white-space:nowrap">${'Millimetre by millimetre. '.repeat(6)}</p>`
+
+/** Nothing but what is placed over the page. */
+export const FIXED = `<div style="position:fixed;top:0;left:0;right:0;padding:20px">Saturday itinerary</div>`
+
 /** Styles that follow the frame's height, which follows theirs: taller by the frame, and gone once it is tall. */
 export const FOLLOWS = `<style>* { height: 100% } .tall { height: 300px } @media (min-height: 200px) { .tall { display: none } }</style><div class="tall">Tall</div><p>Below</p><p>Last</p>`
 
@@ -28,7 +34,7 @@ export const HOSTILE = `<style>
   .b { mask-image: url(https://mask.invalid/x.png); width: 9px; height: 9px }
   .c { filter: url(https://filter.invalid/x.svg#f); width: 9px; height: 9px }
   .d::after { content: url(https://content.invalid/x.png) }
-  .e { position: fixed; inset: -500px; z-index: 99999; background: red }
+  .e { position: fixed; inset: -500px 0 0 -500px; z-index: 99999; background: red }
 </style>
 <script>top.ran = (top.ran || 0) + 1</script><script src="https://script.invalid/x.js"></script>
 <img src="/here.png" onerror="top.ran = (top.ran || 0) + 1"><svg onload="top.ran = (top.ran || 0) + 1"><image href="https://svg-image.invalid/x.png"/><use href="https://svg-use.invalid/x.svg#a"/></svg>

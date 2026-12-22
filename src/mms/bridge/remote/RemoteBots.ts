@@ -20,6 +20,7 @@ import { NetError, stageRefusalText, isBlobId, isId, type BlobId, type NodeCapab
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
+import { plainCards } from '../../../shared/bots/personal/cards'
 import { presenceWithThreads } from '../../../shared/bots/personal/presence'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
@@ -838,8 +839,10 @@ function fitted(message: RemoteBotMessage, budget = RESULT_BYTES): RemoteBotMess
     if (bytes(message) <= budget) return message
   }
   if (message.cards && bytes({ ...message, text: '' }) + 256 > budget) {
-    const { cards: _drawn, ...words } = message
-    return fitted(words, budget)
+    const { cards, ...words } = message
+    const said = plainCards(cards)
+    const at = words.text.indexOf(said, words.plainFrom)
+    return fitted({ ...words, ...(words.plainFrom === undefined || at < 0 ? {} : { plainFrom: at + said.length }) }, budget)
   }
   const over = bytes(message) - budget
   const keep = Math.max(0, Buffer.byteLength(message.text) - over - 256)

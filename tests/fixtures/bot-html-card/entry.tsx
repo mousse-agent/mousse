@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom'
 import type { PersonalBotsClient } from '../../../src/renderer/services/personalBotsClient'
 import { BotCards } from '../../../src/renderer/components/bots/BotCards'
 import { setBotsClient } from '../../../src/renderer/stores/botsStore'
-import { BREAKS, ENDLESS, FOLLOWS, HOSTILE, LAYOUT, PAPER, PHOTO, WIDE } from './source'
+import { BREAKS, ENDLESS, FIXED, FOLLOWS, HOSTILE, LAYOUT, LINE, PAPER, PHOTO, WIDE } from './source'
 import '../../../src/renderer/styles/app.css'
 import '../../../src/renderer/styles/chats.css'
 import '../../../src/renderer/styles/bots.css'
@@ -40,7 +40,7 @@ window.addEventListener('click', (event) => heard.push(`click ${(event.target as
 window.addEventListener('keydown', (event) => heard.push(`key ${event.key}`))
 
 const root = createRoot(document.getElementById('root')!)
-const SOURCES = { layout: LAYOUT, hostile: HOSTILE, wide: WIDE, follows: FOLLOWS, endless: ENDLESS, breaks: BREAKS }
+const SOURCES = { layout: LAYOUT, line: LINE, fixed: FIXED, hostile: HOSTILE, wide: WIDE, follows: FOLLOWS, endless: ENDLESS, breaks: BREAKS }
 const chat = () => document.getElementById('chat')!
 const frame = () => document.querySelector<HTMLIFrameElement>('.bot-html iframe')!
 const box = (element: Element) => { const { left, top, width, height } = element.getBoundingClientRect(); return { left, top, width, height } }
@@ -58,6 +58,14 @@ const widths = (element: Element) => ({ scrollWidth: element.scrollWidth, client
       <div style={{ height: 2000 }} />
     </div>))
   },
+  /** Two cards of one message: a line that can't wrap, and a box a pixel wider than the chat has room for. */
+  pair: () => {
+    const draw = (width: number) => flushSync(() => root.render(<div id="chat" key="pair" style={{ width: 600 }}><div className="bot-bubble"><BotCards botId="b" messageId="pair" cards={[{ type: 'html', html: LINE }, { type: 'html', html: `<div style="width:${width}px;height:90px"></div>` }]} /></div></div>))
+    draw(1)
+    draw(document.querySelector('.bot-html-scroll')!.clientWidth + 1)
+  },
+  frames: () => [...document.querySelectorAll<HTMLElement>('.bot-html iframe')].map(({ offsetWidth, offsetHeight }) => [offsetWidth, offsetHeight]),
+  room: () => document.querySelector('.bot-html-scroll')!.clientWidth,
   resize: (width: number) => { chat().style.width = `${width}px` },
   /** The card taken out and put back, as a list that reorders its rows does. */
   move: () => { const card = document.querySelector('.bot-html')!; const parent = card.parentElement!; card.remove(); parent.append(card) },

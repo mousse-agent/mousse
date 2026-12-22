@@ -80,6 +80,13 @@ async function main() {
     // Motion on, so a card's own animations would run if they could.
     await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
 
+    // First of all, while the window has read no font for its cards yet.
+    await execute('qa.pair()')
+    await delay(1_000)
+    evidence.pair = { frames: await execute('qa.frames()'), room: await execute('qa.room()'), line: await card().executeJavaScript('document.documentElement.scrollWidth'), ...(await execute<object>('qa.rests(500)')) }
+    await execute("qa.render('fixed', 600)")
+    await settle()
+    evidence.fixed = await drawn()
     await execute("qa.render('layout', 600)")
     await delay(1_000)
     evidence.layout = await drawn()

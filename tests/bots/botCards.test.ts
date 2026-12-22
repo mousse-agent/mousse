@@ -143,6 +143,10 @@ describe('a layout in HTML', () => {
     const refused = async (card: Record<string, unknown>) => (await tool('show_card', turn.prepared, turn.payload.threadId, { card: { type: 'html', ...card } }))
     expect(await refused({ html: ' ' })).toMatchObject({ isError: true, text: expect.stringMatching(/has its html/) })
     expect(await refused({ html: '<p>x</p>', css: 'p{}' })).toMatchObject({ isError: true, text: expect.stringMatching(/no "css"/) })
+    // By either tool that takes a card.
+    const long = { type: 'html', html: `<p>${'x'.repeat(24 * 1024)}</p>` }
+    expect(await refused(long)).toMatchObject({ isError: true, text: 'An html card is at most 24 KB.' })
+    expect(await tool('question_ask', turn.prepared, turn.payload.threadId, { question: 'This one?', yesNo: true, card: long })).toMatchObject({ isError: true, text: expect.stringMatching(/An html card is at most 24 KB/) })
     expect(await refused({ html: '<style>.a{height:50vh}</style><p class="a">x</p>' })).toMatchObject({ isError: true, text: expect.stringMatching(/"50vh" in a <style> element/) })
     await finish(f, turn.payload, 'completed', { text: 'Nothing to show.' })
     expect(chatOf(f, botId).at(-1)!.cards).toBeUndefined()
@@ -154,6 +158,8 @@ describe('a layout in HTML', () => {
     expect(page(1).open![0]!.cards).toEqual(reply.cards)
     const three = page(3)
     expect(three.open!.map((message) => [message.cards, message.text])).toEqual(Array(3).fill([undefined, 'Here it is.\n\nPick one']))
+    // A chat that draws a question's answers shows its words up to `plainFrom`: the card's are among them now.
+    expect(three.open!.map((message) => message.text.slice(0, message.plainFrom))).toEqual(Array(3).fill('Here it is.\n\nPick one'))
   })
 })
 

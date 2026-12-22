@@ -28,7 +28,9 @@ interface Drawn extends Placed {
   ran: number; app: string
 }
 interface Evidence {
-  layout: Drawn; recoloured: Drawn; moved: Drawn; wide: Drawn; narrowed: Drawn; hostile: Drawn
+  /** Two cards of one message: each frame's width and height, the room they have, and how wide the first one's line is. */
+  pair: { frames: [number, number][]; room: number; line: number; said: number }
+  fixed: Drawn; layout: Drawn; recoloured: Drawn; moved: Drawn; wide: Drawn; narrowed: Drawn; hostile: Drawn
   /** One far below what the chat shows. */
   below: Placed
   /** Its frame has a process of its own, and what the window's code gets when it reaches in. */
@@ -113,6 +115,21 @@ it('scrolls sideways in its own box when it is wider than the chat, which does n
   // Its size is known before it is scrolled to.
   expect([evidence.below.frame.width, evidence.below.frame.height]).toEqual([evidence.wide.frame.width, evidence.wide.frame.height])
   expect(evidence.narrowed.scroller.width).toBeLessThan(evidence.wide.scroller.width)
+})
+
+it('each card has its own size, and one a pixel too wide comes to rest', () => {
+  const { frames: [line, box], room, line: words, said } = evidence.pair
+  expect(box).toEqual([room + 1, 90])
+  // As wide as its line, in the chat's font from the start.
+  expect(line![0]).toBe(words)
+  expect(line![0]).toBeGreaterThan(room + 1)
+  expect(line![1]).toBeLessThan(90)
+  expect(said).toBe(0)
+})
+
+it('is as tall as what is in it when all of that is fixed', () => {
+  expect(evidence.fixed.words).toEqual(['Saturday itinerary'])
+  expect(evidence.fixed.frame.height).toBeGreaterThan(40)
 })
 
 it("comes to rest when its styles follow its own frame's height", () => {

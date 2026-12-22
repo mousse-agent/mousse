@@ -61,7 +61,7 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
   const urls = usePictures(readers, useNearViewport(section))
 
   // Its size, whenever its page says one. A layout wider than the chat gets its width and scrolls sideways in its box;
-  // it is asked for only at the chat's own width, or one that follows its frame's width would grow with it.
+  // it is asked for once, at the chat's own width, or one that follows its frame's width would grow with it.
   useEffect(() => {
     if (lost) return
     const missing = setTimeout(() => setLost(true), ANSWER_MS)
@@ -73,7 +73,7 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
       view.style.height = `${size.height}px`
       rememberAppletHeight(heightKey, size.height)
       const room = scroller.current?.clientWidth ?? 0
-      if (Math.abs(size.inner - room) <= 1) view.style.minWidth = size.width > size.inner ? `${size.width}px` : ''
+      if (!view.style.minWidth && Math.abs(size.inner - room) <= 1 && size.width > size.inner) view.style.minWidth = `${size.width}px`
     }
     window.addEventListener('message', hear)
     return () => { clearTimeout(missing); window.removeEventListener('message', hear) }
@@ -96,25 +96,22 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
   const say = (input: CardPageInput) => frame.current?.contentWindow?.postMessage(input, '*')
   useEffect(() => {
     if (!loads) return
-    let gone = false
-    void loadChatFont().then((font) => { if (font && !gone) say({ font }) })
     // The same scheme as the chat's, or the frame gets a background of its own.
-    const stop = subscribeAppletAppearance((now) => say({ look: { ...now.tokens, 'color-scheme': now.colorScheme, '--card-font': now.fontFamily, '--card-font-size': now.fontSize } }))
-    return () => { gone = true; stop() }
+    return subscribeAppletAppearance((now) => say({ look: { ...now.tokens, 'color-scheme': now.colorScheme, '--card-font': now.fontFamily, '--card-font-size': now.fontSize } }))
   }, [loads])
 
   useEffect(() => {
     if (!loads) return
     let gone = false
-    void Promise.all(pictures.map(async ({ src, key }) => {
+    void Promise.all([loadChatFont(), Promise.all(pictures.map(async ({ src, key }) => {
       const url = urls.get(key)
       const picture = url && await fetch(url).then((answer) => answer.blob(), () => undefined)
       return picture ? [{ src, picture }] : []
-    })).then((read) => {
+    }))]).then(([font, read]) => {
       if (gone) return
       const held = read.flat()
       const places = new Map(held.map(({ src }, index) => [src, cardPicturePlace(index)]))
-      say({ html: DOMPurify.sanitize(cardWithPictures(card.html, (src) => places.get(src)), STILL), pictures: held.map(({ picture }) => picture) })
+      say({ font, html: DOMPurify.sanitize(cardWithPictures(card.html, (src) => places.get(src)), STILL), pictures: held.map(({ picture }) => picture) })
     })
     return () => { gone = true }
   }, [loads, card.html, pictures, urls])

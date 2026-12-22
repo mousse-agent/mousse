@@ -213,7 +213,8 @@ export function cardOf(value: unknown): BotCard | { problem: string } {
     if (typeof given.html !== 'string' || !given.html.trim()) return { problem: 'An html card has its html, as text.' }
     const sized = cardSizedByFrame(given.html)
     if (sized.length) return { problem: `The card is as tall as what is in it, so nothing in it can take its height from the window: ${sized.slice(0, 3).join(', ')}. Use pixels, or leave the height out.` }
-    return { type, ...titled, html: given.html }
+    const made: BotHtmlCard = { type, ...titled, html: given.html }
+    return cardsProblem([made]) ? { problem: `An html card is at most ${MAX_CARDS_JSON_BYTES / 1024} KB.` } : made
   }
   if (!Array.isArray(given.files) || given.files.length < 1 || given.files.length > MAX_GALLERY_FILES) return { problem: `A gallery has 1 to ${MAX_GALLERY_FILES} pictures.` }
   const files: BotGalleryCard['files'] = []
