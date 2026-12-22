@@ -1,5 +1,6 @@
 import type { UIMessage } from "ai";
 import type { LightboxImage } from "./image-lightbox";
+import { handedFilesOf } from "../../../../shared/handedFiles";
 import { markdownImages } from "../../../../shared/replyImages";
 
 export { markdownImages };
@@ -96,12 +97,13 @@ export function markdownLightboxImages(
 
 /**
  * Every image a thread shows, in display order: those attached to each prompt (steers too), then those in
- * the reply's text, folded work included. Images that only a tool card draws are left out (they open alone).
- * An image shown twice (the same URL) is in the set once, where it first shows.
+ * the reply's text and the picture files attached to it, folded work included. Images that only a tool card draws are left out (they open alone).
+ * `attached` is the picture of an attached file once read. An image shown twice (the same URL) is in the set once, where it first shows.
  */
 export function collectThreadImages(
   messages: readonly UIMessage[],
   resolve: (src: string, messageId?: string) => string | null | undefined = (src) => src,
+  attached: (path: string) => string | undefined = () => undefined,
 ): LightboxImage[] {
   const images: LightboxImage[] = [];
   for (const message of messages) {
@@ -110,6 +112,12 @@ export function collectThreadImages(
     } else if (message.role === "assistant") {
       for (const part of message.parts ?? []) {
         if (part.type === "text" && typeof part.text === "string") images.push(...markdownLightboxImages(part.text, resolve, message.id));
+        else if (part.type === "data-handed-files") {
+          for (const file of handedFilesOf((part as { data?: unknown }).data)) {
+            const url = file.type === "image" ? attached(file.path) : undefined;
+            if (url) images.push({ id: url, url, filename: file.name });
+          }
+        }
       }
     }
   }

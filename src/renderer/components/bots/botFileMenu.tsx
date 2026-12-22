@@ -2,6 +2,7 @@ import { copyPathToClipboard, FileMenu, useContextMenu, type FileMenuItem, type 
 import { copyImage } from '../../lib/copyImage'
 import { fileActions, reason, useBotFiles } from './BotFiles'
 import type { BotFileKind } from './botFileKinds'
+import { showToast } from '../ui/Toast'
 import '../integrations/rowMenu.css'
 
 /**
@@ -64,7 +65,9 @@ export function botFileMenuItems(target: BotFileMenuTarget, failed?: (message: s
 /** The menu at `at` for `target`. */
 export function BotFileMenu({ at, target, onClose }: { at: MenuAt; target: BotFileMenuTarget; onClose(refocus: boolean): void }) {
   const host = useBotFiles()
-  return <FileMenu at={at} label={`Actions for ${target.name}`} items={botFileMenuItems(target, host?.failed)} className={`bot-file-menu${target.kind === 'image' ? ' bot-picture-menu' : ''}`} onClose={onClose} />
+  // A thread's chat has no line above its composer for a failed action: a toast says it there.
+  const failed = host?.failed ?? ((message: string) => showToast({ key: 'file-menu-failed', tone: 'error', message }))
+  return <FileMenu at={at} label={`Actions for ${target.name}`} items={botFileMenuItems(target, failed)} className={`bot-file-menu${target.kind === 'image' ? ' bot-picture-menu' : ''}`} onClose={onClose} />
 }
 
 /**

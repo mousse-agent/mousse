@@ -1,0 +1,10 @@
+/* Files a thread's reply hands the person (HandedFileChips, HandedFilePreview): previews and chips in one wrapping row. */
+.handed-files { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.handed-files > * { max-width: 100%; }
+.handed-file-waiting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.handed-file-picture { max-width: 100%; }
+/* The row spaces its files; a picture in a reply's words keeps its own margin. */
+.handed-file-picture > .an-md-picture { margin: 0; }
+/* Its box fits its content here, so a share of it is nothing until the picture is read: a set width instead. */
+.handed-file-picture > .an-md-picture:not(.is-sized) { width: 480px; }
+.handed-file-mark { display: inline-block; margin-top: 4px; }

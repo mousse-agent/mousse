@@ -33,6 +33,8 @@ import { HandedFileChips, isHandedFilesPart } from "../../../components/handedFi
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
 import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
+import { botFileImageUrl } from "../../../components/bots/fileImageCache";
+import { isQualifiedId } from "../../../../shared/threadRef";
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
@@ -2831,6 +2833,7 @@ export const MessageList = memo(function MessageList({
     collectThreadImages(
       normalizedMessages.filter((message) => !isResultNotice(message)),
       (src, messageId) => threadImageUrl(src, messageId, threadId),
+      isQualifiedId(threadId) ? undefined : botFileImageUrl,
     );
 
   // A thread opened at its newest page while older messages exist above it (`earlierByThread`) anchors a short
@@ -4293,7 +4296,7 @@ const AssistantParts = memo(function AssistantParts({
         continue;
       }
       if (isHandedFilesPart(part)) {
-        elems.push(<HandedFileChips key={`${msg.id}-handed-files`} files={part.data} messageId={part.id ?? msg.id} />);
+        elems.push(<HandedFileChips key={`${msg.id}-handed-files`} files={part.data} messageId={part.id ?? msg.id} words={parts.filter(isTextPart).map((item) => item.text).join("\n")} />);
         i++;
         continue;
       }

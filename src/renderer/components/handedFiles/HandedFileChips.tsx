@@ -1,17 +1,20 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { handedFilesOf, type HandedFile, type HandedFileState } from '../../../shared/handedFiles'
+import { localImagePath, markdownImages } from '../../../shared/replyImages'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { FileAttachment } from '../../chat/components/agent-elements/input/file-attachment'
 import { TranscriptThread } from '../../chat/components/agent-elements/thread-images'
 import { useAppStore } from '../../stores/appStore'
 import { openFileInPanel } from '../../utils/chatLinks'
+import { botFileKey } from '../bots/botFileKinds'
 import { useFileLinkMenu } from '../FileLinkMenu'
 import { showToast } from '../ui/Toast'
+import { HandedFilePreview, handedPreviewKind } from './HandedFilePreview'
 import { onHandedFileRead } from './handedFileReads'
 
 /**
- * The files a turn's model handed the person (`files_attach`, docs/plans/handed-files.md), as chips under its reply. A
- * click opens the file in the thread's Files panel; for a thread of another computer it opens there read-only, from a
+ * The files a turn's model handed the person (`files_attach`, docs/plans/handed-files.md), under its reply: a video, a
+ * sound, a picture or a PDF in place (`HandedFilePreview`), anything else, or one no longer there, as a chip. A click opens the file in the thread's Files panel; for a thread of another computer it opens there read-only, from a
  * copy read from that computer by the reply and the file's id (`HandedFileTab`). A chip says when its file changed since
  * it was handed, or is no longer there (and then does not open). A right-click offers Show in folder and Copy path. Nothing here reads a path out of
  * the reply's words.
@@ -87,7 +90,7 @@ function HandedFileChip({ file, state, onOpen, refresh }: {
   const { bind, menu } = useFileLinkMenu(file.path)
   const mark = state && state !== 'ready' ? MARKS[state] : undefined
   return (
-    <div role="listitem">
+    <div>
       {/* The menu opens from the chip's button, which covers the chip, so focus goes back to it when the menu closes. */}
       <FileAttachment
         openButtonProps={bind}
@@ -111,12 +114,20 @@ function HandedFileChip({ file, state, onOpen, refresh }: {
   )
 }
 
-export function HandedFileChips({ files, messageId }: { files: unknown; messageId?: string }) {
+/** The picture files a reply's words already show: attached too, they stay chips instead of showing twice. */
+function picturesIn(words: string | undefined): ReadonlySet<string> {
+  const paths = markdownImages(words ?? '').map(({ src }) => localImagePath(src))
+  return new Set(paths.filter((path) => path !== null).map((path) => botFileKey({ path })))
+}
+
+/** `words`: the reply's own text. */
+export function HandedFileChips({ files, messageId, words }: { files: unknown; messageId?: string; words?: string }) {
   const transcriptThreadId = useContext(TranscriptThread)
   const threadId = useAppStore((state) => transcriptThreadId ?? state.activeThreadId)
   // A thread of another computer: its files are read from there, and open read-only here.
   const remote = useAppStore((state) => Boolean(threadId && (isQualifiedId(threadId) || state.threads.find((thread) => thread.id === threadId)?.node)))
   const [states, refresh] = useHandedFileStates(threadId, messageId)
+  const inWords = useMemo(() => picturesIn(words), [words])
   const shown = handedFilesOf(files)
   if (!shown.length) return null
   const open = (file: HandedFile) => {
@@ -130,8 +141,20 @@ export function HandedFileChips({ files, messageId }: { files: unknown; messageI
     } else openFileInPanel({ path: file.path, ...(threadId ? { threadId } : {}) })
   }
   return (
-    <div className="flex flex-wrap gap-2" role="list" aria-label={shown.length === 1 ? 'Attached file' : 'Attached files'}>
-      {shown.map((file) => <HandedFileChip key={file.id} file={file} state={states.get(file.id)} onOpen={() => open(file)} refresh={refresh} />)}
+    <div className="handed-files" role="list" aria-label={shown.length === 1 ? 'Attached file' : 'Attached files'}>
+      {shown.map((file) => {
+        const state = states.get(file.id)
+        const kind = handedPreviewKind(file)
+        const previews = kind && state !== 'gone' && state !== 'unavailable' && !inWords.has(botFileKey(file))
+        // Beside a preview the mark below says it changed, so its chip doesn't say it again.
+        const chip = <HandedFileChip file={file} state={previews ? undefined : state} onOpen={() => open(file)} refresh={refresh} />
+        return (
+          <div key={file.id} role="listitem">
+            {previews ? <HandedFilePreview file={file} kind={kind} remote={remote} threadId={threadId} messageId={messageId} onOpen={() => open(file)} chip={chip} /> : chip}
+            {previews && state === 'changed' && <span className="composer-attachment-status handed-file-mark" data-tone={MARKS.changed.tone} title={MARKS.changed.title}>{MARKS.changed.label}</span>}
+          </div>
+        )
+      })}
     </div>
   )
 }

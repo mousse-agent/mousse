@@ -110,7 +110,11 @@ const drawnWidth = () => Math.round(PREVIEW_WIDTH * Math.min(2, Math.max(1, wind
 export async function drawPdfPreview(path: string): Promise<LocalFilePreview> {
   const at = fileLocation(path)
   const asset = await window.mousse.fs.readAsset(at.path, undefined, null, at.root)
-  const data = asset.data instanceof Uint8Array ? asset.data : Uint8Array.from(asset.data)
+  return drawPdfData(asset.data instanceof Uint8Array ? asset.data : Uint8Array.from(asset.data))
+}
+
+/** A PDF's first page and its page count, from its bytes. */
+export async function drawPdfData(data: Uint8Array): Promise<LocalFilePreview> {
   const pdfjs = await import('pdfjs-dist')
   if (!pdfjs.GlobalWorkerOptions.workerSrc) pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
   // The packaged character maps, as the Files pane's viewer reads them: without them some fonts (Japanese, Chinese)

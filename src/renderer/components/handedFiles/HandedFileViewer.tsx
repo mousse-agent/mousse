@@ -117,7 +117,7 @@ const codeOf = (error: unknown): unknown => (error && typeof error === 'object' 
  * Why a handed file can't be opened here, in plain words. One too large to preview here can still be saved: Save as…
  * reads it a piece at a time.
  */
-function handedFailureText(error: unknown, name: string, computer: string): string {
+export function handedFailureText(error: unknown, name: string, computer: string): string {
   return codeOf(error) === 'file_too_large'
     ? `${name} is too large to open here. Save a copy, or open it on ${computer}.`
     : attachmentFailureText(error, name, computer)
