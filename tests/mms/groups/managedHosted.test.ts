@@ -1695,6 +1695,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     })
     const dir = mkdtempSync(join(tmpdir(), 'hosted-account-'))
     dirs.push(dir)
+    pinned(dir, [ISSUER])
     const world = {
       disk: ['Private', 'Account A plans'],
       clear: 'ok' as 'ok' | 'storage_unavailable',
@@ -1860,6 +1861,33 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await run.stop()
   })
 
+  it('saves whose Groups these are as soon as it can, when it could not at first', async () => {
+    const world = accountWorld()
+    let run = world.start()
+    const block = () => {
+      rmSync(world.path, { recursive: true, force: true })
+      mkdirSync(join(world.path, 'x'), { recursive: true })
+    }
+    await run.names()
+    block()
+    await run.account('account-a')
+    rmSync(world.path, { recursive: true })
+    expect(await run.names()).toEqual(['Private', 'Account A plans'])
+    const saved = readFileSync(world.path)
+    // The switch leaves nothing on disk: the clear fails, and its note can't be saved.
+    block()
+    world.clear = 'storage_unavailable'
+    await run.account('account-b')
+    await run.stop()
+    rmSync(world.path, { recursive: true })
+    writeFileSync(world.path, saved)
+    world.clear = 'ok'
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private'])
+    await run.stop()
+  })
+
   it('after two quick changes, answers only once the last clear is done', async () => {
     const world = accountWorld()
     const run = world.start()
@@ -1918,6 +1946,9 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     cleared()
     await changed
     expect(await run.names()).toBe('unavailable')
+    // The same account is reported again, by name and without.
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    await run.account('account-b')
     rmSync(world.path, { recursive: true })
     expect(await run.names()).toEqual(['Private'])
     expect(world.ops.filter((op) => op === 'groups.hosted.clear')).toHaveLength(1)
@@ -1969,12 +2000,14 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
     const placeholder = { groupId: 'd'.repeat(32), spaceId: SPACE, name: 'Group 222222', discovered: true, owned: false, epoch: 0, channels: [] }
     let refused = true
+    let omitted = false
     let lists = 0
     const changed = vi.fn()
     const start = () => {
       const child = new Child((req) => {
         if (req.op !== 'groups.list') return { result: {} }
         lists++
+        if (omitted) return { result: { groups: [] } }
         return refused
           ? { result: { groups: [placeholder] } }
           : { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }], result: { groups: [own] } }
@@ -1990,8 +2023,12 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await vi.advanceTimersByTimeAsync(65_000)
       expect(lists).toBe(2)
       expect(changed).not.toHaveBeenCalled()
-      refused = false
-      await vi.advanceTimersByTimeAsync(300_000)
+      // Left out of one list altogether, as the client does when access changes while it reads the Group.
+      omitted = true
+      await vi.advanceTimersByTimeAsync(260_000)
+      expect(lists).toBe(3)
+      omitted = refused = false
+      await vi.advanceTimersByTimeAsync(1_040_000)
       expect(changed).toHaveBeenCalledTimes(1)
       expect(await run.names()).toEqual(['Plans'])
       // From now on it stays, whatever Plus says about enrollment, and after a restart.

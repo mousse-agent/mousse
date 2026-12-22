@@ -245,7 +245,7 @@ export class ManagedHosted {
 
   /** The Space of each Group the client asked an open pass for, by the Group id it lists. */
   private readonly spaces = new Map<string, string>()
-  /** The Spaces left out of the last list. */
+  /** The Spaces left out of a list, until one shows them. */
   private readonly hidden = new Set<string>()
   private recheckTimer?: NodeJS.Timeout
   private recheckWait = RECHECK_FIRST_MS
@@ -268,8 +268,11 @@ export class ManagedHosted {
       /* what is not saved is noted at a later list */
     }
     return groups.filter((group) => {
-      const space = group.spaceId ?? ''
-      if (!group.discovered || journal?.enrollment || journal?.joined?.includes(space)) return true
+      const space = (group.discovered ? group.spaceId : this.spaces.get(group.groupId)) ?? ''
+      if (!group.discovered || journal?.enrollment || journal?.joined?.includes(space)) {
+        this.hidden.delete(space)
+        return true
+      }
       this.hidden.add(space)
       this.recheckLater()
       return false
@@ -283,20 +286,20 @@ export class ManagedHosted {
     this.recheckWait = Math.min(this.recheckWait * 4, RECHECK_MAX_MS)
   }
 
-  /** Reads the list without a window; the windows read theirs again only when a hidden Group turned out to be joined. */
+  /** Reads the list without a window; the windows read theirs again only when it shows a Group that was hidden. */
   private async recheck() {
     const before = [...this.hidden]
-    this.hidden.clear()
     try {
       let cursor: string | undefined
       do {
         const page = await this.child.call('groups.list', cursor ? { cursor } : {})
         cursor = page.next
       } while (cursor && !this.disposed)
-      if (before.some((space) => this.load().joined?.includes(space))) this.child.stale()
     } catch {
-      for (const space of before) this.hidden.add(space)
+      /* looked at again later */
     }
+    // A Group missing from this list says nothing: the client also leaves one out when access changes as it reads.
+    if (before.some((space) => !this.hidden.has(space))) this.child.stale()
     this.recheckTimer = undefined
     if (this.hidden.size) this.recheckLater()
   }
@@ -320,8 +323,9 @@ export class ManagedHosted {
   private leaveAccount(): Promise<void> {
     // Without a chat profile the client holds no Groups.
     if (this.home && !groupProfileProvisioned(this.home)) return Promise.resolve()
+    // While a clear is not settled nothing reaches the client, so one it already did still stands.
+    this.cleared &&= !!this.clearing
     this.clearing = true
-    this.cleared = false
     this.spaces.clear()
     this.hidden.clear()
     try {
@@ -341,7 +345,18 @@ export class ManagedHosted {
     } catch {
       return undefined
     }
-    return this.clearing ? this.runClear() : undefined
+    if (this.clearing) return this.runClear()
+    this.noteOwner()
+    return undefined
+  }
+
+  /** Saves whose Groups these are. Tried before every request until it is saved: a restart relies on it. */
+  private noteOwner() {
+    try {
+      if (this.account && !this.load().owner) this.write({ ...this.load(), owner: this.account })
+    } catch {
+      /* tried again */
+    }
   }
 
   private runClear(retired?: Promise<void>): Promise<void> {
@@ -560,14 +575,15 @@ export class ManagedHosted {
   /** Notes who is signed in. Whether the client holds the Groups of another account, also from before a restart. */
   private arrived(account: string): boolean {
     let owner = this.account
-    this.account = account
     try {
       owner = this.load().owner ?? owner
-      if (!owner) this.write({ ...this.load(), owner: account })
     } catch {
       /* compared with the account this process saw last */
     }
-    return !!owner && owner !== account
+    this.account = account
+    if (owner && owner !== account) return true
+    this.noteOwner()
+    return false
   }
 
   /**
