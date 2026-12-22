@@ -5,6 +5,7 @@ import { BotTerminalView, botTerminalTabLabel, useBotTerminalComputers } from '.
 import { botTerminalHome, botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import type { BotChatMessage, BotSummary } from '../../../shared/bots/personal/chat'
+import { registerBrowserChat } from '../../services/browserChat'
 import { useBotsStore } from '../../stores/botsStore'
 import { useAppStore } from '../../stores/appStore'
 import { useOpenBotSideThread, useSideThreadStore } from '../../stores/sideThreadStore'
@@ -26,7 +27,7 @@ import type { ExtensionPanelTab } from '../../lib/surfaces'
 import '../extensions/extensionPanels.css'
 import { NativeBrowserPanel } from '../NativeBrowserPanel'
 import { closeNativeTab, openNativeTab, registerBotBrowserOpener, selectNativeTab, useNativeBrowserStore, useNativeBrowserTabs } from '../../stores/nativeBrowserStore'
-import { nativeTabLabel } from '../../../shared/nativeBrowser'
+import { nativeTabLabel, nativeTabName } from '../../../shared/nativeBrowser'
 import { showToast } from '../ui/Toast'
 import '../filesPanel.css'
 import './botSidePanel.css'
@@ -456,6 +457,12 @@ export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, vie
     if (tabId) void selectNativeTab(thread, tabId).catch(() => {})
     showSideView('browser')
   }), [profileId, bot.id, home, showSideView])
+  // What the person picks on this browser's page goes to the bot's chat.
+  useEffect(() => (browserThread ? registerBrowserChat(browserThread, ({ text, file }) => {
+    addToBotDraft(bot.id, text)
+    const store = useBotsStore.getState()
+    if (file) store.setAttachments(bot.id, [...(store.attachments[bot.id] ?? []), file])
+  }) : undefined), [browserThread, bot.id])
   useLayoutEffect(() => () => usePanelTargetStore.getState().unbind(boundBot.current), [])
 
   // The panel's target now (profile and bot); a mounted chat shows one at a time.
@@ -486,12 +493,13 @@ export function BotSidePanel({ bot, state, folder, file, opened = 0, onFile, vie
       : browserThread ? (browserTabs ?? []).map((page) => {
       const holder = browser?.controls?.[page.id]?.holder
       const activity = holder === 'asked' ? 'asked' : holder === 'agent' ? 'working' : undefined
-      const baseTitle = page.url || nativeTabLabel(page)
+      const baseTitle = page.url ? `${nativeTabLabel(page)} · ${page.url}` : nativeTabLabel(page)
       const title = activity === 'asked'
         ? `${baseTitle} · Waiting for you`
         : activity === 'working' ? `${baseTitle} · ${bot.name} is using this tab` : baseTitle
       return {
-        key: `browser:${page.id}`, label: nativeTabLabel(page), title, icon: Globe,
+        key: `browser:${page.id}`, label: nativeTabName(page), title, icon: Globe, className: 'is-browser',
+        ...(page.icon ? { image: page.icon } : {}),
         ...(activity ? { activity } : {}),
         selected: front && page.id === browser?.selectedId,
         select: () => { state.select(tab.id); void selectNativeTab(browserThread, page.id).catch(() => {}) },

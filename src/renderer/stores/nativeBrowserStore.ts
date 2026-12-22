@@ -1,7 +1,9 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { browserThreadRefusal, type NativeBrowserState, type NativeBrowserTab, type NativeTabControlOp } from '../../shared/nativeBrowser'
+import { browserThreadRefusal, type NativeBrowserEvent, type NativeBrowserState, type NativeBrowserTab, type NativeTabControlOp } from '../../shared/nativeBrowser'
 import type { Thread } from '../../shared/types'
+import { addToBrowserChat } from '../services/browserChat'
+import { showToast } from '../components/ui/Toast'
 import { useAppStore } from './appStore'
 
 /** Key for per-thread PiP state (`pipDismissed`): scoped by profile and thread. */
@@ -35,6 +37,8 @@ interface NativeBrowserStore {
   threadPanel: { profileId: string; threadId: string; open: boolean } | null
   /** Active bot side panel's opener so PiP can reopen the bot's Browser tab directly. */
   botBrowserOpener: { profileId: string; botId: string; open: (threadId: string, tabId?: string) => void } | null
+  /** The tab whose page the person pressed while someone else controls it: its control says "Take control" for a moment. */
+  nudge: { tabId: string; count: number } | null
 }
 
 export const useNativeBrowserStore = create<NativeBrowserStore>(() => ({
@@ -43,7 +47,8 @@ export const useNativeBrowserStore = create<NativeBrowserStore>(() => ({
   panelShowing: false,
   pipDismissed: {},
   threadPanel: null,
-  botBrowserOpener: null
+  botBrowserOpener: null,
+  nudge: null
 }))
 
 const api = () => (typeof window === 'undefined' ? undefined : window.mousse?.nativeBrowser)
@@ -58,6 +63,23 @@ function apply(state: NativeBrowserState): NativeBrowserState | undefined {
   return state
 }
 
+/** How long a tab's control stays lit after a press that could not reach the page. */
+export const NUDGE_MS = 4000
+let nudgeEnd: ReturnType<typeof setTimeout> | undefined
+
+/** Lights up the tab's "Take control" for a moment: the person tried to use a page someone else controls. */
+export function nudgeNativeTab(tabId: string): void {
+  clearTimeout(nudgeEnd)
+  useNativeBrowserStore.setState((state) => ({ nudge: { tabId, count: (state.nudge?.count ?? 0) + 1 } }))
+  nudgeEnd = setTimeout(() => useNativeBrowserStore.setState({ nudge: null }), NUDGE_MS)
+}
+
+function heard(event: NativeBrowserEvent): void {
+  if (event.kind === 'blocked') nudgeNativeTab(event.tabId)
+  else if (event.kind === 'notice') showToast({ key: `browser-notice:${event.message}`, tone: event.tone, message: event.message })
+  else if (!addToBrowserChat(event)) showToast({ key: 'browser-chat', tone: 'error', message: 'Open the chat of this browser first' })
+}
+
 let listening = false
 
 /** Starts following main's updates; once per window page. */
@@ -66,6 +88,7 @@ export function followNativeBrowser(): void {
   if (listening || !browser) return
   listening = true
   browser.onState(apply)
+  browser.onEvent?.(heard)
   useAppStore.subscribe((state, previous) => {
     if (state.profileId !== previous.profileId) {
       useNativeBrowserStore.setState({ profileId: state.profileId, byThread: {}, threadPanel: null })

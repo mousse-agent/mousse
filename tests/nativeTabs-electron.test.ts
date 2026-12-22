@@ -30,6 +30,10 @@ it('scopes the panel to the bound profile and thread, and shows one live tab at 
   await runFixture('tests/fixtures/native-tabs/host.ts', ['run'])
 }, 20000)
 
+it('opens links in tabs, offers a page menu and hands picked elements to the chat, never on a page someone else controls', async () => {
+  await runFixture('tests/fixtures/native-tabs/browsing.ts', ['run'])
+}, 20000)
+
 it('opens a live native page through MMS before there is any desktop window', async () => {
   const { MousseMainService } = await import('../src/mms/MousseMainService')
   const { MmsProtocolServer } = await import('../src/mms/protocol/server')

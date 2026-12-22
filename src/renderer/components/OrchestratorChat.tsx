@@ -39,6 +39,7 @@ import { startSideChat, takeSideChatStart } from '../stores/sideChatsStore'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { threadPaneStore } from '../stores/threadPaneStore'
+import { registerBrowserChat } from '../services/browserChat'
 import { deletedThreadIds, peekCachedMessages, useAppStore, withoutLandedCopies, type AppState } from '../stores/appStore'
 import { useCommand } from '../commands/commandRegistry'
 import {
@@ -810,6 +811,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const current = mediaByThreadRef.current[key] ?? EMPTY_COMPOSER_MEDIA
     mediaByThreadRef.current[key] = { files: [...current.files, ...files], voice: current.voice }
   }, [setAttachedFiles])
+  // What the person picks on a page of this thread's browser goes to its composer.
+  useEffect(() => (!sidePanel && activeThreadId ? registerBrowserChat(activeThreadId, ({ text, file }) => {
+    setInput((current) => (current ? `${current}\n\n${text}` : text))
+    if (file) addComposerFiles(activeThreadId, [file])
+  }) : undefined), [sidePanel, activeThreadId, setInput, addComposerFiles])
   const onQueueDraftToComposer = useCallback((threadId: string, recovered: RecoveredQueueDraft) => {
     // Images that could not be fetched are said above the composer (or in a toast for a thread not shown), never dropped silently.
     void restoreQueuedDraft(threadId, recovered, addComposerFiles, (count) => {

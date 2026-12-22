@@ -38,6 +38,17 @@
   opacity: 0.4;
 }
 
+.native-browser-btn.is-picking,
+.native-browser-btn.is-picking:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+/* The toolbar itself takes the press on a control that is off, and points at Take control. */
+.native-browser-toolbar.is-locked :disabled {
+  pointer-events: none;
+}
+
 /* A soft filled field, as the settings search: no border; focus deepens the fill. */
 .native-browser-address {
   position: relative;
@@ -272,4 +283,34 @@
 .native-browser-control-btn[aria-disabled='true'],
 .native-browser-pip-control[aria-disabled='true'] {
   opacity: 0.5;
+}
+
+/* The person pressed a page someone else controls: the control spells itself out, filled and ringed, for a moment. */
+.native-browser-control-btn.is-calling,
+.native-browser-pip-control.is-calling,
+.native-browser-control-btn.is-calling:hover:not([aria-disabled='true']),
+.native-browser-pip-control.is-calling:hover:not([aria-disabled='true']) {
+  width: auto;
+  gap: 6px;
+  padding: 0 10px;
+  background: var(--accent);
+  color: var(--ui-on-accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+  animation: native-browser-call 1.4s ease-out infinite;
+}
+
+@keyframes native-browser-call {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 70%, transparent); }
+  to { box-shadow: 0 0 0 8px transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .native-browser-control-btn.is-calling,
+  .native-browser-pip-control.is-calling {
+    animation: none;
+  }
 }
