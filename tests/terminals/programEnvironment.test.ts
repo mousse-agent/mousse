@@ -15,6 +15,7 @@ describe('the environment a program of the person starts with', () => {
     expect(programEnvironment({
       ...own,
       CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SESSION_ACCESS_TOKEN: 'secret', CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR: '3',
+      CLAUDE_CODE_CHILD_NOTES_DIR: '/x', NoDefaultCurrentDirectoryInExePath: '1',
       ELECTRON_RUN_AS_NODE: '1', ELECTRON_NO_ATTACH_CONSOLE: '1',
       MOUSSE_VERSION: '1', MOUSSE_REPO_ROOT: '/src',
       npm_lifecycle_event: 'dev', npm_config_cache: '/x', INIT_CWD: '/src',

@@ -10,7 +10,7 @@ beforeEach(() => {
 })
 afterEach(() => { Reflect.deleteProperty(navigator, 'clipboard') })
 
-const terminal = (selected = '') => ({ hasSelection: () => Boolean(selected), getSelection: () => selected, clearSelection: vi.fn() })
+const terminal = (selected = '') => ({ hasSelection: () => Boolean(selected), getSelection: () => selected, clearSelection: vi.fn(), input: vi.fn() })
 const press = (keys: string, code: string, key = code.replace('Key', '').toLowerCase()) =>
   new KeyboardEvent('keydown', { key, code, ctrlKey: keys.includes('C'), shiftKey: keys.includes('S'), altKey: keys.includes('A'), metaKey: keys.includes('M'), cancelable: true })
 
@@ -41,6 +41,15 @@ describe('the keys a terminal keeps', () => {
     handleTerminalKey(press('C', 'KeyC'), shown, 'win32')
     expect(shown.clearSelection).toHaveBeenCalledTimes(1)
     expect(writeText.mock.calls).toEqual([['picked'], ['picked']])
+  })
+
+  it('moves by a word with Option and an arrow on a Mac, as its shell expects', () => {
+    const shown = terminal()
+    for (const key of ['ArrowLeft', 'ArrowRight']) expect(handleTerminalKey(press('A', key, key), shown, 'darwin')).toBe(false)
+    expect(shown.input.mock.calls).toEqual([['\x1bb'], ['\x1bf']])
+    for (const keys of ['', 'S', 'AS', 'C']) expect(handleTerminalKey(press(keys, 'ArrowLeft', 'ArrowLeft'), shown, 'darwin')).toBe(true)
+    expect(handleTerminalKey(press('A', 'ArrowLeft', 'ArrowLeft'), shown, 'linux')).toBe(true)
+    expect(shown.input).toHaveBeenCalledTimes(2)
   })
 
   it('finds the letter by its place on a keyboard without Latin letters', () => {

@@ -1,15 +1,23 @@
 import type { Terminal } from '@xterm/xterm'
 
 /**
- * The keys a terminal keeps for copy and paste, as terminals on each system do; every other key goes to the program.
+ * The keys a terminal keeps for copy and paste, as terminals on each system do; every other key goes to the program as it is.
  * - **Linux and Windows:** Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
  * - **Windows:** also Ctrl+C while text is selected, and Ctrl+V.
- * - **Mac:** Cmd+C and Cmd+V, which the app's menu handles.
+ * - **Mac:** Cmd+C and Cmd+V, which the app's menu handles. Option+Left and Option+Right are sent as the keys that move by
+ *   a word, which is what its shell knows.
  *
  * So on Linux and Mac Ctrl+V reaches the program: Claude Code reads a copied picture from the clipboard itself then.
  * Returns whether the terminal handles the key; the page pastes on a key it does not, which reaches the terminal as text.
  */
-export function handleTerminalKey(event: KeyboardEvent, terminal: Pick<Terminal, 'hasSelection' | 'getSelection' | 'clearSelection'>, platform: string): boolean {
+export function handleTerminalKey(event: KeyboardEvent, terminal: Pick<Terminal, 'hasSelection' | 'getSelection' | 'clearSelection' | 'input'>, platform: string): boolean {
+  if (platform === 'darwin' && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && /^Arrow(?:Left|Right)$/u.test(event.key)) {
+    if (event.type === 'keydown') {
+      event.preventDefault()
+      terminal.input(event.key === 'ArrowLeft' ? '\x1bb' : '\x1bf')
+    }
+    return false
+  }
   if (platform === 'darwin' || !event.ctrlKey || event.altKey || event.metaKey) return true
   const windows = platform === 'win32'
   // The letter typed, or on a keyboard without Latin letters the one at that place.

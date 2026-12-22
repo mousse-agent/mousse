@@ -8,6 +8,8 @@ export const CLAUDE_SESSION_MARKERS = [
   'CLAUDE_CODE_ENTRYPOINT',
   'CLAUDE_CODE_SESSION_ID',
   'CLAUDE_CODE_CHILD_SESSION',
+  'CLAUDE_CODE_CHILD_NOTES_DIR',
+  'CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS',
   'CLAUDE_CODE_SESSION_ATTENDED',
   'CLAUDE_CODE_MESSAGING_SOCKET',
   'CLAUDE_CODE_MESSAGING_TOKEN',
@@ -27,12 +29,14 @@ const SESSION_SIGN_IN = [
 const APP_IMAGE = ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']
 /** What describes the program that started Mousse (a shell, its terminal window, npm), not the person's setup. */
 const STARTER = ['INIT_CWD', 'SHLVL', 'OLDPWD', '_', 'CHROME_DESKTOP', 'ORIGINAL_XDG_CURRENT_DESKTOP', 'AI_AGENT']
+/** What the agent library sets on Mousse itself when it loads (compared in capitals). */
+const AGENT_LIBRARY = ['NODEFAULTCURRENTDIRECTORYINEXEPATH']
 /** The terminal window Mousse was started from, if any: a program reads these to decide what its own terminal can do. */
 const OTHER_TERMINAL = [
   'TERM', 'COLORTERM', 'COLORFGBG', 'TERMINFO', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'TERM_SESSION_ID', 'LC_TERMINAL', 'LC_TERMINAL_VERSION',
   'VTE_VERSION', 'WINDOWID', 'TMUX', 'TMUX_PANE', 'STY', 'WT_SESSION', 'WT_PROFILE_ID'
 ]
-const DROPPED = new Set([...CLAUDE_SESSION_MARKERS, ...SESSION_SIGN_IN, ...APP_IMAGE, ...STARTER, ...OTHER_TERMINAL])
+const DROPPED = new Set([...CLAUDE_SESSION_MARKERS, ...SESSION_SIGN_IN, ...APP_IMAGE, ...STARTER, ...AGENT_LIBRARY, ...OTHER_TERMINAL])
 const DROPPED_PREFIX = /^(?:VSCODE_|ELECTRON_|MOUSSE_|npm_|ITERM_|KITTY_|KONSOLE_|WEZTERM_|GHOSTTY_|ALACRITTY_)/iu
 
 /**
