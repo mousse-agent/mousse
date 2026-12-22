@@ -138,7 +138,7 @@ describe('New bot', () => {
   /** Runs on's choices from a home that takes `access`, with these other devices of the owner's. */
   const choicesWith = (devices?: Array<{ node: string; name: string; kind: 'phone' | 'computer' }>) =>
     vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ ...readyBotModelChoices, reachOnCreate: true, ...(devices ? { devices } : {}) }))
-  const deviceSwitch = (label: string) => dialog()!.querySelector<HTMLButtonElement>(`[role="switch"][aria-label^="${label} reaches"]`)
+  const deviceSwitch = (label: string) => dialog()!.querySelector<HTMLButtonElement>(`[role="switch"][aria-label^="${label} reach"]`)
 
   it('with another device (a phone counts), a Devices step after Runs on: each device off at first, this computer always on', async () => {
     choicesWith([{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' }, { node: 'nod_tablet', name: 'Tablet', kind: 'computer' }])
@@ -165,6 +165,48 @@ describe('New bot', () => {
     await click(createButton())
     await act(async () => {})
     expect(creates()[1]![1]).toMatchObject({ access: { mode: 'this_computer' } })
+  })
+
+  it('All my devices: sent as every device, with the switches of single devices away while it is on', async () => {
+    choicesWith([{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' }])
+    await open([])
+    await toRunsOn('Remind me to water the plants.')
+    await click(nextButton())
+    expect(deviceSwitch('All my devices')?.getAttribute('aria-checked')).toBe('false')
+    await click(deviceSwitch('Pocket')!)
+    await click(deviceSwitch('All my devices')!)
+    expect(deviceSwitch('Pocket')).toBeNull()
+    expect(deviceSwitch('This computer')).toBeNull()
+    await click(createButton())
+    await act(async () => {})
+    expect(creates()[0]![1]).toMatchObject({ access: { mode: 'every_device' } })
+  })
+
+  it('with no other device yet, All my devices alone; it starts as the last new bot had it, and off is this computer alone', async () => {
+    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ ...readyBotModelChoices, reachOnCreate: true, lastEveryDevice: true }))
+    await open([])
+    await toRunsOn('Remind me to water the plants.')
+    await click(nextButton())
+    expect(dialog()!.querySelectorAll('[data-testid="bot-new-devices"] [role="switch"]')).toHaveLength(1)
+    expect(deviceSwitch('All my devices')?.getAttribute('aria-checked')).toBe('true')
+    await click(deviceSwitch('All my devices')!)
+    expect(dialog()!.querySelectorAll('[data-testid="bot-new-devices"] [role="switch"]')).toHaveLength(1)
+    await click(createButton())
+    await act(async () => {})
+    expect(creates()[0]![1]).toMatchObject({ access: { mode: 'this_computer' } })
+  })
+
+  it('left untouched, All my devices as the last new bot had it is what the bot is made with', async () => {
+    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({
+      ...readyBotModelChoices, reachOnCreate: true, lastEveryDevice: true, devices: [{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' as const }]
+    }))
+    await open([])
+    await toRunsOn('Remind me to water the plants.')
+    await click(nextButton())
+    expect(deviceSwitch('All my devices')?.getAttribute('aria-checked')).toBe('true')
+    await click(createButton())
+    await act(async () => {})
+    expect(creates()[0]![1]).toMatchObject({ access: { mode: 'every_device' } })
   })
 
   it('has no Devices step with a home that can\'t take the choice at creation, and sends none', async () => {
@@ -432,7 +474,7 @@ describe('What should bots call you?', () => {
 describe('Lives on: a new bot made on another computer', () => {
   const livesOn = () => dialog()!.querySelector<HTMLElement>('[aria-label="Computer the new bot lives on"]')
   const optionsShown = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => [option.textContent, option.getAttribute('aria-disabled')])
-  const deviceSwitch = (label: string) => dialog()!.querySelector<HTMLButtonElement>(`[role="switch"][aria-label^="${label} reaches"]`)
+  const deviceSwitch = (label: string) => dialog()!.querySelector<HTMLButtonElement>(`[role="switch"][aria-label^="${label} reach"]`)
   const settle = async () => { for (let turn = 0; turn < 4; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
   /** Each computer answers Runs on with its own models and devices, as rows; the laptop lists this computer (`caller`) among them. */
   const provider = (label: string, id: string) => [{ id: 'claude', instanceId: 'claude', label: `${label} Claude`, models: [{ id, label: id === 'opus' ? 'Opus' : 'Sonnet', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', thinkingOff: false }] }]
@@ -457,7 +499,6 @@ describe('Lives on: a new bot made on another computer', () => {
     choicesByComputer()
     await open([])
     await toRunsOn('Sort my inbox.')
-    expect(stepLabels()).toEqual(['Look', 'What it does', 'Runs on'])
     await onLaptop()
     expect(vi.mocked(fake.client.modelChoices).mock.calls).toEqual([[undefined], ['nod_laptop']])
     // The laptop's other devices: a Devices step, with the laptop and this computer always on.
@@ -489,9 +530,10 @@ describe('Lives on: a new bot made on another computer', () => {
     await pickOption('This computer')
     await settle()
     expect(vi.mocked(fake.client.modelChoices).mock.calls.at(-1)).toEqual([undefined])
-    expect(stepLabels()).toEqual(['Look', 'What it does', 'Runs on'])
     expect(rowPicker('Talk')?.getAttribute('aria-label')).toBe("New bot's Talk model: Pick a model")
     await pickBoth('Sonnet')
+    await click(nextButton())
+    expect(deviceSwitch('Pocket')).toBeNull()
     await click(createButton())
     await settle()
     expect(creates()[0]![1]).not.toHaveProperty('node')
@@ -502,7 +544,7 @@ describe('Lives on: a new bot made on another computer', () => {
   // picked; Create bot (and Ctrl+Enter) waits for it and never sends the bot anywhere else.
   it.each([
     ['goes offline', [{ node: 'nod_laptop', name: 'Laptop', offline: true }], 'Laptop is offline. Create bot waits until it’s back, or pick another computer.', 'Laptop · offline'],
-    ['lowers this computer to Use', [], 'Laptop no longer gives this computer Full bot access. Pick another computer to create the bot.', 'Laptop · no access']
+    ['lowers this computer to Use', [], 'Laptop no longer gives this computer Full control. Pick another computer to create the bot.', 'Laptop · no access']
   ])('the computer picked %s before Create bot: it stays picked, Create bot waits, and nothing is made on this computer', async (_case, after, notice, shown) => {
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
     choicesByComputer()
@@ -700,7 +742,7 @@ describe('A create the other computer did not confirm (#2746)', () => {
     await settle()
     expect(sentNote()).toContain('Laptop didn’t confirm the new bot, so it may already be there.')
     expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe('Laptop is offline.')
-    vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('Laptop no longer gives this computer Full bot access.'), { code: 'computer_forbidden' }))
+    vi.mocked(fake.client.create).mockRejectedValueOnce(Object.assign(new Error('Laptop no longer gives this computer Full control.'), { code: 'computer_forbidden' }))
     await keyDown(dialog()!.querySelector('form')!, { key: 'Enter', ctrlKey: true })
     await settle()
     expect(sentNote()).toContain('it may already be there')

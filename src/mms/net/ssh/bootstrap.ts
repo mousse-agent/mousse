@@ -1332,7 +1332,7 @@ export class SshBootstrap {
             throw new Interrupted(
               'The machine says it joined, but this computer did not see the invitation used. Nothing was approved; check Devices.'
             )
-          if (/keystore_locked|key store is locked/iu.test(`${result.stdout}${result.stderr}`))
+          if (/keystore_locked|key store is locked|keys are locked/iu.test(`${result.stdout}${result.stderr}`))
             throw new Error(
               'The Mousse app on the machine cannot store its keys: it needs an unlocked OS keyring (a secret service such as gnome-keyring) in the user session.'
             )

@@ -9,11 +9,10 @@
  * the live field that PR is adding (name as briefed, not yet in it).
  */
 import { describe, expect, it } from 'vitest'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { accessPreset, accessPresetOf } from '../../src/shared/net/accessPresets'
 import { NetError } from '../../src/shared/net'
 import { accountLabel, EngineAccount, type AccountPort } from '../../src/mms/netEngine/account'
 import { shortDeviceId } from '../../src/mms/netEngine/pairing'
-import { roleForLevel } from '../../src/mms/netEngine/roles'
 import { registerNetEngineMethods } from '../../src/mms/netEngine/registerMethods'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import type { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
@@ -71,8 +70,7 @@ async function setup(options: { replies?: Record<string, Reply>; features?: stri
   }
   const calls: string[] = []
   const port: AccountPort = {
-    role: (access) => roleForLevel({ ...(access ?? accessPreset('work').fields), blocked: false }),
-    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${roleForLevel({ ...access, blocked: false })}`),
+    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${accessPresetOf(access)}`),
     label: options.name ?? (() => 'Desk (Work)')
   }
   const account = new EngineAccount(() => undefined)

@@ -458,11 +458,6 @@ export function relayName(kind: NetEngineRelayKind | undefined): string {
   return kind === 'own' ? 'your relay' : kind === 'mousse' ? 'the Mousse relay' : 'a relay'
 }
 
-/** A relay as a label names it: "Your relay", "Mousse relay", or "Other relay". */
-export function relayLabel(kind: NetEngineRelayKind | undefined): string {
-  return kind === 'own' ? 'Your relay' : kind === 'mousse' ? 'Mousse relay' : 'Other relay'
-}
-
 /**
  * Whether a relay endpoint may be listed for dialling (§B.11): a public or tailnet literal, or a name. LAN and
  * forbidden literals are dropped (the helper drops them too); loopback is kept where `loopback` is set.

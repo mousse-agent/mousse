@@ -799,7 +799,6 @@ export interface EngineCaller {
   source: 'engine'
   node: NodeId
   user: UserId
-  role: 'owner' | 'work' | 'view'
   grant: string
   endpoint: string
 }
