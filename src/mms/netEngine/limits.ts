@@ -107,9 +107,9 @@ export interface EngineLimits {
    */
   botStreamsPerConnection: number
   /**
-   * Control streams (`mousse.hello`: the hello, pairing back and the reverse-access exchange, open as long as the
-   * connection) one connection may have open, counted apart from `appStreamsPerConnection` and the bot places, so a
-   * connection's own hello never holds a call's place. At most the helper's own control places (4).
+   * Control streams (`mousse.hello`: the hello, pairing back, and the reverse-access exchange, which alone stays open
+   * as long as the connection) one connection may have open, counted apart from `appStreamsPerConnection` and the bot
+   * places, so none of them holds a call's place. At most the helper's own control places (4).
    */
   controlStreamsPerConnection: number
   /**

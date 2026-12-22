@@ -41,13 +41,13 @@ export interface EngineAccessPort {
   release(node: NodeId): void
   /** The other computer stopped letting this one in: this computer stops using it (`EnginePairing.endedThere`). */
   endedThere(node: NodeId): void
-  /** What `node` lets this computer do there, or where it can be reached, changed: it is asked again. */
-  changedThere(node: NodeId): void
   /**
    * The other computer removed the pairing (`EnginePairing.endedByOther`): it ends here too. What closes its
    * connections waits for `after`, so the answer to what it said still goes out.
    */
   removedThere(node: NodeId, after: Promise<void>): void
+  /** What `node` lets this computer do there, or where it can be reached, changed: it is asked again. */
+  changedThere(node: NodeId): void
   /** A test's crash point (`EnginePairing.checkpoint`). */
   checkpoint(step: PairingStep): void
   changed(): void

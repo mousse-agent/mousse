@@ -332,10 +332,7 @@ export class NetEngineService implements EngineDirectoryPort {
   private readonly grantWays: EngineGrantWays = new EngineGrantWays({
     helper: () => this.helper,
     changed: () => this.changed(),
-    listed: () => {
-      this.keepOwnWays()
-      this.deviceWays.enforce()
-    }
+    listed: () => this.deviceWays.enforce()
   })
   private readonly deviceWays: DeviceWays = new DeviceWays({
     peers: () => this.started?.peers,
@@ -2278,17 +2275,6 @@ export class NetEngineService implements EngineDirectoryPort {
   async removeDevice(node: NodeId): Promise<void> {
     if (this.isEngine(node)) return this.require().pairing.remove(node)
     await this.options.net.request('bridge.revoke', { node })
-  }
-
-  /** The ways each hand-made pairing's own grant has, kept for when the account's grant that took its place goes. */
-  private keepOwnWays(): void {
-    const peers = this.started?.peers
-    if (!peers) return
-    for (const row of peers.all()) {
-      if (!isServingState(row.state) || !row.grant || row.accountGrant || row.source === 'account' || row.deviceKind) continue
-      const ways = this.grantWays.known(row.grant)
-      if (ways && ways.join() !== row.ownWays?.join()) peers.update(row.localId, { ownWays: ways })
-    }
   }
 
   /** Its owner paired with `node` by hand: no block stays, nor one kept for when Mousse ID lists that computer again. */

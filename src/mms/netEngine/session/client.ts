@@ -174,7 +174,10 @@ export class EngineClient implements BridgeClient {
     return !this.closed && this.connection.isOpen() ? 'open' : 'closed'
   }
 
-  /** The `mousse.hello` exchange; the connection is handoff-ready once it answers. */
+  /**
+   * The `mousse.hello` exchange; the connection is handoff-ready once it answers. Its stream ends there: a connection
+   * has few control places (`controlStreamsPerConnection`), and what the two computers say later needs one.
+   */
   async hello(
     name: string,
     deadlineMs = engineLimits().helloDeadlineMs
@@ -266,6 +269,7 @@ export class EngineClient implements BridgeClient {
       : []
     // This computer's role there (§8.4), from an app that says it.
     const role = typeof reply.header.role === 'string' && GRANT_ROLE.test(reply.header.role) ? reply.header.role : undefined
+    channel?.end()
     return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}) }
   }
 

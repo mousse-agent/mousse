@@ -35,9 +35,15 @@ describe('both sides know how a pairing ended', () => {
   it('takes a device that removed this computer off the list, and says so across a restart until it is dismissed', async () => {
     const owner = await computer(fabric, 'kept-owner'),
       caller = await computer(fabric, 'kept-caller')
+    fabric.network.ways.set(owner.endpoint, [{ way: 'tailnet', state: 'ready', routes: ['tcp://100.101.7.9:47100'] }])
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
+    await eventually(() => expect(stored(caller, ownerOnCaller)?.reach?.addresses).toEqual(['tcp://100.101.7.9:47100']))
     await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
     await eventually(() => ended(caller, ownerOnCaller))
+    // Where it could be reached goes with the pairing: the next one hears it again.
+    await eventually(() => expect(stored(caller, ownerOnCaller)).toMatchObject({ state: 'ended' }))
+    expect(stored(caller, ownerOnCaller)).not.toHaveProperty('reach')
+    expect(stored(caller, ownerOnCaller)).not.toHaveProperty('addresses')
     await fabric.away(owner)
     await fabric.restartEngine(caller)
     ended(caller, ownerOnCaller)
