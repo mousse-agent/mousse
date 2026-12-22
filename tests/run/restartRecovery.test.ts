@@ -47,6 +47,9 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
     /** In `approval`, a moment after the restart, before the person answers the card. */
     held: { queue: number; sent: string[]; pending: number } | null
     transcript: string[]
+    /** The model each saved `cut` message says it ran on, and the models the thread's "switched model" lines name. */
+    cutRanOn: Array<string | null>
+    modelChanges: Array<string | null>
     live: string[]
     runs: Array<{ clientRequestId: string | null; status: string; interruptedBy: string | null }>
     queue: number
@@ -106,7 +109,7 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       // of the continuation prompt. The first turn after the restart tells the agent what it cut off.
       expect(prompts).toEqual([
         ...sentFirst(scenario),
-        ...(rerun(scenario) ? [expect.stringMatching(/^restart:The Mousse daemon restarted before this turn started\.[\s\S]*\n\ncut$/)] : []),
+        ...(rerun(scenario) ? [expect.stringMatching(scenario === 'accepted' ? /^restart:\[Mousse\] Model change: you are now Other Model\.[\s\S]*The Mousse daemon restarted before this turn started\.[\s\S]*\n\ncut$/ : /^restart:The Mousse daemon restarted before this turn started\.[\s\S]*\n\ncut$/)] : []),
         ...(continued(scenario) ? [expect.stringMatching(CONTINUATION)] : []),
         ...(asking ? [expect.stringMatching(/^restart:The Mousse daemon restarted[\s\S]*The user approved[\s\S]*\n\nContinue where you left off\.$/)] : []),
         ...(taken ? [] : [scenario === 'uncertain' ? expect.stringMatching(/^restart:The Mousse daemon restarted[\s\S]*verify before repeating: bash\.[\s\S]*\n\nnext$/) : 'restart:next'])
@@ -132,6 +135,9 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
       ].sort())
       expect(result.note).toEqual([expect.objectContaining({ runIds: rerun(scenario) ? [] : [expect.any(String)], cause: 'crash' })])
       expect(result.note[0].queuedRunIds ?? []).toHaveLength(rerun(scenario) ? 1 : 0)
+      // The one save a turn makes before its message counts as accepted holds its model and the line that says it changed.
+      expect(result.cutRanOn).toEqual([scenario === 'accepted' ? 'other-model' : 'vendor-model'])
+      expect(result.modelChanges).toEqual(scenario === 'accepted' ? ['other-model'] : [])
       // The transcript shows the message, that its turn was cut off by the restart (and carried on), then the queued
       // message and its reply. A send started again has no cut to show.
       for (const transcript of [result.transcript, result.live]) {

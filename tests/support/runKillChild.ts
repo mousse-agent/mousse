@@ -5,7 +5,8 @@
  * `first <home> <scenario>`: thread T sends `cut` and, once the turn is at the scenario's point, a second message
  * `next` is queued behind it. Then the process kills itself. Scenarios:
  * - `starting`: right after the effect worker claims the turn's `turn.start`, before the turn reaches its provider;
- * - `accepted`: the turn has saved `cut` to the transcript and is about to mark its run starting;
+ * - `accepted`: the turn has saved `cut`, sent on another model than the turn before, and is about to mark its run
+ *   starting. Nothing but the turn's own save reached the disk;
  * - `streaming`: the provider has the prompt and has streamed part of a reply;
  * - `tool`: the provider is running a tool (an activity row is open and the tool ledger has it started);
  * - `uncertain`: as `tool`, with a tool that is not idempotent (`bash`), so the crash leaves its outcome unknown;
@@ -49,6 +50,7 @@ const [mode, home, scenario] = process.argv.slice(2) as ['first' | 'restart', st
 const twoDrains = scenario === 'steer-two-drains' || scenario === 'steer-two-drains-ack'
 process.env.MOUSSE_HOME = home
 const MODEL = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'vendor-model' }
+const OTHER_MODEL = { ...MODEL, model: 'other-model' }
 const marker = (name: string): string => join(home, name)
 
 const waitFor = async (cond: () => boolean, label: string, timeoutMs = 20_000): Promise<void> => {
@@ -176,11 +178,9 @@ async function first(): Promise<void> {
 
   if (scenario === 'accepted') {
     // Killed as the turn marks its run starting: its message is saved in the transcript, the run is still queued.
+    d.orch.setThreadModelOverride(thread.id, OTHER_MODEL)
     const orch = d.orch as unknown as { markRunStarting: (runId: string | undefined) => void }
-    orch.markRunStarting = () => {
-      d.save(thread.id)
-      die()
-    }
+    orch.markRunStarting = () => die()
   }
   if (scenario === 'starting' || scenario === 'accepted') {
     writeFileSync(marker('armed'), '')
@@ -285,6 +285,8 @@ async function restart(): Promise<void> {
     timedOut,
     held,
     transcript: d.store.loadThreadData(id).messages.filter(visible).map((message) => `${message.role}:${message.content}`),
+    cutRanOn: d.store.loadThreadData(id).messages.filter((message) => message.content === 'cut').map((message) => message.modelSelection?.model ?? null),
+    modelChanges: d.store.loadThreadData(id).messages.filter((message) => message.kind === 'context_handoff').map((message) => message.contextHandoff?.to.model ?? null),
     live: d.orch.getMessages(id).filter(visible).map((message) => `${message.role}:${message.content}`),
     runs: d.engine.listRuns(id).map((run) => ({ clientRequestId: run.clientRequestId, status: run.status, interruptedBy: run.outcome?.interruptedBy ?? null })),
     queue: waiting().length,
