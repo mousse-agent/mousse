@@ -5,7 +5,8 @@ import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { createHarnessGateway } from '../../src/mms/harness/gateway'
 import { instanceStateDir } from '../../src/mms/harness/instances'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
-import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { ClaudeSubscriptionProviderService, claudeSubscriptionDir } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { saveClaudeSession, savedClaudeSession } from '../support/claudeSessions'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { LoginSession } from '../../src/mms/providers/LoginSession'
 import {
@@ -113,7 +114,9 @@ describe('provider instance configuration', () => {
     const store = profileStore()
     const profile = start(dir, store)
     await profile.harness.instances.configure('claude', { args: ['--verbose'], env: { A: '1' } })
+    saveClaudeSession(claudeSubscriptionDir(dir), 't', { sessionId: 'kept' })
     profile.claude.forgetConversation('t')
+    expect(savedClaudeSession(claudeSubscriptionDir(dir), 't')).toBeUndefined()
     const next = restart(dir, store)
     expect(next.harness.launchFor('claude')).toEqual({ args: ['--verbose'], env: { A: '1' } })
   })

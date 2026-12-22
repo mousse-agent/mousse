@@ -12349,8 +12349,13 @@ export class OrchestratorService extends EventEmitter {
       // The saved items of the cut-off runs, so the note also names Claude and Codex work the tool ledger never saw.
       const text = formatRestartNote({ ...note, cutOffActivity: cutOffActivityOf(this.messages, note.runIds) })
       this.addSystemMessage(text)
-      // The run engine counts the note as given from here on: a crash now must not lose its line.
-      this.persist(true)
+      // The run engine counts the note as given from here on: a crash now must not lose its line. A save that fails is
+      // made again by the next one, and must not keep the note from the agent.
+      try {
+        this.persist(true)
+      } catch (error) {
+        console.warn('restart note not saved yet', { runId, error: error instanceof Error ? error.message : String(error) })
+      }
       return text
     } catch (error) {
       console.warn('run engine restart note failed', { runId, error: error instanceof Error ? error.message : String(error) })
