@@ -4,8 +4,7 @@ import { resolveRepositoryIdentityAsync, type RepositoryIdentity } from '../git/
 import { hiddenStoreIdentity, inHiddenStore, type HiddenStore } from '../git/hiddenStore'
 import { threadSnapshotStoreAsync } from '../workspace/SnapshotWorkspace'
 import {
-  getExecutionLeasePath,
-  readLeaseOwner,
+  holdsExecutionLease,
   releaseExecutionLeaseHandle,
   waitAcquireExecutionLease,
   type ThreadLeaseHandle
@@ -22,9 +21,7 @@ export function holdsRepositoryMutation(key: string): boolean {
 }
 
 export function assertHeldThreadLease(threadDirectory: string, lease: ThreadLeaseHandle): void {
-  if (resolve(lease.threadDir) !== resolve(threadDirectory) ||
-      resolve(lease.lockPath) !== resolve(getExecutionLeasePath(threadDirectory)) ||
-      lease.owner.pid !== process.pid || readLeaseOwner(lease.lockPath)?.token !== lease.owner.token) {
+  if (!holdsExecutionLease(threadDirectory, lease)) {
     throw new Error('The supplied execution lease does not own this task.')
   }
 }

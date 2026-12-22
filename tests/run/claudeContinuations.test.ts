@@ -210,7 +210,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     await waitFor(() => s.d.engine.listRuns(s.childThread).some((run) => run.source === 'provider-continuation'), 'the continuation run')
     const continuation = s.d.engine.listRuns(s.childThread).find((run) => run.source === 'provider-continuation')!
     // The steer is the continuation's, not the run that ended before it.
-    const steered = s.d.orch.steerThreadOrEnqueueExternal(s.childThread, 'use pnpm')
+    const steered = s.d.orch.steerThreadOrEnqueue(s.childThread, 'use pnpm')
     expect(steered).toMatchObject({ steered: true })
     expect(s.d.orch.listQueue(s.childThread).find((item) => item.id === steered.item!.id)).toMatchObject({ intent: 'steer', steerRunId: continuation.runId })
     releaseLane()

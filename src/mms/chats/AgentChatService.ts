@@ -13,8 +13,7 @@ import type { MmsProfileServices } from '../MmsProfileServices'
 import { OwnedWorkBarrier, type OwnedWorkEntry } from '../execution/OwnedWorkBarrier'
 import { threadScope } from '../execution/workScope'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { getExecutionLeasePath, heartbeatExecutionLease, isExecutionLeaseHeld, readLeaseOwner, releaseExecutionLeaseHandle, tryAcquireExecutionLease, type ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
-import { isOwnerLive } from '../queue/processLiveness'
+import { isExecutionLeaseHeld, releaseExecutionLeaseHandle, tryAcquireExecutionLease, type ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import { canonicalJson, sha256Hex } from '../../shared/agents/hashes'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { approvalTooLongReason, assertRuntimeSettingsSupported } from '../agentDefinitions/runtimePolicy'
@@ -30,11 +29,7 @@ export interface AgentChatServiceOptions {
   device?: ChatDevice
   onChanged?: (snapshot: ChatsSnapshot) => void
 }
-interface ActiveChatRun { threadId: string; id: string; controller: AbortController; lease: ThreadLeaseHandle; heartbeat?: ReturnType<typeof setInterval>; promise?: Promise<void>; executionId?: string; agentId?: string }
-/** A running response refreshes its backing thread's lease this often. */
-const CHAT_LEASE_HEARTBEAT_MS = 10_000
-/** A lease not refreshed for this long belongs to no running response, whatever its process id now names. */
-const CHAT_LEASE_STALE_MS = 30_000
+interface ActiveChatRun { threadId: string; id: string; controller: AbortController; lease: ThreadLeaseHandle; promise?: Promise<void>; executionId?: string; agentId?: string }
 export interface ChatResourceBinding {
   profileId: string
   chatId: string
@@ -70,7 +65,6 @@ export class AgentChatService {
   private readonly device: ChatDevice
   private networkBindingGuard?: (chatId: string) => boolean
   private readonly changeListeners = new Set<() => void>()
-  private recoveryTimer?: ReturnType<typeof setTimeout>
   private stopFollowingQuestions?: () => void
   constructor(private readonly options: AgentChatServiceOptions) {
     this.profileId = options.services.profileId
@@ -119,8 +113,6 @@ export class AgentChatService {
   getActiveWork(): OwnedWorkEntry[] { return this.lifecycle.entries() }
   beginShutdown(): void {
     this.lifecycle.beginShutdown()
-    if (this.recoveryTimer) clearTimeout(this.recoveryTimer)
-    this.recoveryTimer = undefined
     this.stopFollowingQuestions?.()
     this.stopFollowingQuestions = undefined
     for (const run of this.active.values()) this.options.services.questions.dismissAllForThread(run.threadId)
@@ -269,8 +261,6 @@ export class AgentChatService {
       this.options.services.orchestrator.recordAgentDefinitionMessages(record.conversation.threadId, [{
         id: user.id, role: 'user', content: input.text, timestamp: at, turnId: runId
       }])
-      owned.heartbeat = setInterval(() => { heartbeatExecutionLease(lease) }, CHAT_LEASE_HEARTBEAT_MS)
-      owned.heartbeat.unref()
       // A chat's run is its conversation thread's work: a delete of another thread neither waits for it nor is refused by it.
       owned.promise = this.lifecycle.run('chat-run', () => Promise.resolve().then(() => this.execute(input.chatId, owned, targets, user, workspaceRoot)), threadScope(record.conversation.threadId))
       void owned.promise.catch(() => { /* Execution persists its terminal failure; ownership releases only after settlement. */ })
@@ -278,7 +268,6 @@ export class AgentChatService {
       return this.get(input.chatId)
     } catch (error) {
       if (!owned.promise) {
-        clearInterval(owned.heartbeat)
         this.active.delete(input.chatId)
         releaseExecutionLeaseHandle(lease)
         record.conversation.run.state = 'failed'
@@ -446,8 +435,7 @@ export class AgentChatService {
         try { this.options.services.questions.dismissAllForThread(owned.threadId) }
         finally {
           this.active.delete(chatId)
-          clearInterval(owned.heartbeat)
-          if (!releaseExecutionLeaseHandle(owned.lease)) throw new Error('Chat execution lost its backing thread lease')
+          releaseExecutionLeaseHandle(owned.lease)
           // What queued on the backing thread during the response runs now that the chat released it.
           this.options.services.orchestrator.resumeThreadQueue?.(owned.threadId)
         }
@@ -495,34 +483,16 @@ export class AgentChatService {
       return { status: 'cancelled' as const }
     }
   }
-  /**
-   * Marks responses a stopped daemon left running as interrupted. A response whose lease another process
-   * still refreshes is left alone and checked again later; it never stops the profile from starting. A
-   * lease nobody refreshes is stale even when its process id now names some other live process.
-   */
-  private recoverInterrupted(): boolean {
-    let waiting = false, changed = false
+  /** Marks responses a stopped daemon left running as interrupted. */
+  private recoverInterrupted(): void {
     for (const record of this.store.list()) {
       if (record.conversation.run?.state !== 'running' || this.active.has(record.conversation.id)) continue
-      const thread = this.options.services.threads.getThread(record.conversation.threadId)
-      const owner = thread ? readLeaseOwner(getExecutionLeasePath(this.options.services.threads.getThreadDir(thread.id))) : null
-      if (owner && isOwnerLive(owner, { staleHeartbeatMs: CHAT_LEASE_STALE_MS })) { waiting = true; continue }
       record.conversation.run.state = 'interrupted'
       record.conversation.run.error = 'The daemon restarted before this response finished. Send another message to continue.'
       record.conversation.run.finishedAt = new Date().toISOString()
       record.conversation.updatedAt = record.conversation.run.finishedAt
       this.store.write(record)
-      changed = true
     }
-    if (waiting && !this.lifecycle.stopping) {
-      this.recoveryTimer = setTimeout(() => {
-        this.recoveryTimer = undefined
-        if (this.lifecycle.stopping) return
-        try { if (this.recoverInterrupted()) this.changed() } catch (error) { console.warn('chat recovery check failed', error) }
-      }, CHAT_LEASE_STALE_MS)
-      this.recoveryTimer.unref()
-    }
-    return changed
   }
   private changed(): void {
     try { this.options.onChanged?.(this.snapshot()) } catch { /* Notifications cannot invalidate an admitted durable message. */ }

@@ -40,7 +40,7 @@ import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
 import { sweepOrphanQueueImages } from '../queue/queueImageFiles'
 import type { ConsumedWrite, MessageQueue } from '../run/MessageQueue'
-import { holdThreadDataMutationLock, withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
+import { withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
 import { backgroundSaveAt, finishAllBackgroundSaves, finishBackgroundSaveAt, registerBackgroundSave, unregisterBackgroundSave } from './backgroundSaves'
 import type { ProjectManager } from './ProjectManager'
 import { getMousseHomeDir } from './paths'
@@ -2240,12 +2240,10 @@ export class ThreadDataStore extends EventEmitter {
       if (options.skip?.()) return settle()
       stage = 'own'
       let sent: Promise<SaveStats>
-      let release: () => void = () => undefined
       let messagesSaved = false
       let hasMessages = false
       try {
         withThreadLifecyclePath(threadDir, 'write', () => {
-          release = holdThreadDataMutationLock(threadDir)
           const stored = this.threadDb().loadLazy(threadDir, { checked: true })
           const queue = this.queuedMessages(id)
           const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
@@ -2261,36 +2259,27 @@ export class ThreadDataStore extends EventEmitter {
           sent = this.threadDb().saveInBackground(threadDir, change)
         })
       } catch (error) {
-        release()
         return settle(error)
       }
       // Takes the worker's answer (waiting for it when it has not come), does what the synchronous save does after
-      // writing, then gives the lock back, all before anything that waited on this save runs.
+      // writing, all before anything that waited on this save runs.
       finishSent = () => {
         if (stage === 'done') return
         // Its own steps below take the gate and find the save here; they go on.
         stage = 'own'
-        let saved: SaveStats | Error | undefined
-        try {
-          saved = this.threadDb().settleBackgroundSave(threadDir)
-          if (!(saved instanceof Error)) {
-            if (messagesSaved) this.noteIndexChange(id, threadDir)
-            // `meta.json` is read and written again: under the thread's lifecycle gate and still under its data lock,
-            // as in the synchronous save, so a rename by another process never lands between the read and the write.
-            // A thread fenced meanwhile (going to the trash) keeps its metadata as it is; the save is on disk.
-            try {
-              withThreadLifecyclePath(threadDir, 'write', () => {
-                // The save just left the thread in memory: its count needs no worker call (which would wait for
-                // other threads' writes still on their way).
-                const count = messagesSaved ? undefined : this.threadDb().cachedMessageCount(threadDir)
-                this.touchAfterSave(threadDir, messagesSaved ? hasMessages : (count ?? this.threadDb().messageCount(threadDir)) > 0)
-              })
-            } catch { /* see above */ }
-          }
-        } finally {
-          release()
-        }
+        const saved = this.threadDb().settleBackgroundSave(threadDir)
         if (saved instanceof Error) return settle(saved)
+        if (messagesSaved) this.noteIndexChange(id, threadDir)
+        // `meta.json` is read and written again under the thread's lifecycle gate, as in the synchronous save. A thread
+        // fenced meanwhile (going to the trash) keeps its metadata as it is; the save is on disk.
+        try {
+          withThreadLifecyclePath(threadDir, 'write', () => {
+            // The save just left the thread in memory: its count needs no worker call (which would wait for
+            // other threads' writes still on their way).
+            const count = messagesSaved ? undefined : this.threadDb().cachedMessageCount(threadDir)
+            this.touchAfterSave(threadDir, messagesSaved ? hasMessages : (count ?? this.threadDb().messageCount(threadDir)) > 0)
+          })
+        } catch { /* see above */ }
         settle()
       }
       stage = 'sent'

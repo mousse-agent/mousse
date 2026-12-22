@@ -1351,8 +1351,8 @@ export interface QueuedMessage {
    */
   heldAfterStop?: true
   /**
-   * The item was queued only because the thread's execution lease was held (a git operation, a workspace restore,
-   * work in another process) and waits for it to be free. Saved so that a restart into a queue a Stop held runs it
+   * The item was queued only because the thread's execution lease was held (a git operation, a workspace
+   * restore) and waits for it to be free. Saved so that a restart into a queue a Stop held runs it
    * first, as the running app would have, and leaves what was only added after the Stop waiting for the person. Kept
    * on a pending item only: claiming it, or a Stop holding it, clears it. Older builds drop it, which leaves the item
    * waiting for Send now after such a restart.

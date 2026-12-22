@@ -497,16 +497,13 @@ export class MessageQueue {
 
   /**
    * Boot: every row a crashed daemon left `dispatched` or `provider_owned` becomes `uncertain` (its outcome is
-   * unknown: it is neither sent again nor dropped). Returns their ids. `ownerAlive` keeps a row whose dispatching
-   * process still runs (another process of this profile).
+   * unknown: it is neither sent again nor dropped). Returns their ids.
    */
-  recoverInFlight(ownerAlive: (item: QueuedMessage) => boolean = () => false): string[] {
+  recoverInFlight(): string[] {
     return this.db.transaction(() => {
       const rows = this.db.statement(`SELECT ${ROW_COLUMNS} FROM queue_messages WHERE state IN ('dispatched','provider_owned') ORDER BY created_at`).all() as unknown as Row[]
       const marked: string[] = []
       for (const row of rows) {
-        const item = this.toItem(row, false)
-        if (item && ownerAlive(item)) continue
         if (this.transition(row, 'uncertain', row.dispatch_token, undefined, ['dispatched', 'provider_owned'])) marked.push(row.message_id)
       }
       return marked

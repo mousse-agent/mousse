@@ -216,19 +216,6 @@ function fixture(outputs: Array<string | AssistantMessage> = ['done'], override?
     rmSync(path); symlinkSync(target, path)
     expect(() => f.service.get(chat.id)).toThrow(/regular file/)
   })
-  it('leaves a live DM response alone when a second service reads the same chats', async () => {
-    let finish!: (result: any) => void
-    const f = fixture([], () => new Promise((resolve) => { finish = resolve }))
-    const chat = await f.service.create({ kind: 'direct', agentIds: [f.alice] })
-    f.service.send({ chatId: chat.id, text: 'browser' })
-    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
-    // A second service over the same chats leaves the live response alone instead of refusing to start.
-    const second = new AgentChatService(f.options); services.push(second)
-    expect(second.get(chat.id).run?.state).toBe('running')
-    finish({ status: 'completed', text: 'done', history: [], usage: { elapsedMs: 0 } })
-    await f.service.waitForIdle()
-  })
-
   it('hydrates live tool approvals on chat reload and performs a real provider write only after exact approval', async () => {
     const f = fixture([
       providerResponse([{ type: 'toolCall', id: 'chat-write', name: 'write', arguments: { path: 'hello.txt', content: 'approved contents' } }], 'toolUse'),

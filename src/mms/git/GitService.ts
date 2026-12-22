@@ -126,8 +126,6 @@ type GitErrorCode = Parameters<typeof gitErrors.create>[0]
 
 /** How long a Git action waits for another one on the same repository before giving up. */
 const LEASE_WAIT_MS = 2 * 60_000
-/** Well inside the repository lease's 30 s stale window, so a long hook keeps its lease. */
-const LEASE_HEARTBEAT_MS = 5_000
 /** A push that prints nothing for this long is waiting on a prompt nobody can answer. */
 const PUSH_SILENCE_MS = 2 * 60_000
 /** Fetch prints progress, so the same reasoning as a push applies. */
@@ -1059,12 +1057,9 @@ export class GitService {
       if (error instanceof RepositoryLeaseAbortedError) throw signal?.aborted ? cancelledError() : gitErrors.create('git_busy', error)
       throw error
     }
-    const heartbeat = setInterval(() => lease.heartbeat(), LEASE_HEARTBEAT_MS)
-    heartbeat.unref?.()
     try {
       return await operation()
     } finally {
-      clearInterval(heartbeat)
       lease.release()
     }
   }

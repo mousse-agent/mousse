@@ -152,7 +152,7 @@ export class ThreadSession {
    * 'primary'`): its turns never provision a worktree.
    */
   primaryCheckout: { path: string } | null = null
-  /** Cross-process execution lease held while a main-thread turn runs. */
+  /** Execution lease held while a main-thread turn runs. */
   executionLease: ThreadLeaseHandle | null = null
   /**
    * Per-thread agent/task registries (Phase 4 multi-tenant).

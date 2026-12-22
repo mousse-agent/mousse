@@ -261,7 +261,7 @@ describe('a routed call runs as a person on another computer', () => {
       f.mms.orchestrator.listQueue(t.id).find((item) => item.id === queued.item.id)
     ).toMatchObject({ permissionMode: 'ask' })
     const steer = vi
-      .spyOn(f.mms.orchestrator, 'steerThreadOrEnqueueExternal')
+      .spyOn(f.mms.orchestrator, 'steerThreadOrEnqueue')
       .mockReturnValue({ steered: false, queued: true })
     await ok('orchestrator.steer', { threadId: t.id, text: 'also this' })
     expect(steer).toHaveBeenCalledWith(

@@ -1,4 +1,3 @@
-import { writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as executionLease from '../../src/mms/queue/ThreadExecutionLease'
@@ -77,28 +76,21 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
   it('a turn that loses the lease race leaves the rows with its item, which delivers them once when it drains again', async () => {
     const w = await queued()
     const directory = w.d.store.getThreadDir(w.parent.id)
-    const token = 'competing-writer'
-    let peerAcquired = false
+    let writer: executionLease.ThreadLeaseHandle | null = null
     const acquire = executionLease.tryAcquireExecutionLease
     const race = vi.spyOn(executionLease, 'tryAcquireExecutionLease').mockImplementation((...args) => {
-      if (args[0] === directory && args[1]?.source === 'orchestrator' && !peerAcquired) {
-        const now = new Date().toISOString()
-        writeFileSync(executionLease.getExecutionLeasePath(directory), JSON.stringify({
-          pid: process.ppid, token, processInstanceId: 'peer', acquiredAt: now, heartbeatAt: now, source: 'git-operation'
-        }), { flag: 'wx' })
-        peerAcquired = true
-      }
+      if (args[0] === directory && args[1]?.source === 'orchestrator' && !writer) writer = acquire(directory, { source: 'git-operation' })
       return acquire(...args)
     })
     try {
       expect(await w.drain()).toBe('ran')
-      expect(peerAcquired).toBe(true)
+      expect(writer).not.toBeNull()
       expect(w.noticeTurns()).toEqual([])
       expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: `queue:${w.item.id}` })
       expect(w.d.engine.queue.list(w.parent.id)[0]).toMatchObject({ id: w.item.id, state: 'pending' })
     } finally {
       race.mockRestore()
-      if (peerAcquired) executionLease.releaseExecutionLease(directory, token)
+      if (writer) executionLease.releaseExecutionLeaseHandle(writer)
     }
     await waitFor(() => w.noticeTurns().length === 1, 'the item to drain again and deliver')
     await waitFor(() => w.d.engine.inbox.get(w.row.inboxId)!.status === 'acknowledged', 'the rows to be read')

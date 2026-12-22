@@ -3,10 +3,11 @@
  * until the whole turn (including the post-turn phase) settles, and queued messages still
  * drain afterwards.
  */
-import { existsSync, mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { isExecutionLeaseHeld } from '../src/mms/queue/ThreadExecutionLease'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
@@ -78,7 +79,7 @@ describe('per-thread turn admission', () => {
     expect(signalsAtCall.every(Boolean)).toBe(true)
     const session = (orch as any).sessions.get(thread.id) ?? (orch as any).boundSession
     expect(session.abortRequested).toBe(false)
-    expect(existsSync(join(store.getThreadDir(thread.id), 'execution.lease'))).toBe(false)
+    expect(isExecutionLeaseHeld(store.getThreadDir(thread.id))).toBe(false)
   }, 30_000)
 
   it('queues a send that arrives while a remote turn is admitted, and clears admission afterwards', async () => {
