@@ -18,7 +18,7 @@ import { ProfileHost } from './profiles/ProfileHost'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
 import { refuseOldProfile } from './run/db/ProfileDatabase'
-import { isProfileRefused } from './run/db/RunStoreError'
+import { RunStoreError, isProfileRefused } from './run/db/RunStoreError'
 import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
@@ -171,16 +171,18 @@ export class MousseMainService extends MmsProfileServices {
     if (!host) return
     for (const record of host.manager.list()) {
       if (record.status !== 'active' || record.id === this.profileId) continue
-      let services: MmsProfileServices
       try {
-        services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
+        const services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
+        await startupPhase(`profile.${record.id.slice(0, 8)}.start`, () => services.start())
       } catch (error) {
-        // Its data is too old or cannot be read: the others start, and opening it says why.
-        if (!isProfileRefused(error)) throw error
-        console.warn(error.message)
-        continue
+        // Its data is too old or did not open: the others start, and opening it says why.
+        if (isProfileRefused(error)) console.warn(error.message)
+        else if (error instanceof RunStoreError && error.code === 'storage_corrupt') {
+          // After a clean stop the open skips the integrity check, so damage shows only now. The next open checks and refuses.
+          console.warn(`Mousse closed the profile ${record.id} again: ${error.message}`)
+          await host.disposeProfile(record.id)
+        } else throw error
       }
-      await startupPhase(`profile.${record.id.slice(0, 8)}.start`, () => services.start())
     }
   }
 

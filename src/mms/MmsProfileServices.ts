@@ -64,7 +64,6 @@ import { ProjectManager } from './data/ProjectManager'
 import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
 import type { ThreadData } from '../shared/types'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
-import { ProfileDatabase } from './run/db/ProfileDatabase'
 import { McpCredentials } from './run/mcp/McpCredentials'
 import { MousseMcpServer } from './run/mcp/MousseMcpServer'
 import { EffectWorker } from './run/EffectWorker'
@@ -104,7 +103,7 @@ import { BOT_SUPERVISOR_MISSING, createBotProcessRegistry, type BotProcessRegist
 import { BotScheduleBook, botJobWhenOf } from './scheduled/botJobs'
 import type { BotStore } from './bots/store/BotStore'
 import { botScheduleLabel } from '../shared/scheduleLabel'
-import { RunStore } from './run/RunStore'
+import { openRunStore } from './run/RunStore'
 import { ScheduledJobService, ScheduledWebhookError } from './scheduled/ScheduledJobService'
 import { ScheduledJobStore } from './scheduled/ScheduledJobStore'
 import { ScheduledWebhookServer, scheduledWebhookPort } from './scheduled/ScheduledWebhookServer'
@@ -747,6 +746,8 @@ export class MmsProfileServices {
       /** Whether another profile still has an unmoved provider entry `instanceId` (the profile host's answer for a profile it builds). */
     }
   ) {
+    // First: a profile refused here has nothing else open.
+    const runStore = openRunStore(homeDir)
     this.config = config
     this.ownerHandle = ownerHandle
     this.deferStartupWork = opts?.ownerKind === 'daemon'
@@ -870,7 +871,7 @@ export class MmsProfileServices {
     this.extensions = this.createExtensions(homeDir)
 
     // The run engine and thread store coordinate the transcript and queue for every client.
-    this.runEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: homeDir })) })
+    this.runEngine = new RunEngine({ store: runStore })
     this.orchestrator = new OrchestratorService(
       this.runEngine,
       this.agents,

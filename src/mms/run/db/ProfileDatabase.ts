@@ -45,33 +45,24 @@ export const OLDEST_SCHEMA: Readonly<Record<string, number>> = { run: 25, bots: 
 /**
  * Refuses `<profileHome>/<name>/<name>.db` when its schema is older than `OLDEST_SCHEMA`, or when it has tables but no
  * schema version, before anything writes to it: the database and its WAL are only read. A missing or empty file is a new
- * database. One that cannot be read (locked, damaged, no permission) is refused as `storage_unreadable`: its version is
- * not known.
+ * database. SQLite's own error for a file it cannot read is passed on.
  */
-export function refuseOldDatabase(profileHome: string, name: string): void {
+function refuseOldDatabase(profileHome: string, name: string): void {
   const path = join(profileHome, name, `${name}.db`)
+  if (!statSync(path, { throwIfNoEntry: false })) return
+  // What a crash left in the WAL counts, so SQLite reads it. That makes the scratch file `-shm`, which holds no data;
+  // avoiding it would take a copy of a database of several GB. Without a WAL, `immutable` keeps SQLite from making any file.
+  const url = pathToFileURL(path)
+  if (!statSync(`${path}-wal`, { throwIfNoEntry: false })?.size) url.searchParams.set('immutable', '1')
+  const database = new DatabaseSync(url, { readOnly: true })
   let version: number
   let tables: number
   try {
-    if (!statSync(path, { throwIfNoEntry: false })) return
-    // What a crash left in the WAL counts, so SQLite reads it. That makes the scratch file `-shm`, which holds no data;
-    // avoiding it would take a copy of a database of several GB. Without a WAL, `immutable` keeps SQLite from making any file.
-    const url = pathToFileURL(path)
-    if (!statSync(`${path}-wal`, { throwIfNoEntry: false })?.size) url.searchParams.set('immutable', '1')
-    const database = new DatabaseSync(url, { readOnly: true })
-    try {
-      database.exec('PRAGMA busy_timeout=5000')
-      version = Number(database.prepare('PRAGMA user_version').get()!.user_version)
-      tables = Number(database.prepare('SELECT count(*) AS n FROM sqlite_master').get()!.n)
-    } finally {
-      database.close()
-    }
-  } catch (error) {
-    throw new RunStoreError(
-      'storage_unreadable',
-      `Mousse could not read ${path}, and left it unchanged: ${error instanceof Error ? error.message : String(error)}.`,
-      { cause: error }
-    )
+    database.exec('PRAGMA busy_timeout=5000')
+    version = Number(database.prepare('PRAGMA user_version').get()!.user_version)
+    tables = Number(database.prepare('SELECT count(*) AS n FROM sqlite_master').get()!.n)
+  } finally {
+    database.close()
   }
   if (version === 0 ? tables === 0 : version >= (OLDEST_SCHEMA[name] ?? 1)) return
   fail(
@@ -83,16 +74,16 @@ export function refuseOldDatabase(profileHome: string, name: string): void {
 }
 
 /**
- * Refuses a profile with a database too old to upgrade, or a run.db that cannot be read. Called before anything of the
- * profile is opened or written, its settings included. A bots.db that cannot be read refuses only its own open: the
- * profile opens with its bots off (`openPersonalBots`), and its threads stay in reach.
+ * Refuses a profile with a database too old to upgrade, before anything of the profile is opened or written, its
+ * settings included. It says only that: what else is wrong with a database shows when it is opened (`openRunStore` for
+ * run.db; a bots.db that does not open turns only the bots off, `openPersonalBots`).
  */
 export function refuseOldProfile(profileHome: string): void {
   for (const name of Object.keys(OLDEST_SCHEMA)) {
     try {
       refuseOldDatabase(profileHome, name)
     } catch (error) {
-      if (name !== 'bots' || !(error instanceof RunStoreError) || error.code !== 'storage_unreadable') throw error
+      if (error instanceof RunStoreError) throw error
     }
   }
 }
@@ -152,10 +143,10 @@ export class ProfileDatabase {
       const stat = lstatSync(this.path)
       if (stat.isSymbolicLink() || !stat.isFile())
         fail('bad_request', 'Profile database is not an owned regular file.')
-      refuseOldDatabase(profile, name)
     }
     const shouldCheck = this.shouldRunQuickCheck(name, existed, options.forceQuickCheck === true)
     try {
+      refuseOldDatabase(profile, name)
       this.database = new DatabaseSync(this.path)
     } catch (error) {
       throw this.translate(error)

@@ -6,6 +6,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { MousseConfigStore } from '../config/MousseConfigStore'
 import { MmsProfileServices } from '../MmsProfileServices'
 import { refuseOldProfile } from '../run/db/ProfileDatabase'
+import { openRunStore } from '../run/RunStore'
 import type { MmsOptions } from '../MmsOptions'
 import type { ProviderAuthService } from '../providers/ProviderAuthService'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
@@ -327,9 +328,11 @@ export class ProfileHost {
     }
   }
 
-  /** Makes an archived profile active again. One whose data cannot be opened is refused before anything is written. */
+  /** Makes an archived profile active again. One that would be refused stays archived. */
   restore(profileRef: string, expectedRevision: number): ProfileRecord {
-    refuseOldProfile(this.manager.getPaths(profileRef).root)
+    const { root } = this.manager.getPaths(profileRef)
+    refuseOldProfile(root)
+    openRunStore(root).db.close()
     return this.manager.restore(profileRef, expectedRevision)
   }
 
@@ -544,7 +547,12 @@ export class ProfileHost {
     })
     this.shared.configureServices?.(services)
     services.setDaemonReady(() => this.daemonReady)
-    await services.initialize()
+    try {
+      await services.initialize()
+    } catch (error) {
+      await services.stop().catch(() => undefined)
+      throw error
+    }
     return services
   }
 }
