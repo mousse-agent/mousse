@@ -1297,7 +1297,7 @@ export class NetService {
           }
           return {
             connection: connectionView(rt.connections.state(node)),
-            policy: policyView(rt.policy.get(node))
+            policy: policyView(rt.policy.saved(node))
           }
         }
         case 'bridge.workOnThreads': {
@@ -4404,7 +4404,7 @@ export class NetService {
             ? 'computer'
             : (rt.enrollment.nodeKind(node.subject) ?? 'unknown'),
         // What this computer lets the device do here; the device's own limits are on that device.
-        policy: policyView(rt.policy.get(node.subject)),
+        policy: policyView(rt.policy.saved(node.subject)),
         self: node.subject === rt.identity.self()!.node,
         // The device that keeps the list: it signs every device's pass and its renewals.
         keeper: node.subject === roster.authorityNode,

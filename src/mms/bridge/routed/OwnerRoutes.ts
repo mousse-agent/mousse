@@ -123,7 +123,7 @@ export interface OwnerRoutesOptions {
    */
   rpc: RpcDispatcher & { authorizedMethod(name: string, caller: RpcContext['caller']): unknown }
   /** What this computer lets each device do here. */
-  policy: Pick<SqliteNodePolicy, 'get' | 'list' | 'onChange'>
+  policy: Pick<SqliteNodePolicy, 'get' | 'saved' | 'list' | 'onChange'>
   audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has'>
   /** Keeps a call owned by the profile, so it drains when the profile closes. */
   track<T>(work: Promise<T>): Promise<T>
