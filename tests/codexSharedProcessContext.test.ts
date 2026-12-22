@@ -140,7 +140,7 @@ function create(server: ReturnType<typeof sharedServer>): CodexProviderService {
   return service
 }
 
-it('delivers each thread its own events in its own context, after Interrupt & send cut a steer into the thread that started the process', async () => {
+it('delivers each thread its own events in its own context, after Send now cut a steer into the thread that started the process', async () => {
   const server = sharedServer()
   const service = create(server)
   const thread = new AsyncLocalStorage<string>()
@@ -154,7 +154,7 @@ it('delivers each thread its own events in its own context, after Interrupt & se
   /** A chat run as a turn runs: in its thread's context and work scope. */
   const asThread = <T>(chat: string, work: () => T): T => thread.run(chat, () => runInWorkScope(threadScope(chat), work))
 
-  // Thread A starts the process with a long command; a person's message is cut into its turn (Interrupt & send).
+  // Thread A starts the process with a long command; a person's message is cut into its turn (Send now).
   const delivery = fakeDelivery()
   const ofA = callbacks('A')
   let steered = false

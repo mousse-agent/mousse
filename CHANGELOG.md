@@ -6,10 +6,27 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- On macOS, Settings now notices when Local Network access may be blocking Mousse, names that reason on Same network routes, skips tunnel interfaces for discovery, and links straight to Local Network settings with a restart button that restarts the service too.
+- When you ask another model for a review in a thread, the main agent now gets its answer with your next message by itself. Remove it above the message box, or use a side chat to keep it separate.
+- The sidebar's Working list opens faster when you point at it, even while the mouse is still moving.
+- Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
+- Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
+- With Group by status on, the open thread now leaves Working as soon as its work ends.
+- A message you send while the agent works now goes in before it starts more tools, on every provider, and the button that skips the wait is now called Send now.
+- The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
+- Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
+- Browser tabs now share the room as you open more, with short names and each site's icon.
+- Links that open a new tab, and middle clicks, now work on every page in the browser, and closing a page keeps the tabs you opened from it.
+- Right-clicking a page in the browser now offers links, images, text editing, search and page actions.
+- An Antigravity thread no longer looks busy for up to an hour after its reply when a command it had asked for was canceled.
+- You can now pick an element of a page, or take a picture of the whole page, and add it to the chat.
+- Clicking a page the agent is using now lights up Take control.
+- Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
+- Files an agent attaches to its reply now show as small previews, the same as files you send, and a video opens in a player over the chat.
+- On a Mac, Mousse now tells you when macOS may be blocking it on your local network, and opens the setting that fixes it.
 - Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
+- Usage History counts thread worktrees under their project, lists chats without a project as No project, names new Antigravity sessions after their thread, and estimates Gemini costs.
 - A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
 - A command line command whose output is closed early, for example piped into `head`, now stops quietly instead of showing an error window and staying open.
@@ -17,6 +34,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Cua Driver for computer use now updates along with Mousse, by itself, between agents' turns. Settings shows its version, and a failed update says why, with Retry.
 - A device's Routes card now shows two short lists, one for how this computer reaches it and one for how it may connect here, and you add or remove a route from a menu instead of flipping switches.
 - Group bots whose device was removed or unlinked now appear as Inactive and cannot be mentioned or added to channels.
+- Dragging the side panel or the sidebar wider or narrower is smoother in chats with long replies.
 - A bot holds its updates while you type and sends them after your message, and what it sent while you were away shows in one "While you were away" view.
 - Using your own Cloudflare tunnel now gives you a box to paste its address right in the setup, then makes the link.
 - Long dictations from your phone now show up about as fast as short ones, because your computer transcribes them while you talk.
@@ -24,7 +42,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Starting networking over now keeps your saved local network and route settings, and Settings shows local network discovery as off whenever the network helper is not serving it.
 - Computers can read the Mousse relay list from the live Mousse Plus server again and reconnect over relays.
 - Resizing the side panel keeps the latest messages in view during a reply.
-- Right-click a tab in the side panel to close all its tabs.
+- Right-click a tab in the side panel to close it, the others or all of them, or to reopen the last one you closed.
 - A bot's chat shows one live bubble at most, with "+2 more" when several things run, and says what the bot is doing in one place.
 - Bots now reply in one message: a question sits inside the reply, a job's report is no longer followed by a second reply, and bots ask fewer questions.
 - Hosted Group chats stay connected while idle instead of dropping and reconnecting behind proxies.
@@ -131,7 +149,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Reviews by Antigravity now start read-only instead of failing, and an agent that cannot be kept read-only reviews in a copy of its own.
 - A review shows right in the chat with its answer, and you can send its takeaways to your next message.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
-- A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
+- A message you send while the agent works now goes in at once, shows what it waits for, and offers Send now.
 - A message you send while the agent works no longer also shows a "Steered" banner above the composer; it shows in the reply.
 - Switching back to a thread now opens it where you left off reading, instead of at the bottom.
 - A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.

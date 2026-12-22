@@ -75,7 +75,7 @@ describe('message_parent', () => {
 
   it('a review the person started from the app cannot message its parent\'s agent (issue #3456)', async () => {
     const { call, notes, child } = await world(undefined, { directReview: true })
-    expect(await denied(call(child, { content: 'Wake up and look at this' }))).toMatchObject({ message: expect.stringContaining('nothing you write reaches the thread\'s agent') })
+    expect(await denied(call(child, { content: 'Wake up and look at this' }))).toMatchObject({ message: expect.stringContaining('you cannot message the thread\'s agent') })
     expect(notes('parent')).toHaveLength(0)
   })
 })

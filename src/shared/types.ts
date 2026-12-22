@@ -2082,7 +2082,7 @@ export interface SteerToolRef {
 }
 
 /**
- * Why the live turn has not read a queued steer yet. `interruptible`: Interrupt & send may deliver it now
+ * Why the live turn has not read a queued steer yet. `interruptible`: Send now may deliver it now
  * (`queue.interrupt`); never while the turn waits for a person's answer or a compaction.
  */
 export type SteerWaitReason =
@@ -2095,7 +2095,7 @@ export type SteerWaitReason =
 export interface SteerWaitState {
   runId: string
   /**
-   * Rises whenever the reason's kind, the waiting messages or the calls waited for change. Interrupt & send names the
+   * Rises whenever the reason's kind, the waiting messages or the calls waited for change. Send now names the
    * revision it was shown for; any other is stale and refused.
    */
   waitRev: number

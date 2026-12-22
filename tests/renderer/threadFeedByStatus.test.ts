@@ -106,6 +106,8 @@ async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean
 
 const working = () => host.querySelector<HTMLElement>('section.threads-sidebar-working')
 const workingToggle = () => working()!.querySelector<HTMLButtonElement>('.threads-sidebar-heading-toggle')!
+const listed = () => [...host.querySelectorAll<HTMLElement>('.threads-sidebar-feed-list [data-thread-id]')].map((row) => row.dataset.threadId)
+const inWorking = () => [...(working()?.querySelectorAll<HTMLElement>('[data-thread-id]') ?? [])].map((row) => row.dataset.threadId)
 
 describe('Group by status', () => {
   it('rests a crowded open Working section as a faded peek, even while a thread in it is open, and dims it while the list is in use', async () => {
@@ -139,12 +141,25 @@ describe('Group by status', () => {
       rowsHeight.mockRestore()
     }
   })
+
+  it('moves the open thread up once its work ends, without another thread being opened', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => useAppStore.setState({ activeThreadId: 'build' }))
+    act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'completed' } }))
+    expect(inWorking()).not.toContain('build')
+    expect(listed()).toContain('build')
+  })
+
+  it('keeps the open thread in the list when it starts working', async () => {
+    await show({ byStatus: true, workingOpen: true })
+    act(() => useAppStore.setState({ activeThreadId: 'fix' }))
+    act(() => useAppStore.setState({ threadActivity: { ...activity, fix: 'processing' } }))
+    expect(listed()).toContain('fix')
+    expect(inWorking()).not.toContain('fix')
+  })
 })
 
 describe('Pinned threads in the Threads list', () => {
-  const listed = () => [...host.querySelectorAll<HTMLElement>('.threads-sidebar-feed-list [data-thread-id]')].map((row) => row.dataset.threadId)
-  const inWorking = () => [...(working()?.querySelectorAll<HTMLElement>('[data-thread-id]') ?? [])].map((row) => row.dataset.threadId)
-
   it.each([false, true])('lead the list once, at work or not, with Group by status %s', async (byStatus) => {
     // Build works and Watch waits on background work: both pinned, but last in the dragged order.
     const pinned = new Set(['build', 'watch'])

@@ -2,7 +2,7 @@
  * Issue #3456 end to end: a real `OrchestratorService`, Run Engine and effect worker with a scripted pi adapter.
  * - A person's review (`startForkedSubagent`) gets the parent's conversation up to the message it names, plus the
  *   excerpt, as its first prompt (with no prior history of its own), runs read-only on the model named, starts no turn
- *   of the parent and is never delivered to it.
+ *   of the parent, and its reply reaches the parent's agent once, with the next sent message.
  * - One that cannot run as named (unknown agent, at its usage limit, an incognito parent) is refused and nothing starts.
  * - A takeaway reaches the parent's next sent message once, attributed, and a wake with a subagent's result skips it.
  * - An agent's `thread_create` with `fork` starts with the conversation up to its latest finished turn.
@@ -51,7 +51,7 @@ describe('forked subagents (issue #3456)', () => {
     return { ...w, childTurns, parentRuns, ask, own }
   }
 
-  it('a person\'s review forks at the message it names, runs on its own and is never delivered to the parent', async () => {
+  it('a person\'s review forks at the message it names, runs on its own, and its reply reaches the parent with the next message', async () => {
     const w = forkWorld()
     await w.ask('Plan the cache')
     await w.ask('Now the eviction')
@@ -87,8 +87,8 @@ describe('forked subagents (issue #3456)', () => {
     expect(first!.prompt).toContain('Review the plan')
     expect(first!.prompt).not.toContain('Now the eviction')
     expect(first!.priorHistory).toBe('')
-    // It is told it reports to the person, never that its questions reach the parent.
-    expect(first!.prompt).toContain('nothing you write reaches that thread\'s agent')
+    // It is told its questions go to the person, never that they reach the parent.
+    expect(first!.prompt).toContain('question_ask questions go to the user')
     expect(first!.prompt).not.toContain('reach your parent')
     // No turn of the parent started, nothing waits in its inbox, and its row shows the finished review as read.
     await waitFor(() => w.d.engine.delegations.get(started.delegationId)?.status === 'acknowledged', 'the review to settle')
@@ -103,6 +103,13 @@ describe('forked subagents (issue #3456)', () => {
     void (w.d.orch as any).questions.requestAnswers([{ id: 'q1', prompt: 'Which cache?', options: [{ id: 'a', label: 'A' }] }], started.childThreadId).catch(() => undefined)
     ;(w.d.orch as any).reportSubagentLacks({ threadId: started.childThreadId, parentThreadId: w.parent.id, runId: started.childRunId, tool: 'shell', lacks: 'shell', to: 'parent' })
     expect(w.d.engine.inbox.listForThread(w.parent.id)).toEqual([])
+    // The next message carries the review's reply to the parent's agent, attributed, and the one after does not.
+    await w.ask('What next?')
+    await w.ask('And after that?')
+    const delivered = w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt.includes('takeaways from subagent'))
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.prompt).toContain('What next?')
+    expect(delivered[0]!.prompt).toContain('The plan looks sound.')
     // A retry with the same request id returns the same review.
     const again = await w.d.orch.startForkedSubagent({ threadId: w.parent.id, prompt: 'Review the plan', instanceId: w.own.instanceId, model: w.own.model, readOnly: false, clientRequestId: 'r1' })
     const replay = await w.d.orch.startForkedSubagent({ threadId: w.parent.id, prompt: 'Review the plan', instanceId: w.own.instanceId, model: w.own.model, readOnly: false, clientRequestId: 'r1' })

@@ -262,6 +262,10 @@ jobs:
           tests/platformWindowsPackageQualification.test.ts
           tests/restoreCommands.test.ts
           tests/selectiveWorktree.test.ts
+          tests/threadDbNonblocking.test.ts
+          tests/threadDbStore.test.ts
+          tests/threadDbWorker.test.ts
+          tests/threadSqliteStorage.test.ts
           tests/threadWorkspace.test.ts
           tests/threadWorktreeToggle.test.ts
           tests/worktreeCompletion.test.ts

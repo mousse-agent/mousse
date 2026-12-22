@@ -199,7 +199,7 @@ import type { BotTalkUsageEvent } from '../shared/bots/personal/talkUsage'
 import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from '../shared/platform'
 import type { ChatReference } from '../shared/chatReferences'
 import type { ReviewFileParams, ReviewFileResult, ReviewFilesParams, ReviewFilesResult } from '../shared/review'
-import type { NativeBrowserApi, NativeBrowserState } from '../shared/nativeBrowser'
+import type { NativeBrowserApi, NativeBrowserEvent, NativeBrowserState } from '../shared/nativeBrowser'
 import type { TurnFileParams, TurnFileRead, TurnFileReply } from '../shared/turnFiles'
 import type {
   GitHubApi,
@@ -621,7 +621,7 @@ const api = {
     promoteToSteer: (threadId: string, itemId: string): Promise<{ ok: boolean; notice?: 'compaction_finished' }> =>
       invoke('queue:promoteToSteer', threadId, itemId),
     /**
-     * Interrupt & send on the live turn's waiting steers (`TurnState.steerWait`), for the wait `waitRev` it was shown
+     * Send now on the live turn's waiting steers (`TurnState.steerWait`), for the wait `waitRev` it was shown
      * for. `ok` false: the wait changed (`stale`), cannot be interrupted, or the run is no longer live.
      */
     interrupt: (request: { threadId: string; runId: string; waitRev: number }): Promise<{ ok: boolean; reason?: string }> =>
@@ -1025,11 +1025,17 @@ const api = {
     navigate: (threadId, tabId, url) => invoke('browser:navigate', threadId, tabId, url),
     history: (threadId, tabId, action) => invoke('browser:history', threadId, tabId, action),
     control: (threadId, tabId, op, epoch) => invoke('browser:control', threadId, tabId, op, epoch),
+    pick: (threadId, tabId, on) => invoke('browser:pick', threadId, tabId, on),
     place: (placement) => invoke('browser:place', placement),
     onState: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, state: NativeBrowserState) => listener(state)
       ipcRenderer.on('browser:changed', handler)
       return () => { ipcRenderer.removeListener('browser:changed', handler) }
+    },
+    onEvent: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, event: NativeBrowserEvent) => listener(event)
+      ipcRenderer.on('browser:event', handler)
+      return () => { ipcRenderer.removeListener('browser:event', handler) }
     }
   } satisfies NativeBrowserApi,
   settings: {

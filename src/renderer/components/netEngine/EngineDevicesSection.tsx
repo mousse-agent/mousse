@@ -1215,7 +1215,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             if (done) close()
           }
           return (
-            <Modal open keepOnBackdrop hideTitle title={`Let ${device.name} use this computer?`} onClose={close}>
+            <Modal open hideTitle title={`Let ${device.name} use this computer?`} onClose={close}>
               <AllowPrompt
                 key={`let-${device.node}`}
                 approval={device}

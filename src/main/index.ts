@@ -1,5 +1,5 @@
 import { attachLinuxWindowShape } from './linuxWindowShape'
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, screen, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme, protocol, screen, session, shell } from 'electron'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
@@ -63,7 +63,7 @@ import {
   mainWindowLoadTarget,
   registerWindowForResumeRecovery
 } from './windowResume'
-import { attachContextMenu } from './contextMenu'
+import { attachContextMenu, copyText, writePngToClipboard } from './contextMenu'
 import { startDesktopUpdates, startRemoteUpdateAgent } from './updates'
 import { startWhatsNew, type WhatsNew } from './changelog/whatsNew'
 import type { RemoteUpdateAgent } from './updates/remoteUpdateAgent'
@@ -235,6 +235,12 @@ function startGuiApp(): void {
     createTabs: (events) => new NativeTabs(events),
     erasePartition: (partition) => eraseBrowserPartition({ userDataPath: app.getPath('userData'), fromPartition: (name) => session.fromPartition(name) }, partition),
     keepPartition: (partition) => { void keepBrowserPartition(app.getPath('userData'), partition).catch(() => false) },
+    desktop: {
+      showMenu: (template, window) => Menu.buildFromTemplate(template).popup({ window }),
+      openExternal: (url) => { void openExternalSafely((target) => shell.openExternal(target), url, 'browserPageMenu') },
+      copyText,
+      copyPicture: (png) => writePngToClipboard(png)
+    },
     // Read at call time: the connections are made just below, around this host's background handler.
     control: (profileId, request): Promise<BrowserHostControlResult> => browserHosts.control(profileId, request)
   })

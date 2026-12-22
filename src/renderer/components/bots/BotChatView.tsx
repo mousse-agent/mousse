@@ -54,7 +54,7 @@ import { SECFORM_OPEN_EVENT } from './runBotCommand'
 import type { SecformField } from '../../../shared/secform'
 import { ComputerUseSetupCard } from '../ComputerUseSetupCard'
 import { BotCards, galleryPaths } from './BotCards'
-import { BotActivitySticker, BotJobsButton, BotPresenceLine } from './BotPresence'
+import { BotActivitySticker, BotPresenceLine } from './BotPresence'
 import { BotBackgroundWork } from './BotBackgroundWork'
 import { askAnswerLine } from '../asks/AskCard'
 import { BotMenu } from './BotMenu'
@@ -1164,8 +1164,8 @@ function TypingDots({ status, still: hold = false }: { status: string; still?: b
 }
 
 /**
- * A bot's chat (bot-ui §4.4), as a one-to-one messenger: the header with its face, its name and a jobs button that opens
- * its work; the owner's bubbles on the right and the bot's on the left, each with its time; quiet lines for work it
+ * A bot's chat (bot-ui §4.4), as a one-to-one messenger: the header with its face, its name and a line under it that
+ * says what it does and opens the list of its work; the owner's bubbles on the right and the bot's on the left, each with its time; quiet lines for work it
  * started and asks answered; one live bubble while its chat turn or a job the owner asked for runs; the files
  * it names, opened in the Files pane; Read aloud and Reply beside text selected in a message, as in a thread; and the
  * thread composer without a thread's run settings: text, emoji, attach (also by dropping or pasting), dictation (also
@@ -1751,10 +1751,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           {remote
             ? <span className="bot-header-name"><h1>{bot.name}</h1>{bot.lives && <ComputerBadgeView name={bot.lives.name} state={unreachable ? 'offline' : 'online'} of="bot" className="bot-header-computer" />}</span>
             : <button type="button" className="bot-header-name" tabIndex={-1} aria-hidden onClick={toggleAbout}><h1>{bot.name}</h1></button>}
-          {/* What it does now. Its computer offline is said once, above the composer. */}
-          {!unreachable && <BotPresenceLine presence={presence} />}
+          {/* What it does now, and the list of what it runs. Its computer offline is said once, above the composer. */}
+          {!unreachable && <BotPresenceLine bot={bot} presence={presence} />}
         </div>
-        {!unreachable && <BotJobsButton bot={bot} />}
         <BotTasksButton botId={bot.id} tasks={bot.tasks} />
         {/* The provider it talks on, ringed by the usage left, and its model rows. */}
         <BotModelButton bot={bot} />

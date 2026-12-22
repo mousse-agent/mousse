@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { AntigravityProviderService, terminalLoginFailure } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
+import { AntigravityProviderService, antigravityThreadsForSessions, terminalLoginFailure } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { forwardAntigravityCallback, terminalLoginAnswer, terminalLoginState } from '../src/mms/harness/acp/presets/antigravity'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 
@@ -96,6 +96,9 @@ describe('Antigravity ACP auth transport', () => {
       expect(result).toBe('ACP says hello')
       expect(streamed).toBe(result)
       expect(service.llmProvider()?.models).toEqual([{ id: 'account-model', label: 'Account Model' }])
+      // Usage History still knows the thread of a session the settings no longer hold.
+      service.forgetConversation('thread-1')
+      expect(antigravityThreadsForSessions(profile, ['fixture-session'])).toEqual(new Map([['fixture-session', 'thread-1']]))
       expect(tools).toEqual([
         expect.objectContaining({ phase: 'start', title: 'Antigravity subagent: Research' }),
         expect.objectContaining({ phase: 'complete', title: 'Antigravity subagent: Research' })
@@ -106,7 +109,7 @@ describe('Antigravity ACP auth transport', () => {
     }
   })
 
-  it('maps saved Antigravity session ids back to their Mousse threads', () => {
+  it('maps the session ids of every Antigravity entry back to their Mousse threads', () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-agy-sessions-'))
     const profile = join(home, 'profile')
     mkdirSync(join(profile, 'providers', 'antigravity'), { recursive: true })
@@ -117,12 +120,14 @@ describe('Antigravity ACP auth transport', () => {
         thr_b: { sessionId: 'ses-b', cwd: home, instanceId: 'antigravity' }
       }
     }))
-    const service = new AntigravityProviderService(profile, home, new UserQuestionService())
+    // An entry added after the first keeps its own files; a thread's earlier sessions are in the list beside them.
+    const added = join(profile, 'harness', 'antigravity_antigravity-2')
+    mkdirSync(added, { recursive: true })
+    writeFileSync(join(added, 'settings.json'), JSON.stringify({ sessions: { thr_c: { sessionId: 'ses-c', cwd: home } } }))
+    writeFileSync(join(added, 'session-threads.jsonl'), '["ses-old","thr_c"]\n["half')
     try {
-      expect(service.threadsForSessions(['ses-a', 'ses-missing'])).toEqual(new Map([['ses-a', 'thr_a']]))
-      expect(service.threadsForSessions([])).toEqual(new Map())
+      expect(antigravityThreadsForSessions(profile, ['ses-a', 'ses-c', 'ses-old', 'ses-missing'])).toEqual(new Map([['ses-a', 'thr_a'], ['ses-c', 'thr_c'], ['ses-old', 'thr_c']]))
     } finally {
-      service.stop()
       rmSync(home, { recursive: true, force: true })
     }
   })

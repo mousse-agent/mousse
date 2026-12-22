@@ -3,7 +3,7 @@ import type { MainView, ProjectTerminalTab } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
-import { nativeTabLabel, type NativeBrowserTab } from '../../shared/nativeBrowser'
+import { nativeTabLabel, nativeTabName, type NativeBrowserTab } from '../../shared/nativeBrowser'
 import { openNativeTab, threadHasBrowser } from '../stores/nativeBrowserStore'
 import { showToast } from '../components/ui/Toast'
 
@@ -33,6 +33,8 @@ export interface SurfaceTabItem {
   detail?: string
   /** The tab's tooltip: the label and the full folder (and computer) it works in. */
   title?: string
+  /** The site's icon, for a browser tab that has one. */
+  image?: string
   /** Side chats with one open: the tab reads its title, and a click on the shown tab goes back to the list. */
   back?: boolean
 }
@@ -75,7 +77,7 @@ export function surfaceTabItems(input: {
   const items: SurfaceTabItem[] = []
   input.browsers?.forEach((tab) => {
     const label = nativeTabLabel(tab)
-    items.push({ key: `browser:${tab.id}`, view: 'browser', label, resourceId: tab.id, closable: true, title: tab.url ? `${label} · ${tab.url}` : label })
+    items.push({ key: `browser:${tab.id}`, view: 'browser', label: nativeTabName(tab), resourceId: tab.id, closable: true, title: tab.url ? `${label} · ${tab.url}` : label, ...(tab.icon ? { image: tab.icon } : {}) })
   })
   const appendFiles = () => input.files?.forEach((path) => items.push({
     key: `files:${path}`, view: 'files', label: path.replace(/\\/g, '/').split('/').pop() || path,

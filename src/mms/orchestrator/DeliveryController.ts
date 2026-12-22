@@ -23,8 +23,8 @@ import { withSpokenSteerPreamble } from '../run/spokenReply'
  *   running call only reads or only waits (`SteerToolRef.safeToStop`, `stopCost`). With nothing running, a provider
  *   that takes it mid-turn at once does (`native` folds or cuts it in, `cut_on_announce` is Mousse's own cut); otherwise
  *   (a `turn_end` provider, a provider that refused mid-turn steers for now, a call that reads or waits running) it goes
- *   by Interrupt & send's own path (`interrupt`, the click's offer), with no click. While a call that acts runs (a
- *   command, an edit, a change through MCP, a subagent starting), it waits for that call only, and Interrupt & send is
+ *   by Send now's own path (`interrupt`, the click's offer), with no click. While a call that acts runs (a
+ *   command, an edit, a change through MCP, a subagent starting), it waits for that call only, and Send now is
  *   offered: `native` hands it to the provider at once (the provider takes it after the call), `cut_on_announce` and
  *   `turn_end` offer it once the call ends, by the same cheap rule. An automatic interrupt the provider refuses is not
  *   tried again until what runs or what waits changes.
@@ -64,6 +64,8 @@ export interface DeliveryControllerOptions {
    * thread's data, then `finishConsumed`). Bot notes are accepted by the controller itself.
    */
   consume(items: QueuedMessage[], token: string): void
+  /** What a message a person typed takes along into the turn (a subagent's takeaway), claimed under the batch's token. */
+  extras?: DeliveryExtras
   /** What waits now, and why; undefined once nothing waits. */
   publish(state: SteerWaitState | undefined): void
   now?: () => number
@@ -71,11 +73,22 @@ export interface DeliveryControllerOptions {
   newToken?: () => string
 }
 
+export interface DeliveryExtras {
+  /** Claims what waits under `token` and returns the text that goes before the message; empty when nothing waits. */
+  claim(token: string): string
+  /** The provider read the batch: what `token` claimed is delivered. Called before its messages are written. */
+  delivered(token: string): void
+  /** The batch was not read, or nobody knows: what `token` claimed waits for the person's next message again. */
+  release(token: string): void
+}
+
 interface Pending {
   token: string
   trigger: DeliveryTrigger
   rows: QueuedMessage[]
   bot: Array<{ token: string; text: string; spoken?: true }>
+  /** It carries something `DeliveryExtras` claimed under its token. */
+  extras?: true
   /** The adapter reported this token (or the offer failed): the dispatch lock is released. */
   settled: boolean
   /** Reported read (`consumed`) or owned (`providerOwned`): an `atBoundary` that offered it gets true. */
@@ -86,7 +99,7 @@ interface Pending {
   attempt: string
   /** An automatic interrupt (`interruptsNow`), not a person's click: it must not stop the turn's background work. */
   automatic?: true
-  /** An Interrupt & send: what it was clicked to stop (`stopKey`). A stop decided later goes ahead only while it holds. */
+  /** A Send now: what it was clicked to stop (`stopKey`). A stop decided later goes ahead only while it holds. */
   stops?: string
   done: Promise<void>
   resolve: () => void
@@ -188,6 +201,7 @@ export class DeliveryController implements TurnDeliveryPort {
     const pending = this.batches.get(token)
     if (!pending) return
     this.batches.delete(token)
+    this.settleExtras(pending, 'delivered')
     if (pending.rows.length) {
       try {
         this.options.consume(pending.rows, token)
@@ -209,6 +223,7 @@ export class DeliveryController implements TurnDeliveryPort {
     this.batches.delete(token)
     // A refusal while the offer could still go ahead is the provider's own: re-offering it would be refused again.
     if (opts?.until === 'turn_end' || (pending.trigger === 'mid_turn' && this.allows('mid_turn', this.personIn(pending)))) this.midTurnClosed = true
+    this.settleExtras(pending, 'release')
     for (const item of pending.rows) this.options.queue.requeue(item.id, token)
     // Refused as things stood when it was offered: no automatic interrupt for that (a refusal as the turn ends must not
     // be answered by an interrupt of what is left of it). What runs may have changed since; then one is tried.
@@ -221,6 +236,7 @@ export class DeliveryController implements TurnDeliveryPort {
     const pending = this.batches.get(token)
     if (!pending) return
     this.batches.delete(token)
+    this.settleExtras(pending, 'release')
     for (const item of pending.rows) this.options.queue.markUncertain(item.id, token)
     // A bot note is the bot's own: it waits for its dispatch's end there, never twice in this turn.
     for (const note of pending.bot) this.options.bot?.handedBack(note.token)
@@ -231,6 +247,7 @@ export class DeliveryController implements TurnDeliveryPort {
     const pending = this.batches.get(token)
     if (!pending) return
     this.batches.delete(token)
+    this.settleExtras(pending, 'release')
     for (const item of pending.rows) this.options.queue.hold(item.id, token)
     for (const note of pending.bot) this.options.bot?.handedBack(note.token)
     this.settle(pending)
@@ -246,7 +263,7 @@ export class DeliveryController implements TurnDeliveryPort {
   }
 
   /**
-   * Interrupt & send (a person's click, `queue.interrupt`): checked synchronously against the wait it was shown for.
+   * Send now (a person's click, `queue.interrupt`): checked synchronously against the wait it was shown for.
    * Stale (another wait since, nothing interruptible, an offer on its way, the turn over): nothing happens.
    */
   interrupt(waitRev: number): { ok: true } | { ok: false; reason: 'stale' | 'not_interruptible' } {
@@ -336,7 +353,7 @@ export class DeliveryController implements TurnDeliveryPort {
   }
 
   /**
-   * Whether a person's queued steer goes in now by Interrupt & send's own path, with no click: stopping what runs is
+   * Whether a person's queued steer goes in now by Send now's own path, with no click: stopping what runs is
    * cheap (nothing runs, or every call only reads or only waits), the provider can be interrupted, and nobody is asked
    * and nothing compacts. With nothing running, a provider that takes a steer mid-turn at once takes it from its
    * mid-turn offer instead: `native` folds or cuts it in itself, unless it refused mid-turn steers for now;
@@ -448,7 +465,9 @@ export class DeliveryController implements TurnDeliveryPort {
       ...bot.map((note) => ({ messageId: BOT_PREFIX + note.token, text: note.text.trim(), person: false }))
     ]
     const spoken = rows.some((item) => item.spoken) || bot.some((note) => note.spoken)
-    const joined = messages.map((message) => message.text).join('\n').trim()
+    const words = messages.map((message) => message.text).join('\n').trim()
+    const extras = this.claimExtras(pending)
+    const joined = extras ? `${extras}\n\n${words}` : words
     const batch: DeliveryBatch = {
       token,
       messages,
@@ -468,6 +487,30 @@ export class DeliveryController implements TurnDeliveryPort {
       this.offerFailed(pending, error)
     }
     return pending
+  }
+
+  /** What a person's own message in `pending` takes along. A failure costs only that: the message goes without it. */
+  private claimExtras(pending: Pending): string {
+    const extras = this.options.extras
+    if (!extras || !pending.rows.some((item) => this.typedByPerson(item))) return ''
+    try {
+      const text = extras.claim(pending.token)
+      if (text) pending.extras = true
+      return text
+    } catch (error) {
+      console.warn('what waits for the next message could not go with a steer', { threadId: this.options.threadId, error: error instanceof Error ? error.message : String(error) })
+      return ''
+    }
+  }
+
+  private settleExtras(pending: Pending, as: 'delivered' | 'release'): void {
+    if (!pending.extras) return
+    delete pending.extras
+    try {
+      this.options.extras?.[as](pending.token)
+    } catch (error) {
+      console.warn('what went with a steer could not be settled; the next start frees it', { threadId: this.options.threadId, error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   private offerFailed(pending: Pending, error: unknown): void {
@@ -493,7 +536,7 @@ export class DeliveryController implements TurnDeliveryPort {
       if (!row || row.dispatchToken !== pending.token || (row.state !== 'dispatched' && row.state !== 'provider_owned')) return false
     }
     if (!this.allows(pending.trigger, this.personIn(pending))) return false
-    // Interrupt & send stops what ran when it was clicked: a tool that ended or started since makes a later stop wrong.
+    // Send now stops what ran when it was clicked: a tool that ended or started since makes a later stop wrong.
     return pending.stops === undefined || pending.stops === this.stopKey()
   }
 

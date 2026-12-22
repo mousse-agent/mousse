@@ -16,7 +16,7 @@ import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } f
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
 import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
 import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
-import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, TAKEAWAY_KIND } from './delegation/forkedSubagent'
+import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, putTakeaway, TAKEAWAY_KIND } from './delegation/forkedSubagent'
 import { RemoteLaunchRecords } from './delegation/remoteLaunches'
 import { RemoteSubagentRecords } from './delegation/remoteSubagents'
 import { RemoteExpiryRecords } from './delegation/remoteExpiry'
@@ -2468,17 +2468,8 @@ un_time_limits). */
       const lineage = this.delegations.getLineage(input.childThreadId)
       if (!lineage || lineage.relationship !== 'subagent' || lineage.parentThreadId !== input.parentThreadId)
         reject('not_a_subagent', `Thread ${input.childThreadId} is not a subagent of thread ${input.parentThreadId}.`)
-      for (const earlier of this.pendingTakeaways(input.parentThreadId))
-        if (earlier.sourceThreadId === input.childThreadId && typeof earlier.payload.claimedByAttemptId !== 'string')
-          this.transfers.setStatus({ transferId: earlier.transferId, from: 'pending', to: 'superseded' })
       const latest = this.store.listRuns(input.childThreadId, { limit: 1 })[0]
-      const transfer = this.transfers.create({
-        type: 'merge_back',
-        sourceThreadId: input.childThreadId,
-        targetThreadId: input.parentThreadId,
-        sourceRunOrdinal: latest?.ordinal ?? 0,
-        payload: { kind: TAKEAWAY_KIND, text: input.text, ...(input.model ? { model: input.model } : {}) }
-      })
+      const transfer = putTakeaway(this.transfers, { ...input, sourceRunOrdinal: latest?.ordinal ?? 0 })
       this.store.putReceipt({
         clientRequestId: input.clientRequestId,
         threadId: input.parentThreadId,

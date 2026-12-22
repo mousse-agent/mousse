@@ -1,4 +1,5 @@
-import type { SubagentForkOrigin, SubagentTakeaway } from '../../../shared/subagents'
+import { takeawayDraft, type SubagentForkOrigin, type SubagentTakeaway } from '../../../shared/subagents'
+import type { ContextTransfers } from '../handoff/Transfers'
 import type { DelegationRecord, TransferRecord } from '../types'
 
 /**
@@ -42,12 +43,53 @@ export function takeawayOf(transfer: TransferRecord): SubagentTakeaway {
   return { transferId: transfer.transferId, childThreadId: transfer.sourceThreadId, text: String(transfer.payload.text ?? ''), createdAt: transfer.createdAt }
 }
 
+/** The takeaways of `childThreadId` that `parentThreadId` has neither taken nor started to take. */
+function waitingTakeaways(transfers: ContextTransfers, parentThreadId: string, childThreadId: string): TransferRecord[] {
+  return transfers
+    .listPending(parentThreadId, 'merge_back')
+    .filter((transfer) => isTakeawayTransfer(transfer) && transfer.sourceThreadId === childThreadId && typeof transfer.payload.claimedByAttemptId !== 'string')
+}
+
+export interface NewTakeaway {
+  parentThreadId: string
+  childThreadId: string
+  sourceRunOrdinal: number
+  text: string
+  model?: string | null
+}
+
+/** Writes a takeaway in place of the same subagent's waiting one. Joins the caller's transaction. */
+export function putTakeaway(transfers: ContextTransfers, input: NewTakeaway, extra: Record<string, unknown> = {}): TransferRecord {
+  for (const earlier of waitingTakeaways(transfers, input.parentThreadId, input.childThreadId))
+    transfers.setStatus({ transferId: earlier.transferId, from: 'pending', to: 'superseded' })
+  return transfers.create({
+    type: 'merge_back',
+    sourceThreadId: input.childThreadId,
+    targetThreadId: input.parentThreadId,
+    sourceRunOrdinal: input.sourceRunOrdinal,
+    payload: { kind: TAKEAWAY_KIND, text: input.text, ...(input.model ? { model: input.model } : {}), ...extra }
+  })
+}
+
+/**
+ * A finished direct review's reply goes to its parent's next sent message by itself. It replaces the reply of an earlier
+ * round that still waits, but never text a person attached or edited (`auto` absent). A reply over the limit is cut
+ * and marked (`cut`), so the parent's agent is told where the rest is.
+ */
+export function shareReviewReply(transfers: ContextTransfers, input: NewTakeaway): void {
+  const text = takeawayDraft(input.text)
+  if (!text) return
+  if (waitingTakeaways(transfers, input.parentThreadId, input.childThreadId).some((transfer) => transfer.payload.auto !== true)) return
+  putTakeaway(transfers, { ...input, text }, { auto: true, ...(text !== input.text.trim() ? { cut: true } : {}) })
+}
+
 /**
  * A forked subagent a person started from the app (`subagents.fork`, issue #3456): a review that runs on its own. Its
  * delegation id carries this prefix, so the run database marks it without a column of its own:
  *
- * - Its parent is never told about it: its result is published with no inbox row and acknowledged at once (the
- *   person reads it on the card), so it never wakes or steers the parent, and never makes it busy.
+ * - It never wakes or steers its parent, and never makes it busy: its result is published with no inbox row and
+ *   acknowledged at once. The person reads it on the card, and its reply waits as a takeaway for the parent's next sent
+ *   message (`shareReviewReply`), so the parent's agent knows it without a turn of its own.
  * - It never holds its parent: a parent that is itself a subagent publishes its own result while the review runs.
  *
  * Every later task of the same subagent (an agent's `thread_send`) is an ordinary delegation and reports as usual.

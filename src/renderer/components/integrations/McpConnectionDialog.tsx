@@ -149,7 +149,7 @@ export function McpConnectionDialog({ client, profileId, projectId, scope, serve
     }
   }
 
-  return <Modal open title={editing ? `Edit ${server?.name ?? 'server'}` : 'Add MCP server'} className="integration-modal wide" onClose={close} closeDisabled={busy} keepOnBackdrop={dirty}>
+  return <Modal open title={editing ? `Edit ${server?.name ?? 'server'}` : 'Add MCP server'} className="integration-modal wide" onClose={close} closeDisabled={busy}>
     <form className="integration-form" data-mcp-form="" onSubmit={(event) => { event.preventDefault(); if (!busy && !authRunning) void save() }}>
       {loading ? <p role="status">Loading saved server…</p> : null}
       <fieldset disabled={busy || loading || authRunning} className="integration-fields">

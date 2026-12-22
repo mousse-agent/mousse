@@ -15,20 +15,14 @@ import {
   type PaletteItem
 } from '../commands/paletteItems'
 import { useComputers } from '../lib/computers'
+import { modalBackdrop } from '../lib/modalBackdrop'
 import { readableError } from '../lib/errorText'
 import { skippedLine, THREAD_SEARCH_DEBOUNCE_MS } from '../lib/threadSearchSkipped'
-import { motionScale, scaleMotionMs } from '../lib/motion'
+import { useDialogExit, type DialogExit } from '../hooks/useDialogExit'
 import { useAppStore } from '../stores/appStore'
 import { useBotsStore } from '../stores/botsStore'
 import { useChatsStore } from '../stores/chatsStore'
 import '../styles/thread-search.css'
-
-/** The palette's fade-out, before the speed scale; matches the modal surface's close in modal-surface.css. */
-const PALETTE_EXIT_MS = 120
-/** The overlay's fade-out in modal-surface.css; the closing dialog unmounts when it ends. */
-const PALETTE_EXIT_ANIMATION = 'ui-modal-dim-out'
-/** How long past the fade the closing dialog waits for its end before it unmounts anyway. */
-const PALETTE_EXIT_FALLBACK_MS = 150
 
 export interface PaletteListItem {
   key: string
@@ -224,9 +218,9 @@ function useMessageSearch(text: string | null): { found: MessageSearch | null; p
 
 /**
  * `closing`: fading out after the palette closed; it takes no input and leaves the keyboard alone.
- * `onClosed` runs when that fade ends.
+ * `onAnimationEnd` hears that fade end.
  */
-function PaletteDialog({ closing = false, onClosed }: { closing?: boolean; onClosed?: () => void }) {
+function PaletteDialog({ closing, onAnimationEnd }: Pick<DialogExit, 'closing' | 'onAnimationEnd'>) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
@@ -328,14 +322,13 @@ function PaletteDialog({ closing = false, onClosed }: { closing?: boolean; onClo
     <div
       ref={coverMotion}
       className={`ui-modal-overlay thread-search-overlay${closing ? ' is-closing' : ''}`}
-      onClick={closing ? undefined : () => dismissPalette()}
-      onAnimationEnd={closing ? (event) => { if (event.animationName === PALETTE_EXIT_ANIMATION) onClosed?.() } : undefined}
+      {...modalBackdrop}
+      onAnimationEnd={onAnimationEnd}
       role="presentation"
       aria-hidden={closing || undefined}
     >
       <div
         className="ui-modal-surface thread-search-dialog"
-        onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={mode === 'messages' ? 'Search everything' : 'Command palette'}
@@ -407,23 +400,6 @@ function PaletteDialog({ closing = false, onClosed }: { closing?: boolean; onClo
 export function CommandPalette() {
   const open = useAppStore((state) => state.paletteOpen)
   useCommandOverlay('palette', open)
-  // After closing, the dialog stays to fade out and unmounts when the fade ends, so its last frame is
-  // drawn; the timer is a fallback for a fade that never ends, as in a hidden window. With motion off
-  // (Animation speed Off or the OS reducing motion, both a scale of 0) there is no fade and no timer:
-  // it unmounts at once. Each opening is a fresh dialog, as before. Set while rendering, so it never unmounts for a
-  // frame in between.
-  const [session, setSession] = useState(0)
-  const [leaving, setLeaving] = useState(false)
-  const [wasOpen, setWasOpen] = useState(open)
-  if (wasOpen !== open) {
-    setWasOpen(open)
-    if (open) setSession((count) => count + 1)
-    setLeaving(!open && motionScale() > 0)
-  }
-  useEffect(() => {
-    if (!leaving) return
-    const timer = setTimeout(() => setLeaving(false), scaleMotionMs(PALETTE_EXIT_MS) + PALETTE_EXIT_FALLBACK_MS)
-    return () => clearTimeout(timer)
-  }, [leaving])
-  return open || leaving ? <PaletteDialog key={session} closing={!open} onClosed={() => setLeaving(false)} /> : null
+  const { mounted, closing, session, onAnimationEnd } = useDialogExit(open)
+  return mounted ? <PaletteDialog key={session} closing={closing} onAnimationEnd={onAnimationEnd} /> : null
 }

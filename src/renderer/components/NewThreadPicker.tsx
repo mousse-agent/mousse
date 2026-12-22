@@ -1,7 +1,9 @@
 import { coverMotion } from '../lib/offscreenMotion'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { FolderPlus, Laptop, Monitor, Search, Star, X } from '../lib/icons'
 import { useCommandOverlay } from '../commands/commandRegistry'
+import { useDialogExit, type DialogExit } from '../hooks/useDialogExit'
 import { useAppStore } from '../stores/appStore'
 import { useComputers, UNKNOWN_COMPUTER_NAME } from '../lib/computers'
 import { groupProjects } from '../lib/projectGroups'
@@ -9,6 +11,7 @@ import { projectHueColor, projectHues } from '../lib/projectHues'
 import { projectInitials } from '../lib/projectInitials'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { lastUsedBy } from '../lib/threadFilter'
+import { modalBackdrop } from '../lib/modalBackdrop'
 import { runWithToast } from '../lib/actionToast'
 import { createAndSelectNoProjectThread, createAndSelectProjectThread } from '../lib/threadActions'
 import { botDayLabel } from './bots/messageGroups'
@@ -31,19 +34,26 @@ const ARROWS: Record<string, GridDirection> = { ArrowLeft: 'left', ArrowRight: '
  */
 export function NewThreadPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
   useCommandOverlay('palette', open)
-  return open ? <PickerDialog onClose={onClose} /> : null
+  const { mounted, closing, session, onAnimationEnd } = useDialogExit(open)
+  // Outside the title bar, whose drag area, user-select and theme rules are not the picker's.
+  return mounted
+    ? createPortal(<PickerDialog key={session} closing={closing} onAnimationEnd={onAnimationEnd} onClose={onClose} />, document.body)
+    : null
 }
 
-function PickerDialog({ onClose }: { onClose: () => void }) {
+/** `closing`: fading out after the picker closed; it takes no input and its cards stay as they were. */
+function PickerDialog({ closing, onAnimationEnd, onClose }: Pick<DialogExit, 'closing' | 'onAnimationEnd'> & { onClose: () => void }) {
   const projects = useAppStore((state) => state.projects)
-  const threads = useAppStore((state) => state.threads)
+  const liveThreads = useAppStore((state) => state.threads)
+  // The thread a pick starts makes its project the last used: held still, or the cards would move during the fade.
+  const [threads, setThreads] = useState(liveThreads)
+  if (!closing && threads !== liveThreads) setThreads(liveThreads)
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
   const projectColors = useThreadProjectColors()
   const { byNode } = useComputers(projects.some((project) => project.node))
   const [query, setQuery] = useState('')
   const [computer, setComputer] = useState(ALL_COMPUTERS)
   const inputRef = useRef<HTMLInputElement>(null)
-  const pressedOutside = useRef(false)
   const listId = useId()
 
   const lastUsed = useMemo(() => lastUsedBy(threads, (thread) => thread.projectId), [threads])
@@ -192,21 +202,15 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
   return (
     <div
       ref={coverMotion}
-      className="ui-modal-overlay thread-search-overlay new-thread-picker-overlay"
-      onPointerDown={(event) => { pressedOutside.current = event.target === event.currentTarget }}
-      onMouseDown={(event) => { if (event.target === event.currentTarget) event.preventDefault() }}
-      onClick={(event) => {
-        const fromOutside = pressedOutside.current
-        pressedOutside.current = false
-        // Ignore drags that began inside and the second click of a double-click on the opener.
-        if (event.target !== event.currentTarget || !fromOutside || event.detail > 1) return
-        onClose()
-      }}
+      className={`ui-modal-overlay thread-search-overlay new-thread-picker-overlay${closing ? ' is-closing' : ''}`}
+      inert={closing}
+      onAnimationEnd={onAnimationEnd}
+      {...modalBackdrop}
       role="presentation"
     >
       <div
         className="ui-modal-surface thread-search-dialog new-thread-picker"
-        onClick={(event) => event.stopPropagation()}
+        tabIndex={-1}
         onKeyDown={onKeyDown}
         role="dialog"
         aria-modal="true"

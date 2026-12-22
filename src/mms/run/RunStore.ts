@@ -452,9 +452,9 @@ export class RunStore {
       .statement(
         `SELECT DISTINCT json_extract(a.provider_ref, '$.sessionId') AS session_id, r.thread_id AS thread_id
            FROM run_attempts a JOIN runs r ON r.run_id = a.run_id
-          WHERE json_extract(a.provider_ref, '$.sessionId') IN (${sessionIds.map(() => '?').join(', ')})`
+          WHERE json_extract(a.provider_ref, '$.sessionId') IN (SELECT value FROM json_each(?))`
       )
-      .all(...sessionIds)
+      .all(JSON.stringify(sessionIds))
     for (const row of rows) found.set(String(row.session_id), String(row.thread_id))
     return found
   }

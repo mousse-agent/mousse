@@ -13,7 +13,7 @@ const running = { active: true, running: true }
 const thinking: TurnState = { threadId: 't1', turnId: 'run:1', phase: 'thinking', step: { kind: 'reasoning' }, updatedAt: NOW.toISOString() }
 
 describe('the turn state of a window that read its thread again', () => {
-  it("keeps what the service's waiting steers wait for, so the steer rows still show it and Interrupt & send", () => {
+  it("keeps what the service's waiting steers wait for, so the steer rows still show it and Send now", () => {
     const own: TurnState = {
       threadId: 't1', turnId: 'run:1', phase: 'tool_running', updatedAt: NOW.toISOString(),
       steerWait: { runId: 'run:1', waitRev: 2, messageIds: ['item-1'], reason: { kind: 'tool', calls: [{ callId: 'c1', name: 'Bash', detail: 'sleep 30' }], interruptible: true }, since: NOW.toISOString() }

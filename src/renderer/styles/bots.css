@@ -41,7 +41,7 @@
 .chat-section-heading button.bots-filter-button[aria-expanded='true'] { background: rgba(var(--accent-rgb), .12); color: var(--text-primary); }
 .bots-filter-button[data-set]::after { content: ''; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 
-/* Header: the face with its activity sticker, the name with what it does now under it, and the jobs button; one menu. */
+/* Header: the face with its activity sticker, the name with what it does now under it, which opens the list of what it runs; one menu. */
 .bot-header-about { position: relative; flex: none; display: grid; place-items: center; color: inherit; border-radius: 9px; }
 .bot-header-who { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 2px; height: 36px; min-width: 0; flex: 1; margin-left: 6px; }
 .bot-header-name { display: block; max-width: 100%; height: 18px; min-height: 0; padding: 0; border: 0; background: none; color: inherit; text-align: left; }
@@ -64,11 +64,12 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 .bot-presence[data-tone='typing'] { color: var(--success, #7ec99a); }
 .bot-presence[data-tone='working'] { color: var(--bot-state-working, #b49cf0); }
 .bot-presence[data-tone='needs'] { color: var(--warning, #d4b06a); }
-/* The jobs button beside the checklist: an icon and how many things keep the bot busy. */
-.bot-jobs-root { position: relative; display: flex; flex: none; }
-.bot-header-jobs { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px 0 7px; border-radius: 7px; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
-.bot-header-jobs:hover, .bot-header-jobs.is-open { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
-.bot-header-jobs:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+/* With a list to open, the line is a button with a chevron. */
+.bot-presence.is-button { border-radius: 5px; cursor: pointer; }
+.bot-presence.is-button:hover, .bot-presence.is-button[aria-expanded='true'] { color: var(--text-primary); }
+.bot-presence.is-button > span { overflow: hidden; text-overflow: ellipsis; }
+.bot-presence.is-button > svg { flex: none; }
+.bot-presence-root { position: relative; display: flex; height: 16px; max-width: 100%; }
 .bot-conversation > .chat-conversation-header { padding-block: 12px; }
 .bot-menu-root { position: relative; margin-left: auto; }
 /* The side panel's toggle, just before the menu: the panel icons the app's other side panes use. It takes the header's free

@@ -149,11 +149,11 @@ export class ContextTransfers {
   /**
    * Claims all eligible `pending` transfers of `type` on `targetThreadId` for `attemptId`, oldest first.
    * Idempotent for transfers already claimed by `attemptId`; transfers currently claimed by another live
-   * attempt are left alone.
+   * attempt are left alone, and so are those `only` refuses.
    */
-  claimPending(input: { targetThreadId: string; type: TransferType; attemptId: string }): TransferRecord[] {
+  claimPending(input: { targetThreadId: string; type: TransferType; attemptId: string; only?: (transfer: TransferRecord) => boolean }): TransferRecord[] {
     return this.db.transaction(() => {
-      const pending = this.listPending(input.targetThreadId, input.type)
+      const pending = this.listPending(input.targetThreadId, input.type).filter((transfer) => input.only?.(transfer) ?? true)
       const claimed: TransferRecord[] = []
       for (const record of pending) {
         const owner = typeof record.payload.claimedByAttemptId === 'string' ? record.payload.claimedByAttemptId : undefined

@@ -211,3 +211,20 @@
   gap: 4px;
   flex-wrap: wrap;
 }
+
+/* The person pressed the picture without control: Take control is ringed for a moment. */
+.remote-browser-btn.is-calling {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+  animation: remote-browser-call 1.4s ease-out infinite;
+}
+
+@keyframes remote-browser-call {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 70%, transparent); }
+  to { box-shadow: 0 0 0 8px transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .remote-browser-btn.is-calling {
+    animation: none;
+  }
+}

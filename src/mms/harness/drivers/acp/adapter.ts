@@ -65,7 +65,7 @@ export interface AcpAdapterOptions {
  * inside the project workspace (weak containment), reports text, thoughts, tool calls, and
  * turn usage when the agent includes `PromptResponse.usage`, and keeps its own ACP session, resumed while the history
  * fingerprint matches. Queued messages join the running prompt as a second prompt on an agent that takes them so
- * (`AcpQuirks.nativeSteerFrom`), and are otherwise sent as the next prompt (Interrupt & send cancels the running one).
+ * (`AcpQuirks.nativeSteerFrom`), and are otherwise sent as the next prompt (Send now cancels the running one).
  *
  * The runtime is read through `client()` on every turn: a profile installs its services after the
  * orchestrator (and its adapter registry) is built.

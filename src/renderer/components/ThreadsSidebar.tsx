@@ -1216,8 +1216,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const groupByStatus = feedByStatus && !filterArchived && !filterHidden
   // A thread being renamed stays in the section it was in, so its row (and the text typed into it) is not remounted.
   const heldRenameId = renaming?.type === 'thread' && !renaming.inNeedsMe ? renaming.id : null
-  // The open thread stays in its section too: a send from it does not fold it away into a closed Working section.
-  // It moves once another thread is opened.
+  // The open thread, while at work, stays in the section it was in: a send from it does not fold it away into a
+  // closed Working section. It folds once another thread is opened, and leaves Working as soon as its work ends.
   const heldOpenId = openSubagentParentId ?? activeThreadId
   const lastWorkingIds = useRef<ReadonlySet<string>>(new Set())
   const { feedRows, workingRows, waitingIds } = useMemo(() => {
@@ -1234,7 +1234,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       const needsInput = attention === 'needs-me' || Boolean(thread.archiveKept)
       if (needsInput) waiting.add(thread.id)
       // A pin moves the open thread up at once; a row being renamed waits for the rename to end.
-      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput && !thread.pinnedAt)
+      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput && !thread.pinnedAt && attention === 'working')
       const atWork = held ? lastWorkingIds.current.has(thread.id) : !thread.pinnedAt && !needsInput && attention === 'working'
       ;(atWork ? working : idle).push(thread)
     }

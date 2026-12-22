@@ -59,6 +59,9 @@ const pointer = (target: Element, type: string, init: PointerEventInit = {}) =>
 const key = (target: Element, name: string) =>
   act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })) })
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+// jsdom has no AnimationEvent, so React listens there for the prefixed name.
+const animationEnd = (target: Element, animationName: string) =>
+  act(() => { target.dispatchEvent(Object.assign(new Event('webkitAnimationEnd', { bubbles: true }), { animationName })) })
 /** Keyboard focus, as Tab from the sidebar toggle gives it: focus a click gives does not open the menu. */
 const tabTo = (target: HTMLElement) => act(() => {
   const from = host.querySelector<HTMLButtonElement>('.titlebar-sidebar-toggle')!
@@ -92,27 +95,30 @@ describe('a plain click', () => {
     expect(useChatsStore.getState().newChatOpen).toBe(false)
   })
 
-  it('keeps the project picker open for a double-click or a drag out of the dialog, and closes on a standalone backdrop click', () => {
+  it('fades the project picker out when it closes, taking no input, then removes it', () => {
     act(() => useAppStore.setState({ projects: [project] }))
     act(() => pencil().click())
-    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="New thread"]')
-    const backdrop = dialog()!.parentElement!
-    const input = dialog()!.querySelector<HTMLInputElement>('[role="combobox"]')!
+    const overlay = () => document.querySelector<HTMLElement>('.new-thread-picker-overlay')
+    key(overlay()!.querySelector('[role="combobox"]')!, 'Escape')
+    expect(overlay()!.hasAttribute('inert')).toBe(true)
+    // The fade in, ending late, is not the fade out.
+    animationEnd(overlay()!, 'ui-modal-dim-in')
+    expect(overlay()).not.toBeNull()
+    animationEnd(overlay()!, 'ui-modal-dim-out')
+    expect(overlay()).toBeNull()
+  })
 
-    // Second click of a double-click on the pencil lands on the newly mounted backdrop with detail 2.
-    pointer(backdrop, 'pointerdown')
-    act(() => { backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })) })
-    expect(dialog()).not.toBeNull()
-
-    // Dragging from the search input to the backdrop dispatches a backdrop click with detail 1.
-    pointer(input, 'pointerdown')
-    act(() => { backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
-    expect(dialog()).not.toBeNull()
-
-    // A deliberate standalone backdrop click still closes it.
-    pointer(backdrop, 'pointerdown')
-    act(() => { backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
-    expect(dialog()).toBeNull()
+  it('opens a fresh project picker when clicked again while the last one fades out', () => {
+    act(() => useAppStore.setState({ projects: [project] }))
+    act(() => pencil().click())
+    const overlays = () => [...document.querySelectorAll<HTMLElement>('.new-thread-picker-overlay')]
+    const first = overlays()[0]!
+    key(first.querySelector('[role="combobox"]')!, 'Escape')
+    expect(first.classList.contains('is-closing')).toBe(true)
+    act(() => pencil().click())
+    expect(overlays()).toHaveLength(1)
+    expect(overlays()[0]).not.toBe(first)
+    expect(overlays()[0]!.classList.contains('is-closing')).toBe(false)
   })
 
   it('still starts a thread while the menu is open, and closes it', () => {
@@ -147,6 +153,18 @@ describe('hover', () => {
     advance(MENU_CLOSE_DELAY_MS)
     expect(menu()).toBeNull()
     expect(actions.createAndSelectThread).not.toHaveBeenCalled()
+  })
+
+  it('does not flash the menu when its delay ends while the button is held down for a click', () => {
+    vi.useFakeTimers()
+    pointer(pencil(), 'pointerover')
+    advance(MENU_OPEN_DELAY_MS - 10)
+    pointer(pencil(), 'pointerdown')
+    advance(90)
+    expect(menu()).toBeNull()
+    pointer(pencil(), 'pointerup')
+    act(() => pencil().click())
+    expect(actions.createAndSelectThread).toHaveBeenCalledOnce()
   })
 
   it('never opens for a fast click', () => {

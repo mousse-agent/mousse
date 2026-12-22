@@ -1,19 +1,19 @@
 /**
  * Live check: a person's steer on the real Claude Code. Sent from the composer during a command, it waits for the
  * command's result (the command is never cancelled, so its result is never "The user doesn't want…"), then reaches the
- * model; Interrupt & send cuts in at once and stops it; during a long reply, or while the model only thinks, either cuts in
+ * model; Send now cuts in at once and stops it; during a long reply, or while the model only thinks, either cuts in
  * at once, and once the model has it nothing says it still waits. Each shows once, and the turn goes on with it to an
  * answer. The real `claude` runs
  * through the Agent SDK under a real orchestrator, run engine and Claude adapter, with a throwaway `CLAUDE_CONFIG_DIR`,
  * against a fake Messages endpoint in this process (fake key, no sign-in). Runs only with MOUSSE_LIVE_CLAUDE=1;
  * MOUSSE_CLAUDE_BINARY may name the executable (default: the Agent SDK's own).
  *
- * Inputs: the steer's entry (the composer's Steer, a queued message's Interrupt & send) x what the turn does when it lands
- * (a foreground Bash that sleeps, a reply that streams for a long time, a thought that streams for a long time). The
+ * Inputs: the steer's entry (the composer's Steer, a queued message's Send now) x what the turn does when it lands
+ * (a foreground Bash that sleeps, the same while the model goes on writing more commands, a reply that streams for a long time, a thought that streams for a long time). The
  * fake model takes 3 s to start answering the steer, as a real one does on a long conversation.
  */
 import { createServer, type Server, type ServerResponse } from 'node:http'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -36,7 +36,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
   let server: Server
   let port = 0
   /** What the first request of the turn does: run a long command, or write a long reply. */
-  let scenario: 'tool' | 'reply' | 'thinking' = 'tool'
+  let scenario: 'tool' | 'more-tools' | 'reply' | 'thinking' = 'tool'
   /** The case running now: a request from an earlier case's process (a command that ended late) is answered and ignored. */
   let label = ''
   /** Main-loop requests, when they arrived, and whether they carried the steer. */
@@ -102,6 +102,22 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
           send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: 'sleep 12 && echo slept', description: 'Wait' }) } })
           send('content_block_stop', { index: 0 })
           return end('tool_use')
+        }
+        if (scenario === 'more-tools') {
+          // One command, then another every second in the same message, as a model that batches its calls writes them.
+          const command = (index: number, input: string) => {
+            send('content_block_start', { index, content_block: { type: 'tool_use', id: `toolu_${Date.now()}_${index}`, name: 'Bash', input: {} } })
+            send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: input, description: 'Work' }) } })
+            send('content_block_stop', { index })
+          }
+          command(0, 'sleep 4 && echo slept')
+          let n = 0
+          const timer = setInterval(() => {
+            if (res.destroyed) return clearInterval(timer)
+            command(++n, `sleep 2 && echo more >> more.txt`)
+            if (n === 3) { clearInterval(timer); end('tool_use') }
+          }, 1_500)
+          return
         }
         if (scenario === 'thinking') {
           // The model only thinks, with no tool call and no text yet: a thought every 100 ms for 40 s.
@@ -183,9 +199,10 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
   }
 
   // [entry, what the turn does when the steer lands, how long after it began]. From the composer, a steer during the
-  // command waits for its result. With Interrupt & send, a command younger than about 3 s has no task Claude Code named yet, so
+  // command waits for its result. With Send now, a command younger than about 3 s has no task Claude Code named yet, so
   // it is stopped with an interrupt; an older one by its task.
-  const CASES: Array<['composer' | 'send-now', 'tool' | 'reply' | 'thinking', number]> = [
+  const CASES: Array<['composer' | 'send-now', 'tool' | 'more-tools' | 'reply' | 'thinking', number]> = [
+    ['composer', 'more-tools', 1_000],
     ['composer', 'tool', 1_000],
     ['composer', 'tool', 5_000],
     ['send-now', 'tool', 1_000],
@@ -218,7 +235,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     else {
       const queued = await w.send(STEER)
       expect(w.d.orch.promoteQueueItem(w.thread.id, queued.queueItem!.id)).toMatchObject({ ok: true })
-      // During a command the steer waits (shown, with Interrupt & send); during a reply it is already in.
+      // During a command the steer waits (shown, with Send now); during a reply it is already in.
       if (what === 'tool') {
         await waitFor(() => w.d.orch.getTurnState(w.thread.id).steerWait?.reason.interruptible === true, 'the steer to wait for the command', 10_000)
         const wait = w.d.orch.getTurnState(w.thread.id).steerWait!
@@ -248,7 +265,13 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
       expect(steered.toolText).toContain('slept')
       expect(latency).toBeLessThan(15_000)
     } else expect(latency).toBeLessThan(5_000)
-    // Interrupt & send stopped the command.
+    if (what === 'more-tools') {
+      // The running command ended on its own, and none of the ones the model was still writing ran.
+      expect(steered.interruptedTool).toBe(false)
+      expect(steered.toolText).toContain('slept')
+      expect(readdirSync(root, { recursive: true }).filter((name) => String(name).endsWith('more.txt'))).toEqual([])
+    }
+    // Send now stopped the command.
     if (entry === 'send-now' && what === 'tool') expect(steered.interruptedTool).toBe(true)
   }, 180_000)
 })

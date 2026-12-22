@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { priceFor } from '../src/mms/usageHistory/pricing'
 import { UsageHistoryScanner } from '../src/mms/usageHistory/UsageHistoryScanner'
 import type { UsageHistoryResponse } from '../src/shared/usageHistory'
 
@@ -223,6 +224,7 @@ describe('usage history from the agents\' own logs', () => {
       JSON.stringify({ step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', status: 'DONE', created_at: at(3), input_tokens: 50, cache_read_tokens: 500, output_tokens: 20 }),
       // Duplicate step_index with fewer output tokens is ignored; zero-token and malformed lines are skipped.
       antigravityLine(1, 4, { model: 'gemini-4-neon-high', input_tokens: 400, cache_read_tokens: 1000, output_tokens: 40 }),
+      antigravityLine(4, 4, { model: 'gemini-helium-high', input_tokens: 100, cache_read_tokens: 400, output_tokens: 25 }),
       antigravityLine(3, 3, { model: 'gemini-4-neon-high', input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 }),
       '{bad json'
     ])
@@ -233,7 +235,9 @@ describe('usage history from the agents\' own logs', () => {
     const profileAppDir = join(home, '.mousse', 'profiles', 'prf_1', 'providers', 'antigravity', 'gemini-home', 'antigravity-acp')
     const acpTranscript = join(profileAppDir, 'brain', 'agy-acp-1', '.system_generated', 'logs', 'transcript.jsonl')
     write(acpTranscript, [
-      antigravityLine(1, 2, { model: 'claude-opus-5-5', input_tokens: 2000, cache_read_tokens: 10000, output_tokens: 500 })
+      antigravityLine(1, 2, { model: 'claude-opus-5-5', input_tokens: 2000, cache_read_tokens: 10000, output_tokens: 500 }),
+      antigravityLine(2, 2, { model: 'claude-opus-5-6', input_tokens: 1000, cache_read_tokens: 3000, output_tokens: 100 }),
+      antigravityLine(3, 2, { model: 'claude-sonnet-5-6', input_tokens: 2000, cache_read_tokens: 5000, output_tokens: 200 })
     ])
     const workspace = join(home, 'work', 'mousse')
     writeAntigravitySummaries(profileAppDir, [['agy-acp-1', [workspace, join(home, 'other')]]])
@@ -243,19 +247,25 @@ describe('usage history from the agents\' own logs', () => {
     const agy = history.agents.find((agent) => agent.id === 'antigravity')!
     expect(agy.label).toBe('Antigravity')
     expect(agy.sessions).toBe(2)
-    expect(agy.tokens).toEqual({ input: 2450, cacheRead: 11500, cacheWrite: 0, output: 600 })
-    expect(agy.unpricedTokens).toBe(2050)
+    expect(agy.tokens).toEqual({ input: 5550, cacheRead: 19900, cacheWrite: 0, output: 925 })
+    expect(agy.unpricedTokens).toBe(0)
     expect(agy.costUsd).toBeGreaterThan(0)
-    expect(history.models.find((m) => m.model === 'gemini-4-neon-high')).toMatchObject({ agent: 'antigravity', tokens: 2050, priced: false, costUsd: 0 })
-    expect(history.models.find((m) => m.model === 'claude-opus-5-5')).toMatchObject({ agent: 'antigravity', tokens: 12500, priced: true })
-    expect(history.projects.find((p) => p.name === workspace)).toMatchObject({ tokens: 12500, sessions: 1 })
-    expect(history.topSessions[0]).toMatchObject({ agent: 'antigravity', session: 'agy-acp-1', project: workspace, tokens: 12500 })
+    expect(history.models.find((m) => m.model === 'gemini-4-neon-high')).toMatchObject({ agent: 'antigravity', tokens: 2050, priced: true, costUsd: 0.0031 })
+    expect(history.models.find((m) => m.model === 'gemini-helium-high')).toMatchObject({ agent: 'antigravity', tokens: 525, priced: true, costUsd: 0.0004 })
+    expect(history.models.find((m) => m.model === 'claude-opus-5-5')).toMatchObject({ agent: 'antigravity', tokens: 12500, priced: true, costUsd: 0.02 })
+    expect(history.models.find((m) => m.model === 'claude-opus-5-6')).toMatchObject({ agent: 'antigravity', tokens: 4100, priced: true, costUsd: 0.0066 })
+    expect(history.models.find((m) => m.model === 'claude-sonnet-5-6')).toMatchObject({ agent: 'antigravity', tokens: 7200, priced: true, costUsd: 0.0065 })
+    // Google routes the retired Argon id to Carbon, at Carbon's rates.
+    expect(priceFor('gemini-4-argon-high')).toEqual(priceFor('gemini-4-carbon-high'))
+    expect(history.projects.find((p) => p.name === workspace)).toMatchObject({ tokens: 23800, sessions: 1 })
+    expect(history.topSessions[0]).toMatchObject({ agent: 'antigravity', session: 'agy-acp-1', project: workspace, tokens: 23800 })
+    expect(history.localProjectSessions).toContainEqual({ agent: 'antigravity', session: 'agy-acp-1', cwd: workspace, tokens: 23800, costUsd: 0.0331 })
     expect(history.agentIds).toContain('antigravity')
 
     // Appending a new step increments the cached Antigravity transcript without rereading the unchanged one.
-    appendFileSync(cliTranscript, `${antigravityLine(4, 1, { model: 'gemini-4-neon-high', input_tokens: 100, cache_read_tokens: 0, output_tokens: 50 })}\n`)
+    appendFileSync(cliTranscript, `${antigravityLine(5, 1, { model: 'gemini-4-neon-high', input_tokens: 100, cache_read_tokens: 0, output_tokens: 50 })}\n`)
     const second = await scan.history({ range: '24h', timeZone: 'UTC', agent: 'antigravity' })
-    expect(tokensOf(second, 'antigravity')).toBe(2450 + 11500 + 600 + 150)
+    expect(tokensOf(second, 'antigravity')).toBe(5550 + 19900 + 925 + 150)
     expect(sourceOf(second, 'antigravity').readFiles).toBe(1)
   })
 

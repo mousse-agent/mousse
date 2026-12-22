@@ -15,6 +15,7 @@ import {
 } from '../../../shared/bots/personal/remoteBrowser'
 import { RefreshCw, X } from '../../lib/icons'
 import { botsClient } from '../../stores/botsStore'
+import { NUDGE_MS } from '../../stores/nativeBrowserStore'
 import './botRemoteBrowser.css'
 
 /**
@@ -489,7 +490,16 @@ function RemoteBrowser({
     if (!visible || !inControl) setText('')
   }, [id, visible, inControl])
 
+  // A press on the picture without control lights up Take control for a moment.
+  const [calling, setCalling] = useState(0)
+  useEffect(() => {
+    if (!calling) return
+    const timer = setTimeout(() => setCalling(0), NUDGE_MS)
+    return () => clearTimeout(timer)
+  }, [calling])
+
   const onClick = (event: MouseEvent<HTMLImageElement>) => {
+    if (frame?.control && !inControl) setCalling((count) => count + 1)
     if (!ready || !frame) return
     const point = normalizedPoint(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect())
     if (point) void control('input', { kind: 'click', ...point })
@@ -639,7 +649,7 @@ function RemoteBrowser({
               </p>
               <div className="remote-browser-control-actions">
                 {!inControl && (
-                  <button type="button" className="remote-browser-btn is-primary" disabled={sending || status !== 'live'} onClick={() => void control('take')}>
+                  <button type="button" className={`remote-browser-btn is-primary${calling ? ' is-calling' : ''}`} disabled={sending || status !== 'live'} onClick={() => void control('take')}>
                     Take control
                   </button>
                 )}
