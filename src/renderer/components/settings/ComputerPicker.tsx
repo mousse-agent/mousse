@@ -19,7 +19,9 @@ export function ComputerPicker({
   computers,
   onChange,
   allComputersValue,
-  title = 'Changes on this page apply to the chosen computer'
+  title = 'Changes on this page apply to the chosen computer',
+  label = 'Applying settings for',
+  own = 'This device'
 }: {
   /** The node shown, `''` for this device. */
   value: string
@@ -27,11 +29,15 @@ export function ComputerPicker({
   onChange: (node: string) => void
   allComputersValue?: string
   title?: string
+  /** The words before the picker. */
+  label?: string
+  /** This computer, as the list names it. */
+  own?: string
 }) {
   if (!computers.length) return null
   return (
     <span className="prov-scope" title={title}>
-      <span className="prov-scope-label">Applying settings for</span>
+      <span className="prov-scope-label">{label}</span>
       <Select
         ariaLabel="Computer"
         size="small"
@@ -39,7 +45,7 @@ export function ComputerPicker({
         onChange={onChange}
         options={[
           ...(allComputersValue ? [{ value: allComputersValue, label: 'All computers' }] : []),
-          { value: '', label: 'This device' },
+          { value: '', label: own },
           ...computers.map((entry) => ({
             value: entry.node,
             label: entry.note ? `${entry.name} (${entry.note})` : entry.name,

@@ -185,6 +185,7 @@ describe('the netEngine.* handlers for Plus and removals', () => {
         if (node !== 'n1') throw new NetError('bad_request', 'No such device.')
         return { identity: 'x1', name: 'Phone' }
       },
+      removeDevice: async () => undefined,
       status: () => ({ ...plus.view() })
     }
     registerNetEngineMethods(registry as unknown as DomainHandlerRegistry, () => engine as never)
@@ -283,7 +284,7 @@ describe('the netEngine.* handlers for Plus and removals', () => {
       ]
     })
     expect(h.sent('removal.plan')).toEqual([{ identity: 'x1' }])
-    const status = (await call('netEngine.removeEverywhere', { node: 'n1', hosts: [{ host: 'h1', grant: 4 }] })) as Json
+    const status = (await call('netEngine.remove', { node: 'n1', hosts: [{ host: 'h1', grant: 4 }] })) as Json
     expect(h.sent('removal.confirm')).toEqual([{ identity: 'x1', name: 'Phone', hosts: [{ host: 'h1', grant: 4 }] }])
     expect(status.removals).toEqual([expect.objectContaining({ id: 'r1', host: 'h1' })])
   })
@@ -291,9 +292,9 @@ describe('the netEngine.* handlers for Plus and removals', () => {
   it('refuses a removal without a grant id per host', () => {
     const { methods } = handlers()
     expect(() =>
-      methods.get('netEngine.removeEverywhere')!.validate({ node: 'n1', hosts: [{ host: 'h1' }] })
+      methods.get('netEngine.remove')!.validate({ node: 'n1', hosts: [{ host: 'h1' }] })
     ).toThrow(/hosts/)
-    expect(() => methods.get('netEngine.removeEverywhere')!.validate({ node: 'n1', hosts: [] })).toThrow(/hosts/)
+    expect(() => methods.get('netEngine.remove')!.validate({ node: 'n1', hosts: [] })).toThrow(/hosts/)
     expect(() =>
       methods.get('netEngine.removeEverywhere.answer')!.validate({ identity: 'x1', host: 'h1', yes: true })
     ).toThrow(/grant/)

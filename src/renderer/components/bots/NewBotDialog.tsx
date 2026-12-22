@@ -15,7 +15,7 @@ import { Modal } from '../ui/Modal'
 import { BotComputerSelect, BotModelRows, offeredListing, SAME_AS_TALK } from './BotRunsOn'
 import { Select } from '../ui/Select'
 import { BotLookPicker } from './face/BotLookPicker'
-import { BOT_DEVICES_TIP } from '../../../shared/bots/personal/deviceAccess'
+import { BOT_DEVICES_TIP, type BotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
 import { BotDeviceSwitches, accessOf } from './BotDevices'
 import { BotSandboxControls } from './BotSandboxSettings'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
@@ -170,7 +170,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   // Create bot goes to the computer picked only once it is online and its own models were read since.
   const homeReady = reachable && readFrom === here
   const homeNote = homeReady ? null
-    : node && !target ? `${home} no longer gives this computer Full bot access. Pick another computer to create the bot.`
+    : node && !target ? `${home} no longer gives this computer Full control. Pick another computer to create the bot.`
       : target?.offline ? `${home} is offline. Create bot waits until it’s back, or pick another computer.`
         : unanswered === here ? (node ? `${home} didn’t answer. Create bot waits until it does, or pick another computer.` : 'This computer’s models couldn’t be read. Create bot waits until they are.') : null
   const pickHome = (next: string | null) => {
@@ -179,7 +179,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     setUnanswered(null)
     setReadFrom(undefined)
     setChoices(undefined)
-    editDraft({ node: next, slots: null, image: null, devices: [] })
+    editDraft({ node: next, slots: null, image: null, devices: [], everyDevice: null })
   }
 
   // What should bots call you? (docs/plans/what-bots-call-you.md): on What it does, in the one window that claims it,
@@ -199,11 +199,13 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     void claimOwnerNameField(profileId, 'newBot', due).then((claimed) => { if (claimed) setClaimedOn(profileId) })
   }, [claimedOn, profileId, draft.step, homeHere, owner])
 
-  // Devices only when the owner has another device (phones too) and the service can save the choice. On another
-  // computer, this one (`caller` in its list) always reaches the bot, so it has no switch.
+  // Devices wherever the service can save the choice, with no other device yet too: the bot can be on the ones added
+  // later. On another computer, this one (`caller` in its list) always reaches the bot, so it has no switch.
   const otherDevices = choices?.reachOnCreate ? (choices.devices ?? []).filter((device) => !device.caller) : []
+  // Off, or as the owner's last new bot there, until it is switched here.
+  const everyDevice = draft.everyDevice ?? choices?.lastEveryDevice === true
   // Sandbox only where the bot's computer takes it on create (`sandboxOnCreate`): an older one refuses the key.
-  const steps: NewBotStep[] = ['look', 'about', 'runsOn', ...(choices?.sandboxOnCreate ? ['sandbox' as const] : []), ...(otherDevices.length ? ['devices' as const] : [])]
+  const steps: NewBotStep[] = ['look', 'about', 'runsOn', ...(choices?.sandboxOnCreate ? ['sandbox' as const] : []), ...(choices?.reachOnCreate ? ['devices' as const] : [])]
   // An optional step no longer offered by the selected computer shows as the last available step.
   const step = steps.includes(draft.step) ? draft.step : steps[steps.length - 1]!
   const index = steps.indexOf(step)
@@ -241,10 +243,12 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     if (!drafted || !isPinned(drafted.talk)) return
     // The Images row (#1088) only to a service that offers it.
     const image = choices.imageProviders ? state.newBotDraft.image : null
-    // Devices only to a service that takes it (an older one refuses the key): this computer, plus the devices turned on
-    // that are still offered.
+    // Devices only to a service that takes it (an older one refuses the key): every device, or this computer plus the
+    // devices turned on that are still offered.
     const offered = new Set(otherDevices.map((device) => device.node))
-    const access = choices?.reachOnCreate ? accessOf(state.newBotDraft.devices.filter((node) => offered.has(node))) : null
+    const access: BotDeviceAccess | null = !choices.reachOnCreate ? null
+      : (state.newBotDraft.everyDevice ?? choices.lastEveryDevice === true) ? { mode: 'every_device' }
+        : accessOf(state.newBotDraft.devices.filter((node) => offered.has(node)))
     // The Sandbox step, only to a service that takes it.
     const sandbox = choices?.sandboxOnCreate ? state.newBotDraft.sandbox : null
     // The name first, so the new bot's greeting already uses it, and only while the field shows: the service saves it
@@ -303,7 +307,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
           {(livesOn.length > 0 || node) && <div className="bot-new-row">
             <span title="The computer that keeps the bot and does its work">Lives on</span>
             <Select ariaLabel="Computer the new bot lives on" size="small" value={node ?? ''} disabled={busy} onChange={(value) => pickHome(value || null)}
-              title="Other computers show here where this computer has Full bot access"
+              title="Other computers show here where this computer has Full control"
               options={[{ value: '', label: 'This computer' }, ...livesOn.map((computer) => ({ value: computer.node, label: computer.offline ? `${computer.name} · offline` : computer.name, ...(computer.offline ? { disabled: true } : {}) })),
                 // The computer picked stays shown when it leaves the list.
                 ...(node && !target ? [{ value: node, label: `${home} · no access`, disabled: true }] : [])]} />
@@ -320,6 +324,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
         {step === 'devices' && <div className="bot-new-devices" data-testid="bot-new-devices">
           <p className="bot-new-label" title={`${BOT_DEVICES_TIP} Change it later in About.`}>Devices that reach it</p>
           <BotDeviceSwitches name={draft.name.trim() || 'the new bot'} devices={otherDevices} chosen={draft.devices}
+            every={everyDevice} onEvery={(on) => editDraft({ everyDevice: on })}
             onTick={(device, on) => editDraft({ devices: on ? [...draft.devices.filter((id) => id !== device), device] : draft.devices.filter((id) => id !== device) })}
             {...(home ? { home } : {})} />
         </div>}
@@ -381,7 +386,7 @@ function NewBotSentSummary({ sent, providers }: { sent: NewBotSent; providers?: 
   const more = others ? ` and ${others} other device${others === 1 ? '' : 's'}` : ''
   // Who reaches it: made on another computer, that computer and this one always (its `bots.create` keeps the caller),
   // then the devices ticked; made here, this computer and those, said only when Devices was sent.
-  const reach = input.access?.mode === 'all' ? 'Every device'
+  const reach = input.access?.mode === 'every_device' ? 'All my devices'
     : sent.where ? (others ? `${sent.where}, this computer${more}` : `${sent.where} and this computer`)
       : input.access ? (others ? `This computer${more}` : 'This computer only') : undefined
   const rows: Array<[string, string]> = [

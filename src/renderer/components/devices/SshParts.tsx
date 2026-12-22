@@ -1,5 +1,5 @@
 import { CopyButton } from '../settings/IconButtons'
-import type { SshPlan, SshSetupStatus, SshUndoResult } from '../../../shared/net/local'
+import type { SshSetupStatus, SshUndoResult } from '../../../shared/net/local'
 
 /** A command the user may need to run, with a copy button. */
 export function CommandLine({ command, label = 'Copy command' }: { command: string; label?: string }) {
@@ -12,31 +12,6 @@ export function CommandLine({ command, label = 'Copy command' }: { command: stri
 }
 
 type StepState = SshSetupStatus['steps'][number]['state']
-const STEP_WORD: Record<StepState, [string, string]> = {
-  pending: ['Waiting', 'settings-muted'],
-  done: ['Done', 'settings-status-ok'],
-  failed: ['Failed', 'settings-status-bad'],
-  unknown: ['Unclear', 'settings-status-warn'],
-  skipped: ['Skipped', 'settings-muted']
-}
-
-/** Setup steps with their state, named by the plan when the dialog has it. */
-export function SetupSteps({ status, plan }: { status: SshSetupStatus; plan?: SshPlan }) {
-  const running = status.phase === 'running'
-  return (
-    <ul className="devices-steps" aria-label="Setup steps">
-      {status.steps.map((item) => {
-        const [word, tone] = running && item.step === status.step && item.state === 'pending' ? ['Running', ''] : STEP_WORD[item.state]
-        return (
-          <li key={item.step}>
-            <span>{plan?.steps.find((step) => step.id === item.step)?.title ?? item.step}</span>
-            <span className={tone}>{word}</span>
-          </li>
-        )
-      })}
-    </ul>
-  )
-}
 
 const UNDO_WORD: Record<SshUndoResult['report'][number]['result'], [string, string]> = {
   undone: ['Removed', 'settings-status-ok'],

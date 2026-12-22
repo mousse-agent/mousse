@@ -74,14 +74,14 @@ export class PrivateSources {
   constructor(
     private readonly services: MmsProfileServices,
     /** The device's permission limit is read each time a request is shown, so a change applies at once. */
-    private readonly policy: Pick<SqliteNodePolicy, 'get'> & Partial<Pick<SqliteNodePolicy, 'list' | 'onChange'>>
+    private readonly policy: Pick<SqliteNodePolicy, 'get'> & Partial<Pick<SqliteNodePolicy, 'saved' | 'list' | 'onChange'>>
   ) {
     this.threads = new MmsRemoteBackend(services)
     this.models = new ModelListRevision({ harness: services.harness, settings: services.settings })
-    const { list, onChange } = policy
+    const { saved, list, onChange } = policy
     this.devices =
-      list && onChange
-        ? new DevicesRevision(new DevicesHost(devicesHostPorts(services, { get: (node) => policy.get(node), list: () => list.call(policy) })), {
+      saved && list && onChange
+        ? new DevicesRevision(new DevicesHost(devicesHostPorts(services, { saved: (node) => saved.call(policy, node), list: () => list.call(policy) })), {
             policy: { onChange: (listener) => onChange.call(policy, listener) },
             events: services.events
           })

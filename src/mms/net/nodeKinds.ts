@@ -36,13 +36,11 @@ export function parseNodeKinds(value: unknown): Array<{ node: NodeId; kind: Node
 
 /**
  * What the account's authority last told this computer each device is (`net_authority_node_kinds`). Read only where
- * this computer has no record of its own (it is not the authority): to tell a phone of the account, so a phone with
- * bot access finds the bots here too (`offerBotsToPhones`). Each answer replaces the last one whole; an answer from a
+ * this computer has no record of its own (it is not the authority): to tell a phone of the account
+ * (`NetService.recordedNodeKind`). Each answer replaces the last one whole; an answer from a
  * device that is not the authority now is never kept (the caller checks).
  */
 export class AuthorityNodeKinds {
-  private readonly listeners = new Set<() => void>()
-
   constructor(
     private readonly db: NetDatabase,
     private readonly clock: Pick<Clock, 'now'>
@@ -56,7 +54,7 @@ export class AuthorityNodeKinds {
     return row?.kind
   }
 
-  /** Keeps `authority`'s answer in place of the last one; true (and every listener told) when anything changed. */
+  /** Keeps `authority`'s answer in place of the last one; true when anything changed. */
   replace(authority: NodeId, kinds: ReadonlyArray<{ node: NodeId; kind: NodeKind }>): boolean {
     const held = this.db.database.prepare('SELECT node, kind, authority FROM net_authority_node_kinds').all() as Array<{
       node: string
@@ -76,18 +74,6 @@ export class AuthorityNodeKinds {
       const at = Math.trunc(this.clock.now())
       for (const [node, kind] of next) insert.run(node, kind, authority, at)
     })
-    for (const listener of [...this.listeners]) {
-      try {
-        listener()
-      } catch {
-        // One listener that fails does not keep the others from hearing it.
-      }
-    }
     return true
-  }
-
-  onChange(listener: () => void): () => void {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
   }
 }

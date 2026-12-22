@@ -1,3 +1,4 @@
+import type { NetEngineWay } from '../../shared/netEngine/local'
 import { useAppStore } from '../stores/appStore'
 import type { SettingsSectionId } from './settingsSearch'
 
@@ -48,6 +49,22 @@ export function takePendingDevice(): string | undefined {
   const node = pendingDevice
   pendingDevice = undefined
   return node
+}
+
+let pendingAddDevice: { way?: NetEngineWay } | undefined
+
+/** Opens Settings, Devices, at Add a device; `way`: how the new device should connect, picked already. */
+export function openAddDevice(way?: NetEngineWay): void {
+  pendingAddDevice = way ? { way } : {}
+  openSettingsSection('connections')
+  window.dispatchEvent(new CustomEvent('mousse:settings-add-device'))
+}
+
+/** Add a device as it was asked for before Devices was shown, consumed once. */
+export function takePendingAddDevice(): typeof pendingAddDevice {
+  const pending = pendingAddDevice
+  pendingAddDevice = undefined
+  return pending
 }
 
 let pendingProvider: string | undefined

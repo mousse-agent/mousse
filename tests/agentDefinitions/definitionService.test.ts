@@ -158,6 +158,33 @@ describe('definitions through the gateway', () => {
     expect((await pending).status).toBe('completed')
   })
 
+  it('a beat that cannot read the run leaves the turn running, and nothing reaches the service (#3768)', async () => {
+    ;(orch as unknown as { definitionHeartbeatMs: number }).definitionHeartbeatMs = 20
+    const stored = publish('mousse', `pi:${PROVIDER}`)
+    const resolved = resolver.resolve({ definitionId: stored.id, revision: stored.revision })
+    const thread = store.createThread('unreadable for a moment')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    defs.setNext(async () => { await gate; return say('late answer') })
+    const uncaught: unknown[] = []
+    const previous = process.listeners('uncaughtException')
+    process.removeAllListeners('uncaughtException')
+    process.on('uncaughtException', (error) => { uncaught.push(error) })
+    const pending = orch.runAgentDefinition(request(resolved, thread.id))
+    try {
+      await vi.waitFor(() => expect(defs.turns).toHaveLength(1))
+      const read = vi.spyOn(engine, 'getRun').mockImplementation(() => { throw new Error('disk I/O error') })
+      await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1))
+      read.mockRestore()
+    } finally {
+      release()
+      process.removeAllListeners('uncaughtException')
+      for (const listener of previous) process.on('uncaughtException', listener)
+    }
+    expect((await pending).status).toBe('completed')
+    expect(uncaught).toEqual([])
+  })
+
   it('a run that ends while its approval is pending runs nothing after the approval, and reports no answer', async () => {
     // The runtime's gate checks the run is still active after the approval, as Pi's does.
     const stored = publish('mousse', `pi:${PROVIDER}`, (settings) => { settings.approval.policy = 'always' })
