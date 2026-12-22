@@ -1,4 +1,4 @@
-import { constants, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { isId } from '../../../shared/net/ids'
 import {
@@ -15,7 +15,7 @@ import {
   type BotDeviceAccess,
   type StoredBotDeviceAccess
 } from '../../../shared/bots/personal/deviceAccess'
-import { atomicWriteJsonSync } from '../../data/AtomicFs'
+import { atomicWriteJsonSync, fsyncDirectorySync } from '../../data/AtomicFs'
 
 /**
  * Which devices reach each personal bot (`BotDeviceAccess`), kept on the bot's home computer in
@@ -33,7 +33,7 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
  *   read; a file at version 2 is never snapshotted again.
  * - A file or an entry that can't be read (not JSON, a version this build does not know, a value it does not know): this
  *   computer alone for the bots it covers. A file that can't be read at all covers every bot, and the first change after
- *   it (the snapshot too) keeps a copy beside it (`device-access.json.corrupt-<time>`) and writes version 2 over it, so
+ *   it (the snapshot too) keeps it beside (`device-access.json.corrupt-<time>`) and writes version 2 over it, so
  *   the other bots stay there until the owner picks for them. It stays in place until then: a write that fails, or a stop
  *   before it, leaves a file that can't be read, never no file. No file beside such a copy counts as one too.
  *
@@ -227,8 +227,8 @@ export class BotDeviceAccessStore {
 
   /**
    * Saves the bot's choice (validated), over what is stored; every other bot keeps its own. `listed`: the devices whoever
-   * picked it could see. A device left out of every device that was not among them (its list can't be read now, or its
-   * networking is off) stays left out: a choice that does not name it says nothing of it.
+   * picked it was shown; without it, all of them. A device the stored choice names that was not among them keeps its word
+   * in a choice of the same kind (left out of every device, or picked): one that does not name it says nothing of it.
    */
   set(botId: string, access: BotDeviceAccess, listed?: ReadonlySet<string>): void {
     const problem = botDeviceAccessProblem(access)
@@ -242,8 +242,8 @@ export class BotDeviceAccessStore {
     const bots: Record<string, StoredBotDeviceAccess> = {}
     for (const [id, entry] of state.bots) bots[id] = copyOf(entry.access)
     const before = state.bots.get(botId)?.access
-    const unseen = listed && access.mode === 'every_device' && before?.mode === 'every_device'
-      ? (before.except ?? []).filter((key) => !this.nodesOf([key], true).some((node) => listed.has(node)))
+    const unseen = listed && before?.mode === access.mode
+      ? namedIn(before).filter((key) => !this.nodesOf([key], true).some((node) => listed.has(node)))
       : []
     const next = withDevicesNamed(this.toKeys(access), (keys) => [...new Set([...keys, ...unseen])])
     const tooMany = storedProblem(next)
@@ -343,9 +343,9 @@ export class BotDeviceAccessStore {
     return { version: 1, bots, ...(state.missing.mode !== 'all' ? { missing: 'this_computer' as const } : {}) }
   }
 
-  private write(file: StoredFile): void {
+  private write(file: StoredFile, put: () => void = () => atomicWriteJsonSync(this.path, file)): void {
     mkdirSync(this.folder, { recursive: true })
-    atomicWriteJsonSync(this.path, file)
+    put()
     this.state = undefined
     this.read()
     for (const listener of [...this.listeners]) {
@@ -358,29 +358,47 @@ export class BotDeviceAccessStore {
   }
 
   /**
-   * Writes `file` over one that can't be read, keeping a copy of that one. It is replaced in the one step of the write, so
-   * a failure or a stop at any point leaves it, or the new file, in place: never no file, which would read as a profile
-   * from before the lists and share every bot.
+   * Writes `file` over one that can't be read, which stays beside it under a second name. The new one is on the disk
+   * before the old one leaves its place, and takes it in one step, so a failure or a stop at any point leaves one of
+   * them there: never no file, which would read as a profile from before the lists and share every bot.
    */
   private replaceBroken(file: StoredFile): void {
     const aside = `${this.path}.corrupt-${this.now()}`
-    let copied = false
     try {
-      copyFileSync(this.path, aside, constants.COPYFILE_EXCL)
-      copied = true
+      linkSync(this.path, aside)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code
-      // One this account may not read can only be moved; `read` takes no file beside a moved one as unreadable too.
-      if (code === 'EACCES' || code === 'EPERM') renameSync(this.path, aside)
-      else if (code !== 'ENOENT') throw error
+      if (code === 'ENOENT') return this.write(file)
+      if (code === 'EEXIST') throw error
+      // A disk without second names, or a file of another account: it can only be moved.
+      return this.write(file, () => this.swapBroken(file, aside))
     }
     try {
       this.write(file)
     } catch (error) {
-      // Still in its place: tried again later, it is copied then.
-      if (copied) rmSync(aside, { force: true })
+      // Still in its place: kept beside when it is tried again.
+      rmSync(aside, { force: true })
       throw error
     }
+  }
+
+  /** `replaceBroken` by two moves, with the new file written first; a stop between them reads as unreadable too (`read`). */
+  private swapBroken(file: StoredFile, aside: string): void {
+    const next = `${this.path}.next`
+    atomicWriteJsonSync(next, file)
+    try {
+      renameSync(this.path, aside)
+      try {
+        renameSync(next, this.path)
+      } catch (error) {
+        renameSync(aside, this.path)
+        throw error
+      }
+    } catch (error) {
+      rmSync(next, { force: true })
+      throw error
+    }
+    fsyncDirectorySync(this.folder)
   }
 
   /** Whether a file that could not be read was put aside here; also when that can't be told. */

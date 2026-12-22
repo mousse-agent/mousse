@@ -47,7 +47,7 @@ export interface BotReachPort {
   everyone(botId: string): boolean
   /**
    * Which bots `reader` may not see named (with no reader, what a stream every device may read may not name), or
-   * undefined when none is held back, so a large result needs no looking at.
+   * undefined when none is held back, so a large result needs no looking at. For one result made now, never kept.
    */
   hiddenFor(reader?: string): ((botId: string) => boolean) | undefined
   /**

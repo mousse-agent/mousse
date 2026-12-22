@@ -365,6 +365,27 @@ describe('a removal on the other computers', () => {
   })
 })
 
+describe('a device whose own side ended the pairing', () => {
+  const ended = [{ node: 'n9', name: 'Laptop', at: 1, why: 'removed_there' as const }]
+
+  it('is said once, with a way to pair again, until it is read', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' })], ended })
+    await page()
+    expect(text()).toContain('Laptop removed this computer')
+    await click(button('OK'))
+    expect(d.called('netEngine.ended.dismiss')).toEqual([{ node: 'n9' }])
+    await click(button('Pair again'))
+    expect(text()).toContain('Add a device')
+  })
+
+  it('is said over Add a device when it was the only one, with no button that opens what is open', async () => {
+    daemon({ ended })
+    await page()
+    expect(text()).toContain('Laptop removed this computer')
+    expect(button('Pair again')).toBeUndefined()
+  })
+})
+
 describe('a request that failed', () => {
   it('says why in the daemon’s words and leaves the page as it was', async () => {
     const d = daemon(
