@@ -445,7 +445,7 @@ export interface NetEngineDevice {
  * helper enforces them: a connection that arrives another way is refused (`route_not_allowed`).
  */
 export interface NetEngineInbound {
-  /** Its grant's ways, in `GRANT_WAYS` order; never empty. Undefined until the helper has listed them. */
+  /** Its grant's ways, in `GRANT_WAYS` order; empty once its last one was turned off. Undefined until the helper has listed them. */
   ways?: GrantWay[]
   /** The way of the connection it dialled to this computer, while one is up. */
   route?: GrantWay
