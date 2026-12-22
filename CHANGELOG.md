@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
 - A bot's cards and any applet can now show pictures from the web.
 - Applets in a side chat now load and work there, and asking for a fix writes in that side chat.
+- Opening or reviewing a side chat's changes now shows them beside the main thread, instead of nothing or the side chat in its place.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
