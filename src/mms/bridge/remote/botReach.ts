@@ -16,6 +16,9 @@ export function accountDevices(
   return accountDelegations(identity)?.map((node) => node.subject)
 }
 
+/** The last roster checked for each identity: the same signed words need no second check, and any others get one. */
+const checkedRosters = new WeakMap<object, { of: string; devices: NodeDelegation[] }>()
+
 function accountDelegations(
   identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>
 ): NodeDelegation[] | undefined {
@@ -24,6 +27,9 @@ function accountDelegations(
     const root = self && identity.pinnedRootKey(self.user)
     const signed = self && identity.roster(self.user)
     if (!self || !root || !signed) return undefined
+    const of = JSON.stringify([self.node, root, signed])
+    const checked = checkedRosters.get(identity)
+    if (checked?.of === of) return checked.devices
     const roster = identity.verifySigned<Roster>(signed, root)
     const current = new Map<NodeId, NodeDelegation>()
     for (const row of roster.nodes) {
@@ -31,9 +37,11 @@ function accountDelegations(
       const old = current.get(node.subject)
       if (!old || node.keyEpoch > old.keyEpoch || (node.keyEpoch === old.keyEpoch && node.issuedAt > old.issuedAt)) current.set(node.subject, node)
     }
-    return [...current.values()].filter(
+    const devices = [...current.values()].filter(
       (node) => node.subject !== self.node && !roster.revoked.some((row) => row.subject === node.subject && row.throughKeyEpoch >= node.keyEpoch)
     )
+    checkedRosters.set(identity, { of, devices })
+    return devices
   } catch {
     return undefined
   }
@@ -62,7 +70,8 @@ export function botTurnLimit(gate: {
 /**
  * The one test of which device reaches which bot here. `access` is the bot's Devices choice (About), `level` the
  * device's bot level (Settings, Devices), `devices` the account's other devices that may read this computer's
- * streams (not blocked here). The device list is read again after any of `changes` fires.
+ * streams (not blocked here). The devices are read at every question and never kept for the next one: a list that can no
+ * longer be read lets no device in on what it said before, whether or not anything fired. `changes` only tells the listeners to ask again.
  */
 export function createBotReach(options: {
   access(botId: string): StoredBotDeviceAccess
@@ -85,25 +94,13 @@ export function createBotReach(options: {
   close(): void
 } {
   const listeners = new Set<() => void>()
-  let devices: readonly string[] | undefined | null = null
-  let owned: { devices: ReadonlySet<string>; complete: boolean } | undefined
-  const current = (): readonly string[] | undefined => {
-    if (devices === null) devices = options.devices()
-    return devices
-  }
-  /**
-   * Whether `node` is one of the owner's devices; undefined when that can't be told now. One not in the list kept is
-   * looked for in a new one: it may just have joined.
-   */
-  const member = (node: string): boolean | undefined => {
-    if (owned?.devices.has(node)) return true
-    const { devices: all, complete } = options.owned()
-    owned = { devices: new Set(all), complete }
-    return owned.devices.has(node) || (complete ? false : undefined)
+  type Owned = ReturnType<typeof options.owned>
+  /** Whether `node` is one of the owner's devices; undefined when that can't be told now. */
+  const member = (node: string, owned: () => Owned = options.owned): boolean | undefined => {
+    const { devices, complete } = owned()
+    return devices.includes(node) || (complete ? false : undefined)
   }
   const changed = (): void => {
-    devices = null
-    owned = undefined
     for (const listener of [...listeners]) {
       try {
         listener()
@@ -129,11 +126,11 @@ export function createBotReach(options: {
       return { mode: 'this_computer' }
     }
   }
-  const canReach = (botId: string, node: string): boolean => {
+  const canReach = (botId: string, node: string, owned?: () => Owned): boolean => {
     if (!deviceOn(node)) return false
     const choice = access(botId)
     // No list names the device for a bot on every device, so it must be known here to be one of the owner's.
-    return botDeviceAllowed(choice, node) && (choice.mode !== 'every_device' || member(node) === true)
+    return botDeviceAllowed(choice, node) && (choice.mode !== 'every_device' || member(node, owned) === true)
   }
   const lost = (botId: string, node: string): boolean => {
     if (canReach(botId, node)) return false
@@ -141,8 +138,18 @@ export function createBotReach(options: {
     return !(deviceOn(node) && botDeviceAllowed(choice, node) && choice.mode === 'every_device' && member(node) === undefined)
   }
   const everyone = (botId: string): boolean => {
-    const all = current()
-    return all !== undefined && all.every((node) => canReach(botId, node))
+    const all = options.devices()
+    const owned = options.owned()
+    return all !== undefined && all.every((node) => canReach(botId, node, () => owned))
+  }
+  /** `hides` for one question about many bots (a list being made): each bot is looked at once. */
+  const once = (hides: (botId: string) => boolean): ((botId: string) => boolean) => {
+    const answers = new Map<string, boolean>()
+    return (botId) => {
+      let answer = answers.get(botId)
+      if (answer === undefined) answers.set(botId, (answer = hides(botId)))
+      return answer
+    }
   }
   /** Whether no stored choice holds a bot from `node` (from every device, without one): then nothing needs looking at. */
   const noneHeld = (node?: string): boolean => {
@@ -159,18 +166,18 @@ export function createBotReach(options: {
     return allows(choices.others) && choices.bots.every(allows)
   }
   return {
-    canReach,
+    canReach: (botId, node) => canReach(botId, node),
     lost,
     level,
     everyone,
     hiddenFor: (reader) => {
       if (reader !== undefined) {
         if (!deviceOn(reader)) return () => true
-        return noneHeld(reader) && member(reader) ? undefined : (botId) => !canReach(botId, reader)
+        return noneHeld(reader) && member(reader) ? undefined : once((botId) => !canReach(botId, reader))
       }
-      const all = current()
+      const all = options.devices()
       if (all === undefined) return () => true
-      return noneHeld() && all.every(deviceOn) ? undefined : (botId) => !everyone(botId)
+      return noneHeld() && all.every(deviceOn) ? undefined : once((botId) => !everyone(botId))
     },
     onChange: (listener) => {
       listeners.add(listener)

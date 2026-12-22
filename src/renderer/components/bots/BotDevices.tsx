@@ -111,7 +111,7 @@ export function BotDevicesRow({ botId, name, reach, home }: { botId: string; nam
     setError(null)
     setView({ ...view, access })
     try {
-      setView(await client.setDevices(botId, access))
+      setView(await client.setDevices(botId, access, { listed: view.devices.map((device) => device.node) }))
     } catch (cause) {
       setView(before)
       setError(errorText(cause))

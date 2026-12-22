@@ -240,6 +240,12 @@ describe('access under a Plus account grant', () => {
     port.saveLevel(phone.endpoint, { ...accessPreset('full').fields }, true)
     const reserved = peers.reserved(accountReservation(phone.endpoint))!
     policy.set(blocked === 'pairing' ? node : reserved, { ...custom, blocked: true })
+    if (blocked === 'account') {
+      // The owner picked bots for the pairing that is not blocked: the blocked one's level comes whole all the same.
+      peers.update(node, { deviceKind: 'phone' })
+      owner.mms.netEngine.botsPickedFor(node)
+      expect(policy.get(node).bots).toBe('use')
+    }
     owner.fake!.emit({ ev: 'account' })
     await eventually(() => expect(rowFor(owner, phone)!.grant).toBe(blocked === 'pairing' ? '9311' : '9312'))
     expect(rowFor(owner, phone)!.localId).toBe(node)

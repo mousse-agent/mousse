@@ -718,6 +718,8 @@ export class BotRouter implements BotRouterPort {
       if (owner.offers !== false) throw new DomainRpcError('invalid_params', 'offers is false: Make private closes them.')
       if ((await this.sendVersion(node, method)) < 2) delete owner.offers
     }
+    // The devices the window was shown, to a computer from before the word (version 3).
+    if (method === 'bots.devices.set' && owner.listed !== undefined && (await this.sendVersion(node, method)) < 3) delete owner.listed
     // Who reaches the bot changes from here (Make private among them): its chat's grant ends first, whatever that answers.
     if (method === 'bots.devices.set' && ref) this.grants.end(node, ref.id, 'private')
     const write = row.remote.mutating

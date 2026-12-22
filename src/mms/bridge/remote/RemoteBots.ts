@@ -42,7 +42,7 @@ import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { isReaction } from '../../bots/registerMethods'
 import type { BotReachPort } from '../../protocol/botReachPort'
-import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, accessWithDevice, botDeviceAccessProblem, botDeviceAllowed, copyOfAccess, devicesNamed, type BotDeviceAccess, type BotDevicesRefusal, type BotDeviceChoice, type BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
+import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, accessWithDevice, botDeviceAccessProblem, devicesShown, listedDevicesProblem, botDeviceAllowed, copyOfAccess, devicesNamed, type BotDeviceAccess, type BotDevicesRefusal, type BotDeviceChoice, type BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
@@ -593,7 +593,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(p.pick === null || imagePickOf(p.pick))
       break
     case 'bots.devices.set':
-      ok(botDeviceAccessProblem(p.access) === undefined)
+      ok(botDeviceAccessProblem(p.access) === undefined && listedDevicesProblem(p.listed) === undefined)
       // Make private from that device (version 2): offered messages close too. A device never opens them here.
       if (p.offers !== undefined) ok(p.offers === false)
       break
@@ -2085,12 +2085,15 @@ export function remoteBotMethods(options: {
     method(
       'bots.devices.set',
       async (p, _port, context) => {
-        // Checked before the call was taken (`checkChosen`): saved as it is. Make private from that device closes the
-        // bot to offered messages first (`offers: false`), so it never shows private here while it still takes them.
+        // Checked before the call was taken (`checkChosen`): saved as it is, with nothing waited for since the gate let
+        // this run in (`method`), so a device blocked or turned down meanwhile saves nothing. Make private from that
+        // device closes the bot to offered messages first (`offers: false`), so it never shows private here while it
+        // still takes them. The device itself always reaches the bot, so it counts as shown.
         const source = devicesOf()
+        const access = keepingCaller(p.access as BotDeviceAccess, context.caller.node)
         if (p.offers === false) source.offers?.set(botId(p), false)
-        const listed = await source.devices(context.caller.node).catch(() => undefined)
-        source.store.set(botId(p), keepingCaller(p.access as BotDeviceAccess, context.caller.node), new Set([context.caller.node, ...(listed ?? []).map((device) => device.node)]))
+        const shown = devicesShown(access, p.listed as string[] | undefined)
+        source.store.set(botId(p), access, shown && new Set([...shown, context.caller.node]))
         source.changed?.(botId(p))
         return devicesView(botId(p), context.caller.node)
       },

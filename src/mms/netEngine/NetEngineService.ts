@@ -2157,14 +2157,33 @@ export class NetEngineService implements EngineDirectoryPort {
     if (row?.deviceKind === 'phone' && !row.botsPicked) peers!.update(node, { botsPicked: true })
   }
 
+  /**
+   * The pairings as stored, the engine on or off: which device a pairing is with, and that it is paired, does not change
+   * with the switch. Undefined while networking's storage is not open; it is never opened for this.
+   */
+  private storedPairings(): DeviceRegistry | undefined {
+    if (this.started) return this.started.peers
+    const db = this.options.net.openedRuntime?.()?.db
+    return db && this.registry(db)
+  }
+
   deviceKey(node: NodeId): string {
-    return this.started?.peers.deviceKey(node) ?? node
+    return this.storedPairings()?.deviceKey(node) ?? node
+  }
+
+  /** Every pairing that serves, or would with the engine on; undefined when that can't be read. */
+  paired(): NodeId[] | undefined {
+    try {
+      return this.storedPairings()?.all().filter((row) => isServingState(row.state)).map((row) => row.localId)
+    } catch {
+      return undefined
+    }
   }
 
   /** Every pairing with the device `key` names, a blocked one too, the newest first. */
   devicePairings(key: string): Array<{ node: NodeId; blocked: boolean }> {
-    const started = this.started
-    return (started?.peers.pairings(key) ?? []).map((node) => ({ node, blocked: started!.rt.policy.isBlocked(node) }))
+    const policy = (this.started?.rt ?? this.options.net.openedRuntime?.())?.policy
+    return (this.storedPairings()?.pairings(key) ?? []).map((node) => ({ node, blocked: policy!.isBlocked(node) }))
   }
 
   /** Whether `node` is a phone, as its account or its own hello says. */
@@ -2936,7 +2955,9 @@ export class NetEngineService implements EngineDirectoryPort {
             editor: saved.editor,
             maxPermissionMode: saved.maxPermissionMode,
             agentReach: saved.agentReach,
-            bots: current?.botsPicked ? rt.policy.saved(to).bots : saved.bots,
+            // Bots picked for the pairing stay as they are, unless the level it takes on is a blocked one's: that one's
+            // settings come whole, so the block's end gives back what the owner had set.
+            bots: current?.botsPicked && !saved.blocked ? rt.policy.saved(to).bots : saved.bots,
             // Blocked while it waited: the pairing it joins is, with those settings.
             ...(saved.blocked ? { blocked: true } : {})
           })
@@ -4038,12 +4059,10 @@ export class NetEngineService implements EngineDirectoryPort {
    * (`refs/threadRefs.ts`). Undefined while networking is off.
    */
   computers(): EngineComputers | undefined {
-    if (this.started) return new EngineComputers(this.started.peers)
     // Off: the pairings as stored, when networking's storage is open, so a reference still names its computer (each
     // offline). Storage is never opened for this.
-    const db = this.options.net.openedRuntime?.()?.db
-    if (!db) return undefined
-    return new EngineComputers(this.registry(db))
+    const stored = this.storedPairings()
+    return stored && new EngineComputers(stored)
   }
 
   private storedPeers?: { db: NetDatabase; peers: DeviceRegistry }

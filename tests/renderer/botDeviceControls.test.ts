@@ -68,6 +68,8 @@ describe('About → Devices', () => {
     await click(toggle('Tablet'))
     expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'chosen', nodes: ['nod_pocket', 'nod_tablet'] }])
     expect(ticks()).toEqual(['true', 'true'])
+    // Each save says which devices the page showed, so nothing of any other one changes.
+    expect(vi.mocked(fake.client.setDevices).mock.lastCall?.[2]).toEqual({ listed: ['nod_pocket', 'nod_tablet'] })
     await click(toggle('Pocket'))
     await click(toggle('Tablet'))
     expect(saves().at(-1)).toEqual(['setDevices', 'b1', { mode: 'this_computer' }])
