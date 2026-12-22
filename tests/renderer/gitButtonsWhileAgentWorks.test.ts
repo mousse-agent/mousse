@@ -13,9 +13,10 @@ import { ComposerNoticeProvider, ComposerNoticeSlot } from '../../src/renderer/c
 import { PendingChangesNotice } from '../../src/renderer/components/PendingChangesNotice'
 import { GitSectionView } from '../../src/renderer/components/sideCard/GitSection'
 import { ToastHost, dismissToast } from '../../src/renderer/components/ui/Toast'
+import { forgetFollowedFolders } from '../../src/renderer/lib/filesChanged'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { EMPTY_GIT_ENTRY, retainGitPath, useGitStatusStore, type GitStatusView } from '../../src/renderer/stores/gitStatusStore'
-import { AGENT_WORKING_MESSAGE, type GitStatusSnapshot } from '../../src/shared/types'
+import { AGENT_WORKING_MESSAGE, type FilesChangedEvent, type GitStatusSnapshot } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 Element.prototype.scrollIntoView ??= () => undefined
@@ -47,6 +48,7 @@ describe('Git buttons while an agent works in the folder', () => {
   afterEach(async () => {
     await act(async () => { root.unmount(); dismissToast() })
     document.body.innerHTML = ''
+    forgetFollowedFolders()
     vi.unstubAllGlobals()
   })
 
@@ -142,29 +144,34 @@ describe('Git buttons while an agent works in the folder', () => {
   })
 
   it('reads a shown folder again, for real, when an agent enters or leaves a folder and when the window is looked at again', async () => {
-    let changed!: () => void
-    const stop = vi.fn()
-    git.onSelectionChanged = vi.fn((heard: () => void) => { changed = heard; return stop })
+    let changed!: (event: FilesChangedEvent) => void
+    vi.stubGlobal('mousse', { ...window.mousse, fs: { follow: async () => undefined, onChanged: (heard: typeof changed) => { changed = heard; return () => undefined } } })
+    useAppStore.setState({ profileReady: true, warmView: null })
+    // A thread that works in the project's folder is followed too, so the service says it once for each.
+    const agentMoved = () => act(async () => { for (const at of [{ threadId: 't1', projectId: 'p1' }, { projectId: 'p1' }]) changed({ ...at, changed: ['git'] }) })
     const release = retainGitPath('/repo', scope)
     try {
-      await act(async () => changed())
+      await settle()
+      git.status!.mockClear()
+      await agentMoved()
       expect(git.status).toHaveBeenCalledTimes(1)
       // Read a moment ago: still read again, never answered from what was read then.
       await act(async () => window.dispatchEvent(new Event('focus')))
+      await settle()
       expect(git.status).toHaveBeenCalledTimes(2)
-      await act(async () => changed())
+      await agentMoved()
       expect(git.status).toHaveBeenCalledTimes(3)
     } finally { release() }
-    expect(stop).toHaveBeenCalledOnce()
+    await agentMoved()
+    expect(git.status).toHaveBeenCalledTimes(3)
   })
   /** The thread `t1` in the project folder, whose status says what `agentWorking` holds when it is read. */
   function thread() {
     let agentWorking = false
-    const heard = new Set<(event: object) => void>()
+    const heard = new Set<(event: FilesChangedEvent) => void>()
     Object.assign(git, {
       status: vi.fn(async () => status({ agentWorking, ahead: 0, changes: [{ path: 'a.txt', status: 'modified', staged: false }] })),
       heads: vi.fn(async () => ({ threads: { t1: {} }, projects: {} })),
-      onSelectionChanged: (listener: (event: object) => void) => { heard.add(listener); return () => heard.delete(listener) },
       changes: vi.fn(async () => ({
         files: [{ path: 'a.txt', status: 'modified', version: 'v1', included: 'yes', additions: 1, deletions: 1, hunks: [] }],
         selection: { state: 'all', token: 't' }, truncated: false
@@ -175,13 +182,14 @@ describe('Git buttons while an agent works in the folder', () => {
     })
     vi.stubGlobal('mousse', {
       git, app: { getActiveProjectPath: async () => '/repo' },
+      fs: { follow: async () => undefined, onChanged: (listener: (event: FilesChangedEvent) => void) => { heard.add(listener); return () => heard.delete(listener) } },
       review: { files: async () => ({ root: '/repo', range: { from: { kind: 'commit', sha: 'a' }, to: { kind: 'worktree' } }, truncated: false, mergeCommits: 0, files: [{ path: 'a.txt', status: 'modified', additions: 1, deletions: 1 }] }) },
       pullRequests: { get: () => new Promise(() => {}), detail: () => new Promise(() => {}) },
       workspace: { getStatus: async () => ({}), discardPendingChanges: vi.fn(async () => ({})) }
     })
     useGitStatusStore.setState({ entries: {} })
     useAppStore.setState({ profileReady: true, warmView: null, activeThreadId: 't1', messages: [{ id: 'm1', role: 'user', content: 'x' }] as never, threads: [{ id: 't1', projectId: 'p1', title: 'T' }] as never, projects: [{ id: 'p1', path: '/repo', name: 'repo' }] as never })
-    return { agent: (working: boolean) => act(async () => { agentWorking = working; heard.forEach((listener) => listener({})) }) }
+    return { agent: (working: boolean) => act(async () => { agentWorking = working; heard.forEach((listener) => listener({ projectId: 'p1', changed: ['git'] })) }) }
   }
   const settle = () => act(async () => new Promise<void>((resolve) => { setTimeout(resolve, 50) }))
   const key = (init: KeyboardEventInit) => act(async () => {

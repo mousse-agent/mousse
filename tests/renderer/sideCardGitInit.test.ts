@@ -4,18 +4,19 @@
  * being selected again. The section is mounted as the side card mounts it, with only the daemon stubbed.
  *
  * What happens to the folder of thread t1 (its own worktree) while it stays selected:
- * - the agent removes the repository, and its turn ends -> "Initialize Git" shows at once, the section open
+ * - the agent removes the repository -> "Initialize Git" shows at once, the section open
  * - Initialize Git is pressed -> the daemon is asked for the thread's own folder, and the normal Git view is back
- * - the agent brings the repository back itself, and its turn ends -> the normal Git view is back
+ * - the agent brings the repository back itself -> the normal Git view is back
  * - the folder is an empty folder (Git cannot remove a folder a program holds) -> the same "Initialize Git"
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GitSection } from '../../src/renderer/components/sideCard/GitSection'
+import { forgetFollowedFolders } from '../../src/renderer/lib/filesChanged'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useGitStatusStore } from '../../src/renderer/stores/gitStatusStore'
-import type { GitScope, GitStatusSnapshot, Thread, TurnState } from '../../src/shared/types'
+import type { FilesChangedEvent, GitScope, GitStatusSnapshot, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -36,16 +37,13 @@ let root: Root
 let folder: Folder
 let init: ReturnType<typeof vi.fn>
 let statusScopes: GitScope[]
+let filesChanged: (event: FilesChangedEvent) => void
 
 const flush = async () => { await act(async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)) }) }
-const phase = (value: TurnState['phase']) => act(() => {
-  useAppStore.setState((s) => ({ turnStates: { ...s.turnStates, t1: { threadId: 't1', turnId: 'u1', phase: value, updatedAt: new Date().toISOString() } } }))
-})
-/** A turn of the thread runs and ends, with `change` done to the folder while it ran. */
-const turnThat = async (change: () => void) => {
-  await phase('thinking')
-  change()
-  await phase('completed')
+/** Something changed the folder, and the service says so. */
+const folderIs = async (next: Folder) => {
+  folder = next
+  act(() => filesChanged({ threadId: 't1', changed: ['files', 'git'] }))
   await flush()
 }
 const initButton = () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Initialize Git') ?? null
@@ -53,6 +51,7 @@ const branchButton = () => host.querySelector('.side-card-git-branch')
 const toggle = () => host.querySelector('.side-card-section-toggle')
 
 beforeEach(async () => {
+  forgetFollowedFolders()
   folder = 'repository'
   statusScopes = []
   init = vi.fn(async () => { folder = 'repository'; return { status: repository } })
@@ -66,6 +65,7 @@ beforeEach(async () => {
       diffStats: async () => ({ additions: 0, deletions: 0, filesChanged: 0 }),
       init
     },
+    fs: { onChanged: (listener: typeof filesChanged) => { filesChanged = listener; return () => undefined } },
     pullRequests: { get: async () => ({ state: 'none' }) }
   }
   useGitStatusStore.setState({ entries: {} })
@@ -87,7 +87,7 @@ afterEach(() => {
 
 describe('the side card Git section, as the thread\'s repository goes and comes back', () => {
   it.each<[Folder, string]>([['gone', 'Folder not found'], ['empty', 'Not a repository']])('offers Initialize Git at once when the folder is %s, and starting Git there brings the normal view back', async (state, line) => {
-    await turnThat(() => { folder = state })
+    await folderIs(state)
     expect(branchButton()).toBeNull()
     expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
     expect(host.textContent).toContain(line)

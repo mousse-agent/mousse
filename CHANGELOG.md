@@ -8,10 +8,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - A message you queued on another computer's thread no longer stays "Queued" after it was sent or removed there, and messages now show in the order you sent them.
 - A reply running on another computer now shows live, without falling behind and starting over.
+- On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
 - A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
+- An agent that waits for news about a pull request is now woken when Mousse stops watching it, for example because it can no longer be read. Before, it kept waiting and nothing told it.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
 - A save can no longer leave a file half written, and a file that is not UTF-8 text now opens read-only instead of being damaged by an edit.
+- Bots can now lay out a card their own way, with pictures, tables and charts.
 - Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
 - A bot's cards and any applet can now show pictures from the web.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
@@ -24,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A terminal you open on another computer now keeps running while you are away from it.
 - Files you edit before you send a message now always stay as you left them when you undo that message.
 - Mousse no longer opens a profile last used with a version older than 0.1.4. It tells you so and leaves the data as it is. Open the profile once with Mousse 0.3.0 first, then with this version.
+- The file list, open files, Changes, the branch name and file search now follow every change right away, also one made in a terminal or another editor.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Settings > Devices is new. It shows this computer and one device side by side: what each may do on the other, and every way they connect, which you add, turn off or test in one place.
@@ -43,6 +47,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The sidebar's Working list opens faster when you point at it, even while the mouse is still moving.
 - Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
 - Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
+- A link to a thread on another of your computers now shows as that thread's name while you write, not as a long address.
 - With Group by status on, the open thread now leaves Working as soon as its work ends.
 - A message you send while the agent works now goes in before it starts more tools, on every provider, and the button that skips the wait is now called Send now.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
