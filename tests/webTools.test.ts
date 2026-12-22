@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Agent, fetch as undiciFetch } from 'undici'
@@ -61,6 +61,12 @@ describe('web pages are opened only at public addresses', () => {
     ['example.com', false]
   ])('%s: %s', (address, expected) => expect(isPublicAddress(address)).toBe(expected))
 
+  // Whatever proxy this computer is set to use is not part of these tests.
+  beforeEach(() => {
+    for (const name of ['NODE_USE_ENV_PROXY', 'NODE_OPTIONS', 'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) vi.stubEnv(name, '')
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
   /** A real local server, and names that lead where the test says. */
   async function page(answers: Record<string, string[]>, url: string) {
     const seen: string[] = []
@@ -115,7 +121,6 @@ describe('web pages are opened only at public addresses', () => {
       vi.stubEnv('NODE_USE_ENV_PROXY', '1')
       expect(await open()).toEqual({ text: 'through the proxy' })
     } finally {
-      vi.unstubAllEnvs()
       vi.unstubAllGlobals()
     }
   })
