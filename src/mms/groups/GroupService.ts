@@ -259,9 +259,13 @@ class Session {
     valid: (value: unknown) => value is T,
     guard?: GroupSendGuard
   ): Promise<{ result: T; events: PassNeeded[] }> {
-    const {
-      result: { capabilities }
-    } = await this.ready
+    let capabilities: GroupCapability[]
+    try {
+      capabilities = (await this.ready).result.capabilities
+    } catch (error) {
+      // Nothing else is written before the handshake is answered.
+      throw new Unsent((error as DomainRpcError).code)
+    }
     if (this.stopped) throw new Unsent('unavailable')
     // A GUI must not enter a channel that its client cannot read or send to.
     if (
@@ -304,11 +308,13 @@ class Session {
         events = seen
         refused = first.allows(value) ? undefined : new Unsent('withdrawn')
       },
+      // Taken back at the read counts for the request too, whatever is said by then.
       reject: (error) => {
         if (error instanceof Refused) refused = new Refused(error.code, error.events, true)
+        else if (error instanceof Unsent) refused = error
       }
     })
-    return this.exchange(op, input, valid, () => takenBack() ?? refused).then((reply) => ({
+    return this.exchange(op, input, valid, () => refused ?? takenBack()).then((reply) => ({
       ...reply,
       events: [...events, ...reply.events]
     }))
@@ -387,7 +393,7 @@ class Session {
   }
 
   private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>) {
-    if (this.next > 0xffffffff) {
+    if (this.stopped || this.next > 0xffffffff) {
       this.stop()
       settle.reject(new Unsent('unavailable'))
       return
@@ -580,9 +586,9 @@ export class GroupService {
     try {
       await wait
     } catch {
-      throw failure()
+      throw new Unsent('unavailable')
     }
-    if (this.disposed || signal?.aborted) throw failure()
+    if (this.disposed || signal?.aborted) throw new Unsent('unavailable')
   }
 
   /** Grows each time an account leaves, for a watch that is not yet with the client then. */
@@ -627,9 +633,9 @@ export class GroupService {
       try {
         child = this.start(this.home)
       } catch {
-        throw failure()
+        throw new Unsent('unavailable')
       }
-      if (!child) throw failure()
+      if (!child) throw new Unsent('unavailable')
       const session: Session = new Session(
         child,
         this.changed,
@@ -658,7 +664,7 @@ export class GroupService {
     requireChat = false,
     guard?: GroupSendGuard
   ): Promise<GroupCalls[M][1]> {
-    if (this.disposed || signal?.aborted) throw failure()
+    if (this.disposed || signal?.aborted) throw new Unsent('unavailable')
     if (!validInput(method, params) || (guard?.first && !validInput(guard.first.method, guard.first.input)))
       throw failure('invalid_params')
     const input = structuredClone(params)
