@@ -948,6 +948,31 @@ describe('a question in a Group', () => {
     expect(questions![0]!.quiet).toBeUndefined()
   })
 
+  it.each([['while no poll runs', false], ['while a poll runs', true]] as const)('has everything back, in memory too, when forgetting fails without a vault %s', async (_name, polling) => {
+    vault.answers = false
+    let full = false
+    const store = fileBridgeStore(dir, { rename: (from, to) => { if (full) throw new Error('disk full'); renameSync(from, to) } }, () => codec)
+    const text = (words: string) => ({ question: `Is ${words} right?`, choices: [{ label: 'Yes' }], other: true, asked: `about ${words}` })
+    const question = { questionId: id('6'), key: 'k', mousseBotId: binding.mousseBotId, channelId: general, since: '1', at: '2', asker: ana, text: text('hunter2') }
+    const waits = { opId: 'group-reply-one', channelId: general, memberId: ana, mousseBotId: binding.mousseBotId, text: 'It is hunter2.', dispatched: false }
+    store.save(binding, { handled: [], pending: [waits], questions: [question], caughtUp: true, cursor: '9' })
+    const before = store.load(binding)
+    let go = () => {}
+    const held = new Promise<void>((ready) => { go = ready })
+    const forgetful = new GroupBotBridge({ call: async () => { throw new Error('offline') }, capabilities: async () => { await held; return [] } }, { mention: async () => ({}) }, store)
+    const poll = polling ? forgetful.poll(binding) : undefined
+    await new Promise((next) => setTimeout(next, 5))
+    full = true
+    expect(() => forgetful.forget(binding.mousseBotId, cut)).toThrow('disk full')
+    full = false
+    go()
+    await poll
+    expect(store.load(binding)).toEqual(before)
+    // And then it works.
+    forgetful.forget(binding.mousseBotId, cut)
+    expect(JSON.stringify(store.load(binding))).not.toContain('hunter2')
+  })
+
   it('leaves all else as it is when something is forgotten', async () => {
     await askColour()
     busy()
