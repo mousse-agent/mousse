@@ -227,11 +227,6 @@ export function turnAnswer(messages: SettleTurnMessage[]): { id: string; text: s
   return undefined;
 }
 
-/** The text of a turn's answer (`turnAnswer`). */
-export function turnAnswerText(messages: SettleTurnMessage[]): string {
-  return turnAnswer(messages)?.text ?? "";
-}
-
 /**
  * A finished turn as it reads once the work is done: its answer, the last reply row, comes last.
  * Activity after the answer moves above it. Reply rows before it (the agent's narration between

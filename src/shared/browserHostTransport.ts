@@ -22,7 +22,6 @@ export const BROWSER_HOST_METHODS = [
   'browser.host.respond',
   'browser.host.control'
 ] as const
-export type BrowserHostMethod = (typeof BROWSER_HOST_METHODS)[number]
 
 /** Maximum concurrent in-flight host requests per profile (matches connection_event pending cap). */
 export const BROWSER_HOST_MAX_PENDING_REQUESTS = 8
@@ -175,9 +174,6 @@ export interface BrowserHostDownloads {
   error?: string
   recent?: BrowserHostDownloadRecord[]
 }
-
-/** Backwards-compatible alias. */
-export type BrowserHostRefusedDownloads = BrowserHostDownloads
 
 export type BrowserHostListTabsParams = Record<string, never>
 

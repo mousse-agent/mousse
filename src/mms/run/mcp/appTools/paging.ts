@@ -10,12 +10,6 @@ import type { ToolOutcome } from './types'
  * presents it, with only the rows that thread may read, so a cursor grants nothing.
  */
 
-/** The call that reads on in cut text: the same tool, with these arguments. */
-export interface ReadMore {
-  tool: string
-  args: Record<string, unknown>
-}
-
 const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8')
 
 /**

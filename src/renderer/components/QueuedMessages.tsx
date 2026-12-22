@@ -16,7 +16,7 @@ import { formatMessageTime } from '../chat/components/agent-elements/utils/messa
 import { isSteerKey, markSteerKey, STEER_BINDING, steerKeyRecently } from '../lib/steerKey'
 import '../styles/queued-messages.css'
 
-export { canEditQueued, queuedContentWithText, splitQueuedContent } from '../lib/queuedContent'
+export { queuedContentWithText, splitQueuedContent } from '../lib/queuedContent'
 
 
 /** Send now on the first message a compaction holds: it stops the compaction and sends with the full history. */

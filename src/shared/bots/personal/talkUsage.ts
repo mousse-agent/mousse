@@ -1,7 +1,7 @@
 import type { ProviderUsage } from '../../providerAuth'
 import { accountActive, orderUsageWindows, remainingNow, summarizeAccounts } from '../../usageLimits'
 import type { BotModelPick, BotModelSlots } from './definition'
-import { isPinned, pickSourceOf } from './modelSlots'
+import { isPinned } from './modelSlots'
 
 /**
  * What a bot header's model button rings: how much is left of the usage of the provider the bot talks on. On the bot's
@@ -72,11 +72,9 @@ export function nextReading(previous: ProviderUsage | undefined, next: ProviderU
   return next.status === 'error' && !next.accounts?.length && previous && previous.status !== 'error' ? previous : next
 }
 
-/** The pick the bot talks on: Talk's, else the row Talk runs on. */
+/** The pick the bot talks on, on an entry; null while Mousse chooses. */
 export function talkPickOf(slots: BotModelSlots): BotModelPick | null {
-  if (isPinned(slots.talk)) return slots.talk
-  const source = pickSourceOf(slots, 'talk')
-  return source && source !== 'talk' ? slots[source] : null
+  return isPinned(slots.talk) ? slots.talk : null
 }
 
 /**

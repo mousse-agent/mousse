@@ -8,7 +8,7 @@
     },
     {
       "name": "Windows console-window probe runs the bundled launchers under Electron",
-      "when": ["tests/fixtures/consoleWindowParent.ts", "tests/fixtures/consoleWindowProbe.cjs", "src/mms/git/gitSpawn.ts", "src/mms/git/windowsGitProcess.ts", "src/mms/harness/windowsJobProcess.ts"],
+      "when": ["tests/fixtures/consoleWindowParent.ts", "tests/fixtures/consoleWindowProbe.cjs", "src/mms/git/gitSpawn.ts", "src/mms/git/windowsGitProcess.ts"],
       "run": ["tests/windowsNoConsoleWindow.test.ts"]
     },
     {

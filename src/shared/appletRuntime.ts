@@ -1,4 +1,4 @@
-import type { AppletBundle, AppletReference } from './applets'
+import type { AppletBundle } from './applets'
 import type { AppletAppearance } from './appletAppearance'
 
 /** The smallest height an inline applet takes, so an empty or failed page still has a visible row. */
@@ -43,4 +43,3 @@ export interface AppletApi {
   export(input: AppletIdentity & {format:'html'|'source'|'png';runtimeId?:string;appearance?:AppletAppearance}): Promise<{cancelled:boolean}>
   onEvent(callback:(event:AppletUiEvent)=>void):()=>void
 }
-export type { AppletReference }

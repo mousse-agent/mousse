@@ -137,17 +137,6 @@ export function agentWorkflowCurrentPhase(phases: readonly AgentWorkflowPhaseVie
   return (running ?? [...phases].reverse().find((phase) => phase.state !== 'waiting'))?.name
 }
 
-/** "3 running · 24 done · 1 failed": the closed pill's and the card's count line; `running: false` leaves the running count out. */
-export function agentWorkflowCountLine(counts: AgentWorkflowCounts, options: { running?: boolean } = {}): string {
-  const parts = [
-    options.running !== false ? `${counts.running} running` : '',
-    `${counts.done} done`,
-    counts.failed ? `${counts.failed} failed` : '',
-    counts.stopped ? `${counts.stopped} stopped` : ''
-  ].filter(Boolean)
-  return parts.join(' · ')
-}
-
 /** One agent's log, as the window reads it (`window.mousse.agentWorkflows.agentLog`) for the agent's page. */
 export interface AgentWorkflowAgentLog {
   /** The task the script computed for the agent, without the runtime's frame around it. */

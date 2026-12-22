@@ -33,10 +33,6 @@ export function sourceLabel(source: string): string {
   return SOURCE_LABELS[source.split('-')[0]] ?? source
 }
 
-export function scopeLabel(scope: string, projectName?: string): string {
-  return scope === 'project' ? `Project${projectName ? ` · ${projectName}` : ''}` : 'Profile'
-}
-
 export function snapshotItems(snapshot: IntegrationPlatformSnapshot | null) {
   return { skills: snapshot?.skills.skills ?? [], servers: snapshot?.mcp.servers ?? [] }
 }
@@ -130,8 +126,4 @@ export function parseMap(value: string): Record<string, string> {
     if (item === '[redacted]') throw new Error('Enter a replacement value; masked secrets cannot be saved.')
   }
   return Object.fromEntries(entries) as Record<string, string>
-}
-
-export function formatMap(value: Record<string, string> | undefined): string {
-  return value ? JSON.stringify(value, null, 2) : '{}'
 }

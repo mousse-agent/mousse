@@ -7,7 +7,6 @@ import {
   clearPendingQueue,
   completeClaim,
   demoteSteerItems,
-  drainNextNormal,
   editQueuedMessage,
   dropSteerItems,
   enqueueMessage,
@@ -112,7 +111,7 @@ describe('ThreadMessageQueue domain', () => {
     expect(listPendingQueue(removed.items).map((i) => i.content)).toEqual(['c', 'b'])
   })
 
-  it('promotes to steer and drains only normal items', () => {
+  it('promotes to steer, and dropping the steer leaves the normal items', () => {
     let items = enqueueMessage([], { threadId: 't1', content: 'normal-1' }).items
     items = enqueueMessage(items, { threadId: 't1', content: 'normal-2' }).items
     const firstId = listPendingQueue(items)[0].id
@@ -120,9 +119,7 @@ describe('ThreadMessageQueue domain', () => {
     items = promoted.items
     expect(promoted.item.intent).toBe('steer')
     items = dropSteerItems(items, [firstId])
-    const drained = drainNextNormal(items)
-    expect(drained.next?.content).toBe('normal-2')
-    expect(drainNextNormal(drained.items).next).toBeNull()
+    expect(listPendingQueue(items).map((item) => item.content)).toEqual(['normal-2'])
   })
 
   it('drops only the named steer items: an empty list drops none', () => {
@@ -140,7 +137,7 @@ describe('ThreadMessageQueue domain', () => {
     items = promoteQueuedMessageToSteer(items, items[0].id).items
     const recovered = demoteSteerItems(items)
     expect(recovered[0]).toMatchObject({ intent: 'normal', state: 'pending' })
-    expect(drainNextNormal(recovered).next?.content).toBe('late guidance')
+    expect(listPendingQueue(recovered)[0]?.content).toBe('late guidance')
   })
 
   it('claims, releases, and completes while preserving FIFO order', () => {
@@ -261,19 +258,6 @@ describe('ThreadMessageQueue domain', () => {
 
     // Unchecked (no ownerToken) still works for recovery paths.
     expect(releaseClaim(malformed, claimed.claimed!.id).released?.state).toBe('pending')
-  })
-
-  it('drainNextNormal preserves claimed items when there is no next pending', () => {
-    let items = enqueueMessage([], { threadId: 't1', content: 'held' }).items
-    items = claimNextNormal(items, {
-      ownerPid: process.pid,
-      ownerToken: 't'
-    }).items
-    const drained = drainNextNormal(items)
-    expect(drained.next).toBeNull()
-    expect(drained.items).toHaveLength(1)
-    expect(drained.items[0].state).toBe('claimed')
-    expect(drained.items[0].content).toBe('held')
   })
 
   it('never silently demotes recognized claimed state during normalization', () => {

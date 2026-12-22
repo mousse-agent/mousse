@@ -1,6 +1,6 @@
 /**
  * Bot Phase 1 §5.5, §5.6, §5.10: the bot's own app tools. They act on the bot the engine says the
- * thread belongs to, never on arguments; schedules are checked and labelled; depth and model
+ * thread belongs to, never on arguments; schedules are checked and labelled; model
  * changes go through `BotToolHost.setModel`; only the owner's chat changes the bot for good.
  */
 import { describe, expect, it } from 'vitest'
@@ -26,7 +26,7 @@ const CHOICES: BotModelOption[] = [
 ]
 const ON_SUB = { instanceId: 'claude', model: 'claude-opus-4-6', credential: 'subscription' }
 const ON_KEY = { instanceId: 'pi:key', model: 'claude-opus-4-6', credential: 'api_key' }
-const ROWS_ON_SUB: BotModelSlots = { talk: ON_SUB, light: ON_SUB, medium: ON_SUB, hard: ON_SUB } as BotModelSlots
+const ROWS_ON_SUB: BotModelSlots = { talk: ON_SUB, work: ON_SUB } as BotModelSlots
 
 function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: boolean; rows?: BotModelSlots; choices?: BotModelOption[]; work?: Partial<BotToolHost['work']>; cards?: boolean; profile?: BotProfileFacts } = {}) {
   const schedules: Array<{ scheduleId: string; when: BotSchedule['when']; prompt: string; label: string; from?: string }> = []
@@ -34,7 +34,7 @@ function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: b
   const watched: Array<{ from: string; input: Parameters<NonNullable<BotToolHost['watchers']>['start']>[2] }> = []
   const profiles: Array<{ name?: string; description?: string; look?: Record<string, string> }> = []
   const models: Array<{ scope: 'now' | 'always'; choice: BotModelChange }> = []
-  const works: Array<{ title: string; brief: string; key: string; level?: string }> = []
+  const works: Array<{ title: string; brief: string; key: string }> = []
   const host = {
     // The owner's message the chat turn holds.
     ownerWords: () => options.owner ?? 'Please use Opus 4.6 from now on',
@@ -132,14 +132,7 @@ describe('schedule tools', () => {
   })
 })
 
-describe('set_depth and use_model', () => {
-  it('a run may change its depth for now only', async () => {
-    const bots = fakeBots('run')
-    expect((await bots.call('set_depth', { depth: 'deep', scope: 'now' })).value).toMatchObject({ ok: true })
-    expect(await bots.call('set_depth', { depth: 'deep', scope: 'always' })).toMatchObject({ isError: true })
-    expect(bots.models).toEqual([{ scope: 'now', choice: { depth: 'deep' } }])
-  })
-
+describe('use_model', () => {
   it('a run picks its own model for the rest of the run, among the offered ones; the rows for good stay the owner\'s', async () => {
     const bots = fakeBots('run')
     expect((await bots.call('use_model', { model: 'GPT-5 mini', scope: 'now' })).value).toEqual({ ok: true, scope: 'now' })
@@ -153,17 +146,17 @@ describe('set_depth and use_model', () => {
     expect(bots.models).toHaveLength(2)
   })
 
-  it('use_model with two entries offering the model: a row on neither of them is refused, never moved to the paid key', async () => {
+  it('use_model with two entries offering the model: a bot on neither of them is refused, never moved to the paid key', async () => {
     const elsewhere = { instanceId: 'pi:openai', model: 'gpt-5' } as BotModelSlots['talk']
-    const bots = fakeBots('chat', { rows: { talk: elsewhere, light: ON_KEY, medium: ON_KEY, hard: ON_KEY } as BotModelSlots })
+    const bots = fakeBots('chat', { rows: { talk: elsewhere, work: ON_KEY } as BotModelSlots })
     expect((await bots.call('use_model', { model: 'Opus 4.6', scope: 'always' })).value).toEqual({ ok: false, reason: USE_MODEL_REFUSED })
     // Work is on the API key already: it stays there.
     expect((await bots.call('use_model', { model: 'Opus 4.6', scope: 'always', for: 'work' })).value).toMatchObject({ ok: true })
-    expect(bots.models).toEqual([{ scope: 'always', choice: { slots: { light: ON_KEY, medium: ON_KEY, hard: ON_KEY } } }])
-    // On one entry only: every row goes there.
-    const one = fakeBots('chat', { owner: 'Use Haiku 4.5 for everything from now on', rows: { talk: elsewhere, light: elsewhere, medium: elsewhere, hard: elsewhere } as BotModelSlots })
+    expect(bots.models).toEqual([{ scope: 'always', choice: { pick: ON_KEY, rows: 'work' } }])
+    // On one entry only: it goes there.
+    const one = fakeBots('chat', { owner: 'Use Haiku 4.5 for everything from now on', rows: { talk: elsewhere, work: elsewhere } as BotModelSlots })
     expect((await one.call('use_model', { model: 'haiku', scope: 'always' })).value).toMatchObject({ ok: true })
-    expect(Object.values((one.models[0]!.choice as { slots: Record<string, { instanceId: string }> }).slots).map((pick) => pick.instanceId)).toEqual(['claude', 'claude', 'claude', 'claude'])
+    expect(one.models[0]!.choice).toMatchObject({ pick: { instanceId: 'claude' }, rows: 'all' })
   })
 
   it('use_model always needs the model\'s full name in the owner\'s own message; a family word, a number or a generic word never does (#673)', async () => {
@@ -184,7 +177,7 @@ describe('set_depth and use_model', () => {
     // A longer name the owner said is that model, not the shorter one inside it.
     const mini = fakeBots('chat', { owner: 'use GPT-5 mini from now on' })
     expect((await mini.call('use_model', { model: 'gpt-5 mini', scope: 'always', for: 'talk' })).value).toMatchObject({ ok: true })
-    expect(mini.models).toEqual([{ scope: 'always', choice: { slots: { talk: { instanceId: 'pi:openai', model: 'gpt-5-mini', credential: 'api_key' } } } }])
+    expect(mini.models).toEqual([{ scope: 'always', choice: { pick: { instanceId: 'pi:openai', model: 'gpt-5-mini', credential: 'api_key' }, rows: 'talk' } }])
   })
 
   it('use_model now needs the owner to name the model: a family word counts only when it names one model on Talk\'s entry (#673)', async () => {
@@ -195,12 +188,12 @@ describe('set_depth and use_model', () => {
     // No words for a model at all: refused, where before it needed none.
     expect((await fakeBots('chat', { owner: 'please think harder on this' }).call('use_model', { model: 'opus', scope: 'now' })).value).toEqual({ ok: false, reason: USE_MODEL_REFUSED })
     // A family word names two models on Talk's entry: refused.
-    const two = fakeBots('chat', { owner: 'use gpt for this', rows: { talk: { instanceId: 'pi:openai', model: 'gpt-5' }, light: ON_SUB, medium: ON_SUB, hard: ON_SUB } as BotModelSlots })
+    const two = fakeBots('chat', { owner: 'use gpt for this', rows: { talk: { instanceId: 'pi:openai', model: 'gpt-5' }, work: ON_SUB } as BotModelSlots })
     expect((await two.call('use_model', { model: 'gpt', scope: 'now' })).value).toEqual({ ok: false, reason: USE_MODEL_REFUSED })
   })
 })
 
-describe('work_start levels (#673)', () => {
+describe('work_start', () => {
   it('gives a piece of work its id as runId, and as workId for a bot that still calls work_note and work_stop by it', async () => {
     const bots = fakeBots('chat', { work: { list: () => SSD_SEARCH } })
     expect((await bots.call('work_start', { title: 'Research', brief: 'Compare three vacuums.' })).value).toMatchObject({ runId: 'w1', workId: 'w1' })

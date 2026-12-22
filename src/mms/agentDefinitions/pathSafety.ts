@@ -1,7 +1,6 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, resolve, relative, sep } from 'node:path'
 import { AgentDefinitionError } from '../../shared/agents/errors'
-import { assertSafeBundlePath } from '../../shared/agents/pathSafety'
 
 export function resolveWithinProfileRoot(profileRoot: string, ...segments: string[]): string {
   const resolvedRoot = resolve(profileRoot)
@@ -27,8 +26,4 @@ export function resolveWithinProfileRoot(profileRoot: string, ...segments: strin
     }
   }
   return resolved
-}
-
-export function toPosixRelative(path: string): string {
-  return assertSafeBundlePath(path.replaceAll(sep, '/'))
 }

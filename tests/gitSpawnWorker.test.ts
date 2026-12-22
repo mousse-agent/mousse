@@ -506,7 +506,8 @@ describe.skipIf(process.platform !== 'win32')('Windows Git job ownership', () =>
 
   // Windows runs a 5 or 10 ms timer after about 16 ms. Waiting on one to notice that Git ended, and again for its job to
   // empty, was a third or more of each short Git command, so the wait is counted: timer callbacks that ran between
-  // Git's output closing and the caller's 'close'. Run on the calling thread, where those timers are.
+  // Git's output closing and the caller's 'close'. Run on the calling thread, where those timers are. A busy machine may
+  // take longer than the 20 ms for which each turn of the event loop looks (`EXIT_TURNS_MS`); a timer after that is right.
   it.each([
     ['a short Git command', 'git', ['rev-parse', 'HEAD'], 0, 0],
     // Closes its output (the Windows handle itself: Node's own close leaves it open), then runs on for 300 ms. It is
@@ -519,29 +520,29 @@ describe.skipIf(process.platform !== 'win32')('Windows Git job ownership', () =>
   ] as const)('notices the end of %s', async (_name, file, args, code, minimumTimers) => {
     process.env.MOUSSE_GIT_SPAWN_WORKER = '0'
     const timers = new Set<number>()
-    let watching = false
-    let waited = 0
+    let closedAt: number | undefined
+    const waited: number[] = []
     const hook = createHook({
       init: (id, type) => { if (type === 'Timeout') timers.add(id) },
-      before: (id) => { if (watching && timers.has(id)) waited += 1 }
+      before: (id) => { if (closedAt !== undefined && timers.has(id)) waited.push(performance.now() - closedAt) }
     }).enable()
     try {
       for (let run = 0; run < (minimumTimers ? 1 : 5); run++) {
         const child = spawnGit(file === 'git' ? gitFile() : file, args, { cwd, stdio: ['ignore', 'pipe', file === 'git' ? 'pipe' : 'ignore'], windowsHide: true })
         const outputs = [child.stdout, child.stderr].filter((stream) => stream !== null)
         let open = outputs.length
-        const closed = new Promise<number | null>((done) => child.once('close', (exit) => { watching = false; done(exit) }))
+        const closed = new Promise<number | null>((done) => child.once('close', (exit) => { closedAt = undefined; done(exit) }))
         for (const stream of outputs) {
           stream.resume()
-          stream.once('close', () => { if (--open === 0) watching = true })
+          stream.once('close', () => { if (--open === 0) closedAt = performance.now() })
         }
         expect(await closed).toBe(code)
       }
     } finally {
       hook.disable()
     }
-    if (minimumTimers) expect(waited).toBeGreaterThanOrEqual(minimumTimers)
-    else expect(waited).toBe(0)
+    if (minimumTimers) expect(waited.length).toBeGreaterThanOrEqual(minimumTimers)
+    else expect(waited.filter((ms) => ms < 20)).toEqual([])
   })
 
   // Windows started a console process for each Git command; on the helper, Git and what it starts share the helper's

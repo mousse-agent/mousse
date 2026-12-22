@@ -55,9 +55,3 @@ export function collectNeedingInput(
   walk(rootThreadId, 1, null, null)
   return found
 }
-
-/** What a subagent that asks says: its name, and which subagent of the thread it hangs under. */
-export function needingInputLabel(entry: NeedingInput): string {
-  const where = entry.computer ? ` on ${entry.computer}` : ''
-  return entry.via ? `${entry.title} has a question${where}, via ${entry.via}` : `${entry.title} has a question${where}`
-}

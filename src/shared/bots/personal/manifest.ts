@@ -18,12 +18,12 @@ import { canonicalGrantName, canonicalToolName, hasBotVariant, isRunningVariant 
 const BUDGET_KEYS = ['maxTurns', 'maxToolCalls', 'maxInputTokens', 'maxOutputTokens', 'maxUsd'] as const
 
 /**
- * The bot's own app tools (Bot Phase 1 §5.10): its schedules, its name and description, how much
- * time it takes, asking the owner, and its memory. They act only on the bot itself (in `bots.db`),
+ * The bot's own app tools (Bot Phase 1 §5.10): its schedules, its name and description, its
+ * model, asking the owner, and its memory. They act only on the bot itself (in `bots.db`),
  * so they are not permissions: every bot has them, they never raise an ask, and About never lists them.
  */
 export const BOT_OWN_APP_TOOLS: readonly string[] = [
-  'bot_schedule_add', 'bot_schedule_remove', 'bot_schedule_list', 'set_profile', 'set_depth', 'use_model', 'permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS,
+  'bot_schedule_add', 'bot_schedule_remove', 'bot_schedule_list', 'set_profile', 'use_model', 'permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS,
   // An automation run's report on its own run (the Automations inbox); only a scheduled run has one to give.
   'run_report'
 ]
@@ -54,7 +54,7 @@ export const BOT_SUBAGENT_TOOLS: readonly string[] = ['subagent_start', 'subagen
  * The grant's Mousse app tools a bot's subagent may have, when the grant holds them: what a thread's subagent may use.
  * The web, the bot's own browser, the computer and the owner's threads (as the work holds them: reading, and acting when
  * the work may); Mousse's profiler comes without a grant (`compileBotThread`). The rest are the bot's and its work's
- * alone, as they are a thread's own agent's: its own tools (schedules, its name and depth, its model, memory, asks) and
+ * alone, as they are a thread's own agent's: its own tools (schedules, its name, its model, memory, asks) and
  * the automation tools, which a thread's subagent is refused too. The built-ins, the files folder, MCP tools and skills
  * are the work's, unchanged.
  */
@@ -353,11 +353,12 @@ export const BOT_DROPPED_PERMISSIONS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Names bots are no longer granted: `telling_set` (the Tells you setting, gone) and the permissions every bot now has
- * (`BOT_DROPPED_PERMISSIONS`). A grant an older build approved may still list one: it reads as well formed and gives
- * nothing beyond what every bot has, and its digest stays the same, so no bot is asked to approve again.
+ * Names bots are no longer granted: `telling_set` (the Tells you setting) and `set_depth` (how long it thinks), both
+ * gone, and the permissions every bot now has (`BOT_DROPPED_PERMISSIONS`). A grant an older build approved may still
+ * list one: it reads as well formed and gives nothing beyond what every bot has, and its digest stays the same, so no
+ * bot is asked to approve again.
  */
-export const BOT_RETIRED_APP_TOOLS: ReadonlySet<string> = new Set(['telling_set', ...BOT_DROPPED_PERMISSIONS])
+export const BOT_RETIRED_APP_TOOLS: ReadonlySet<string> = new Set(['telling_set', 'set_depth', ...BOT_DROPPED_PERMISSIONS])
 
 /**
  * What every bot has by default and its owner can switch off for it in About, as the ids of those switches: all of the

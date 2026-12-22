@@ -5,17 +5,7 @@ import { MAX_WATCHER_MINUTES } from '../bots/watchers'
 import { atomicWriteFile } from '../integrations/atomicWrite'
 import type { MonitorEnd, MonitorEventPayload, MonitorKind } from '../run/types'
 
-export {
-  MONITOR_BATCH_MAX_MS,
-  MONITOR_BATCH_MS,
-  MONITOR_CONNECT_TIMEOUT_MS,
-  MONITOR_EVENT_CHARS,
-  MONITOR_EXIT_DRAIN_MS,
-  MONITOR_KILL_GRACE_MS,
-  MONITOR_MESSAGE_BYTES,
-  MONITOR_NOTICE_CHARS,
-  JOB_TAIL_CHARS as BACKGROUND_TAIL_CHARS
-} from '../background/BackgroundJobService'
+export { MONITOR_BATCH_MS, MONITOR_KILL_GRACE_MS } from '../background/BackgroundJobService'
 
 /**
  * What a thread's agent leaves running in the background while it keeps working (issue #1605):

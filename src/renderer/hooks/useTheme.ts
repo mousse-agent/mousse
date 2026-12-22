@@ -355,4 +355,4 @@ export function useTheme(options?: { windowMaterial?: boolean }): void {
   }, [applyMaterial, profileId])
 }
 
-export { applyTheme, applyAccent, applyAcrylic, applyAppearance, syncWindowBackground }
+export { applyAppearance }

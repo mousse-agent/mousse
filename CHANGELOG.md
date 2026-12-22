@@ -6,9 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Two of your computers now stay connected when the Wi-Fi drops out for a few seconds, once both have this version.
-- After a longer network drop, your computers now find each other on the local network again sooner.
-- A bot on another computer no longer stops taking new chats because one of its chats is busy.
+- A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
+- Files you edit before you send a message now always stay as you left them when you undo that message.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.
@@ -183,6 +182,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
+- Two of your computers now stay connected when the Wi-Fi drops out for a few seconds, once both have this version.
+- After a longer network drop, your computers now find each other on the local network again sooner.
+- A bot on another computer no longer stops taking new chats because one of its chats is busy.
 - An agent waiting on another thread is now still told when that thread finishes, even if the first try to tell it fails.
 - Agents can now see why a subagent or watched thread is still waiting, and whether its last run paused, failed or was stopped.
 - A bot chat no longer jumps while older messages load or replies arrive, and your own scroll stops Go to latest.
