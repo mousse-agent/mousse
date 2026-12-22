@@ -28,7 +28,7 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
     expect(item.internal).toBe(true)
     expect(w.d.orch.listQueue(w.parent.id)).toEqual([])
     session.turnAdmitted = false
-    const drain = () => new Promise<string>((onSettled) => {
+    const drain = () => new Promise<void>((onSettled) => {
       ;(w.d.orch as any).scheduleQueueDrain(session, { onSettled })
     })
     const noticeTurns = () => w.adapter.turns.filter((turn) => turn.threadId === w.parent.id && turn.prompt.includes('<mousse_notice kind="subagent_result"'))
@@ -83,7 +83,7 @@ describe('durable delivery of a queued subagent result (issue #142)', () => {
       return acquire(...args)
     })
     try {
-      expect(await w.drain()).toBe('ran')
+      await w.drain()
       expect(writer).not.toBeNull()
       expect(w.noticeTurns()).toEqual([])
       expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: `queue:${w.item.id}` })

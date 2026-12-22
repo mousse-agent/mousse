@@ -575,6 +575,14 @@ describe('DESIGN.md queue invariants', () => {
     expect(claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' }).claimed?.content).toBe('first')
   })
 
+  it('a message a Stop holds is passed over: what was queued since goes first', () => {
+    const held = holdQueueAfterStop(enqueueMessage([], { threadId: 't1', content: 'held' }).items)
+    expect(claimNextNormal(held, { ownerPid: 1, ownerToken: 'tok' }).claimed).toBeNull()
+    const items = enqueueMessage(held, { threadId: 't1', content: 'since' }).items
+    expect(listTurnMessages(items).map((item) => item.content)).toEqual(['since'])
+    expect(claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' }).claimed?.content).toBe('since')
+  })
+
   it('mergeSettleNotice creates and merges internal items hidden from listVisibleQueue', () => {
     const first = mergeSettleNotice([], {
       threadId: 't1',

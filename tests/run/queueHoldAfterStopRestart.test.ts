@@ -130,4 +130,18 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     await idle(w.d, w.thread.id, 'the queue to drain')
     expect(prompts(w.adapter)).toEqual(['first', 'B', 'A'])
   })
+
+  it('Send now while the stopped turn still ends lets go of that message alone; it runs once the turn ends, then the rest', async () => {
+    const w = setup(['first'], { slowStop: true })
+    const { first, b } = await queuedBehindTurn(w)
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    expect(w.d.orch.promoteQueueItem(w.thread.id, b.id)).toEqual({ ok: true })
+    // Saved so that a restart now runs it too, and holds the rest.
+    expect(saved(w.d, w.thread.id)).toEqual([['B', false, true], ['A', true, false]])
+    expect(prompts(w.adapter)).toEqual(['first'])
+    w.release('first')
+    await first.catch(() => undefined)
+    await idle(w.d, w.thread.id, 'the queue to drain')
+    expect(prompts(w.adapter)).toEqual(['first', 'B', 'A'])
+  })
 })

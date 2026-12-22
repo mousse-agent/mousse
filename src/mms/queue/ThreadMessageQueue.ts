@@ -399,10 +399,10 @@ export function listVisibleQueue(items: QueuedMessage[]): QueuedMessage[] {
 
 /**
  * The waiting messages that start a turn, in the order they run: the next turn takes the first. A held settle notice
- * starts none by itself (`QueuedMessage.heldNotice`).
+ * starts none by itself (`QueuedMessage.heldNotice`), nor does a message a Stop holds (`heldAfterStop`): it is passed over.
  */
 export function listTurnMessages(items: QueuedMessage[]): QueuedMessage[] {
-  return sortQueue(items.filter((item) => item.intent === 'normal' && item.state === 'pending' && !item.heldNotice))
+  return sortQueue(items.filter((item) => item.intent === 'normal' && item.state === 'pending' && !item.heldNotice && !item.heldAfterStop))
 }
 
 /** Claimed normal items still reserved by an owner. */
@@ -798,6 +798,18 @@ export function releaseStopHold(items: QueuedMessage[]): QueuedMessage[] {
     if (!item.heldAfterStop) return item
     const { heldAfterStop: _held, ...rest } = item
     return rest
+  })
+}
+
+/**
+ * A Stop holds the items `ids` no longer, the rest it still does. Each is marked as waiting for the thread to be free
+ * (`waitsForLease`), so a restart into the queue the Stop holds still runs it.
+ */
+export function liftStopHold(items: QueuedMessage[], ids: ReadonlySet<string>): QueuedMessage[] {
+  return items.map((item) => {
+    if (!item.heldAfterStop || !ids.has(item.id)) return item
+    const { heldAfterStop: _held, ...rest } = item
+    return { ...rest, waitsForLease: true as const }
   })
 }
 

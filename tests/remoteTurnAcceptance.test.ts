@@ -186,24 +186,9 @@ describe('remote turn input acceptance', () => {
     await waitFor(() => starting, 'the workflow to start')
     const queued = await orch.send('queued meanwhile', false, { threadId })
     expect(queued.queued).toBe(true)
-    return { workflow, admit, end, itemId: queued.queueItem!.id }
+    return { workflow, admit, end }
   }
   const workflowMessage = (threadId: string) => orch.getMessages(threadId).find((message) => message.role === 'assistant' && message.workflowRun)?.content
-
-  it('leaves the queue held when a workflow is stopped while it starts', async () => {
-    const thread = store.createThread('Stopped workflow')
-    const { workflow, admit, end, itemId } = await workflowWithQueuedMessage(thread.id)
-    void orch.stopThread(thread.id, 'user')
-    const held = () => orch.listQueue(thread.id).find((item) => item.id === itemId)?.heldAfterStop
-    await waitFor(() => held() === true, 'the Stop to hold the queue')
-
-    admit()
-    end()
-    await workflow
-    await new Promise((done) => setTimeout(done, 100))
-    expect(chatCalls).toBe(0)
-    expect(held()).toBe(true)
-  }, 30_000)
 
   it('answers with the result of a workflow while another turn runs, and saves it once that turn ends', async () => {
     const thread = store.createThread('Workflow behind a turn')

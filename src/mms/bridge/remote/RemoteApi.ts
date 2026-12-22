@@ -303,14 +303,15 @@ export class RemoteApi {
       // an idle parent's too. The device still needs the chat capability, and the thread must be this profile's
       // (`backend.stop`).
       const own = run !== undefined && run.caller === context.caller.node && run.user === context.caller.user
-      // The caller's own remote turn ends with its signal.
-      if (own) run.abort.abort()
       // A late Stop of a remote run that has ended (sent before it ended, or again after) leaves a turn started since; with
       // none running it still stops what the thread left going (an idle parent's subagents).
-      else if (!run && this.ended.get(params.run as RpcId) === threadId && this.backend.isActive?.(threadId)) return { ok: false }
+      if (!run && this.ended.get(params.run as RpcId) === threadId && this.backend.isActive?.(threadId)) return { ok: false }
       // The run the device saw, when it says (`activeTurn.runId`): that run alone, never one started since it looked.
       const seen = !own && typeof params.runId === 'string' ? { runId: params.runId, key: context.id } : undefined
-      const stopped = (await this.backend.stop?.(threadId, seen)) as { ok?: boolean } | undefined
+      const stopping = this.backend.stop?.(threadId, seen)
+      // The caller's own remote turn ends with its signal, once the Stop has reached it and holds what waits in the queue.
+      if (own) run.abort.abort()
+      const stopped = (await stopping) as { ok?: boolean } | undefined
       return { ok: own || stopped?.ok === true }
     }
     if (method === 'orchestrator.steer') {

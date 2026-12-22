@@ -111,24 +111,6 @@ describe('per-thread turn admission', () => {
     expect(maxInFlight).toBe(1)
   }, 30_000)
 
-  it('leaves the queue held when a phone turn is stopped', async () => {
-    const thread = store.createThread('S')
-    const running = deferred()
-    chatGate = running.promise
-    const phone = orch.runRemoteTurn(thread.id, 'from-phone', store)
-    await waitFor(() => chatCalls.length === 1)
-    const queued = await orch.send('msg-b', false, { threadId: thread.id })
-    void orch.stopThread(thread.id, 'user')
-    const held = () => orch.listQueue(thread.id).find((item) => item.id === queued.queueItem?.id)?.heldAfterStop
-    await waitFor(() => held() === true)
-
-    running.resolve()
-    expect(await phone).toMatchObject({ aborted: true })
-    await new Promise((r) => setTimeout(r, 100))
-    expect(chatCalls).toHaveLength(1)
-    expect(held()).toBe(true)
-  }, 30_000)
-
   it('runs a phone message that waited for a turn which is still settling', async () => {
     const thread = store.createThread('F')
     const realExecute = (orch as any).executeTurn.bind(orch)

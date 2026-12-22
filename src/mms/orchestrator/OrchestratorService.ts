@@ -386,6 +386,7 @@ import {
   enqueueMessage,
   holdQueueAfterStop,
   isQueueHeldByStop,
+  liftStopHold,
   markWaitingForLease,
   listClaimedQueue,
   listPendingQueue,
@@ -652,8 +653,6 @@ interface TurnExecutionOptions extends TurnSender {
   queueItemId?: string
   claimOwnerToken?: string
   returnQueuedNotices?: () => void
-  /** When true, executeTurn must not chain ordinary post-turn queue drains. */
-  suppressAutoQueueDrain?: boolean
   externalSignal?: AbortSignal
   modelOverride?: ModelOverride
   /** Who the turn runs for, when it is not the thread's own (a scheduled job). */
@@ -1080,7 +1079,6 @@ export interface TurnStartPayload extends TurnSender {
   source?: string
   queueItemId?: string
   claimOwnerToken?: string
-  suppressAutoQueueDrain?: boolean
   /** The caller already set `session.turnAdmitted`; the turn inherits it. */
   admissionHeld?: boolean
   /** A delegated `shared` child runs in its parent's workspace (SPEC §14.2). */
@@ -1365,9 +1363,6 @@ type LeaseWait = {
   /** Every message it waits for came from startup recovery: its drain goes through the startup drain queue and its concurrency limit. */
   startup: boolean
 }
-
-/** None of the messages a lease wait woke for is still waiting by the time the queue lock is held. */
-class LeaseWaitGone extends Error {}
 
 /** Tool access of a read-only delegated child (`delegate_task` `readOnly`) in its parent's workspace. */
 const SHARED_READER_POLICY: AgentWorkspacePolicy = { version: 1, workspace: 'shared', access: 'read-only' }
@@ -1937,9 +1932,9 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The thread's queue runs again after a definition run released the thread: a message that queued
-   * behind it (a composer send, a remote or MCP enqueue) is drained once, now that nothing holds the
-   * thread.
+   * The thread's queue runs again after a definition run, or a phone's message that started no turn, released the
+   * thread: a message that queued behind it (a composer send, a remote or MCP enqueue) is drained once, now that
+   * nothing holds the thread.
    */
   private resumeThreadQueue(threadId: string): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
@@ -5260,9 +5255,10 @@ export class OrchestratorService extends EventEmitter {
     }
     // A bot work's row in the thread tree: a person's or an agent's Stop goes to the bots through the bot port, which stop
     // the work as `work_stop` does (and its thread with it). Work that has ended already, as when the bots' own Stop
-    // reaches its thread, is stopped below as any thread is.
+    // reaches its thread, is stopped below as any thread is, in the same step as the call: whoever ends the turn right
+    // after asking for its Stop (`RemoteApi`) finds the queue held.
     if (reason === 'user' || reason === 'agent' || reason === 'remote') {
-      if (await this.runEngine.stopBotWork(threadId, { runId: opts.runId, clientRequestId: opts.clientRequestId }) === 'stopped')
+      if (this.runEngine.runningBotWork(threadId) && await this.runEngine.stopBotWork(threadId, { runId: opts.runId, clientRequestId: opts.clientRequestId }) === 'stopped')
         return { ok: true, status: 'stopped', replayed: false, threadId, threads: [threadId], activeRuns: [], cancelledRuns: [], delegations: [] }
     }
     // A `/compact` the thread runs stops with it; the full history stays. A goal stops with its thread, and the goal turn
@@ -8898,7 +8894,6 @@ export class OrchestratorService extends EventEmitter {
           queueItemId: payload.queueItemId,
           claimOwnerToken: payload.claimOwnerToken,
           returnQueuedNotices: () => this.returnQueuedNotices(payload, effect.effectId),
-          suppressAutoQueueDrain: payload.suppressAutoQueueDrain,
           runId: payload.runId,
           admissionHeld: payload.admissionHeld,
           externalSignal: signal,
@@ -9016,10 +9011,8 @@ export class OrchestratorService extends EventEmitter {
     if (session && entry?.payload.admissionHeld && !session.activeTurn) {
       this.clearTurnAdmission(session, run.runId, session.abortRequested || session.stopping)
       session.abortRequested = false
-      if (session.drainAfterSettle) {
-        session.drainAfterSettle = false
-        this.scheduleQueueDrain(session)
-      }
+      session.drainAfterSettle = false
+      this.scheduleQueueDrain(session)
     }
     if (session && payload.queueItemId && TERMINAL_RUN_STATUSES.has(run.status))
       this.completeSessionClaim(session, payload.queueItemId, payload.claimOwnerToken)
@@ -12858,30 +12851,8 @@ export class OrchestratorService extends EventEmitter {
     this.endLeaseWait(threadId)
     // Already run, removed, or held by a Stop.
     if (waiting.length === 0) return
-    // A Stop holds what was queued before it. A message that only waited for the lease was never held: it goes first,
-    // as it would have run had the lease been free, and the hold lifts once its turn starts.
-    if (isQueueHeldByStop(session.queue)) {
-      try {
-        const toFront = (items: QueuedMessage[]): QueuedMessage[] => {
-          const pendingNow = listPendingQueue(items)
-          const ids = pendingNow.filter((item) => !item.internal).map((item) => item.id)
-          const first = waiting.filter((id) => pendingNow.some((item) => item.id === id && item.state === 'pending' && !item.heldAfterStop && !item.internal))
-          if (first.length === 0) throw new LeaseWaitGone()
-          return reorderQueuedMessages(items, [...first, ...ids.filter((id) => !first.includes(id))])
-        }
-        session.queue = this.queueStore ? this.queueStore.mutate(threadId, toFront) : toFront(session.queue)
-        this.emitQueueUpdated(threadId, session.queue)
-      } catch (error) {
-        // A drain now would claim the oldest message the Stop held. The message waits for Send now, or for the next
-        // turn of the thread, which lifts the hold and drains the queue after it.
-        if (error instanceof LeaseWaitGone) {
-          this.refreshSessionQueueFromDisk(session)
-          return
-        }
-        console.warn('a message that waited for the thread lease could not go before the messages a Stop held', { threadId, error: error instanceof Error ? error.message : String(error) })
-        return
-      }
-    }
+    // What the Stop held comes after the messages that only waited for the lease, which it never held.
+    if (isQueueHeldByStop(session.queue)) this.queueAfterStop(session)
     // A wait startup recovery began drains as every startup drain does, a few threads at a time.
     if (wait.startup) {
       this.queueStartupDrain(threadId)
@@ -13576,8 +13547,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Queues a message and makes sure it runs: after the current turn settles (whoever owns it,
-   * including a remote turn that suppresses its own drain), or now when the thread is idle.
+   * Queues a message and makes sure it runs: after the current turn settles, or now when the thread is idle.
    */
   enqueueAndDrain(threadId: string, input: OrchestratorSendInput, source: string, sentFrom?: Thread['sentFrom']): QueuedMessage {
     this.assertQueueOpen(threadId)
@@ -13849,9 +13819,7 @@ export class OrchestratorService extends EventEmitter {
    * being set up): the message moves to the front of the queue and goes as the next turn when that turn ends.
    */
   private sendNowAfterTurn(session: ThreadSession, itemId: string, expectedRevision?: string): SendNowOutcome {
-    // After a Stop the queue drains once the stopped turn has ended, so nothing in it is held for the person any more,
-    // nor after a restart that comes first.
-    this.moveQueueItemToFront(session, itemId, expectedRevision, { releaseStopHold: session.stopping })
+    this.moveQueueItemToFront(session, itemId, expectedRevision)
     session.drainAfterSettle = true
     return { ok: true }
   }
@@ -14037,7 +14005,7 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A person's message sent while their stopped turn still ends: the messages sent since the Stop (the ones the Stop did
    * not hold) go ahead of what was queued before it, in the order they were sent. They run once the turn has ended;
-   * what the Stop held waits until a turn of the thread starts again.
+   * what the Stop held waits until a turn of the thread starts again. Best effort: out of order, a held one still waits.
    */
   private queueAfterStop(session: ThreadSession): void {
     const order = (items: QueuedMessage[]): QueuedMessage[] => {
@@ -14045,13 +14013,16 @@ export class OrchestratorService extends EventEmitter {
       const sent = pending.filter((entry) => !entry.heldAfterStop).map((entry) => entry.id)
       return reorderQueuedMessages(items, [...sent, ...pending.filter((entry) => entry.heldAfterStop).map((entry) => entry.id)])
     }
-    session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, order) : order(session.queue)
-    this.emitQueueUpdated(session.threadId, session.queue)
-    session.drainAfterSettle = true
+    try {
+      session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, order) : order(session.queue)
+      this.emitQueueUpdated(session.threadId, session.queue)
+    } catch (error) {
+      logDebug('OrchestratorService', 'a message sent after a Stop could not go first', error, { threadId: session.threadId })
+    }
   }
 
-  /** Moves a person's pending message to the front of the thread's queue, under the queue lock. */
-  private moveQueueItemToFront(session: ThreadSession, itemId: string, expectedRevision?: string, opts?: { releaseStopHold?: boolean }): void {
+  /** Moves a person's pending message to the front of the thread's queue, under the queue lock; a Stop holds it no longer. */
+  private moveQueueItemToFront(session: ThreadSession, itemId: string, expectedRevision?: string): void {
     const move = (items: QueuedMessage[]): QueuedMessage[] => {
       assertQueueRevision(items, expectedRevision)
       const pending = listPendingQueue(items).filter((entry) => !entry.internal)
@@ -14061,7 +14032,7 @@ export class OrchestratorService extends EventEmitter {
       if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
       return pending[0]?.id === itemId ? items : reorderQueuedMessages(items, [itemId, ...pending.map((entry) => entry.id).filter((id) => id !== itemId)])
     }
-    const toFront = (items: QueuedMessage[]): QueuedMessage[] => (opts?.releaseStopHold ? releaseStopHold(move(items)) : move(items))
+    const toFront = (items: QueuedMessage[]): QueuedMessage[] => liftStopHold(move(items), new Set([itemId]))
     session.queue = this.queueStore ? this.queueStore.mutate(session.threadId, toFront) : toFront(session.queue)
     this.emitQueueUpdated(session.threadId, session.queue)
   }
@@ -15980,22 +15951,21 @@ export class OrchestratorService extends EventEmitter {
     let stopped = id ? this.stopDefinitionRuns(id, opts?.runId) : false
     // The session's admission held by a definition run for its whole execution is not an ordinary turn's.
     const fencedByDefinition = Boolean(id && [...(this.definitionStops.get(id) ?? [])].some((entry) => entry.admitted))
-    let turnStopped = false
-    if (!active && session.turnAdmitted && !fencedByDefinition && !session.abortRequested) {
-      // Admitted but still in recovery/workspace setup: abort as soon as the turn starts. A turn that has
-      // not marked its run starting yet is a queued run, which a Stop cancels by id instead.
-      if (!(opts?.runId && id && this.runEngine.getActiveRun(id)?.runId !== opts.runId)) {
-        session.abortRequested = true
-        stopped = true
-        turnStopped = true
-      }
-    } else if (active && !active.abort.signal.aborted && !(opts?.runId && active.runId && active.runId !== opts.runId)) {
-      active.abort.abort()
+    // With `runId`, a turn that has not marked its run starting yet is a queued run, which a Stop cancels by id instead.
+    const reaches = active
+      ? !(opts?.runId && active.runId && active.runId !== opts.runId)
+      : session.turnAdmitted && !fencedByDefinition && !(opts?.runId && id && this.runEngine.getActiveRun(id)?.runId !== opts.runId)
+    const ending = active ? active.abort.signal.aborted : session.abortRequested
+    if (reaches && !ending) {
+      // Admitted but still in recovery/workspace setup: abort as soon as the turn starts.
+      if (active) active.abort.abort()
+      else session.abortRequested = true
       stopped = true
-      turnStopped = true
     }
-    // A stopped turn starts nothing after it: what waits in the queue waits for the person, across a restart too.
-    if (turnStopped) this.holdQueueAfterStop(session)
+    // A stopped turn starts nothing after it: what waits in the queue waits for the person, across a restart too. A Stop
+    // of the thread holds it also when the turn was ending already (a phone's link closed); one of a run is repeated by
+    // its own interrupt, which must not hold what was sent since.
+    if (reaches && (!ending || !opts?.runId)) this.holdQueueAfterStop(session)
     if (!stopped) return false
     if (opts?.clearQueue && id) {
       const queue = this.queueStore
@@ -16027,7 +15997,7 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A Stop ended the thread's turn, so nothing drains its queue after it (#873): what waits there runs when the person
    * sends it (Send now) or the thread runs a turn again. The hold is saved on the items (`heldAfterStop`), so startup
-   * recovery leaves them waiting too. Best effort: a queue that cannot be saved stays held in this process only.
+   * recovery leaves them waiting too. Best effort: a queue that cannot be saved is not held.
    */
   private holdQueueAfterStop(session: ThreadSession): void {
     if (session.threadId === '__unbound__') return
@@ -16059,11 +16029,7 @@ export class OrchestratorService extends EventEmitter {
       const first = listPendingQueue(items).filter(own).map((entry) => entry.id)
       if (first.length === 0) return items
       released = true
-      return reorderQueuedMessages(items, [...first, ...pending.filter((id) => !first.includes(id))]).map((item) => {
-        if (!first.includes(item.id)) return item
-        const { heldAfterStop: _held, ...rest } = item
-        return { ...rest, waitsForLease: true as const }
-      })
+      return liftStopHold(reorderQueuedMessages(items, [...first, ...pending.filter((id) => !first.includes(id))]), new Set(first))
     }
     try {
       session.queue = this.queueStore ? this.queueStore.mutate(threadId, release) : release(session.queue)
@@ -16717,7 +16683,7 @@ export class OrchestratorService extends EventEmitter {
         const item = this.materializeSteerSend(session, result.steerMessageId)
         if (!item) return this.steerSendAlreadySettled(threadId, clientRequestId, replayed)
         const { queueItem, steerApplied } = this.applyQueuedSendSteer(session, item, item.steerRunId, item.intent !== 'steer' && !result.heldByPause)
-        if (!session.isTurnRunning() && !item.heldAfterStop) this.scheduleQueueDrain(session)
+        if (!session.isTurnRunning()) this.scheduleQueueDrain(session)
         return {
           message: '', actions: [], queued: true, queueItem, ...replayed,
           ...(result.heldByPause ? { heldByPause: true } : {}),
@@ -16823,13 +16789,7 @@ export class OrchestratorService extends EventEmitter {
       // checkpoint): it is what they want next, so it runs as soon as that turn has ended, after what they sent since the
       // Stop and ahead of what they queued before it, which a Stop always kept.
       if (this.isStopping(threadId) && !item.heldAfterStop && !opts?.forceQueue && !opts?.agent && !opts?.delegation && !opts?.schedule && !opts?.bindDelivery && !reuseLastUser &&
-        opts?.source !== 'wake' && !waitingOnUser && !heldByPause && !heldByCompaction) {
-        try {
-          this.queueAfterStop(session)
-        } catch (error) {
-          logDebug('OrchestratorService', 'a message sent after a Stop could not go first', error, { threadId })
-        }
-      }
+        opts?.source !== 'wake' && !waitingOnUser && !heldByPause && !heldByCompaction) this.queueAfterStop(session)
       // Steer: the message is for the turn that runs or is being set up, not for after it. It is sent into that turn
       // here, with its admission, so it does not depend on the window that sent it still showing the thread when the
       // send answers. A turn being set up keeps it first and takes it as it runs (`steerWhenStarted`).
@@ -17070,15 +17030,20 @@ export class OrchestratorService extends EventEmitter {
       session.stopping = false
       this.endSwitchedProvider(session)
       this.effectWorker?.notify()
-      // Post-turn drains are deferred to here: while admission is held the drain would see a
-      // running turn and skip, stranding queued messages.
-      if (session.drainAfterSettle) {
-        session.drainAfterSettle = false
-        try {
-          this.scheduleQueueDrain(session)
-        } catch (error) {
-          logDebug('OrchestratorService', 'post-turn queue drain failed to schedule', error, { threadId: session.threadId })
+      // However the turn ended, the queue goes on: what may run is the queue's own rule (`listTurnMessages`). Here and no
+      // earlier: while admission is held the drain would see a running turn and skip. A message this turn put back asks for
+      // nothing, or one that cannot start would be tried again without end.
+      const drain = !requeued || session.drainAfterSettle
+      session.drainAfterSettle = false
+      try {
+        // The Stop could not hold a message its turn had claimed: put back unread, it waits with the rest.
+        if (requeued && stoppedAtSettle && opts?.queueItemId && opts.claimOwnerToken && this.queueStore?.hold(opts.queueItemId, opts.claimOwnerToken)) {
+          this.refreshSessionQueueFromDisk(session)
+          this.emitQueueUpdated(session.threadId, session.queue)
         }
+        if (drain) this.scheduleQueueDrain(session)
+      } catch (error) {
+        logDebug('OrchestratorService', 'post-turn queue drain failed to schedule', error, { threadId: session.threadId })
       }
       this.settleTurnHandoff(session, opts?.runId, Boolean(turnFailure) || requeued || stoppedAtSettle)
     }
@@ -17270,7 +17235,7 @@ export class OrchestratorService extends EventEmitter {
     request: NormalizedOrchestratorSendRequest,
     turnAbort: AbortController,
     onAccepted: () => void,
-    opts?: { runId?: string; queueItemId?: string; claimOwnerToken?: string; suppressAutoQueueDrain?: boolean; externalSignal?: AbortSignal; onTurnSettled?: (aborted: boolean) => void; onUserInputAccepted?: () => void }
+    opts?: { runId?: string; queueItemId?: string; claimOwnerToken?: string; externalSignal?: AbortSignal; onTurnSettled?: (aborted: boolean) => void; onUserInputAccepted?: () => void }
   ): Promise<OrchestratorResponse> {
     if (!this.workflowChat) throw new Error('Workflow command execution is unavailable')
     const turn: ActiveTurnControl = { abort: turnAbort }
@@ -17332,7 +17297,6 @@ export class OrchestratorService extends EventEmitter {
         outcome === 'stopped' ? 'turn-interrupted' : outcome === 'completed' ? 'turn-completed' : 'turn-failed',
         { threadId: session.threadId }
       )
-      if (outcome === 'completed' && !opts?.suppressAutoQueueDrain) session.drainAfterSettle = true
     }
   }
 
@@ -17416,7 +17380,6 @@ export class OrchestratorService extends EventEmitter {
     const rowsAtStart = new Set(session.messages)
     const queueItemId = opts?.queueItemId
     const claimOwnerToken = opts?.claimOwnerToken
-    const suppressAutoQueueDrain = opts?.suppressAutoQueueDrain === true
     if (session.deleted) {
       throw new Error(`Thread deleted: ${session.threadId}`)
     }
@@ -18797,9 +18760,6 @@ export class OrchestratorService extends EventEmitter {
       await this.persistDurable()
       this.emitTurnMessages(session, rowsAtStart)
       settleOnce(false, false, true)
-      // The queue is held while the run is paused (`scheduleQueueDrain`); this drain is what picks up the continue
-      // message of a pause whose timer or Resume now fired before the turn had finished settling.
-      if (!suppressAutoQueueDrain) session.drainAfterSettle = true
       return { message, actions: [] }
     }
 
@@ -18842,7 +18802,6 @@ export class OrchestratorService extends EventEmitter {
       const response: OrchestratorResponse = { message, actions: [], error: providerError, ...(capped ? { partial: capped } : {}) }
       this.emit('response', response)
       settleOnce(false, true)
-      if (!suppressAutoQueueDrain) session.drainAfterSettle = true
       return response
     }
 
@@ -19131,7 +19090,6 @@ export class OrchestratorService extends EventEmitter {
     this.emit('response', response)
     this.emitTurnMessages(session, rowsAtStart)
     settleOnce(aborted, executionFailed)
-    if (!suppressAutoQueueDrain) session.drainAfterSettle = true
     return response
     } finally {
       settleOnce(aborted, connectionFailed || executionFailed)
@@ -19188,41 +19146,27 @@ export class OrchestratorService extends EventEmitter {
    * Steer-intent items are never drained as normal turns.
    * Re-reads the saved queue, so nothing queued during the turn is missed.
    *
-   * When `managedByStartup` is true, the started turn suppresses ordinary internal
-   * auto-drain so the startup pump retains exclusive control of chaining under the
-   * concurrency bound.
-   *
    * Accepted provenance is loaded **inside** the queue mutation critical section
    * (loadThreadData does not take the queue lock). Read failures abort the mutation
    * without saving — never reclaim/claim from an empty fallback.
    *
-   * `onSettled` receives:
-   * - `idle` — nothing claimed
-   * - `ran` — turn finished without rejection
-   * - `failed` — turn rejected (startup must not infinite-retry the same failure)
+   * `onSettled` is called once nothing was claimed, or the turn of what was has ended.
    */
-  private scheduleQueueDrain(
-    session: ThreadSession,
-    opts?: {
-      onSettled?: (result: 'idle' | 'ran' | 'failed') => void
-      managedByStartup?: boolean
-    }
-  ): void {
-    const settle = (result: 'idle' | 'ran' | 'failed'): void => {
-      opts?.onSettled?.(result)
-    }
-    if (!this.hasEffectWorker()) { settle('idle'); return }
+  private scheduleQueueDrain(session: ThreadSession, opts?: { onSettled?: () => void }): void {
+    const settle = (): void => { opts?.onSettled?.() }
+    // A shutdown starts nothing: what waits runs after the restart.
+    if (this.lifecycle.stopping || !this.hasEffectWorker()) { settle(); return }
     if (session.released) {
       // Backstop: a drain asked for with a released session drains the thread's current one.
       this.residency.noteStaleUse(session.threadId)
       session = this.getOrCreateSession(session.threadId)
     }
     if (session.deleted || session.threadId === '__unbound__') {
-      settle('idle')
+      settle()
       return
     }
     if (session.isTurnRunning()) {
-      settle('idle')
+      settle()
       return
     }
     this.refreshSessionQueueFromDisk(session)
@@ -19232,8 +19176,8 @@ export class OrchestratorService extends EventEmitter {
     if (wait && isExecutionLeaseHeld(wait.threadDir)) {
       const pending = listTurnMessages(session.queue)
       if (pending.length > 0 && wait.itemIds.has(pending[0]!.id)) {
-        for (const item of pending) if (!item.heldAfterStop) wait.itemIds.add(item.id)
-        settle('idle')
+        for (const item of pending) wait.itemIds.add(item.id)
+        settle()
         return
       }
     }
@@ -19248,7 +19192,7 @@ export class OrchestratorService extends EventEmitter {
         threadId: session.threadId,
         error: err instanceof Error ? err.message : String(err)
       })
-      settle('failed')
+      settle()
       return
     }
     const claimToken = uuidv4()
@@ -19287,18 +19231,18 @@ export class OrchestratorService extends EventEmitter {
         threadId: session.threadId,
         error: err instanceof Error ? err.message : String(err)
       })
-      settle('failed')
+      settle()
       return
     }
     this.emitQueueUpdated(session.threadId, session.queue)
     if (!claimed) {
-      settle('idle')
+      settle()
       return
     }
     if (this.threadStore && !this.threadStore.getThread(session.threadId)) {
       session.deleted = true
       session.queue = []
-      settle('idle')
+      settle()
       return
     }
     let item = claimed as QueuedMessage
@@ -19313,7 +19257,7 @@ export class OrchestratorService extends EventEmitter {
     if (heldBack) {
       this.releaseSessionClaim(session, item.id, claimToken)
       this.emitQueueUpdated(session.threadId, session.queue)
-      settle('idle')
+      settle()
       return
     }
     // A goal turn whose goal stopped, was met or cleared since it was queued (a restart included) never runs.
@@ -19336,7 +19280,6 @@ export class OrchestratorService extends EventEmitter {
       return
     }
     if (sender) item = { ...item, permissionMode: narrowPermissionMode(item.permissionMode, sender.maxPermissionMode) }
-    const managedByStartup = opts?.managedByStartup === true
     // The Stop fence at promotion: an entry that starts work on behalf of a parent and was queued before a
     // Stop of its thread is refused (a Stop removes such entries itself; this catches one that outlived it).
     if (item.stopGeneration !== undefined && item.stopGeneration < currentStopGeneration(this.runEngine.store, session.threadId)) {
@@ -19393,7 +19336,6 @@ export class OrchestratorService extends EventEmitter {
         source: queued.source,
         sentFrom: queued.sentFrom,
         localSender: queued.localSender,
-        suppressAutoQueueDrain: managedByStartup,
         admissionHeld,
         ...(queued.permissionMode ? { permissionMode: queued.permissionMode } : {}),
         ...(queued.inboxIds?.length ? { inboxIds: queued.inboxIds, subagentNotice: queued.subagentNotice } : {}),
@@ -19433,9 +19375,7 @@ export class OrchestratorService extends EventEmitter {
       started = startClaimed(item.runId, false)
     }
     void started
-      .then((response) => {
-        settle(response ? 'ran' : 'idle')
-      })
+      .then(settle)
       .catch((err) => {
         // Fail-closed: only definite not_accepted may release.
         this.settleClaimAfterFailure(
@@ -19449,7 +19389,7 @@ export class OrchestratorService extends EventEmitter {
           queueItemId: item.id,
           error: err instanceof Error ? err.message : String(err)
         })
-        settle('failed')
+        settle()
       })
   }
 
@@ -19627,7 +19567,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private waitForLeaseAtStartup(threadId: string, session: ThreadSession): void {
     for (const item of listTurnMessages(session.queue)) {
-      if (item.heldAfterStop || !item.waitsForLease) continue
+      if (!item.waitsForLease) continue
       this.waitForThreadLease(threadId, item.id, { startup: true })
     }
   }
@@ -19672,7 +19612,7 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Starts the queued threads startup recovery found, one every `startupDrainSpacingMs`: the next start waits only for
-   * that pause, never for an earlier thread's turn. A thread whose turn ran comes back with its next message.
+   * that pause, never for an earlier thread's turn. A thread goes on to its next message as its turn ends, as always.
    */
   private pumpStartupDrainQueue(): void {
     if (this.lifecycle.stopping || this.startupDrainTimer) return
@@ -19692,34 +19632,9 @@ export class OrchestratorService extends EventEmitter {
         this.startupDrainScheduled.delete(threadId)
         continue
       }
-      // The drain claims the first pending message: never one a Stop held, which waits for the person. A message that
-      // waited for the lease was put ahead of those; it may have been run, removed or held since.
-      this.refreshSessionQueueFromDisk(session)
-      if (listTurnMessages(session.queue)[0]?.heldAfterStop) {
-        this.startupDrainScheduled.delete(threadId)
-        continue
-      }
-      // Startup-managed: the thread's ordinary auto-drain is suppressed, so its next message comes back through
-      // this pump (one turn per thread at a time, as always).
       this.scheduleQueueDrain(session, {
-        managedByStartup: true,
-        onSettled: (result) => {
+        onSettled: () => {
           this.startupDrainScheduled.delete(threadId)
-          // Only chain further items after a successful run. Failures advance the
-          // startup queue without infinite-retrying the same pre-accept error.
-          if (result === 'ran') {
-            try {
-              if (!session.deleted && !session.isTurnRunning()) {
-                this.refreshSessionQueueFromDisk(session)
-                if (listTurnMessages(session.queue).length > 0 && !this.startupDrainScheduled.has(threadId)) {
-                  this.startupDrainScheduled.add(threadId)
-                  this.startupDrainPending.push(threadId)
-                }
-              }
-            } catch {
-              // best-effort requeue
-            }
-          }
           this.pumpStartupDrainQueue()
         }
       })
@@ -20737,6 +20652,7 @@ export class OrchestratorService extends EventEmitter {
         this.endAdmission(admittedSession)
         admittedSession.admissionRunId = undefined
         admittedSession.abortRequested = false
+        this.resumeThreadQueue(threadId)
       }
     }
   }

@@ -1,0 +1,286 @@
+/**
+ * What happens to the messages waiting in a thread's queue when its turn ends: every way a turn can end, for every kind
+ * of turn. A Stop holds them, also after a restart; a shutdown starts nothing before the restart; after any other end
+ * they run once, in order.
+ */
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MmsRemoteBackend } from '../../src/mms/bridge/remote/MmsBackend'
+import { RemoteApi } from '../../src/mms/bridge/remote/RemoteApi'
+import { ProjectManager } from '../../src/mms/data/ProjectManager'
+import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
+import { systemClock } from '../../src/mms/net/clock'
+import type { RpcContext } from '../../src/mms/net/contracts'
+import type { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import { newId, type NodeId } from '../../src/shared/net/ids'
+import type { WorkflowChatRun } from '../../src/shared/workflowChat'
+import { piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
+import { createOrchestrator } from './testOrchestrator'
+
+vi.setConfig({ testTimeout: 30_000 })
+
+const TURN = 'the turn'
+const WORKFLOW = '/review'
+const INVOCATION = '00000000-0000-4000-8000-000000000001'
+type Method = 'orchestrator.send' | 'orchestrator.abort' | 'queue.enqueue'
+
+describe('the queue once a turn has ended', () => {
+  let home: string
+  let store: ThreadDataStore
+  let orch: OrchestratorService
+  let adapter: ScriptedAdapter
+  let api: RemoteApi
+  let threadId: string
+  /** What ran, in order: each prompt, and `/review` each time a workflow is started. Not the restart's own continuation. */
+  let ran: string[]
+  /** Every start of a workflow fails from here on. */
+  let cannotStart: boolean
+  /** Ends the turn under test: its provider's reply, or its workflow's start. */
+  let finish: { resolve: () => void; reject: (error: Error) => void } | undefined
+
+  /** A turn that is aborted still goes on until `finish`. */
+  let slowToEnd: boolean
+  /** Resolves when the test says so, and at once when the turn is aborted: nothing gives a Stop time to do the rest. */
+  const untilFinished = (signal: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
+    finish = { resolve, reject }
+    signal.addEventListener('abort', () => { if (!slowToEnd) resolve() }, { once: true })
+  })
+
+  const start = () => {
+    adapter = piAdapter(async (input) => {
+      if (!input.prompt.startsWith('The Mousse daemon restarted')) ran.push(input.prompt)
+      if (input.prompt === TURN || input.prompt === 'before') await untilFinished(input.signal)
+      return `reply to ${input.prompt}`
+    })
+    orch = createOrchestrator(home, store, [adapter])
+    orch.setPersistCallback((id) => {
+      if (!id) return
+      const { agents, tasks } = store.loadThreadData(id)
+      store.saveThreadData(id, { messages: orch.getMessages(id), agents, tasks, contextState: orch.getContextStateForSave(id) })
+    })
+    const run: WorkflowChatRun = { invocationId: INVOCATION, profileId: 'p', threadId, definitionId: 'd', revisionId: 'r', runId: 'run-1', title: 'Review', state: 'succeeded' }
+    orch.setWorkflowChatExecutor({
+      prepare: async (_thread, input) => ({ content: input.content, workflowInvocationId: INVOCATION }),
+      // As the real one: stopped before it starts it refuses, once it starts it goes on to its answer.
+      execute: async (_invocation, _thread, _original, signal) => {
+        if (signal.aborted) throw new Error('Workflow start cancelled before admission')
+        ran.push(WORKFLOW)
+        if (!cannotStart) await untilFinished(signal)
+        if (cannotStart) throw new Error('it broke')
+        return run
+      },
+      observe: async () => ({ snapshot: { manifest: { state: 'succeeded' } } as never, aborted: false }),
+      abandon: () => undefined
+    } as never)
+    api = new RemoteApi(new MmsRemoteBackend({ orchestrator: orch, threads: store } as never), systemClock)
+  }
+
+  beforeEach(() => {
+    home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-queue-ends-')))
+    process.env.MOUSSE_HOME = home
+    store = new ThreadDataStore(new ProjectManager(), home)
+    threadId = store.createThread('Queue').id
+    ran = []
+    finish = undefined
+    cannotStart = false
+    slowToEnd = false
+    start()
+  })
+
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    finish?.resolve()
+    await orch.shutdown(5_000)
+    rmSync(home, { recursive: true, force: true })
+    delete process.env.MOUSSE_HOME
+  })
+
+  const restart = async () => {
+    await orch.shutdown(5_000)
+    start()
+    orch.recoverAndDrainPendingQueues()
+    orch.scheduleStartupQueueRecovery()
+  }
+
+  /** A call from the phone. `link` closes as the phone goes away. */
+  const phone = (method: Method, params: Record<string, unknown>, link = new AbortController(), id = newId('rpc')) =>
+    api.methods().find((entry) => entry.method === method)!.handle({ threadId, ...params }, {
+      id, caller: { node: 'phone-1' as NodeId, user: 'owner' }, signal: link.signal, deadlineAt: Date.now() + 60_000
+    } as unknown as RpcContext)
+
+  const waiting = () => orch.listQueue(threadId).map((item) => [item.content, item.heldAfterStop === true])
+  const idle = () => !orch.isActiveTurnRunning(threadId)
+  /** Long enough for anything the end of a turn starts to have started. */
+  const quiet = () => new Promise<void>((resolve) => setTimeout(resolve, 150))
+
+  /** A turn that runs until `finish`, and what only its own phone can do to it. */
+  interface Running { answer: Promise<unknown>; closeLink?: () => void; stopFromPhone: () => Promise<unknown> }
+  const fromWindow = (answer: Promise<unknown>): Running => ({ answer, stopFromPhone: () => phone('orchestrator.abort', { run: newId('rpc') }) })
+  const fromPhone = (content: string): Running => {
+    const link = new AbortController()
+    const run = newId('rpc')
+    return {
+      answer: phone('orchestrator.send', { content }, link, run),
+      closeLink: () => link.abort(),
+      stopFromPhone: () => phone('orchestrator.abort', { run })
+    }
+  }
+  const workflowInput = { content: WORKFLOW, workflowInvocationId: INVOCATION }
+
+  const TURNS: Record<string, { runs: string; begin: () => Promise<Running> }> = {
+    'a turn from a window': { runs: TURN, begin: async () => fromWindow(orch.send(TURN, false, { threadId })) },
+    'a turn from a phone': { runs: TURN, begin: async () => fromPhone(TURN) },
+    'a workflow from a window': { runs: WORKFLOW, begin: async () => fromWindow(orch.send(workflowInput, false, { threadId })) },
+    'a workflow from a phone': { runs: WORKFLOW, begin: async () => fromPhone(WORKFLOW) },
+    'a workflow from the queue': {
+      runs: WORKFLOW,
+      begin: async () => {
+        const before = orch.send('before', false, { threadId })
+        await waitFor(() => ran.length === 1, 'the turn before the workflow')
+        expect((await orch.send(workflowInput, false, { threadId, forceQueue: true })).queued).toBe(true)
+        ran = []
+        finish!.resolve()
+        return fromWindow(before)
+      }
+    }
+  }
+
+  /** `typed` on the computer while the turn runs; `added` by a phone, which asks for the queue to go on. */
+  const QUEUES: Record<string, string[]> = { 'one message typed': ['typed'], 'one typed and one added by a phone': ['typed', 'added'] }
+
+  const runningWithQueue = async (turn: string, queue: string[]): Promise<Running> => {
+    const { runs, begin } = TURNS[turn]!
+    const running = await begin()
+    running.answer.catch(() => undefined)
+    await waitFor(() => ran.includes(runs), 'the turn to run')
+    expect((await orch.send('typed', false, { threadId })).queued).toBe(true)
+    if (queue.includes('added')) expect(await phone('queue.enqueue', { content: 'added' })).toMatchObject({ ok: true })
+    expect(waiting()).toEqual(queue.map((content) => [content, false]))
+    ran = []
+    return running
+  }
+
+  const ended = async (running: Running) => {
+    await running.answer.catch(() => undefined)
+    await quiet()
+  }
+  const drained = async (expected: string[]) => {
+    await waitFor(() => ran.length >= expected.length && idle(), 'the queue to drain', 3_000).catch(() => undefined)
+    await quiet()
+    expect(ran).toEqual(expected)
+    expect(waiting()).toEqual([])
+  }
+
+  const STOPS: Record<string, (running: Running) => Promise<unknown>> = {
+    'the window': async () => orch.stopThread(threadId, 'user'),
+    'the phone': (running) => running.stopFromPhone()
+  }
+  const stopped = async (turn: string, queue: string[], by: string) => {
+    const running = await runningWithQueue(turn, queue)
+    await STOPS[by]!(running)
+    await ended(running)
+    await waitFor(idle, 'the stopped turn to end')
+  }
+
+  const cases = Object.keys(TURNS).flatMap((turn) => Object.keys(QUEUES).map((queue) => [turn, queue] as const))
+  describe.each(cases)('%s, %s', (turn, queueName) => {
+    const queue = QUEUES[queueName]!
+    const held = queue.map((content) => [content, true])
+
+    it.each(Object.keys(STOPS))('stopped from %s: all of it is held, also after a restart', async (by) => {
+      await stopped(turn, queue, by)
+      expect(ran).toEqual([])
+      expect(waiting()).toEqual(held)
+
+      await restart()
+      await quiet()
+      expect(ran).toEqual([])
+      expect(waiting()).toEqual(held)
+    })
+
+    it.each(Object.keys(STOPS))('stopped from %s, then a new message: it runs first and the held ones follow', async (by) => {
+      await stopped(turn, queue, by)
+      await orch.send('new', false, { threadId })
+      await drained(['new', ...queue])
+    })
+
+    it.each(Object.keys(STOPS))('stopped from %s, then Send now on a held message: it runs, and the rest follows', async (by) => {
+      await stopped(turn, queue, by)
+      orch.promoteQueueItem(threadId, orch.listQueue(threadId).at(-1)!.id)
+      await drained([...queue].reverse())
+    })
+
+    it('completed: all of it runs once, in order', async () => {
+      const running = await runningWithQueue(turn, queue)
+      finish!.resolve()
+      await ended(running)
+      await drained(queue)
+    })
+
+    it('shut down: nothing runs before the restart, then all of it once, in order', async () => {
+      const running = await runningWithQueue(turn, queue)
+      await orch.shutdown(5_000)
+      await ended(running)
+      expect(ran).toEqual([])
+
+      await restart()
+      await drained(queue)
+    })
+
+    it.runIf(turn !== 'a workflow from the queue')('failed: all of it runs once, in order', async () => {
+      const running = await runningWithQueue(turn, queue)
+      finish!.reject(new Error('it broke'))
+      await ended(running)
+      await drained(queue)
+    })
+
+    it.runIf(turn.endsWith('from a phone'))('its phone\'s link closed: all of it runs once, in order', async () => {
+      const running = await runningWithQueue(turn, queue)
+      running.closeLink!()
+      await ended(running)
+      await drained(queue)
+    })
+  })
+
+  it.each(['a turn from a phone', 'a workflow from a phone'])('%s whose link closed, stopped before it has ended: all of it is held', async (turn) => {
+    slowToEnd = true
+    const running = await runningWithQueue(turn, ['typed', 'added'])
+    running.closeLink!()
+    await orch.stopThread(threadId, 'user')
+    finish!.resolve()
+    await ended(running)
+    await waitFor(idle, 'the stopped turn to end')
+    expect(ran).toEqual([])
+    expect(waiting()).toEqual([['typed', true], ['added', true]])
+  })
+
+  // The one end that asks for nothing: two messages that cannot start would take turns without end.
+  it('a workflow from the queue that cannot start goes back to it, and is tried again only when the queue next runs', async () => {
+    const running = await runningWithQueue('a workflow from the queue', ['typed'])
+    cannotStart = true
+    finish!.reject(new Error('it broke'))
+    await ended(running)
+    expect(ran).toEqual([])
+    expect(waiting()).toEqual([[WORKFLOW, false], ['typed', false]])
+
+    await phone('queue.enqueue', { content: 'added' })
+    await quiet()
+    expect(ran).toEqual([WORKFLOW])
+    expect(waiting()).toEqual([[WORKFLOW, false], ['typed', false], ['added', false]])
+  })
+
+  it('a workflow from the queue that is stopped and then cannot start is held with the rest', async () => {
+    const running = await runningWithQueue('a workflow from the queue', ['typed'])
+    cannotStart = true
+    await orch.stopThread(threadId, 'user')
+    await ended(running)
+    await waitFor(idle, 'the stopped turn to end')
+    expect(waiting()).toEqual([[WORKFLOW, true], ['typed', true]])
+
+    await restart()
+    await quiet()
+    expect(ran).toEqual([])
+  })
+})

@@ -233,12 +233,12 @@ describe('a send that lost the race for the thread lease', () => {
     orch = createOrchestrator(home, store, [adapter])
     const claims = vi.spyOn(executionLease, 'tryAcquireExecutionLease')
     // The startup drain finds the lease free and goes to claim; a git operation takes the lease before the claim.
-    type Drain = (session: unknown, opts?: { managedByStartup?: boolean }) => void
+    type Drain = (session: unknown, opts?: { onSettled?: () => void }) => void
     const internals = orch as unknown as { scheduleQueueDrain: Drain }
     const drain = internals.scheduleQueueDrain.bind(orch)
     let lease: ReturnType<typeof hold> | undefined
     vi.spyOn(internals, 'scheduleQueueDrain').mockImplementation((session, opts) => {
-      if (opts?.managedByStartup && !lease) {
+      if (opts?.onSettled && !lease) {
         lease = hold(thread.id)
         claims.mockClear()
       }
