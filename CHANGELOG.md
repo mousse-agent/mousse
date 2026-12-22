@@ -193,6 +193,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
 - A bot you add to a Group now answers when people mention it, also right after you add it. There it uses none of its tools, files or apps.
+- Opening a web page no longer refuses sites whose names start with fc or fd, and never reaches devices on your own network.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
 - Two of your computers now stay connected when the Wi-Fi drops out for a few seconds, once both have this version.
