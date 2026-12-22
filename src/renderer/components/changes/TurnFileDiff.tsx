@@ -127,7 +127,7 @@ export function TurnFileDiff({ tab, tabs }: { tab: TurnFileTab; tabs: ReactNode 
           <RefreshCw size={14} aria-hidden="true" />
         </button>
         {opensInFiles && (
-          <button type="button" className="document-copy" aria-label="Open file" title="Open file" disabled={!available} onClick={() => openFileInPanel({ path, threadId })}>
+          <button type="button" className="document-copy" aria-label="Open file" title="Open file" disabled={!available} onClick={() => openFileInPanel({ path, threadId: tab.ownerThreadId ?? threadId })}>
             <FileCode size={14} aria-hidden="true" />
           </button>
         )}
