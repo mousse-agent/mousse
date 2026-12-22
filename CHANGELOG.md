@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
 - A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
 - An agent that waits for news about a pull request is now woken when Mousse stops watching it, for example because it can no longer be read. Before, it kept waiting and nothing told it.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
