@@ -115,7 +115,6 @@ import {
   asOptionalChatMode,
   asOptionalString,
   asThreadAnsweredAs,
-  asOptionalStringEnvMap,
   asOptionalTaskStatus,
   asScheduledJobPatch,
   asScope,
@@ -129,7 +128,7 @@ import { FIRST_SEND_BINDING_CAPABILITY, PROTOCOL_CAPABILITIES, PROTOCOL_METHODS,
 import type { ProtocolEventType } from './types'
 import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, withoutImageBytes, withImageBudget } from './transcriptPaging'
 import { isOpenActivityRow } from '../run/restartNote'
-import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_PTY_MAX_COLS, ROUTED_PTY_MAX_ROWS, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
 import { waitOnRun } from '../run/runWait'
 import { hasReadableMessage, messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
@@ -187,6 +186,7 @@ import { ensureBuiltInBot } from '../bots/builtIn'
 import { formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { lexicalGuard, type GuardedPath, type PathGuard, type PathIntent } from '../files/pathGuard'
 import { PathContainmentError, routedGuardFor } from '../files/routedGuard'
+import { syncProcessGraphicalSession } from '../harness/graphicalSession'
 import { ROUTED_STAGE_ITEM_BYTES } from '../../shared/bridge/routed'
 import { grepWorkspace } from '../files/WorkspaceGrep'
 import { getWorkspaceIndexRegistry } from '../files/WorkspaceIndexRegistry'
@@ -229,6 +229,11 @@ import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, isBotFolderRef } from '../../sh
 function asBotTerminalBot(value: unknown): string {
   if (!isBotId(value)) throw new DomainRpcError('invalid_params', "botId is not a bot's id.")
   return value
+}
+
+/** The size of the view that shows a terminal. */
+function asTerminalSize(p: Record<string, unknown>): { cols: number; rows: number } {
+  return { cols: asBoundedInt(p.cols, 'cols', { min: 1, max: ROUTED_PTY_MAX_COLS }), rows: asBoundedInt(p.rows, 'rows', { min: 1, max: ROUTED_PTY_MAX_ROWS }) }
 }
 
 /** A send's answer as a window is sent it: a queued message's images within the queue's preview budget. */
@@ -4566,21 +4571,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
       const agentId = asString(p.agentId, 'agentId', 256)
-      // A terminal opened from another computer (whose terminal switch is on: the routed row's check) takes a folder,
-      // command, shell arguments and variables as one opened here does: it is a shell on this computer as the owner either
-      // way. Its folder is held to the thread's, as a window's is.
+      // A terminal opened from another computer (whose terminal switch is on: the routed row's check) is the person's own
+      // shell on this computer, as one opened here is. Its folder is held to the thread's, as a window's is.
       const routed = ctx.connection?.bridgeCaller
       if (routed && threadId === '__unbound__') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       // A terminal of no thread that names no folder starts in the home folder, not wherever the service was started.
       let cwd = asOptionalString(p.cwd, 4096) ?? (threadId === '__unbound__' ? homedir() : process.cwd())
-      const command = asOptionalString(p.command, 4096)
       // The quick action that opened it, by name (`RunningRegistry` tells agents what runs in it).
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
-      const env = asOptionalStringEnvMap(p.env, 'env')
-      const shellArgs =
-        p.shellArgs === undefined
-          ? undefined
-          : asStringArray(p.shellArgs, 'shellArgs', { maxItems: 32, maxItemLen: 1024 })
+      // Linux: a shell started now belongs to the desktop as it is now, so what runs in it finds the clipboard and windows.
+      await syncProcessGraphicalSession()
+      const options = { threadId, ...(p.cols === undefined ? {} : asTerminalSize(p)), ...(label ? { label } : {}) }
       const task = threadId !== '__unbound__' ? ctx.mms.threads.getThread(threadId) : undefined
       if (threadId !== '__unbound__' && !task) throw new DomainRpcError('thread_not_found', 'Task not found for terminal', { threadId })
       const directory = task ? ctx.mms.threads.getThreadDir(threadId) : undefined
@@ -4600,7 +4601,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         let folder = projectPath
         if (p.cwd !== undefined) { try { folder = assertEpisodePath(projectPath, cwd) } catch { folder = projectPath } }
         // Not while the thread is trashed or deleted.
-        const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, startable(folder), command, { threadId, env, shellArgs, ...(label ? { label } : {}) }))
+        const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, startable(folder), options))
         routed?.onTerminalCreated?.(ptyId)
         ctx.mms.threadRuntimes.registerPty(threadId, ptyId)
         return { ptyId, ptys: ctx.mms.ptyManager.list(threadId) }
@@ -4638,7 +4639,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         // A thread's folder is kept by `opening` below. A terminal of no thread is seen by cleanup only once it runs, right
         // after this, so it does not start in a worktree cleanup has already said goes.
         if (!task && ctx.mms.worktreeList.leaving(cwd)) throw new DomainRpcError('folder_missing', 'That worktree is being put away, so the terminal cannot start in it.', { threadId })
-        return ctx.mms.ptyManager.create(agentId, startable(cwd), command, { threadId, env, shellArgs, ...(label ? { label } : {}) })
+        return ctx.mms.ptyManager.create(agentId, startable(cwd), options)
       }
       // A terminal is the person's own shell: it takes no lease, records no action and never waits for a turn. It waits only
       // while its thread's folder is being made or brought back, and cleanup keeps the folder from the moment it is asked for.
@@ -4672,8 +4673,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'pty.resize': {
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
-      const cols = asBoundedInt(p.cols ?? 80, 'cols', { min: 1, max: 512 })
-      const rows = asBoundedInt(p.rows ?? 24, 'rows', { min: 1, max: 256 })
+      const { cols, rows } = asTerminalSize(p)
       ctx.mms.ptyManager.resize(ptyId, cols, rows)
       return { ok: true }
     }
@@ -4705,16 +4705,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       return ctx.mms.ptyManager.lookup(ptyId)
-    }
-    case 'pty.scrollback': {
-      const p = isObject(params) ? params : {}
-      const ptyId = asOptionalString(p.ptyId, 256)
-      const threadId = asOptionalString(p.threadId, 256)
-      if (ptyId) {
-        return { ptyId, scrollback: ctx.mms.ptyManager.getScrollback(ptyId) }
-      }
-      const scrollbacks = ctx.mms.ptyManager.getScrollbacks(threadId)
-      return { scrollbacks }
     }
     case 'pty.agentRead': {
       // An agent's `terminal_read` from another computer: this computer's own read, its secrets hidden here.
@@ -4749,7 +4739,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!routed && !ctx.mms.personalBots?.botName(botId)) throw new DomainRpcError('bot_not_found', 'That bot is not on this computer.', { botId })
       const folder = ctx.mms.botFilesFolder(botId)
       mkdirSync(folder, { recursive: true })
-      const ptyId = ctx.mms.ptyManager.create(agentId, folder, undefined, { threadId: botTerminalOwner(botId) })
+      await syncProcessGraphicalSession()
+      const ptyId = ctx.mms.ptyManager.create(agentId, folder, { threadId: botTerminalOwner(botId), ...(p.cols === undefined ? {} : asTerminalSize(p)) })
       // A terminal another computer opened is that computer's from the moment it exists.
       routed?.onTerminalCreated?.(ptyId)
       return { ptyId, folder } satisfies BotTerminalCreated
@@ -4775,7 +4766,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return { ok: true }
       }
       if (method === 'pty.bot.resize') {
-        ctx.mms.ptyManager.resize(ptyId, asBoundedInt(p.cols ?? 80, 'cols', { min: 1, max: 512 }), asBoundedInt(p.rows ?? 24, 'rows', { min: 1, max: 256 }))
+        const { cols, rows } = asTerminalSize(p)
+        ctx.mms.ptyManager.resize(ptyId, cols, rows)
         return { ok: true }
       }
       // Stopped by a person here (not by the device that opened it): the audit says so.

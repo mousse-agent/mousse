@@ -10,6 +10,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as nodePty from 'node-pty'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
 import { ProjectManager } from '../../src/mms/data/ProjectManager'
@@ -37,6 +38,8 @@ describe('an agent reads its thread\'s terminals', () => {
   let home: string
   let fx: DelegationFixture
   let pty: PtyManager
+  /** What the next shell runs. */
+  let script: Script
   let orch: OrchestratorService
   let read: (args: Record<string, unknown>) => Promise<{ isError: boolean; body: Record<string, any>; text: string }>
   let listed: () => string[]
@@ -45,7 +48,7 @@ describe('an agent reads its thread\'s terminals', () => {
     home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-terminal-read-')))
     fx = delegationFixture()
     // The shells are ended by their own pid: the platform's process-tree addon is part of a built app, not of the tests.
-    pty = new PtyManager({ treeSignaler: { signal: (pid, mode) => { try { process.kill(pid, mode === 'kill' ? 'SIGKILL' : 'SIGTERM') } catch { /* gone */ } } } })
+    pty = new PtyManager({ spawnPty: (file, _args, options) => nodePty.spawn(file, shellArgs(script), options), treeSignaler: { signal: (pid, mode) => { try { process.kill(pid, mode === 'kill' ? 'SIGKILL' : 'SIGTERM') } catch { /* gone */ } } } })
     const settings = () => getDefaultSettings()
     orch = new OrchestratorService(fx.engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), pty, { get: settings, getSettings: settings } as never, {} as never)
     orch.setThreadStore(new ThreadDataStore(new ProjectManager(), home))
@@ -75,8 +78,9 @@ describe('an agent reads its thread\'s terminals', () => {
   })
 
   /** A real shell for thread `threadId` running `script`; resolves once it printed `until` (or exited). */
-  const shell = async (threadId: string, script: Script, until: string, options: { label?: string } = {}) => {
-    const ptyId = pty.create(`project-shell:${Math.random()}`, home, undefined, { threadId, shellArgs: shellArgs(script), ...options })
+  const shell = async (threadId: string, runs: Script, until: string, options: { label?: string } = {}) => {
+    script = runs
+    const ptyId = pty.create(`project-shell:${Math.random()}`, home, { threadId, ...options })
     const deadline = Date.now() + 10_000
     while (!pty.getScrollback(ptyId).includes(until) && pty.isAlive(ptyId)) {
       if (Date.now() > deadline) throw new Error(`no "${until}" in time`)

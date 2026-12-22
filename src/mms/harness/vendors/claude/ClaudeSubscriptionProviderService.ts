@@ -94,6 +94,7 @@ import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import type { SecretMasker } from '../../../secrets/secretMasking'
 import { SavedSessions } from './savedSessions'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
+import { CLAUDE_SESSION_MARKERS } from '../../../terminals/programEnvironment'
 
 /**
  * How long a Claude Code process closed by Stop may take to exit by itself before its tree is killed. Claude Code ends
@@ -893,22 +894,6 @@ function withResolvedId(model: LlmModelOption, routes: Readonly<Record<string, s
   const resolvedId = route ? bareModelId(route) : undefined
   return resolvedId && resolvedId !== model.id ? { ...model, resolvedId } : model
 }
-
-/** Variables a running Claude Code session sets for the commands it starts. */
-const CLAUDE_SESSION_MARKERS = [
-  'CLAUDECODE',
-  'CLAUDE_CODE_ENTRYPOINT',
-  'CLAUDE_CODE_SESSION_ID',
-  'CLAUDE_CODE_CHILD_SESSION',
-  'CLAUDE_CODE_SESSION_ATTENDED',
-  'CLAUDE_CODE_MESSAGING_SOCKET',
-  'CLAUDE_CODE_MESSAGING_TOKEN',
-  'CLAUDE_CODE_EXECPATH',
-  'CLAUDE_CODE_INVOKED_SKILLS',
-  'CLAUDE_PID',
-  'CLAUDE_EFFORT',
-  'CLAUDE_AGENT_SDK_VERSION'
-]
 
 /**
  * The environment Claude Code starts with: the one Mousse inherited from the user, as a terminal

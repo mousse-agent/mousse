@@ -2,48 +2,37 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PtyOutput } from '../../src/shared/types'
 
-// xterm draws on a canvas jsdom lacks: this one records what reaches each xterm and whether it was disposed.
-/** What FitAddon proposes; a view laid out at no size proposes nothing, or nonsense. */
-const fitSize: { current: { cols: number; rows: number } | undefined } = { current: { cols: 80, rows: 24 } }
-const xterms: Array<{ written: string[]; disposed: boolean; focused: number; input?: (data: string) => void }> = []
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    rows = 24
-    options = {}
-    record = { written: [] as string[], disposed: false, focused: 0, input: undefined as ((data: string) => void) | undefined }
-    constructor() { xterms.push(this.record) }
-    addons: Array<{ activate?(t: unknown): void; dispose?(): void }> = []
-    // As xterm does: an addon starts when loaded and ends with the terminal.
-    loadAddon(addon: { activate?(t: unknown): void; dispose?(): void }) { this.addons.push(addon); addon.activate?.(this) }
-    open(parent: HTMLElement) { parent.appendChild(document.createElement('div')).className = 'xterm' }
-    onData(cb: (data: string) => void) { this.record.input = cb; return { dispose() {} } }
-    focus() { this.record.focused++ }
-    refresh() {}
-    reset() {}
-    write(data: string) { this.record.written.push(data) }
-    dispose() { this.record.disposed = true; for (const addon of this.addons) addon.dispose?.() }
-  }
-}))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} proposeDimensions() { return fitSize.current } } }))
+// xterm draws on a canvas jsdom lacks.
+vi.mock('@xterm/xterm', () => import('./xtermStub'))
+vi.mock('@xterm/addon-fit', () => import('./xtermStub'))
+vi.mock('@xterm/addon-unicode11', () => import('./xtermStub'))
+vi.mock('@xterm/addon-web-links', () => import('./xtermStub'))
+vi.mock('@xterm/addon-webgl', () => import('./xtermStub'))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} disconnect() {} }
 
+const { xterms, fitSize } = await import('./xtermStub')
 const { ProjectTerminalPanel } = await import('../../src/renderer/components/ProjectTerminalPanel')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useBotTerminals, attachBotTerminal } = await import('../../src/renderer/stores/botTerminalsStore')
 const { PROJECT_SHELL_AGENT_ID } = await import('../../src/shared/types')
 const { KeepMounted } = await import('../../src/renderer/components/KeepMounted')
-const { liveTerminalViews, ptyRoutes } = await import('../../src/renderer/lib/terminalView')
+const { createTerminalView, liveTerminalViews, ptyRoutes } = await import('../../src/renderer/lib/terminalView')
 
 let host: HTMLDivElement
 let root: Root
 const initialStore = useAppStore.getState()
-const dataListeners = new Set<(p: { ptyId: string; data: string }) => void>()
+interface Printed { ptyId: string; data: string; sequence: number; replay?: boolean }
+const dataListeners = new Set<(p: Printed) => void>()
 const exitListeners = new Set<(p: { ptyId: string; agentId: string }) => void>()
-const emit = (ptyId: string, data: string) => act(() => { for (const cb of dataListeners) cb({ ptyId, data }) })
+let sequence = 0
+const emit = (ptyId: string, data: string, at = ++sequence) => act(() => { for (const cb of dataListeners) cb({ ptyId, data, sequence: at }) })
+/** What a shell printed before a view asks. */
+let past: PtyOutput = { sequence: 0, gap: false, chunks: [] }
 const exit = (ptyId: string, agentId: string) => act(() => { for (const cb of exitListeners) cb({ ptyId, agentId }) })
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
 /** xterms made and not disposed, read from the mock rather than the module's own counter. */
@@ -54,16 +43,18 @@ const bot = {
   write: vi.fn(async () => {}),
   resize: vi.fn(async () => {}),
   kill: vi.fn(async () => {}),
-  isAlive: vi.fn(async () => true)
+  outputSince: vi.fn(async () => past)
 }
 const pty = {
   list: async () => [],
+  create: vi.fn(async () => ({ ptyId: 'pty-new' })),
   isAlive: vi.fn(async () => true),
   kill: vi.fn(async () => {}),
   detach: vi.fn(async () => {}),
   write: vi.fn(async () => {}),
   resize: vi.fn(async () => {}),
-  onData: (cb: (p: { ptyId: string; data: string }) => void) => { dataListeners.add(cb); return () => dataListeners.delete(cb) },
+  outputSince: vi.fn(async () => past),
+  onData: (cb: (p: Printed) => void) => { dataListeners.add(cb); return () => dataListeners.delete(cb) },
   onExit: (cb: (p: { ptyId: string; agentId: string }) => void) => { exitListeners.add(cb); return () => exitListeners.delete(cb) },
   bot
 }
@@ -71,8 +62,10 @@ const pty = {
 beforeEach(() => {
   xterms.length = 0
   botPty = 0
+  sequence = 0
+  past = { sequence: 0, gap: false, chunks: [] }
   vi.clearAllMocks()
-  ;(window as unknown as { mousse: unknown }).mousse = { app: { getFilesRoot: async () => '/work/app' }, pty }
+  ;(window as unknown as { mousse: unknown }).mousse = { platform: 'linux', app: { getFilesRoot: async () => '/work/app' }, pty }
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -140,6 +133,53 @@ describe('the shared terminal view', () => {
     expect(undisposed()).toBe(0)
   })
 
+  it.each([false, true])('keeps what an ended shell printed, in its tab, until Restart starts another (found running elsewhere: %s)', async (attached) => {
+    await mountPanel([{ id: 'a', ownerThreadId: null, ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: false, ...(attached ? { attached } : {}) }], 'a')
+    await flush()
+    await emit('pty-a', 'last words')
+    pty.isAlive.mockResolvedValue(false)
+    await exit('pty-a', PROJECT_SHELL_AGENT_ID)
+    await flush()
+    expect(xterms).toHaveLength(1)
+    expect(xterms[0]).toMatchObject({ written: ['last words'], disposed: false })
+    expect(xterms[0]!.wrapper!.style.display).toBe('block')
+    // What is typed now goes nowhere, and no shell starts by itself.
+    xterms[0]!.input!('x')
+    expect(pty.write).not.toHaveBeenCalled()
+    expect(pty.create).not.toHaveBeenCalled()
+
+    pty.isAlive.mockResolvedValue(true)
+    await act(async () => { host.querySelector<HTMLButtonElement>('.terminal-ended button')!.click() })
+    await flush()
+    expect(pty.create).toHaveBeenCalledTimes(1)
+    expect(xterms.map((x) => x.disposed)).toEqual([true, false])
+    expect(host.querySelector('.terminal-ended')).toBeNull()
+  })
+
+  it('ends a shell whose tab closed while it started', async () => {
+    let started: (value: { ptyId: string }) => void = () => undefined
+    pty.create.mockImplementationOnce(() => new Promise((resolve) => { started = resolve }))
+    await mountPanel([{ id: 'a', ownerThreadId: null, ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: true }], 'a')
+    await act(async () => { host.querySelector<HTMLButtonElement>('.terminal-ended button')!.click() })
+    await flush()
+    expect(pty.create).toHaveBeenCalledTimes(1)
+    // The old shell had ended already: there was nothing to stop.
+    expect(pty.kill).not.toHaveBeenCalled()
+    await act(async () => { useAppStore.setState({ projectTerminalTabs: [] }) })
+    await act(async () => started({ ptyId: 'pty-late' }))
+    expect(pty.kill.mock.calls.map((call) => (call as unknown[])[0])).toEqual(['pty-late'])
+    expect(undisposed()).toBe(0)
+  })
+
+  it('starts a bot\'s shell at the size its tab is shown at', async () => {
+    fitSize.current = { cols: 91, rows: 17 }
+    const id = useBotTerminals.getState().open('bot-1', null)
+    attachBotTerminal(id, host)
+    await flush()
+    expect(bot.create.mock.calls[0]).toEqual([{ botId: 'bot-1' }, `${PROJECT_SHELL_AGENT_ID}:bot-bot-1`, { cols: 91, rows: 17 }])
+    expect(bot.resize).not.toHaveBeenCalled()
+  })
+
   it('keeps a bot terminal and its shell across tab switches and a closed panel, types its command once without Enter, and ends on exit', async () => {
     const id = useBotTerminals.getState().open('bot-1', null, { type: 'npm i -g tool' })
     await flush()
@@ -168,5 +208,90 @@ describe('the shared terminal view', () => {
 
     useBotTerminals.getState().close(id)
     expect(liveTerminalViews()).toBe(0)
+  })
+})
+
+describe('what a view shows of its shell', () => {
+  const shellFor = (ptyId: string, size?: { cols: number; rows: number }) => ({
+    ptyId, ...(size ? { size } : {}), write: vi.fn(async () => {}), resize: vi.fn(async () => {}), outputSince: vi.fn(async () => past), onExit: vi.fn()
+  })
+  const view = () => {
+    const made = createTerminalView({ takesFiles: () => true })
+    made.mount(host)
+    return made
+  }
+
+  it('shows what was printed before it, then what comes, each once, whatever order they arrive in', async () => {
+    const made = view()
+    past = { sequence: 2, gap: false, chunks: [{ sequence: 1, data: 'one ' }, { sequence: 2, data: 'two ' }] }
+    made.connect(shellFor('p'))
+    // Printed while the earlier output is still being read: the second is in it already.
+    await emit('p', 'two ', 2)
+    await emit('p', 'three ', 3)
+    await flush()
+    // Another computer may send older ones again.
+    await emit('p', 'four', 4)
+    await emit('p', 'three ', 3)
+    expect(xterms[0]!.written.join('')).toBe('one two three four')
+    made.dispose()
+  })
+
+  it('answers and copies nothing for output it only shows again, and does for a shell it started', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    // A program asked where the cursor is, and put text on the clipboard.
+    past = { sequence: 1, gap: false, chunks: [{ sequence: 1, data: '\u001b[6n\u001b]52;c;aGk=\u0007' }] }
+    for (const size of [undefined, { cols: 80, rows: 24 }]) {
+      const made = view(), shell = shellFor('p', size)
+      made.wrapper.tabIndex = -1
+      made.wrapper.focus()
+      made.connect(shell)
+      await flush()
+      expect(shell.write.mock.calls).toEqual(size ? [['\u001b[1;1R']] : [])
+      expect(writeText).toHaveBeenCalledTimes(size ? 1 : 0)
+      made.dispose()
+    }
+  })
+
+  it('shows another computer\'s recent output in place of what is on screen, and answers and copies nothing for it', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const made = view(), shell = shellFor('p', { cols: 80, rows: 24 })
+    made.wrapper.tabIndex = -1
+    made.wrapper.focus()
+    made.connect(shell)
+    await flush()
+    act(() => { for (const cb of dataListeners) cb({ ptyId: 'p', data: 'recent\u001b[6n\u001b]52;c;aGk=\u0007', sequence: 900, replay: true }) })
+    expect(xterms[0]!.written).toEqual(['\u001bcrecent\u001b[6n\u001b]52;c;aGk=\u0007'])
+    expect(shell.write).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+    // What it prints next is answered again.
+    await emit('p', '\u001b[6n', 901)
+    expect(shell.write.mock.calls).toEqual([['\u001b[1;1R']])
+    made.dispose()
+  })
+
+  it('tells a shell its size only when it has another', async () => {
+    const made = view()
+    const found = shellFor('p'), started = shellFor('q', made.size())
+    made.connect(started)
+    expect(started.resize).not.toHaveBeenCalled()
+    made.connect(found)
+    made.fit()
+    expect(found.resize.mock.calls).toEqual([[80, 24]])
+    fitSize.current = { cols: 100, rows: 30 }
+    made.fit()
+    expect(found.resize).toHaveBeenLastCalledWith(100, 30)
+    made.dispose()
+  })
+
+  it('tells of an end that came while the earlier output was read, after showing it', async () => {
+    const made = view(), shell = shellFor('p')
+    past = { sequence: 1, gap: false, chunks: [{ sequence: 1, data: 'bye' }] }
+    shell.onExit.mockImplementation(() => expect(xterms[0]!.written).toEqual(['bye']))
+    made.connect(shell)
+    await exit('p', 'x')
+    expect(shell.onExit).toHaveBeenCalledTimes(1)
+    made.dispose()
   })
 })
