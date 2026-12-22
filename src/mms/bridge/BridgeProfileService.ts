@@ -64,6 +64,7 @@ import { routedStreamsPort } from './routed/streamsPort'
 import { isPrivateKey, PRIVATE_STREAM_END, privateRecordSubject, type PrivateSpec } from './remote/privateStreams'
 import { BOT_STREAM_KINDS, isBotStreamKind, ROUTED_STREAM_KINDS, routedNetMethod } from '../../shared/bridge/routed'
 import type { BotFileRead, HeldReplyRead, StagedWrite } from '../netEngine/session/host'
+import { DeviceRegistry } from '../netEngine/store'
 import { busyError } from '../../shared/net/busy'
 import { deviceLabelOf, deviceNameOf } from './routed/deviceName'
 import { clearDeviceRules, deviceActivityOf, messageSendersOf, validateActivityParams } from './deviceActivity'
@@ -141,7 +142,7 @@ export class BridgeProfileService {
       access: (botId) => access.get(botId).access,
       choices: () => access.choices(),
       level: (node) => rt.policy.get(node as NodeId).bots,
-      owned: () => this.peers.accountDevices(),
+      owned: () => this.peers.membership(),
       // A blocked device, or one not connected here, reads nothing here, so it does not hold a bot back from the
       // streams every device may read.
       devices: () =>
@@ -240,8 +241,9 @@ export class BridgeProfileService {
       services.snapshotBotDevices?.(() => this.peers.accountDevices())
       const present = this.peers.accountDevices()
       if (!present) return
+      // A pairing not listed (networking off, or a pairing not serving now) is not one that was removed.
       try {
-        access.dropDevices((node) => present.includes(node as NodeId))
+        access.dropDevices((node) => present.includes(node as NodeId) || DeviceRegistry.keeps(rt.db, node as NodeId))
       } catch {
         // The list is read again at the next change; a device that left can't call here anyway.
       }
@@ -257,7 +259,7 @@ export class BridgeProfileService {
       // account's devices can't be read, only the two settings decide: a message is not dropped on a guess.
       const present = this.peers.accountDevices()?.filter((node) => !rt.policy.isBlocked(node))
       const left = (node: string): boolean => present !== undefined && !present.includes(node as NodeId)
-      void this.track(chat.withdrawQueued((botId, node) => left(node) || !reach.canReach(botId, node))).catch(() => undefined)
+      void this.track(chat.withdrawQueued((botId, node) => left(node) || reach.lost(botId, node))).catch(() => undefined)
     })
     this.disposers.add(() => {
       offRoster()
@@ -666,7 +668,7 @@ export class BridgeProfileService {
       const present = this.peers.accountDevices()
       botStaging.dropWhere(stagedFileLost({
         bots: services.personalBots?.botIds(),
-        canReach: (botId, node) => reach.canReach(botId, node),
+        lost: (botId, node) => reach.lost(botId, node),
         blocked: (node) => rt.policy.isBlocked(node as NodeId),
         ...(present ? { present } : {})
       }))

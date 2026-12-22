@@ -9,7 +9,10 @@ import type { PermissionMode } from '../../shared/permissionMode'
  * another device asks it.
  */
 export interface BotReachPort {
-  /** Whether `node` may reach `botId`: its bot level here is not Off, and the bot's choice includes it. */
+  /**
+   * Whether `node` may reach `botId`: its bot level here is not Off, and the bot's choice includes it. A bot on every
+   * device includes only devices known now to be the owner's.
+   */
   canReach(botId: string, node: string): boolean
   /** The device's bot level here (Settings, Devices); `off` when it can't be read. */
   level(node: string): BotLevel
@@ -57,7 +60,8 @@ export interface BotReachPort {
   /**
    * The most this computer lets `node` run a turn in now (Settings, Devices), for a bot turn held to that device; null
    * once the device no longer reaches `botId`: it left the account, is blocked here, its bot level is Off, or the bot's
-   * Devices leave it out. When the account's devices can't be read, only the settings here decide.
+   * Devices leave it out. When the account's devices can't be read, only the settings here decide, and a bot on every
+   * device gives null too: nothing here says the device is one of the owner's.
    */
   turnLimit?(botId: string, node: string): PermissionMode | null
 }
