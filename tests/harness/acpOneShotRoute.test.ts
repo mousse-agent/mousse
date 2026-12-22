@@ -116,11 +116,14 @@ describe('a generic ACP agent names threads on acpOneShot', () => {
     const prompts = p.read('Scripted agent').filter((event) => event.event === 'prompt')
     expect(prompts).toHaveLength(1)
     expect(String(prompts[0]!.text).startsWith(ONE_SHOT_INSTRUCTION)).toBe(true)
-    const started = p.read('Scripted agent').filter((event) => event.event === 'start').at(-1)!
-    const session = p.read('Scripted agent').filter((event) => event.event === 'session').at(-1)!
+    // Adding the entry also reads its models in a run of its own, which may start after the title's: only a run in the
+    // one-shot folder is the title's.
+    const placeOf = (event: Logged) => relative(join(p.home, 'one-shot'), String(event.cwd))
+    const ran = (kind: string) => p.read('Scripted agent').filter((event) => event.event === kind && !placeOf(event).startsWith('..'))
+    expect([ran('start').length, ran('session').length]).toEqual([1, 1])
+    const [started, session] = [ran('start')[0]!, ran('session')[0]!]
     // Its process and its session ran in the place's work folder, with no MCP server.
-    const place = relative(join(p.home, 'one-shot'), String(started.cwd))
-    expect(place.startsWith('..')).toBe(false)
+    const place = placeOf(started)
     expect(place.split(/[\\/]/)[1]).toBe('work')
     expect(resolve(String(session.cwd))).toBe(resolve(String(started.cwd)))
     expect(session.mcpServers).toEqual([])
