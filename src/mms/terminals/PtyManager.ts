@@ -118,9 +118,11 @@ export interface InjectedPtyTransport {
 }
 
 /** A program turning terminal modes on or off (`CSI ? 1049 h`), or resetting the terminal (`ESC c`). */
-const MODE_CHANGE = /\u001bc|\u001b\[\?([\d;]+)([hl])/gu
-/** The start of a character, or of an escape sequence (a string such as a title or a link included), at the end of a text. */
-const CUT_START = /[\ud800-\udbff]$|\u001b(?:[ -/]*|\[[ -?]*|[\]PX^_][^\u0007\u001b]*\u001b?)$/u
+const MODE_CHANGE = /\u001bc|(?:\u001b\[|\u009b)\?([\d;]+)([hl])/gu
+/** The start of an escape sequence (a string such as a title or a link included) at the end of a text. */
+const CUT_SEQUENCE = /(?:\u001b[ -/]*|(?:\u001b\[|\u009b)[ -?]*|(?:\u001b[\]PX^_]|[\u0090\u0098\u009d-\u009f])[^\u0007\u001b\u009c]*\u001b?)$/u
+/** The first half of a character at the end of a text. */
+const CUT_CHARACTER = /[\ud800-\udbff]$/u
 /** The longest sequence kept whole; an endless one is cut. */
 const MAX_WHOLE_SEQUENCE = 64_000
 
@@ -220,7 +222,8 @@ export class PtyManager extends EventEmitter {
       let output = (this.scrollbacks.get(ptyId) ?? '') + data
       if (output.length > MAX_PTY_SCROLLBACK_CHARS) {
         // A character or an escape sequence is dropped whole or not at all: half of one would show as text.
-        const dropped = output.slice(0, output.length - MAX_PTY_SCROLLBACK_CHARS).replace(CUT_START, (start) => start.length > MAX_WHOLE_SEQUENCE ? start : '')
+        const dropped = output.slice(0, output.length - MAX_PTY_SCROLLBACK_CHARS)
+          .replace(CUT_SEQUENCE, (start) => start.length > MAX_WHOLE_SEQUENCE ? start : '').replace(CUT_CHARACTER, '')
         output = output.slice(dropped.length)
         this.droppedLines.set(ptyId, (this.droppedLines.get(ptyId) ?? 0) + countLineBreaks(dropped))
         for (const [, numbers, state] of dropped.matchAll(MODE_CHANGE)) {

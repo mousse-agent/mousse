@@ -61,7 +61,9 @@ describe('output shown again', () => {
     ['a character set', '\u001b(B'],
     ['a title', '\u001b]0;my title\u0007'],
     ['a link', '\u001b]8;;https://example.com\u001b\\'],
-    ['an emoji', '\u{1f600}']
+    ['an emoji', '\u{1f600}'],
+    ['a color in its short form', '\u009b31m'],
+    ['a title in its short form', '\u009d0;my title\u009c']
   ])('never starts in the middle of %s', (_what, whole) => {
     // The limit falls at each place inside it in turn.
     for (let kept = 1; kept < whole.length; kept++) {
@@ -73,12 +75,16 @@ describe('output shown again', () => {
     }
   })
 
-  it('cuts a sequence that never ends, rather than keep all of it', () => {
+  it('cuts a sequence that never ends, rather than keep all of it, and still between two characters', () => {
     const { manager, print } = terminals()
     const id = manager.create('shell', '/')
     print('\u001b]0;')
-    for (let i = 0; i < 20; i++) print('y'.repeat(50_000))
-    expect(manager.getScrollback(id).length).toBeLessThan(MAX_PTY_SCROLLBACK_CHARS + 65_000)
+    for (let i = 0; i < 6; i++) print('\u{1f600}'.repeat(25_000))
+    // Now it is too long to keep whole, and the limit falls between the two halves of a character.
+    print(`${'\u{1f600}'.repeat(25_000)}y`)
+    const kept = manager.getScrollback(id)
+    expect(kept.length).toBeLessThan(MAX_PTY_SCROLLBACK_CHARS + 65_000)
+    expect(kept.isWellFormed()).toBe(true)
   })
 
   it('leaves out the modes a full reset ended', () => {

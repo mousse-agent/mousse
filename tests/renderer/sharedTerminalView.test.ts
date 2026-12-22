@@ -149,11 +149,11 @@ describe('the shared terminal view', () => {
     expect(pty.create).not.toHaveBeenCalled()
 
     pty.isAlive.mockResolvedValue(true)
-    await act(async () => { host.querySelector<HTMLButtonElement>('.terminal-exited-overlay button')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.terminal-ended button')!.click() })
     await flush()
     expect(pty.create).toHaveBeenCalledTimes(1)
     expect(xterms.map((x) => x.disposed)).toEqual([true, false])
-    expect(host.querySelector('.terminal-exited-overlay')).toBeNull()
+    expect(host.querySelector('.terminal-ended')).toBeNull()
   })
 
   it('starts a bot\'s shell at the size its tab is shown at', async () => {

@@ -538,18 +538,6 @@ export function ProjectTerminalPanel() {
             <DelayedLoader label="Loading terminal" />
           </div>
         )}
-        {activeTab?.exited && ready && (
-          <div className="terminal-exited-overlay">
-            <span>Shell exited</span>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => void spawnShellForTab(activeTab.id)}
-            >
-              Restart shell
-            </button>
-          </div>
-        )}
         {notice && activeTab && (
           <div className="terminal-empty" role="status">
             <p>{notice.message}</p>
@@ -575,6 +563,18 @@ export function ProjectTerminalPanel() {
           </div>
         )}
       </div>
+      {activeTab?.exited && ready && (
+        <div className="terminal-ended">
+          <span>Shell exited</span>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void spawnShellForTab(activeTab.id)}
+          >
+            Restart shell
+          </button>
+        </div>
+      )}
     </div>
   )
 }

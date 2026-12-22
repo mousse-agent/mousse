@@ -164,34 +164,60 @@ describe('output', () => {
     expect(h.output()).toBe('abc')
   })
 
-  it('leaves no hole when what it missed could not be read: it asks again before showing anything newer', async () => {
+  it('asks again for what it missed when that could not be read, and shows nothing newer before it', async () => {
     let answers = false
     const h = harness(async () => {
       if (!answers) throw new DomainRpcError('rate_limited', 'Slow down.')
-      return { sequence: 5, gap: false, chunks: [2, 3, 4, 5].map((sequence) => ({ sequence, data: String(sequence) })) }
+      return { sequence: 3, gap: false, chunks: [2, 3].map((sequence) => ({ sequence, data: String(sequence) })) }
     }, { retryMs: 5 })
     await h.attached()
     h.snapshot({ sequence: 0 })
     h.record('pty.data', { ptyId, sequence: 1, data: '1' })
     h.snapshot({ sequence: 3 })
     h.record('pty.data', { ptyId, sequence: 4, data: '4' })
-    h.record('pty.data', { ptyId, sequence: 5, data: '5' })
+    await vi.waitFor(() => expect(h.calls.length).toBeGreaterThan(2))
+    expect(h.output()).toBe('1')
     answers = true
-    await vi.waitFor(() => expect(h.output()).toBe('12345'))
-    expect(h.calls).toHaveLength(2)
-    h.record('pty.data', { ptyId, sequence: 6, data: '6' })
-    expect(h.output()).toBe('123456')
+    await vi.waitFor(() => expect(h.output()).toBe('1234'))
+    h.record('pty.data', { ptyId, sequence: 5, data: '5' })
+    expect(h.output()).toBe('12345')
   })
 
-  it('shows what still came from a terminal that ended while what it missed could not be read', async () => {
+  it('asks again though the terminal prints nothing more, and stops asking while its computer is away', async () => {
+    let answers = false
+    const h = harness(async (method) => {
+      if (!answers) throw new DomainRpcError('computer_offline', 'Laptop is offline.')
+      return method === 'pty.isAlive' ? { alive: true } : { sequence: 2, gap: false, chunks: [{ sequence: 2, data: '$ ' }] }
+    }, { retryMs: 5 })
+    const asked = () => h.calls.filter((call) => call.method === 'pty.outputSince').length
+    await h.attached()
+    h.snapshot({ sequence: 2 })
+    await vi.waitFor(() => expect(asked()).toBeGreaterThan(2))
+    h.error()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const before = asked()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(asked()).toBe(before)
+    answers = true
+    h.terminals.nodeOnline(node)
+    await vi.waitFor(() => expect(h.attaches()).toBe(2))
+    h.snapshot({ sequence: 2 })
+    await vi.waitFor(() => expect(h.output()).toBe('$ '))
+  })
+
+  it('shows all that came from a terminal that ended while what it missed could not be read', async () => {
     const h = harness(async () => ({ sequence: 0, gap: false, chunks: [] }), { retryMs: 5 })
     await h.attached()
     h.snapshot({ sequence: 2 })
     h.record('pty.data', { ptyId, sequence: 3, data: 'last ' })
     h.record('pty.data', { ptyId, sequence: 4, data: 'words' })
-    h.record('pty.exit', { ptyId, exitCode: 0, signal: null })
+    // More than one read fails before the end comes.
+    await vi.waitFor(() => expect(h.calls.length).toBeGreaterThan(2))
+    expect(h.output()).toBe('')
+    h.record('pty.exit', { ptyId, exitCode: 7, signal: null })
     await vi.waitFor(() => expect(h.events.map((event) => event.type)).toEqual(['pty.data', 'pty.data', 'pty.exit']))
     expect(h.output()).toBe('last words')
+    expect(h.events[2]!.data).toMatchObject({ exitCode: 7 })
   })
 })
 
