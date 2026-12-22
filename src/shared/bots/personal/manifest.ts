@@ -4,7 +4,7 @@ import { isNeutralTool, NEUTRAL_TOOLS, type NeutralTool } from '../../harness/to
 import { foldersOf, workspaceOf, type BotBudget, type BotManifest, type BotPermissionLine } from './definition'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL } from './botMessages'
 import { BOT_OFFER_TOOL } from './offers'
-import { BOT_MEMORY_TOOLS } from './memory'
+import { BOT_MEMORY_TOOLS, GROUP_MEMORY_TOOLS } from './memory'
 import { BOT_ITEM_TOOLS } from './items'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from './catalogue'
 import { canonicalGrantName, canonicalToolName, hasBotVariant, isRunningVariant } from '../../toolAliases'
@@ -404,6 +404,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   'work_wait',
   ...BOT_SUBAGENT_TOOLS,
   ...BOT_MEMORY_TOOLS,
+  ...GROUP_MEMORY_TOOLS,
   ...BOT_ITEM_TOOLS,
   BOT_MCP_LIST_TOOL,
   BOT_PROFILE_TOOL,
@@ -489,11 +490,11 @@ const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([
 
 /**
  * Whether a bot's thread lists `name` only while the turn holds it: the tools of a group (the owner's threads, the
- * computer, the profiler, themes, scheduled jobs, secrets, quick actions) and `automation_enable`. A turn holds them only
+ * computer, the profiler, themes, scheduled jobs, secrets, quick actions), a Group's memory and `automation_enable`. A turn holds them only
  * where `compileBotThread` gave them (never a consult; a subagent only what a thread's subagent may use).
  */
 export function isBotTurnHeldTool(name: string): boolean {
-  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || name === BOT_AUTOMATION_ENABLE_TOOL
+  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || (GROUP_MEMORY_TOOLS as readonly string[]).includes(name) || name === BOT_AUTOMATION_ENABLE_TOOL
 }
 
 /**
