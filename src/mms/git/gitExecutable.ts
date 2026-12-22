@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs'
 import { win32 } from 'node:path'
+import { AppleGit, withAppleVariables } from './appleGit'
 import { execFileGit } from './gitSpawn'
 
 /**
@@ -12,7 +13,9 @@ import { execFileGit } from './gitSpawn'
  * The real one is used only for the standard layout, once both it and the launcher report the same `--exec-path` inside
  * that install. Any other layout (a shim, a portable or scoop install, a missing sibling, a mismatch) runs the launcher
  * found on PATH by its absolute path. Until that check is done (it runs once, in the background, on the first Git
- * command) the launcher runs, so nothing waits for it. macOS and Linux run `git` as before.
+ * command) the launcher runs, so nothing waits for it.
+ *
+ * On macOS, `/usr/bin/git` is a launcher too: {@link AppleGit} finds the real one. Linux runs `git` by name.
  *
  * Every Git process Mousse starts goes through {@link gitFile} and {@link gitEnvFor}.
  */
@@ -22,6 +25,8 @@ export interface ResolvedGit {
   file: string
   /** Set when `file` is the real Git of the install at this root: its environment gets the launcher's additions. */
   root?: string
+  /** Set when `file` is the real Git behind Apple's launcher: what the launcher sets for it. */
+  variables?: Readonly<Record<string, string>>
 }
 
 /** What resolving reads from the machine; tests replace it. */
@@ -57,7 +62,7 @@ export function launcherRoot(launcher: string): string | undefined {
 const samePath = (a: string | undefined, b: string): boolean =>
   a !== undefined && win32.normalize(a).replace(/[\\/]+$/, '').toLowerCase() === win32.normalize(b).replace(/[\\/]+$/, '').toLowerCase()
 
-/** The first answer, known without running anything: the launcher on PATH, or the real Git still to be confirmed. */
+/** Off macOS, the first answer, known without running anything: the launcher on PATH, or the real Git still to be confirmed. */
 function locate(deps: GitLocatorDeps): { interim: ResolvedGit; candidate?: { real: string; launcher: string; root: string } } {
   if (deps.platform !== 'win32') return { interim: { file: 'git' } }
   const launcher = findGitOnPath(deps.path, deps.isFile)
@@ -75,7 +80,7 @@ async function confirm(candidate: { real: string; launcher: string; root: string
   return samePath(real, expected) && samePath(launched, expected) ? { file: candidate.real, root: candidate.root } : { file: candidate.launcher }
 }
 
-/** The program Git runs as on this machine, worked out in full (for tests and measurement). */
+/** The program Git runs as on this machine (not macOS), worked out in full (for tests and measurement). */
 export async function resolveGitProgram(deps: GitLocatorDeps): Promise<ResolvedGit> {
   const { interim, candidate } = locate(deps)
   return candidate ? await confirm(candidate, deps) : interim
@@ -106,8 +111,10 @@ const machine = (): GitLocatorDeps => ({ platform: process.platform, path: proce
 let settled: ResolvedGit | undefined
 let interim: ResolvedGit | undefined
 let confirming: Promise<void> | undefined
+let apple: AppleGit | undefined
 
 function current(): ResolvedGit {
+  if (process.platform === 'darwin') return (apple ??= new AppleGit()).current()
   if (settled) return settled
   if (!interim) {
     const deps = machine()
@@ -122,7 +129,7 @@ function current(): ResolvedGit {
 /** Settles once the check started by the first Git command is done (immediately when none is running). */
 export function gitProgramSettled(): Promise<void> {
   current()
-  return confirming ?? Promise.resolve()
+  return apple?.settled() ?? confirming ?? Promise.resolve()
 }
 
 /** Forgets what was resolved, for tests. */
@@ -130,6 +137,7 @@ export function resetGitProgram(): void {
   settled = undefined
   interim = undefined
   confirming = undefined
+  apple = undefined
   directories.clear()
 }
 
@@ -168,16 +176,17 @@ export function withLauncherEnvironment(env: NodeJS.ProcessEnv, root: string, fo
 }
 
 /**
- * The program to start for Git: the real Git for Windows executable, or the launcher on PATH by its absolute path, or
- * `git` off Windows. Pass the environment through {@link gitEnvFor} in the same synchronous step, so both describe the
- * same program.
+ * The program to start for Git: the real Git when it is known, else the launcher (on Windows by its absolute path), or
+ * `git` where there is none. Call this first, then pass the environment through {@link gitEnvFor} in the same
+ * synchronous step, so both describe the same program: on macOS each call looks again at which Git is selected.
  */
 export function gitFile(): string {
   return current().file
 }
 
-/** `env` (the process's own when undefined) as the program {@link gitFile} names needs it; returned as is when nothing is added. */
+/** `env` (the process's own when undefined) as the program {@link gitFile} named needs it; returned as is when nothing is added. */
 export function gitEnvFor<T extends NodeJS.ProcessEnv | undefined>(env: T): T | NodeJS.ProcessEnv {
-  const resolved = current()
+  const resolved: ResolvedGit = apple?.last ?? current()
+  if (resolved.variables) return withAppleVariables(env ?? process.env, resolved.variables)
   return resolved.root ? withLauncherEnvironment(env ?? process.env, resolved.root) : env
 }
