@@ -1,12 +1,13 @@
 /**
- * Decide how a polling read may be applied without ever discarding editor bytes. `sent` is what was sent to be saved with
- * no answer yet: found on disk, it is this editor's own save (`saved`), and what was typed or undone since is kept.
+ * What a read of an open file means for the editor. `sent` went out to be saved and got no answer: the disk says that it
+ * `arrived` or, still as it was known, that it never did (`unchanged`). Edits are never dropped for the disk.
  */
-export function reconcileExternalContent(savedContent: string, localContent: string, diskContent: string, sent: readonly string[] = []): 'unchanged' | 'saved' | 'replace' | 'conflict' {
-  if (diskContent === savedContent) return 'unchanged'
-  if (sent.includes(diskContent)) return 'saved'
-  if (localContent === savedContent) return 'replace'
-  return 'conflict'
+export function reconcileWithDisk(
+  file: { content: string; savedContent: string; revision: string; sent?: string },
+  disk: { content: string; revision: string; notUtf8?: true }
+): 'unchanged' | 'arrived' | 'replace' | 'conflict' {
+  if (file.sent !== undefined && file.sent === disk.content && !disk.notUtf8) return 'arrived'
+  return disk.revision === file.revision ? 'unchanged' : file.sent === undefined && file.content === file.savedContent ? 'replace' : 'conflict'
 }
 
 export function normalizeWorkspacePath(filePath: string, workspaceRoot = ''): string {

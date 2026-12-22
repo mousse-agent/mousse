@@ -23,7 +23,7 @@ import { registerFileLinkOpener } from '../services/fileLinks'
 import { useMonacoCodeFont } from '../lib/monacoCodeFont'
 import { fileTabTarget, fileWorkspaceScope, handedFileTabPath, handedFileTarget, isHandedFileTabPath, useFileWorkspaceStore, type FileTabTarget } from '../stores/filesStore'
 import { HandedFileTab } from './handedFiles/HandedFileViewer'
-import { SerializedAutosave, normalizeWorkspacePath, reconcileExternalContent } from '../utils/fileWorkspace'
+import { SerializedAutosave, normalizeWorkspacePath, reconcileWithDisk } from '../utils/fileWorkspace'
 import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
 import { DocumentViewer } from './documents/DocumentViewer'
 import { VideoPlayer } from './media/VideoPlayer'
@@ -48,9 +48,6 @@ import './filesPanel.css'
 
 const REVALIDATE_MS = 2_000
 
-/** How many unanswered saves of a file are remembered. An older one found on disk is shown as a conflict. */
-const SENT_KEPT = 8
-
 const CONFLICT = 'This file changed on disk. Your edits were kept.'
 
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict'
@@ -69,8 +66,8 @@ interface OpenFileState {
   revision: string
   /** Shown read-only: what is not UTF-8 in it would be lost by a save. */
   notUtf8?: true
-  /** What was sent to be saved and got no answer that it was: the disk may hold any of these. */
-  sent?: string[]
+  /** A save that went out and got no answer. Nothing else goes out until the disk has shown what became of it (`takeDisk`). */
+  sent?: string
   binary: boolean
   loading: boolean
   saveState: SaveState
@@ -123,6 +120,12 @@ function logicalFilePath(target: FileTabTarget): string {
 function message(error: unknown): string {
   return ipcErrorLine(error) || errorText(error)
 }
+
+const errorCode = (error: unknown): string => String((error as { code?: unknown } | null)?.code ?? '')
+
+/** The editor shows the file as it is on disk, with nothing of its own left to save. */
+const asOnDisk = ({ content, revision, notUtf8 }: FileText): Partial<OpenFileState> =>
+  ({ content, savedContent: content, revision, notUtf8, disk: undefined, saveState: 'saved', error: null })
 
 /** A refresh read the file again after one failed: its error goes, unless a failed save shows its own. */
 function refreshRecovered(file: OpenFileState): Partial<OpenFileState> {
@@ -303,7 +306,6 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const [availableLanguageIds, setAvailableLanguageIds] = useState<Set<string>>(() => new Set(['plaintext']))
   const filesRef = useRef(files)
   const queues = useRef(new Map<string, SerializedAutosave>())
-  const saveBlockers = useRef(new Set<string>())
   const loadSequences = useRef(new Map<string, number>())
   const revalidating = useRef(new Set<string>())
   const monacoRef = useRef<Monaco | null>(null)
@@ -380,47 +382,59 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     })
   }, [replaceFiles])
 
-  /** The disk holds a text that was sent, though the answer was lost: it is saved, and what was typed or undone since is saved next. */
-  const takeSent = useCallback((key: string, disk: FileText) => {
-    const typed = filesRef.current[key].content
-    saveBlockers.current.delete(key)
-    patchFile(key, { savedContent: disk.content, revision: disk.revision, sent: undefined, saveState: typed === disk.content ? 'saved' : 'dirty', error: null, refreshFailed: false })
-    if (typed === disk.content) queues.current.get(key)?.cancel()
-    else queues.current.get(key)?.schedule(typed)
+  /** The one place that decides what the file on disk means for an open file, and for a save of it with no answer. */
+  const takeDisk = useCallback((key: string, disk: FileText) => {
+    const file = filesRef.current[key]
+    const found = reconcileWithDisk(file, disk)
+    if (found === 'replace' || found === 'conflict') queues.current.get(key)?.cancel()
+    if (found === 'conflict') patchFile(key, { disk, sent: undefined, saveState: 'conflict', error: CONFLICT, refreshFailed: false })
+    else if (found === 'replace') patchFile(key, asOnDisk(disk))
+    else if (file.sent !== undefined) {
+      const savedContent = found === 'arrived' ? disk.content : file.savedContent
+      patchFile(key, { savedContent, revision: disk.revision, sent: undefined, ...(file.content === savedContent ? { saveState: 'saved', error: null } : {}) })
+    }
+    return found
   }, [patchFile])
 
   const ensureQueue = useCallback((key: string, threadId: string | null, ownerProfileId = profileId) => {
     let queue = queues.current.get(key)
     if (queue) return queue
-    const isCurrent = () => useAppStore.getState().profileId === ownerProfileId && Boolean(filesRef.current[key])
+    const current = () => useAppStore.getState().profileId === ownerProfileId ? filesRef.current[key] : undefined
+    const mustBeCurrent = () => { if (!current()) throw new Error('File save belongs to an inactive profile') }
     queue = new SerializedAutosave({
       save: async (content) => {
-        const file = filesRef.current[key]
-        if (!file || useAppStore.getState().profileId !== ownerProfileId) throw new Error('File save belongs to an inactive profile')
-        // While this save runs, a failed one before it offers nothing to press: its edit is on its way again.
-        patchFile(key, { sent: [...file.sent ?? [], content].slice(-SENT_KEPT), ...(file.saveState === 'error' ? { saveState: 'saving' } : {}) })
-        return (await window.mousse.fs.saveFile(file.target.path, content, { folder: file.folder, revision: file.revision }, threadId, file.target.root)).revision
+        mustBeCurrent()
+        const { target, folder, sent } = filesRef.current[key]
+        // A refresh that began before this save says nothing about it.
+        loadSequences.current.set(key, (loadSequences.current.get(key) ?? 0) + 1)
+        patchFile(key, (file) => file.saveState === 'error' ? { saveState: 'saving' } : {})
+        if (sent !== undefined) {
+          const disk = await readText(target, threadId, folder)
+          mustBeCurrent()
+          if (takeDisk(key, disk) === 'conflict') throw new Error(CONFLICT)
+        }
+        const { revision } = filesRef.current[key]
+        patchFile(key, { sent: content })
+        return (await window.mousse.fs.saveFile(target.path, content, { folder, revision }, threadId, target.root).catch((error: unknown) => {
+          // The service refused it, which is an answer: nothing was written.
+          if (/^(file|path)_/.test(errorCode(error))) patchFile(key, { sent: undefined })
+          throw error
+        })).revision
       },
       onSaved: (savedContent, revision) => {
-        if (!isCurrent()) return
-        saveBlockers.current.delete(key)
-        patchFile(key, (file) => ({ savedContent, revision, sent: undefined, saveState: file.content === savedContent ? 'saved' : 'dirty', error: null }))
+        if (current()) patchFile(key, (file) => ({ savedContent, revision, sent: undefined, saveState: file.content === savedContent ? 'saved' : 'dirty', error: null }))
       },
       onError: async (error) => {
-        if (!isCurrent()) return
-        saveBlockers.current.add(key)
-        const file = filesRef.current[key]
+        const file = current()
+        if (!file || file.saveState === 'conflict') return queue!.cancel()
         // The file changed on disk: with its text at hand the person picks one. A file that is gone has none to offer.
-        const disk = (error as { code?: unknown } | null)?.code === 'file_changed' ? await readText(file.target, threadId, file.folder).catch(() => undefined) : undefined
-        if (!isCurrent()) return
-        if (disk && filesRef.current[key].sent?.includes(disk.content)) takeSent(key, disk)
-        else if (disk) patchFile(key, { saveState: 'conflict', disk, error: CONFLICT })
-        else patchFile(key, { saveState: 'error', error: `Not saved: ${message(error)}` })
+        const disk = errorCode(error) === 'file_changed' ? await readText(file.target, threadId, file.folder).catch(() => undefined) : undefined
+        if (current() && (!disk || takeDisk(key, disk) === 'unchanged')) patchFile(key, { saveState: 'error', error: `Not saved: ${message(error)}` })
       }
     })
     queues.current.set(key, queue)
     return queue
-  }, [patchFile, profileId, takeSent])
+  }, [patchFile, profileId, takeDisk])
 
   const loadFile = useCallback(async (
     path: string,
@@ -574,7 +588,6 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     if (!file || file.profileId !== useAppStore.getState().profileId || file.saveState === 'conflict' || file.initialLoadFailed || file.binary || file.loading) return
     const queue = queues.current.get(key) ?? ensureQueue(key, file.threadId, file.profileId)
     if (file.content !== file.savedContent) {
-      saveBlockers.current.delete(key)
       patchFile(key, { saveState: 'saving', error: null })
       queue.schedule(file.content)
     }
@@ -671,26 +684,13 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         if (file.binary) continue
         // A file of another computer's thread is read there: only the tab on screen is checked, like a preview.
         if (isQualifiedId(file.threadId) && key !== selectedKeyRef.current) continue
-        const revisionAtReadStart = file.revision
         revalidating.current.add(key)
         void readText(file.target, file.threadId, file.folder).then((disk) => {
           const current = filesRef.current[key]
-          // A save completed after this read began; its result is newer than this poll.
-          if (!current || !isCurrentPoll() || current.revision !== revisionAtReadStart || queues.current.get(key)?.isBusy()) return
+          if (!current || !isCurrentPoll()) return
           if (current.refreshFailed) patchFile(key, refreshRecovered(current))
-          const result = reconcileExternalContent(current.savedContent, current.content, disk.content, current.sent)
-          if (result === 'saved') takeSent(key, disk)
-          if (result === 'replace') {
-            // An undone edit can still wait to be saved: it is the old text, which must not go out over the new.
-            queues.current.get(key)?.cancel()
-            saveBlockers.current.delete(key)
-            patchFile(key, { content: disk.content, savedContent: disk.content, revision: disk.revision, notUtf8: disk.notUtf8, error: null, saveState: 'saved' })
-          }
-          if (result === 'conflict') {
-            queues.current.get(key)?.cancel()
-            saveBlockers.current.add(key)
-            patchFile(key, { disk, saveState: 'conflict', error: CONFLICT, refreshFailed: false })
-          }
+          // What was typed or undone after that save goes out now.
+          if (takeDisk(key, disk) === 'arrived') void flushPath(key)
         }).catch((error) => {
           // A failed save keeps its own words.
           if (filesRef.current[key] && isCurrentPoll() && filesRef.current[key].saveState !== 'error') patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
@@ -700,7 +700,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       }
     }, REVALIDATE_MS)
     return () => window.clearInterval(interval)
-  }, [fileKey, openPaths, patchFile, profileId, showing, takeSent])
+  }, [fileKey, flushPath, openPaths, patchFile, profileId, showing, takeDisk])
 
   useEffect(() => {
     // Resolves when this open has finished, or given way to a later one (services/fileLinks waits for it).
@@ -816,7 +816,6 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     const interruptedSaves = new Set(queues.current.keys())
     for (const queue of queues.current.values()) queue.dispose()
     queues.current.clear()
-    saveBlockers.current.clear()
     revalidating.current.clear()
     for (const key of loadSequences.current.keys()) {
       loadSequences.current.set(key, (loadSequences.current.get(key) ?? 0) + 1)
@@ -888,16 +887,15 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     if (!conflicted) ensureQueue(selectedKey, current.threadId).schedule(value)
   }, [ensureQueue, patchFile, selectedKey])
 
-  /** Closes a file once its edits are saved. Resolves false, leaving it open, while it has unsaved edits or a conflict. */
+  /** Closes a file once its edits are saved. Resolves false, leaving it open, while it has unsaved edits. */
   const closeTab = useCallback(async (path: string): Promise<boolean> => {
     const key = fileKey(path)
     await flushPath(key)
     const current = filesRef.current[key]
-    if (saveBlockers.current.has(key) || (current && (current.content !== current.savedContent || current.saveState === 'conflict'))) return false
+    if (current && current.content !== current.savedContent) return false
     loadSequences.current.set(key, (loadSequences.current.get(key) ?? 0) + 1)
     queues.current.get(key)?.dispose()
     queues.current.delete(key)
-    saveBlockers.current.delete(key)
     revalidating.current.delete(key)
     releaseAssetUrl(current?.assetUrl, current?.assetIsMediaUrl)
     replaceFiles((all) => { const next = { ...all }; delete next[key]; return next })
@@ -1169,21 +1167,21 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           {selected.saveState === 'error' && !selected.initialLoadFailed && selectedKey && <div className="files-conflict-actions">
             <button className="btn btn-sm" type="button" onClick={() => void flushPath(selectedKey)}>Retry save</button>
             <button className="btn btn-sm" type="button" onClick={() => {
-              saveBlockers.current.delete(selectedKey)
+              const { savedContent, sent, threadId } = selected
               queues.current.get(selectedKey)?.cancel()
-              patchFile(selectedKey, { content: selected.savedContent, sent: undefined, saveState: 'saved', error: null })
+              patchFile(selectedKey, { content: savedContent, saveState: sent === undefined ? 'saved' : 'dirty', error: null })
+              // The edit may be on disk all the same: the old text is saved over it.
+              if (sent !== undefined) ensureQueue(selectedKey, threadId).schedule(savedContent)
             }}>Discard edit</button>
           </div>}
           {selected.saveState === 'conflict' && <div className="files-conflict-actions">
             <button className="btn btn-sm" type="button" onClick={() => {
               if (!selectedKey || !selected.disk) return
-              saveBlockers.current.delete(selectedKey)
               queues.current.get(selectedKey)?.cancel()
-              patchFile(selectedKey, { content: selected.disk.content, savedContent: selected.disk.content, revision: selected.disk.revision, notUtf8: selected.disk.notUtf8, disk: undefined, saveState: 'saved', error: null })
+              patchFile(selectedKey, asOnDisk(selected.disk))
             }}>Use disk</button>
             <button className="btn btn-sm" type="button" onClick={() => {
               if (!selectedKey || !selected.disk) return
-              saveBlockers.current.delete(selectedKey)
               patchFile(selectedKey, { savedContent: selected.disk.content, revision: selected.disk.revision, disk: undefined, saveState: 'dirty', error: null })
               ensureQueue(selectedKey, selected.threadId).schedule(selected.content)
             }}>Keep mine</button>

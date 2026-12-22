@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { SerializedAutosave, reconcileExternalContent } from '../src/renderer/utils/fileWorkspace'
+import { SerializedAutosave, reconcileWithDisk } from '../src/renderer/utils/fileWorkspace'
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -11,11 +11,19 @@ function deferred<T>() {
 
 
 
-describe('file external-update reconciliation', () => {
-  it('applies disk changes only to a clean editor', () => {
-    expect(reconcileExternalContent('old', 'old', 'agent edit')).toBe('replace')
-    expect(reconcileExternalContent('old', 'my edit', 'agent edit')).toBe('conflict')
-    expect(reconcileExternalContent('old', 'my edit', 'old')).toBe('unchanged')
+describe('what a read of an open file means', () => {
+  const opened = { content: 'old', savedContent: 'old', revision: 'r1' }
+  it.each([
+    ['nothing changed', { ...opened, content: 'mine' }, { content: 'old', revision: 'r1' }, 'unchanged'],
+    ['a clean editor takes the disk', opened, { content: 'theirs', revision: 'r2' }, 'replace'],
+    ['a clean editor takes bytes that are no longer UTF-8 and look the same', opened, { content: 'old', revision: 'r2', notUtf8: true }, 'replace'],
+    ['an edit is never dropped', { ...opened, content: 'mine' }, { content: 'theirs', revision: 'r2' }, 'conflict'],
+    ['the unanswered save arrived', { ...opened, content: 'more', sent: 'mine' }, { content: 'mine', revision: 'r2' }, 'arrived'],
+    ['the unanswered save never arrived', { ...opened, content: 'more', sent: 'mine' }, { content: 'old', revision: 'r1' }, 'unchanged'],
+    ['bytes that are not UTF-8 are not the text that was sent', { ...opened, sent: 'mine' }, { content: 'mine', revision: 'r2', notUtf8: true }, 'conflict'],
+    ['another text came after the unanswered save', { ...opened, sent: 'mine' }, { content: 'theirs', revision: 'r2' }, 'conflict']
+  ] as const)('%s', (_name, file, disk, found) => {
+    expect(reconcileWithDisk(file, disk)).toBe(found)
   })
 })
 

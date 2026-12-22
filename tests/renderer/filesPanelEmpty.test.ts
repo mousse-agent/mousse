@@ -254,7 +254,7 @@ describe('Files panel without an open file', () => {
     expect(disk.get(worktreeFile)).toBe('same bytes')
   })
 
-  it('gives up an undone edit that still waited to be saved when the file changes on disk', async () => {
+  it('never saves an undone edit over a file that changed on disk after a save with no answer', async () => {
     const threadId = 'undone-edit'
     threadFolders[threadId] = '/repo'
     useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
@@ -271,15 +271,15 @@ describe('Files panel without an open file', () => {
     await act(async () => { expect(await reloadWindow(vi.fn())).toBe('unsaved') })
     await editText('opened')
     disk = 'the agent’s'
-    // The panel looks at the open file every two seconds.
-    for (let i = 0; i < 40 && editor()?.value !== disk; i++) await act(async () => { await new Promise((done) => setTimeout(done, 100)) })
-    expect(editor()?.value).toBe('the agent’s')
     online = true
+    await act(async () => { await reloadWindow(vi.fn()) })
+    expect([disk, editor()?.value]).toEqual(['the agent’s', 'opened'])
+    await act(async () => press('Use disk')!.click())
     await act(async () => { expect(await reloadWindow(vi.fn())).toBe('reloaded') })
-    expect(disk).toBe('the agent’s')
+    expect([disk, editor()?.value]).toEqual(['the agent’s', 'the agent’s'])
   })
 
-  it('offers to discard an edit only once the save of it has answered, and never saves it after', async () => {
+  it('offers to discard an edit only once the save of it has ended, and then saves only the old text', async () => {
     const threadId = 'discarded-edit'
     threadFolders[threadId] = '/repo'
     useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
@@ -304,38 +304,95 @@ describe('Files panel without an open file', () => {
     await act(async () => discard()!.click())
     expect(editor()?.value).toBe('opened')
     await act(async () => { expect(await reloadWindow(vi.fn())).toBe('reloaded') })
-    expect(saved).toEqual(['one', 'two'])
+    // Neither save had an answer, so the old text goes out in case one arrived.
+    expect(saved).toEqual(['one', 'two', 'opened'])
   })
 
-  it.each([
-    ['typed on', 'mine and more', 'the next look'],
-    ['undone', 'opened', 'the next look'],
-    ['typed on', 'mine and more', 'the next save']
-  ])('keeps what was %s after a save whose answer was lost (%s, found by %s)', async (_what, typed, found) => {
-    const threadId = 'lost-answer'
+  /** A file on a computer that takes the save of `mine`, whose answer is lost, and is then offline until `online` is set. */
+  const lostAnswer = async (threadId: string, opened = 'opened', mine = 'mine') => {
     threadFolders[threadId] = '/repo'
     useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
-    let disk = 'opened', lose = true, looks = found === 'the next look'
+    const computer = { disk: opened, notUtf8: undefined as true | undefined, online: true, saves: [] as string[] }
+    const offline = () => new Error('The other computer is offline')
+    const revision = () => `${computer.disk}${computer.notUtf8 ? ' in other bytes' : ''}`
     window.mousse.fs.readFile = async () => {
-      if (!looks && disk !== 'opened') throw new Error('The other computer is offline')
-      return text(disk)
+      if (!computer.online) throw offline()
+      return { ...text(computer.disk), revision: revision(), notUtf8: computer.notUtf8 }
     }
-    window.mousse.fs.saveFile = async (_path, content, opened) => {
-      if (opened.revision !== disk && content !== disk) { looks = true; throw { code: 'file_changed', message: 'This file changed on disk.' } }
-      disk = content
-      if (lose) throw new Error('The other computer is offline')
-      return { revision: content }
+    window.mousse.fs.saveFile = async (_path, content, file) => {
+      computer.saves.push(content)
+      if (!computer.online) throw offline()
+      if (file.revision !== revision() && content !== computer.disk) throw { code: 'file_changed', message: 'This file changed on disk.' }
+      computer.disk = content
+      if (computer.saves.length === 1) { computer.online = false; throw offline() }
+      return { revision: revision() }
     }
     await mountFiles()
     await act(async () => tree().click())
-    await editText('mine')
-    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('unsaved') })
-    expect(disk).toBe('mine')
-    lose = false
-    await editText(typed)
-    for (let i = 0; i < 50 && disk !== typed; i++) await act(async () => { await new Promise((done) => setTimeout(done, 100)) })
-    expect([disk, editor()?.value]).toEqual([typed, typed])
-    expect(host.querySelector('.panel-error')).toBeNull()
+    await editText(mine)
+    await saveNow()
+    expect(computer).toMatchObject({ disk: mine, online: false })
+    return computer
+  }
+  const saveNow = () => act(async () => { await reloadWindow(vi.fn()) })
+  const press = (label: string) => [...host.querySelectorAll('button')].find((button) => button.textContent === label)
+  const settles = async (done: () => boolean) => { for (let i = 0; i < 50 && !done(); i++) await act(async () => { await new Promise((next) => setTimeout(next, 100)) }) }
+
+  it.each([
+    ['typed on', 'mine and more', () => editText('mine and more')],
+    ['undid it', 'opened', () => editText('opened')],
+    ['pressed Discard', 'opened', () => act(async () => press('Discard edit')!.click())]
+  ])('keeps what the person did after a save with no answer, through many failed tries (%s)', async (_what, kept, change) => {
+    const computer = await lostAnswer('lost-answer')
+    for (let i = 0; i < 10; i++) { await editText(`mine ${i}`); await saveNow() }
+    const sent = [...computer.saves]
+    expect(host.textContent).toContain('Not saved: The other computer is offline')
+    await change()
+    expect(editor()?.value).toBe(kept)
+    computer.online = true
+    await settles(() => computer.disk === kept)
+    await settles(() => !host.querySelector('.panel-error, .files-save-status'))
+    expect([computer.disk, editor()?.value]).toEqual([kept, kept])
+    expect(host.querySelector('.panel-error, .files-save-status')).toBeNull()
+    // Nothing else went out while the first save had no answer.
+    expect(sent).toEqual(['mine'])
+  })
+
+  it('never takes bytes that are not UTF-8 for the text that was sent', async () => {
+    const computer = await lostAnswer('other-bytes', 'opened', 'caf\uFFFD')
+    Object.assign(computer, { notUtf8: true, online: true })
+    await settles(() => Boolean(press('Use disk')))
+    await act(async () => press('Use disk')!.click())
+    expect(editor()?.readOnly).toBe(true)
+    expect(computer.saves).toEqual(['caf\uFFFD'])
+  })
+
+  it('turns read-only when the open file gets bytes that are not UTF-8 and look the same', async () => {
+    const threadId = 'turned-read-only'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
+    let disk: Awaited<ReturnType<typeof window.mousse.fs.readFile>> = text('caf\uFFFD')
+    window.mousse.fs.readFile = async () => disk
+    await mountFiles()
+    await act(async () => tree().click())
+    expect(editor()?.readOnly).toBe(false)
+    disk = { ...disk, revision: 'other bytes', notUtf8: true }
+    await settles(() => editor()?.readOnly === true)
+    expect(editor()?.readOnly).toBe(true)
+  })
+
+  it.each([
+    ['offline', (computer: { online: boolean }) => { computer.online = false }],
+    ['refused', () => { window.mousse.fs.saveFile = async () => { throw { code: 'path_protected', message: 'That file is protected.' } } }]
+  ])('closes the tab after Discard (%s)', async (_what, then) => {
+    const computer = await lostAnswer('discard-and-close')
+    if (_what === 'refused') { computer.online = true; await editText('mine too') }
+    then(computer)
+    await saveNow()
+    await act(async () => press('Discard edit')!.click())
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label^="Close"][aria-label$="notes.txt"]')!.click() })
+    await settles(() => !editor())
+    expect(editor()).toBeNull()
   })
 
   it('shows a file that is not UTF-8 read-only and says why', async () => {

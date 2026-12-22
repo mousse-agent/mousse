@@ -37,6 +37,8 @@ interface Case {
   revision?: string
   refused?: string
   after?: Buffer
+  /** The same file, not written since. */
+  untouched?: boolean
   check?: (dir: string, file: string) => void
 }
 const OLD = Buffer.from('one\r\ntwo\r\n'), TYPED = 'one\r\ntwo\r\nthree\r\n', NEW = Buffer.from(TYPED)
@@ -55,14 +57,16 @@ describe('a save of an opened file', () => {
       check: (dir) => expect(readFileSync(join(dir, 'twin'))).toEqual(OLD) },
     { name: 'says so when the folder takes no new file', when: plainUser, refused: 'may not make files in this folder', after: OLD, prepare: (dir) => chmodSync(dir, 0o555) },
     { name: 'leaves a read-only file alone', when: plainUser, refused: 'EACCES', after: OLD, prepare: (_dir, file) => chmodSync(file, 0o444) },
-    { name: 'writes nothing when the file already holds the text, whatever was read', before: NEW, revision: 'of an earlier read', during: () => { throw new Error('written again') } },
+    { name: 'writes nothing when the file already holds the text, whatever was read', before: NEW, revision: 'of an earlier read', untouched: true },
     { name: 'puts back the mark before the text', before: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), OLD]), after: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), NEW]) }
-  ].filter((one) => one.when !== false))('$name', async ({ before = OLD, prepare, during, revision, refused, after = NEW, check }) => {
+  ].filter((one) => one.when !== false))('$name', async ({ before = OLD, prepare, during, revision, refused, after = NEW, untouched, check }) => {
     // As long as a name may be.
     const dir = folder(), name = 'a'.repeat(251) + '.txt', file = join(dir, name), files = new FileService()
     writeFileSync(file, before)
     prepare?.(dir, file)
     const names = readdirSync(dir)
+    const written = () => { const { ino, mtimeNs, ctimeNs } = statSync(file, { bigint: true }); return { ino, mtimeNs, ctimeNs } }
+    const first = written()
     const opened = await files.readFileDetails(dir, name, lexicalGuard)
     expect(opened.content).toBe(before.toString('utf8').replace('\uFEFF', ''))
     if (during) beforeRename = (handle) => during(file, handle)
@@ -70,6 +74,7 @@ describe('a save of an opened file', () => {
     if (refused) await expect(save).rejects.toThrow(refused)
     else expect((await save).revision).toBe((await files.readFileDetails(dir, name, lexicalGuard)).revision)
     expect(readFileSync(file)).toEqual(after)
+    if (untouched) expect(written()).toEqual(first)
     // No other file stays behind.
     expect(readdirSync(dir)).toEqual(names)
     check?.(dir, file)
