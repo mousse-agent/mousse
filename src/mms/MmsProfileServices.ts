@@ -7,6 +7,7 @@ import { UpdateRollouts } from './updates/rollout'
 import { ROLLOUT_NOTIFY_KIND } from '../shared/updateRollout'
 import { tellMeOf } from '../shared/types'
 import { onSettingsSaved } from './settings/SettingsStore'
+import { settingsToolHost } from './settings/saveSettings'
 import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
 import { vaultSignInSecrets } from './secrets/signInSecrets'
@@ -1714,6 +1715,8 @@ export class MmsProfileServices {
       importWallpaper: (path) => this.wallpapers.importFile(path, { network: false }),
       restorePoint: this.themeRestore
     })
+    // A bot's settings tools: a change is saved as Settings saves it and reaches every window of the profile.
+    this.orchestrator.setSettingsTools(settingsToolHost(this, (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } })))
     // The agents' voice tools: settings save like Settings, and ending voice chat reaches every window of the profile.
     this.orchestrator.setVoiceTools(settingsVoiceHost(
       this.settings,

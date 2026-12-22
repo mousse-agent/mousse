@@ -10,11 +10,12 @@ import { replyPreviewText } from '../../../shared/threadPreview'
 import { maskedCopy } from '../../secrets/secretMasking'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
-import { askText, PASSWORD_ASK_NOTE } from '../../../shared/bots/personal/askText'
+import { askText, READ_OUTSIDE_ASK_NOTE } from '../../../shared/bots/personal/askText'
+import { settingChanges, settingValueText } from '../../../shared/bots/personal/mousseSettings'
 import { launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
-import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
+import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSettingsAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
 import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
@@ -282,6 +283,8 @@ export class BotChatProjection {
     aloneAsk?(botId: string, activationId: string, request: AloneRequest): { title: string; details: { summary: string; items: string[] } } | undefined
     /** What the password memory entry `id` keeps now is for (`BotMemoryAdmin.passwordFor`). */
     passwordFor?(botId: string, id: string): string | undefined
+    /** An account's or API's name, as Settings shows it. */
+    entryName?(instanceId: string): string | undefined
     journal?: BotJournal
     /** `bots.message`, after the row's transaction committed. */
     emit(event: { botId: string; message: BotChatMessage }): void
@@ -722,6 +725,7 @@ export class BotChatProjection {
       ...('server' in escalation.permission ? { server: { ...escalation.permission.server, ...(escalation.reason ? { reason: escalation.reason } : {}) } } : {}),
       ...('ask' in escalation.permission && escalation.permission.ask === 'let_alone' ? this.options.aloneAsk?.(escalation.botId, escalation.activationId, escalation.permission) : {}),
       ...(isPasswordAsk(escalation.permission) ? this.passwordCard(escalation, escalation.permission.ref) : {}),
+      ...(isSettingsAsk(escalation.permission) ? this.settingsCard(escalation, escalation.permission.changes) : {}),
       ...this.limitOutcome(escalation),
       ...this.permissionOutcome(escalation)
     }
@@ -734,7 +738,22 @@ export class BotChatProjection {
   private passwordCard(escalation: BotEscalationRow, ref: string): { note?: string; noteShown?: true; allowedOnce?: true } {
     const what = this.options.passwordFor?.(escalation.botId, ref)
     return {
-      ...(what ? { note: `“${oneLine(what, 160).replace(/\.$/, '')}”. ${PASSWORD_ASK_NOTE}`, noteShown: true as const } : {}),
+      ...(what ? { note: `“${oneLine(what, 160).replace(/\.$/, '')}”. ${READ_OUTSIDE_ASK_NOTE}`, noteShown: true as const } : {}),
+      ...(cardStatus(escalation.status) === 'allowed' ? { allowedOnce: true as const } : {})
+    }
+  }
+
+  /** What a `change_settings` card changes: each setting and its new value, in full on a line that opens when long. */
+  private settingsCard(escalation: BotEscalationRow, asked: Record<string, unknown>): Pick<BotAskCard, 'details' | 'allowedOnce'> & { note?: string; noteShown?: true } {
+    const changes = settingChanges(asked, process.platform)
+    if ('problem' in changes) return {}
+    const lines = changes.map(({ setting, value }) => `${setting.name}: ${settingValueText(setting.kind, value, process.platform, (id) => this.options.entryName?.(id))}`)
+    const all = lines.join('. ')
+    const shown = oneLine(all, 160)
+    return {
+      note: `${shown.replace(/\.$/, '')}. ${READ_OUTSIDE_ASK_NOTE}`,
+      noteShown: true,
+      ...(shown === all ? {} : { details: { summary: lines.length === 1 ? 'In full' : `${lines.length} settings`, items: lines } }),
       ...(cardStatus(escalation.status) === 'allowed' ? { allowedOnce: true as const } : {})
     }
   }

@@ -1599,7 +1599,7 @@ export class BotChatService {
     if (this.engine.askClaimed(askId)) throw new BotEngineError('ask_busy', 'This is being answered on another device.')
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
       throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
-    if (isSpecialAsk(escalation.permission) && escalation.permission.ask !== 'read_password') return escalation.permission.ask
+    if (isSpecialAsk(escalation.permission) && escalation.permission.ask !== 'read_password' && escalation.permission.ask !== 'change_settings') return escalation.permission.ask
     // "Use your threads" starts threads that run with full access: another device allows it only if it may run them so.
     return 'tool' in escalation.permission && botGrantTool(escalation.permission.tool) === BOT_THREADS_PERMISSION ? 'threads' : 'permission'
   }

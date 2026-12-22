@@ -42,7 +42,8 @@ import { homedir } from 'node:os'
 import { classifyCommand } from '../../../shared/bots/personal/commandRisk'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { basename, join } from 'node:path'
-import { askNoticeText, askText, PASSWORD_ASK_NOTE } from '../../../shared/bots/personal/askText'
+import { askNoticeText, askText, READ_OUTSIDE_ASK_NOTE } from '../../../shared/bots/personal/askText'
+import { settingChanges, settingChangesById } from '../../../shared/bots/personal/mousseSettings'
 import { facePictureShowsLook, lookFields, normalizeBotLook, type BotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
 import { BotFacePictures } from '../facePicture'
 import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../profile'
@@ -61,6 +62,7 @@ import {
   WHAT_TO_ASK_TEXT,
   WHAT_TO_ASK_ALONE_TEXT,
   isPasswordAsk,
+  isSettingsAsk,
   isSpecialAsk,
   isCommandAsk,
   BOT_COMMAND_ONCE_MS,
@@ -73,13 +75,14 @@ import {
   type BotEscalationSummary,
   type BotMcpAsk,
   type BotPasswordAsk,
+  type BotSettingsAsk,
   type BotPermissionRequest,
   type BotWallKind,
   grantRequestOf
 } from '../../../shared/bots/personal/escalation'
 import { findServer, installationOf, mcpAskFor, type BotMcpHost, type BotMcpServer } from '../mcp/BotMcp'
 import { canonicalGrantName } from '../../../shared/toolAliases'
-import { bringsOutside, BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_DROPPED_PERMISSIONS, BOT_RETIRED_APP_TOOLS, BOT_MCP_SERVER_SWITCH, BOT_MCP_SWITCH, BOT_SKILLS_SWITCH, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, botGrantTool, isAbsolutePath, isBotAutomationTool, isBotDefaultSwitch, manifestProblem } from '../../../shared/bots/personal/manifest'
+import { bringsOutside, BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_DROPPED_PERMISSIONS, BOT_RETIRED_APP_TOOLS, BOT_MCP_SERVER_SWITCH, BOT_MCP_SWITCH, BOT_SETTINGS_SET_TOOL, BOT_SKILLS_SWITCH, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, botGrantTool, isAbsolutePath, isBotAutomationTool, isBotDefaultSwitch, manifestProblem } from '../../../shared/bots/personal/manifest'
 import { checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
 import type { ChargeResult, CountKind, CounterScope } from '../../../shared/harness/counters'
 import type { ReserveResult, SpendLimits, SpendRequest, SpendScope } from '../../../shared/harness/spend'
@@ -1398,6 +1401,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       defaultItems: botId => this.defaultItems(botId),
       aloneAsk: (botId, activationId, request) => this.alone.pending(botId, activationId, request),
       passwordFor: (botId, id) => host.memory?.passwordFor(botId, id),
+      entryName: (instanceId) => host.providerLabel?.(instanceId),
       store: host.store,
       ...(host.journal ? { journal: host.journal } : {}),
       emit: (event) => {
@@ -5982,11 +5986,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (stop) return { ok: false, refused: { text: stop, askId: '' } }
       const decided = base.check(call)
       if (decided.ok) {
-        // A password its memory keeps, in a turn something from outside has reached: the owner is asked first, and the
-        // turn goes on after their tap, a scheduled run too.
-        const password = input.role === 'activation' && !firstMessage ? this.passwordAsk(row.id, call) : undefined
-        if (password && this.repeatedAsk(row.botId, password)) return { ok: false, refused: { text: repeatedAskText(password), askId: '' } }
-        if (password) return { ok: false, wall: this.raiseWall(row.id, { dispatchN: input.mainN, kind: 'gate', permission: password, reason: PASSWORD_ASK_NOTE }) }
+        // A password its memory keeps, or a change of Mousse's settings, in a turn something from outside has reached: the
+        // owner is asked first, and the turn goes on after their tap, a scheduled run too.
+        const asks = input.role === 'activation' && !firstMessage ? this.passwordAsk(row.id, call) ?? this.settingsAsk(row.id, call) : undefined
+        if (asks && this.repeatedAsk(row.botId, asks)) return { ok: false, refused: { text: repeatedAskText(asks), askId: '' } }
+        if (asks) return { ok: false, wall: this.raiseWall(row.id, { dispatchN: input.mainN, kind: 'gate', permission: asks, reason: READ_OUTSIDE_ASK_NOTE }) }
         observe(call)
         return decided
       }
@@ -8660,6 +8664,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (answer.status === 'denied') return 'server' in answer.permission ? botServerDeclinedLine(answer.permission.server.port)
         : `The owner said not now: ${title}. Carry on without it and say what you couldn't do.`
       if (isPasswordAsk(answer.permission)) return `The owner allowed it. Call memory_read ${answer.permission.ref} again.`
+      if (isSettingsAsk(answer.permission)) return `The owner allowed it. Call settings_set with the same changes again: ${JSON.stringify(answer.permission.changes)}.`
       if (isSpecialAsk(answer.permission)) return `The owner allowed: ${title}. Mousse saves it now.`
       if ('server' in answer.permission) {
         const forward = this.askForwards.get(answer.id)
@@ -11410,6 +11415,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private passwordsAllowed(activationId: string): string[] {
     return this.store.escalations({ activationId }).flatMap(({ status, permission }) =>
       isPasswordAsk(permission) && (status === 'allowed_bot' || status === 'allowed_once') ? [permission.ref] : [])
+  }
+
+  /**
+   * The ask `settings_set` waits on in turn `activationId`: something from outside has reached the turn, and the owner has
+   * not allowed these changes in it. Undefined for changes the tool refuses anyway.
+   */
+  private settingsAsk(activationId: string, call: NormalisedCall): BotSettingsAsk | undefined {
+    if (call.kind !== 'app' || call.tool !== BOT_SETTINGS_SET_TOOL) return undefined
+    const changes = settingChanges(call.args.changes, process.platform)
+    const row = this.store.activation(activationId)
+    if ('problem' in changes || !row || !this.hasReadOutside(row)) return undefined
+    const ask: BotSettingsAsk = { ask: 'change_settings', changes: settingChangesById(changes), turn: activationId }
+    return this.store.escalations({ activationId }).some(({ status, permission }) =>
+      (status === 'allowed_bot' || status === 'allowed_once') && askFingerprintOf(permission) === askFingerprintOf(ask)) ? undefined : ask
   }
 
   /** Whether what turn `from` sets, hands out or passes on is the owner's alone: nothing from outside has reached it. */

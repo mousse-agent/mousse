@@ -191,6 +191,8 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   voice_settings_read: ["read", "voice settings"],
   voice_settings_set: ["change", "voice settings"],
   voice_chat_end: ["end", "voice chat"],
+  settings_read: ["read", "Mousse's settings"],
+  settings_set: ["change", "Mousse's settings"],
   goal_update: ["check", "the goal in Mousse"],
   git_status: ["check", "Git status"],
   git_diff: ["read", "the Git diff"],
