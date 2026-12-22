@@ -32,6 +32,19 @@ import { BOT_METHODS } from '../../../../src/shared/bots/personal/methodTable'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
 import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
 
+/** The disk under the store: while `full`, no new file can be written, as on a full disk. */
+const disk = vi.hoisted(() => ({ full: false }))
+vi.mock('../../../../src/mms/data/AtomicFs', async (original) => {
+  const real = await original<typeof import('../../../../src/mms/data/AtomicFs')>()
+  return {
+    ...real,
+    atomicWriteJsonSync: (...args: Parameters<typeof real.atomicWriteJsonSync>) => {
+      if (disk.full) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
+      real.atomicWriteJsonSync(...args)
+    }
+  }
+})
+
 const PHONE = newId('node')
 const LAPTOP = newId('node')
 const ASK = 'esc_00000000-0000-0000-0000-000000000000'
@@ -149,6 +162,7 @@ function reachOver(store: BotDeviceAccessStore, devices = [PHONE, LAPTOP]) {
     choices: () => store.choices(),
     level: (node) => (off.has(node) ? 'off' : 'full'),
     devices: () => devices,
+    owned: () => ({ devices, complete: true }),
     changes: [(listener) => store.onChange(listener), (listener) => { changes.add(listener); return () => changes.delete(listener) }]
   })
   return {
@@ -566,6 +580,35 @@ describe('what is stored', () => {
     expect(broken.get('bot-aaaaaaaaaaaa')).toEqual({ access: { mode: 'chosen', nodes: [PHONE] }, unreadable: false })
     expect(broken.get('bot-bbbbbbbbbbbb').access).toEqual({ mode: 'this_computer' })
     expect(JSON.parse(readFileSync(join(dir, BOT_DEVICE_ACCESS_FILE), 'utf8'))).toEqual({ version: 2, bots: { 'bot-aaaaaaaaaaaa': { mode: 'chosen', nodes: [PHONE] } } })
+  })
+
+  it.each([
+    ['one bot\'s devices', (broken: BotDeviceAccessStore) => broken.set(A, { mode: 'chosen', nodes: [LAPTOP] })],
+    ['one device\'s bots', (broken: BotDeviceAccessStore) => broken.setForDevice(LAPTOP, [A, B], new Set([A]))],
+    ['the one-time snapshot', (broken: BotDeviceAccessStore) => { broken.snapshot([A, B], [PHONE, LAPTOP]) }]
+  ])('a file that can\'t be read stays where it is until its replacement is written: %s that can\'t be saved shares no bot after a restart', (_name, change) => {
+    writeFileSync(join(dir, BOT_DEVICE_ACCESS_FILE), '{ nope')
+    disk.full = true
+    try {
+      expect(() => change(new BotDeviceAccessStore(dir))).toThrow('no space')
+    } finally {
+      disk.full = false
+    }
+    expect(readFileSync(join(dir, BOT_DEVICE_ACCESS_FILE), 'utf8')).toBe('{ nope')
+    const restarted = new BotDeviceAccessStore(dir)
+    expect(restarted.get(A)).toEqual({ access: { mode: 'this_computer' }, unreadable: true })
+    restarted.snapshot([A, B], [PHONE, LAPTOP])
+    for (const bot of [A, B]) expect(restarted.get(bot).access).toEqual({ mode: 'this_computer' })
+    expect(readdirSync(dir).filter((name) => name.includes('.corrupt-'))).toHaveLength(1)
+  })
+
+  it('no file, beside one an earlier build put aside before it stopped, is not a profile from before the lists: no bot is shared', () => {
+    rmSync(join(dir, BOT_DEVICE_ACCESS_FILE), { force: true })
+    writeFileSync(join(dir, `${BOT_DEVICE_ACCESS_FILE}.corrupt-42`), '{ nope')
+    const restarted = new BotDeviceAccessStore(dir)
+    expect(restarted.get(A)).toEqual({ access: { mode: 'this_computer' }, unreadable: true })
+    expect(restarted.snapshot([A, B], [PHONE, LAPTOP])).toBe(true)
+    for (const bot of [A, B]) expect(new BotDeviceAccessStore(dir).get(bot).access).toEqual({ mode: 'this_computer' })
   })
 })
 

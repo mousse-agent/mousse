@@ -2089,7 +2089,8 @@ export function remoteBotMethods(options: {
         // bot to offered messages first (`offers: false`), so it never shows private here while it still takes them.
         const source = devicesOf()
         if (p.offers === false) source.offers?.set(botId(p), false)
-        source.store.set(botId(p), keepingCaller(p.access as BotDeviceAccess, context.caller.node))
+        const listed = await source.devices(context.caller.node).catch(() => undefined)
+        source.store.set(botId(p), keepingCaller(p.access as BotDeviceAccess, context.caller.node), new Set([context.caller.node, ...(listed ?? []).map((device) => device.node)]))
         source.changed?.(botId(p))
         return devicesView(botId(p), context.caller.node)
       },

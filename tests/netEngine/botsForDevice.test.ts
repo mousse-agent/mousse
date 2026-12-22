@@ -159,4 +159,113 @@ describe('a bot on every device', () => {
     expect(on(await forDevice(owner, node))).toEqual([])
     expect(stored()).toBe(before)
   }, 60_000)
+
+  /** A device of the owner's own network (the older networking), known only from its signed roster. */
+  async function rosterDevice(owner: Computer, name: string): Promise<NodeId> {
+    const identity = owner.mms.net.runtime().identity
+    const node = newId('node') as NodeId
+    identity.issueNodeDelegation({ node, keys: (await computer(`${name}-keys`)).mms.net.runtime().keys.nodeKeys(), name, caps: ['read'] })
+    return node
+  }
+  /** While `during` runs, the owner's signed roster can't be read; the pairings still can. */
+  async function rosterUnread(owner: Computer, during: () => Promise<void> | void) {
+    const unread = vi.spyOn(owner.mms.net.runtime().identity, 'roster').mockReturnValue(undefined)
+    try {
+      owner.mms.peers.changed()
+      await during()
+    } finally {
+      unread.mockRestore()
+    }
+    owner.mms.peers.changed()
+  }
+  const storedFor = (owner: Computer, botId: string) => (JSON.parse(readFileSync(owner.mms.botDeviceAccess.path, 'utf8')) as { bots: Record<string, unknown> }).bots[botId]
+
+  it('a device whose list can\'t be read now is not taken for one that is gone: it stays left out, and leaves the choice once it is really removed', async () => {
+    const { owner, ids } = await ownerWith('half-owner', { Shared: { mode: 'every_device' } })
+    await pair(owner, await computer('half-laptop'))
+    const tablet = await rosterDevice(owner, 'half-tablet')
+    owner.mms.botDeviceAccess.set(ids.Shared, { mode: 'every_device', except: [tablet] })
+    owner.mms.peers.changed()
+    expect(storedFor(owner, ids.Shared)).toEqual({ mode: 'every_device', except: [tablet] })
+    await rosterUnread(owner, () => {
+      expect(storedFor(owner, ids.Shared)).toEqual({ mode: 'every_device', except: [tablet] })
+    })
+    expect(owner.mms.botReach!.canReach(ids.Shared, tablet)).toBe(false)
+    owner.mms.net.runtime().identity.revoke(tablet)
+    owner.mms.peers.changed()
+    expect(storedFor(owner, ids.Shared)).toEqual({ mode: 'every_device' })
+  }, 60_000)
+
+  it('All my devices, saved again while a device left out is not listed, keeps that device out', async () => {
+    const { owner, ids } = await ownerWith('unlisted-owner', { Shared: { mode: 'every_device' } })
+    const laptop = await pair(owner, await computer('unlisted-laptop'))
+    await setFor(owner, laptop.node, [])
+    await owner.mms.netEngine.stop()
+    await owner.dispatch('bots.devices.set', { botId: ids.Shared, access: { mode: 'every_device' } }, true)
+    await owner.mms.netEngine.enable()
+    expect(owner.mms.botReach!.canReach(ids.Shared, laptop.node)).toBe(false)
+    // Listed again, the same choice lets it in: the owner sees it was left out.
+    await owner.dispatch('bots.devices.set', { botId: ids.Shared, access: { mode: 'every_device' } }, true)
+    expect(owner.mms.botReach!.canReach(ids.Shared, laptop.node)).toBe(true)
+  }, 60_000)
+
+  it('a job held to a device runs at the narrowest mode while it can\'t be told whether the device is still the owner\'s; nothing it sent is dropped', async () => {
+    const { owner, ids } = await ownerWith('held-owner', { Shared: { mode: 'every_device' } })
+    const laptop = await pair(owner, await computer('held-laptop'))
+    const tablet = await rosterDevice(owner, 'held-tablet')
+    const policy = owner.mms.net.runtime().policy
+    for (const node of [laptop.node, tablet]) policy.set(node, { maxPermissionMode: 'full' })
+    const withdraw = vi.spyOn(owner.mms.personalBots!.service, 'withdrawQueued')
+    const lost = (node: NodeId) => withdraw.mock.calls.at(-1)![0](ids.Shared, node)
+    const mode = (node: NodeId) => owner.mms.scheduled.permissionRequestNow({ permissionMode: 'full', permissionCeiling: 'full', heldTo: { botId: ids.Shared, node, limit: 'full' } })
+    owner.mms.peers.changed()
+    expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'full'])
+    await rosterUnread(owner, () => {
+      // The pairing is one of the owner's devices either way.
+      expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'ask'])
+      expect(owner.mms.botReach!.canReach(ids.Shared, tablet)).toBe(false)
+      expect([lost(laptop.node), lost(tablet)]).toEqual([false, false])
+    })
+    expect(mode(tablet)).toBe('full')
+    // With the engine stopped too, nothing says which devices are the owner's.
+    await owner.mms.netEngine.stop()
+    await rosterUnread(owner, () => {
+      expect([mode(laptop.node), mode(tablet)]).toEqual(['ask', 'ask'])
+      expect([lost(laptop.node), lost(tablet)]).toEqual([false, false])
+    })
+    await owner.mms.netEngine.enable()
+    owner.mms.peers.changed()
+    expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'full'])
+    owner.mms.net.runtime().identity.revoke(tablet)
+    owner.mms.peers.changed()
+    expect(mode(tablet)).toBe('ask')
+    expect(lost(tablet)).toBe(true)
+  }, 60_000)
+
+  it('a stop between a device\'s list and its level leaves it at Off with the new list', async () => {
+    const { owner, ids } = await ownerWith('cut-owner', { Old: { mode: 'this_computer' }, Every: { mode: 'every_device' }, New: { mode: 'this_computer' } })
+    const laptop = await computer('cut-laptop')
+    const { node, host, opens } = await pair(owner, laptop)
+    owner.mms.botDeviceAccess.set(ids.Old, { mode: 'chosen', nodes: [node] })
+    await owner.dispatch('bridge.policy', { node, bots: 'off' }, true)
+    const level = vi.spyOn(owner.mms.net.runtime().policy, 'set').mockImplementationOnce(() => { throw new Error('stopped here') })
+    await expect(setFor(owner, node, [ids.New])).rejects.toThrow()
+    level.mockRestore()
+    await fabric.restartEngine(owner)
+    await fabric.connect(laptop, host)
+    expect(owner.mms.net.runtime().policy.get(node).bots).toBe('off')
+    expect(on(await forDevice(owner, node))).toEqual([])
+    // Raised by hand after it, the device gets the list that was set, never the older ticks.
+    await owner.dispatch('bridge.policy', { node, bots: 'use' }, true)
+    expect([await opens(ids.Old), await opens(ids.Every), await opens(ids.New)]).toEqual([false, false, true])
+  }, 90_000)
+
+  it('two devices\' lists set at the same time are both kept', async () => {
+    const { owner, ids } = await ownerWith('both-owner', { One: { mode: 'every_device' }, Two: { mode: 'this_computer' } })
+    const first = await pair(owner, await computer('both-laptop'))
+    const second = await pair(owner, await computer('both-tablet'))
+    await Promise.all([setFor(owner, first.node, [ids.Two]), setFor(owner, second.node, [ids.One, ids.Two])])
+    expect([await first.opens(ids.One), await first.opens(ids.Two)]).toEqual([false, true])
+    expect([await second.opens(ids.One), await second.opens(ids.Two)]).toEqual([true, true])
+  }, 60_000)
 })
