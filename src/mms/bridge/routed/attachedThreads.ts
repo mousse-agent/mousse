@@ -129,6 +129,8 @@ interface Attachment {
   stale?: boolean
   /** When the view was last known to hold everything the computer had (the stream caught up, or a record came live). */
   confirmedAt?: number
+  /** Its stream caught up, or failed, before: windows may have missed what changed in the thread's folder since. */
+  mayHaveMissed?: boolean
   /** Where the stream's last record was, to compare with where its computer says the stream is. */
   position?: { epoch: number; seq: number }
   /** A check that the stream reaches where its computer said it was. */
@@ -358,6 +360,7 @@ export class AttachedThreads {
    * may be out of date.
    */
   private retrySoon(attachment: Attachment, code?: string): void {
+    attachment.mayHaveMissed = true
     if (this.closed || attachment.dropped) return
     const kind = code === undefined ? undefined : computerFailureKindOfCode(code)
     const outOfDate = kind === 'denied' && attachment.servedAgain
@@ -422,6 +425,7 @@ export class AttachedThreads {
   private confirm(attachment: Attachment): void {
     if (attachment.replica || !attachment.handle) return
     attachment.confirmedAt = Date.now()
+    attachment.mayHaveMissed = true
     // Only a stream that caught up resets the wait: one that opens and fails again at once keeps backing off.
     attachment.retries = 0
     if (!attachment.stale) return
@@ -723,7 +727,7 @@ export class AttachedThreads {
       case 'pullRequests.updated':
       case 'actions.updated':
       case 'workspace.updated':
-      case 'git.selectionChanged':
+      case 'files.changed':
       case 'thread.title-generation-failed':
         return [{ type, data: qualified(type, isRecord(data) ? { threadId: owner, ...data } : data) }]
       // The whole picture, with the thread's id qualified; one too large to send says only that it changed
@@ -801,6 +805,13 @@ export class AttachedThreads {
       type: 'subagents.updated',
       data: qualifyRoutedEvent('subagents.updated', { parentThreadId: owner }, context)
     })
+    // So does what changed in its folder, and where that is. Not on the first open: a window opening the thread has just
+    // read it, and its computer says so once itself, as soon as it watches the folder (`MmsThreadSource`).
+    if (attachment.mayHaveMissed)
+      this.push(attachment, {
+        type: 'files.changed',
+        data: qualifyRoutedEvent('files.changed', { threadId: owner, changed: ['folder', 'files', 'git', 'search'] }, context)
+      })
   }
 
   // ------------------------------------------------------------------ snapshots

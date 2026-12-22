@@ -1,6 +1,6 @@
 /**
  * `git.heads`, the call behind the sidebar's thread cards: every card's branch without a Git process, and a push
- * (`git.headsChanged`) when Mousse makes a thread's worktree or renames its branch.
+ * (`files.changed` with `folder`) when Mousse makes a thread's worktree or renames its branch.
  *
  * Threads: one in its own worktree (heard of when its worktree is planned, made and renamed), one in its project's folder,
  * one whose worktree is not made yet, one whose worktree is not on

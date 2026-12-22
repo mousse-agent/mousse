@@ -96,6 +96,9 @@ describe('a thread in view', () => {
     await t.dispatch('threads.focus', { threadId: id })
     const opening = await t.dispatch('thread.snapshot', { threadId: id })
     expect(opening).toMatchObject({ thread: { id }, messages: [], queue: [] })
+    // Opening is over once the owner's note that it watches the folder has come too: only what comes after counts.
+    const watched = () => t.events.filter((event) => event.threadId === id && event.type === 'files.changed').map((event) => event.data.changed)
+    await vi.waitFor(() => expect(watched()).toContainEqual(['files', 'git']), { timeout: 10_000 })
     const from = t.events.length
     for (const n of [1, 2, 3])
       t.owner.orchestrator.emit('thread-message', {

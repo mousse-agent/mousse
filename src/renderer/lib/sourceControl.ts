@@ -1,5 +1,5 @@
 import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import type {
   SourceControlMethod,
@@ -52,6 +52,24 @@ export const sourceControlClient = {
   projectSource: (projectId: string) =>
     request<{ repository?: string; branch?: string; repositoryOrigin?: string | null }>('sourceControl.projectSource', THIS_COMPUTER, { projectId }),
   browse: (computer: string, path?: string) => request<BrowsedFolders>('folders.browse', computer, path ? { path } : {})
+}
+
+/**
+ * A project's GitHub repository, read where the project is; none is read without an id. `null` while it is not known,
+ * `failed` when it could not be read.
+ */
+export function useProjectSource(projectId: string | undefined): { repository?: string; failed?: true } | null {
+  const [read, setRead] = useState<{ projectId: string; source: { repository?: string; failed?: true } } | null>(null)
+  useEffect(() => {
+    if (!projectId) return
+    let live = true
+    void sourceControlClient.projectSource(projectId).then(
+      ({ repository }) => { if (live) setRead({ projectId, source: repository ? { repository } : {} }) },
+      () => { if (live) setRead({ projectId, source: { failed: true } }) }
+    )
+    return () => { live = false }
+  }, [projectId])
+  return read && read.projectId === projectId ? read.source : null
 }
 
 /** A list this old is read again in the background the next time it is shown. */

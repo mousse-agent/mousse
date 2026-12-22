@@ -435,10 +435,10 @@ export function formatPullRequestNotice(
 export function formatPullRequestWakeLabel(
   changes: readonly PullRequestChange[],
   pr: Pick<PullRequestIdentity, 'nameWithOwner' | 'number'>,
-  ended?: 'merged' | 'closed'
+  ended?: PullRequestWatchEnd
 ): string {
   const ref = `${pr.nameWithOwner}#${pr.number}`
-  if (ended === 'merged' || ended === 'closed') return `Following up · ${ref} · ${ended}`
+  if (ended) return `Following up · ${ref} · ${ended === 'merged' || ended === 'closed' ? ended : 'watch ended'}`
   const summary: string[] = []
   if (changes.some((change) => change.kind === 'checks_failed')) summary.push('checks failed')
   if (changes.some((change) => change.kind === 'checks_passed')) summary.push('checks passed')
@@ -502,10 +502,23 @@ export function formatPullRequestWakeEndNotice(
   return notice({ kind: 'thread_wake', ref: wakeId }, parts)
 }
 
+/** Framed `thread_wake` notice for an agent whose watch gave up: nothing else would tell it that no change will wake it any more. */
+export function formatPullRequestWakeGaveUpNotice(reason: PullRequestWatchEnd, pr: Pick<PullRequestIdentity, 'nameWithOwner' | 'number'>, wakeId: string): string {
+  return notice({ kind: 'thread_wake', ref: wakeId }, [
+    `Mousse stopped watching pull request ${pr.nameWithOwner}#${pr.number}, so its changes no longer wake you. ${endReasons(pr.number)[reason]}`,
+    'Changes since the last wake may have been missed. Look at the pull request yourself if your task still needs it, then call watch_pull_request to watch it again. If it can\'t be read, tell the user what you were waiting for.'
+  ])
+}
+
 /** The line a thread gets when its watch ends, with how to turn it on again. */
 export function watchEndedLine(reason: PullRequestWatchEnd, number: number): string {
   const again = 'Turn the watch on again from the side card to keep watching.'
-  const why: Record<PullRequestWatchEnd, string> = {
+  const advice = reason === 'merged' || reason === 'closed' || reason === 'unlinked' || reason === 'archived' || reason === 'trashed' ? '' : ` ${again}`
+  return `Watch ended: ${endReasons(number)[reason]}${advice}`
+}
+
+function endReasons(number: number): Record<PullRequestWatchEnd, string> {
+  return {
     merged: `Pull request #${number} was merged.`,
     closed: `Pull request #${number} was closed.`,
     id_cap: `Pull request #${number} has more than ${WATCH_ID_CAP.toLocaleString('en-US')} comments since the watch began.`,
@@ -518,6 +531,4 @@ export function watchEndedLine(reason: PullRequestWatchEnd, number: number): str
     archived: `The thread was archived, so the watch on pull request #${number} ended.`,
     trashed: `The thread was deleted, so the watch on pull request #${number} ended.`
   }
-  const advice = reason === 'merged' || reason === 'closed' || reason === 'unlinked' || reason === 'archived' || reason === 'trashed' ? '' : ` ${again}`
-  return `Watch ended: ${why[reason]}${advice}`
 }
