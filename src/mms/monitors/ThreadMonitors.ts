@@ -132,6 +132,9 @@ const cut = (text: string, max: number): string => (text.length > max ? `${text.
 /** The latest time a `Date` holds: a limit has no most, so the end it gives may lie past it. */
 const LATEST_DATE_MS = 8.64e15
 
+/** Time left as a notice says it: whole minutes, never 0 for something still running. */
+const wholeMinutes = (ms: number): number => Math.max(1, Math.round(ms / 60_000))
+
 /** A number of minutes, at least 1 and at most `max` when one is given; anything that is not a number is the default. */
 export function monitorMinutes(value: unknown, fallback: number, max = Number.POSITIVE_INFINITY): number {
   const minutes = typeof value === 'number' && Number.isFinite(value) ? value : fallback
@@ -244,6 +247,12 @@ export class ThreadMonitors {
     return this.view(extended)
   }
 
+  /** About how many minutes a running monitor or command has left; undefined once it ended. */
+  minutesLeft(id: string): number | undefined {
+    const left = this.jobs.leftMs(id)
+    return left === undefined ? undefined : wholeMinutes(left)
+  }
+
   /** The longest one of `kind` may run, in minutes: only a background command has a limit. */
   private maxMinutes(kind: MonitorKind): number {
     return kind === 'background' ? this.deps.backgroundMaxMinutes?.() ?? BACKGROUND_MAX_MINUTES : Number.POSITIVE_INFINITY
@@ -321,7 +330,7 @@ export class ThreadMonitors {
       description: job.label,
       events: sent.events ?? [],
       ...(sent.dropped ? { droppedEvents: sent.dropped } : {}),
-      ...(sent.leftMs !== undefined ? { minutesLeft: Math.round(sent.leftMs / 60_000) } : {}),
+      ...(sent.leftMs !== undefined ? { minutesLeft: wholeMinutes(sent.leftMs) } : {}),
       ...(sent.end ? { end: sent.end } : {}),
       ...(sent.tail !== undefined ? { tail: sent.tail } : {}),
       attention: sent.attention

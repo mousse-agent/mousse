@@ -9483,7 +9483,8 @@ export class OrchestratorService extends EventEmitter {
         const report = this.delegationResultReport(delegation)
         if (report) return formatSubagentResultReport(report)
         return delegation.workspace === 'shared' ? 'It worked in your own folder, shared with you; Mousse merged nothing.' : undefined
-      }
+      },
+      minutesLeft: (monitorId) => this.monitors?.minutesLeft(monitorId)
     }
   }
 

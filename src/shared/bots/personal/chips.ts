@@ -497,7 +497,7 @@ function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified
     case 'theme': return chip('changed how Mousse looks')
     case 'voice_look': return chip('looked at voice settings')
     case 'voice': return chip('changed voice settings')
-    case 'voice_end': return chip('ended voice chat')
+    case 'voice_end': return all.some((call) => succeeded(call.result)) ? chip('ended voice chat') : null
     case 'queue': return chip("changed a thread's queue")
     case 'jobs': return chip('changed your scheduled jobs')
     case 'secret': return chip('asked you for a secret')

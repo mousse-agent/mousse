@@ -73,4 +73,16 @@ describe('monitor notices', () => {
     expect(text).toContain('5 minutes')
     expect(text).toMatch(/<quoted from="command output">\ntest 40 of 90\n/)
   })
+
+  it('a warning read late says the time left now, and offers no more time once the command ended', () => {
+    const rows = [{ kind: 'reconcile_notice', payload: event({ monitorId: 'bg-1', monitorKind: 'background', minutesLeft: 5, tail: 'test 40 of 90' }) } as never]
+    const later = planWakeNotice(rows, { minutesLeft: (id) => (id === 'bg-1' ? 2 : undefined) })
+    expect(later.text).toContain('about 2 minutes')
+    expect(later.items[0]!.monitor).toMatchObject({ minutesLeft: 2 })
+
+    const ended = planWakeNotice(rows, { minutesLeft: () => undefined })
+    expect(ended.text).toContain('ended')
+    expect(ended.text).not.toMatch(/background_extend|minutes/)
+    expect(ended.items[0]!.monitor).not.toHaveProperty('minutesLeft')
+  })
 })

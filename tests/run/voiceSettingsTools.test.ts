@@ -31,13 +31,16 @@ describe('voice_settings_read and voice_settings_set', () => {
     home = undefined
   })
 
-  const setup = async (options: { spoken?: boolean; readOnlyTurn?: boolean; permissionMode?: 'ask' | 'accept_edits'; speed?: number; botId?: string; botRole?: 'activation' | 'context' | 'subagent' } = {}) => {
+  const setup = async (options: { spoken?: boolean; readOnlyTurn?: boolean; permissionMode?: 'ask' | 'accept_edits'; speed?: number; botId?: string; botRole?: 'activation' | 'context' | 'subagent'; cannotEnd?: boolean } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-voice-tools-'))
     const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     if (options.speed !== undefined) settings.set({ speech: { speed: options.speed as 1 } })
     const broadcasts: MousseSettings[] = []
     const endedChats: VoiceConversation[] = []
-    const voice = settingsVoiceHost(settings, (saved) => broadcasts.push(saved), (conversation) => endedChats.push(conversation))
+    const voice = settingsVoiceHost(settings, (saved) => broadcasts.push(saved), (conversation) => {
+      if (options.cannotEnd) throw new Error('no window')
+      endedChats.push(conversation)
+    })
     fx = delegationFixture()
     const run = await fx.runningRun('parent')
     const fake = fakeAppToolHost({
@@ -150,6 +153,12 @@ describe('voice_settings_read and voice_settings_set', () => {
       expect(await bot.parsed('voice_chat_end')).toMatchObject({ status: 'closing' })
       expect(bot.endedChats).toEqual([{ botId: 'bot-1' }])
       expect(bot.activity!.drain('d-1').map((chip) => chip.text)).toEqual(['ended voice chat'])
+    })
+
+    it('a call that failed leaves no line saying voice chat ended', async () => {
+      const bot = await setup({ spoken: true, botId: 'bot-1', botRole: 'activation', cannotEnd: true })
+      expect((await bot.call('voice_chat_end')).isError).toBe(true)
+      expect(bot.activity!.drain('d-1')).toEqual([])
     })
 
     it.each([

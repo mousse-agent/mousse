@@ -188,6 +188,8 @@ interface Job extends JobInfo {
   timer?: { clear(): void }
   /** Tells its caller that its time is nearly up. */
   warning?: { clear(): void }
+  /** When its time runs out by `performance.now()`, the clock timers run on: a changed wall clock never moves it. */
+  endsAt: number
   ended: boolean
 }
 
@@ -308,6 +310,7 @@ export class BackgroundJobService {
       ...(pattern ? { match: spec.match, pattern } : {}),
       startedAt: this.now(),
       limitMs: spec.limitMs,
+      endsAt: Number.POSITIVE_INFINITY,
       events: 0,
       tail: '',
       spec,
@@ -338,19 +341,22 @@ export class BackgroundJobService {
   /** Ends the job in `ms`, telling its caller shortly before. */
   private arm(job: Job, ms: number): void {
     this.disarm(job)
+    job.endsAt = performance.now() + ms
     const setTimer = this.deps.setTimer ?? defaultTimer
     // Two timers set together: a warning that comes late never moves the end.
     job.timer = setTimer(() => this.end(job, { reason: 'timeout', minutes: Math.round(job.limitMs / 60_000) }), ms)
-    const leftMs = Math.min(ms / 5, NEAR_LIMIT_MAX_MS)
-    if (!job.spec.sink.nearLimit || leftMs < NEAR_LIMIT_MIN_MS) return
+    const aheadMs = Math.min(ms / 5, NEAR_LIMIT_MAX_MS)
+    if (!job.spec.sink.nearLimit || aheadMs < NEAR_LIMIT_MIN_MS) return
     job.warning = setTimer(() => {
+      const leftMs = job.endsAt - performance.now()
+      if (leftMs <= 0) return
       job.notices += 1
       try {
         job.spec.sink.nearLimit?.(this.info(job), { leftMs, notice: job.notices })
       } catch (error) {
         console.warn('a background job\'s time warning could not be sent', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
       }
-    }, ms - leftMs)
+    }, ms - aheadMs)
   }
 
   private disarm(job: Job): void {
@@ -365,11 +371,16 @@ export class BackgroundJobService {
   extend(owner: JobOwner, id: string, moreMs: number, maxMs = Number.POSITIVE_INFINITY): JobInfo | undefined {
     const job = this.running.get(id)
     if (!job || !sameOwner(job.owner, owner)) return undefined
-    const ran = this.now() - job.startedAt
-    // A computer that slept can be past the end its timer has yet to reach: more time then counts from now.
-    job.limitMs = Math.min(Math.max(job.limitMs, ran) + moreMs, maxMs)
-    this.arm(job, Math.max(job.limitMs - ran, 0))
+    const givenMs = Math.max(Math.min(moreMs, maxMs - job.limitMs), 0)
+    job.limitMs += givenMs
+    this.arm(job, Math.max(job.endsAt - performance.now(), 0) + givenMs)
     return this.info(job)
+  }
+
+  /** How long a running job has left; undefined when it is not running. */
+  leftMs(id: string): number | undefined {
+    const job = this.running.get(id)
+    return job && Math.max(job.endsAt - performance.now(), 0)
   }
 
   private spawn(job: Job): void {

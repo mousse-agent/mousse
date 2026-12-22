@@ -251,16 +251,35 @@ describe('thread monitors', () => {
       expect(s.posted.map((entry) => entry.payload.end?.reason)).toEqual(['timeout'])
     })
 
-    it('ends on time even when its warning comes late', () => {
+    it('a clock turned back gives a command no time past the longest the user allows', () => {
+      const s = setup({ backgroundMaxMinutes: () => 30 })
+      const view = start(s, 'background', 20)
+      minutes(10)
+      vi.setSystemTime(Date.now() - 5 * 60 * 60_000)
+      s.monitors.extend('t1', view.id, 500)
+      expect(s.monitors.minutesLeft(view.id)).toBe(20)
+      minutes(19)
+      expect(s.monitors.list('t1')).toHaveLength(1)
+      minutes(1)
+      expect(s.monitors.list('t1')).toEqual([])
+      expect(s.monitors.minutesLeft(view.id)).toBeUndefined()
+    })
+
+    it('ends on time even when its warning comes late, and the warning says the time that is left by then', () => {
       const timers: Array<{ fn: () => void; ms: number }> = []
       const jobs = new BackgroundJobService({ setTimer: (fn, ms) => { timers.push({ fn, ms }); return { clear: () => undefined } }, connect: () => new FakeSocket() })
       const s = setup({ jobs })
       start(s, 'url', 60)
       const [end, warning] = [...timers].sort((a, b) => b.ms - a.ms)
       expect(end!.ms).toBe(60 * 60_000)
+      minutes(58)
       warning!.fn()
       // The warning starts no timer of its own, so the end stays where it was set.
       expect(timers).toHaveLength(2)
+      expect(warnings(s).map((payload) => payload.minutesLeft)).toEqual([2])
+      // One that comes only once the time is over says nothing: the end is told of next.
+      minutes(2)
+      warning!.fn()
       expect(warnings(s)).toHaveLength(1)
     })
 
