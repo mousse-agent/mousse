@@ -91,14 +91,14 @@ const PREVIEW_PICTURES_MS = 15_000
 
 /**
  * The pictures from the web a draft shows, read as they will be once it is published (and kept, so they show at once
- * then), and why each other one can't be (`missing`). A bot without the web reads none here: nobody asked to see it yet.
+ * then), and why each other one can't be (`missing`). A turn that may not use `web_fetch` reads none here: nobody asked to see it yet.
  */
 async function previewPictures(submission: AppletSubmission, turn: AppToolTurn, pictures: WebPictures | undefined, signal?: AbortSignal): Promise<{ pictures: AppletPreviewPicture[]; missing: Map<string, string> }> {
   const found: AppletPreviewPicture[] = []
   const missing = new Map<string, string>()
   const addresses = appletWebPictures(submission)
   if (!addresses.length) return { pictures: found, missing }
-  if (!pictures || (turn.bot && !turn.bot.appTools.has('web_fetch'))) {
+  if (!pictures || !turn.settingsEnabled('web_fetch') || (turn.bot && !turn.bot.appTools.has('web_fetch'))) {
     for (const address of addresses) missing.set(address, 'Not read for a preview here:')
     return { pictures: found, missing }
   }

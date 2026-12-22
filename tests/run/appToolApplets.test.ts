@@ -100,7 +100,7 @@ describe('a preview of an applet with pictures from the web', () => {
   const HOUSE = 'https://pictures.example/house.png'
   const GONE = 'https://pictures.example/gone.png'
   /** Previews a draft with both pictures as `bot` (or a thread's agent): what was fetched, what was drawn with, the report. */
-  async function preview(bot?: { appTools: ReadonlySet<string> }) {
+  async function preview(bot?: { appTools: ReadonlySet<string> }, settingsOff?: string) {
     const fetched: string[] = []
     let drawn: AppletPreviewRequest | undefined
     const tool = appletTools({
@@ -113,7 +113,7 @@ describe('a preview of an applet with pictures from the web', () => {
     }).find((t) => t.name === 'preview_applet')!
     const out = await tool.handler({ schemaVersion: 1, title: 'T', description: 'D', html: `<img src="${HOUSE}"><img src="${GONE}">` }, {
       caller: { threadId: 't1', runId: 'r1', provider: 'pi', accessLevel: 'manage' },
-      turn: { turnToken: 'tok', ...appTurn({ threadId: 't1', runId: 'r1', onPrepareApplet: validateAppletSubmission, ...(bot ? { bot: bot as AppToolTurn['bot'] } : {}) }) },
+      turn: { turnToken: 'tok', ...appTurn({ threadId: 't1', runId: 'r1', onPrepareApplet: validateAppletSubmission, settingsEnabled: (name) => name !== settingsOff, ...(bot ? { bot: bot as AppToolTurn['bot'] } : {}) }) },
       toolCallId: 'c1',
       signal: new AbortController().signal,
       transport: 'mcp'
@@ -132,8 +132,11 @@ describe('a preview of an applet with pictures from the web', () => {
     expect(report).not.toContain(HOUSE)
   })
 
-  it('fetches nothing for a bot without the web, whose owner has not been shown the applet', async () => {
-    const { fetched, drawn, report } = await preview({ appTools: new Set(['preview_applet']) })
+  it.each([
+    ['a bot without the web', { appTools: new Set(['preview_applet']) }, undefined],
+    ["a thread's agent with web_fetch off in Settings", undefined, 'web_fetch']
+  ])('fetches nothing for %s, since nobody has been shown the applet', async (_who, bot, off) => {
+    const { fetched, drawn, report } = await preview(bot, off)
     expect([fetched, drawn]).toEqual([[], undefined])
     expect(report).toContain(HOUSE)
   })
