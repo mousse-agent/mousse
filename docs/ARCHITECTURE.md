@@ -40,7 +40,7 @@ Browser automation in the GUI controls the selected existing Electron guest thro
 | Normal CLI commands | **Never** | Client; may autostart daemon |
 | Tests | May create service with `ownerKind: 'test'` | Isolated fixtures |
 
-One service runs per home folder, and the operating system enforces it: the service holds a lock on `mms.lock` for as long as it lives, and the system drops it when the process ends, however it ends. `mms.owner.json` only says where to find that service (address, token, process id, version). Only the service writes or removes it; whoever looks for the service reads it and connects, and starts one when nothing answers. A second service waits up to 10 seconds for one that is still shutting down, then exits with a message.
+One service runs per home folder, and the operating system enforces it: the service holds a lock on `mms.lock` for as long as it lives, and the system drops it when the process ends, however it ends. A home where somebody still answers on the service's address is taken too, whoever holds the lock. `mms.owner.json` only says where to find that service (address, token, process id, version). Only the service writes or removes it; whoever looks for the service reads it and connects, and starts one when nothing answers. A second service waits up to 10 seconds for one that is still shutting down, then exits with a message.
 
 Production `src/main/**` never constructs or owns MMS. GUI quit disconnects the client only; the daemon keeps the scheduler running.
 

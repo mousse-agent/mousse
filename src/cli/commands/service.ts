@@ -15,6 +15,7 @@ import {
 import { installServiceEntry } from '../serviceInstall'
 import {
   DAEMON_OWNER_TOKEN_ENV,
+  OWNER_BUSY_EXIT_CODE,
   pollUntilServiceReady,
   readStopRequest,
   removeStaleStopRequests,
@@ -27,6 +28,7 @@ import {
   createOwnerToken,
   formatOwnerBusyMessage,
   MmsOwnerBusyError,
+  readOwnerRecord,
   readyService,
   runningService
 } from '../../mms/ownership/MmsOwnerLease'
@@ -332,7 +334,7 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
       log(err.message)
       // launchd starts the service again after any exit but 0 (`KeepAlive.SuccessfulExit = false`): never while another
       // service runs the home.
-      const exitCode = process.env.XPC_SERVICE_NAME === MACOS_LABEL ? 0 : 1
+      const exitCode = process.env.XPC_SERVICE_NAME === MACOS_LABEL ? 0 : OWNER_BUSY_EXIT_CODE
       await shutdown('owner-busy', exitCode)
       return state
     }
@@ -388,8 +390,8 @@ async function startDaemon(
 ): Promise<void> {
   const homeDir = canonicalizeHome(resolveMousseHome(homeFlag))
 
-  const running = runningService(homeDir)
-  if (running && (!running.endpoint || (await readyService(homeDir)))) exitWithError(formatOwnerBusyMessage(running), mode)
+  const running = await readyService(homeDir)
+  if (running) exitWithError(formatOwnerBusyMessage(running), mode)
 
   const host = resolveDaemonHostInvocation(cliEntryScript(import.meta.url))
   const child = spawn(
@@ -427,6 +429,7 @@ async function startDaemon(
     return
   }
 
+  if (child.exitCode === OWNER_BUSY_EXIT_CODE) exitWithError(formatOwnerBusyMessage(readOwnerRecord(homeDir)), mode)
   if (child.exitCode !== null && child.exitCode !== 0) {
     exitWithError(`MMS daemon exited before readiness (code ${child.exitCode})`, mode)
   }
@@ -485,7 +488,7 @@ async function showStatus(
   const host = resolveDaemonHostInvocation(cliEntryScript(import.meta.url))
   writeOutput(mode, {
     running: service !== null,
-    ready: service?.endpoint !== undefined,
+    ready: (await readyService(homeDir)) !== null,
     pid: service?.pid ?? null,
     ownerKind: service?.kind ?? null,
     protocolVersion: service?.protocolVersion ?? null,

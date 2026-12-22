@@ -4,7 +4,7 @@ import { NET_LOCAL_CAPABILITY } from '../shared/net/local'
  * Starts the daemon when none answers; never takes the home itself.
  */
 
-import { spawn } from 'child_process'
+import { spawn, type ChildProcess } from 'child_process'
 import { fileURLToPath } from 'url'
 import { existsSync } from 'fs'
 import { join } from 'path'
@@ -15,11 +15,12 @@ import { WORKFLOW_RUN_CAPABILITY } from '../shared/workflowRunPlatform'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../shared/workflowPlatform'
 import { resolveDaemonHostInvocation } from './daemonHost'
 import {
+  OWNER_BUSY_EXIT_CODE,
   pollUntilServiceReady,
   SERVICE_POLL_INTERVAL_MS,
   SERVICE_START_TIMEOUT_MS
 } from './mmsRuntime'
-import { canonicalizeHome, readyService, runningService } from '../mms/ownership/MmsOwnerLease'
+import { canonicalizeHome, formatOwnerBusyMessage, readOwnerRecord, readyService } from '../mms/ownership/MmsOwnerLease'
 import { resolveMousseHome } from './paths'
 
 export interface DaemonClientOptions {
@@ -66,16 +67,14 @@ export async function connectDaemonClient(
 
   let service = await readyService(homeDir)
   if (!service) {
-    // One still starting is waited for. A second one started anyway would only wait for the home and leave.
-    const running = runningService(homeDir)
-    if (!running || running.endpoint) {
-      if (opts.disableAutoStart) throw new Error('MMS daemon is not running')
-      await spawnDaemon(homeDir)
-    }
+    if (opts.disableAutoStart) throw new Error('MMS daemon is not running')
+    // Should another one hold the home, still starting, this one leaves and that one is waited for.
+    const started = spawnDaemon(homeDir)
     service = await pollUntilServiceReady(homeDir, {
       timeoutMs: SERVICE_START_TIMEOUT_MS,
       intervalMs: SERVICE_POLL_INTERVAL_MS
     })
+    if (!service && started.exitCode === OWNER_BUSY_EXIT_CODE) throw new Error(formatOwnerBusyMessage(readOwnerRecord(homeDir)))
     if (!service) throw new Error(`MMS daemon failed to become ready within ${SERVICE_START_TIMEOUT_MS}ms`)
   }
 
@@ -102,7 +101,7 @@ export async function connectDaemonClient(
   }
 }
 
-async function spawnDaemon(homeDir: string): Promise<void> {
+function spawnDaemon(homeDir: string): ChildProcess {
   const candidates = [
     join(process.cwd(), 'out/cli/index.js'),
     join(__dirname, 'index.js'),
@@ -131,4 +130,5 @@ async function spawnDaemon(homeDir: string): Promise<void> {
     }
   )
   child.unref()
+  return child
 }

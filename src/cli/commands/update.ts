@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline/promises'
 import type { ParsedArgs } from '../parseArgs'
 import { writeOutput } from '../output'
 import { resolveMousseHome } from '../paths'
-import { canonicalizeHome } from '../../mms/ownership/MmsOwnerLease'
+import { canonicalizeHome, readyService } from '../../mms/ownership/MmsOwnerLease'
 import { UPDATE_HELP } from '../help'
 import { channelForVersion } from '../../shared/updates'
 import { isReleaseVersion, remoteUpdateLimits, type RemoteUpdateStatus } from '../../shared/remoteUpdates'
@@ -13,7 +13,7 @@ import { fetchText } from '../../mms/updates/selfInstall/download'
 import { messageOf, settleSwitch, type BaseInstaller } from '../../mms/updates/selfInstall/installer'
 import { readJournal, type SwitchKind } from '../../mms/updates/selfInstall/linuxLayout'
 import { newestRelease, refuseTarget, releaseFeed } from '../../mms/updates/selfInstall/releaseAssets'
-import { detectSupervisor, pointerVersion, pointsAt, readyService, runHandoff, spawnHandoff, switchTo, waitForVersion } from '../../mms/updates/selfInstall/handoff'
+import { detectSupervisor, pointerVersion, pointsAt, runHandoff, spawnHandoff, switchTo, waitForVersion } from '../../mms/updates/selfInstall/handoff'
 import { SELF_UPDATE_METHODS, type SelfUpdateInfo } from '../../mms/updates/selfInstall/rpc'
 import { describeSupervisor, parseSupervisor, parseTarget, type Supervisor } from '../../mms/updates/selfInstall/target'
 
@@ -87,7 +87,7 @@ async function newest(): Promise<string> {
 async function status(home: string, mode: Mode): Promise<void> {
   const version = mousseVersion()
   const found = await support()
-  const service = readyService(home)
+  const service = await readyService(home)
   const installer = 'installer' in found ? found.installer : undefined
   const journal = installer ? readJournal(installer.root) : undefined
   const supervisor = service ? await detectSupervisor(home, installer?.target) : undefined
@@ -170,7 +170,7 @@ async function install(home: string, wanted: string | undefined, yes: boolean, m
     if (!wanted) return writeOutput(mode, { version: current, latest: target, updated: false }, () => `Up to date (${current}).`)
     throw new Error(refused)
   }
-  if (readyService(home)) return installThroughService(home, target, yes, mode)
+  if (await readyService(home)) return installThroughService(home, target, yes, mode)
   const found = await support()
   if ('reason' in found) throw new Error(found.reason)
   // No service runs: install here; it starts on the new version next time.
@@ -299,9 +299,9 @@ async function installThroughService(home: string, target: string, yes: boolean,
   const settled = () => (root ? readJournal(root).last : undefined)
   // Until the new version is ready, or the handoff put the previous one back.
   const pid = await waitForVersion(home, target, 2 * limits.restartMs + 60_000, {
-    until: () => {
+    until: async () => {
       const last = settled()
-      return !!last && last.to === target && last.at >= started - 1000 && last.result !== 'updated' && !!readyService(home)
+      return !!last && last.to === target && last.at >= started - 1000 && last.result !== 'updated' && !!(await readyService(home))
     }
   })
   if (pid !== undefined) return writeOutput(mode, { version: target, updated: true, pid }, () => `Mousse ${target} is running (pid ${pid}).`)

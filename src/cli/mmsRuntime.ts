@@ -18,6 +18,8 @@ export const DAEMON_OWNER_TOKEN_ENV = 'MOUSSE_DAEMON_OWNER_TOKEN'
 export const SERVICE_START_TIMEOUT_MS = 30_000
 export const SERVICE_STOP_TIMEOUT_MS = 30_000
 export const SERVICE_POLL_INTERVAL_MS = 100
+/** How `service run` ends when another service holds the home, for whoever started it to say so. */
+export const OWNER_BUSY_EXIT_CODE = 75
 /** A stop request for a daemon that does not hold the home, this old, is left over: no daemon will read it. */
 export const STALE_STOP_REQUEST_MS = 24 * 60 * 60_000
 

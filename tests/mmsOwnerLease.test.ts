@@ -1,9 +1,12 @@
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'fs'
+import { execFileSync, spawnSync } from 'child_process'
 import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { acquireMmsOwnerLease, getMmsOwnerPath, MmsOwnerBusyError, readOwnerRecord, readyService, runningService } from '../src/mms/ownership/MmsOwnerLease'
+import { grepWorkspace } from '../src/mms/files/WorkspaceGrep'
+import { listChangedFiles } from '../src/mms/git/reviewDiff'
+import { acquireMmsOwnerLease, getMmsOwnerPath, MMS_LOCK_FILENAME, MmsOwnerBusyError, readOwnerRecord, readyService, runningService } from '../src/mms/ownership/MmsOwnerLease'
 import { resolveLocalEndpoint } from '../src/mms/protocol/endpoint'
 
 let home: string
@@ -57,6 +60,29 @@ it('a service is found while it starts, and is ready once something listens wher
   expect((await readyService(home))?.token).toBe(lease.owner.token)
   await new Promise((resolve) => server.close(resolve))
   lease.release()
+})
+
+it('a home whose path is too long for a socket is taken like any other', async () => {
+  const deep = join(home, 'd'.repeat(120), 'e'.repeat(120))
+  const lease = await acquireMmsOwnerLease(deep, { kind: 'daemon', waitMs: 0 })
+  expect(readOwnerRecord(deep)?.token).toBe(lease.owner.token)
+  lease.release()
+})
+
+it('reading a whole folder with the home in it does not drop the lock', async () => {
+  const lease = await acquireMmsOwnerLease(home, { kind: 'daemon' })
+  const elsewhere = () => spawnSync(process.execPath, ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1], { timeout: 0 }).exec('BEGIN EXCLUSIVE')", join(home, MMS_LOCK_FILENAME)]).status
+  writeFileSync(join(home, 'note.txt'), 'needle\n')
+  const found = await grepWorkspace(home, 'needle', { timeoutMs: 10_000, deps: { detectGit: async () => ({ ok: false, reason: 'not-a-repo' }) } })
+  expect(found.matches.map(({ path }) => path)).toEqual(['note.txt'])
+  expect(elsewhere()).toBe(1)
+
+  execFileSync('git', ['init', '-q'], { cwd: home })
+  const { files } = await listChangedFiles(home, { from: null, to: { kind: 'worktree' } })
+  expect(files.find(({ path }) => path === MMS_LOCK_FILENAME)).toMatchObject({ additions: 0, countsExact: true })
+  expect(elsewhere()).toBe(1)
+  lease.release()
+  expect(elsewhere()).toBe(0)
 })
 
 it.runIf(process.platform !== 'win32')('only this user may read the record, which holds the token', async () => {

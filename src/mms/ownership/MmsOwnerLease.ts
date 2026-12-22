@@ -1,6 +1,8 @@
 /**
  * One Mousse service runs per home folder, and the operating system enforces it: the service holds a lock on
- * `mms.lock` for as long as it lives, and the system lets go of it when the process ends, however it ends.
+ * `mms.lock` for as long as it lives, and the system lets go of it when the process ends, however it ends. A service
+ * can lose the lock while it runs (see `OsLock`), and one from an older build never took it, so a home where somebody
+ * still answers is taken too.
  *
  * `mms.owner.json` next to it only says where to find that service. The service that holds the lock is the only one to
  * write or remove it. Whoever looks for the service reads it and connects; it never removes it and never takes the lock.
@@ -11,6 +13,8 @@ import { join, resolve } from 'path'
 import { randomBytes } from 'crypto'
 import { createConnection } from 'net'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { logInfo } from '../log/diag'
+import { resolveLocalEndpoint } from '../protocol/endpoint'
 import { isProcessAlive } from '../queue/processLiveness'
 
 export const MMS_OWNER_FILENAME = 'mms.owner.json'
@@ -77,8 +81,9 @@ export function createOwnerToken(): string {
 }
 
 /**
- * Takes the home for this process, before anything in it is written. Waits a short while for a service that is still
- * shutting down, and throws `MmsOwnerBusyError` when one still holds the home after that.
+ * Takes the home for this process, before anything in it is written: it is free once the lock is ours and nobody answers
+ * on its endpoint. Waits a short while for a service that is still shutting down, and throws `MmsOwnerBusyError` when
+ * one still holds the home after that.
  */
 export async function acquireMmsOwnerLease(
   homeDir: string,
@@ -89,11 +94,13 @@ export async function acquireMmsOwnerLease(
   // Loaded here: the command line reads the record, and must not load SQLite for it.
   const { OsLock, LockUnavailableError } = await import('../platform/osLock')
   const lock = new OsLock(join(home, MMS_LOCK_FILENAME))
+  const { path: endpoint } = resolveLocalEndpoint(home)
   const deadline = Date.now() + (opts.waitMs ?? OWNER_LOCK_WAIT_MS)
-  for (;;) {
+  for (let locked = false, tries = 0; ; tries++) {
     let unavailable: unknown
     try {
-      if (lock.tryLock()) break
+      locked ||= lock.tryLock()
+      if (locked && !(await answers(endpoint))) break
     } catch (error) {
       if (!(error instanceof LockUnavailableError)) throw error
       unavailable = error
@@ -102,6 +109,7 @@ export async function acquireMmsOwnerLease(
       lock.release()
       throw unavailable ?? new MmsOwnerBusyError(readOwnerRecord(home))
     }
+    if (!tries) logInfo('startup', 'another service still holds this home folder; waiting for it to leave')
     await new Promise((resolve) => setTimeout(resolve, OWNER_LOCK_RETRY_MS))
   }
 
@@ -136,7 +144,8 @@ export async function acquireMmsOwnerLease(
     release: () => {
       if (!held) return
       held = false
-      try { unlinkSync(path) } catch { /* the next service writes its own over it */ }
+      // Not the record of a next service, should this one have lost the lock while it ran.
+      if (readOwnerRecord(home)?.token === owner.token) try { unlinkSync(path) } catch { /* the next service writes its own over it */ }
       lock.release()
     }
   }
@@ -177,16 +186,20 @@ export function runningService(homeDir: string): MmsOwnerRecord | null {
 /** The service that holds the home, once it takes connections. */
 export async function readyService(homeDir: string): Promise<MmsOwnerRecord | null> {
   const record = runningService(homeDir)
-  return record?.endpoint && (await listens(record.endpoint)) ? record : null
+  return record?.endpoint && (await answers(record.endpoint)) ? record : null
 }
 
-/** False only when nothing listens there: a service too busy to accept is still a service. */
-function listens(endpoint: string): Promise<boolean> {
+/**
+ * Whether somebody listens there: they take the connection, or are too busy to say so within a second. Any error means
+ * nobody does, so that a socket file nobody can connect to never keeps a home from starting. Except a full queue
+ * (`EAGAIN`), and on Windows all but a missing pipe: a pipe is there only while its process is.
+ */
+function answers(endpoint: string): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = createConnection(endpoint)
     const done = (value: boolean): void => { clearTimeout(timer); socket.destroy(); resolve(value) }
     const timer = setTimeout(() => done(true), 1_000)
     socket.once('connect', () => done(true))
-    socket.once('error', (error: NodeJS.ErrnoException) => done(error.code !== 'ENOENT' && error.code !== 'ECONNREFUSED'))
+    socket.once('error', (error: NodeJS.ErrnoException) => done(error.code === 'EAGAIN' || (process.platform === 'win32' && error.code !== 'ENOENT')))
   })
 }

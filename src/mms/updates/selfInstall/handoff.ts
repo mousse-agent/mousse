@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, write
 import { homedir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve, win32 } from 'node:path'
 import { stopRunningDaemon } from '../../../cli/daemonShutdown'
-import { runningService } from '../../ownership/MmsOwnerLease'
+import { readyService, runningService } from '../../ownership/MmsOwnerLease'
 import { installFolderLockPath, takeOverInstallFolderLock } from '../../../main/updates/installFolderLock'
 import { runCommand } from '../../startup/run'
 import { WINDOWS_TASK_NAME } from '../../startup/windows'
@@ -25,12 +25,6 @@ const LAUNCHD_LABEL = /^[A-Za-z0-9._-]{1,200}$/u
 
 // ---------------------------------------------------------------------------- the service now
 
-/** The pid of the ready service of `home` and its version; undefined while none is ready. */
-export function readyService(home: string): { pid: number; version?: string } | undefined {
-  const service = runningService(home)
-  return service?.endpoint ? { pid: service.pid, version: service.version } : undefined
-}
-
 /**
  * Waits until the service of `home` is ready on `version`; undefined when it is not by `timeoutMs`, or once `until`
  * says there is nothing more to wait for.
@@ -39,13 +33,13 @@ export async function waitForVersion(
   home: string,
   version: string,
   timeoutMs: number,
-  options: { until?: () => boolean; sleep?: (ms: number) => Promise<void> } = {}
+  options: { until?: () => Promise<boolean>; sleep?: (ms: number) => Promise<void> } = {}
 ): Promise<number | undefined> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const ready = readyService(home)
+    const ready = await readyService(home)
     if (ready?.version === version) return ready.pid
-    if (Date.now() >= deadline || options.until?.()) return undefined
+    if (Date.now() >= deadline || (await options.until?.())) return undefined
     await (options.sleep ?? defaultSleep)(POLL_MS)
   }
 }
@@ -608,7 +602,7 @@ export async function runHandoff(input: HandoffInput & { switched: boolean; log?
         log(running ? `Mousse ${input.to} is ready (pid ${pid}).` : `Mousse ${input.to} is installed; the service starts on it next time.`)
         return { ok: true }
       }
-      const seen = readyService(input.home)
+      const seen = await readyService(input.home)
       reason = !running
         ? `What starts is not Mousse ${input.to} after the switch.`
         : seen

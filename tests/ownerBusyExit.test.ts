@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { runDaemonForeground } from '../src/cli/commands/service'
+import { OWNER_BUSY_EXIT_CODE } from '../src/cli/mmsRuntime'
 import { acquireMmsOwnerLease, readOwnerRecord } from '../src/mms/ownership/MmsOwnerLease'
 import { MACOS_LABEL } from '../src/mms/startup/macos'
 
@@ -39,7 +40,7 @@ async function run(label: string | undefined): Promise<string> {
   return lines.join('\n')
 }
 
-it.each([[MACOS_LABEL, 0], [undefined, 1]] as const)('another service holds the home (launchd label %s) → exit %i, and that one keeps it', async (label, code) => {
+it.each([[MACOS_LABEL, 0], [undefined, OWNER_BUSY_EXIT_CODE]] as const)('another service holds the home (launchd label %s) → exit %i, and that one keeps it', async (label, code) => {
   const holder = await acquireMmsOwnerLease(home, { kind: 'daemon' })
   expect(await run(label)).toContain(`Another Mousse service (pid ${process.pid}`)
   expect(process.exitCode).toBe(code)

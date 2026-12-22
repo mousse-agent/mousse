@@ -20,7 +20,10 @@ export class LockUnavailableError extends Error {
 /**
  * A lock the operating system holds for this process: an exclusive transaction an open SQLite connection keeps on the
  * file at `path` (`LockFileEx` on Windows, `fcntl` locks elsewhere). The system lets it go when the process ends,
- * however it ends, and never before. The file itself stays, empty; it says nothing.
+ * however it ends. The file itself stays, empty; it says nothing.
+ *
+ * Off Windows, closing any other descriptor of the file in this process drops the lock (`fcntl`), so nothing here may
+ * open a lock file: what reads whole folders leaves them out.
  *
  * It needs a file system whose locks work: not WebDAV, NFS without a lock manager, or (on macOS) msdos and exFAT
  * volumes. The journal is kept in memory, so locking writes no file next to it.
