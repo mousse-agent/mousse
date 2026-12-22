@@ -123,7 +123,7 @@ describe('GroupBotRunner', () => {
     const timers = { set: vi.fn((fn: () => void) => ((tick = fn), 1 as never)), clear: vi.fn() }
     const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never, timers })
     await runner.start()
-    expect(groups.watch).toHaveBeenCalledWith({ groupId, channelIds: ['c'.repeat(32)] }, 'group-bot-bridge', expect.any(Function))
+    expect(groups.watch).toHaveBeenCalledWith({ groupId, channelIds: ['c'.repeat(32)] }, expect.stringContaining('group-bot-bridge'), expect.any(Function))
     poll.mockClear()
     deliver!({ reason: 'revision' })
     expect(poll).not.toHaveBeenCalled()
@@ -132,7 +132,7 @@ describe('GroupBotRunner', () => {
     tick!()
     expect(poll).toHaveBeenCalledTimes(2)
     runner.stop()
-    expect(groups.unwatch).toHaveBeenCalledWith(groupId, 'group-bot-bridge')
+    expect(groups.unwatch).toHaveBeenCalledWith(groupId, expect.stringContaining('group-bot-bridge'))
   })
 
   /** A runner whose retries the test fires by hand. */
@@ -188,6 +188,32 @@ describe('GroupBotRunner', () => {
     // What was said while nothing watched is read.
     expect(poll).toHaveBeenCalledTimes(watches - 1)
     r.runner.stop()
+  })
+
+  it("a runner replaced while its watch starts leaves its replacement's watch alone", async () => {
+    const windows = new Map<string, unknown>()
+    const opened: (() => void)[] = []
+    const groups = {
+      capabilities: async () => ['groups.watch', 'groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status'],
+      call: async () => ({ channels: [{ channelId: 'c'.repeat(32) }] }),
+      watch: async (_input: unknown, connection: string, fn: unknown) => {
+        if (!opened.length) await new Promise<void>((resolve) => opened.push(resolve))
+        windows.set(connection, fn)
+      },
+      unwatch: (_groupId: string, connection: string) => void windows.delete(connection)
+    }
+    const make = () => new GroupBotRunner({ bridge: { poll: async () => 'ok' as const }, bindings: () => [binding], groups: groups as never, timers: { set: () => 1, clear: () => {} } })
+    const old = make()
+    const starting = old.start()
+    await vi.waitFor(() => expect(opened).toHaveLength(1))
+    old.stop()
+    const next = make()
+    await next.start()
+    opened[0]()
+    await starting
+    expect(windows.size).toBe(1)
+    next.stop()
+    expect(windows.size).toBe(0)
   })
 
   it('starts no watch and no polls when the client lacks the bot ops', async () => {

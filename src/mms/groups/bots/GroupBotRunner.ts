@@ -11,6 +11,7 @@ export interface GroupBotRunnerClient {
 
 /** The watch name the runner uses on the chat Group client, beside windows' connections. */
 const CONNECTION = 'group-bot-bridge'
+let runners = 0
 /** A slow backstop poll, for a missed or unavailable watch. */
 const BACKSTOP_MS = 5 * 60_000
 /** The first wait after a failed read or a lost watch; it doubles up to the backstop. */
@@ -27,6 +28,8 @@ const NEEDED = ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.
  */
 export class GroupBotRunner {
   private timer: unknown
+  /** Its own watch name: a runner stopped while its watch still starts never drops its replacement's. */
+  private readonly connection = `${CONNECTION}-${(runners += 1)}`
   private readonly watched = new Set<string>()
   /** The next try of each binding, and how long it waited. */
   private readonly retries = new Map<GroupBotBinding, { handle?: unknown; ms: number }>()
@@ -88,14 +91,14 @@ export class GroupBotRunner {
       const channelIds = info.channels.map((c) => c.channelId).slice(0, 8)
       if (this.stopped || !channelIds.length || this.watched.has(groupId)) return false
       this.watched.add(groupId)
-      await this.deps.groups.watch({ groupId, channelIds }, CONNECTION, (event) => {
+      await this.deps.groups.watch({ groupId, channelIds }, this.connection, (event) => {
         if (event.reason === 'message') this.pollGroup(groupId)
         if (event.reason !== 'ended') return
         this.watched.delete(groupId)
         if (!ENDED_FOR_GOOD.has(event.error)) this.retry(binding)
       })
       // Stopped while the client answered: this runner's watch is not left behind.
-      if (this.stopped) this.deps.groups.unwatch(groupId, CONNECTION)
+      if (this.stopped) this.deps.groups.unwatch(groupId, this.connection)
       return !this.stopped
     } catch {
       this.watched.delete(groupId)
@@ -135,7 +138,7 @@ export class GroupBotRunner {
     this.timers.clear(this.timer)
     for (const { handle } of this.retries.values()) if (handle) clearTimeout(handle as NodeJS.Timeout)
     this.retries.clear()
-    for (const groupId of this.watched) this.deps.groups.unwatch(groupId, CONNECTION)
+    for (const groupId of this.watched) this.deps.groups.unwatch(groupId, this.connection)
     this.watched.clear()
   }
 }
