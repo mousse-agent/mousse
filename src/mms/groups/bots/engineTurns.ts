@@ -29,6 +29,8 @@ export interface GroupTurnStore {
   groupQuestion(activationId: string): BotGroupQuestion | undefined
   /** What the turn said, for one that ended before anyone listened (a restart). */
   turnReplies(activationId: string): string[]
+  /** Whether the words of an ended turn are lost for good, as after a restart without an OS vault. The engine starts it again then. */
+  groupTurnLost?(turn: { id: string }): boolean
 }
 
 const who = (memberId: string) => `member ${memberId.slice(0, 8)}`
@@ -76,6 +78,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
       const turn = store.activationByKey(delivery(input).key)
       if (!turn) return undefined
       if (!turn.endedAt) throw new TurnRunning()
+      if (store.groupTurnLost?.(turn)) return undefined
       const question = store.groupQuestion(turn.id)
       return { replies: store.turnReplies(turn.id), ...(question ? { question } : {}) }
     },
@@ -157,7 +160,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         engine.events.on('changed', onChanged)
         try {
           const before = store.activationByKey(key)
-          if (before?.endedAt) {
+          if (before?.endedAt && !store.groupTurnLost?.(before)) {
             // It ended before this: its record has all of it, and nothing is asked of the engine.
             original = before
             return settle()
