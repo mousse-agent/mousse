@@ -3991,14 +3991,15 @@ export class ClaudeSubscriptionProviderService {
           // A person's batch cuts the reply being written, where no call it issued is lost by that (`steerCutsReply`);
           // any other, and an agent's note, waits for the next step. Decided again at the push: a call may start while
           // a subagent moves to the background.
-          const priority = (): 'now' | 'next' => (interrupt || (batch.person && frames.steerCutsReply()) ? 'now' : 'next')
+          const cuts = (): boolean => interrupt || (batch.person && frames.steerCutsReply())
           return liveSession.steer(run, steerContent(batch.text, prepared), (id) => {
             if (pending) dropPendingLiveSteer(pending)
             pushed(id)
           }, {
             interrupt,
-            priority,
-            subagents: priority() === 'now' ? frames.foregroundSubagents() : [],
+            // Never past a subagent still in the foreground: the cut would end it.
+            priority: () => (cuts() && !frames.foregroundSubagents().length ? 'now' : 'next'),
+            subagents: cuts() ? frames.foregroundSubagents() : [],
             // Moved once: a later steer does not ask again.
             moved: (callId) => frames.markBackgrounded(callId),
             notMovable: (callId) => {

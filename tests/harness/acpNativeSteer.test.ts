@@ -256,6 +256,40 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     expect(turn.hold.read).toEqual([STEER])
   })
 
+  it("a steer never cancels the prompt while a background subagent may still run: an answer to an earlier steer does not mean it is over", async () => {
+    const launched = gate()
+    const answered = gate()
+    const finish = gate()
+    const agent = agyAgent({
+      version: '1.6.1',
+      work: async (work) => {
+        await work.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', name: 'invoke_subagent', title: 'invoke_subagent', status: 'in_progress', rawInput: { Subagents: [{ Role: 'Scout', Prompt: 'look' }] } })
+        await work.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'completed' })
+        await work.notify('On it.')
+        await work.update({ sessionUpdate: 'usage_update', used: 1, size: 100 })
+        launched.open()
+        await vi.waitFor(() => expect(work.steers).toHaveLength(1))
+        await work.notify('Noted.')
+        await work.update({ sessionUpdate: 'usage_update', used: 2, size: 100 })
+        answered.open()
+        await Promise.race([finish.opened, work.cancelled])
+        return 'end_turn'
+      }
+    })
+    const turn = agyTurn(agent)
+    await launched.opened
+    await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('On it.'))).toBe(true))
+    turn.hold.steer(STEER)
+    await answered.opened
+    await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('Noted.'))).toBe(true))
+    turn.hold.steer('And the time')
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3))
+    expect(agent.cancels).toEqual([])
+    finish.open()
+    await turn.result
+    expect(turn.hold.read).toEqual([STEER, 'And the time'])
+  })
+
   it('a steer that arrives as the prompt ends runs next, and is read once', async () => {
     const answer = gate()
     const wrote = gate()

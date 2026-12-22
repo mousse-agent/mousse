@@ -1922,6 +1922,8 @@ export class AcpSessions {
       description: string
       startedAt: number
       textResponses: number
+      /** A steer went in while it ran, so `textResponses` may count answers to the steer. */
+      steeredSince?: boolean
       sawTextInStep: boolean
     }
     const openTools = new Map<string, TrackedTool>()
@@ -2340,10 +2342,14 @@ export class AcpSessions {
        * Whether a person's steer cancels the running prompt and goes in as the next one, rather than as a second prompt.
        * The agent reads a second prompt only once the message it is writing is whole and every call in it has run (seen on
        * agy 1.6.1, which also keeps a prompt cancelled the moment it was sent), so while no call runs a cancel keeps new
-       * ones from starting first. Not with background work, which the cancel could end too (a subagent the agent answered
-       * twice since is over, as at the turn's end).
+       * ones from starting first. Not with background work, which the cancel could end too. A subagent the agent answered
+       * twice since is over, as at the turn's end, but not once a steer went in: an answer may then be the steer's.
        */
-      const cutsForSteer = () => !openTools.size && !turnProcess.backgroundTasks?.size && ![...launchedSubagents.values()].some((sub) => sub.textResponses < 2)
+      const cutsForSteer = () => !openTools.size && !turnProcess.backgroundTasks?.size && ![...launchedSubagents.values()].some((sub) => sub.textResponses < 2 || sub.steeredSince)
+      /** A steer goes in: the agent's next answers no longer tell whether a subagent still running is over. */
+      const markSubagentsSteered = (): void => {
+        for (const sub of launchedSubagents.values()) if (sub.textResponses < 2) sub.steeredSince = true
+      }
       /** Cancels the running prompt for the drained steers: the next prompt carries them. */
       const cut = (): void => {
         cancelSent = true
@@ -2376,6 +2382,7 @@ export class AcpSessions {
        */
       const sendNative = (): void => {
         const steers = pendingSteers.splice(0)
+        markSubagentsSteered()
         const reply = sendWithPreparedImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? []), (images) => turnProcess.connection.agent.request(methods.agent.session.prompt, { sessionId: turnProcess.sessionId!,
           prompt: [{ type: 'text' as const, text: steers.map((entry) => entry.text).join('\n') }, ...steerImageBlocks(images)] }))
         const sent = { reply, steers }
@@ -2633,6 +2640,7 @@ export class AcpSessions {
         }
         const steers = pendingSteers.splice(0)
         carried.push(...steers)
+        markSubagentsSteered()
         blocks = [steers.map((entry) => entry.text).join('\n')]
         commandTurn = false
         attachments = steerImageBlocks(await prepareSteerImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? [])))

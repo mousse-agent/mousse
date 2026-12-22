@@ -359,6 +359,30 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     }
   })
 
+  it('updates that came before the run was known are all read before it is cut: a call that already runs is not cancelled', async () => {
+    let sent!: () => void
+    const sending = new Promise<void>((resolve) => { sent = resolve })
+    const w = world(undefined, (n) => (n === 2 ? sending : undefined))
+    const handle = await w.turn()
+    await w.running(1)
+    w.writes('run-1', 'working')
+    w.control.steer(STEER)
+    await w.running(2)
+    w.control.steer('And skip the docs')
+    w.writes('run-2', 'Switching')
+    w.toolStart('run-2', 'call-1')
+    sent()
+    await vi.waitFor(() => expect(w.control.read).toEqual([STEER]))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }])
+    w.toolEnd('run-2', 'call-1')
+    await w.running(3)
+    w.end('run-3')
+    await handle.result
+    expect(w.control.read).toEqual([STEER, 'And skip the docs'])
+    w.control.close()
+  })
+
   it('a steer queued before the agent is open goes in with the first run', async () => {
     const w = world()
     w.control.steer(STEER)
@@ -380,9 +404,7 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     w.control.steer('A note', { person: false })
     await vi.waitFor(() => expect(w.control.state('A note')).toBe('provider_owned'))
     w.control.steer(STEER)
-    await vi.waitFor(() => expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }]))
-    await vi.waitFor(() => expect(w.control.read).toEqual(['A note']))
-    w.writes('run-follow', 'Noted')
+    // The host sends a follow-up run's words only at its end: nothing shows before the cancel.
     await vi.waitFor(() => expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }, { runId: 'run-follow' }]))
     await w.running(2)
     w.end('run-2')

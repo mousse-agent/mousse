@@ -39,7 +39,7 @@ export interface FakeOpencode {
   /** What happens on `interrupt` (default: the execution ends `interrupted`); `resume` is the `resume=true` query. */
   onInterrupt: (session: FakeSession, resume: boolean) => void
   /** `interrupt` fails (HTTP 500) and nothing is interrupted. */
-  refuseInterrupt?: boolean
+  refuseInterrupt?: boolean | 'not_active'
   /** Holds the answer to `interrupt` until it resolves. */
   interruptGate?: Promise<void>
   /** What happens on `DELETE .../inbox/:inboxID` (default: the item is cancelled, `session.inbox.cancelled`). */
@@ -170,7 +170,7 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
         return
       }
       if (req.method === 'POST' && rest === 'interrupt') {
-        if (fake.refuseInterrupt) return json(500, {})
+        if (fake.refuseInterrupt) return fake.refuseInterrupt === 'not_active' ? json(200, { interrupted: false }) : json(500, {})
         await fake.interruptGate
         json(200, { interrupted: true })
         const resume = url.searchParams.get('resume') === 'true'

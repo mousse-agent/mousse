@@ -843,7 +843,8 @@ export class CursorSessions {
         prompt += `\n\nAdditional guidance:\n${waiting.map((entry) => entry.text).join('\n')}`
         images = [...images, ...(await stoppable(prepareSteerImages(input.prepareImages, waiting.flatMap((entry) => entry.images ?? [])), stop)).map((image) => ({ data: image.data, mimeType: image.mimeType }))]
       }
-      working = false
+      // A follow-up run (`adopt`) shows nothing before it ends, and the server already holds its text.
+      working = Boolean(adopt)
       const params = { agentId, text: prompt, ...(images.length ? { images } : {}), model, mode: 'agent' as const, ...(mcpServers ? { mcpServers } : {}) }
       // The run is registered before it is sent: a Stop while the send is in flight cancels it as
       // soon as its id is known (and the gateway's deadline ends the host when that never comes).
@@ -964,15 +965,19 @@ export class CursorSessions {
         }, { provider: '', sessionId: agentId }, { threadId: input.threadId, ...(this.options.cancelDeadlineMs !== undefined ? { deadlineMs: this.options.cancelDeadlineMs } : {}) })
           .catch((error: unknown) => { steerFailure ??= error instanceof Error ? error : new Error(String(error)) })
       }
-      // Watched last: updates that came before this are handed over at once.
+      // Watched last: updates that came before this are handed over at once, and the run is cut only once all of them
+      // are in (a later one may be a call that already runs).
+      let caughtUp = false
       host.watchRun(runId, {
         ...listener,
         update: (update) => {
           listener.update(update)
           working = true
-          cutIfWaiting()
+          if (caughtUp) cutIfWaiting()
         }
       })
+      caughtUp = true
+      cutIfWaiting()
       let end: RunEnd
       try {
         end = await ended

@@ -344,6 +344,55 @@ describe('a bot’s turn on OpenCode', () => {
     await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
   })
 
+  it('Send now that OpenCode answers "not interrupted" leaves the run going, and the next step cuts it', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    const interrupts = () => fake.calls.filter((call) => call.path.endsWith('/interrupt')).length
+    const prompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt')).length
+    fake.refuseInterrupt = 'not_active'
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toHaveLength(2))
+    delivery.interruptOwned([token])
+    await vi.waitFor(() => expect(interrupts()).toBe(2))
+    // Past the wait for an interrupt (2 s here) the run still counts as running.
+    await new Promise((resolve) => setTimeout(resolve, 2_200))
+    expect(prompts()).toBe(1)
+    fake.refuseInterrupt = false
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Using pnpm.')
+    fake.emit('session.step.started', { sessionID: session().id })
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(interrupts()).toBe(3)
+    expect(delivery.reports.at(-1)).toEqual(['consumed', token])
+  })
+
+  it.each([['a cut', false], ['Send now', true]] as const)('the run ends while %s waits for an answer that never comes: Stop ends the turn at once', async (_name, sendNow) => {
+    const { fake, delivery, turn, session, stop } = await steeredTurn({ runs: sendNow })
+    const prompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt') && call.body?.delivery !== 'steer').length
+    let release!: () => void
+    fake.interruptGate = new Promise<void>((resolve) => { release = resolve })
+    fake.onInterrupt = () => {}
+    delivery.offer('use pnpm', sendNow ? 'interrupt' : 'mid_turn')
+    await vi.waitFor(() => expect(fake.calls.some((call) => call.path.endsWith('/interrupt'))).toBe(true))
+    fake.reply(session().id, 'Read them.')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    // The next prompt would be the one stopped.
+    expect(prompts()).toBe(1)
+    const stopped = Date.now()
+    stop.abort()
+    await turn.catch(() => undefined)
+    expect(Date.now() - stopped).toBeLessThan(1_000)
+    expect(prompts()).toBe(1)
+    expect(delivery.reports.at(-1)![0]).toBe('held')
+    release()
+  })
+
+  it('a next prompt OpenCode refuses gives its messages back, to be queued again', async () => {
+    const { fake, delivery, turn } = await steeredTurn({ runs: false })
+    fake.promptAnswer = () => ({ status: 400, value: { message: 'no' } })
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await expect(turn).rejects.toThrow()
+    expect(delivery.reports.at(-1)).toEqual(['rejected', token])
+  })
+
   it('a steer queued before the session is open goes in with the first prompt', async () => {
     const { fake, delivery, turn, session } = await steeredTurn({ before: 'use pnpm' })
     fake.emit('session.tool.success', { sessionID: session().id, assistantMessageID: 'm', id: 'call_1', content: [{ type: 'text', text: 'hello' }], executed: true })
