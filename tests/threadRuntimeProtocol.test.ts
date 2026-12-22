@@ -66,13 +66,14 @@ describe('ThreadRuntime over the protocol', () => {
     writeFileSync(script, 'process.stdin.on("data",(d)=>process.stdout.write("echo:"+d));setInterval(()=>{},1000)')
     const quote = (value: string) => process.platform === 'win32' ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/'/g, `'"'"'`)}'`
     const created = await c.request<{ ptyId: string }>('pty.create', {
-      threadId: thread.id, agentId: '__project-shell__:tab-1', command: `${process.platform === 'win32' ? '& ' : ''}${quote(process.execPath)} ${quote(script)}`
+      threadId: thread.id, agentId: '__project-shell__:tab-1'
     })
+    await c.request('pty.write', { ptyId: created.ptyId, data: `${process.platform === 'win32' ? '& ' : ''}${quote(process.execPath)} ${quote(script)}\r` })
     expect(mms.ptyManager.isAlive(created.ptyId)).toBe(true)
     await c.request('pty.write', { ptyId: created.ptyId, data: 'typed\r' })
     await vi.waitFor(async () => {
-      const { scrollback } = await c.request<{ scrollback: string }>('pty.scrollback', { ptyId: created.ptyId })
-      expect(scrollback).toContain('echo:typed')
+      const { chunks } = await c.request<{ chunks: Array<{ data: string }> }>('pty.outputSince', { ptyId: created.ptyId, afterSequence: 0 })
+      expect(chunks.map((chunk) => chunk.data).join('')).toContain('echo:typed')
     }, { timeout: 10_000 })
     // The lease is still the turn's.
     expect(JSON.parse(readFileSync(lease, 'utf8')).token).toBe(turn.owner.token)

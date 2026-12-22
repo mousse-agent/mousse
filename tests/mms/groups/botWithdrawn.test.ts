@@ -45,7 +45,7 @@ function setup(what: keyof typeof waits) {
   const store = memoryBridgeStore()
   store.save(bound, {
     cursor: '1', caughtUp: true, handled: [],
-    ...(what.startsWith('a question') ? { questions: [{ ...question, questionId, mousseBotId: 'bot-1', channelId, asker: person, asked: 'hi' }] } : {}),
+    ...(what.startsWith('a question') ? { questions: [{ questionId, key: 'k', since: '1', mousseBotId: 'bot-1', channelId, asker: person, text: { ...question, asked: 'hi' } }] } : {}),
     pending: [{ ...waits[what], channelId, memberId: person, mousseBotId: 'bot-1', dispatched: false }]
   } as never)
   child.asked = ({ id, op }) => {

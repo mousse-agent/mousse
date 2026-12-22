@@ -422,10 +422,6 @@ it.each(['pill first', 'main first'])('only the main window announces a completi
   expect(pill.webContents.send).not.toHaveBeenCalledWith('notifications:threadToast', expect.anything())
   expect(pill.webContents.send).not.toHaveBeenCalledWith('threads:activity', expect.anything())
 
-  deliver(recipients, 'ui.focus-intent', {})
-  expect(main.focus).toHaveBeenCalledOnce()
-  expect(pill.focus).not.toHaveBeenCalled()
-
   electron.banners[0]()
   expect(main.webContents.send).toHaveBeenCalledWith('app:openThread', 't1')
   expect(pill.webContents.send).not.toHaveBeenCalledWith('app:openThread', 't1')

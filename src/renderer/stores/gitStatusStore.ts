@@ -429,9 +429,13 @@ export async function suggestGitCommitMessage(key: string, scope: GitScope, sele
 /** Push the current branch (publishing it when it has no upstream), then refresh. Rejects with Git's message. */
 export async function pushGitBranch(key: string, scope: GitScope): Promise<void> {
   const expectedBranch = useGitStatusStore.getState().entries[key]?.status?.branch ?? undefined
-  await trackGitOperation(key, 'push', (operationId) => window.mousse.git.push(scope, { expectedBranch, operationId }), gitOperationOwner(scope))
-  forgetUpstreamCheck(key)
-  await refreshAfterMutation(key, scope)
+  try {
+    await trackGitOperation(key, 'push', (operationId) => window.mousse.git.push(scope, { expectedBranch, operationId }), gitOperationOwner(scope))
+  } finally {
+    forgetUpstreamCheck(key)
+    // Refused because the branch changed or is gone: the next click names the one shown now.
+    await refreshAfterMutation(key, scope)
+  }
   await refreshBranchPullRequest(key, refreshProjectId(scope))
 }
 
@@ -450,23 +454,25 @@ export async function initGitRepository(key: string, scope: GitScope): Promise<v
 const retained = new Map<string, { count: number; scope: GitScope }>()
 let detach: (() => void) | null = null
 
-function refreshRetained(force: boolean) {
+function refreshRetained() {
   for (const [key, { scope }] of retained) {
-    void refreshGitStatus(key, { force, quiet: true, scope })
+    void refreshGitStatus(key, { force: true, quiet: true, scope })
   }
 }
 
 // One window listener and one store subscription serve every reader, however many
-// there are: the window regaining focus, and a run finishing (it has been editing files).
+// there are: the window regaining focus, a turn that ended (it has been editing files), and the service's word that
+// what Git shows changed (an agent entered or left a folder, which turns its Git buttons off or on).
 function attach() {
   if (typeof window === 'undefined' || detach) return
-  const onFocus = () => refreshRetained(false)
-  window.addEventListener('focus', onFocus)
+  window.addEventListener('focus', refreshRetained)
+  const stopSelection = window.mousse?.git?.onSelectionChanged?.(refreshRetained)
   const unsubscribe = useAppStore.subscribe((state, previous) => {
-    if (anyTurnEnded(previous.turnStates, state.turnStates)) refreshRetained(true)
+    if (anyTurnEnded(previous.turnStates, state.turnStates)) refreshRetained()
   })
   detach = () => {
-    window.removeEventListener('focus', onFocus)
+    window.removeEventListener('focus', refreshRetained)
+    stopSelection?.()
     unsubscribe()
   }
 }

@@ -19,6 +19,7 @@ import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { GroupNotes } from '../../../src/mms/bots/memory/GroupNotes'
 import { BotBindings } from '../../../src/mms/groups/bots/bindings'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
+import { osVault } from './osVault'
 import { fileBridgeStore, GroupBotBridge, type GroupBotBridgeState } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { groupMemoryTools } from '../../../src/mms/run/mcp/appTools/groupMemory'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
@@ -49,7 +50,7 @@ const post = (row: Omit<Row, 'messageId' | 'sequence' | 'channelId'>) => {
 const said = () => log.filter((m) => m.botId).map((m) => m.text)
 const asked = () => said().flatMap((text) => readGroupQuestion(text)?.question ?? []).at(-1)
 const answer = (words: string) => post({ memberId: ben, mentions: [groupBot], text: groupAnswerText({ question: asked()!.question, answer: words }) })
-const files = () => fileBridgeStore(join(dir, 'bridge'))
+const files = () => fileBridgeStore(join(dir, 'bridge'), {}, () => osVault({ now: true }))
 const binding = () => bindings.list()[0]!
 /** Each switching on is a choice of its own, as the app saves it. */
 const choiceOf = (of: string) => `${GROUP_TOOL_MEMORY}${of}:${(++switches).toString(16).padStart(8, '0')}`

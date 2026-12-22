@@ -1,6 +1,7 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
+import { pathToFileURL } from 'node:url'
 import type { Worker, WorkerOptions } from 'node:worker_threads'
 import { WAL_SIZE_LIMIT_BYTES, WalCheckpointer, type WalCheckpointStatus } from '../../data/walCheckpointer'
 import { isDaemonEndCause } from '../types'
@@ -33,12 +34,58 @@ export interface ProfileDatabaseOptions {
 export interface Migration {
   version: number
   sql: string
-  /**
-   * The migration rebuilds a table other tables refer to: it runs with foreign keys off, every
-   * reference is checked before the commit, and foreign keys are on again afterwards. Refused inside
-   * a transaction (SQLite ignores `PRAGMA foreign_keys` there).
-   */
-  foreignKeys?: 'off'
+}
+
+/**
+ * The oldest schema each profile database can be upgraded from: the version of its starting schema (the first of
+ * `RUN_MIGRATIONS` and `BOTS_MIGRATIONS`).
+ */
+export const OLDEST_SCHEMA: Readonly<Record<string, number>> = { run: 25, bots: 13 }
+
+/**
+ * Refuses `<profileHome>/<name>/<name>.db` when its schema is older than `OLDEST_SCHEMA`, or when it has tables but no
+ * schema version, before anything writes to it: the database and its WAL are only read. A missing or empty file is a new
+ * database. SQLite's own error for a file it cannot read is passed on.
+ */
+function refuseOldDatabase(profileHome: string, name: string): void {
+  const path = join(profileHome, name, `${name}.db`)
+  if (!statSync(path, { throwIfNoEntry: false })) return
+  // What a crash left in the WAL counts, so SQLite reads it. That makes the scratch file `-shm`, which holds no data;
+  // avoiding it would take a copy of a database of several GB. Without a WAL, `immutable` keeps SQLite from making any file.
+  const url = pathToFileURL(path)
+  if (!statSync(`${path}-wal`, { throwIfNoEntry: false })?.size) url.searchParams.set('immutable', '1')
+  const database = new DatabaseSync(url, { readOnly: true })
+  let version: number
+  let tables: number
+  try {
+    database.exec('PRAGMA busy_timeout=5000')
+    version = Number(database.prepare('PRAGMA user_version').get()!.user_version)
+    tables = Number(database.prepare('SELECT count(*) AS n FROM sqlite_master').get()!.n)
+  } finally {
+    database.close()
+  }
+  if (version === 0 ? tables === 0 : version >= (OLDEST_SCHEMA[name] ?? 1)) return
+  fail(
+    'data_too_old',
+    version === 0
+      ? `Mousse did not open this profile because it does not recognize the data in ${path}, which it left unchanged.`
+      : `Mousse did not open this profile because ${path} is from a version too old to read, and left it unchanged: open it once with Mousse 0.3.0, then with this version again.`
+  )
+}
+
+/**
+ * Refuses a profile with a database too old to upgrade, before anything of the profile is opened or written, its
+ * settings included. It says only that: what else is wrong with a database shows when it is opened (`openRunStore` for
+ * run.db; a bots.db that does not open turns only the bots off, `openPersonalBots`).
+ */
+export function refuseOldProfile(profileHome: string): void {
+  for (const name of Object.keys(OLDEST_SCHEMA)) {
+    try {
+      refuseOldDatabase(profileHome, name)
+    } catch (error) {
+      if (error instanceof RunStoreError) throw error
+    }
+  }
 }
 
 // SQLite primary result codes (node:sqlite reports extended codes in `errcode`).
@@ -99,6 +146,7 @@ export class ProfileDatabase {
     }
     const shouldCheck = this.shouldRunQuickCheck(name, existed, options.forceQuickCheck === true)
     try {
+      refuseOldDatabase(profile, name)
       this.database = new DatabaseSync(this.path)
     } catch (error) {
       throw this.translate(error)
@@ -302,7 +350,8 @@ export class ProfileDatabase {
 
   /**
    * Applies migrations newer than `PRAGMA user_version`, each in its own transaction, and
-   * records them in `run_schema_migrations`. Refuses a database newer than the known schema.
+   * records them in `run_schema_migrations`. Refuses a database newer than the known schema
+   * (the constructor refused one too old).
    */
   migrate(migrations: readonly Migration[]): void {
     let previous = 0
@@ -319,21 +368,12 @@ export class ProfileDatabase {
       )
     for (const migration of migrations) {
       if (migration.version <= current) continue
-      if (migration.foreignKeys === 'off') this.applyWithForeignKeysOff(migration)
-      else this.transaction(() => this.applyMigration(migration))
+      this.transaction(() => this.applyMigration(migration))
     }
   }
 
   private applyMigration(migration: Migration): void {
     this.database.exec(migration.sql)
-    if (migration.foreignKeys === 'off') {
-      const dangling = this.database.prepare('PRAGMA foreign_key_check').all()
-      if (dangling.length)
-        fail(
-          'internal',
-          `Migration ${migration.version} left ${dangling.length} invalid foreign key reference(s); it was rolled back.`
-        )
-    }
     this.database.exec(
       'CREATE TABLE IF NOT EXISTS run_schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT'
     )
@@ -342,22 +382,6 @@ export class ProfileDatabase {
       .run(migration.version, new Date(this.clock()).toISOString())
     this.checkpoint('migration.beforeCommit')
     this.database.exec(`PRAGMA user_version=${migration.version}`)
-  }
-
-  /**
-   * A table rebuild: dropping the old table with foreign keys on would delete or reject the rows that
-   * refer to it, and `PRAGMA foreign_keys` does nothing inside a transaction, so it is switched off
-   * first and on again whatever happens. A rollback leaves the old schema, rows and `user_version`.
-   */
-  private applyWithForeignKeysOff(migration: Migration): void {
-    if (this.depth)
-      fail('bad_request', `Migration ${migration.version} turns foreign keys off and cannot run inside a transaction.`)
-    this.database.exec('PRAGMA foreign_keys=OFF')
-    try {
-      this.transaction(() => this.applyMigration(migration))
-    } finally {
-      this.database.exec('PRAGMA foreign_keys=ON')
-    }
   }
 
   userVersion(): number {

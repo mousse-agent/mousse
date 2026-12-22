@@ -114,6 +114,7 @@ import type {
   Project,
   PtyCreateRequest,
   PtyCreateResult,
+  PtyOutput,
   QueuedMessage,
   QueueEditResult,
   CreateScheduledJobInput,
@@ -369,7 +370,7 @@ const api = {
   platformRequest: {
     request: platformRequest
   },
-  /** Agent chats: requests go through `platformRequest`; this is told when a chat changes (`chats.changed`). */
+  /** Groups: requests go through `platformRequest`; this is told what changed. */
   chats: {
     onGroupsChanged: (cb: (change: { profileId: string; reason: 'send' | 'disconnect' }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
@@ -387,11 +388,6 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)
       ipcRenderer.on('groups:watch', handler)
       return () => ipcRenderer.removeListener('groups:watch', handler)
-    },
-    onChanged: (cb: () => void): (() => void) => {
-      const handler = () => cb()
-      ipcRenderer.on('chats:changed', handler)
-      return () => ipcRenderer.removeListener('chats:changed', handler)
     }
   },
   chatReferences: {
@@ -732,18 +728,19 @@ const api = {
     isAlive: (ptyId: string, threadId?: string): Promise<boolean> => invoke('pty:isAlive', ptyId, threadId),
     /** Stops reading a terminal of another computer whose tab closed here; it keeps running there. */
     detach: (ptyId: string, threadId?: string): Promise<void> => invoke('pty:detach', ptyId, threadId),
-    lookup: (
-      ptyId: string,
-      threadId?: string
-    ): Promise<{ alive: true; ptyId: string; agentId: string } | { alive: false; ptyId: string }> =>
-      invoke('pty:lookup', ptyId, threadId),
+    /** What it printed after chunk `afterSequence` (0: all that is held), for a view that shows it again. */
+    outputSince: (ptyId: string, afterSequence: number, threadId?: string): Promise<PtyOutput> =>
+      invoke('pty:outputSince', ptyId, afterSequence, threadId),
     create: (request: PtyCreateRequest): Promise<PtyCreateResult> =>
       invoke('pty:create', request),
     kill: (ptyId: string, threadId?: string): Promise<void> =>
       invoke('pty:kill', ptyId, threadId),
-    onData: (cb: (payload: { ptyId: string; data: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string; data: string }) =>
-        cb(payload)
+    /**
+     * `sequence` numbers a terminal's chunks from 1. With `replay`, `data` is the recent output up to there, to show in
+     * place of what is on screen: another computer no longer holds all that was missed.
+     */
+    onData: (cb: (payload: { ptyId: string; data: string; sequence: number; replay?: boolean }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload)
       ipcRenderer.on('pty:data', handler)
       return () => ipcRenderer.removeListener('pty:data', handler)
     },
@@ -753,35 +750,29 @@ const api = {
       ipcRenderer.on('pty:exit', handler)
       return () => ipcRenderer.removeListener('pty:exit', handler)
     },
-    onActivated: (cb: (payload: { ptyId: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string }) => cb(payload)
-      ipcRenderer.on('pty:activated', handler)
-      return () => ipcRenderer.removeListener('pty:activated', handler)
-    },
     /**
      * A bot's terminals: a shell in the bot's files folder, on this computer or on another of the owner's computers
      * (`ref.node`). The computer it runs on picks the folder and answers with it. Output and the end come as any
      * terminal's (`onData`, `onExit`).
      */
     bot: {
-      create: (ref: BotTerminalRef, agentId: string): Promise<BotTerminalCreated> => invoke('pty:bot:create', ref, agentId),
+      create: (ref: BotTerminalRef, agentId: string, size: { cols: number; rows: number }): Promise<BotTerminalCreated> =>
+        invoke('pty:bot:create', ref, agentId, size),
+      outputSince: (ref: BotTerminalRef, ptyId: string, afterSequence: number): Promise<PtyOutput> =>
+        invoke('pty:bot:outputSince', ref, ptyId, afterSequence),
       write: (ref: BotTerminalRef, ptyId: string, data: string): Promise<void> => invoke('pty:bot:write', ref, ptyId, data),
       resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number): Promise<void> =>
         invoke('pty:bot:resize', ref, ptyId, cols, rows),
-      kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId),
-      isAlive: (ref: BotTerminalRef, ptyId: string): Promise<boolean> => invoke('pty:bot:isAlive', ref, ptyId)
+      kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId)
     }
   },
   fs: {
     /** `root`: an absolute folder the Files panel browses instead of the thread's (this computer's window only). */
     listDir: (dirPath?: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileEntry[]> =>
       invoke('fs:listDir', dirPath, projectId, threadId, root),
-    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<string> =>
-      invoke('fs:readFile', filePath, projectId, threadId, root),
-    readFileInWorkspace: (filePath: string, threadId: string, expectedRoot?: string): Promise<FileText & { workspaceRoot?: string }> =>
-      invoke('fs:readFile', filePath, undefined, threadId, undefined, { expectedRoot }),
-    readFileDetails: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileText> =>
-      invoke('fs:readFile', filePath, projectId, threadId, root, true),
+    /** `folder`: the one an open file was read in; the read is refused once the thread works in another. */
+    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string): Promise<FileText> =>
+      invoke('fs:readFile', filePath, projectId, threadId, root, folder),
     readAsset: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean): Promise<FileAsset> =>
       invoke('fs:readAsset', filePath, projectId, threadId, root, details),
     /** A preview's size and write time (`mtimeMs` absent from an older daemon), without reading it. */
@@ -793,8 +784,9 @@ const api = {
     /** Releases a streaming URL returned by `openMediaUrl` when the preview closes or reloads. */
     releaseMediaUrl: (url: string): Promise<void> =>
       invoke('fs:releaseMediaUrl', url),
-    writeFile: (filePath: string, content: string, projectId?: string, threadId?: string | null, root?: string, expectedRoot?: string): Promise<void> =>
-      invoke('fs:writeFile', filePath, content, projectId, threadId, root, expectedRoot),
+    /** Saves an opened file; `opened` is what the read (or the save before) answered. */
+    saveFile: (filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string): Promise<{ revision: string }> =>
+      invoke('fs:saveFile', filePath, content, opened, threadId, root),
     /** This computer's drives (or root and volumes) and home folder, for the Files panel's path menu. */
     listDrives: (): Promise<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }> => invoke('fs:listDrives'),
     search: (
@@ -1203,8 +1195,8 @@ const api = {
       ipcRenderer.on('actions:updated', handler)
       return () => ipcRenderer.removeListener('actions:updated', handler)
     },
-    undoLatest: (threadId: string, expectedJournalGeneration: number, expectedTurnId?: string): Promise<unknown> =>
-      invoke('actions:undoLatest', threadId, expectedJournalGeneration, expectedTurnId),
+    undoLatest: (threadId: string, expectedJournalGeneration: number, expectedTurnId?: string, reviewedDiffSha?: string): Promise<unknown> =>
+      invoke('actions:undoLatest', threadId, expectedJournalGeneration, expectedTurnId, reviewedDiffSha),
     revertCode: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:revertCode', params),
     redo: (threadId: string, expectedJournalGeneration: number): Promise<unknown> =>
       invoke('actions:redo', threadId, expectedJournalGeneration),

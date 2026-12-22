@@ -6,8 +6,7 @@ channel details. **Refresh Groups** reloads membership, channels and unread coun
 
 The desktop checks for Group support when Chats first appears. The client must
 support all five operations (`groups.list`, `groups.info`, `groups.channels.info`,
-`groups.open` and `groups.send`). The existing local chats and **Open a Space**
-remain available without enrollment. Local group creation stays separate.
+`groups.open` and `groups.send`). Bots stay available without enrollment.
 Enrollment, invitations, Group settings changes and bot commands are outside
 this adapter.
 
@@ -133,6 +132,17 @@ them. A channel's 30 days are written once a day, so they can end up to a day ea
 When something in the cache itself fails, all of it is deleted and nothing more is kept
 until Mousse restarts.
 
+## What sending leaves on disk
+
+- The Group's client keeps no text of a sent message or bot reply, only what it needs to
+  send the same one again when Mousse repeats it with its text. Text an earlier version
+  stored is wiped from its database when the client starts. If that fails the client does
+  not start, and tries again the next time. No OS vault is needed for this.
+- A bot's reply that is not posted yet waits in `groups/bot-bridge`, encrypted by the OS
+  vault. Without one it is kept in memory only, and a restart loses it. It is never posted
+  twice. While the vault does not answer, the reply waits.
+- Copies elsewhere, such as backups, are not reached.
+
 ## Checking the integration
 
 Use a disposable enrolled profile with a compatible native client and a second
@@ -140,5 +150,5 @@ unenrolled profile. In the first, open a restricted channel and send a unique
 line. Confirm it appears once on a second client after refresh. Interrupt a
 send after acceptance and before its receipt, reconnect, then retry manually.
 Check the same message appears only once. Switch profiles during a read and
-check that the other profile shows only its own chats. Repeat after removing
+check that the other profile shows only its own Groups. Repeat after removing
 channel access and confirm the restricted history stays hidden.

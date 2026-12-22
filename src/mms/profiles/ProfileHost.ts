@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { MousseConfigStore } from '../config/MousseConfigStore'
 import { MmsProfileServices } from '../MmsProfileServices'
+import { refuseOldProfile } from '../run/db/ProfileDatabase'
+import { openRunStore } from '../run/RunStore'
 import type { MmsOptions } from '../MmsOptions'
 import type { ProviderAuthService } from '../providers/ProviderAuthService'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
@@ -134,7 +136,13 @@ export class ProfileHost {
     this.live.set(record.id, services)
     // Creation and restore publish the active record before startup has finished.
     if (this.daemonReady && services !== this.defaultServices) {
-      await services.start()
+      try {
+        await services.start()
+      } catch (error) {
+        // Let go of, so the next open tries again. A profile that is already closing is left to that.
+        await this.disposeProfile(record.id).catch(() => undefined)
+        throw error
+      }
       this.assertAvailable(record.id)
     }
     return services
@@ -324,6 +332,14 @@ export class ProfileHost {
       ownedActivity: { ...(live?.getOwnedActivity() ?? {}), ...(live?.personalBots ? { bots: live.personalBots.ownedActivity() } : {}) },
       scheduledJobs: live?.scheduled.listJobs().filter((job) => job.enabled).length ?? 0
     }
+  }
+
+  /** Makes an archived profile active again. One that would be refused stays archived. */
+  restore(profileRef: string, expectedRevision: number): ProfileRecord {
+    const { root } = this.manager.getPaths(profileRef)
+    refuseOldProfile(root)
+    openRunStore(root).db.close()
+    return this.manager.restore(profileRef, expectedRevision)
   }
 
   async remove(profileRef: string, expectedRevision: number): Promise<ProfileRemovePreview> {
@@ -522,6 +538,7 @@ export class ProfileHost {
       return this.defaultServices
     }
     const paths = createProfilePaths(this.installation, record.id)
+    refuseOldProfile(paths.root)
     const config = MousseConfigStore.loadProfile(paths.root, this.installationConfig)
     const isDefault = record.id === this.getDefaultProfileId()
     const services = new MmsProfileServices(config, this.shared.options, null, paths.root, {
@@ -536,7 +553,12 @@ export class ProfileHost {
     })
     this.shared.configureServices?.(services)
     services.setDaemonReady(() => this.daemonReady)
-    await services.initialize()
+    try {
+      await services.initialize()
+    } catch (error) {
+      await services.stop().catch(() => undefined)
+      throw error
+    }
     return services
   }
 }

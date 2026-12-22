@@ -9,16 +9,17 @@
  *   bound bot changes between any two steps, while the bot can't start
  * - never: the owner's private chat, an owner action, a second turn for one answer
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { questionAsksOf } from '../../../src/shared/bots/personal/questions'
 import { groupAnswerText, groupQuestionText, groupSettlementText, readGroupQuestion, readGroupSettlement, type GroupAnswer } from '../../../src/shared/groupQuestions'
 import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
 import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
+import { osVault } from './osVault'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
 
 const id = (c: string) => c.repeat(32)
@@ -39,6 +40,8 @@ let loseReceipt: ((opId: string) => boolean) | undefined
 /** Runs before a call is answered: what changes while the bridge waits. */
 let during: ((method: string, input: Record<string, string>) => void) | undefined
 let bridge: GroupBotBridge
+let vault: { now: boolean }
+const kept = () => fileBridgeStore(dir, {}, () => osVault(vault))
 
 const post = (row: Omit<Row, 'messageId' | 'sequence'>) => {
   const sequence = String(log.length + 1)
@@ -85,7 +88,7 @@ function open() {
     new GroupBotBridge(
       { call: call as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] },
       engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }),
-      fileBridgeStore(dir),
+      kept(),
       () => binding
     )
 }
@@ -101,6 +104,7 @@ beforeEach(async () => {
   members = [ana, ben, eve]
   inDesign = [ana, ben, eve]
   offline = during = loseReceipt = undefined
+  vault = { now: true }
   restart = open()
   bridge = restart()
 })
@@ -290,6 +294,96 @@ describe('a question in a Group', () => {
     expect(turns()).toHaveLength(1)
   })
 
+  /** Everything the bridge has on disk. */
+  const onDisk = () => readdirSync(dir).map((name) => readFileSync(join(dir, name), 'utf8')).join()
+
+  it('leaves no words readable on disk, whether it is open, answered or being carried on with', async () => {
+    const seen: string[] = []
+    during = () => void seen.push(onDisk())
+    await askColour()
+    seen.push(onDisk())
+    answer(ben, 'Teal, like the logo')
+    await carryOn()
+    expect(seen.length).toBeGreaterThan(5)
+    expect(seen.join()).toContain('"answered":[{')
+    for (const words of ['colour', 'Blue', 'last year', 'poster', 'Teal']) expect(seen.join()).not.toContain(words)
+  })
+
+  it('keeps the question and an answer to it while the vault does not answer, also through a restart', async () => {
+    await askColour()
+    vault.now = false
+    bridge = restart()
+    answer(ben, 'Blue')
+    for (let i = 0; i < 2; i++) await expect(bridge.poll(binding)).rejects.toThrow('cannot be read now')
+    expect(settled()).toEqual([])
+    vault.now = true
+    await carryOn()
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+    expect(turns()).toHaveLength(2)
+  })
+
+  it('stays sealed when the vault goes away while the bot is still at work', async () => {
+    during = (method) => { if (method === 'groups.bots.reply') vault.now = false }
+    await askColour()
+    during = undefined
+    bridge = restart()
+    vault.now = true
+    answer(ben, 'Blue')
+    await carryOn()
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+  })
+
+  it('carries on once with an answer that counted before the vault went away', async () => {
+    await askColour()
+    answer(ben, 'Blue')
+    offline = 'groups.bots.reply'
+    void bridge.poll(binding).catch(() => undefined)
+    const cut = await turn()
+    vault.now = false
+    offline = undefined
+    bridge = restart()
+    await bridge.poll(binding)
+    expect([settled().length, kept().load(binding).answered?.length]).toEqual([0, 1])
+    vault.now = true
+    const poll = bridge.poll(binding)
+    await cut.end('Here is the poster.')
+    await poll
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+    expect(byBot().at(-1)!.text).toBe('Here is the poster.')
+    expect(turns()).toHaveLength(2)
+  })
+
+  it.each([['a restart without a vault lost it', false], ['the vault does not give it for ten minutes', true]] as const)('is closed by the next answer, which starts nothing, when %s', async (_name, sealed) => {
+    vault.now = sealed
+    await askColour()
+    if (!sealed) {
+      // In memory it works as ever.
+      expect(onDisk()).not.toContain('colour')
+      expect(kept().load(binding).questions).toMatchObject([{ channelId: general }])
+    }
+    vault.now = false
+    bridge = restart()
+    answer(ben, 'Blue')
+    if (sealed) {
+      await expect(bridge.poll(binding)).rejects.toThrow('cannot be read now')
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
+    }
+    await bridge.poll(binding)
+    vi.restoreAllMocks()
+    answer(ana, 'Red', { question: 'Which colour?' })
+    await bridge.poll(binding)
+    expect(settled()).toEqual([{ question: 'Which colour?', words: 'Closed without an answer.' }])
+    expect(turns()).toHaveLength(1)
+  })
+
+  it('works without a vault as long as Mousse runs', async () => {
+    vault.now = false
+    await askColour()
+    answer(ben, 'Blue')
+    await carryOn()
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+  })
+
   it('keeps two open questions of the same words apart, whichever is answered first', async () => {
     await askColour()
     await askColour()
@@ -314,7 +408,7 @@ describe('a question in a Group', () => {
     answer(ben, 'Blue')
     await carryOn()
     // The feed is read again from its start.
-    const store = fileBridgeStore(dir)
+    const store = kept()
     store.save(binding, { ...store.load(binding), cursor: undefined })
     bridge = restart()
     await bridge.poll(binding)
@@ -333,7 +427,7 @@ describe('a question in a Group', () => {
     void bridge.poll(binding).catch(() => undefined)
     const cut = await turn()
     expect(settled()).toEqual([])
-    const saved = fileBridgeStore(dir).load(binding)
+    const saved = kept().load(binding)
     expect(saved.questions).toEqual([])
     expect(saved.answered).toHaveLength(1)
     offline = undefined
@@ -344,7 +438,7 @@ describe('a question in a Group', () => {
     await poll
     expect(byBot().at(-1)!.text).toBe('Here is the poster.')
     expect(turns()).toHaveLength(2)
-    expect(fileBridgeStore(dir).load(binding).answered).toEqual([])
+    expect(kept().load(binding).answered).toEqual([])
   })
 
   const denied = () => { throw Object.assign(new Error('denied'), { code: 'access_denied' }) }
@@ -370,7 +464,7 @@ describe('a question in a Group', () => {
     }
     await bridge.poll(binding)
     expect(turns()).toHaveLength(1)
-    expect(fileBridgeStore(dir).load(binding).answered).toEqual([])
+    expect(kept().load(binding).answered).toEqual([])
   })
 
   it('closes what one bot asked when another is bound, and never hands it the answer', async () => {
@@ -386,7 +480,7 @@ describe('a question in a Group', () => {
   it.each([['its answer', false], ['its next question', true]] as const)('posts %s when Mousse stopped after the turn ended and before it was read', async (_name, asks) => {
     await askColour()
     answer(ben, 'Blue')
-    const store = fileBridgeStore(dir)
+    const store = kept()
     const poll = bridge.poll(binding)
     const next = await turn()
     const cut = store.load(binding)
@@ -448,7 +542,7 @@ describe('a question in a Group', () => {
     binding = { ...binding, mousseBotId: 'another-bot' }
     await bridge.poll(binding)
     expect(byBot().some((m) => m.text === 'Here is the poster.')).toBe(false)
-    expect(fileBridgeStore(dir).load(binding).pending).toEqual([])
+    expect(kept().load(binding).pending).toEqual([])
   })
 
   it('leaves a mention read while another bot was being bound to that bot', async () => {
@@ -459,7 +553,7 @@ describe('a question in a Group', () => {
     during = (method) => void (method === 'groups.bots.mentions' && (binding = { ...old, mousseBotId: other.botId }))
     await bridge.poll(old)
     during = undefined
-    expect(fileBridgeStore(dir).load(old).handled).not.toContain(asks.messageId)
+    expect(kept().load(old).handled).not.toContain(asks.messageId)
     const poll = bridge.poll(binding)
     const next = await turn()
     expect(next.prepared.prompt).toContain('are you there?')
@@ -490,7 +584,7 @@ describe('a question in a Group', () => {
     await bridge.poll(binding)
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
     expect(byBot().filter((m) => readGroupQuestion(m.text))).toHaveLength(1)
-    expect(fileBridgeStore(dir).load(binding).pending).toEqual([])
+    expect(kept().load(binding).pending).toEqual([])
   })
 
   it('tells that a question is settled only once, though the receipt of that was lost', async () => {
@@ -501,7 +595,7 @@ describe('a question in a Group', () => {
     for (let i = 0; i < 3; i++) await bridge.poll(binding)
     expect(settled()).toHaveLength(1)
     expect(turns()).toHaveLength(2)
-    expect(fileBridgeStore(dir).load(binding).pending).toEqual([])
+    expect(kept().load(binding).pending).toEqual([])
   })
 
   it.each([1, 3])('posts a question once the client is back that never got it, after %i tries', async (fails) => {
@@ -516,7 +610,7 @@ describe('a question in a Group', () => {
     bridge = restart()
     for (let i = 0; i < 4; i++) await bridge.poll(binding)
     expect(byBot()).toHaveLength(1)
-    expect(fileBridgeStore(dir).load(binding).pending).toEqual([])
+    expect(kept().load(binding).pending).toEqual([])
   })
 
   it('keeps a question open that may have arrived, when its retry waits and the one who asked is taken off', async () => {

@@ -54,7 +54,6 @@ function api(path: string[] = []): unknown {
       if (method === 'threads.initialize') return hydration
       if (method === 'platformRequest.request') {
         const [name] = args
-        if (name === 'chats.snapshot') return Promise.resolve({ chats: [], agents: [], devices: [] })
         return Promise.reject(new Error(`Unexpected platform method: ${name}`))
       }
       return Promise.resolve(undefined)

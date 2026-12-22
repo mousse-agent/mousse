@@ -6,6 +6,7 @@ import type {
   GitScope,
   GitStatusSnapshot
 } from '../../../shared/types'
+import { AGENT_WORKING_MESSAGE } from '../../../shared/types'
 import { THREAD_WORKTREE_REASON } from '../sideCard/gitSectionLogic'
 
 /** Pure state and wording for Fetch, Pull and Abort, which the Changes tab's sync chip offers. */
@@ -89,15 +90,16 @@ export interface SyncControl {
 export interface SyncControls {
   fetch: SyncControl
   pull: SyncControl & { choices: GitPullStrategy[] }
-  /** The stopped operation the Abort button would give up; null when it has no Abort. */
-  abort: 'merge' | 'rebase' | null
+  /** The Abort button for a stopped operation, and what it would give up; null when there is no Abort. */
+  abort: (SyncControl & { kind: 'merge' | 'rebase' }) | null
 }
 
-/** What the sync bar offers. A thread's own branch is only updated by the thread, so Pull is off there; Fetch works anywhere with a remote. */
+/** What the sync bar offers. A thread's own branch is only updated by the thread, so Pull is off there; Fetch works anywhere with a remote, while an agent works in the folder too. */
 export function syncControls(status: GitStatusSnapshot | null, scope: Pick<GitScope, 'workspaceThreadId'>): SyncControls {
   const state = syncState(status)
   const choices = pullChoices(state)
-  const abort = state?.what === 'merge' || state?.what === 'rebase' ? state.what : null
+  const agent = status?.agentWorking ? AGENT_WORKING_MESSAGE : null
+  const abort = state?.what === 'merge' || state?.what === 'rebase' ? { kind: state.what, enabled: agent === null, reason: agent } : null
   if (!status || !state) {
     return { fetch: { enabled: false, reason: 'Not a Git repository' }, pull: { enabled: false, reason: 'Not a Git repository', choices }, abort }
   }
@@ -108,6 +110,7 @@ export function syncControls(status: GitStatusSnapshot | null, scope: Pick<GitSc
   else if (state.kind === 'in-progress') pullReason = `Finish or abort the ${state.what ?? 'merge'} first`
   else if (state.noUpstream === 'detached') pullReason = 'Detached HEAD has no upstream'
   else if (state.kind === 'no-upstream') pullReason = 'No upstream branch to pull from'
+  else pullReason = agent
   return { fetch, pull: { enabled: pullReason === null, reason: pullReason, choices }, abort }
 }
 

@@ -1,7 +1,6 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Check } from '../../lib/icons'
 import { useLocalProjects } from '../../hooks/useLocalProjects'
-import { useChatsStore } from '../../stores/chatsStore'
 import {
   type CreationSession,
   normalizeName,
@@ -13,6 +12,7 @@ import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { RosterAvatar } from './GroupEditors'
 import { useGroupCreation } from './useGroupCreation'
+import type { AgentDefinitionSummary } from '../../../shared/agents/types'
 import '../../styles/groups.css'
 
 const titles = {
@@ -25,6 +25,22 @@ const titles = {
   finished: 'Group not created'
 }
 
+/** This computer's published agents, under the names they were published with, read once as the dialog opens. */
+function useSavedAgents(): { id: string; name: string; available: boolean }[] {
+  const [agents, setAgents] = useState<AgentDefinitionSummary[]>([])
+  useEffect(() => {
+    let current = true
+    void window.mousse.platformRequest
+      .request<AgentDefinitionSummary[]>('agentDefinitions.list', { archived: false })
+      .then((list) => { if (current) setAgents(list) })
+      .catch(() => {})
+    return () => { current = false }
+  }, [])
+  return agents
+    .flatMap((a) => (a.publishedName ? [{ id: a.id, name: a.publishedName, available: a.enabled }] : []))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
 export function GroupCreationDialog({
   session,
   close
@@ -34,7 +50,7 @@ export function GroupCreationDialog({
 }) {
   const flow = useGroupCreation(session, close)
   const { step, busy, server, candidate, input, codeInput, error } = flow
-  const { agents, devices } = useChatsStore((s) => s.snapshot)
+  const agents = useSavedAgents()
   const projects = useLocalProjects()
   const pending = useGroupsStore((s) => s.pendingCreation)
   const online = useGroupsStore((s) => s.online)
@@ -61,7 +77,7 @@ export function GroupCreationDialog({
   )
   const valid = validName(name, false)
   // Adding agents is not offered on your own server yet: its client has no consent step for them.
-  const localAgents = server ? [] : agents.filter((a) => devices.some((d) => d.id === a.deviceId && d.isLocal))
+  const localAgents = server ? [] : agents
   const available = (id: string) => localAgents.some((a) => a.id === id && a.available)
   const choicesValid =
     // Agents are not offered on your own server, so a choice made before picking it does not count there.

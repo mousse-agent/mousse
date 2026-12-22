@@ -15,6 +15,7 @@ import {
   type GroupAnswer,
   type GroupQuestion
 } from '../../../shared/groupQuestions'
+import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import { groupMessageTooLong, isGroupMessageText, type BotMention, type GroupCalls, type GroupMethod } from '../../../shared/groups'
 import type { GroupSendGuard } from '../GroupService'
 
@@ -44,6 +45,8 @@ import type { GroupSendGuard } from '../GroupService'
  *   is a mention that quotes it. The same words are never asked twice in a channel, so a quote is of one question only. Answers are taken one at a time in the order the server gave them, and the first valid one
  *   counts, for everyone: from a person who may mention the bot and is in the channel when it is read here, not when it was
  *   written. That it counted, and the turn that carries on with it, are saved together, so a stop loses neither.
+ * - No text of a reply, a question or an answer is on disk unencrypted (`fileBridgeStore`). One that a restart without an OS
+ *   vault lost is never posted; a question so lost is closed at the next answer to it.
  * - Keys never pass through here: the client keeps them.
  */
 
@@ -66,7 +69,10 @@ export interface PendingGroupReply {
   channelId: string
   /** Who asked: an answer kept for them is dropped once they may no longer mention the bot (absent in older states). */
   memberId?: string
-  text: string
+  /** Missing while it cannot be read: `sealed` waits for the OS vault, and without either the text is gone. */
+  text?: string
+  /** The text as the OS vault encrypted it. The only form of it on disk. */
+  sealed?: string
   /** What the answer rests on (`GroupBotTurns.mention`): dropped once its owner took that back. */
   needs?: readonly string[]
   /** Written to the client: from now on it may have committed. Saved directly before the write, not while it waits. */
@@ -82,27 +88,33 @@ export interface PendingGroupReply {
 }
 
 /** A question the bot asked a channel, open until an answer counts. */
-export interface OpenGroupQuestion extends GroupQuestion {
+export interface OpenGroupQuestion {
   /** Names its posts here (`opId`); never in the channel. */
   questionId: string
+  /** Its words' fingerprint (`wordsKey`): an answer is recognised by it also while the words cannot be read. */
+  key: string
   /** The local bot that asked: another one bound since never answers for it. */
   mousseBotId: string
   channelId: string
   /** The message it was asking about, and where the question itself stands once that is known (sequences). */
   since: string
   at?: string
-  /** Who the bot was answering when it asked, and what they wrote. */
+  /** Who the bot was answering when it asked. */
   asker: string
-  asked: string
+  /** What it asks, and what the asker wrote. Missing and `sealed` as in `PendingGroupReply`. */
+  text?: GroupQuestion & { asked: string }
+  sealed?: string
 }
 
 /** An answer that counted, until the bot has carried on with it. */
 export interface AnsweredGroupQuestion {
-  question: OpenGroupQuestion
-  answer: string
+  question: Omit<OpenGroupQuestion, 'text' | 'sealed'>
   memberId: string
   messageId: string
   sequence: string
+  /** The answer, and what it answers. Missing and `sealed` as in `PendingGroupReply`. */
+  text?: { question: string; asked: string; answer: string }
+  sealed?: string
 }
 
 export interface GroupBotBridgeState {
@@ -229,34 +241,167 @@ const nodeFiles: BridgeFiles = {
  * One JSON file per binding in `dir`, each replaced atomically (written beside it, then renamed), so a failed save
  * never touches another binding. Only a missing file is a fresh start: any other read or parse fault throws, and the
  * file is kept.
+ *
+ * The text of a pending reply, an open question and an answer not carried on with is on disk only as the OS vault
+ * encrypted it, for its binding and ID. Without a vault it is kept in memory: a restart then loses it, and nothing is
+ * posted or counted twice. What was encrypted once
+ * stays so while the vault does not answer. `convert` does the same to what an earlier version wrote as plain text,
+ * also for bindings that are gone. A binding whose file can't be converted is not used until it can.
  */
-export function fileBridgeStore(dir: string, files: Partial<BridgeFiles> = {}) {
+export function fileBridgeStore(
+  dir: string,
+  files: Partial<BridgeFiles> = {},
+  codec: () => SecretCodec = createSecretCodec
+) {
   const io: BridgeFiles = { ...nodeFiles, ...files }
-  const path = (binding: GroupBotBinding) => join(dir, `${key(binding)}.json`)
+  const path = (name: string) => join(dir, `${name}.json`)
+  /** Values the vault did not take, by binding and ID. */
+  const unsealed = new Map<string, unknown>()
+  const at = (name: string, id: string) => JSON.stringify([name, id])
+  function encrypt(plain: string): string | undefined {
+    try {
+      const vault = codec()
+      return (vault.osProtected?.() && vault.encrypt(plain)?.toString('base64')) || undefined
+    } catch {
+      return undefined
+    }
+  }
+  /** Encrypts a value for its binding and ID. Undefined when the vault did not take it: it is kept in memory then. */
+  function seal(name: string, id: string, value: unknown): string | undefined {
+    const sealed = encrypt(JSON.stringify([name, id, value]))
+    if (sealed === undefined) unsealed.set(at(name, id), value)
+    else unsealed.delete(at(name, id))
+    return sealed
+  }
+  /** The value `seal` kept. Undefined while the vault does not answer, or when it was kept in memory of an earlier run. */
+  function open(name: string, id: string, sealed: string | undefined): unknown {
+    if (sealed === undefined) return unsealed.get(at(name, id))
+    try {
+      const vault = codec()
+      const plain = vault.osProtected?.() ? vault.decrypt(Buffer.from(sealed, 'base64')) : null
+      const [of, itsId, value] = JSON.parse(plain ?? '[]') as unknown[]
+      return of === name && itsId === id ? value : undefined
+    } catch {
+      return undefined
+    }
+  }
+  type Kept = { text?: unknown; sealed?: string }
+  /** What the vault took in this run, by binding and ID: a poll saves what it made many times, without `sealed`. */
+  const forms = new Map<string, string>()
+  function sealed<T extends Kept>(name: string, id: string, item: T): T {
+    const { text, sealed: before, ...rest } = item
+    // The text of an ID never changes, so what is encrypted stays as it is, also while the vault does not answer.
+    const form = before ?? forms.get(at(name, id)) ?? (text === undefined ? undefined : seal(name, id, text))
+    if (form !== undefined) forms.set(at(name, id), form)
+    return { ...rest, ...(form === undefined ? {} : { sealed: form }) } as T
+  }
+  function opened<T extends Kept>(name: string, id: string, item: T): T {
+    const text = open(name, id, item.sealed)
+    return text === undefined ? item : { ...item, text }
+  }
+  /** Everything of a state that holds text, each under an ID of its own. */
+  function each(state: GroupBotBridgeState, turn: <T extends Kept>(id: string, item: T) => T): GroupBotBridgeState {
+    return {
+      ...state,
+      pending: state.pending.map((p) => turn(p.opId, p)),
+      ...(state.questions ? { questions: state.questions.map((q) => turn(`question:${q.questionId}`, q)) } : {}),
+      ...(state.answered ? { answered: state.answered.map((a) => turn(`answer:${a.messageId}`, a)) } : {})
+    }
+  }
+  function replace(name: string, data: unknown) {
+    io.writeFile(`${path(name)}.tmp`, JSON.stringify(data))
+    io.rename(`${path(name)}.tmp`, path(name))
+  }
+  function write(name: string, state: GroupBotBridgeState) {
+    const kept = new Set<string>()
+    replace(name, each(state, (id, item) => (kept.add(at(name, id)), sealed(name, id, item))))
+    for (const map of [unsealed, forms]) for (const id of map.keys()) if ((JSON.parse(id) as string[])[0] === name && !kept.has(id)) map.delete(id)
+  }
+  const valid = (state: GroupBotBridgeState | undefined) => Array.isArray(state?.handled) && Array.isArray(state.pending)
+  function convertFile(name: string) {
+    let raw: string
+    try {
+      raw = io.readFile(path(name))
+    } catch (error) {
+      if (codeOf(error) === 'ENOENT') return
+      throw error
+    }
+    let state: (GroupBotBridgeState & { damaged?: unknown }) | undefined
+    try {
+      state = JSON.parse(raw) as GroupBotBridgeState
+    } catch {
+      // Not JSON: treated as any other damaged file.
+    }
+    if (valid(state)) {
+      if (state!.pending.some((p) => p.text !== undefined)) write(name, state!)
+    } else if (state?.damaged === undefined) {
+      // It may hold text and still stops its binding. Encrypted it stays for a repair.
+      replace(name, { damaged: encrypt(raw) ?? '' })
+    }
+  }
+  /** Files not converted yet, by name. Undefined until the folder was read. */
+  let waiting: Set<string> | undefined
+  function convert() {
+    if (!waiting) {
+      const found = io.list(dir)
+      // Left by a write cut short: the file it was for is whole.
+      for (const file of found) if (file.endsWith('.json.tmp')) io.remove(join(dir, file))
+      waiting = new Set(found.filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)))
+    }
+    let failed: unknown
+    for (const name of waiting) {
+      try {
+        convertFile(name)
+        waiting.delete(name)
+      } catch (error) {
+        failed ??= error
+      }
+    }
+    if (failed !== undefined) throw failed
+  }
+  function ready(name: string) {
+    if (waiting && !waiting.has(name)) return
+    try {
+      convert()
+    } catch (error) {
+      if (!waiting || waiting.has(name)) throw error
+    }
+  }
   return {
+    /** Leaves no text of an earlier version readable. Call it once at the start; it is tried again with each use. */
+    convert,
     load(binding: GroupBotBinding): GroupBotBridgeState {
+      const name = key(binding)
+      ready(name)
       let text: string
       try {
-        text = io.readFile(path(binding))
+        text = io.readFile(path(name))
       } catch (error) {
         if (codeOf(error) === 'ENOENT') return empty()
         throw error
       }
       const state = JSON.parse(text) as GroupBotBridgeState
-      if (!state || !Array.isArray(state.handled) || !Array.isArray(state.pending)) throw new Error('Unreadable bot bridge state')
-      return state
+      if (!valid(state)) throw new Error('Unreadable bot bridge state')
+      let waits = false
+      const whole = each(state, (id, item) => {
+        const read = opened(name, id, item)
+        waits ||= read.sealed === undefined && read.text !== undefined
+        return read
+      })
+      // The vault answers again: what waited in memory goes to disk, encrypted.
+      if (waits && encrypt(name) !== undefined) write(name, whole)
+      return whole
     },
     save(binding: GroupBotBinding, state: GroupBotBridgeState): void {
-      const target = path(binding)
-      io.writeFile(`${target}.tmp`, JSON.stringify(state))
-      io.rename(`${target}.tmp`, target)
+      ready(key(binding))
+      write(key(binding), state)
     },
     /** Forget the state of bindings that are no longer active. */
     prune(active: readonly GroupBotBinding[]): void {
       const keep = new Set(active.map((binding) => `${key(binding)}.json`))
       for (const name of io.list(dir)) if (name.endsWith('.json') && !keep.has(name)) io.remove(join(dir, name))
     }
-  } satisfies GroupBotBridgeStore & { prune(active: readonly GroupBotBinding[]): void }
+  } satisfies GroupBotBridgeStore & { convert(): void; prune(active: readonly GroupBotBinding[]): void }
 }
 
 /**
@@ -278,9 +423,11 @@ function fitted(text: string, asks?: GroupQuestion): string | undefined {
 
 const questionOp = (questionId: string) => `group-question-${questionId}`
 const settledOp = (questionId: string) => `group-settled-${questionId}`
+/** How long an answer waits for an OS vault that does not answer. After that its question is closed. */
+const VAULT_WAIT_MS = 10 * 60_000
 /** Tells a question's words again without keeping them. */
 const wordsKey = (channelId: string, words: string) => createHash('sha256').update(`${channelId}\n${words}`).digest('hex').slice(0, 32)
-const closing = ({ questionId, question, channelId }: OpenGroupQuestion): PendingGroupReply => ({
+const closing = ({ questionId, channelId }: OpenGroupQuestion, question: string): PendingGroupReply => ({
   opId: settledOp(questionId),
   channelId,
   text: groupSettlementText({ question }),
@@ -368,13 +515,23 @@ export class GroupBotBridge {
     return (await this.groups.call('groups.info', { groupId })).members.find((member) => member.memberId === memberId)
   }
 
+  /** Since when an answer waits for the words of its question, which the OS vault does not give. */
+  private readonly unread = new Map<string, number>()
+  private waits(questionId: string): boolean {
+    const since = this.unread.get(questionId) ?? Date.now()
+    this.unread.set(questionId, since)
+    if (Date.now() - since < VAULT_WAIT_MS) return true
+    this.unread.delete(questionId)
+    return false
+  }
+
   /** Whether the question was in its channel before that place: words sent earlier may read like an answer to it. */
   private async askedBefore({ groupId, botId }: GroupBotBinding, question: OpenGroupQuestion, sequence: string): Promise<boolean> {
     if (question.at) return BigInt(question.at) < BigInt(sequence)
     // It is not known where it was posted: the channel tells, however far back, up to what it was asked about.
     for (let before = sequence; BigInt(before) > BigInt(question.since); ) {
       const { messages } = await this.groups.call('groups.history', { groupId, channelId: question.channelId, before })
-      if (messages.some((m) => m.botId === botId && BigInt(m.sequence) > BigInt(question.since) && readGroupQuestion(m.text)?.question.question === question.question)) return true
+      if (messages.some((m) => m.botId === botId && BigInt(m.sequence) > BigInt(question.since) && wordsKey(question.channelId, readGroupQuestion(m.text)?.question.question ?? '') === question.key)) return true
       if (!messages.length || BigInt(messages[0]!.sequence) >= BigInt(before)) return false
       before = messages[0]!.sequence
     }
@@ -456,10 +613,16 @@ export class GroupBotBridge {
       state = { ...state, questions: state.questions?.map((q) => (questionOp(q.questionId) === opId ? { ...q, at } : q)) }
       done(opId)
     }
-    /** Never posted: a question nobody saw is not open either. */
-    const drop = (opId: string) => {
-      state = { ...state, questions: state.questions?.filter((q) => questionOp(q.questionId) !== opId) }
+    /** It may have been posted: never sent again. */
+    const forget = (opId: string) => {
+      state = { ...state, uncertain: [...(state.uncertain ?? []), opId].slice(-KEPT) }
       done(opId)
+    }
+    /** Never posted: a question nobody saw is not open either. */
+    const drop = (opId: string, lost = false) => {
+      state = { ...state, questions: state.questions?.filter((q) => questionOp(q.questionId) !== opId) }
+      if (lost) forget(opId)
+      else done(opId)
     }
     /** Whether that person may have this bot answer now: read again after every wait. */
     const entitled = (memberId: string) => {
@@ -490,6 +653,12 @@ export class GroupBotBridge {
         }
       }
       if (!still()) return drop(reply.opId)
+      const { text } = reply
+      if (text === undefined) {
+        // Sealed: sent once the OS vault answers. Otherwise a restart without a vault lost it, and it was never posted.
+        if (reply.sealed === undefined) drop(reply.opId, true)
+        return
+      }
       const inChannel: GroupSendGuard<'groups.channels.info'>['first'] = {
         method: 'groups.channels.info',
         input: { groupId: binding.groupId, channelId: reply.channelId },
@@ -504,7 +673,7 @@ export class GroupBotBridge {
           botId: binding.botId,
           opId: reply.opId,
           channelId: reply.channelId,
-          text: reply.text
+          text
         }, undefined, false, { still, written: mark, ...(offered.includes('groups.channels.info') ? { first: inChannel } : {}) }))
       } catch (error) {
         if (codeOf(error) === 'withdrawn') return drop(reply.opId)
@@ -563,7 +732,7 @@ export class GroupBotBridge {
         memberId: mention.memberId,
         text: mention.text,
         ...(recent.length ? { recent } : {}),
-        ...(answered ? { answering: { question: answered.question.question, asker: asker.memberId, asked: answered.question.asked } } : {})
+        ...(answered ? { answering: { question: answered.text!.question, asker: asker.memberId, asked: answered.text!.asked } } : {})
       })
       const needs = own ?? []
       const now = this.current ? this.current(binding) : binding
@@ -571,8 +740,9 @@ export class GroupBotBridge {
       const asks = question && groupQuestionOf(question)
       const before = state.asked?.[mention.channelId] ?? { count: 0, keys: [] }
       const keyed = (words: string) => wordsKey(mention.channelId, words)
-      const open = asks && { ...asks, question: askedAs(asks.question, before.count, (words) => before.keys.includes(keyed(words))), since: mention.sequence, questionId: randomUUID().replaceAll('-', ''), mousseBotId: binding.mousseBotId, channelId: mention.channelId, asker: asker.memberId, asked: asker.asked }
-      const text = fitted(reply ?? '', open)
+      const words = asks && { ...asks, question: askedAs(asks.question, before.count, (as) => before.keys.includes(keyed(as))) }
+      const open = words && { questionId: randomUUID().replaceAll('-', ''), key: keyed(words.question), mousseBotId: binding.mousseBotId, channelId: mention.channelId, since: mention.sequence, asker: asker.memberId, text: { ...words, asked: asker.asked } }
+      const text = fitted(reply ?? '', words)
       // Unbound, or this person no longer allowed, while the bot was answering: nothing is posted.
       if (!text || !entitled(mention.memberId)) return settle()
       const pending: PendingGroupReply = {
@@ -585,9 +755,9 @@ export class GroupBotBridge {
         dispatched: false
       }
       const questions = open ? [...(state.questions ?? []), open] : state.questions
-      const closed = (questions?.slice(0, -OPEN_QUESTIONS) ?? []).map(closing)
+      const closed = (questions?.slice(0, -OPEN_QUESTIONS) ?? []).flatMap((q) => (q.text ? closing(q, q.text.question) : []))
       // In one save: carried on with, and what it said.
-      state = { ...state, ...(questions ? { questions: questions.slice(-OPEN_QUESTIONS) } : {}), ...(open ? { asked: { ...state.asked, [open.channelId]: { count: before.count + 1, keys: [...before.keys, keyed(open.question)].slice(-ASKED) } } } : {}), pending: [...state.pending, pending, ...closed] }
+      state = { ...state, ...(questions ? { questions: questions.slice(-OPEN_QUESTIONS) } : {}), ...(open ? { asked: { ...state.asked, [open.channelId]: { count: before.count + 1, keys: [...before.keys, open.key].slice(-ASKED) } } } : {}), pending: [...state.pending, pending, ...closed] }
       settle()
       for (const next of [pending, ...closed]) await send(next)
     }
@@ -605,17 +775,19 @@ export class GroupBotBridge {
     let unstarted: { error: unknown } | undefined
     /** Carry on with an answer that counted. */
     const resume = async (answered: AnsweredGroupQuestion) => {
-      const { question, answer, memberId, messageId, sequence } = answered
+      const { question, text, memberId, messageId, sequence } = answered
+      // Sealed: carried on with once the OS vault answers.
+      if (!text && answered.sealed !== undefined) return
       try {
         const recent = entitled(memberId) ? await before(question.channelId, sequence) : undefined
         // The history alone doesn't tell: one that can't be read may be the channel's own refusal.
-        if (!recent || !(await this.inChannel(binding, question.channelId))) {
+        if (!text || !recent || !(await this.inChannel(binding, question.channelId))) {
           state = { ...state, answered: state.answered?.filter((a) => a.messageId !== messageId) }
           return save()
         }
-        const asked = `${question.asked}\n\nYou then asked: ${question.question}\nAnswer: ${answer}`
+        const asked = `${text.asked}\n\nYou then asked: ${text.question}\nAnswer: ${text.answer}`
         // Its turn is keyed by the answer's message, so starting it again after a restart never runs it twice.
-        await ask({ channelId: question.channelId, messageId, memberId, sequence, text: answer }, { memberId: question.asker, asked: asked.slice(-ASKED_CHARS) }, recent, answered)
+        await ask({ channelId: question.channelId, messageId, memberId, sequence, text: text.answer }, { memberId: question.asker, asked: asked.slice(-ASKED_CHARS) }, recent, answered)
       } catch (error) {
         if (error instanceof Denied) throw error
         unstarted ??= { error }
@@ -623,7 +795,7 @@ export class GroupBotBridge {
     }
     /** Who gave an answer, if it counts now. A failure leaves it for the next read. */
     const counts = async (question: OpenGroupQuestion, answer: GroupAnswer, { memberId, sequence }: Mentioned) => {
-      if (!answersQuestion(question, answer) || !entitled(memberId) || !offered.includes('groups.channels.info')) return undefined
+      if (!question.text || !answersQuestion(question.text, answer) || !entitled(memberId) || !offered.includes('groups.channels.info')) return undefined
       const person = (await this.inChannel(binding, question.channelId)) ? await this.reader(binding.groupId, question.channelId, memberId) : undefined
       if (!person || !(await this.askedBefore(binding, question, sequence))) return undefined
       // Read again last: taken off meanwhile, it no longer counts.
@@ -652,8 +824,7 @@ export class GroupBotBridge {
         if (status === 'forgotten') {
           // The client no longer has its receipt: it may have been posted. Never sent again. A question stays open, as an
           // answer to it shows that it arrived.
-          state = { ...state, uncertain: [...(state.uncertain ?? []), reply.opId].slice(-KEPT) }
-          done(reply.opId)
+          forget(reply.opId)
         } else if (status.state === 'not_committed') await send(reply)
         else arrived(reply.opId, status.sequence)
       }
@@ -661,11 +832,12 @@ export class GroupBotBridge {
       // This poll waited while its own bot was replaced: nothing here is for it to close or carry on.
       if (replaced()) return 'ok'
       // Another bot bound since: what the last one asked is closed, and it carries on with nothing.
-      const stale = (state.questions ?? []).filter((q) => q.mousseBotId !== binding.mousseBotId).map(closing)
+      // One whose words can't be read now is closed later, at the latest by an answer to it.
+      const stale = (state.questions ?? []).flatMap((q) => (q.text && q.mousseBotId !== binding.mousseBotId ? closing(q, q.text.question) : []))
       if (stale.length || state.answered?.some((a) => a.question.mousseBotId !== binding.mousseBotId)) {
         state = {
           ...state,
-          questions: state.questions?.filter((q) => q.mousseBotId === binding.mousseBotId),
+          questions: state.questions?.filter((q) => !q.text || q.mousseBotId === binding.mousseBotId),
           answered: state.answered?.filter((a) => a.question.mousseBotId === binding.mousseBotId),
           pending: [...state.pending, ...stale]
         }
@@ -699,28 +871,36 @@ export class GroupBotBridge {
       for (const mention of [...missed, ...page.mentions]) {
         const seen = state.handled.includes(mention.messageId)
         const answer = readGroupAnswer(mention.text)
-        if (answer && !seen && state.asked?.[mention.channelId]?.keys.includes(wordsKey(mention.channelId, answer.question))) {
+        const asked = answer && wordsKey(mention.channelId, answer.question)
+        if (answer && asked && !seen && state.asked?.[mention.channelId]?.keys.includes(asked)) {
           // An answer is never a mention to reply to: one that is late, or not theirs to give, only moves the feed on.
-          const question = state.questions?.find((q) => q.question === answer.question && q.channelId === mention.channelId)
-          const person = question && (await counts(question, answer, mention))
+          const question = state.questions?.find((q) => q.key === asked && q.channelId === mention.channelId)
+          // The OS vault may answer soon: the answer waits for that a while, and the feed with it.
+          if (question?.sealed !== undefined && !question.text && this.waits(question.questionId))
+            throw Object.assign(new Error('the question cannot be read now'), { code: 'storage_unavailable' })
+          const person = question?.text && (await counts(question, answer, mention))
           const taken = person && question
+          // Its words are gone, or its bot is: nobody can answer it any more.
+          const dead = question && !question.text ? question : undefined
           const { memberId, messageId, sequence } = mention
-          const settled: PendingGroupReply | undefined = taken && {
+          const settled: PendingGroupReply | undefined = dead ? closing(dead, answer.question) : taken && {
             opId: settledOp(taken.questionId),
             channelId: taken.channelId,
-            text: groupSettlementText({ question: taken.question, by: { name: person?.name, answer: answer.answer } }),
+            text: groupSettlementText({ question: answer.question, by: { name: person?.name, answer: answer.answer } }),
             dispatched: false
           }
-          const answered = taken && { question: taken, answer: answer.answer, memberId, messageId, sequence }
+          const answered = taken?.text && { question: { ...taken, text: undefined, sealed: undefined }, text: { question: taken.text.question, asked: taken.text.asked, answer: answer.answer }, memberId, messageId, sequence }
+          const closed = dead ?? taken
           if (replaced()) return 'ok'
           // In one save: read, no longer open, and to be told and carried on with. An answered question did arrive.
           state = {
             ...state,
             ...(mention.cursor ? { cursor: mention.cursor } : {}),
             handled: [...state.handled, messageId].slice(-KEPT),
-            ...(answered && settled
-              ? { questions: state.questions?.filter((q) => q !== taken), answered: [...(state.answered ?? []), answered], pending: [...state.pending.filter((p) => p.opId !== questionOp(answered.question.questionId)), settled] }
-              : {})
+            ...(closed && settled
+              ? { questions: state.questions?.filter((q) => q !== closed), pending: [...state.pending.filter((p) => p.opId !== questionOp(closed.questionId)), settled] }
+              : {}),
+            ...(answered ? { answered: [...(state.answered ?? []), answered] } : {})
           }
           save()
           if (settled) await send(settled)

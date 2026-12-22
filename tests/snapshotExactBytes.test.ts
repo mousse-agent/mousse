@@ -709,16 +709,47 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     expect(bytes('crlf.md').toString()).toBe('crlf\r\n')
   })
 
-  it('a turn and its Undo name a file not checked yet only when the turn changed it', async () => {
+  it('a turn names every file it cannot show unchanged, and its Undo only the ones it wrote', async () => {
     ROUND_TRIP_BUDGET.files = 1
     filter('strip', "sed 's/ *$//'", 'cat', '*.txt')
     for (const name of ['a.txt', 'b.txt', 'c.txt']) writeFileSync(join(cwd, name), `${name}   \n`)
     const action = await turn(() => writeFileSync(join(cwd, 'c.txt'), 'agent\n'))
-    expect(action.notCovered).toBe(`Not covered: c.txt (${NOT_CHECKED}, at the start of the turn).`)
-    const undone = await undo()
-    expect(undone.notice ?? '').not.toMatch(/\b[ab]\.txt\b/)
+    expect(action.notCovered).toBe(`Not covered: c.txt (${NOT_CHECKED}), value.txt (${NOT_CHECKED}), b.txt (${NOT_CHECKED}, at the start of the turn).`)
+    const { notice } = await undo()
+    expect(notice).toContain('c.txt (')
+    expect(notice).not.toMatch(/[ab]\.txt|value\.txt/)
     // a.txt and b.txt were never touched; c.txt comes back in Git's form, as named.
     expect([bytes('a.txt').toString(), bytes('b.txt').toString(), bytes('c.txt').toString()]).toEqual(['a.txt   \n', 'b.txt   \n', 'c.txt\n'])
+  })
+
+  it('a turn that changed only what the filter drops names the file, and many such files are one line with their number', async () => {
+    ROUND_TRIP_BUDGET.files = 1
+    filter('strip', "sed 's/ *$//'", 'cat', '*.txt')
+    writeFileSync(join(cwd, 'a.txt'), 'a\n'); writeFileSync(join(cwd, 'c.txt'), 'c   \n')
+    const one = await turn(() => writeFileSync(join(cwd, 'c.txt'), 'c\n'))
+    expect(one.changedPaths).toEqual([])
+    expect(one.notCovered).toContain(`c.txt (${NOT_CHECKED}`)
+    for (let at = 10; at < 40; at++) writeFileSync(join(cwd, `many${at}.txt`), 'x   \n')
+    const many = await turn(() => writeFileSync(join(cwd, 'many39.txt'), 'agent\n'), undefined, 'second')
+    expect(many.notCovered).toMatch(/^Not covered: 2\d files under a Git filter \(not checked yet, so a change to only what the filter drops is not seen\), many39\.txt \([^)]*\)\.$/)
+  })
+
+  it('a file Undo could not write: Redo leaves the one the person put back, and brings back the one Undo had removed', async () => {
+    git(cwd, 'config', 'core.autocrlf', 'input')
+    writeFileSync(join(cwd, 'gone.txt'), 'mine\r\n')
+    await turn(() => { rmSync(join(cwd, 'gone.txt')); writeFileSync(join(cwd, 'value.txt'), 'agent\n') })
+    gitLauncher('*" checkout-index "*', 'if grep -q -e gone.txt -e value.txt; then echo "fatal: simulated write error" >&2; exit 128; fi')
+    const undone = await undo()
+    process.env.PATH = previousPath
+    expect(undone.notice).toMatch(/Left as it is: gone\.txt \(Git could not write it[^)]*\)\. Removed and not written back: value\.txt \(Git could not write it/)
+    // The notice's own command brings back what Undo removed.
+    execFileSync('sh', ['-c', undone.notice!.split(`by running this in ${cwd}: `)[1]!.replace(/\.$/, '')], { cwd })
+    expect(bytes().toString()).toBe('agent\n')
+    rmSync(join(cwd, 'value.txt'))
+    expect([existsSync(join(cwd, 'gone.txt')), existsSync(join(cwd, 'value.txt'))]).toEqual([false, false])
+    writeFileSync(join(cwd, 'gone.txt'), 'mine\r\n')
+    await redo()
+    expect([bytes('gone.txt').toString(), bytes().toString()]).toEqual(['mine\r\n', 'agent\n'])
   })
 
   it('copies a killed snapshot left are removed by the next one; nothing else in .git/mousse is', async () => {

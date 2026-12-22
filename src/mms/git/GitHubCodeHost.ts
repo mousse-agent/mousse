@@ -1,4 +1,5 @@
 import { rethrowGitPolicyError, type UserAction } from './gitPolicy'
+import { branchOfHeadRef } from './repositoryFacts'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -878,9 +879,8 @@ export class GitHubCodeHost implements CodeHost {
    * Shared by every folder of the repository for 30 seconds.
    */
   async lookupPullRequest(cwd: string, requestedBranch?: string, options: { force?: boolean } = {}): Promise<GitPullRequestLookup> {
-    const branch = requestedBranch?.trim() || await this.runExecutable('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd })
-      .then((result) => result.stdout.trim())
-      .catch(() => '')
+    const branch = requestedBranch?.trim() || await this.runExecutable('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd })
+      .then((result) => branchOfHeadRef(result.stdout), () => undefined)
     if (!branch) return { state: 'unavailable', reason: 'no-branch', message: 'There is no branch checked out.' }
     // Git refuses branch names that start with a dash; never let one read as a gh flag.
     if (branch.startsWith('-')) return { state: 'unavailable', reason: 'error', message: 'Unsupported branch name.' }

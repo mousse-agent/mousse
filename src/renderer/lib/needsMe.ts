@@ -5,7 +5,6 @@ import { threadAttention } from '../../shared/threadAttention'
 import { hiddenFromOwner, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { useAppStore } from '../stores/appStore'
-import { useChatsStore } from '../stores/chatsStore'
 import { useBotsStore } from '../stores/botsStore'
 import { summaryPresence } from '../../shared/bots/personal/presence'
 
@@ -58,7 +57,7 @@ export function standingActivity(
 /**
  * The threads that wait for the person (an answer or an approval, their own or a subagent's below them, a question
  * asked without waiting included (`open`); or an archive its agent asked for that was kept, `Thread.archiveKept`, which
- * waits on their Stop and archive or Dismiss), newest first. `hidden` holds threads another list shows (agent chats).
+ * waits on their Stop and archive or Dismiss), newest first.
  * A thread a bot keeps out of the sidebar is left out, like its banners, unless the person chose to hear about bot
  * threads (`notifyBotThreads`); its bot's chat lists it. A thread whose own wait its bot answers (`supervised`) waits
  * on no one, wherever it is listed; a subagent's question below it still counts.
@@ -66,7 +65,6 @@ export function standingActivity(
 export function needsMeThreads(
   threads: readonly Thread[],
   activity: ThreadActivitySnapshot,
-  hidden: ReadonlySet<string | undefined> = new Set(),
   notifyBotThreads = false,
   supervised: ReadonlySet<string> = new Set(),
   open: ReadonlySet<string> = new Set()
@@ -79,7 +77,6 @@ export function needsMeThreads(
       !thread.archivedAt &&
       !thread.muted &&
       isThreadStarted(thread) &&
-      !hidden.has(thread.id) &&
       (notifyBotThreads || !hiddenFromOwner(thread.id, (id) => byId.get(id))) &&
       (Boolean(thread.archiveKept) || threadAttention(rolledUp[thread.id] ?? activity[thread.id]) === 'needs-me'))
     .sort(newestFirst)
@@ -198,13 +195,12 @@ export function useWithOpenSecrets(threads: readonly Thread[], open: ReadonlySet
 export function useNeedsMeThreads(): Thread[] {
   const threads = useAppStore((s) => s.threads)
   const activity = useAppStore((s) => s.threadActivity)
-  const agentChats = useChatsStore((s) => s.snapshot.chats)
   const notifyBotThreads = useAppStore((s) => s.notifyBotThreads)
   const supervised = useSupervisedWaits()
   const open = useWithOpenSecrets(threads, useOpenQuestionThreads())
   return useMemo(
-    () => needsMeThreads(threads, activity, new Set(agentChats.map((chat) => chat.threadId)), notifyBotThreads, supervised, open),
-    [threads, activity, agentChats, notifyBotThreads, supervised, open]
+    () => needsMeThreads(threads, activity, notifyBotThreads, supervised, open),
+    [threads, activity, notifyBotThreads, supervised, open]
   )
 }
 

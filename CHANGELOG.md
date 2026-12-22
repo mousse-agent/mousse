@@ -7,17 +7,25 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A bot in a Group can now ask the channel a question. Anyone who may mention it can answer in the message, and the first answer counts for everyone.
+- The text of messages you and your bots send in Groups is no longer kept unencrypted on this computer, and what earlier versions kept is wiped.
+- Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
+- A save can no longer leave a file half written, and a file that is not UTF-8 text now opens read-only instead of being damaged by an edit.
+- A bot's cards and any applet can now show pictures from the web.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
+- The terminal now works like the one that comes with your system: full color, copy and paste, links you can open, emoji and 10,000 lines to scroll back to.
+- A terminal you open on another computer now keeps running while you are away from it.
 - Files you edit before you send a message now always stay as you left them when you undo that message.
+- Mousse no longer opens a profile last used with a version older than 0.1.4. It tells you so and leaves the data as it is. Open the profile once with Mousse 0.3.0 first, then with this version.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.
 - Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
 - Your Groups on this computer are no longer lost when networking restarts or is turned off, and signing in to another Mousse ID never shows the last account's Groups.
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
+- The older Spaces chat and the local agent group chats are gone from the Chats tab, with their commands. Groups and your bots stay as they are. Chats you made there stay on disk but no longer show.
 - Voice chat now speaks the replies in a new chat, instead of staying on Thinking.
 - When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
 - On Linux and macOS, Stop now ends a Claude Code that does not close by itself, along with the commands it left running.
@@ -189,6 +197,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Opening a web page no longer refuses sites whose names start with fc or fd, and never reaches devices on your own network.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
+- Two of your computers now stay connected when the Wi-Fi drops out for a few seconds, once both have this version.
+- After a longer network drop, your computers now find each other on the local network again sooner.
+- A bot on another computer no longer stops taking new chats because one of its chats is busy.
 - An agent waiting on another thread is now still told when that thread finishes, even if the first try to tell it fails.
 - Agents can now see why a subagent or watched thread is still waiting, and whether its last run paused, failed or was stopped.
 - A bot chat no longer jumps while older messages load or replies arrive, and your own scroll stops Go to latest.
@@ -364,6 +375,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The New Thread project picker stays open after a double-click on New Thread or a drag that starts inside the picker.
 - A Mousse ID picture or username changed elsewhere now shows as soon as you press Refresh in Settings, and a picture that failed to load tries again when you are back online.
 - Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
+- A terminal closed right after it opened no longer takes 7.5 seconds to end now and then.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

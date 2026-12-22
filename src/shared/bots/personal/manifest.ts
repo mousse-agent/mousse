@@ -113,9 +113,9 @@ export const BOT_FILE_TOOLS: readonly string[] = ['files_read', 'files_list', 'f
 export const BOT_IMAGE_TOOL = 'make_image'
 
 /**
- * Publishing an applet (`publish_applet`): an offline HTML/CSS/JS illustration or small dashboard under the bot's
+ * Publishing an applet (`publish_applet`): an HTML/CSS/JS illustration or small dashboard under the bot's
  * message, exactly as a thread's agent publishes one. It reaches nothing (no network, files, the app or other applets:
- * it runs in the same sandbox as a thread's applet) and needs no permission, so like memory it is always on and never
+ * it runs in the same sandbox as a thread's applet, and Mousse hands it its pictures from the web) and needs no permission, so like memory it is always on and never
  * grantable. A bot's main turns get it in both lanes; never a consult.
  */
 export const BOT_APPLET_TOOL = 'publish_applet'
@@ -152,7 +152,7 @@ export const BOT_QUESTION_WITHDRAW_TOOL = 'question_withdraw'
 
 /**
  * Attaching a small card to the turn's next message (`show_card`, issue #1123): facts, a checklist, progress or a
- * gallery of pictures from the bot's files folder, drawn by the app from fixed components. It grants nothing, so it is
+ * gallery of pictures, drawn by the app from fixed components. It grants nothing, so it is
  * always on and never grantable. A bot's main turns get it in both lanes; never a consult or a subagent.
  */
 export const BOT_CARD_TOOL = 'show_card'

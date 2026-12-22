@@ -21,6 +21,7 @@ import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { GroupNotes, MAX_GROUP_NOTES, type GroupNotesPlace } from '../../../src/mms/bots/memory/GroupNotes'
 import { BotBindings } from '../../../src/mms/groups/bots/bindings'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
+import { osVault } from './osVault'
 import { fileBridgeStore, GroupBotBridge } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { registerGroupBotBindings } from '../../../src/mms/groups/registerMethods'
 import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
@@ -245,7 +246,7 @@ function bridged(reply: () => unknown) {
     return result
   }
   const current = () => bindings.current(here, groupBot, account)
-  const bridge = new GroupBotBridge({ call: calls as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] }, engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }), fileBridgeStore(join(dir, 'bridge')), current)
+  const bridge = new GroupBotBridge({ call: calls as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] }, engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }), fileBridgeStore(join(dir, 'bridge'), {}, () => osVault({ now: true })), current)
   return { posted, poll: () => bridge.poll(bindings.list()[0]!) }
 }
 

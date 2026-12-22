@@ -20,6 +20,7 @@ export const GIT_ACCESS = {
   'applets.state.get': 'none',
   'applets.state.save': 'none',
   'applets.export': 'none',
+  'applets.picture': 'none',
   'meetings.start': 'none',
   'meetings.append': 'none',
   'meetings.pause': 'none',
@@ -186,7 +187,6 @@ export const GIT_ACCESS = {
   'pty.detach': 'none',
   'pty.isAlive': 'none',
   'pty.lookup': 'none',
-  'pty.scrollback': 'none',
   'pty.agentRead': 'none',
   'pty.outputSince': 'none',
   // A bot's terminal opens in the bot's files folder, never a repository of the profile's.
@@ -300,14 +300,11 @@ export const GIT_ACCESS = {
   'storage.browserPartitions': 'none',
   'files.list': 'owned',
   'files.read': 'owned',
-  'files.write': 'owned',
   // Brings back a retired worktree before it saves into it, like `files.read`.
   'files.save': 'owned',
-  'files.stat': 'owned',
   'files.root': 'owned',
   'files.drives': 'none',
   'files.readAsset': 'owned',
-  'files.writeDirect': 'owned',
   'files.search': 'owned',
   'files.grep': 'owned',
   // The Git panel's reads only read: they never bring back a retired worktree.

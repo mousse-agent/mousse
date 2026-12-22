@@ -19,8 +19,6 @@ Usage:
   mousse-cli net <subcommand>               Network identity, transports and recovery
   mousse-cli net-engine <subcommand>        Devices, pairing and routes of the new networking
   mousse-cli bridge <subcommand>            Link and control my devices
-  mousse-cli spaces <subcommand>            Shared channels, membership and durable posts
-  mousse-cli bots <subcommand>              Owner-local bot configuration and controls
   mousse-cli workspace --session <id>        Show authoritative thread workspace status
   mousse-cli publish --session <id> --target <branch>
   mousse-cli undo|redo --session <id>         Compensate the latest thread action
@@ -185,12 +183,15 @@ token is read from MOUSSE_MCP_TOKEN unless --token is given.
 export const THREAD_ACTION_HELP = `Usage:
   mousse-cli workspace --session <thread>
   mousse-cli publish --session <thread> --target <branch>
-  mousse-cli undo --session <thread>
+  mousse-cli undo --session <thread> [--confirm <diffSha>]
   mousse-cli redo --session <thread>
-  mousse-cli revert-code --session <thread> --action <action>
+  mousse-cli revert-code --session <thread> --action <action> [--confirm <diffSha>]
   mousse-cli fork --session <thread> --action <action> [--name <name>]
   mousse-cli operation abort <operation> --session <thread>
   mousse-cli operation recover --session <thread>
+
+undo and revert-code first list the files they would change, with a diffSha.
+Run the command again with --confirm <diffSha> to do it.
 
 A thread on another of your computers is named <computer id>:<thread id>; that computer does the
 action, with its own checks.
@@ -276,10 +277,6 @@ export function commandHelp(command: string): string | null {
       return NET_ENGINE_HELP
     case 'bridge':
       return BRIDGE_HELP + '\n' + BRIDGE_HUB_HELP
-    case 'spaces':
-      return SPACES_HELP
-    case 'bots':
-      return BOTS_HELP
     case 'workspace':
     case 'publish':
     case 'undo':
@@ -310,28 +307,6 @@ ask, and the rule is ignored while the thread's permission mode is stricter than
 
 Without --thread, only this computer's requests are listed and answered. For a thread on another of
 your computers, give --thread <computer id>:<thread id>: that computer lists and answers them.
-`
-
-export const BOTS_HELP = `Usage:
-  mousse-cli bots add <space-id> <name> --id <rpc-id> [--profile-kind chat|reader]
-      [--visibility public|private] [--steer owner|everyone|roles] [--roles owner,admin,member]
-  mousse-cli bots list [--limit <count>] [--after-space <space-id> --after-bot <bot-id>]
-  mousse-cli bots configure <space-id> <bot-id> --adapter <id> --profile-kind chat|reader|operator
-      --definition-revision <revision> --profile-digest <digest> --daily-budget <units>
-      --run-ceiling <units> --max-concurrent <count> --runs-per-member-hour <count> [--project-id <id>]
-  mousse-cli bots qualify <space-id> <bot-id> --definition-revision <revision> --profile-digest <digest>
-  mousse-cli bots stop <space-id> <bot-id>
-  mousse-cli bots resume <space-id> <bot-id>
-  mousse-cli bots grant <stream-id> <request-id> --approve|--deny
-  mousse-cli bots presence <space-id> <bot-id> <channel-stream-id>
-
-Use --profile <profile> to bind the local daemon profile. Configure requires an
-existing owner-signed bot placement and local keys. Reader project IDs identify
-projects already registered in this profile. Qualification requires independently
-installed adapter evidence; the default production native adapter is inactive.
-Grant signs the exact private owner decision and returns its actual delivery state.
-Resume does not qualify a runtime. Add requires an unlocked protected root-authority
-profile; retain --id to recover the original registration after an unknown response.
 `
 
 export const BRIDGE_HUB_HELP = `  mousse-cli bridge projects <node-id>
@@ -518,43 +493,6 @@ reverse SSH tunnel); the inviter's pinned key is still checked. An unfinished pr
 profile cannot be initialized as a fresh authority.
 Use --profile <profile> to choose the daemon profile.
 `
-
-export const SPACE_ARCHIVE_HELP = `
-  mousse-cli spaces freeze <space-id> <reason>
-  mousse-cli spaces export <space-id> <archive-directory>
-  mousse-cli spaces retire <space-id>
-  mousse-cli spaces import <archive-directory> [--archive-mode restore|move]
-  mousse-cli spaces activate <space-id>
-  mousse-cli spaces archive-status [space-id] [--after <space-id>] [--limit <count>]
-
-Archive operations are owner-local and require the protected root-authority
-profile. Freeze stops new work; export requires actual jobs and streams drained.
-Import keeps history hidden until explicit higher-epoch activation. Move requires
-retirement.json beside the archive. Retire removes the selected local authority.
-Private activation creates fresh keys and controls; a foreign controller or
-missing current recipient evidence is unsupported. Provider receipt histories
-remain unsupported by this archive front door.
-`
-
-export const SPACES_HELP = `Usage:
-  mousse-cli spaces create <name> [--channel <name>]
-  mousse-cli spaces invite <space-id> [--role member|admin] [--uses <count>] [--ttl 1d] [--joiner <user-id>]
-  mousse-cli spaces join [sj1_<payload>] [--name <name>]
-  mousse-cli spaces list
-  mousse-cli spaces channels <space-id> [--name <new-channel-name>]
-  mousse-cli spaces post <stream-id> <text> [--mentions <bot-id,bot-id>]
-  mousse-cli spaces tail <stream-id> [--after <epoch:seq>] [--limit <count>] [--follow]
-  mousse-cli spaces members <space-id>
-  mousse-cli spaces leave <space-id>
-  mousse-cli spaces outbox <stream-id> [--id <event-id> | --after <local-cursor>] [--limit <count>]
-
-Use --profile <profile> for the local daemon profile. Initialize and protect each
-profile before joining. Invite output is a secret; join without an argument reads
-hidden or piped stdin. Posts retain their original event IDs and delivery states.
-Offline posts stay queued. Leave fences new writes and retains local history;
-its receipt shows whether the signed leave was delivered. Tail --follow polls
-bounded verified public history until interrupted.
-${SPACE_ARCHIVE_HELP}`
 
 export const RELAY_HELP = `Usage:
   mousse-cli relay serve --database <path> [options]

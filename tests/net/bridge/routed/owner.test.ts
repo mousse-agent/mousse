@@ -16,6 +16,8 @@ import { CommandRejection, RunStoreError } from '../../../../src/mms/run/db/RunS
 import { ROUTED_AGENT_KEY, ROUTED_METHODS, isRoutedReply, routedKeysAt, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { newId, type NodeCapability } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
+import { ThreadActionService } from '../../../../src/mms/actions/ThreadActionService'
+import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import { cleanup, fixture, resources } from '../hub/fixture'
 
 afterEach(cleanup)
@@ -275,10 +277,7 @@ describe('a routed call runs as a person on another computer', () => {
   it('is refused the things only a window of this computer may do', async () => {
     const { call, f } = await owner()
     // Nothing for a local window is reachable: not routed, so not registered.
-    for (const method of [
-      'files.writeDirect',
-      'files.root'
-    ])
+    for (const method of ['files.root'])
       await expect(
         f
           .caller()
@@ -293,6 +292,23 @@ describe('a routed call runs as a person on another computer', () => {
 })
 
 describe('the profile barrier and the audit', () => {
+  it('records an Undo as done here only once it was confirmed, not when it answers what it would change', async () => {
+    const { ok, thread, audit, f } = await owner()
+    const path = repo()
+    const t = thread('With a turn', f.mms.projects.openProject(path).id, path)
+    const directory = f.mms.threads.getThreadDir(t.id)
+    const workspacePath = (await new ThreadWorkspaceManager(directory).provision(t.id, 'main', path)).worktreePath
+    await new ThreadActionService(directory).runCheckpointedAction(
+      { threadId: t.id, turnId: 'turn', conversationBranchId: 'main', workspacePath, presentationMessageStart: 0, presentationMessageEnd: 1 },
+      () => writeFileSync(join(workspacePath, 'a.txt'), 'agent\n')
+    )
+    const undone = () => audit.recent(100, f.callerNode).filter((row) => row.method === 'actions.undoLatest').length
+    const review = await ok('actions.undoLatest', { threadId: t.id })
+    expect([review.files, undone()]).toEqual([[{ path: 'a.txt', change: 'changed' }], 0])
+    await ok('actions.undoLatest', { threadId: t.id, reviewedDiffSha: review.diffSha })
+    expect(undone()).toBe(1)
+  }, 60_000)
+
   it('holds the profile request barrier while a call runs, and is refused once the profile drains', async () => {
     const { ok, call, thread, f } = await owner()
     const t = thread()

@@ -20,13 +20,10 @@ const store = new SqliteNetStore({
   }
 })
 store.streams.createStream(f.descriptor, 1)
-store.budgets.setDailyBudget(f.bot, f.space, 100)
 writeFileSync(
   join(path, 'test-state.json'),
   JSON.stringify({
     key,
-    bot: f.bot,
-    space: f.space,
     stream: f.descriptor.id,
     receipt: id,
     now: f.clock.now()
@@ -35,8 +32,7 @@ writeFileSync(
 
 if (mode === 'admission') {
   armed = true
-  store.executions.admit(key, 'a'.repeat(64), f.clock.now(), (r) => {
-    store.budgets.reserve(f.bot, f.space, r.id, 100, f.clock.now())
+  store.executions.admit(key, 'a'.repeat(64), f.clock.now(), () => {
     store.outbox.enqueue({
       id,
       stream: f.descriptor.id,
@@ -51,16 +47,11 @@ if (mode === 'admission') {
   armed = true
   stage.commit()
 } else if (mode === 'completion') {
-  const run = store.executions.admit(key, 'a'.repeat(64), f.clock.now(), (r) =>
-    store.budgets.reserve(f.bot, f.space, r.id, 100, f.clock.now())
-  ).record
+  const run = store.executions.admit(key, 'a'.repeat(64), f.clock.now()).record
   store.executions.transition(run.id, 'running', f.clock.now())
-  store.budgets.authorizeCall(run.id, 'effect', 100)
   writeFileSync(join(path, 'external-effect'), 'effect happened')
   armed = true
-  store.executions.transition(run.id, 'completed', f.clock.now(), { result: 'done' }, (r) => {
-    store.budgets.settleCall(r.id, 'effect', 20)
-    store.budgets.settle(r.id, 20)
+  store.executions.transition(run.id, 'completed', f.clock.now(), { result: 'done' }, () => {
     store.outbox.enqueue({
       id,
       stream: f.descriptor.id,

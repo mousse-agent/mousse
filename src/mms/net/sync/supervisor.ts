@@ -2,10 +2,7 @@ import type {
   BlobId,
   EventId,
   RpcId,
-  SpaceId,
-  StreamHead,
   StreamId,
-  UserId,
   WireMessage
 } from '../../../shared/net'
 import {
@@ -134,26 +131,6 @@ export class SyncSupervisor implements SyncSession {
   }
   metaHead(stream: StreamId): ReturnType<SyncSession['metaHead']> {
     return this.session().metaHead(stream)
-  }
-  discoverSpaceStream(
-    space: SpaceId,
-    stream: StreamId,
-    metaHead: StreamHead,
-    options?: { signal?: AbortSignal }
-  ) {
-    const session = this.session()
-    if (!session.discoverSpaceStream) throw new NetError('forbidden')
-    return session.discoverSpaceStream(space, stream, metaHead, options)
-  }
-  spaceIdentity(
-    space: SpaceId,
-    user: UserId,
-    metaHead: StreamHead,
-    options?: { signal?: AbortSignal }
-  ) {
-    const session = this.session()
-    if (!session.spaceIdentity) throw new NetError('forbidden')
-    return session.spaceIdentity(space, user, metaHead, options)
   }
   putBlob(stream: StreamId, blob: BlobId, bytes: Uint8Array, sealed: boolean): Promise<void> {
     return this.session().putBlob(stream, blob, bytes, sealed)

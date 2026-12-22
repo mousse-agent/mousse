@@ -1,18 +1,13 @@
-export type ExternalReconciliation =
-  | { kind: 'unchanged' }
-  | { kind: 'replace'; content: string }
-  | { kind: 'conflict'; diskContent: string }
-
-/** Decide how a polling read may be applied without ever discarding editor bytes. */
-export function reconcileExternalContent(savedContent: string, localContent: string, diskContent: string): ExternalReconciliation {
-  if (diskContent === savedContent) return { kind: 'unchanged' }
-  if (localContent === savedContent) return { kind: 'replace', content: diskContent }
-  return { kind: 'conflict', diskContent }
-}
-
-export interface AutosaveAttempt {
-  content: string
-  baseline: string
+/**
+ * What a read of an open file means for the editor. `sent` went out to be saved and got no answer: the disk says that it
+ * `arrived` or, still as it was known, that it never did (`unchanged`). Edits are never dropped for the disk.
+ */
+export function reconcileWithDisk(
+  file: { content: string; savedContent: string; revision: string; sent?: string },
+  disk: { content: string; revision: string; notUtf8?: true }
+): 'unchanged' | 'arrived' | 'replace' | 'conflict' {
+  if (file.sent !== undefined && file.sent === disk.content && !disk.notUtf8) return 'arrived'
+  return disk.revision === file.revision ? 'unchanged' : file.sent === undefined && file.content === file.savedContent ? 'replace' : 'conflict'
 }
 
 export function normalizeWorkspacePath(filePath: string, workspaceRoot = ''): string {
@@ -41,29 +36,26 @@ export function normalizeWorkspacePath(filePath: string, workspaceRoot = ''): st
 }
 
 interface SerializedAutosaveOptions {
-  read: () => Promise<string>
-  write: (content: string) => Promise<void>
-  onSaved: (content: string) => void
-  onConflict: (diskContent: string) => void
-  onError: (error: unknown) => void
+  /** Writes the content, or fails when the file is no longer the one that was opened; answers the file's new revision. */
+  save: (content: string) => Promise<string>
+  onSaved: (content: string, revision: string) => void
+  /** The content stays pending. */
+  onError: (error: unknown) => void | Promise<void>
   delay?: number
 }
 
-/**
- * A trailing debounce with one writer. Every write is preceded by a disk read,
- * preventing a known external update from being silently overwritten.
- */
+/** A trailing debounce with one writer. */
 export class SerializedAutosave {
   private timer: ReturnType<typeof setTimeout> | undefined
-  private pending: AutosaveAttempt | undefined
+  private pending: string | undefined
   private running: Promise<void> | undefined
   private disposed = false
 
   constructor(private readonly options: SerializedAutosaveOptions) {}
 
-  schedule(attempt: AutosaveAttempt): void {
+  schedule(content: string): void {
     if (this.disposed) return
-    this.pending = attempt
+    this.pending = content
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = undefined
@@ -97,7 +89,7 @@ export class SerializedAutosave {
       await this.running
       return
     }
-    if (!this.pending || this.disposed) return
+    if (this.pending === undefined || this.disposed) return
     this.running = this.runLoop()
     try {
       await this.running
@@ -107,41 +99,19 @@ export class SerializedAutosave {
   }
 
   private async runLoop(): Promise<void> {
-    while (this.pending && !this.disposed) {
-      const attempt = this.pending
+    while (this.pending !== undefined && !this.disposed) {
+      const content = this.pending
       this.pending = undefined
-      const outcome = await this.perform(attempt)
-      if (outcome === 'saved') {
-        // The UI cannot know the first write succeeded while it is in flight, so edits
-        // made during it still carry its old baseline. Only that exact lineage is ours
-        // to rebase; any other baseline must still be treated as an external conflict.
-        const nextAttempt = this.pending as AutosaveAttempt | undefined
-        if (nextAttempt?.baseline === attempt.baseline) {
-          this.pending = { ...nextAttempt, baseline: attempt.content }
-        }
-        continue
+      try {
+        const revision = await this.options.save(content)
+        if (this.disposed) return
+        this.options.onSaved(content, revision)
+      } catch (error) {
+        if (this.disposed) return
+        this.pending ??= content
+        await this.options.onError(error)
+        return
       }
-      if (outcome === 'error') this.pending ??= attempt
-      else this.pending = undefined
-      return
-    }
-  }
-
-  private async perform(attempt: AutosaveAttempt): Promise<'saved' | 'conflict' | 'error'> {
-    try {
-      const diskContent = await this.options.read()
-      if (this.disposed) return 'error'
-      if (diskContent !== attempt.baseline) {
-        this.options.onConflict(diskContent)
-        return 'conflict'
-      }
-      await this.options.write(attempt.content)
-      if (this.disposed) return 'error'
-      this.options.onSaved(attempt.content)
-      return 'saved'
-    } catch (error) {
-      if (!this.disposed) this.options.onError(error)
-      return 'error'
     }
   }
 }

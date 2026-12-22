@@ -1,9 +1,6 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
-import { registerChatMethods } from './chats/registerMethods'
 import { registerGroupBotBindings, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
-import { registerChatNetworkMethods } from './chats/network/registerMethods'
-import { registerChatResourceMethods } from './chats/resources/registerMethods'
 import { homedir } from 'os'
 import { join } from 'path'
 import { MousseConfigStore } from './config/MousseConfigStore'
@@ -17,16 +14,13 @@ import { ProfileManager } from './profiles/ProfileManager'
 import { ProfileHost } from './profiles/ProfileHost'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
+import { refuseOldProfile } from './run/db/ProfileDatabase'
 import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
 import { registerBridgeMethods } from './bridge/registerMethods'
 import { registerExtensionMethods } from './extensions/registerMethods'
 import { registerPanelMethods } from './extensions/registerPanelMethods'
-import { registerSpaceMethods } from './spaces/registerMethods'
-import { registerSpaceArchiveMethods } from './spaces/archive/registerMethods'
-import { registerBotMethods } from './bots/space/registerMethods'
-import { BotLocalService } from './bots/space/BotLocalService'
 import { registerAgentDefinitionMethods } from './agentDefinitions/registerMethods'
 import { registerPersonalBotMethods } from './bots/registerMethods'
 import { registerBotDeviceMethods } from './bots/deviceMethods'
@@ -110,6 +104,7 @@ export class MousseMainService extends MmsProfileServices {
       const defaultId = manager.getDefaultProfileId()
       const defaultPaths = createProfilePaths(installation, defaultId)
       const installationConfig = MousseConfigStore.loadInstallation(home)
+      refuseOldProfile(defaultPaths.root)
       const profileConfig = MousseConfigStore.loadProfile(defaultPaths.root, installationConfig)
       const domains = new DomainHandlerRegistry()
 
@@ -168,8 +163,14 @@ export class MousseMainService extends MmsProfileServices {
     if (!host) return
     for (const record of host.manager.list()) {
       if (record.status !== 'active' || record.id === this.profileId) continue
-      const services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
-      await startupPhase(`profile.${record.id.slice(0, 8)}.start`, () => services.start())
+      try {
+        const services = await startupPhase(`profile.${record.id.slice(0, 8)}.open`, () => host.getProfileServices(record.id))
+        await startupPhase(`profile.${record.id.slice(0, 8)}.start`, () => services.start())
+      } catch (error) {
+        // Whatever stopped it stops only it: it is closed again, the others start, and opening it tries again.
+        console.warn(`Profile ${record.id} did not start: ${error instanceof Error ? error.message : String(error)}`)
+        await host.disposeProfile(record.id).catch((failed) => console.warn(`Profile ${record.id} did not close`, failed))
+      }
     }
   }
 
@@ -302,18 +303,6 @@ export class MousseMainService extends MmsProfileServices {
       registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers),
       registerBrowserHostMethods(this.domains, async profileId => (await profile(profileId)).browserHost)
     )
-    registerSpaceMethods(this.domains, async profileId => (await profile(profileId)).spaces.local)
-    registerSpaceArchiveMethods(this.domains, async profileId => (await profile(profileId)).archives)
-    const botLocals = new WeakMap<import('./bots/space/BotProfileService').BotProfileService, BotLocalService>()
-    registerBotMethods(this.domains, async profileId => {
-      const bots = (await profile(profileId)).bots
-      let local = botLocals.get(bots)
-      if (!local) {
-        local = new BotLocalService(bots)
-        botLocals.set(bots, local)
-      }
-      return local
-    })
     registerGroupMethods(
       this.domains,
       async (profileId) => (await profile(profileId)).groups,
@@ -330,10 +319,6 @@ export class MousseMainService extends MmsProfileServices {
       return { bindings: services.groupBotBindings, groups: services.groups, localBot: (id) => services.isLocalBot(id), note: (binding) => services.noteGroupBot(binding), memory: () => services.groupMemory(), tools: async (id) => (await services.personalBots?.groupToolOptions(id)) ?? [] }
     })
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
-    registerChatMethods(this.domains, async (profileId) => (await profile(profileId)).platform.chats, async profileId => (await profile(profileId)).chatNetwork)
-    registerChatNetworkMethods(this.domains, async profileId => (await profile(profileId)).chatNetwork)
-    const chatResourceDomains = registerChatResourceMethods(this.domains, async (profileId) => (await profile(profileId)).platform.chatResources)
-    this.domainCleanupSubscriptions.push(() => chatResourceDomains.dispose())
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.
     registerPersonalBotMethods(this.domains, async (profileId) => (await profile(profileId)).personalBots?.service)
     // About → Devices: which of the owner's devices reach each bot, kept and set on this computer only.
