@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildAutomationIndex } from '../src/mms/automations/AutomationIndex'
-import { GitHubCodeHost } from '../src/mms/git/GitHubCodeHost'
+import { GitHubCodeHost, PullRequestReadError } from '../src/mms/git/GitHubCodeHost'
 import { PullRequestWatchService, PR_WATCH_BACKGROUND_PREFIX, WATCH_SIDECAR_FILE } from '../src/mms/git/PullRequestWatchService'
-import { type WatchState } from '../src/mms/git/pullRequestWatch'
+import { WATCH_ID_CAP, type WatchState } from '../src/mms/git/pullRequestWatch'
 import type { ThreadWakePayload } from '../src/mms/run/types'
 import type { PullRequestWatchMode, ThreadPullRequestLink } from '../src/shared/pullRequests'
 import type { Thread } from '../src/shared/types'
@@ -156,6 +156,7 @@ function setup(options: { threads?: string[]; maxReadsPerTick?: number; maxReque
       return service
     },
     sidecar,
+    sidecarPath: (id = 't1') => join(directory, id, WATCH_SIDECAR_FILE),
     now: clock,
     advance: (ms: number) => f.advance(ms),
     /** Turns the watch on and takes the baseline. */
@@ -193,6 +194,7 @@ const line = (id: number, createdMs: number, patch: Partial<FakeLineComment> = {
 describe('PullRequestWatchService', () => {
   let h: ReturnType<typeof setup> | undefined
   afterEach(() => {
+    vi.restoreAllMocks()
     h?.dispose()
     h = undefined
   })
@@ -643,6 +645,131 @@ describe('PullRequestWatchService', () => {
       await h.tick()
       expect(h.wakes).toHaveLength(1)
       expect(h.gh.prViews()).toBe(reads)
+    })
+
+    describe('a watch that gives up tells its agent', () => {
+      const GONE = 'Mousse stopped watching pull request acme/app#7'
+
+      it.each([
+        ['is not found', 3, 'not_found', { kind: 'not-found' as const, message: 'gone' }],
+        ['cannot be read', 8, 'read_failures', { kind: 'error' as const, message: 'boom' }],
+        ['needs a sign-in', 8, 'signed_out', { kind: 'unauthenticated' as const, message: 'sign in' }]
+      ])('wakes it once when the pull request %s %i times in a row', async (_name, times, reason, failure) => {
+        h = setup()
+        await h.service.startAgentWatch('t1')
+        await h.service.tick()
+        vi.spyOn(GitHubCodeHost.prototype, 'getPullRequestDetail').mockRejectedValue(new PullRequestReadError(failure.message, failure.kind))
+        for (let index = 1; index < times; index++) await h.tick(31 * MINUTE)
+        expect(h.service.status('t1').ended).toBeNull()
+        expect(h.wakes).toHaveLength(0)
+        await h.tick(31 * MINUTE)
+        expect(h.service.status('t1')).toMatchObject({ mode: 'off', state: 'ended', ended: { reason } })
+        expect(h.wakes).toHaveLength(1)
+        expect(h.wakes[0].payload).toMatchObject({ kind: 'thread_wake', attention: 'needed' })
+        expect(h.wakes[0].payload.text).toContain(GONE)
+        // The wake says it all: no second line in the thread, and nothing more on later ticks.
+        expect(h.notices).toHaveLength(0)
+        await h.tick(31 * MINUTE)
+        expect(h.wakes).toHaveLength(1)
+        expect(h.service.activeAgentWatch('t1')).toBeNull()
+      })
+
+      it('wakes it when the project was removed', async () => {
+        h = setup()
+        await h.service.startAgentWatch('t1')
+        await h.service.tick()
+        h.removeProject()
+        await h.tick()
+        expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'project_missing' } })
+        expect(h.wakes.map((wake) => wake.payload.text)).toEqual([expect.stringContaining(GONE)])
+      })
+
+      it('wakes it when there are more comments than one watch keeps', async () => {
+        h = setup()
+        await h.service.startAgentWatch('t1')
+        await h.service.tick()
+        const entry = h.sidecar()
+        writeFileSync(h.sidecarPath(), JSON.stringify({ ...entry, state: { ...entry.state, deliveredIds: Array.from({ length: WATCH_ID_CAP + 1 }, (_, id) => `x${id}`) } }))
+        h.restart()
+        await h.tick()
+        expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'id_cap' } })
+        expect(h.wakes.map((wake) => wake.payload.text)).toEqual([expect.stringContaining(GONE)])
+      })
+
+      it('keeps trying, across a restart, when the wake itself could not be written', async () => {
+        h = setup()
+        await h.service.startAgentWatch('t1')
+        await h.service.tick()
+        const read = vi.spyOn(GitHubCodeHost.prototype, 'getPullRequestDetail').mockRejectedValue(new PullRequestReadError('gone', 'not-found'))
+        h.sink.failures = 12
+        for (let index = 0; index < 3; index++) await h.tick(31 * MINUTE)
+        // The agent still counts as waiting on it until it was told.
+        expect(h.service.activeAgentWatch('t1')).not.toBeNull()
+        read.mockClear()
+        for (let index = 0; index < 11; index++) await h.tick(31 * MINUTE)
+        expect(h.wakes).toHaveLength(0)
+        h.restart()
+        await h.service.tick()
+        expect(h.wakes).toHaveLength(1)
+        expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'not_found' } })
+        expect(read).not.toHaveBeenCalled()
+      })
+
+      it('still delivers what it had seen when the inbox could not be written eight times', async () => {
+        h = setup()
+        await h.service.startAgentWatch('t1')
+        await h.service.tick()
+        h.gh.conversation.push({ id: 'IC_1', login: 'reviewer', association: 'MEMBER', body: 'please rename it', createdAt: stamp(T0 + 30_000) })
+        h.sink.failures = 9
+        for (let index = 0; index < 12; index++) await h.tick(31 * MINUTE)
+        expect(h.wakes.map((wake) => wake.payload.text)).toEqual([expect.stringContaining('please rename it'), expect.stringContaining(GONE)])
+        expect(h.service.status('t1').state).toBe('ended')
+      })
+
+      it('tells it once when the watch\'s own state cannot be saved, and the end is saved when it can be', async () => {
+        h = setup()
+        await h.service.startAgentWatch('t1')
+        await h.service.tick()
+        fault.failWrite = () => true
+        for (let index = 0; index < 10; index++) await h.tick(31 * MINUTE)
+        expect(h.wakes).toHaveLength(1)
+        expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'read_failures' } })
+        fault.failWrite = () => false
+        await h.tick()
+        expect(h.restart().status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'read_failures' } })
+      })
+
+      it('wakes no one when the person stops the thread or turns the watch off before the wake was written', async () => {
+        h = setup({ threads: ['t1', 't2'] })
+        await h.service.startAgentWatch('t1')
+        await h.service.startAgentWatch('t2')
+        await h.service.tick()
+        vi.spyOn(GitHubCodeHost.prototype, 'getPullRequestDetail').mockRejectedValue(new PullRequestReadError('gone', 'not-found'))
+        h.sink.failures = 4
+        for (let index = 0; index < 3; index++) await h.tick(31 * MINUTE)
+        h.sink.failures = 0
+        h.service.onStopped(['t1'])
+        h.service.stopAgentWatch('t2')
+        await h.tick(31 * MINUTE)
+        expect(h.wakes).toHaveLength(0)
+        expect(h.service.status('t1').ended?.reason).toBe('stopped')
+        expect(h.service.status('t2').state).toBe('off')
+      })
+
+      it('a new watch asked for before the wake was written starts over and is not ended by it', async () => {
+        h = setup()
+        await h.service.startAgentWatch('t1')
+        await h.service.tick()
+        const read = vi.spyOn(GitHubCodeHost.prototype, 'getPullRequestDetail').mockRejectedValue(new PullRequestReadError('gone', 'not-found'))
+        h.sink.failures = 2
+        for (let index = 0; index < 3; index++) await h.tick(31 * MINUTE)
+        h.sink.failures = 0
+        read.mockRestore()
+        await h.service.startAgentWatch('t1')
+        await h.tick()
+        expect(h.wakes).toHaveLength(0)
+        expect(h.service.status('t1')).toMatchObject({ mode: 'wake', state: 'watching' })
+      })
     })
 
     it('re-watches a linked PR by its repository when pr is omitted on a thread with no project folder', async () => {
