@@ -114,7 +114,6 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write'], h
         blobs: aBlobs,
         rpc: dispatcher,
         capabilities: ['streams.v1', 'rpc.v1', 'blobs.v1', 'presence.v1'],
-        verifyPresence: () => false,
         ...(latestDeltas ? { latestDeltas } : {})
       }),
       b = new NetSyncSession({
@@ -126,8 +125,7 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write'], h
           'rpc.v1',
           'blobs.v1',
           ...(presence ? ['presence.v1' as const] : [])
-        ],
-        ...(presence ? { verifyPresence: () => false } : {})
+        ]
       })
     resources.push(
       () => a.close(),

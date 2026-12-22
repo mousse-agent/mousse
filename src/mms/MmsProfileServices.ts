@@ -165,7 +165,6 @@ import { PeerDirectory } from './bridge/peers'
 import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
-import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingService'
 import { GroupService } from './groups/GroupService'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -177,8 +176,6 @@ import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
 import { engineGroupTurns } from './groups/bots/engineTurns'
-import type { SpaceProfileService } from './spaces/SpaceProfileService'
-import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
 import { ThreadHideService } from './lifecycle/ThreadHideService'
@@ -457,7 +454,6 @@ export class MmsProfileServices {
   /** The names given devices on this computer only (Settings → Devices). */
   readonly deviceNicknames: DeviceNicknames
   private updateRolloutsInstance?: UpdateRollouts
-  readonly chatNetwork: ChatNetworkBindingService
   readonly groups: GroupService
   /** Which Group bots a local bot answers, and who may mention them (`groups.bots.bindings.*`). */
   readonly groupBotBindings: BotBindings
@@ -617,18 +613,6 @@ export class MmsProfileServices {
   /** A bot was marked here (`bots.marks.set`): what is held of another computer's bot now muted or hidden goes. */
   botMarksChanged(): void {
     this.bridgeService?.remoteTellings.marksChanged()
-  }
-  get spaces(): SpaceProfileService {
-    this.net.assertEnabled()
-    return this.domainService().spaces
-  }
-  get bots(): BotProfileService {
-    this.net.assertEnabled()
-    return this.domainService().bots
-  }
-  get archives(): BridgeProfileService['archives'] {
-    this.net.assertEnabled()
-    return this.domainService().archives
   }
 
   readonly worktrees: WorktreeManager
@@ -1908,7 +1892,6 @@ export class MmsProfileServices {
       accepted: () => this.scheduled.wake()
     })
 
-    let netDomainClosed = false
     // This computer's id, made or loaded now: links need it with networking off too (`docs/plans/computer-ids.md`).
     this.computer = new ComputerIdentity({ profileDir: this.homeDir })
     try {
@@ -1925,36 +1908,13 @@ export class MmsProfileServices {
       remoteUpdates: remoteUpdatesFor(this.installationHome),
       onChanged: (status) => this.events.emit({ channel: 'net:updated', data: status }),
       composeRuntime: (runtime) => {
-        // Net closed its earlier runtime without stopping (a removed computer's identity was set
-        // aside): chats over the network work again with the new one.
-        if (netDomainClosed) this.chatNetwork?.resume()
-        netDomainClosed = false
         this.bridgeService = new BridgeProfileService({
           services: this,
           runtime,
           net: this.net,
-          peers: this.peers,
-          nativeAdapters: opts?.nativeBotAdapters?.({ services: this, runtime, net: this.net }),
-          trustedQaAdapters: opts?.trustedQaBotAdapters?.({
-            services: this,
-            runtime,
-            net: this.net
-          })
+          peers: this.peers
         })
-        const composition = this.bridgeService.composition()
-        return {
-          ...composition,
-          beginDisable: () => {
-            this.chatNetwork?.beginShutdown()
-            composition.beginDisable?.()
-          },
-          close: () => {
-            netDomainClosed = true
-            return Promise.all([this.chatNetwork?.close(), composition.close?.()]).then(() => undefined)
-          },
-          activeCount: () =>
-            (composition.activeCount?.() ?? 0) + (this.chatNetwork?.activeCount() ?? 0)
-        }
+        return this.bridgeService.composition()
       }
     })
     this.deviceNicknames = new DeviceNicknames(this.homeDir)
@@ -2050,18 +2010,6 @@ export class MmsProfileServices {
       () => this.ownerAddress.name() ?? 'Owner',
       managedHosted
     )
-    this.chatNetwork = new ChatNetworkBindingService({
-      profileId: this.profileId,
-      profileHome: this.homeDir,
-      chats: this.platform.chats,
-      runtime: () => this.net.runtime(),
-      assertNetwork: () => this.net.assertEnabled(),
-      spaces: () => this.spaces,
-      hub: () => this.bridge.hub,
-      preparePrivateAudience: (...args) =>
-        this.bridge.currentIdentity.preparePrivateAudience(...args)
-    })
-    this.platform.onDispose(() => this.chatNetwork.close())
     this.threadDeletes = new ThreadDeleter({
       store: this.threads.lifecycleStore,
       getThread: (threadId) => this.threads.getThread(threadId),
@@ -2324,7 +2272,6 @@ export class MmsProfileServices {
     // A bot's turns on these threads are not other work: the accepted trash stops them in its drain.
     const botThreads = new Set(this.personalBots?.botThreadsAmong(owned.map((task) => task.taskId)) ?? [])
     for (const task of owned) this.threadRuntimes.assertDeletable(task.taskId, { ignoreTurn: botThreads.has(task.taskId) })
-    this.platform.chats.assertLifecycleIdle(new Set(owned.map((task) => task.taskId)))
     this.platform.workflowRuns.assertLifecycleIdle(new Set(owned.map((task) => task.taskId)))
     let guard: ReturnType<MmsProfileServices['deleteGuard']> | undefined
     const blocks = (scope: WorkScope | null) =>
@@ -2413,7 +2360,6 @@ export class MmsProfileServices {
         ptyManager: this.ptyManager,
         threadRuntimes: this.threadRuntimes,
         executionBusy: (ids) => {
-          try { this.platform.chats.assertLifecycleIdle(new Set(ids)) } catch { return 'A chat is running' }
           try { this.platform.workflowRuns.assertLifecycleIdle(ids) } catch { return 'A workflow is running or waiting' }
           return undefined
         },
@@ -3294,7 +3240,7 @@ export class MmsProfileServices {
       ptyProcesses: this.ptyManager.getActiveCount(),
       // Headless CLI agents are retired; the key stays for protocol stability.
       headlessProcesses: 0,
-      agentRuns: this.platform.getActiveCount() + (this.chatNetwork?.activeCount() ?? 0),
+      agentRuns: this.platform.getActiveCount(),
       mcpWork: this.mcpManager.getActiveCount(),
       netWork: this.net.getActiveCount()
     }
@@ -3365,7 +3311,6 @@ export class MmsProfileServices {
     this.speechRelay.shutdown()
     this.browserHostInstance?.shutdown()
     this.mcpManager.beginShutdown()
-    this.chatNetwork?.beginShutdown()
     this.updateRolloutsInstance?.stop()
     // The turn sees the profile shutdown before its device connection closes.
     this.orchestrator.beginShutdown()

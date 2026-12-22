@@ -1670,12 +1670,12 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A meeting record and its transcript belong to the window on the computer that recorded them.'
   },
   {
-    prefixes: ['browser.', 'chatResources.', 'integrations.'],
+    prefixes: ['browser.', 'integrations.'],
     reason: 'They need the window of the computer that hosts them.'
   },
   {
-    prefixes: ['chats.', 'spaces.', 'bots.'],
-    reason: 'Shared chats, spaces and bots are their own Net features with their own routing.'
+    prefixes: ['bots.'],
+    reason: 'Bots are their own Net feature with their own routing.'
   },
   {
     methods: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send'],

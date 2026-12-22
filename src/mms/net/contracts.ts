@@ -9,10 +9,8 @@ import { NetError } from '../../shared/net/errors'
 import type {
   Base64Url,
   BlobId,
-  BotAudiencePolicy,
   BotDelegation,
   BotId,
-  BotProfile,
   Cursor,
   Envelope,
   EventId,
@@ -25,17 +23,13 @@ import type {
   NodeId,
   NodePublicKeys,
   PermissionBinding,
-  Roster,
   RosterState,
   Route,
   RoutesRecord,
   RpcId,
   Signed,
   SnapshotReason,
-  SpaceDescriptor,
   SpaceId,
-  SpaceRole,
-  SpaceStreamDiscoveryProof,
   StoredRecord,
   StreamDescriptor,
   StreamHead,
@@ -176,33 +170,6 @@ export interface IdentityService {
   transferAuthority(to: NodeId): Signed
   becomeAuthorityFromRecovery(): Signed
   onRosterChanged(listener: (user: UserId) => void): () => void
-}
-
-/** Sealing for `space.private` streams. Keys are per stream and per key epoch. */
-export interface PrivateStreamKeys {
-  /** Create a new content key epoch wrapped to the given nodes. */
-  rotate(
-    stream: StreamId,
-    recipients: Array<{ node: NodeId; agree: Base64Url }>,
-    context: { controller: UserId; participants: Array<UserId | BotId>; visibilityEpoch: number }
-  ): Envelope<'participants.changed'>['body']
-  /**
-   * Called only after the signed participant control passed projection checks.
-   * Verify wrap AAD/recipient agreement key and nonce namespaces before adopting.
-   * No-op if not addressed to us. Rewrap must preserve participant/visibility state.
-   */
-  accept(stream: StreamId, body: NonNullable<Envelope<'participants.changed'>['body']>): void
-  /** Re-wrap an existing epoch for another node of the same participant. */
-  rewrap(
-    stream: StreamId,
-    keyEpoch: number,
-    recipient: { node: NodeId; agree: Base64Url }
-  ): NonNullable<Envelope<'participants.changed'>['body']>['wrapped'][number]
-  seal(stream: StreamId, plaintext: Uint8Array, aad: Uint8Array): NonNullable<Envelope['sealed']>
-  /** Throws `forbidden` when this node holds no key for that epoch. */
-  open(stream: StreamId, sealed: NonNullable<Envelope['sealed']>, aad: Uint8Array): Uint8Array
-  sealBlob(stream: StreamId, plaintext: Uint8Array): { keyEpoch: number; bytes: Uint8Array }
-  openBlob(stream: StreamId, keyEpoch: number, bytes: Uint8Array): Uint8Array
 }
 
 // ---------------------------------------------------------------- storage
@@ -400,6 +367,17 @@ export interface ExecutionKey {
   trigger: string
 }
 
+export interface BotExecutionBinding extends PermissionBinding {
+  profileId: string
+  space: SpaceId
+  bot: BotId
+  backingThreadId: string
+  workspaceId: string
+  definitionRevision: string
+  profileDigest: Base64Url
+  participantHash?: Base64Url
+}
+
 export interface ExecutionRecord extends ExecutionKey {
   id: ExecutionId
   payloadHash: string
@@ -469,102 +447,12 @@ export interface ExecutionLedger {
   ): ExecutionRecord[]
   /**
    * Deletes up to `limit` settled (`completed`, `failed`, `expired`, `uncertain`, `cancelled`) node-scoped request rows last
-   * updated before `olderThan`, keeping rows a budget reservation references. `beforeDelete` runs
-   * in the same transaction with the ids about to go. Returns the number deleted.
+   * updated before `olderThan`. `beforeDelete` runs in the same transaction with the ids about to go. Returns the number deleted.
    */
   prune(olderThan: number, limit?: number, beforeDelete?: (ids: ExecutionId[]) => void): number
   /** Dedup state for a bot placement move. */
   exportFor(target: BotId): ExecutionRecord[]
   importFor(target: BotId, rows: ReturnType<ExecutionLedger['exportFor']>): void
-}
-
-/** Quiesced bot transfer; accounting never resets on placement or restart. */
-export interface BotBudgetTransfer {
-  bot: BotId
-  /** UTC day index, floor(milliseconds / 86400000). */
-  daily: Array<{ space: SpaceId; day: number; budgetUnits: number; spentUnits: number }>
-  reservations: Array<{
-    execution: ExecutionId
-    space: SpaceId
-    day: number
-    ceilingUnits: number
-    settledUnits?: number
-    calls: Array<{ id: string; maximumUnits: number; spentUnits?: number }>
-  }>
-}
-
-export interface BudgetLedger {
-  setDailyBudget(bot: BotId, space: SpaceId, units: number): void
-  /** Atomically reserve `units` for an execution; throws `budget_exhausted`. */
-  reserve(bot: BotId, space: SpaceId, execution: ExecutionId, units: number, now: number): void
-  /** Replace the reservation with actual spend. Idempotent per execution. */
-  settle(execution: ExecutionId, spentUnits: number): void
-  remaining(bot: BotId, space: SpaceId, now: number): number
-  /** Reserve a provider call's verified worst-case charge before starting it. */
-  authorizeCall(execution: ExecutionId, callId: string, maximumUnits: number): void
-  /** Idempotent reconciliation. Unknown usage remains reserved, never released. */
-  settleCall(execution: ExecutionId, callId: string, spentUnits: number): void
-  exportFor(bot: BotId): BotBudgetTransfer
-  /** Idempotent exact-state merge; conflicting/missing coverage fails closed. */
-  importFor(bot: BotId, state: BotBudgetTransfer): void
-}
-
-// ---------------------------------------------------------------- space meta
-
-export interface MetaState {
-  space: SpaceId
-  owner: UserId
-  descriptor: SpaceDescriptor
-  frozen: boolean
-  settings: Envelope<'space.created'>['body'] extends infer B
-    ? B extends { settings: infer S }
-      ? S
-      : never
-    : never
-  members: Map<UserId, { rootKey: Base64Url; role: SpaceRole; displayName: string }>
-  bots: Map<
-    BotId,
-    {
-      owner: UserId
-      delegation: BotDelegation
-      profile: BotProfile
-      policy: BotAudiencePolicy
-      displayName: string
-    }
-  >
-  channels: Map<StreamId, { name: string; archived: boolean }>
-  /** Position this state reflects. */
-  applied: StreamHead
-  /** Unknown critical event: execution/writes stop; hosts also stop reads/fan-out. */
-  upgradeRequired: boolean
-}
-
-export type MetaDecision = { ok: true } | { ok: false; code: NetErrorCode; reason: string }
-
-/** Deterministic replay of `space.meta`. The same events give the same state everywhere. */
-export interface MetaProjection {
-  state(space: SpaceId): MetaState | undefined
-  /**
-   * live requires current unrevoked author identity; history checks original
-   * signed credentials and pre-event roles without retroactive invalidation.
-   * Runtime profile qualification is executor-local, never a projection input.
-   */
-  check(
-    space: SpaceId,
-    envelope: Envelope,
-    author: VerifiedAuthor,
-    purpose: 'live' | 'history'
-  ): MetaDecision
-  /** Apply the next stored meta record. Invalid events are ignored and reported. */
-  apply(space: SpaceId, record: StoredRecord): { applied: boolean; violation?: string }
-  canRead(space: SpaceId, stream: StreamDescriptor, user: UserId): boolean
-  canWrite(
-    space: SpaceId,
-    stream: StreamDescriptor,
-    envelope: Envelope,
-    author: VerifiedAuthor
-  ): MetaDecision
-  canSteer(space: SpaceId, bot: BotId, user: UserId): boolean
 }
 
 // ---------------------------------------------------------------- link
@@ -836,20 +724,6 @@ export interface SyncSession {
     sig: Uint8Array
   ): Promise<{ epoch: number; seq: number; recvTs: number }>
   metaHead(stream: StreamId): Promise<StreamHead>
-  /** Optional proof capability. Exact committed parent/history checks belong to the Space consumer. */
-  discoverSpaceStream?(
-    space: SpaceId,
-    stream: StreamId,
-    metaHead: StreamHead,
-    options?: { signal?: AbortSignal }
-  ): Promise<SpaceStreamDiscoveryProof>
-  /** Current Space-scoped evidence; never promotes ordinary history/global identity. */
-  spaceIdentity?(
-    space: SpaceId,
-    user: UserId,
-    metaHead: StreamHead,
-    options?: { signal?: AbortSignal }
-  ): Promise<Signed>
   putBlob(stream: StreamId, blob: BlobId, bytes: Uint8Array, sealed: boolean): Promise<void>
   getBlob(stream: StreamId, blob: BlobId, options?: { signal?: AbortSignal }): Promise<Uint8Array>
   /** Caller journals id+idem+payload before send; bindings survive both peer restarts. */
@@ -1055,113 +929,4 @@ export interface RpcDispatcher {
     idem: string | undefined,
     context: RpcContext
   ): Promise<unknown>
-}
-
-// ---------------------------------------------------------------- bots
-
-export interface BotRunRequest {
-  execution: ExecutionId
-  bot: BotId
-  space: SpaceId
-  profile: BotProfile
-  /** Compartment whose history this run may read and extend. */
-  compartment: string
-  prompt: string
-  /** Project root for `reader`; absent for `chat`. */
-  projectRoot?: string
-  spendCeilingUnits: number
-  outputStream: StreamId
-  backingThreadId: string
-  workspaceId: string
-  definitionRevision: string
-  profileDigest: Base64Url
-  visibilityEpoch?: number
-  participantHash?: Base64Url
-  spend: BotSpendPort
-  approvals: BotApprovalPort
-  signal: AbortSignal
-}
-
-/** Integer micro-USD. Unknown model pricing/usage is refused or kept reserved. */
-export interface BotSpendPort {
-  authorizeCall(maximumUnits: number): Promise<{ id: string }>
-  settleCall(id: string, spentUnits: number): Promise<void>
-  remainingUnits(): number
-}
-
-/** An approval never widens the runtime profile or changes its output binding. */
-export interface BotApprovalPort {
-  requestAction(input: {
-    tool: string
-    argumentDigest: Base64Url
-    actionHash: Base64Url
-  }): Promise<
-    | { decision: 'approved'; approval: EventId; expiresAt: number }
-    | { decision: 'denied'; request: EventId }
-  >
-  /** Atomically single-use; called directly before the bound effect. */
-  consume(approval: EventId, actionHash: Base64Url): Promise<void>
-}
-
-/** Stable audience binding; each mention has its own output/thread binding below. */
-export interface CompartmentBinding {
-  profileId: string
-  space: SpaceId
-  bot: BotId
-  privateStream?: StreamId
-  visibilityEpoch?: number
-  participantHash?: Base64Url
-}
-
-export interface BotExecutionBinding extends PermissionBinding {
-  profileId: string
-  space: SpaceId
-  bot: BotId
-  backingThreadId: string
-  workspaceId: string
-  definitionRevision: string
-  profileDigest: Base64Url
-  participantHash?: Base64Url
-}
-
-export interface BotRunEvents {
-  onProgress(text: string): void
-  onToolSummary(tool: string, summary: string): void
-  onWaitingApproval(summary: string): void
-}
-
-export interface BotRunResult {
-  text: string
-  spentUnits: number
-}
-
-/**
- * Adapter over the existing agent runtime. `supports` must be honest: a profile
- * is offered only when this adapter can enforce it. See docs/net/bot-runtime.md.
- */
-export interface BotRuntimeAdapter {
-  readonly id: string
-  supports(profile: BotProfile): boolean
-  run(request: BotRunRequest, events: BotRunEvents): Promise<BotRunResult>
-}
-
-/** Per-bot conversation state, separated by audience. See docs/net/compartments.md. */
-export interface CompartmentStore {
-  /** Public compartment of a bot in a space. */
-  publicId(bot: BotId, space: SpaceId): string
-  /** Private compartment for one participant set (visibility epoch) of a private stream. */
-  privateId(bot: BotId, stream: StreamId, visibilityEpoch: number): string
-  /** Persisted with execution admission; rejects a conflicting existing binding. */
-  bind(compartment: string, binding: CompartmentBinding): void
-  binding(compartment: string): CompartmentBinding | undefined
-  /** Unknown/unbound compartments fail closed. */
-  appendTurn(
-    compartment: string,
-    turn: { role: 'user' | 'assistant'; author?: UserId | BotId; text: string; ts: number }
-  ): void
-  history(
-    compartment: string,
-    limit: number
-  ): Array<{ role: 'user' | 'assistant'; author?: UserId | BotId; text: string; ts: number }>
-  drop(compartment: string): void
 }

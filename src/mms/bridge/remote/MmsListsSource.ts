@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import type { ChatSummary } from '../../../shared/chats'
 import type { BotChip, BotSummary } from '../../../shared/bots/personal/chat'
 import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
 import type { Project, Thread, ThreadActivityState, TurnState } from '../../../shared/types'
@@ -75,21 +74,6 @@ export interface ListsStatus {
   error?: string
 }
 
-export interface ListsChat {
-  id: string
-  kind: 'direct' | 'group'
-  name: string
-  /** The thread that mirrors the chat's messages; absent for Space conversations. */
-  threadId?: string
-  projectId?: string
-  /** A conversation published to a Space; it opens only on the computer. */
-  network?: true
-  agents: string[]
-  updatedAt: string
-  preview?: string
-  run?: { id: string; state: string; startedAt: string; error?: string }
-}
-
 /**
  * One of the owner's personal bots: its summary as the desktop's Bots list has it (no instance id in its error), and
  * `activity`, the live chip of the bot's working activation. Bots are the owner's, and so are the devices that read
@@ -104,7 +88,7 @@ export type ListsBot = BotSummary & {
   status?: string
 }
 
-/** What a phone needs to draw the Projects, Threads, Chats and Bots tabs and their status icons. */
+/** What a phone needs to draw the Projects, Threads and Bots tabs and their status icons. */
 export interface ListsSnapshot {
   kind: 'mousse.lists'
   version: number
@@ -155,7 +139,6 @@ export interface ListsSnapshot {
   status: Record<string, ListsStatus>
   /** Only in a private lists stream: how this computer announces each thread's status (`ListsMarks`), by id. */
   marks?: Record<string, ListsMarks>
-  chats: ListsChat[]
   /** Oldest first; empty when the profile's bots are unavailable or this computer does not share them. */
   bots: ListsBot[]
   /**
@@ -193,9 +176,6 @@ export type ListsServices = Pick<
   MmsProfileServices,
   'projects' | 'threads' | 'orchestrator' | 'questions' | 'events' | 'threadRuntimes'
 > & {
-  platform: {
-    chats: { snapshot(): { chats: ChatSummary[] }; onChange(listener: () => void): () => void }
-  }
   personalBots?: ListsBotsPort | null
   /** Which devices reach which bot: the lists of one device carry only the bots it reaches. */
   botReach?: BotReachPort
@@ -246,44 +226,6 @@ function botOf(bot: BotSummary, activity: { chip?: BotChip; status?: string } | 
   }
 }
 
-function chatOf(chat: ChatSummary): ListsChat {
-  const agents = chat.participants
-    .filter((entry) => entry.kind === 'agent')
-    .map((entry) => entry.name)
-  if (chat.presentation === 'network')
-    return {
-      id: chat.id,
-      kind: 'group',
-      name: chat.name,
-      network: true,
-      agents,
-      updatedAt: chat.updatedAt
-    }
-  const preview = clip(chat.lastMessage?.text, PREVIEW_CHARS)
-  return {
-    id: chat.id,
-    kind: chat.kind,
-    name: chat.name,
-    threadId: chat.threadId,
-    ...(chat.projectId ? { projectId: chat.projectId } : {}),
-    agents,
-    updatedAt: chat.updatedAt,
-    ...(preview ? { preview } : {}),
-    ...(chat.run
-      ? {
-          run: {
-            id: chat.run.id,
-            state: chat.run.state,
-            startedAt: chat.run.startedAt,
-            ...(clip(chat.run.error, ERROR_CHARS)
-              ? { error: clip(chat.run.error, ERROR_CHARS) }
-              : {})
-          }
-        }
-      : {})
-  }
-}
-
 /**
  * Builds the sidebar lists from the profile's own services and reports when they change. A
  * ThreadStreamAdapter publishes each changed snapshot to subscribed phones on a signed display stream.
@@ -321,9 +263,7 @@ export class MmsListsSource {
     } = {}
   ) {}
 
-  private chats: ListsChat[] | undefined
   private readonly turnMarks = new TurnMarks()
-  private chatsStale = true
   private bots: ListsBot[] | undefined
   private botsStale = true
   private watchers = 0
@@ -339,23 +279,9 @@ export class MmsListsSource {
   private onSerialized: ((snapshot: ListsSnapshot, json: string) => void) | undefined
 
   /**
-   * The chats are read from disk. While a watcher runs, both `watch` and `snapshot` reuse the last read
-   * until a chat signals or the reconcile tick runs; without a watcher nothing signals, so each call reads.
+   * Read once per bot signal or reconcile tick while a watcher runs; without a watcher nothing signals, so each call
+   * reads.
    */
-  private currentChats(): ListsChat[] {
-    if (this.watchers === 0 || this.chatsStale || !this.chats) {
-      try {
-        this.chats = this.services.platform.chats.snapshot().chats.map(chatOf)
-      } catch {
-        // A profile whose chat store cannot be read still lists its projects and threads.
-        this.chats = []
-      }
-      this.chatsStale = false
-    }
-    return this.chats
-  }
-
-  /** Read like the chats: once per bot signal or reconcile tick while a watcher runs, on every call otherwise. */
   private currentBots(): ListsBot[] {
     if (this.watchers === 0 || this.botsStale || !this.bots) {
       const engine = this.services.personalBots
@@ -374,7 +300,7 @@ export class MmsListsSource {
   }
 
   snapshot(): ListsSnapshot {
-    return this.compose(this.currentChats(), this.currentBots())
+    return this.compose(this.currentBots())
   }
 
   /** The lists as of the current `generation`, built once for all watchers. */
@@ -400,7 +326,7 @@ export class MmsListsSource {
     return { snapshot: current.snapshot, digest: current.digest, shape: () => (current.shape ??= withoutTimes(current.snapshot)) }
   }
 
-  private compose(chats: ListsChat[], bots: ListsBot[]): ListsSnapshot {
+  private compose(bots: ListsBot[]): ListsSnapshot {
     const s = this.services
     const activity = s.threadRuntimes.getActivitySnapshot()
     const turns = s.orchestrator.getTurnSnapshot()
@@ -420,7 +346,7 @@ export class MmsListsSource {
     const hidden = new Set(own ? [] : inventory.filter((thread) => thread.hidden).map((thread) => thread.id))
     const listed = (thread: Thread) => !hidden.has(thread.id) && !(thread.lineage && hidden.has(thread.lineage.rootThreadId))
     const threads = own ? inventory : visibleThreads(inventory).filter(listed)
-    const built = this.build(s, inventory, threads, own, activity, turns, chats, bots)
+    const built = this.build(s, inventory, threads, own, activity, turns, bots)
     if (!own) return built
     const marks = this.turnMarks.of(s, threads, activity, turns)
     return this.trimmed(Object.keys(marks).length ? { ...built, marks } : built, inventory)
@@ -475,7 +401,6 @@ export class MmsListsSource {
     own: boolean,
     activity: Record<string, ThreadActivityState>,
     turns: Record<string, TurnState>,
-    chats: ListsChat[],
     bots: ListsBot[]
   ): ListsSnapshot {
     // A phone's parent row shows what its subagents are doing; another computer rolls the states up itself.
@@ -565,7 +490,6 @@ export class MmsListsSource {
             : {})
         })), s.botReach?.hiddenFor(this.options.reader), !s.botReach || !this.options.reader),
         status,
-        chats,
         bots,
         ...(own && models ? { models } : {}),
         ...(own && devices ? { devices } : {})
@@ -581,7 +505,6 @@ export class MmsListsSource {
   watch(changed: (snapshot: ListsSnapshot) => void, onError?: (error: unknown) => void): () => void {
     const s = this.services
     this.watchers++
-    this.chatsStale = true
     this.botsStale = true
     this.generation++
     const first = this.watchedSnapshot()
@@ -668,11 +591,6 @@ export class MmsListsSource {
     on(s.questions as unknown as Emitter, 'pending')
     on(s.questions as unknown as Emitter, 'cleared')
     if (s.secretRequests && typeof (s.secretRequests as unknown as Emitter).on === 'function') on(s.secretRequests as unknown as Emitter, 'changed')
-    const chatsChanged = (): void => {
-      this.chatsStale = true
-      poke()
-    }
-    disposers.push(s.platform.chats.onChange(chatsChanged))
     const botsChanged = (): void => {
       this.botsStale = true
       poke()
@@ -695,7 +613,6 @@ export class MmsListsSource {
     if (devices) disposers.push(devices.onChange(poke))
     const reconcile = this.timers.setInterval(() => {
       this.botsStale = true
-      chatsChanged()
       projectsChanged()
     }, RECONCILE_MS)
     disposers.push(() => this.timers.clearInterval(reconcile))
@@ -703,7 +620,6 @@ export class MmsListsSource {
       if (stopped) return
       stopped = true
       if (--this.watchers === 0) {
-        this.chats = undefined
         this.bots = undefined
         this.watched = undefined
       }

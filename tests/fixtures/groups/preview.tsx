@@ -15,7 +15,7 @@ import {
 import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
-import { atlas, creationChoices } from './atlas'
+import { atlas, savedAgents } from './atlas'
 import { enableJoin, exampleInvite } from './join'
 
 const params = new URLSearchParams(location.search)
@@ -55,6 +55,7 @@ Object.assign(window, {
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
         if (method === 'bots.marks.list') return { marks: {} }
+        if (method === 'agentDefinitions.list') return mode === 'zero' || mode === 'invite-created' ? [] : savedAgents
         throw new Error('Unavailable in this layout preview')
       }
     }
@@ -114,8 +115,6 @@ if (creating) {
   const creation = api.enableCreation()
   if (mode === 'signin') creation['groups.prepare'] = async () => ({ state: 'sign_in' })
   if (mode === 'pending') creation['groups.create'] = async () => ({ state: 'pending' })
-  if (mode !== 'zero' && mode !== 'invite-created')
-    useChatsStore.setState({ snapshot: { ...creationChoices, chats: [] } })
   useAppStore.setState({
     projects: [{ id: 'project', name: 'Atlas', path: '', createdAt: '', order: 0 }]
   })

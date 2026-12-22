@@ -6,8 +6,7 @@ channel details. **Refresh Groups** reloads membership, channels and unread coun
 
 The desktop checks for Group support when Chats first appears. The client must
 support all five operations (`groups.list`, `groups.info`, `groups.channels.info`,
-`groups.open` and `groups.send`). The existing local chats and **Open a Space**
-remain available without enrollment. Local group creation stays separate.
+`groups.open` and `groups.send`). Bots stay available without enrollment.
 Enrollment, invitations, Group settings changes and bot commands are outside
 this adapter.
 
@@ -98,5 +97,5 @@ unenrolled profile. In the first, open a restricted channel and send a unique
 line. Confirm it appears once on a second client after refresh. Interrupt a
 send after acceptance and before its receipt, reconnect, then retry manually.
 Check the same message appears only once. Switch profiles during a read and
-check that the other profile shows only its own chats. Repeat after removing
+check that the other profile shows only its own Groups. Repeat after removing
 channel access and confirm the restricted history stays hidden.

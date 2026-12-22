@@ -56,7 +56,7 @@ Quotes are from the founders' notes of 17 Oct and 29 Oct 2026.
 - Any bot settings form, a model picker, a permissions page, a timeline or an event log.
 - A bot-specific page, rail item or sidebar tab.
 - Node editing of workflows (founders: "Users will not construct workflow nodes").
-- Space bots and team bots: Teams UI owns adding a bot to a group or Space (§6.2).
+- Team bots: Teams UI owns adding a bot to a group (§6.2).
 - Backend design: Bot Architecture owns runtimes, enforcement, triggers and isolation. This plan lists what the UI needs (§6.1).
 
 ---
@@ -300,7 +300,7 @@ Names are proposals; Bot Architecture owns the final shape.
 ### 6.2 With Teams UI and Teams Architecture
 
 - **The Chats tab is shared.** Teams UI keeps team chat on the Chats surface (`teams-ui.md`: "team chat *is* the Chats surface"). This plan no longer proposes removing it. Bots is a section in it, beside Groups.
-- **The face** (§4.3) should be the same for a bot in a group or Space, and Teams UI's presence row can use its states.
+- **The face** (§4.3) should be the same for a bot in a group, and Teams UI's presence row can use its states.
 - **A team bot** uses the same chat, ask card and About panel, with the audience shown. Teams UI owns where team bots are listed.
 - **Shared subscriptions:** the hidden automatic model may use a team subscription. That is never shown either. Teams Architecture decides whether it is allowed.
 

@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as nodePty from 'node-pty'
@@ -435,6 +435,39 @@ it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets what a c
   try {
     const id = manager.create('command', root)
     await ready
+    await manager.killAndWait(id)
+    expect(existsSync(join(root, 'cleaned'))).toBe(true)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 20_000)
+
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('asks a shell that missed the first request to close again, long before it is forced', async () => {
+  const root = trackRoot(makeLifecycleTempRoot())
+  const manager = terminalsRunning("trap '' TERM; trap 'if [ $asked ]; then exit 0; fi; asked=1' HUP; echo ready; while :; do read -t 0.1 -r; done")
+  const ready = once(manager, 'data')
+  const exit = once(manager, 'exit')
+  vi.stubEnv('SHELL', '/bin/bash')
+  try {
+    const id = manager.create('command', root)
+    await ready
+    await manager.killAndWait(id)
+    expect((await exit)[0].signal).not.toBe(String(constants.signals.SIGKILL))
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 20_000)
+
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets a shell finish what it does on exit', async () => {
+  const root = trackRoot(makeLifecycleTempRoot())
+  // macOS opens a login shell, which reads the profile instead.
+  for (const file of ['.bashrc', '.bash_profile']) writeFileSync(join(root, file), `trap 'sleep 1; echo done > "${root}/cleaned"' EXIT\n`)
+  const manager = trackRunner(new PtyManager())
+  const prompt = once(manager, 'data')
+  for (const [name, value] of Object.entries({ SHELL: '/bin/bash', HOME: root, HISTFILE: '/dev/null' })) vi.stubEnv(name, value)
+  try {
+    const id = manager.create('shell', root)
+    await prompt
     await manager.killAndWait(id)
     expect(existsSync(join(root, 'cleaned'))).toBe(true)
   } finally {

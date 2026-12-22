@@ -21,7 +21,6 @@ import { skippedLine, THREAD_SEARCH_DEBOUNCE_MS } from '../lib/threadSearchSkipp
 import { useDialogExit, type DialogExit } from '../hooks/useDialogExit'
 import { useAppStore } from '../stores/appStore'
 import { useBotsStore } from '../stores/botsStore'
-import { useChatsStore } from '../stores/chatsStore'
 import '../styles/thread-search.css'
 
 export interface PaletteListItem {
@@ -229,7 +228,6 @@ function PaletteDialog({ closing, onAnimationEnd }: Pick<DialogExit, 'closing' |
   const threads = useAppStore((state) => state.threads)
   const projects = useAppStore((state) => state.projects)
   const bots = useBotsStore((state) => state.bots)
-  const chats = useChatsStore((state) => state.snapshot.chats)
   const activeThreadId = useAppStore((state) => state.activeThreadId)
   const turnStates = useAppStore((state) => state.turnStates)
   const mainAreaOpen = useAppStore((state) => state.mainAreaOpen)
@@ -266,23 +264,22 @@ function PaletteDialog({ closing, onAnimationEnd }: Pick<DialogExit, 'closing' |
     }
     const messages = found?.results
     const messagesCapped = (messages?.length ?? 0) >= MESSAGE_SEARCH_LIMIT
-    return buildPaletteGroups({ query, commands, threads, projects, bots, chats, computers, messages, expanded, messagesCapped, mode }).map((group) => {
+    return buildPaletteGroups({ query, commands, threads, projects, bots, computers, messages, expanded, messagesCapped, mode }).map((group) => {
       const categories = categoryLabels(group.items)
       return {
         label: group.label,
         items: group.items.map((item, index) => ({ ...toRow(item), trailing: categories[index] }))
       }
     })
-  }, [query, commands, threads, projects, bots, chats, computers, found, expanded, mode, bindings, platform])
+  }, [query, commands, threads, projects, bots, computers, found, expanded, mode, bindings, platform])
   const rows = useMemo(() => groups.flatMap((group) => group.items), [groups])
   const active = Math.min(activeIndex, Math.max(rows.length - 1, 0))
   const skipped = messageQuery(query) ? skippedLine(found?.skipped) : ''
 
   useEffect(() => {
     inputRef.current?.focus()
-    // The bots and chats are kept fresh only while the Chats tab shows; the search reads them once as it opens.
+    // The bots are kept fresh only while the Chats tab shows; the search reads them once as it opens.
     void useBotsStore.getState().refresh().catch(() => undefined)
-    void useChatsStore.getState().refresh().catch(() => undefined)
   }, [])
 
   useEffect(() => {

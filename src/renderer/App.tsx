@@ -98,9 +98,6 @@ export function conversationRow(sidebar: HTMLElement | null) {
 // The thread list arrives as `threads.updated` pushes (and again after a reconnect or an event gap). It is read
 // again when the window comes back and, for a push lost anyway, once a minute while the window shows.
 const THREAD_LIST_FALLBACK_MS = 60_000
-// Chats are read again when the service says one changed (`chats.changed`). Agents' availability, computers
-// going on or off line and a published Group's posts have no push, so they are read every 30 seconds too.
-const CHATS_FALLBACK_MS = 30_000
 
 
 
@@ -165,16 +162,7 @@ export default function App() {
   useEffect(() => {
     if (!profileReady) return
     useChatsStore.getState().activate(profileId)
-    void useChatsStore.getState().refresh()
-    if (sidebarMode !== 'chats' && !chatsListShown) return
-    return followPushedList({
-      refresh: () => { void useChatsStore.getState().refresh() },
-      onChanged: (listener) => window.mousse.chats?.onChanged(listener) ?? (() => undefined),
-      fallbackMs: CHATS_FALLBACK_MS,
-      window,
-      document
-    })
-  }, [profileId, profileReady, sidebarMode, chatsListShown])
+  }, [profileId, profileReady])
   useProfileGroups(profileReady ? profileId : null, sidebarMode === 'chats' || chatsListShown)
 
   const setThreadPanelWidth = useAppStore((s) => s.setMainAreaWidth)

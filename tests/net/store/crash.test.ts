@@ -28,12 +28,11 @@ function crash(mode: string) {
 }
 
 describe('real process loss before SQLite commits', () => {
-  it('cannot publish a partially committed execution, reservation or acceptance receipt', () => {
+  it('cannot publish a partially committed execution or acceptance receipt', () => {
     const { root, state } = crash('admission')
     const store = new SqliteNetStore({ profileDir: root })
     try {
       expect(store.executions.find(state.key)).toBeUndefined()
-      expect(store.budgets.remaining(state.bot, state.space, state.now)).toBe(100)
       expect(store.outbox.get(state.receipt)).toBeUndefined()
     } finally {
       store.close()
@@ -53,7 +52,7 @@ describe('real process loss before SQLite commits', () => {
       store.close()
     }
   })
-  it('exposes uncertain after an external effect when completion/accounting/receipt lost their transaction', () => {
+  it('exposes uncertain after an external effect when completion and its receipt lost their transaction', () => {
     const { root, state } = crash('completion')
     const store = new SqliteNetStore({ profileDir: root })
     try {
@@ -61,7 +60,6 @@ describe('real process loss before SQLite commits', () => {
       expect(store.executions.find(state.key)?.state).toBe('running')
       store.executions.recoverAfterRestart(state.now)
       expect(store.executions.find(state.key)?.state).toBe('uncertain')
-      expect(store.budgets.remaining(state.bot, state.space, state.now)).toBe(0)
       expect(store.outbox.get(state.receipt)).toBeUndefined()
       expect(
         store.executions.admit(state.key, 'a'.repeat(64), state.now, () => {

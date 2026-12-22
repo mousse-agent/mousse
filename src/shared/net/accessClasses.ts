@@ -17,8 +17,8 @@ import { botMethodAccess } from '../bots/personal/methodTable'
  *   bot's Devices choice in `remoteBotMethods`' one wrapper; no thread switch governs them.
  * - `speech`: dictation and read-aloud for any message, on this computer's speech models. Passes for every device this
  *   computer serves, View and chat included; it never follows bot access.
- * - `work`: starts, sends to, steers, stops or changes threads, their queue, settings, files and Git, projects,
- *   automations and agent chats; and reads that expose the computer's files (Files, Git, review).
+ * - `work`: starts, sends to, steers, stops or changes threads, their queue, settings, files and Git, projects
+ *   and automations; and reads that expose the computer's files (Files, Git, review).
  * - `terminal`: opens, reads or types into a terminal (the device's terminal switch governs it).
  * - `editor`: an editor connection or its folder (the device's editor switch governs it).
  * - `update`: installs an update of Mousse here, which stops every turn and the service. Only a device with Full
@@ -117,13 +117,11 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'speech.speak': 'speech',
   'speech.warm': 'speech',
 
-  // ---------------------------------------------------------------- Bridge: streams, lists, agent chats, hub
+  // ---------------------------------------------------------------- Bridge: streams, lists, hub
   'bridge.thread.open': 'view',
   'bridge.lists.open': 'view',
   // The method an artifact is for is checked again, with its own class, whenever the artifact is opened or read.
   'bridge.artifacts.open': 'view',
-  'chats.send': 'work',
-  'chats.cancel': 'work',
   'bridge.dispatch': 'work',
 
   // ---------------------------------------------------------------- personal bots: `BOT_METHODS`' remote rows
