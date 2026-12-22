@@ -508,6 +508,7 @@ export class GroupService {
     this.gate = gate
   }
 
+  /** Waits for the gate. Callers ask it again right after: the account can have changed once more meanwhile. */
   private async opened(wait: Promise<void>, signal?: AbortSignal) {
     try {
       await wait
@@ -517,11 +518,15 @@ export class GroupService {
     if (this.disposed || signal?.aborted) throw failure()
   }
 
+  /** Grows each time an account leaves, for a watch that is not yet with the client then. */
+  private era = 0
+
   /**
    * Ends the client process when it still works for someone: its unanswered requests fail and its watches end, so
    * nothing asked before this is answered after it. The next request starts a new one.
    */
   async retire(): Promise<void> {
+    this.era++
     this.discoveredIds.clear()
     if (!this.slots.active && !this.watches.size) return
     this.slots = { active: 0 }
@@ -584,8 +589,7 @@ export class GroupService {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validInput(method, params)) throw failure('invalid_params')
     const input = structuredClone(params)
-    const wait = this.gate?.()
-    if (wait) await this.opened(wait, signal)
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (this.slots.active >= 8) {
       console.warn('[groups] client busy', { op: method, active: this.slots.active })
       throw failure('busy')
@@ -637,15 +641,15 @@ export class GroupService {
   ): Promise<GroupWatchReply> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validWatchInput(input)) throw failure('invalid_params')
-    const wait = this.gate?.()
-    if (wait) await this.opened(wait, signal)
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    const era = this.era
     if (!(await this.capabilities()).includes(GROUP_WATCH)) throw failure('unsupported')
-    if (signal?.aborted) throw failure()
+    if (signal?.aborted || era !== this.era) throw failure()
     const session = this.connect()
     let watch = this.watches.get(input.groupId)
     while (watch?.leaving) {
       await watch.leaving
-      if (signal?.aborted || this.disposed) throw failure()
+      if (signal?.aborted || this.disposed || era !== this.era) throw failure()
       watch = this.watches.get(input.groupId)
     }
     if (watch?.session !== session) watch = undefined
@@ -985,8 +989,7 @@ export class GroupService {
     // The clear of an account that left must not wait for a free slot either.
     const clear = op === 'groups.hosted.clear'
     const internal = clear || op === 'groups.pass.supply' || op === 'groups.issuers.set'
-    const wait = clear ? undefined : this.gate?.()
-    if (wait) await this.opened(wait)
+    if (!clear) for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait)
     if (!internal && this.slots.active >= 8) {
       console.warn('[groups] client busy', { op, active: this.slots.active })
       throw failure('busy')
