@@ -50,9 +50,9 @@ export async function bootstrapPresentation(
     }
   }
   presentation.setActiveThreadId(activeId)
-  // The daemon keeps a thread the window shows loaded; nothing waits for it. Threads of other computers are focused
-  // when they are selected.
-  if (!isQualifiedId(activeId)) void guiMms.request('threads.focus', { threadId: activeId, focused: true }).catch(() => undefined)
+  // The daemon keeps a thread the window shows loaded, or, for one of another computer, its stream open and read again
+  // after that computer was away. Nothing waits for it.
+  void guiMms.request('threads.focus', { threadId: activeId, focused: true }).catch(() => undefined)
   // The window opens on this thread, so it is seen: its Done clears.
   void guiMms.request('threads.markSeen', { threadId: activeId }).catch(() => undefined)
   // Select before the snapshot: the renderer filters view events by its selection.

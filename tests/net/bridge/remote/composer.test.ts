@@ -179,7 +179,7 @@ describe('remote composer methods', () => {
     // A v1 caller reaches the handler only after the dispatcher verified it as the owner in the signed roster.
     await call(api, 'orchestrator.send', { threadId: 't', content: 'from my phone' })
     // An engine pairing is not on this method's allowlist; if it ever reached it, it would not be the person.
-    const engine = { source: 'engine', node: newId('node') as NodeId, user: phone.user, role: 'owner', grant: 'g', endpoint: 'e' }
+    const engine = { source: 'engine', node: newId('node') as NodeId, user: phone.user, grant: 'g', endpoint: 'e' }
     await call(api, 'orchestrator.send', { threadId: 't2', content: 'from a pairing' }, engine as unknown as typeof phone)
     expect(verified).toEqual([true, false])
   })

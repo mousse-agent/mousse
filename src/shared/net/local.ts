@@ -6,6 +6,7 @@ import type { Route } from './identity'
 import type { KeystoreState, RosterState } from './identity'
 import type { NetErrorCode } from './errors'
 import type { TunnelFailure, TunnelPath } from './tunnel'
+import type { DeviceWay } from '../netEngine/local'
 
 export const NET_LOCAL_CAPABILITY = 'net.v1'
 export const NET_LOCAL_METHODS = [
@@ -178,8 +179,8 @@ export interface BridgeNodePolicy {
    */
   editor: boolean
   /**
-   * What the device may do with this computer's personal bots, each within its own Devices choice (`BotLevel`). Use
-   * until the owner changes it. Absent from a service from before the setting.
+   * What the device may do with the bots it reaches here (`botLevelOf`): it follows the other fields and is never set.
+   * Absent from a service that does not say.
    */
   bots?: BotLevel
   /**
@@ -189,7 +190,7 @@ export interface BridgeNodePolicy {
   agentReach?: AgentReach
   /**
    * The device may work on threads here ("Work on threads from this device"): start, send, steer, stop, change
-   * settings, files and Git. Off, it reads threads only. Bots follow `bots` alone. On until the owner turns it off.
+   * settings, files and Git. Off, it reads threads and chats with bots only. On until the owner turns it off.
    * Absent from a service from before the switch.
    */
   work?: boolean
@@ -215,6 +216,15 @@ export interface BridgeAccessMine {
   bots: BotLevel
   maxPermissionMode: PermissionMode
   agentReach: AgentReach
+  /** For a device paired by the network engine. */
+  reach?: BridgeReach
+}
+/** How the caller may dial the computer that answers, now. */
+export interface BridgeReach {
+  /** Its own addresses for the ways that need one: Tailscale, a public address, a tunnel. */
+  addresses: string[]
+  /** The ways its owner turned off for the caller. */
+  off: DeviceWay[]
 }
 /**
  * `bridge.access.there { node }`: `bridge.access.mine` asked of `node`. `not_connected`: that computer has not connected
@@ -234,15 +244,18 @@ export const isAgentReach = (value: unknown): value is AgentReach =>
   (AGENT_REACHES as readonly unknown[]).includes(value)
 
 /**
- * What another device may do with this computer's personal bots (`net_node_policy.bots`), set per device on this
- * computer and apart from thread access: `off`, none of them; `use`, chat with them and answer them, read their chat,
- * memory and browser, but change nothing about how they are set up; `full`, set them up too (rename, look, pause,
- * permissions, memory edits, delete, make new ones here). Each bot's Devices choice still decides which bots it reaches.
+ * What another device may do with the bots it reaches on this computer (each bot's Devices choice says which): `off`,
+ * nothing; `use`, chat with them and answer them, read their chat, memory and browser, but change nothing about how they
+ * are set up; `full`, set them up too (rename, look, pause, permissions, memory edits, delete, make new ones here).
  */
 export type BotLevel = 'off' | 'use' | 'full'
-export const BOT_LEVELS: readonly BotLevel[] = ['off', 'use', 'full']
-export const isBotLevel = (value: unknown): value is BotLevel =>
-  (BOT_LEVELS as readonly unknown[]).includes(value)
+export const isBotLevel = (value: unknown): value is BotLevel => value === 'off' || value === 'use' || value === 'full'
+/**
+ * The level a device's access gives it: a bot runs work here at the permissions it is set up with, so setting one up
+ * needs the right to run threads in Full access. Any other device that isn't blocked chats with them.
+ */
+export const botLevelOf = (policy: { blocked: boolean; work?: boolean; maxPermissionMode: PermissionMode }): BotLevel =>
+  policy.blocked ? 'off' : policy.work && policy.maxPermissionMode === 'full' ? 'full' : 'use'
 /** Whether a device at `level` may call a bot method that needs `needed`. */
 export const botLevelReaches = (level: BotLevel, needed: 'use' | 'full'): boolean =>
   level === 'full' || (level === 'use' && needed === 'use')

@@ -96,7 +96,6 @@ describe('account computer labels', () => {
     const h = helper({ 'account.status': ACTIVE, 'account.devices': () => ({ members }) })
     const account = new EngineAccount(() => undefined)
     account.connect({
-      role: () => 'view',
       saveLevel: () => undefined,
       computerLabels: (labels) => seen.push(labels)
     })

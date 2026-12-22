@@ -469,6 +469,22 @@ describe('the gate’s lifecycle', () => {
     await expect(call(again)).resolves.toEqual({ ok: 'pullRequests.list' })
   })
 
+  it.each([true, false])('gives its control place back on both computers once it is answered (proven %s)', async (proven) => {
+    const { caller, owner } = pair()
+    const { link } = connect(caller, owner)
+    const dial = () => new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, ...(proven ? { proof: caller.proof } : {}) })
+    // Each side of a connection both ways says hello and keeps an access exchange, and a path switch says hello again:
+    // hellos that stayed open would leave no place for what is said later (pairing back, a removal).
+    await dial().hello('Caller')
+    const again = dial()
+    await again.hello('Caller')
+    const access = again.openAccess()
+    await vi.waitFor(() => expect(link.held('mousse.hello')).toEqual({ caller: 1, owner: 1 }))
+    expect(access.isOpen()).toBe(true)
+    await expect(again.pairback({ routes: [] })).resolves.toBeUndefined()
+    await expect(call(again)).resolves.toEqual({ ok: 'pullRequests.list' })
+  })
+
   it('a store that fails while pinning a good proof closes that connection alone (R8)', async () => {
     const { caller, owner } = pair()
     const failing: HelloProofPort = {
