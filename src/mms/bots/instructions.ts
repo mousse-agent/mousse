@@ -258,7 +258,7 @@ const POWER_NOTES: Readonly<Record<'shell' | 'browser' | 'mcp' | 'threads' | 'co
   ],
   browser: [
     "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once allowed, call browser_tabs first to inspect existing tabs before opening a new one with browser_open.",
-    "- Use the browser tools directly: browser_observe returns visible page text (without form inputs or passwords) and a picture when this model supports images in tool results. Do not click blindly when no picture is shown. Screenshots are not saved to your files folder.",
+    "- Use the browser tools directly: browser_observe returns visible page text (with what is typed in its fields) and a picture when this model supports images in tool results. Do not click blindly when no picture is shown. Screenshots are not saved to your files folder.",
     "- A site signed in to in your browser stays signed in for you."
   ],
   mcp: [

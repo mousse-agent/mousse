@@ -66,6 +66,7 @@ app.whenReady().then(async () => {
   assert.notEqual(desktop, 390)
   tabs.setPageSize(a, null)
   await widthIs(first, desktop)
+  await widthIs(second, desktop)
   const checkColor = async (id: string, channel: number) => {
     // X11 can deliver the previous compositor frame immediately after a DOM edit.
     const deadline = performance.now() + 1500
