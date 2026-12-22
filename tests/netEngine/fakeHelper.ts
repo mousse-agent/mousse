@@ -915,6 +915,11 @@ export class FakeHelper {
   refuse(op: string, error: string): void {
     this.refusals.set(op, error)
   }
+  /** What it answers to an op it knows nothing of by itself (the account's), from a test. */
+  private readonly answers = new Map<string, () => Record<string, unknown>>()
+  answer(op: string, by: () => Record<string, unknown>): void {
+    this.answers.set(op, by)
+  }
   /** Its relays; a helper without them answers `unknown_op` to every relay request, as a 1b helper does. */
   get relays(): FakeRelays | undefined {
     return this.network.relays.get(this.identity)
@@ -1670,6 +1675,8 @@ export class FakeHelper {
         failing![op]!--
         return reply({ error: 'busy', reason: 'starting' })
       }
+      const answer = this.answers.get(op)
+      if (answer) return reply(answer())
       switch (message.op) {
         case 'hello': {
           const proto = message.proto

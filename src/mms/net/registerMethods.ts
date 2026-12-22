@@ -12,7 +12,7 @@ import {
 import { isId, NODE_CAPABILITIES, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
 import type { NodePolicyChange } from './store/nodePolicy'
 import type { DeviceNicknames } from '../bridge/deviceNicknames'
-import { isRunningChoice, type RunningChoice } from '../../shared/bridge/workRunning'
+import { isRunning, letsFinish, type Running } from '../../shared/bridge/workRunning'
 import { isJoinVia } from '../../shared/net/via'
 import type { BridgeAccessThere } from '../../shared/net/local'
 import { validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
@@ -34,8 +34,10 @@ export interface NetBridgeRoutes {
   peers: { nodes(): Promise<unknown>; nicknameKey?(node: NodeId | 'self'): NodeId | 'self' }
   /** The names given devices on this computer only (`bridge.nickname`, `bridge.nicknames`). */
   nicknames?: Pick<DeviceNicknames, 'set' | 'view'>
-  /** `bridge.policy` for a device of either networking, with what becomes of the turns it runs here (`RunningChoice`). */
-  setPolicy(node: NodeId, change: NodePolicyChange, running?: RunningChoice): Promise<unknown>
+  /** `bridge.policy` for a device of either networking, with what becomes of the turns it runs here (`Running`). */
+  setPolicy(node: NodeId, change: NodePolicyChange, running?: Running): Promise<unknown>
+  /** `bridge.revoke`, the same way. */
+  revoke(node: NodeId, running?: Running): Promise<unknown>
   engine: {
     isEngine(node: NodeId): boolean
     updateThere(params: UpdateThereParams): Promise<unknown>
@@ -90,7 +92,7 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'net.link.check': ['link'],
   'net.link.paste': ['link', 'name', 'passphrase', 'startOver'],
   'bridge.nodes': [],
-  'bridge.revoke': ['node'],
+  'bridge.revoke': ['node', 'running'],
   'bridge.rename': ['node', 'name'],
   'bridge.nickname': ['node', 'name'],
   'bridge.nicknames': [],
@@ -265,11 +267,11 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       throw new DomainRpcError('invalid_params', 'Unknown permission mode')
     if (params.agentReach !== undefined && !isAgentReach(params.agentReach))
       throw new DomainRpcError('invalid_params', 'agentReach must be none, launched or all')
-    if (params.running !== undefined && !isRunningChoice(params.running))
-      throw new DomainRpcError('invalid_params', 'running must be ask, finish or stop')
-    if (params.running === 'finish' && params.blocked === true)
+    if (letsFinish(params.running as Running | undefined) && params.blocked === true)
       throw new DomainRpcError('invalid_params', 'Blocking a device stops what it runs here')
   }
+  if (params.running !== undefined && !isRunning(params.running))
+    throw new DomainRpcError('invalid_params', 'running must be ask, or the answer to it')
   if (
     method === 'net.recovery.import' &&
     (params.becomeAuthority !== true ||
@@ -494,8 +496,12 @@ export function registerNetMethods(
             const { node } = params as { node: NodeId }
             if (engine.isEngine(node)) return await engine.accessThere(node)
           }
+          if (routes && method === 'bridge.revoke') {
+            const { node, running } = params as { node: NodeId; running?: Running }
+            return await (await routes(binding!.profileId)).revoke(node, running)
+          }
           if (routes && method === 'bridge.policy') {
-            const { node, running, ...change } = params as { node: NodeId; running?: RunningChoice } & NodePolicyChange
+            const { node, running, ...change } = params as { node: NodeId; running?: Running } & NodePolicyChange
             const profile = await routes(binding!.profileId)
             try {
               return await profile.setPolicy(node, change, running)

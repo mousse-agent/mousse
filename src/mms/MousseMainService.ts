@@ -21,7 +21,7 @@ import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
 import { registerBridgeMethods } from './bridge/registerMethods'
-import { setDevicePolicy } from './bridge/routed/deviceRuns'
+import { removeDevice, setDevicePolicy } from './bridge/routed/deviceRuns'
 import { registerExtensionMethods } from './extensions/registerMethods'
 import { registerPanelMethods } from './extensions/registerPanelMethods'
 import { registerSpaceMethods } from './spaces/registerMethods'
@@ -278,11 +278,11 @@ export class MousseMainService extends MmsProfileServices {
       async profileId => (await profile(profileId)).net,
       async profileId => {
         const services = await profile(profileId)
-        return { peers: services.peers, nicknames: services.deviceNicknames, setPolicy: (node, change, running) => setDevicePolicy(services, { node, change, running }), engine: { isEngine: (node) => services.netEngine.isEngine(node), updateThere: (params) => services.netEngine.updateThere(params), accessThere: (node) => services.netEngine.accessThere(node) } }
+        return { peers: services.peers, nicknames: services.deviceNicknames, setPolicy: (node, change, running) => setDevicePolicy(services, { node, change, running }), revoke: (node, running) => removeDevice(services, { node, running, remove: async () => services.net.request('bridge.revoke', { node }) }).then(() => ({ ok: true })), engine: { isEngine: (node) => services.netEngine.isEngine(node), updateThere: (params) => services.netEngine.updateThere(params), accessThere: (node) => services.netEngine.accessThere(node) } }
       }
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)
-    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine)
+    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine, async (profileId, removal) => removeDevice(await profile(profileId), removal))
     registerUpdateRolloutMethods(this.domains, async profileId => (await profile(profileId)).updateRollouts())
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)

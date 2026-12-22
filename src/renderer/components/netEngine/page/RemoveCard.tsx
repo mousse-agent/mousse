@@ -55,13 +55,13 @@ export function RemoveCard({ view, onClose }: { view: DeviceView; onClose: () =>
       </section>
     )
 
-  const remove = async () => {
+  const remove = () => {
     onClose()
-    if (view.legacy) return void page.change(`${name} is removed`, { method: 'bridge.revoke', params: { node } })
-    if (also && hosts.length)
-      await page.act('netEngine.removeEverywhere', { node, hosts: hosts.map(({ host, grant }) => ({ host, grant })) })
-    for (const other of view.others) await page.act('netEngine.remove', { node: other })
-    await page.change(`${name} is removed`, { method: 'netEngine.remove', params: { node } })
+    const everywhere = also && hosts.length ? { hosts: hosts.map(({ host, grant }) => ({ host, grant })) } : {}
+    void page.change(
+      `${name} is removed`,
+      view.legacy ? { method: 'bridge.revoke', params: { node } } : { method: 'netEngine.remove', params: { node, ...everywhere } }
+    )
   }
   return (
     <section className="dp-remove" aria-label={`Remove ${name}`}>
@@ -80,7 +80,7 @@ export function RemoveCard({ view, onClose }: { view: DeviceView; onClose: () =>
         <button type="button" className="settings-btn" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={() => void remove()}>
+        <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={remove}>
           Remove
         </button>
       </div>

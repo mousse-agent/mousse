@@ -21,6 +21,8 @@ export interface PairWay {
   why?: string
   /** The whole address, to show and copy. A relay and a way only the device dials have none here. */
   address?: string
+  /** Its address as the service names it, where the owner may change it: the device doesn't give this one itself. */
+  own?: string
   /** What `netEngine.route.choose` takes to use this way first; absent where this computer doesn't pick. */
   key?: string
   /** The owner picked this way by hand. */
@@ -84,12 +86,14 @@ function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean, l
         ? 'Not on this network now'
         : undefined
   const address = outboundAddress(route, way, device)
+  const own = !!address && (way === 'tailnet' || way === 'public' || way === 'tunnel') && route.key.includes('://') && !device.reach?.addresses.includes(route.key)
   return {
     way,
     name: WAY_NAME[way],
     state,
     ...(why ? { why } : {}),
     ...(address ? { address } : {}),
+    ...(own ? { own: route.key } : {}),
     ...(check ? { key: route.key } : {}),
     ...(check && device.routeChoice?.preferred === route.key ? { chosen: true as const } : {}),
     ...(quic ? { straight: true as const } : {})
@@ -149,7 +153,7 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
     const [first, second] = BEST[next.state] < BEST[held.state] ? [next, held] : [held, next]
     best.set(next.way, {
       ...first,
-      ...(first.address ? {} : second.address ? { address: second.address } : {}),
+      ...(first.address ? {} : second.address ? { address: second.address, ...(second.own ? { own: second.own } : {}) } : {}),
       ...(first.key ? {} : second.key ? { key: second.key } : {}),
       ...(second.chosen ? { chosen: true as const } : {})
     })

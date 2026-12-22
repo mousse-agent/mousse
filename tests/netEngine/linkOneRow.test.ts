@@ -4,6 +4,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
+import { SqliteRemoteLists } from '../../src/mms/net/store/remoteLists'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { eventually as waitFor, type Computer } from './checks/harness'
 import { computer, device, fabricOf, stored } from './linkStateKit'
@@ -111,6 +112,20 @@ describe('one row per device', () => {
     await eventually(() => expect(devices(from)).toMatchObject([{ node, state: 'connected' }]))
   }, 60_000)
 
+  it('joins the pairing made with that computer while the add still ran', async () => {
+    const from = await computer(fabric, 'race-from'),
+      to = await computer(fabric, 'race-to')
+    const release = from.fake!.hold('peer.addresses.set')
+    const added = sshAdd(from, to, 'race-to.test')
+    await eventually(() => expect(from.fake!.held('peer.addresses.set')).toBe(1))
+    // `to` is let in here by an invitation meanwhile.
+    const { callerOnOwner } = await fabric.pair(from, to, { back: false })
+    release()
+    expect((await added).node).toBe(callerOnOwner)
+    await eventually(() => expect(devices(from)).toMatchObject([{ node: callerOnOwner, state: 'connected' }]))
+    expect(from.mms.netEngine.peerRows().filter((row) => row.endpoint === to.endpoint)).toHaveLength(1)
+  }, 60_000)
+
   it('leaves no row after an add the other computer turned down', async () => {
     const from = await computer(fabric, 'down-from'),
       to = await computer(fabric, 'down-to')
@@ -159,6 +174,9 @@ describe('one row per device', () => {
     owner.mms.net.runtime().policy.set(blocked.localId, { terminal: true, work: false })
     // The access of a row that let nothing in is no setting of what the device may do here.
     owner.mms.net.runtime().policy.set(other.localId, { maxPermissionMode: 'ask' })
+    const lists = (): SqliteRemoteLists => new SqliteRemoteLists(owner.mms.net.runtime().db, { now: () => 5 } as never)
+    lists().setPositions(callerOnOwner, [['t1', 1]])
+    lists().setPositions(other.localId, [['t1', 9], ['t2', 2]])
     expect(devices(owner)).toHaveLength(3)
     await fabric.restartEngine(owner)
     await eventually(() => expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner]))
@@ -171,6 +189,8 @@ describe('one row per device', () => {
       maxPermissionMode: 'accept_edits'
     })
     expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(true)
+    // Its threads stay where they were in the list here.
+    expect([...lists().positions(callerOnOwner)]).toEqual([['t1', 1], ['t2', 2]])
   }, 60_000)
 
   it('keeps a device blocked when one of its two rows was', async () => {

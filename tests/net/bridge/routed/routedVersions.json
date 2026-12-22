@@ -185,8 +185,8 @@
     "security": "2455464eaace895f"
   },
   "devices.remove": {
-    "version": 1,
-    "digest": "1acfc7def474cbe8",
+    "version": 2,
+    "digest": "0447f4a8764c12c5",
     "security": "6f4539c345ae2836"
   },
   "devices.workOnThreads": {

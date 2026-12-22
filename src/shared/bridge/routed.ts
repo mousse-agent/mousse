@@ -1114,8 +1114,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     version: 2,
     since: { running: 2 }
   }),
-  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
-    required: ['device', 'revision']
+  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
+    required: ['device', 'revision'],
+    version: 2,
+    since: { running: 2 }
   }),
   'devices.workOnThreads': write('computer', ['enabled', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
     required: ['enabled', 'revision']

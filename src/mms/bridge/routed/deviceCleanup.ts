@@ -1,33 +1,35 @@
 import type { NodeId } from '../../../shared/net'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { runsOfDevice, stopDeviceRun, type DeviceRun } from './deviceRuns'
+import { runsOfDevice, stopDeviceRuns } from './deviceRuns'
 import { remoteChainPrefix } from './remoteAgent'
 
-export interface BlockCleanup {
+export interface DeviceCleanup {
   /** Queued messages the device sent that had not started, now removed. */
   queued: number
   /** Standing "Always for this thread" rules a person on the device made, now revoked. */
   rules: number
-  /** Turns the device started that were still running, now stopped. */
+  /** Turns that worked here for the device, now stopped. */
   turns: number
   /** Messages its agents sent that waited for a person here (issue #2045), now dropped as Stop would. */
   held: number
 }
 
 /**
- * What a device that has just been blocked leaves behind on this computer, taken away: the messages
- * it queued that no turn has started, the "Always for this thread" rules it made (they would answer
- * the owner's own turns without asking), and the turns it started that are still running. Its
- * streams, terminals and held results are closed by the network layer; this is the work only the
- * owner's data can say. Each step goes on when another fails.
+ * What a device that may no longer work on threads here (it was blocked, removed, or made view only) leaves behind on
+ * this computer, taken away: the messages it queued that no turn has started, the "Always for this thread" rules it made
+ * (they would answer the owner's own turns without asking), what its agents sent that waits for a person, and with
+ * `runs` the turns at work for it. Without `runs` a person was asked about those (`Running`). Its streams, terminals and
+ * held results are closed by the network layer; this is the work only the owner's data can say. Each step goes on when
+ * another fails.
  */
-export async function cleanUpBlockedDevice(
+export async function cleanUpDevice(
   services: MmsProfileServices,
-  node: string
-): Promise<BlockCleanup> {
-  const done: BlockCleanup = { queued: 0, rules: 0, turns: 0, held: 0 }
+  node: string,
+  { runs: withRuns }: { runs: boolean }
+): Promise<DeviceCleanup> {
+  const done: DeviceCleanup = { queued: 0, rules: 0, turns: 0, held: 0 }
   const warn = (what: string, error: unknown): void =>
-    console.warn(`blocking a device could not ${what}`, {
+    console.warn(`cleaning up after a device could not ${what}`, {
       node,
       error: error instanceof Error ? error.message : String(error)
     })
@@ -48,19 +50,12 @@ export async function cleanUpBlockedDevice(
       warn('remove its queued messages', error)
     }
   }
-  let runs: DeviceRun[] = []
   try {
-    runs = runsOfDevice(services, node)
+    const runs = withRuns ? runsOfDevice(services, [node]) : []
+    await stopDeviceRuns(services, runs)
+    done.turns = runs.length
   } catch (error) {
-    warn('find its turns', error)
-  }
-  for (const run of runs) {
-    try {
-      await stopDeviceRun(services, run)
-      done.turns += 1
-    } catch (error) {
-      warn('stop its turns', error)
-    }
+    warn('stop its turns', error)
   }
   try {
     done.held = services.orchestrator.stopHeldFrom(remoteChainPrefix(node as NodeId))

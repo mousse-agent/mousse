@@ -2320,7 +2320,7 @@ export class OrchestratorService extends EventEmitter {
    * What this computer lets a device do now (its routed policy), set by the routes that take other computers' calls: a
    * held message from an agent there runs at Continue in no more than its device may now, and not at all once blocked.
    */
-  remoteSenderPolicy?: (node: string) => { blocked: boolean; maxPermissionMode: PermissionMode }
+  remoteSenderPolicy?: (node: string) => { blocked: boolean; work: boolean; maxPermissionMode: PermissionMode }
   /** `thread_create` calls with `computer` in progress, by request key, likewise. */
   private readonly remoteCreations = new Map<string, { fingerprint: string; task: Promise<AgentRemoteThreadResult> }>()
 
@@ -5497,7 +5497,7 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** A claimed entry the Stop fence refuses: the notice rows it carried are acknowledged, its claim completes and its run ends. */
+  /** A claimed entry that may not start (the Stop fence, a device that no longer works on threads here): the notice rows it carried are acknowledged, its claim completes and its run ends. */
   private refuseFencedQueueItem(session: ThreadSession, item: QueuedMessage, claimToken: string | undefined): void {
     const engine = this.runEngine
     try {
@@ -19455,8 +19455,13 @@ export class OrchestratorService extends EventEmitter {
       if (goalLimit) item = { ...item, permissionMode: goalLimit }
     }
     // A device's message starts within what the device may do here now, also one queued before that was lowered.
-    const senderLimit = item.sentFrom?.node ? this.remoteSenderPolicy?.(item.sentFrom.node).maxPermissionMode : undefined
-    if (senderLimit) item = { ...item, permissionMode: narrowPermissionMode(item.permissionMode, senderLimit) }
+    const sender = item.sentFrom?.node ? this.remoteSenderPolicy?.(item.sentFrom.node) : undefined
+    if (sender && !sender.work) {
+      this.refuseFencedQueueItem(session, item, claimToken)
+      this.scheduleQueueDrain(session, opts)
+      return
+    }
+    if (sender) item = { ...item, permissionMode: narrowPermissionMode(item.permissionMode, sender.maxPermissionMode) }
     const managedByStartup = opts?.managedByStartup === true
     // The Stop fence at promotion: an entry that starts work on behalf of a parent and was queued before a
     // Stop of its thread is refused (a Stop removes such entries itself; this catches one that outlived it).

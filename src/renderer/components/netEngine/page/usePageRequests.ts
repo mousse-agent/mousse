@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { runningWorkOf } from '../../../../shared/bridge/workRunning'
+import { runningWorkOf, type Running } from '../../../../shared/bridge/workRunning'
 import type { PlatformRequestMethod } from '../../../../shared/platform'
 import { joinErrorWords } from '../../../lib/netDevices'
 import { errorText } from '../../devices/useDaemonCall'
@@ -10,9 +10,17 @@ import type { RunningAsk } from './RunningDialog'
 /** A failure that needs no words on the page: the old networking's lapsed pass is told by its own note. */
 const TOLD_ELSEWHERE = 'bad_delegation'
 
+/** The requests that ask about the threads a device still runs here, and what each does to it. */
+const asksAs = (method: string, params: Record<string, unknown>): RunningAsk['change'] | undefined => {
+  if (method === 'bridge.policy') return params.blocked === true ? 'off' : 'lower'
+  if (method === 'bridge.revoke' || (method === 'netEngine.remove' && params.direction !== 'out')) return 'remove'
+  return undefined
+}
+
 /**
  * The requests of the page: one at a time, its last failure in plain words, and everything read again after each.
- * `asking`: a change of a device's access that waits for what becomes of the threads it runs here (`RunningDialog`).
+ * `asking`: a change of a device that waits for what becomes of the threads it runs here (`RunningDialog`). It is asked
+ * again when another one runs by the time it is answered.
  */
 export function usePageRequests(
   reload: () => void,
@@ -30,22 +38,21 @@ export function usePageRequests(
       const send = (sent: Record<string, unknown>) =>
         window.mousse.platformRequest.request(method, sent)
       try {
-        if (method !== 'bridge.policy') return (await send(params)) ?? true
-        try {
-          return (await send({ ...params, running: 'ask' })) ?? true
-        } catch (cause) {
-          const work = runningWorkOf(cause)
-          if (!work) throw cause
-          const running = await new Promise<Parameters<RunningAsk['onChoose']>[0]>((onChoose) =>
-            setAsking({
-              name: names.current(String(params.node)),
-              work,
-              off: params.blocked === true,
-              onChoose
-            })
-          )
-          setAsking(undefined)
-          return running && ((await send({ ...params, running })) ?? true)
+        const change = asksAs(method, params)
+        if (!change) return (await send(params)) ?? true
+        for (let running: Running = 'ask'; ; ) {
+          try {
+            return (await send({ ...params, running })) ?? true
+          } catch (cause) {
+            const work = runningWorkOf(cause)
+            if (!work) throw cause
+            const then = await new Promise<Parameters<RunningAsk['onChoose']>[0]>((onChoose) =>
+              setAsking({ name: names.current(String(params.node)), work, change, onChoose })
+            )
+            setAsking(undefined)
+            if (!then) return undefined
+            running = { then, runs: work.runs }
+          }
         }
       } catch (cause) {
         const failure = cause as { code?: unknown; details?: unknown; message?: unknown }

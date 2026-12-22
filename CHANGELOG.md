@@ -11,7 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pairing a device again right after you removed it, or after a restart, no longer hangs or leaves only one of the two connected.
 - Adding a device is one page: the code to scan is already there, and a link, an address or an SSH name from the other computer goes in the same box.
 - Changing what a device may do here now applies at once, without the device dropping off and coming back.
-- If you lower a device's access or turn it off while its threads still run here, Mousse first asks whether to stop them or let them finish.
+- If you lower a device's access, turn it off or remove it while its threads still run here, Mousse asks before it changes anything.
 - What needs you in Devices, such as a device asking to connect or one to pair again, is listed at the top in plain words with its button.
 - Turn on Tailscale or a tunnel on two paired computers and they now use it by themselves. A device is no longer held to the way it was paired over, and nobody types an address.
 - When connecting to a device fails, Mousse now says what went wrong and what to do in plain words, never with an internal code.
@@ -50,7 +50,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When another computer removes this one, it now leaves your device list by itself, and pairing the two again right away always works.
 - Pairing by hand with a computer that Mousse ID already connected now finishes instead of waiting forever.
 - Computers signed in to the same Mousse ID now also connect straight over your own network, without turning anything on, so they keep working while Mousse's servers are away.
-- Signing out of Mousse ID on a device you had paired by hand no longer breaks that pairing, and signing in no longer asks about a computer you already paired.
+- Signing out of Mousse ID no longer breaks the pairing of a computer or phone you had paired by hand, and signing in no longer asks about a computer you already paired.
 - A pairing that expired, was declined or was given up now goes away by itself instead of staying half finished.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
 - A command line command whose output is closed early, for example piped into `head`, now stops quietly instead of showing an error window and staying open.

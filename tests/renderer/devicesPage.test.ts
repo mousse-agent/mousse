@@ -124,7 +124,7 @@ describe('Remove', () => {
     await click(button('Remove Studio…'))
     expect(d.called('netEngine.remove')).toEqual([])
     await click(button('Remove', part('Remove Studio')))
-    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1-old' }, { node: 'n1' }])
+    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', running: 'ask' }])
   })
 
   it('takes it off the owner’s other computers that have it, unless unticked', async () => {
@@ -140,8 +140,7 @@ describe('Remove', () => {
     expect(text(part('Remove Pixel'))).toContain('Also from Studio PC')
     expect(text(part('Remove Pixel'))).not.toContain('NAS')
     await click(button('Remove', part('Remove Pixel')))
-    expect(d.called('netEngine.removeEverywhere')).toEqual([{ node: 'n1', hosts: [{ host: 'h1', grant: 4 }] }])
-    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1' }])
+    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', hosts: [{ host: 'h1', grant: 4 }], running: 'ask' }])
 
     unmount()
     const e = daemon(status, plan(hosts))
@@ -149,8 +148,7 @@ describe('Remove', () => {
     await click(button('Remove Pixel…'))
     await click(part('Remove Pixel')!.querySelector<HTMLElement>('input[type="checkbox"]'))
     await click(button('Remove', part('Remove Pixel')))
-    expect(e.called('netEngine.removeEverywhere')).toEqual([])
-    expect(e.called('netEngine.remove')).toEqual([{ node: 'n1' }])
+    expect(e.called('netEngine.remove')).toEqual([{ node: 'n1', running: 'ask' }])
   })
 
   it('turning off one of two directions ends that one alone; turning off the only one is a Remove', async () => {
@@ -189,6 +187,25 @@ describe('the ways to a device', () => {
     await click(document.querySelector<HTMLElement>('[data-way="lan"] button'))
     expect(text()).toContain('finds Studio by itself')
     expect(button('Turn off')).toBeUndefined()
+  })
+
+  it('an address that went stale is changed in place, and one the device gives itself is not', async () => {
+    const old = 'tcp://203.0.113.7:47100'
+    const devices = [
+      device({ node: 'n1', route: 'lan', addresses: [old, 'tcp://100.101.7.2:47100'], reach: { addresses: ['tcp://100.101.7.2:47100'], off: [] } } as never)
+    ]
+    const d = daemon({ devices })
+    await page()
+    await click([...document.querySelectorAll<HTMLElement>('button')].find((item) => /more way/.test(item.textContent ?? '')))
+    await click(document.querySelector<HTMLElement>('[data-way="tailnet"] button'))
+    expect(button('Change address')).toBeUndefined()
+    await click(document.querySelector<HTMLElement>('[data-way="public"] button'))
+    await click(button('Change address'))
+    const input = document.querySelector<HTMLInputElement>('.dp-box input')!
+    expect(input.value).toBe('203.0.113.7:47100')
+    await type(input, '203.0.113.8')
+    await click(button('Save'))
+    expect(d.called('netEngine.address.add')).toEqual([{ node: 'n1', address: '203.0.113.8:47100', replaces: old }])
   })
 
   it('one of several is turned off for both directions at once, and can be turned on again', async () => {
@@ -387,20 +404,18 @@ describe('a device whose own side ended the pairing', () => {
 })
 
 describe('a device whose threads run here', () => {
-  const running = (work: { count: number; name?: string }) =>
-    daemon(
-      { devices: [device({ node: 'n1' })] },
-      {
-        'bridge.policy': ({ running }) => {
-          if (running === 'ask') throw Object.assign(new Error('Still running.'), { code: 'work_running', details: work })
-          return {}
-        }
-      }
-    )
-  const sent = (d: ReturnType<typeof daemon>) => d.called('bridge.policy').map((params) => params?.running)
+  /** The computer asks until it is answered about `work.runs`. */
+  const running = (work: { count: number; runs: string; name?: string }) => {
+    const answered = ({ running }: Record<string, unknown>) => {
+      if ((running as { runs?: string }).runs !== work.runs) throw Object.assign(new Error('Still running.'), { code: 'work_running', details: { ...work } })
+      return {}
+    }
+    return daemon({ devices: [device({ node: 'n1' })] }, { 'bridge.policy': answered, 'netEngine.remove': answered })
+  }
+  const sent = (d: ReturnType<typeof daemon>) => d.called('bridge.policy').map((params) => (params?.running as { then?: string }).then ?? params?.running)
 
   it('lowering it asks what becomes of them; Cancel changes nothing, and each answer is sent as picked', async () => {
-    const d = running({ count: 1, name: 'Fix the login' })
+    const d = running({ count: 1, runs: 'a', name: 'Fix the login' })
     await page()
     await choose('Access', 'View and chat')
     expect(text()).toContain('“Fix the login” from Studio is still running with the access it had.')
@@ -412,18 +427,47 @@ describe('a device whose threads run here', () => {
     await choose('Access', 'View and chat')
     await click(button('Stop it'))
     expect(sent(d)).toEqual(['ask', 'ask', 'finish', 'ask', 'stop'])
-    expect(d.called('bridge.policy').at(-1)).toEqual({ node: 'n1', ...given('view'), running: 'stop' })
+    expect(d.called('bridge.policy').at(-1)).toEqual({ node: 'n1', ...given('view'), running: { then: 'stop', runs: 'a' } })
     expect(document.querySelector('[role="alert"]')).toBeNull()
   })
 
+  it('asks again, about them all, when another thread began meanwhile', async () => {
+    const work = { count: 1, runs: 'a', name: 'Fix the login' } as { count: number; runs: string; name?: string }
+    const d = running(work)
+    await page()
+    await choose('Access', 'View and chat')
+    Object.assign(work, { count: 2, runs: 'a b', name: undefined })
+    await click(button('Stop it'))
+    expect(text()).toContain('2 threads from Studio are still running with the access it had.')
+    await click(button('Let them finish'))
+    expect(d.called('bridge.policy').map((params) => params?.running)).toEqual(['ask', { then: 'stop', runs: 'a' }, { then: 'finish', runs: 'a b' }])
+    expect(text()).not.toContain('still running')
+  })
+
+  it('removing it asks what becomes of them, and Cancel keeps it', async () => {
+    const d = running({ count: 1, runs: 'a', name: 'Fix the login' })
+    await page()
+    const remove = async () => {
+      await click(button('Remove Studio…'))
+      await click(button('Remove', part('Remove Studio')))
+    }
+    await remove()
+    expect(text()).toContain('“Fix the login” from Studio is still running. Stop it, or remove Studio and let it finish?')
+    await click(button('Cancel'))
+    expect(text()).not.toContain('Studio is removed')
+    await remove()
+    await click(button('Stop it and remove'))
+    expect(d.called('netEngine.remove').map((params) => params?.running)).toEqual(['ask', 'ask', { then: 'stop', runs: 'a' }])
+  })
+
   it('turning it off says that stops them, and has no way to let them finish', async () => {
-    const d = running({ count: 3 })
+    const d = running({ count: 3, runs: 'a b c' })
     await page()
     await click(part('Studio can use this computer'))
     expect(text()).toContain('3 threads from Studio are still running. Turning Studio off stops them.')
     expect(button('Let them finish')).toBeUndefined()
     await click(button('Stop them and turn off'))
-    expect(d.called('bridge.policy').at(-1)).toEqual({ node: 'n1', blocked: true, running: 'stop' })
+    expect(d.called('bridge.policy').at(-1)).toEqual({ node: 'n1', blocked: true, running: { then: 'stop', runs: 'a b c' } })
   })
 })
 

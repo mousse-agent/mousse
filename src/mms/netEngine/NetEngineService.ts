@@ -132,7 +132,7 @@ import {
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { automatic, loopbackClass, ownerRoutes, readJoinHints } from './routes'
-import { DeviceRegistry, accountReservation, directionOf, isServingState, type EnginePeerRow } from './store'
+import { ACCOUNT_PHONE, DeviceRegistry, accountReservation, directionOf, isServingState, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
 import { SshAdd } from './ssh/add'
@@ -610,7 +610,7 @@ export class NetEngineService implements EngineDirectoryPort {
       if (!on && started) {
         for (const row of started.peers.all()) {
           if (!isServingState(row.state)) continue
-          if (row.accountGrant) started.pairing.accountLeft(row)
+          if (row.accountGrant && row.accountGrant !== ACCOUNT_PHONE) started.pairing.accountLeft(row)
           if (!row.computerBinding) continue
           this.teardown(row.localId)
           started.peers.prune(row.localId)
@@ -1345,7 +1345,10 @@ export class NetEngineService implements EngineDirectoryPort {
   private relayTrusted(identity: string, route: PeerRelayView['routes'][number]): RelayTrust | undefined {
     return relayTrust(this.relayView ?? undefined, identity, route, {
       dismissed: this.dismissed(),
-      fromAccount: (endpoint) => this.started?.peers.byEndpoint(endpoint)?.source === 'account'
+      fromAccount: (endpoint) => {
+        const row = this.started?.peers.byEndpoint(endpoint)
+        return row?.source === 'account' || !!row?.accountGrant
+      }
     })
   }
 
@@ -2036,9 +2039,10 @@ export class NetEngineService implements EngineDirectoryPort {
    * Add address on a device's row: the other computer is dialled at `address` too, beside what the local network
    * finds. Every owner kind of §1.3 but `ssh` (Add over SSH sets that up): `host:port` or `tcp://` (LAN, tailnet,
    * internet or a name), a tunnel's `https://` or `wss://` URL, or a tunnel client's loopback `ws://`. The owner's
-   * entry is its approval. A 1.0 helper takes private-range addresses only (1a §5.3).
+   * entry is its approval. A 1.0 helper takes private-range addresses only (1a §5.3). `replaces`: one of its addresses
+   * that this takes the place of; it goes once the new one is there.
    */
-  async addAddress(node: NodeId, address: string): Promise<void> {
+  async addAddress(node: NodeId, address: string, replaces?: string): Promise<void> {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
@@ -2053,16 +2057,25 @@ export class NetEngineService implements EngineDirectoryPort {
           : 'Use an address and port, like 192.168.1.20:47100, or a tunnel URL.',
         { details: { reason: 'bad_address' } }
       )
-    this.deviceWays.refuseOff(row, route)
-    const addresses = storedRoutes([...(row.addresses ?? []).filter((known) => storedRoute(known) !== route), route])
-    await this.setAddresses(row, addresses)
+    await this.deviceWays.turn(node, async () => {
+      const now = started.peers.serving(node)
+      if (!now) throw new NetError('bad_request', 'Unknown device.')
+      this.deviceWays.refuseOff(now, route)
+      await this.setAddresses(now, storedRoutes([...(now.addresses ?? []).filter((known) => storedRoute(known) !== route), route]))
+      started.peers.update(node, { typed: [...(now.typed ?? []).filter((known) => known !== route), route] })
+      if (replaces && storedRoute(replaces) !== route) await this.removeRouteNow(node, replaces)
+    })
   }
 
   /**
    * Remove on one of a device's routes (an address, a pairing's route, a relay, Direct QUIC): the helper leaves a
    * tombstone (`peer.route.remove`), so no manifest, pairing, learned address or restart brings it back.
    */
-  async removeRoute(node: NodeId, destination: string): Promise<void> {
+  removeRoute(node: NodeId, destination: string): Promise<void> {
+    return this.deviceWays.turn(node, () => this.removeRouteNow(node, destination))
+  }
+
+  private async removeRouteNow(node: NodeId, destination: string): Promise<void> {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
@@ -2103,6 +2116,8 @@ export class NetEngineService implements EngineDirectoryPort {
         current.localId,
         (current.addresses ?? []).filter((known) => storedRoute(known) !== storedRoute(target))
       )
+    if (current.typed?.some((known) => storedRoute(known) === storedRoute(target)))
+      started.peers.update(current.localId, { typed: current.typed.filter((known) => storedRoute(known) !== storedRoute(target)) })
     // A pairing's own route that was removed is no longer one of its approved routes either.
     if ((current.approved ?? []).includes(target))
       started.peers.update(current.localId, {
@@ -2117,7 +2132,11 @@ export class NetEngineService implements EngineDirectoryPort {
    * Use on "Addresses <B> offered" (§1.3): the routes the other computer offered in pairback become owner
    * addresses, approved by this tap, and are dialled from now on.
    */
-  async useOffered(node: NodeId): Promise<void> {
+  useOffered(node: NodeId): Promise<void> {
+    return this.deviceWays.turn(node, () => this.useOfferedNow(node))
+  }
+
+  private async useOfferedNow(node: NodeId): Promise<void> {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
@@ -3039,7 +3058,7 @@ export class NetEngineService implements EngineDirectoryPort {
       reset: (identity) => {
         peers.dropAccountReservation(accountReservation(identity))
         const row = peers.byEndpoint(identity)
-        if (row?.source === 'account') {
+        if (row && (row.source === 'account' || row.accountGrant === ACCOUNT_PHONE)) {
           this.teardown(row.localId)
           peers.prune(row.localId)
         }
@@ -3442,20 +3461,25 @@ export class NetEngineService implements EngineDirectoryPort {
    * call, so a change applies at once and nothing of the connection is touched. A block alone also ends what this
    * computer runs for the device now. It saves the block alone: while it stands the level is the narrowest
    * (`levelNow`), and its end gives back every setting as it was. `check` runs right before the save and throws to
-   * refuse it. `fromComputer`: another computer asked for the change, not this one's own window or command line.
+   * refuse it. `fromComputer`: another computer asked for the change, not this one's own window or command line. `also`:
+   * the device's other pairings, which take the change in the same write.
    */
-  async setPolicy(node: NodeId, change: NodePolicyChange, { check, fromComputer }: { check?: () => void; fromComputer?: boolean } = {}): Promise<{ policy: BridgeNodePolicy }> {
+  async setPolicy(node: NodeId, change: NodePolicyChange, { check, fromComputer, also = [] }: { check?: () => void; fromComputer?: boolean; also?: readonly NodeId[] } = {}): Promise<{ policy: BridgeNodePolicy }> {
     const started = this.require()
-    const row = started.peers.serving(node)
-    if (!row) throw new NetError('bad_request', 'Unknown device.')
-    // Only the local Devices window may grant privileges to an automatically linked computer.
-    if (fromComputer && row.computerBinding) throw new NetError('forbidden')
-    this.refuseCutOff(node)
+    const { policy, db } = started.rt
+    const nodes = [node, ...also]
+    for (const each of nodes) {
+      const row = started.peers.serving(each)
+      if (!row) throw new NetError('bad_request', 'Unknown device.')
+      // Only the local Devices window may grant privileges to an automatically linked computer.
+      if (fromComputer && row.computerBinding) throw new NetError('forbidden')
+      this.refuseCutOff(each)
+    }
     check?.()
-    const blocking = change.blocked === true && !started.rt.policy.isBlocked(node)
-    const saved = started.rt.policy.set(node, change)
-    if (blocking) this.stopServing(node)
-    return { policy: policyView(saved) }
+    const blocking = change.blocked === true ? nodes.filter((each) => !policy.isBlocked(each)) : []
+    const [saved] = db.transaction(() => nodes.map((each) => policy.set(each, change)))
+    for (const each of blocking) this.stopServing(each)
+    return { policy: policyView(saved!) }
   }
 
   /** Saves a pairing (the end of the ceremony in later slices; tests pair directly). */

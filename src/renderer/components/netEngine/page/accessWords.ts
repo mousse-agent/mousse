@@ -1,5 +1,5 @@
 import { ACCESS_PRESETS, accessPreset, accessPresetOf, type AccessPresetFields, type AccessPresetId } from '../../../../shared/net/accessPresets'
-import type { BridgeNodePolicy } from '../../../../shared/net/local'
+import type { BridgeAccessThere, BridgeNodePolicy } from '../../../../shared/net/local'
 import type { SelectOption } from '../../ui/Select'
 
 export type AccessChoice = AccessPresetId | 'custom'
@@ -22,6 +22,16 @@ export const accessName = (choice: AccessChoice): string => (choice === 'custom'
 export function accessChoice(policy: BridgeNodePolicy, phone: boolean): AccessChoice {
   const nearest = policy.work === false ? 'view' : policy.maxPermissionMode === 'full' ? 'full' : 'work'
   return phone ? nearest : (accessPresetOf(policy) ?? nearest)
+}
+
+/** What this computer may do there, in the same words as the left card; undefined until the device said so. */
+export function accessThereWords(there: BridgeAccessThere | undefined): string | undefined {
+  if (there?.state !== 'known') return undefined
+  const { access } = there
+  if (!access.threads) return 'Nothing'
+  // What its owner's own card says. It may let no other computer work there at all, whatever this one's limits are.
+  const choice = accessPresetOf(access) ?? 'custom'
+  return accessName(choice === 'custom' && !access.work && !access.terminal && !access.editor ? 'view' : choice)
 }
 
 /** The change picking `choice` makes: every field of the preset. Which bots the device can use has its own row and stays. */

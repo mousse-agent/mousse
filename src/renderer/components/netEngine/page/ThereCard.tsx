@@ -1,9 +1,8 @@
 import type { ReactNode } from 'react'
-import type { BridgeAccessThere } from '../../../../shared/net/local'
 import { ArrowRight, ArrowUp, Info, Trash2 } from '../../../lib/icons'
 import { useBotsStore } from '../../../stores/botsStore'
 import { Switch } from '../../settings/SettingsRow'
-import { accessName, type AccessChoice } from './accessWords'
+import { accessThereWords } from './accessWords'
 import type { DeviceAsk } from './asks'
 import type { DeviceView } from './deviceView'
 import type { PanelId } from './HereCard'
@@ -11,15 +10,6 @@ import { DeviceIcon, MousseMark } from './marks'
 import { usePage } from './pageApi'
 import { CardHead, IconButton, Line, TextButton } from './parts'
 import { offThere, useAccessThere } from './useAccessThere'
-
-/** What this computer may do there, in the same words as the left card; undefined until the device said so. */
-export function accessThereWords(there: BridgeAccessThere | undefined): string | undefined {
-  if (there?.state !== 'known') return undefined
-  const { access } = there
-  if (!access.threads) return 'Nothing'
-  const choice: AccessChoice = !access.work ? 'view' : access.terminal && access.editor ? 'full' : access.terminal || access.editor ? 'custom' : 'work'
-  return accessName(choice)
-}
 
 /** The right card: the device, and what this computer can do on it. The device decides that, so nothing here edits it. */
 export function ThereCard({

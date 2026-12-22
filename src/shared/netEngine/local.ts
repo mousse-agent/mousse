@@ -28,7 +28,6 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.plus.pictures',
   'netEngine.plus.setPicture',
   'netEngine.removeEverywhere.plan',
-  'netEngine.removeEverywhere',
   'netEngine.removeEverywhere.answer',
   'netEngine.loginStart',
   // "Work on threads", the safety switch, while v1 networking is off (its Devices group has it otherwise)

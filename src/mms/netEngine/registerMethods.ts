@@ -1,3 +1,4 @@
+import { isRunning } from '../../shared/bridge/workRunning'
 import { AppError } from '../../shared/errors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import { isId, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
@@ -13,6 +14,7 @@ import {
   NET_ENGINE_WAYS,
   type NetEngineLocalMethod
 } from '../../shared/netEngine/local'
+import type { DeviceRemoval } from '../bridge/routed/deviceRuns'
 import { DomainRpcError, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { NetEngineService } from './NetEngineService'
 import { isPlusPictureId } from './plus'
@@ -32,7 +34,6 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.remove': ['node'],
   'netEngine.address.add': ['node', 'address'],
   'netEngine.removeEverywhere.plan': ['node'],
-  'netEngine.removeEverywhere': ['node'],
   'netEngine.removeEverywhere.answer': ['identity', 'host'],
   'netEngine.route.remove': ['node', 'destination'],
   'netEngine.way.set': ['node'],
@@ -124,7 +125,9 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} needs yes`)
   if (method === 'netEngine.removeEverywhere.answer' && !Number.isSafeInteger(fields.grant))
     throw new DomainRpcError('bad_request', `${method} needs grant`)
-  if (method === 'netEngine.removeEverywhere') {
+  if (method === 'netEngine.remove' && fields.running !== undefined && !isRunning(fields.running))
+    throw new DomainRpcError('bad_request', `${method} takes running as ask, or the answer to it`)
+  if (method === 'netEngine.remove' && fields.hosts !== undefined) {
     const hosts = fields.hosts
     const ok =
       Array.isArray(hosts) &&
@@ -136,7 +139,7 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
           typeof (h as Record<string, unknown>).host === 'string' &&
           Number.isSafeInteger((h as Record<string, unknown>).grant)
       )
-    if (!ok) throw new DomainRpcError('bad_request', `${method} needs hosts [{host, grant}]`)
+    if (!ok) throw new DomainRpcError('bad_request', `${method} takes hosts [{host, grant}]`)
   }
   if (method === 'netEngine.enable' && fields.leaveBridge !== undefined && typeof fields.leaveBridge !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} takes leaveBridge as true or false`)
@@ -245,7 +248,9 @@ function sshProfileChoice(
  */
 export function registerNetEngineMethods(
   registry: DomainHandlerRegistry,
-  forProfile: (id: string) => NetEngineService | Promise<NetEngineService>
+  forProfile: (id: string) => NetEngineService | Promise<NetEngineService>,
+  /** Carries out a removal the way the person answered about the threads the device runs here (`removeDevice`). */
+  removal: (id: string, removal: DeviceRemoval) => Promise<void> = (_id, { remove }) => remove().then(() => undefined)
 ): void {
   for (const method of NET_ENGINE_LOCAL_METHODS)
     registry.register({
@@ -340,12 +345,26 @@ export function registerNetEngineMethods(
               await engine.retry(p.node)
               return engine.status()
             case 'netEngine.remove':
-              if (p.direction === 'in' || p.direction === 'out')
-                await engine.pairing().removeDirection(p.node, p.direction)
-              else await engine.removeDevice(p.node)
+              // This computer uses it no more: what the device runs here is not touched.
+              if (p.direction === 'out') await engine.pairing().removeDirection(p.node, 'out')
+              else
+                await removal(binding!.profileId, {
+                  node: p.node,
+                  running: p.running,
+                  remove: async () => {
+                    // "Also from": taken off the owner's other computers first, while its id is still known here.
+                    if (p.hosts) {
+                      const { identity, name } = engine.device(p.node)
+                      await engine.plus.removeEverywhere(identity, name, p.hosts)
+                    }
+                    if (p.direction === 'in') await engine.pairing().removeDirection(p.node, 'in')
+                    else await engine.removeDevice(p.node)
+                  }
+                })
               return engine.status()
             case 'netEngine.address.add':
-              await engine.addAddress(p.node, p.address)
+              if (p.replaces !== undefined && typeof p.replaces !== 'string') throw new NetError('bad_request', 'replaces must be an address.')
+              await engine.addAddress(p.node, p.address, p.replaces)
               return engine.status()
             case 'netEngine.plus.signIn':
               return await engine.plus.signIn()
@@ -369,11 +388,6 @@ export function registerNetEngineMethods(
             case 'netEngine.removeEverywhere.plan': {
               const { identity } = engine.device(p.node)
               return { hosts: await engine.plus.plan(identity) }
-            }
-            case 'netEngine.removeEverywhere': {
-              const { identity, name } = engine.device(p.node)
-              await engine.plus.removeEverywhere(identity, name, p.hosts)
-              return engine.status()
             }
             case 'netEngine.removeEverywhere.answer':
               await engine.plus.answer(p.identity, p.host, p.grant, p.yes)

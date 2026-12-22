@@ -100,7 +100,7 @@ const RANK: Readonly<Record<LinkKind, number>> = Object.freeze({
 /** One device: the pairing its page shows, and any other pairing with the same device. */
 export interface DeviceLink<T> {
   device: T
-  /** Other pairings with the same device, which Remove takes too. */
+  /** Other pairings with the same device: a change of its access and Remove take them too. */
   others: T[]
 }
 

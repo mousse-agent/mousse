@@ -141,11 +141,11 @@ describe('Settings → Devices of another computer', () => {
     expect(pendingWrite?.params).toMatchObject({ device: 'nod_pc', confirmed: true, change: accessPreset('work').fields })
 
     // Its threads still run there: that is asked next, and the answer goes with the yes already given.
-    await act(async () => pendingWrite!.reject(Object.assign(new Error('running'), { code: 'work_running', details: { count: 2 } })))
+    await act(async () => pendingWrite!.reject(Object.assign(new Error('running'), { code: 'work_running', details: { count: 2, runs: 'a b' } })))
     await flush()
     expect(document.body.textContent).toContain('PC is working on Mac mini')
     expect(document.body.textContent).toContain('2 threads from PC are still running with the access it had.')
     await click(button('Let them finish'))
-    expect(pendingWrite?.params).toMatchObject({ device: 'nod_pc', confirmed: true, running: 'finish', change: accessPreset('work').fields })
+    expect(pendingWrite?.params).toMatchObject({ device: 'nod_pc', confirmed: true, running: { then: 'finish', runs: 'a b' }, change: accessPreset('work').fields })
   })
 })

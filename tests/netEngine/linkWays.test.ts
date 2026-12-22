@@ -294,6 +294,63 @@ describe('one way to a device', () => {
     await holds('tcp://93.184.216.35:47100', next)
   }, 60_000)
 
+  it('keeps an address the owner typed, also once the device said it and says it no more', async () => {
+    const b = await computer(fabric, 'typed-b'),
+      a = await computer(fabric, 'typed-a')
+    reachable(b)
+    const { ownerOnCaller: bOnA } = await fabric.pair(b, a)
+    await add(a, bOnA, TAILNET)
+    const says = async (...addresses: string[]) => {
+      reachable(b, addresses[0])
+      await fabric.restartEngine(a)
+      await eventually(() => expect(device(a, bOnA)?.reach?.addresses).toEqual(addresses))
+    }
+    await says(TAILNET)
+    // Turned off and on meanwhile, it is still the owner's.
+    await way(a, bOnA, 'tailnet', false)
+    await way(a, bOnA, 'tailnet', true)
+    await says()
+    expect(device(a, bOnA)?.addresses).toEqual([TAILNET])
+    expect(routes(a, b).owner).toEqual([TAILNET])
+    // Removed by its owner it is gone for good: said again and taken back, it is not kept.
+    await a.dispatch('netEngine.route.remove', { node: bOnA, destination: TAILNET }, true)
+    expect(device(a, bOnA)?.addresses).toBeUndefined()
+    fabric.network.knownFor(a.endpoint, b.endpoint).removed.clear()
+    await says(TAILNET)
+    await says()
+    expect(device(a, bOnA)?.addresses).toBeUndefined()
+  }, 60_000)
+
+  it('puts a new address in the place of an old one, or keeps the old one when it can’t', async () => {
+    const { a, b, bOnA } = await pair('moved')
+    const next = 'tcp://93.184.216.36:47100'
+    const change = (address: string, replaces: string) => a.dispatch('netEngine.address.add', { node: bOnA, address, replaces }, true)
+    await add(a, bOnA, 'tcp://93.184.216.35:47100')
+    await expect(change('nowhere', 'tcp://93.184.216.35:47100')).rejects.toMatchObject({ details: { reason: 'bad_address' } })
+    expect(routes(a, b).owner).toEqual(['tcp://93.184.216.35:47100'])
+    await change(next, 'tcp://93.184.216.35:47100')
+    expect(routes(a, b).owner).toEqual([next])
+    expect(device(a, bOnA)?.addresses).toEqual([next])
+    // The same one again is no change.
+    await change(next, next)
+    expect(device(a, bOnA)?.addresses).toEqual([next])
+  }, 60_000)
+
+  it('takes no address of a way that is being turned off', async () => {
+    const { a, b, bOnA } = await pair('meanwhile')
+    await add(a, bOnA, TAILNET)
+    const release = a.fake!.hold('approvals.list')
+    const off = way(a, bOnA, 'tailnet', false)
+    await eventually(() => expect(a.fake!.held('approvals.list')).toBe(1))
+    const added = add(a, bOnA, 'tcp://100.101.7.12:47100').catch((error: unknown) => error)
+    await sleep(100)
+    release()
+    await off
+    expect(await added).toMatchObject({ details: { reason: 'way_off' } })
+    expect(routes(a, b).owner).toEqual([])
+    expect(device(a, bOnA)?.addresses).toBeUndefined()
+  }, 60_000)
+
   it('drops a way at once on the other computer too, and brings it back there', async () => {
     const b = await computer(fabric, 'told-b'),
       a = await computer(fabric, 'told-a')

@@ -495,22 +495,26 @@ export class SshAdd {
     if (peers.get(row.localId)?.state !== 'ssh_requested') throw removedHere()
     if (peers.inState('removing').some((other) => other.endpoint === identity))
       throw new NetError('conflict', 'It is still being removed. Try again.', { details: { reason: 'busy' } })
-    const known = peers.byEndpoint(identity)
     const helper = this.helper()
-    // The Mousse ID account keeps the peer record of a computer it lists.
-    if (!known?.computerBinding) await helper.request('peer.add', { identity, name: known?.name ?? name, routes: [] })
-    await helper.request('peer.addresses.set', {
-      identity,
-      routes: [
-        ...(known?.addresses ?? row.addresses ?? []),
-        { route_id: journal.routeId, selector: journal.selector, shell: journal.shell }
-      ]
-    })
-    if (peers.get(row.localId)?.state !== 'ssh_requested') {
-      // Removed meanwhile: B's pin and route go again, unless another live row still uses them.
-      if (!peers.byEndpoint(identity)) await helper.request('peer.forget', { identity }).catch(() => undefined)
-      throw removedHere()
-    }
+    let known: EnginePeerRow | undefined
+    do {
+      known = peers.byEndpoint(identity)
+      // The Mousse ID account keeps the peer record of a computer it lists.
+      if (!known?.computerBinding) await helper.request('peer.add', { identity, name: known?.name ?? name, routes: [] })
+      await helper.request('peer.addresses.set', {
+        identity,
+        routes: [
+          ...(known?.addresses ?? row.addresses ?? []),
+          { route_id: journal.routeId, selector: journal.selector, shell: journal.shell }
+        ]
+      })
+      if (peers.get(row.localId)?.state !== 'ssh_requested') {
+        // Removed meanwhile: B's pin and route go again, unless another live row still uses them.
+        if (!peers.byEndpoint(identity)) await helper.request('peer.forget', { identity }).catch(() => undefined)
+        throw removedHere()
+      }
+      // It was paired another way, or removed, while the helper answered: this is an add to that pairing, or a new one.
+    } while (peers.byEndpoint(identity)?.localId !== known?.localId)
     const now = known && peers.serving(known.localId)
     const saved = now
       ? peers.absorb([row.localId], now.localId, joinedOverSsh(now, journal))!

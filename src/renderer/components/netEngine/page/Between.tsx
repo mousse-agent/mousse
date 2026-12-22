@@ -84,6 +84,7 @@ export function runFix(page: ReturnType<typeof usePage>, view: DeviceView): void
 function Way({ way, view, open, onToggle }: { way: PairWay; view: DeviceView; open: boolean; onToggle: () => void }) {
   const page = usePage()
   const [sure, setSure] = useState(false)
+  const [changing, setChanging] = useState(false)
   const node = view.node
   const live = way.state === 'live'
   const last = usableWays(view.ways).length === 1 && way.state !== 'failed'
@@ -113,6 +114,7 @@ function Way({ way, view, open, onToggle }: { way: PairWay; view: DeviceView; op
         title={`${way.name}: ${WAY_STATE[way.state]}`}
         onClick={() => {
           setSure(false)
+          setChanging(false)
           onToggle()
         }}
       >
@@ -124,7 +126,19 @@ function Way({ way, view, open, onToggle }: { way: PairWay; view: DeviceView; op
           </span>
         </span>
       </button>
-      {open && (
+      {open && changing && way.own && (
+        <AddressForm
+          way={way.way}
+          view={view}
+          now={{ text: way.address!, route: way.own }}
+          onDone={() => {
+            setChanging(false)
+            onToggle()
+          }}
+          onBack={() => setChanging(false)}
+        />
+      )}
+      {open && !(changing && way.own) && (
         <div className="dp-box">
           {about && <p className={sure && last ? undefined : 'dp-muted'}>{about}</p>}
           <div className="dp-actions">
@@ -141,6 +155,11 @@ function Way({ way, view, open, onToggle }: { way: PairWay; view: DeviceView; op
             {way.address && (
               <button type="button" className="settings-btn" onClick={() => void navigator.clipboard.writeText(way.address!)}>
                 Copy
+              </button>
+            )}
+            {way.own && (
+              <button type="button" className="settings-btn" disabled={page.busy} onClick={() => setChanging(true)}>
+                Change address
               </button>
             )}
             {way.state === 'failed' && (
@@ -172,17 +191,76 @@ const WAY_STATE: Readonly<Record<PairWay['state'], string>> = {
   failed: 'not working'
 }
 
-type Adding = { step: 'list' } | { step: 'form'; way: DeviceWay; why?: string }
+/** Asks for the address of a way and saves it, in place of `now` when it has one; says here why it can't. */
+function AddressForm({
+  way,
+  view,
+  now,
+  onDone,
+  onBack
+}: {
+  way: DeviceWay
+  view: DeviceView
+  now?: { text: string; route: string }
+  onDone: () => void
+  onBack: () => void
+}) {
+  const page = usePage()
+  const [address, setAddress] = useState(now?.text ?? '')
+  const [saving, setSaving] = useState(false)
+  const [why, setWhy] = useState<string>()
+  const form = FORM[way]!
+  const text = address.trim()
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!text) return
+    setSaving(true)
+    const params = { node: view.node, address: withPort(text, view.engine!), ...(now ? { replaces: now.route } : {}) }
+    const failed = await page.attempt({ method: 'netEngine.address.add', params })
+    setSaving(false)
+    if (failed === undefined) onDone()
+    else setWhy(failed)
+  }
+  return (
+    <form className="dp-box" onSubmit={(event) => void submit(event)}>
+      <label>
+        <span className="dp-muted">{form.ask}</span>
+        <input
+          className="settings-input"
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          value={address}
+          placeholder={form.placeholder}
+          disabled={saving}
+          onChange={(event) => setAddress(event.target.value)}
+        />
+      </label>
+      {why && (
+        <p role="alert" className="dp-warn">
+          {why}
+        </p>
+      )}
+      <div className="dp-actions">
+        <button type="button" className="settings-btn" disabled={saving} onClick={onBack}>
+          Back
+        </button>
+        <button type="submit" className="settings-btn ui-btn-primary" disabled={saving || !text || text === now?.text}>
+          {saving ? 'Saving…' : now ? 'Save' : 'Add'}
+        </button>
+      </div>
+    </form>
+  )
+}
+
+type Adding = { step: 'list' } | { step: 'form'; way: DeviceWay }
 
 /** Add a way: what can be added now first, what each one needs, and why some can't. */
 function AddWay({ view }: { view: DeviceView }) {
   const page = usePage()
   // Nothing connects with every way off: the list to turn one on is the whole point then.
   const [adding, setAdding] = useState<Adding | undefined>(view.state?.kind === 'no_way' ? { step: 'list' } : undefined)
-  const [address, setAddress] = useState('')
-  const [saving, setSaving] = useState(false)
-  const device = view.engine!
-  const items = waysToAdd(device, page.status)
+  const items = waysToAdd(view.engine!, page.status)
   if (!items.length && !adding) return null
   if (!adding)
     return (
@@ -190,10 +268,7 @@ function AddWay({ view }: { view: DeviceView }) {
         <Plus size={14} aria-hidden="true" /> Add a way
       </button>
     )
-  const close = () => {
-    setAdding(undefined)
-    setAddress('')
-  }
+  const close = () => setAdding(undefined)
 
   if (adding.step === 'list') {
     const pick = (item: WayToAdd) => {
@@ -234,7 +309,7 @@ function AddWay({ view }: { view: DeviceView }) {
     )
   }
 
-  if (adding.step === 'form' && adding.way === 'ssh')
+  if (adding.way === 'ssh')
     return (
       <div className="dp-box">
         <SshAddSteps
@@ -249,46 +324,5 @@ function AddWay({ view }: { view: DeviceView }) {
       </div>
     )
 
-  const save = async (text: string) => {
-    setSaving(true)
-    const why = await page.attempt({ method: 'netEngine.address.add', params: { node: view.node, address: text } })
-    setSaving(false)
-    if (why === undefined) close()
-    else setAdding({ step: 'form', way: adding.way, why })
-  }
-  const form = FORM[adding.way]!
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    if (address.trim()) void save(withPort(address.trim(), device))
-  }
-  return (
-    <form className="dp-box" onSubmit={submit}>
-      <label>
-        <span className="dp-muted">{form.ask}</span>
-        <input
-          className="settings-input"
-          autoFocus
-          autoComplete="off"
-          spellCheck={false}
-          value={address}
-          placeholder={form.placeholder}
-          disabled={saving}
-          onChange={(event) => setAddress(event.target.value)}
-        />
-      </label>
-      {adding.why && (
-        <p role="alert" className="dp-warn">
-          {adding.why}
-        </p>
-      )}
-      <div className="dp-actions">
-        <button type="button" className="settings-btn" disabled={saving} onClick={() => setAdding({ step: 'list' })}>
-          Back
-        </button>
-        <button type="submit" className="settings-btn ui-btn-primary" disabled={saving || !address.trim()}>
-          {saving ? 'Adding…' : 'Add'}
-        </button>
-      </div>
-    </form>
-  )
+  return <AddressForm way={adding.way} view={view} onDone={close} onBack={() => setAdding({ step: 'list' })} />
 }

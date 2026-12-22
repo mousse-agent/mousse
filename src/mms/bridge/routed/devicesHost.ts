@@ -19,12 +19,12 @@ import {
   type RemoteDevicesReceipt,
   type RemoteDevicesView
 } from '../../../shared/bridge/remoteDevices'
-import { isRunningChoice, type RunningChoice } from '../../../shared/bridge/workRunning'
+import { isRunning, letsFinish, type Running } from '../../../shared/bridge/workRunning'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { NodePolicy, NodePolicyChange, SqliteNodePolicy } from '../../net/store/nodePolicy'
 import type { PeerRow } from '../peers'
-import { setDevicePolicy } from './deviceRuns'
+import { removeDevice, setDevicePolicy } from './deviceRuns'
 import { withRealName } from '../deviceNicknames'
 
 /** What the host reads and changes: the same owner functions this computer's own Devices page calls. */
@@ -42,11 +42,14 @@ export interface DevicesHostPorts {
   /**
    * `bridge.policy` for one device. `check` runs in the owner operation itself, after any wait for the helper or for
    * an earlier change, right before the save: throwing refuses the change there. `running`: what becomes of the turns
-   * the device runs here (`RunningChoice`).
+   * the device runs here (`Running`).
    */
-  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, running?: RunningChoice): Promise<unknown>
-  /** Removes the device (the whole pairing). `finished: false`: the removal started and is not done yet. */
-  remove(device: NodeId): Promise<{ finished: boolean }>
+  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, running?: Running): Promise<unknown>
+  /**
+   * Removes the device (the whole pairing); `running` as above. `finished: false`: the removal started and is not done
+   * yet.
+   */
+  remove(device: NodeId, running?: Running): Promise<{ finished: boolean }>
   setWorkOnThreads(on: boolean): void
   /** Tells this computer's own windows a change from another computer was applied, so its Devices page reads again. */
   changed(): void
@@ -218,7 +221,7 @@ export class DevicesHost {
     if (!row) throw refused('not_found', 'That device is no longer on this computer.')
     const device = row.device as NodeId
     if (operation.kind === 'remove') {
-      const { finished } = await this.ports.remove(device).catch((error) => { throw asRefusal(error) })
+      const { finished } = await this.ports.remove(device, running).catch((error) => { throw asRefusal(error) })
       this.ports.changed()
       if (finished) return { applied: true, removed: true, ...cut }
       return { applied: false, removing: true, device: { ...row, removing: true }, ...cut }
@@ -268,10 +271,10 @@ function parseOperation(method: string, params: Record<string, unknown>): Remote
 }
 
 /** What a write says becomes of the device's turns here. A block stops them, so it can't let them finish. */
-function runningOf({ running }: Record<string, unknown>, operation: RemoteDevicesOperation): RunningChoice | undefined {
+function runningOf({ running }: Record<string, unknown>, operation: RemoteDevicesOperation): Running | undefined {
   if (running === undefined) return undefined
   const blocks = operation.kind === 'block' && operation.blocked
-  if (!isRunningChoice(running) || (running === 'finish' && blocks)) throw refused('bad_request', 'running is not valid.')
+  if (!isRunning(running) || (letsFinish(running) && blocks)) throw refused('bad_request', 'running is not valid.')
   return running
 }
 
@@ -317,13 +320,9 @@ export function devicesHostPorts(
       }
     },
     setPolicy: (device, change, check, running) => setDevicePolicy(services, { node: device, change, running, fromComputer: { check } }),
-    remove: async (device) => {
-      if (!services.netEngine.isEngine(device)) {
-        await services.net.request('bridge.revoke', { node: device })
-        return { finished: true }
-      }
+    remove: async (device, running) => {
       try {
-        await services.netEngine.pairing().remove(device)
+        await removeDevice(services, { node: device, running, fromComputer: true, remove: () => services.netEngine.removeDevice(device) })
         return { finished: true }
       } catch (error) {
         // Started, then stopped (the helper is away): the row stays `removing` and Remove again finishes it.

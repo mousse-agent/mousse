@@ -30,6 +30,7 @@ import { grantRole } from './roles'
 import type { EngineSessions } from './sessions'
 import type { EngineConnection } from './session/transport'
 import {
+  ACCOUNT_PHONE,
   accountReservation,
   computerReservation,
   directionOf,
@@ -2005,7 +2006,7 @@ export class EnginePairing {
     if (existing && existing.computerBinding !== binding && !byHand) return
     if (peers.holdsGrant(grant, identity, account)) {
       const current = peers.byEndpoint(identity)
-      if (account && current?.grant === grant && !current.source) {
+      if (account && current?.grant === grant && !current.source && !current.accountGrant) {
         peers.update(current.localId, { source: 'account', ...(projection?.phone && !current.deviceKind ? { deviceKind: 'phone' as const } : {}) })
         this.port.changed()
       }
@@ -2040,7 +2041,13 @@ export class EnginePairing {
         letIn
           ? {
               grant,
-              ...(account && !existing.source ? { source: 'account' as const } : {}),
+              // A phone paired by hand, whose own grant the account's took the place of, stays that: it is let in again
+              // by hand once the account lets it in no more (`accountLeft`).
+              ...(account && !existing.source
+                ? existing.grant || existing.regrant
+                  ? { accountGrant: ACCOUNT_PHONE, regrant: null }
+                  : { source: 'account' as const }
+                : {}),
               ...(projection?.phone && !existing.deviceKind ? { deviceKind: 'phone' as const } : {}),
               // A computer this one only used now uses this one too.
               ...(existing.ways === 'out' ? { ways: null } : {})
@@ -2204,8 +2211,10 @@ export class EnginePairing {
     const unlinked = signedOut || latestStatus?.state === 'signed_out'
     for (const row of this.port.peers.all()) {
       if (!isServingState(row.state) || !row.grant) continue
+      // A phone that signed in again waits for Allow on the account, and is on its list meanwhile: paired by hand, it
+      // needs none.
       const removedAccount = ofAccount(row) && (unlinked ||
-        (!accountIdentities.has(row.endpoint) && present && !present.has(row.endpoint)))
+        (!accountIdentities.has(row.endpoint) && present && (!present.has(row.endpoint) || row.accountGrant === ACCOUNT_PHONE)))
       // Keep the row and its policy when the helper has not confirmed removal yet.
       // A changed binding (account, Plus endpoint id, or agreement key) replaces the row with default access.
       const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
@@ -2576,13 +2585,14 @@ export class EnginePairing {
       const letIn = rows.filter((row) => row.grant !== '' && directionOf(row) !== 'out')
       const using = rows.filter((row) => directionOf(row) !== 'in')
       const ways: EngineWays | null = !letIn.length ? 'out' : !using.length ? 'in' : null
-      const binding = !keep.computerBinding && live?.source === 'account' ? holder?.computerBinding : undefined
+      const binding = keep.source !== 'account' && holder && live?.source === 'account' ? (holder.computerBinding ?? holder.accountGrant ?? ACCOUNT_PHONE) : undefined
       const routes = rows.map((row) => row.ssh).filter((ssh) => ssh?.routeId && !ssh.removed)
       const list = (key: 'addresses' | 'approved' | 'offered'): string[] => [
         ...new Set([keep, ...others].flatMap((row) => row[key] ?? []))
       ]
       const addresses = list('addresses')
       const told = [keep, ...others].find((row) => row.reach)?.reach
+      const typed = [...new Set([keep, ...others].flatMap((row) => row.typed ?? []))]
       const waysOff: EngineWaysOff = Object.assign({}, ...rows.map((row) => row.waysOff ?? {}))
       this.port.mergeAccess?.(
         (letIn.length ? letIn : [keep]).map((row) => row.localId),
@@ -2605,6 +2615,7 @@ export class EnginePairing {
           approved: list('approved').filter((route) => !addresses.includes(route)),
           offered: list('offered').filter((route) => !addresses.includes(route)),
           ...(told ? { reach: told } : {}),
+          typed,
           waysOff,
           ...(using.length ? USED_AGAIN : {}),
           notAccepted: using.length && using.every((row) => row.notAccepted) ? true : null,
@@ -2923,7 +2934,13 @@ export class EnginePairing {
       peers.update(node, { ended: null })
       return this.endAgain(node)
     }
-    // A phone let in from the Mousse ID account is removed from the account, not here: nothing is started.
+    // A phone let in from the Mousse ID account is removed from the account, not here: nothing is started. Paired by
+    // hand as well, it is no more from here on, so it is gone once the account lets it in no more.
+    if (row.accountGrant === ACCOUNT_PHONE) {
+      peers.update(node, { source: 'account', accountGrant: null })
+      this.port.changed()
+      throw managedByAccount()
+    }
     if (this.port.fromAccount?.(row)) throw managedByAccount()
     if (row.state === 'replaced') return this.endAgain(node)
     // Every pairing with that device goes: none of them may come back as a second row of it.
@@ -3080,6 +3097,7 @@ export class EnginePairing {
       notAccepted: null,
       offered: null,
       reach: null,
+      typed: null,
       approved: null,
       share: null,
       link: null,

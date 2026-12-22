@@ -72,7 +72,7 @@ import { mmsJson } from '../remote/jsonOutput'
 import { newestMessages } from '../../protocol/transcriptPaging'
 import { jobSharedWithComputers, privateThreadOf } from '../../automations/sharedAutomations'
 import { ReplyPages } from './pages'
-import { cleanUpBlockedDevice } from './blockCleanup'
+import { cleanUpDevice } from './deviceCleanup'
 import type { RoutedStaging } from './staging'
 import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
@@ -457,6 +457,8 @@ export class OwnerRoutes {
         // that was already open must not outlive the permission that opened it.
         if (event.before.terminal && !event.after.terminal)
           this.terminals.end('terminal_off', event.node)
+        // One that only views threads from here on starts nothing it left waiting.
+        if (event.before.work && !event.after.work && !event.after.blocked) this.cleanUp(event.node, false)
         if (!event.after.blocked || event.before.blocked) return
         this.terminals.end('blocked', event.node)
         // A device that is blocked has nothing held for it: the results waiting to be fetched and the
@@ -464,7 +466,7 @@ export class OwnerRoutes {
         this.pages.dropCaller(event.node)
         this.options.staging?.dropCaller(event.node)
         // What the device queued, made a rule of and started is taken away too.
-        this.cleanUp(event.node)
+        this.cleanUp(event.node, true)
       })
     ]
     // Values staged before a restart that nobody came back for are looked for now, and then every minute.
@@ -1032,11 +1034,11 @@ export class OwnerRoutes {
   }
 
   private readonly largeSaves = new Set<NodeId>()
-  /** The clean-ups of blocked devices under way. */
+  /** The clean-ups after devices under way (`cleanUpDevice`). */
   private readonly cleanups = new Set<Promise<void>>()
-  private cleanUp(node: NodeId): void {
+  private cleanUp(node: NodeId, runs: boolean): void {
     const cleanup: Promise<void> = this.options
-      .track(cleanUpBlockedDevice(this.options.services, node))
+      .track(cleanUpDevice(this.options.services, node, { runs }))
       .then(
         () => undefined,
         () => undefined
@@ -1051,7 +1053,7 @@ export class OwnerRoutes {
    * what it removes is gone the second time.
    */
   cleanUpBlockedDevices(): void {
-    for (const row of this.options.policy.list()) if (row.blocked) this.cleanUp(row.node)
+    for (const row of this.options.policy.list()) if (row.blocked) this.cleanUp(row.node, true)
   }
 
   /** Resolves when the clean-up of every device blocked so far is done. */

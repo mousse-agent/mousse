@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import { accessPreset } from '../../src/shared/net/accessPresets'
 import { Fabric, type Computer } from './checks/harness'
 
 let made = 0
@@ -64,6 +65,25 @@ describe('bot access with duplicate pairings for one computer', () => {
     await owner.dispatch('netEngine.remove', { node: stale.localId }, true)
     expect(owner.mms.netEngine.status().devices).toEqual([])
     expect(stored()).toEqual({ mode: 'chosen', nodes: [] })
+  }, 120_000)
+
+  it('turning a device off, on or down counts for every pairing with it', async ({ onTestFinished }) => {
+    const fabric = new Fabric()
+    onTestFinished(() => fabric.close())
+    const endpoint = '7'.repeat(64)
+    const owner = await computer('both-owner', fabric)
+    const pair = (grant: string) => owner.mms.netEngine.pair({ endpoint, fingerprint: endpoint.slice(0, 8), grant, name: 'agibook', state: 'connected' }).localId
+    const [shown, other] = [pair('9001'), pair('9002')]
+    const policy = owner.mms.net.runtime().policy
+    for (const node of [shown, other]) policy.set(node, accessPreset('full').fields)
+    const change = (fields: Record<string, unknown>) => owner.dispatch('bridge.policy', { node: shown, ...fields }, true)
+
+    await change({ blocked: true })
+    expect([shown, other].map((node) => policy.isBlocked(node))).toEqual([true, true])
+    await change({ blocked: false })
+    expect([shown, other].map((node) => policy.isBlocked(node))).toEqual([false, false])
+    await change(accessPreset('view').fields)
+    for (const node of [shown, other]) expect(policy.get(node)).toMatchObject(accessPreset('view').fields)
   }, 120_000)
 
   it('a device kept from bots by an earlier version on one of its two pairings keeps the bots it used on the other', async ({ onTestFinished }) => {

@@ -6,8 +6,8 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceWay, NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
 import { accessPreset } from '../../src/shared/net/accessPresets'
-import type { BridgeNodePolicy } from '../../src/shared/net/local'
-import { accessChoice, accessOptions } from '../../src/renderer/components/netEngine/page/accessWords'
+import type { BridgeAccessMine, BridgeNodePolicy } from '../../src/shared/net/local'
+import { accessChoice, accessOptions, accessThereWords } from '../../src/renderer/components/netEngine/page/accessWords'
 import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
 import { engineView, type DeviceView } from '../../src/renderer/components/netEngine/page/deviceView'
 import { pairLine } from '../../src/renderer/components/netEngine/page/pairState'
@@ -35,6 +35,25 @@ const signedIn = status({ plus: { configured: true, state: 'connected' } })
 const relay = (destination: string, kind: 'mousse' | 'own' | 'other', extra = {}) => ({ allowed: [destination], offered: [], kinds: { [destination]: kind }, ...extra }) as NetEngineDevice['relay']
 const ownRelay = (state: 'registered' | 'retrying') => status({ relays: { available: true, list: [{ id: 'r', endpoint: 'r1.example:443', state, callers: 1 }] } })
 const states = (item: NetEngineDevice, on = signedIn) => Object.fromEntries(pairWays(item, on).map((way) => [way.way, way.state]))
+
+describe('what this computer may do on the other one', () => {
+  const says = (fields: Partial<BridgeAccessMine>) =>
+    accessThereWords({ state: 'known', access: { v: 1, blocked: false, threads: true, bots: 'use', ...accessPreset('full').fields, ...fields } as BridgeAccessMine })
+
+  it.each<[string, Partial<BridgeAccessMine>]>([
+    ['Full control', {}],
+    ['Custom', { maxPermissionMode: 'default' }],
+    ['Custom', { agentReach: 'launched' }],
+    ['Custom', { terminal: false }],
+    ['Work on threads', accessPreset('work').fields],
+    ['View and chat', accessPreset('view').fields],
+    // Its owner lets no other computer work there, whatever this one's own limits are.
+    ['View and chat', { work: false, terminal: false, editor: false }],
+    ['Nothing', { threads: false }]
+  ])('says %s only when the device’s own limits do', (words, fields) => {
+    expect(says(fields)).toBe(words)
+  })
+})
 
 describe('the ways between this computer and a device', () => {
   it('says when macOS keeps this computer off its own network, and only on a way that doesn’t work', () => {

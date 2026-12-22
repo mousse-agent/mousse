@@ -8,7 +8,7 @@ import {
   type RemoteDevicesView,
   type RemoteDevicesWrite
 } from '../../../shared/bridge/remoteDevices'
-import type { RunningChoice } from '../../../shared/bridge/workRunning'
+import type { Running } from '../../../shared/bridge/workRunning'
 import {
   dismissDevicesWrite,
   retryDevicesWrite,
@@ -150,20 +150,20 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
     action: string,
     ask?: Pick<Cut, 'title' | 'line'>
   ) => {
-    // Lowering a device's access while its threads run there asks what becomes of them first.
-    const asks = operation.kind === 'policy' || (operation.kind === 'block' && operation.blocked)
-    const send = (confirmed: boolean, running: RunningChoice | undefined = asks ? 'ask' : undefined) =>
+    // Lowering a device's access, or removing it, while its threads run there asks what becomes of them first.
+    const does = ({ policy: 'lower', block: 'off', remove: 'remove', workOnThreads: undefined } as const)[operation.kind]
+    const send = (confirmed: boolean, running: Running | undefined = does && 'ask') =>
       void writeRemoteDevices(node, name, key, method, { ...params, ...(confirmed ? { confirmed } : {}), ...(running ? { running } : {}) }, {
         onNeedsConfirm: () => setCut({ action, run: () => send(true, running) }),
         onWorkRunning: (work) =>
           setAsking({
             name: row?.name ?? 'It',
             work,
-            off: operation.kind === 'block',
+            change: does!,
             place: name,
             onChoose: (choice) => {
               setAsking(undefined)
-              if (choice) send(confirmed, choice)
+              if (choice) send(confirmed, { then: choice, runs: work.runs })
             }
           })
       })

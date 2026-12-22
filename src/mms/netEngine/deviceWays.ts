@@ -120,9 +120,10 @@ export class DeviceWays {
       const reach = { addresses: said.addresses.filter((route) => reaches(wayOfRoute(route))), off: said.off }
       // The account's link to a computer has no record of its own to add an address to.
       if (!row.computerBinding) {
-        const typed = (row.addresses ?? []).filter((route) => ![row.reach, reach].some((known) => known?.addresses.includes(route)))
+        const typed = (row.addresses ?? []).filter((route) => row.typed?.includes(route) || ![row.reach, reach].some((known) => known?.addresses.includes(route)))
         const room = Math.max(0, engineLimits().maxManualAddresses - typed.length)
-        const addresses = [...typed, ...reach.addresses.filter((route) => !row.waysOff?.[wayOfRoute(route)!]).slice(0, room)]
+        const said = reach.addresses.filter((route) => !typed.includes(route) && !row.waysOff?.[wayOfRoute(route)!])
+        const addresses = [...typed, ...said.slice(0, room)]
         if (!same(addresses, row.addresses ?? [])) await this.port.setAddresses(row, addresses)
       }
       if (row.reach && same(row.reach.addresses, reach.addresses) && same(row.reach.off, reach.off)) return
@@ -227,7 +228,7 @@ export class DeviceWays {
     const routes: EngineWayOff = (way !== 'lan' && held.routes.get(way)) || {}
     const grant = held.grant.filter((item) => covered(way).includes(item) && held.grant.includes(way))
     // What the device says itself is not kept here: it may have changed by the time the way is on again.
-    const typed = routes.addresses?.filter((route) => !row.reach?.addresses.includes(route))
+    const typed = routes.addresses?.filter((route) => row.typed?.includes(route) || !row.reach?.addresses.includes(route))
     const record = merged(before?.[way], { ...routes, addresses: typed, ...(grant.length ? { grant } : {}) })
     peers.update(row.localId, { waysOff: { ...before, [way]: { ...record, pending: 'off' } } })
     if (row.grant && grant.length) {
@@ -390,8 +391,11 @@ export class DeviceWays {
     this.port.peers()?.update(node, { waysOff: off ? { ...others, [way]: off } : others })
   }
 
-  /** One change at a time per device. */
-  private turn<T>(node: NodeId, run: () => Promise<T>): Promise<T> {
+  /**
+   * One change at a time per device. The owner's own change of its addresses takes its turn too: one added while a way
+   * is being turned off would be dialled on, and no list would say so.
+   */
+  turn<T>(node: NodeId, run: () => Promise<T>): Promise<T> {
     const before = this.turns.get(node)
     const now = before ? before.then(run, run) : run()
     const settledTurn = now.then(
