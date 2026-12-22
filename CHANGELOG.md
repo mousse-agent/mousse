@@ -28,6 +28,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - Undo now shows which files it will change before it does anything, and its button no longer goes missing after a quick reply.
+- Voice replies can now use lists. You see 1, 2, 3 on screen and hear first, second, third.
+- Voice chat no longer goes silent when a numbered list starts right under the line before it, and it now says an answer that is only a number.
 - A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
 - The terminal now works like the one that comes with your system: full color, copy and paste, links you can open, emoji and 10,000 lines to scroll back to.
 - A terminal you open on another computer now keeps running while you are away from it.
