@@ -184,6 +184,43 @@ describe('pairing one way', () => {
       return { name: String(reply.header.name ?? ''), features: [] }
     })
 
+  it('a phone that forgets this computer says so: it is no device here any more, and pairs again as a new one', async () => {
+    const owner = await computer(fabric, 'forget-owner'),
+      caller = await computer(fabric, 'forget-caller')
+    const hello = phoneHello()
+    try {
+      const { node: host } = await joinOneWay(owner, caller)
+      await fabric.connect(caller, host)
+      const node = rowFor(owner, caller)!.localId
+      await eventually(() => expect(device(owner, node)).toMatchObject({ deviceKind: 'phone', state: 'connected' }))
+      const { connection } = caller.mms.netEngine.client(host)
+      /** The phone says `state` on a stream of its own and waits until it was heard. */
+      const says = async (state: { granted: boolean; uses: boolean }) => {
+        const stream = new Channel(connection.open('mousse.hello'))
+        const heard = new Promise<void>((resolve) => stream.onMessage(({ header }) => header.t === 'access.heard' && resolve()))
+        stream.send({ t: 'access.state', ...state })
+        await heard
+        stream.end()
+      }
+      // Only that it forgot this computer means anything from a phone.
+      for (const state of [{ granted: false, uses: true }, { granted: true, uses: false }]) {
+        await says(state)
+        expect(device(owner, node)).toMatchObject({ deviceKind: 'phone', state: 'connected' })
+      }
+      await says({ granted: false, uses: false })
+      await eventually(() => expect(owner.mms.netEngine.status()).toMatchObject({ devices: [], ended: [{ node, why: 'removed_there' }] }))
+      await eventually(() => expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(false))
+
+      await caller.dispatch('netEngine.remove', { node: host }, true)
+      const again = await joinOneWay(owner, caller)
+      await fabric.connect(caller, again.node)
+      await eventually(() => expect(owner.mms.netEngine.status().devices).toMatchObject([{ deviceKind: 'phone', state: 'connected' }]))
+      expect(owner.mms.netEngine.status().ended ?? []).toEqual([])
+    } finally {
+      hello.mockRestore()
+    }
+  }, 60_000)
+
   it('saves the level picked in Allow before the grant, under the id the row takes', async () => {
     const owner = await computer(fabric, 'level-owner'),
       caller = await computer(fabric, 'level-caller')

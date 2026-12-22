@@ -499,12 +499,14 @@ export class EngineAccess {
   /**
    * What it says holds there now. It only ever narrows what this computer does: "not granted" ends this computer's use
    * of it, "not used" is noted, its access here kept, and a removal ends the pairing. The Mousse ID account manages
-   * both directions with its computers: of those, only a removal is taken.
+   * both directions with its computers: of those, only a removal is taken. A phone has no direction to say anything
+   * of but that it forgot this computer; one the account lets in as well stays that account's phone.
    */
   private stated(node: NodeId, state: AccessState, channel?: Channel): void {
     const row = this.port.peers.serving(node)
     const ended = sameState(state, ENDED)
-    if (!row || row.deviceKind || (row.source === 'account' && !(ended && row.computerBinding))) return
+    if (!row || (row.source === 'account' && !(ended && row.computerBinding))) return
+    if (row.deviceKind && (!ended || row.accountGrant !== undefined)) return
     if (!this.takes(row, state)) {
       // A removal is of a pairing that was made, never of the one being made now.
       if (ended) return

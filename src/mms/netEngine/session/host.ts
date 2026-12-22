@@ -481,6 +481,12 @@ export class EngineHost {
           this.port.access!.message(caller, channel, h)
           return
         }
+        // A phone has no exchange: it says once, on a stream of its own, that it forgot this computer.
+        if (h.t === 'access.state' && first && this.port.access && this.port.isPhone?.(caller)) {
+          channel.onEnd(() => channel.end())
+          this.port.access.message(caller, channel, h)
+          return
+        }
         if (h.t === 'access.watch') {
           if (!first || Object.keys(h).length !== 1) throw new NetError('bad_request')
           this.accessWatch?.end()

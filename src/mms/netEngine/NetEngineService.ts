@@ -2885,7 +2885,7 @@ export class NetEngineService implements EngineDirectoryPort {
         features: () => [...access.features(), ACCESS_CHANGES_FEATURE],
         access: {
           open: (caller, connection, channel) => access.opened(caller.node, connection, channel),
-          message: (caller, _channel, header) => access.receive(caller.node, header)
+          message: (caller, channel, header) => access.receive(caller.node, header, channel)
         }
       },
       client: {
