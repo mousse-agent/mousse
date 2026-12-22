@@ -336,7 +336,7 @@ describe('Codex activity against a scripted app-server', () => {
     }
   })
 
-  it('Interrupt & send while the run only waits for its helpers starts the next turn, and never interrupts it', async () => {
+  it('Send now while the run only waits for its helpers starts the next turn, and never interrupts it', async () => {
     const events: ProviderToolEvent[] = []
     let turns = 0
     const interrupted: string[] = []

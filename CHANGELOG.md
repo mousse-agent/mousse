@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
 - Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
 - With Group by status on, the open thread now leaves Working as soon as its work ends.
+- A message you send while the agent works now goes in before it starts more tools, on every provider, and the button that skips the wait is now called Send now.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
@@ -138,7 +139,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Reviews by Antigravity now start read-only instead of failing, and an agent that cannot be kept read-only reviews in a copy of its own.
 - A review shows right in the chat with its answer, and you can send its takeaways to your next message.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
-- A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
+- A message you send while the agent works now goes in at once, shows what it waits for, and offers Send now.
 - A message you send while the agent works no longer also shows a "Steered" banner above the composer; it shows in the reply.
 - Switching back to a thread now opens it where you left off reading, instead of at the bottom.
 - A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.

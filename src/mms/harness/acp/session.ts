@@ -2332,10 +2332,17 @@ export class AcpSessions {
       })
       let cancelSent = false
       const turnProcess = active
-      // While a prompt runs, an agent that steers natively takes a batch as a second prompt into the running work; any
-      // other refuses it until the prompt ends. Interrupt & send cancels the running prompt; between prompts (the
+      // While a prompt runs, an agent that steers natively takes a batch as a second prompt into the running work (a
+      // person's while no call runs cancels the prompt instead, `cutsForSteer`); any other refuses it until the prompt ends. Send now cancels the running prompt; between prompts (the
       // boundary), a batch joins the next prompt.
       const native = () => prompting && !cancelSent && steersNatively(quirks, turnProcess)
+      /**
+       * Whether a person's steer cancels the running prompt and goes in as the next one, rather than as a second prompt.
+       * The agent reads a second prompt only once the message it is writing is whole and every call in it has run (seen on
+       * agy 1.6.1), so while no call runs a cancel keeps new ones from starting first. Not with background work, which
+       * the cancel could end too.
+       */
+      const cutsForSteer = () => !openTools.size && !launchedSubagents.size && !turnProcess.backgroundTasks?.size
       /** Cancels the running prompt for the drained steers: the next prompt carries them. */
       const cut = (): void => {
         cancelSent = true
@@ -2383,7 +2390,7 @@ export class AcpSessions {
           riding = undefined
           turnProcess.nativeSteerRefused = true
           console.warn('[acp] the agent refused a steer sent as a second prompt; it waits for the prompt to end', { code })
-          // The agent never took it: it waits for the prompt's end (or Interrupt & send).
+          // The agent never took it: it waits for the prompt's end (or Send now).
           for (const entry of sent.steers.splice(0)) input.delivery?.rejected(entry.token, { until: 'turn_end' })
         })
       }
@@ -2404,7 +2411,7 @@ export class AcpSessions {
           if (trigger === 'interrupt') {
             // Checked right before the cancel: a question or a compaction since the click keeps the prompt running.
             if (!batch.canProceed()) return input.delivery?.rejected(batch.token)
-            // Interrupt & send for what the agent already holds carries nothing of its own.
+            // Send now for what the agent already holds carries nothing of its own.
             if (!batch.messages.length) input.delivery?.consumed(batch.token)
             else {
               pendingSteers.push(entry)
@@ -2424,7 +2431,8 @@ export class AcpSessions {
             if (!batch.canProceed()) return input.delivery?.rejected(batch.token)
             pendingSteers.push(entry)
             input.delivery?.providerOwned(batch.token)
-            sendNative()
+            if (batch.person && cutsForSteer()) cut()
+            else sendNative()
             return
           }
           // An agent that takes nothing into a running prompt (an older one, or one that refused): its end.

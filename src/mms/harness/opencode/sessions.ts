@@ -505,8 +505,13 @@ export class OpencodeSessions {
     // Batches for the next prompt of the turn (the run's end), and the ones it carries.
     const nextPrompt: Array<{ token: string; text: string; images: readonly ChatImageAttachment[] }> = []
     let running = false
-    // Interrupt & send is cutting the execution: OpenCode resumes with the steers in its inbox (`resume=true`).
+    // Send now is cutting the execution: OpenCode resumes with the steers in its inbox (`resume=true`).
     let interrupting = false
+    // A person's steer is cutting the reply being written: the execution is interrupted for good, and the next prompt
+    // carries the steer (`nextPrompt`).
+    let cutting = false
+    // The calls OpenCode runs now. A call it only writes is not one: OpenCode starts a message's calls once it is whole.
+    const executing = new Set<string>()
     let loopDone = false
 
     /** The turn's text so far: every block in the order it began. */
@@ -615,6 +620,7 @@ export class OpencodeSessions {
       const tool = openTools.get(callId)
       if (!tool) return
       openTools.delete(callId)
+      executing.delete(callId)
       const activity = toolActivity(tool.name, tool.input, input.cwd)
       // The result text is a command's, search's or other call's output, as other runtimes' rows keep it (the transcript
       // bounds it; a computer use call's is held to its allowlist by the turn's tool mapper). A web search that succeeded
@@ -680,6 +686,7 @@ export class OpencodeSessions {
           const known = openTools.get(callId)
           const name = known?.name ?? str(data.name) ?? 'tool'
           openTools.set(callId, { name, ...(toolInput ? { input: toolInput } : {}) })
+          executing.add(callId)
           input.onTool?.({ phase: known ? 'update' : 'start', callId, title: toolTitle(name, toolInput), toolName: name, activity: toolActivity(name, toolInput, input.cwd) })
           return
         }
@@ -756,9 +763,9 @@ export class OpencodeSessions {
           ending?.({ kind: 'failed', error: data.error })
           return
         case 'session.execution.interrupted':
-          // Interrupt & send: OpenCode resumes with the steers in its inbox, and the turn follows that execution. With
+          // Send now: OpenCode resumes with the steers in its inbox, and the turn follows that execution. With
           // none left unread there is nothing to resume.
-          if (interrupting && !input.signal?.aborted && steers.length) return
+          if (interrupting && !cutting && !input.signal?.aborted && steers.length) return
           ending?.({ kind: 'interrupted' })
           return
         case 'session.execution.started':
@@ -776,7 +783,7 @@ export class OpencodeSessions {
       if (input.signal?.aborted) return delivery.held(batch.token)
       if (loopDone) return delivery.rejected(batch.token, { until: 'turn_end' })
       // Between prompts (the run's end): the next prompt carries it.
-      if (trigger === 'boundary' || !running) {
+      if (trigger === 'boundary' || !running || (cutting && batch.messages.length)) {
         nextPrompt.push({ token: batch.token, text: batch.text, images: batch.images })
         return delivery.providerOwned(batch.token)
       }
@@ -798,12 +805,36 @@ export class OpencodeSessions {
           const timer = setTimeout(() => { if (interrupting) settle?.({ kind: 'interrupted' }) }, this.options.interruptWaitMs ?? 10_000)
           timer.unref?.()
         }
-        // Interrupt & send for what OpenCode already holds carries nothing of its own.
+        // Send now for what OpenCode already holds carries nothing of its own.
         if (!batch.messages.length) delivery.consumed(batch.token)
         return
       }
       if (!batch.canProceed()) return delivery.rejected(batch.token)
+      // OpenCode reads a steer only once the whole message is written and every call in it has run. While none runs yet,
+      // a person's steer cuts the message instead, so no call it is still writing starts first.
+      if (batch.person && !executing.size && !interrupting) return cutFor(batch)
       await steerIn(batch)
+    }
+    /**
+     * Interrupts the execution and leaves the batch to the next prompt. Not a steer with `resume=true`: OpenCode does not
+     * resume when it read the steer just before the interrupt came, and the turn would end unanswered.
+     */
+    const cutFor = async (batch: DeliveryBatch): Promise<void> => {
+      cutting = true
+      nextPrompt.push({ token: batch.token, text: batch.text, images: batch.images })
+      input.delivery!.providerOwned(batch.token)
+      const settle = ending
+      try {
+        await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/interrupt`)
+      } catch {
+        // Not interrupted: it goes in at the run's end, and waits until then.
+        if (settle !== ending || !running) return
+        cutting = false
+        input.delivery!.providerOwned(batch.token, { until: 'turn_end' })
+        return
+      }
+      const timer = setTimeout(() => { if (cutting) settle?.({ kind: 'interrupted' }) }, this.options.interruptWaitMs ?? 10_000)
+      timer.unref?.()
     }
     /** Into the running run: OpenCode's loop reads it at its next step and waits for a running tool by itself. */
     const steerIn = async (batch: DeliveryBatch): Promise<boolean> => {
@@ -892,9 +923,10 @@ export class OpencodeSessions {
             this.interrupted.set(input.threadId, sessionId)
             throw opencodeTurnError(label, end.error)
           }
-          const cut = interrupting && end.kind === 'interrupted' && !input.signal?.aborted
+          const cut = (interrupting || cutting) && end.kind === 'interrupted' && !input.signal?.aborted
           interrupting = false
-          // The run is over: what waits for its end goes in as the next prompt (an Interrupt & send's batch already does).
+          cutting = false
+          // The run is over: what waits for its end goes in as the next prompt (a Send now's batch already does).
           if (!input.signal?.aborted && end.kind === 'succeeded') await input.delivery?.atBoundary()
           if (input.signal?.aborted || !nextPrompt.length || (end.kind === 'interrupted' && !cut)) {
             if (reportedUsage) input.onUsage?.(usage)

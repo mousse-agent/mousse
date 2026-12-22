@@ -223,10 +223,10 @@ describe('a bot’s turn on OpenCode', () => {
     expect(asked).toEqual([])
   })
   /**
-   * A turn whose run starts a tool and waits there, with the turn's delivery port: `steerPrompts` are the steers Mousse
+   * A turn whose run starts a tool (`runs` false: it only writes the call) and waits there, with the turn's delivery port: `steerPrompts` are the steers Mousse
    * posted (each with its inbox id), `session` the turn's session once it runs.
    */
-  async function steeredTurn(stop = new AbortController()) {
+  async function steeredTurn({ stop = new AbortController(), runs = true } = {}) {
     const { fake, runtime, files } = await setup()
     const { bot } = botFor(files)
     const delivery = fakeDelivery()
@@ -237,6 +237,7 @@ describe('a bot’s turn on OpenCode', () => {
       session = prompted
       fake.emit('session.execution.started', { sessionID: prompted.id })
       fake.emit('session.tool.input.started', { sessionID: prompted.id, assistantMessageID: 'm', id: 'call_1', name: 'read' })
+      if (runs) fake.emit('session.tool.called', { sessionID: prompted.id, assistantMessageID: 'm', id: 'call_1', input: { filePath: 'notes.md' } })
     }
     const turn = runtime.adapter.startTurn(
       { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b3', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'read the notes', messages: [], cwd: files, nativeHistory: '', signal: stop.signal } as never,
@@ -270,6 +271,29 @@ describe('a bot’s turn on OpenCode', () => {
     expect(fake.calls.filter((call) => call.path.endsWith('/interrupt'))).toEqual([])
   })
 
+  it('a steer while OpenCode only writes its calls interrupts the run at once, and is the next prompt: none of them starts first', async () => {
+    const { fake, delivery, turn, steerPrompts } = await steeredTurn({ runs: false })
+    // The run may end by itself just as the steer comes; either way the steer is the next prompt, never lost in the inbox.
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Using pnpm.')
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(steerPrompts()).toEqual([])
+    expect(fake.calls.filter((call) => call.path.endsWith('/interrupt')).map((call) => call.search)).toEqual([''])
+    expect(fake.calls.filter((call) => call.path.endsWith('/prompt')).map((call) => call.body?.text)).toEqual(['read the notes', 'use pnpm'].map((text) => expect.stringContaining(text)))
+    expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]])
+  })
+
+  it('an interrupt OpenCode refuses leaves the steer for the run\'s end', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    fake.refuseInterrupt = true
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', token], ['providerOwned', token]]))
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Using pnpm.')
+    fake.reply(session().id, 'Read them.')
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(delivery.reports.at(-1)).toEqual(['consumed', token])
+  })
+
   it("a refused steer is never read through another item's inbox events (the turn's own prompt's, arriving late)", async () => {
     const { fake, delivery, session } = await steeredTurn()
     // The steer's prompt is refused; before the refusal arrives, OpenCode reports its own earlier item enqueued and read.
@@ -285,7 +309,7 @@ describe('a bot’s turn on OpenCode', () => {
     fake.reply(session().id, 'done')
   })
 
-  it('Interrupt & send for a steer OpenCode holds interrupts with `resume=true`, and the turn follows the resumed run until the steer is read', async () => {
+  it('Send now for a steer OpenCode holds interrupts with `resume=true`, and the turn follows the resumed run until the steer is read', async () => {
     const { fake, delivery, turn, session, steerPrompts } = await steeredTurn()
     const owned = delivery.offer('use pnpm', 'mid_turn')
     await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', owned]]))

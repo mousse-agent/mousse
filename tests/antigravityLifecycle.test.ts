@@ -122,7 +122,7 @@ describe('Antigravity turn lifecycle', () => {
     const onSteerRead = vi.fn()
     const pending = service.chat({ ...input, delivery: delivery.port, onSteerRead })
     await vi.waitFor(() => expect(processes[0]?.connection.agent.request.mock.calls.some(([name]) => name === methods.agent.session.prompt)).toBe(true))
-    // Interrupt & send: the prompt is cancelled and the message goes in as the next prompt of the same turn.
+    // Send now: the prompt is cancelled and the message goes in as the next prompt of the same turn.
     const token = delivery.offer('Focus on the bug', 'interrupt')
     await pending
     expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]])

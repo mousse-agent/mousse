@@ -623,7 +623,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     version: 2,
     since: { [ROUTED_AGENT_KEY]: 2 }
   }),
-  // Interrupt & send on a live turn's waiting steers: the run and the wait the click was shown for.
+  // Send now on a live turn's waiting steers: the run and the wait the click was shown for.
   'queue.interrupt': chat('thread', ['threadId', 'runId', 'waitRev'], KEYS, {
     required: ['runId', 'waitRev'],
     owned: { runId: 'run' }

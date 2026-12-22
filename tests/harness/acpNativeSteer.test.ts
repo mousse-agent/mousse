@@ -10,7 +10,7 @@
  * - a second prompt that arrives while the first is already ending: the first answers at its own end and the second
  *   runs next.
  * Older runtimes (1.4) queued the second prompt until the first ended: a steer waits for the prompt's end there, or
- * Interrupt & send cancels it. A 1.5 agent that refuses the second prompt falls back to the same. It proves Mousse's side
+ * Send now cancels it. A 1.5 agent that refuses the second prompt falls back to the same. It proves Mousse's side
  * only; the real agent's side is the probe above.
  */
 import { methods, PROTOCOL_VERSION, RequestError, type AgentApp } from '@agentclientprotocol/sdk'
@@ -209,7 +209,48 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     expect(turn.events().filter((event) => event.startsWith('rejected'))).toEqual([])
   })
 
-  it('a steer that arrives as the prompt ends runs next, with no cancel, and is read once', async () => {
+  it.each([
+    ['cancels the prompt while it only writes: no call starts first, and the steer is the next prompt', false],
+    ['goes in as a second prompt while the turn has background work, which a cancel could end', true]
+  ] as const)("a person's steer with no call running %s", async (_name, background) => {
+    const writing = gate()
+    const goOn = gate()
+    let calls = 0
+    const agent = agyAgent({
+      version: '1.6.1',
+      work: async (work) => {
+        if (work.text !== 'work') {
+          await work.notify(`then ${work.text}`)
+          return 'end_turn'
+        }
+        if (background) {
+          await work.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', name: 'invoke_subagent', title: 'invoke_subagent', status: 'in_progress', rawInput: { Subagents: [{ Role: 'Scout', Prompt: 'look' }] } })
+          await work.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'completed' })
+        }
+        await work.notify('On it.')
+        writing.open()
+        if (await Promise.race([goOn.opened.then(() => false), work.cancelled.then(() => true)])) return 'cancelled'
+        calls += 1
+        await work.update(toolCall('call-1'))
+        await work.update(toolDone('call-1'))
+        await doSteers(work)
+        return 'end_turn'
+      }
+    })
+    const turn = agyTurn(agent)
+    await writing.opened
+    await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('On it.'))).toBe(true))
+    turn.hold.steer(STEER)
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
+    goOn.open()
+    expect((await turn.result).text).toBe(`On it.\n\nthen ${STEER}`)
+    expect(agent.prompts[1]).toEqual({ text: STEER, whileRunning: background })
+    expect(agent.cancels).toEqual(background ? [] : ['native-1'])
+    expect(calls).toBe(background ? 1 : 0)
+    expect(turn.hold.read).toEqual([STEER])
+  })
+
+  it('a steer that arrives as the prompt ends runs next, and is read once', async () => {
     const answer = gate()
     const wrote = gate()
     const agent = agyAgent({
@@ -230,16 +271,16 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     await wrote.opened
     await vi.waitFor(() => expect(turn.texts.some((text) => text.includes('Ran it.'))).toBe(true))
     turn.hold.steer(STEER)
-    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2))
+    // Too late to cancel anything: the agent answers the prompt as it was.
+    await vi.waitFor(() => expect(agent.cancels).toEqual(['native-1']))
     answer.open()
     expect((await turn.result).text).toBe(`Ran it.\n\nthen ${STEER}`)
     expect(agent.prompts[1]).toEqual({ text: STEER, whileRunning: false })
-    expect(agent.cancels).toEqual([])
     expect(agent.answers).toEqual(['prompt-1:end_turn', 'prompt-2:end_turn'])
     expect(turn.hold.read).toEqual([STEER])
   })
 
-  it("a second prompt the agent refuses: the steer waits for the running tool only, then goes in by Interrupt & send's path as the next prompt", async () => {
+  it("a second prompt the agent refuses: the steer waits for the running tool only, then goes in by Send now's path as the next prompt", async () => {
     const started = gate()
     const finish = gate()
     const agent = agyAgent({ version: '1.5.13', refuseSecond: true, work: toolWork(started, finish) })
@@ -258,7 +299,7 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     expect(turn.hold.read).toEqual([STEER])
   })
 
-  it("a second steer while the first one's prompt rides is held for that prompt's end: it waits for the tool with Interrupt & send, then the prompt is cancelled for it", async () => {
+  it("a second steer while the first one's prompt rides is held for that prompt's end: it waits for the tool with Send now, then the prompt is cancelled for it", async () => {
     const started = gate()
     const finish = gate()
     const agent = agyAgent({
@@ -290,7 +331,7 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     await vi.waitFor(() => expect(turn.hold.state('Second thought')).toBe('provider_owned'))
     await vi.waitFor(() => expect(turn.hold.wait()).toMatchObject({ reason: { kind: 'tool', interruptible: true } }))
     expect(agent.cancels).toEqual([])
-    // The tool ends and the model only writes: Interrupt & send's path cancels the prompt for the held steer.
+    // The tool ends and the model only writes: Send now's path cancels the prompt for the held steer.
     finish.open()
     await vi.waitFor(() => expect(agent.cancels).toEqual(['native-1']), { timeout: 1_500 })
     await turn.result
@@ -325,8 +366,8 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
   })
 })
 
-describe('an older Antigravity (1.4) takes a steer at the prompt\'s end, or Interrupt & send cancels it', () => {
-  it("a person's steer during a tool waits; Interrupt & send cancels the tool, and the steer goes in as the next prompt", async () => {
+describe('an older Antigravity (1.4) takes a steer at the prompt\'s end, or Send now cancels it', () => {
+  it("a person's steer during a tool waits; Send now cancels the tool, and the steer goes in as the next prompt", async () => {
     const started = gate()
     const agent = agyAgent({ version: '1.4.2', work: toolWork(started, gate()) })
     const turn = agyTurn(agent)

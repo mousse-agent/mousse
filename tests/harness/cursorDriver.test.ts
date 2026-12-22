@@ -259,7 +259,7 @@ describe('Cursor behind the gateway', () => {
   })
 })
 
-describe('Cursor delivery: text into the running run (`Run.steer`), images with the next run, Interrupt & send', () => {
+describe('Cursor delivery: text into the running run (`Run.steer`), images with the next run, Send now', () => {
   const STEER = 'Use pnpm, not npm'
   const IMAGE = { name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }
   function world(steer: (params: Record<string, unknown>, fake: FakeCursorHost) => unknown = () => ({ outcome: 'complete_delivered' })) {
@@ -276,6 +276,7 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     const delta = (runId: string, update: Record<string, unknown>) => host.emit({ event: 'delta', runId, update } as never)
     const shell = { type: 'shell', args: { command: 'npm test' } }
     const toolStart = (runId: string, callId: string) => delta(runId, { type: 'tool-call-started', callId, toolCall: shell })
+    const toolEnd = (runId: string, callId: string) => delta(runId, { type: 'tool-call-completed', callId, toolCall: { ...shell, result: { status: 'success', value: { exitCode: 0 } } } })
     const writes = (runId: string, text: string) => delta(runId, { type: 'text-delta', text })
     const end = (runId: string, status = 'finished') => host.emit({ event: 'run_end', runId, status } as never)
     const control = deliveryControl(CURSOR_CAPS)
@@ -283,14 +284,46 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     const sent = () => host.calls('send').map((params) => ({ text: params.text, ...(params.images ? { images: params.images } : {}) }))
     /** The run `n` was sent. */
     const running = (n: number) => vi.waitFor(() => expect(host.calls('send')).toHaveLength(n))
-    return { host, control, turn: () => turn('thread', { hold: control }), toolStart, writes, end, sent, running }
+    return { host, control, turn: () => turn('thread', { hold: control }), toolStart, toolEnd, writes, end, sent, running }
   }
 
-  it('a text steer goes into the running run; `complete_delivered` reads it, nothing is cancelled or sent again', async () => {
+  it.each([
+    ['text', undefined],
+    ['images', [IMAGE]]
+  ] as const)('a steer (%s) while Cursor only writes cancels the run at once, so no call it is writing starts, and is the next run', async (_name, images) => {
     const w = world()
     const handle = await w.turn()
     await w.running(1)
     w.writes('run-1', 'working')
+    w.control.steer(STEER, images ? { images: [...images] } : {})
+    await w.running(2)
+    expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }])
+    expect(w.host.calls('steer')).toEqual([])
+    w.end('run-2')
+    expect(await handle.result).toMatchObject({ aborted: false })
+    expect(w.sent()).toEqual([{ text: 'hi' }, { text: STEER, ...(images ? { images: [{ data: 'AAAA', mimeType: 'image/png' }] } : {}) }])
+    expect(w.control.read).toEqual([STEER])
+    w.control.close()
+  })
+
+  it("an agent's note never cancels the run: it goes in by `Run.steer`", async () => {
+    const w = world()
+    const handle = await w.turn()
+    await w.running(1)
+    w.writes('run-1', 'working')
+    w.control.steer('A note', { person: false })
+    await vi.waitFor(() => expect(w.control.read).toEqual(['A note']))
+    w.end('run-1')
+    await handle.result
+    expect(w.host.calls('cancel')).toEqual([])
+    w.control.close()
+  })
+
+  it('a text steer during a call goes into the running run; `complete_delivered` reads it, nothing is cancelled or sent again', async () => {
+    const w = world()
+    const handle = await w.turn()
+    await w.running(1)
+    w.toolStart('run-1', 'call-1')
     w.control.steer(STEER)
     await vi.waitFor(() => expect(w.control.read).toEqual([STEER]))
     expect(w.host.calls('steer')).toEqual([{ runId: 'run-1', text: STEER }])
@@ -301,12 +334,16 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     w.control.close()
   })
 
-  it('`{ outcome: queued, run }` leaves it with the provider, which takes it only after the run: the run is cancelled for it (nothing runs), and the follow-up run carries it', async () => {
+  it('`{ outcome: queued, run }` leaves it with the provider, which takes it only after the run: once the call ends the run is cancelled for it, and the follow-up run carries it', async () => {
     const w = world(() => ({ outcome: 'queued', runId: 'run-follow' }))
     const handle = await w.turn()
     await w.running(1)
+    w.toolStart('run-1', 'call-1')
     w.control.steer(STEER)
-    // Held for the run's end while the model only writes: Interrupt & send's path ends the run, with no click.
+    await vi.waitFor(() => expect(w.control.state(STEER)).toBe('provider_owned'))
+    expect(w.host.calls('cancel')).toEqual([])
+    // Held for the run's end, and the call is over: Send now's path ends the run, with no click.
+    w.toolEnd('run-1', 'call-1')
     await vi.waitFor(() => expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }]))
     // The follow-up run the server started is adopted: it carries the steer, which is read once.
     await vi.waitFor(() => expect(w.control.read).toEqual([STEER]))
@@ -318,14 +355,17 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     w.control.close()
   })
 
-  it('`revert_to_followup` queues it again: it goes as the next run at the run\'s end, read once', async () => {
+  it('`revert_to_followup` queues it again: it waits for the running call only, then is the next run, read once', async () => {
     const w = world(() => ({ outcome: 'revert_to_followup' }))
     const handle = await w.turn()
     await w.running(1)
+    w.toolStart('run-1', 'call-1')
     w.control.steer(STEER)
-    await vi.waitFor(() => expect(w.control.wait()?.reason.kind).toBe('turn_end'))
+    await vi.waitFor(() => expect(w.control.log.map(([event]) => event)).toContain('rejected'))
+    expect(w.control.wait()?.reason.kind).toBe('tool')
     expect(w.control.state(STEER)).toBe('queued')
-    w.end('run-1')
+    expect(w.host.calls('cancel')).toEqual([])
+    w.toolEnd('run-1', 'call-1')
     await w.running(2)
     expect(w.control.read).toEqual([STEER])
     w.end('run-2')
@@ -334,15 +374,16 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     w.control.close()
   })
 
-  it('a steer with images is not sent by `Run.steer`: it waits for the run\'s end and goes with its images intact', async () => {
+  it('a steer with images during a call is not sent by `Run.steer`: it waits for the call and goes with its images intact', async () => {
     const w = world()
     const handle = await w.turn()
     await w.running(1)
-    w.writes('run-1', 'working')
+    w.toolStart('run-1', 'call-1')
     w.control.steer(STEER, { images: [IMAGE] })
-    await vi.waitFor(() => expect(w.control.wait()?.reason).toEqual({ kind: 'turn_end', interruptible: true }))
+    await vi.waitFor(() => expect(w.control.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: true }))
     expect(w.host.calls('steer')).toEqual([])
-    w.end('run-1')
+    expect(w.host.calls('cancel')).toEqual([])
+    w.toolEnd('run-1', 'call-1')
     await w.running(2)
     w.end('run-2')
     await handle.result
@@ -351,7 +392,7 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     w.control.close()
   })
 
-  it('Interrupt & send on an image steer cancels the run at once; the next run carries it, once', async () => {
+  it('Send now on an image steer cancels the run at once; the next run carries it, once', async () => {
     const w = world()
     const handle = await w.turn()
     await w.running(1)
@@ -376,7 +417,7 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     w.toolStart('run-1', 'call-1')
     w.control.steer(STEER)
     await vi.waitFor(() => expect(w.control.state(STEER)).toBe('provider_owned'))
-    // Held for the run's end: it still waits, with Interrupt & send.
+    // Held for the run's end: it still waits, with Send now.
     expect(w.control.wait()?.reason).toMatchObject({ kind: 'tool', interruptible: true })
     w.host.crash()
     expect(await handle.result).toMatchObject({ aborted: true })
@@ -622,10 +663,8 @@ describe("Cursor rows keep the agent's words", () => {
     delta('run-1', { type: 'tool-call-completed', callId: 'call-1', toolCall: { ...shell, result: { status: 'success', value: { exitCode: 0 } } } })
     delta('run-1', { type: 'text-delta', text: '\n\n    next' })
     await vi.waitFor(() => expect(transcript.rows().at(-1)).toEqual({ kind: 'text', content: '\n\n    next' }))
-    // A person's steer with an image while Cursor writes: it waits for the run's end, and is the next run.
+    // A person's steer while Cursor writes ends the run and is the next one.
     hold.steer('Use pnpm', { images: [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }] })
-    await vi.waitFor(() => expect(hold.wait()?.reason.kind).toBe('turn_end'))
-    host.emit({ event: 'run_end', runId: 'run-1', status: 'finished' } as never)
     await running(2)
     delta('run-2', { type: 'text-delta', text: '    more' })
     host.emit({ event: 'run_end', runId: 'run-2', status: 'finished' } as never)

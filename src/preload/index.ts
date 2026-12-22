@@ -617,7 +617,7 @@ const api = {
     promoteToSteer: (threadId: string, itemId: string): Promise<{ ok: boolean; notice?: 'compaction_finished' }> =>
       invoke('queue:promoteToSteer', threadId, itemId),
     /**
-     * Interrupt & send on the live turn's waiting steers (`TurnState.steerWait`), for the wait `waitRev` it was shown
+     * Send now on the live turn's waiting steers (`TurnState.steerWait`), for the wait `waitRev` it was shown
      * for. `ok` false: the wait changed (`stale`), cannot be interrupted, or the run is no longer live.
      */
     interrupt: (request: { threadId: string; runId: string; waitRev: number }): Promise<{ ok: boolean; reason?: string }> =>

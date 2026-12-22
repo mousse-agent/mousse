@@ -85,7 +85,7 @@ export interface CursorChatInput {
   prepareImages?: PrepareImages
   /**
    * The turn's queued messages (`TurnControl.delivery`). Text alone goes into the running run (`Run.steer`); a batch
-   * with images waits for the run's end, or Interrupt & send, so its images travel intact with the next run.
+   * with images waits for the run's end, or Send now, so its images travel intact with the next run.
    */
   delivery?: TurnDeliveryPort
   /** A batch is read: the reply's rows split there. */
@@ -756,6 +756,8 @@ export class CursorSessions {
     let running = false
     let currentRun: string | undefined
     let interruptRun: (() => void) | undefined
+    // Each open call of the run, with its title and name, so the run's end closes it as the call it was.
+    const tools = new Map<string, { title: string; toolName?: string; useToolTarget?: string }>()
     let loopDone = false
     // However the turn ends early (a Stop, a failure, the host gone): batches no run carried go back (held after a
     // Stop), and a follow-up the server queued that never started is uncertain.
@@ -780,7 +782,7 @@ export class CursorSessions {
       if (trigger === 'interrupt') {
         // Checked right before the cancel: a question or a compaction since the click keeps the run going.
         if (!batch.canProceed()) return delivery.rejected(batch.token)
-        // Interrupt & send for what Cursor already holds carries nothing of its own.
+        // Send now for what Cursor already holds carries nothing of its own.
         if (!batch.messages.length) delivery.consumed(batch.token)
         else {
           pendingSteers.push(entry)
@@ -789,7 +791,16 @@ export class CursorSessions {
         interruptRun?.()
         return
       }
-      // A batch with images waits for the run's end (or Interrupt & send): `Run.steer` takes text alone.
+      // Cursor takes a steer only at the run's next safe step, after the calls the model is writing. While none runs, a
+      // person's batch cancels the run instead and goes as the next one, so no new call starts first.
+      if (batch.person && !tools.size && interruptRun) {
+        if (!batch.canProceed()) return delivery.rejected(batch.token)
+        pendingSteers.push(entry)
+        delivery.providerOwned(batch.token)
+        interruptRun()
+        return
+      }
+      // A batch with images waits for the run's end (or Send now): `Run.steer` takes text alone.
       if (batch.images.length || !currentRun) return delivery.rejected(batch.token, { until: 'turn_end' })
       if (!batch.canProceed()) return delivery.rejected(batch.token)
       const runId = currentRun
@@ -865,8 +876,6 @@ export class CursorSessions {
         const { headEntryId: _stale, ...rest } = saved
         store.setSaved(input.threadId, { ...rest, runIds: [...rest.runIds, runId].slice(-RECORDED_RUNS) })
       }
-      // Each open call's title and name, so the run's end closes it as the call it was.
-      const tools = new Map<string, { title: string; toolName?: string; useToolTarget?: string }>()
       const base = progress.text ? `${progress.text}\n\n` : ''
       if (base) input.onTextSeparator?.(progress.text.length, '\n\n')
       let runText = ''
@@ -921,7 +930,7 @@ export class CursorSessions {
         },
         end: (end) => endRun(end)
       })
-      // Interrupt & send: cancel the run (with the gateway's deadline) and send the batch as the next one.
+      // Send now: cancel the run (with the gateway's deadline) and send the batch as the next one.
       let cancelling = false
       interruptRun = () => {
         if (!running || cancelling) return
@@ -952,6 +961,7 @@ export class CursorSessions {
       }
       for (const [callId, { title, toolName, useToolTarget }] of tools)
         input.onTool?.({ phase: 'complete', callId, title, ...(toolName ? { toolName } : {}), ...(useToolTarget ? { useToolTarget } : {}), status: 'unfinished' })
+      tools.clear()
       if ('hostExited' in end) {
         if (steerFailure) throw steerFailure
         throw new CursorHostExitedError('while the run streamed')

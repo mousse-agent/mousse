@@ -514,7 +514,7 @@ class CancelTimedOut extends Error {
 
 /** How a steer is delivered (`LiveSession.steer`). */
 export interface SteerOptions {
-  /** Interrupt & send: pushed `now`, and the foreground tools are stopped (`stopTask`, else one interrupt). */
+  /** Send now: pushed `now`, and the foreground tools are stopped (`stopTask`, else one interrupt). */
   interrupt?: boolean
   /**
    * `now`: the message cuts the reply the model writes; `next` (SDK 0.3.353): Claude Code takes it at its next step,
@@ -532,11 +532,11 @@ export interface SteerOptions {
   /** A subagent that could not be moved: the steer is not pushed, and waits for it. */
   notMovable?: (callId: string) => void
   /**
-   * Asked synchronously right before the push, and again right before an Interrupt & send's interrupt fallback
+   * Asked synchronously right before the push, and again right before a Send now's interrupt fallback
    * (`stopTask` failed): false, and the steer is not pushed (or the turn is not interrupted).
    */
   canProceed?: () => boolean
-  /** Interrupt & send: the calls to stop, with the task each runs as when Claude Code reported one. */
+  /** Send now: the calls to stop, with the task each runs as when Claude Code reported one. */
   foreground?: () => ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>
   /**
    * The interrupt is Mousse's own (a steer while only reads or waits run), not a person's click: while background agents
@@ -1054,7 +1054,7 @@ export class LiveSession<Turn = unknown> {
           continue
         }
         options.notMovable?.(callId)
-        // Interrupt & send: a subagent that stays in the foreground is stopped with the turn's commands below.
+        // Send now: a subagent that stays in the foreground is stopped with the turn's commands below.
         if (!options.interrupt) return false
       }
       // The turn's result may have arrived while the foreground work moved; settling waited for this
@@ -1098,7 +1098,7 @@ export class LiveSession<Turn = unknown> {
   }
 
   /**
-   * Interrupt & send for the steer `id` already pushed (`next`): the tools the turn waits for stop, as for a new one.
+   * Send now for the steer `id` already pushed (`next`): the tools the turn waits for stop, as for a new one.
    * Resolves once the stop is settled: every `stopTask` answered, and the interrupt it falls back to sent or not.
    */
   stopFor(run: LiveRun, id: string, calls: ReadonlyArray<{ callId: string; taskId?: string; toolName?: string }>, canProceed?: () => boolean, automatic = false): Promise<void> {
