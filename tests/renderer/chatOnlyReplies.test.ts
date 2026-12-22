@@ -12,7 +12,11 @@ const speak = vi.hoisted(() => vi.fn(async (_node: string, _markdown: string) =>
 vi.mock('../../src/renderer/speech/remoteSpeechClient', () => ({ speakOnRemoteComputer: speak }))
 
 import { Markdown } from '../../src/renderer/chat/components/agent-elements/markdown'
+import { collectThreadImages } from '../../src/renderer/chat/components/agent-elements/image-sources'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
+import { findQuotedMessage } from '../../src/renderer/chat/components/agent-elements/quote-jump'
+import { botChatImages } from '../../src/renderer/components/bots/imageSources'
+import { replyOpening } from '../../src/renderer/lib/composerReply'
 import { setReplyPacing } from '../../src/renderer/lib/replyPacingSetting'
 import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 
@@ -73,4 +77,27 @@ it('never draws the block as code, or its label, at any point of the stream', as
     expect(host.textContent, `after ${cut}`).not.toMatch(/`|chat-/)
   }
   expect(host.textContent).toContain('Hi Sam, see you at noon.')
+})
+
+it('the full-screen viewer steps through the pictures in a block, in a thread and in a bot chat, and not those in code', () => {
+  const pictures = '![file](/shots/page.png) ![web](https://pictures.example/tower.png)'
+  const text = `![first](/shots/first.png)\n\n\`\`\`chat-only\n${pictures}\n\`\`\`\n\n\`\`\`md\n![code](/shots/code.png)\n\`\`\``
+  const shown = ['/shots/first.png', '/shots/page.png', 'https://pictures.example/tower.png']
+  const thread = [{ id: 'a', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
+  expect(collectThreadImages(thread).map((image) => image.url)).toEqual(shown)
+  const message = { seq: 1, id: 'm', at: '2026-12-01T00:00:00.000Z', author: 'bot' as const, kind: 'text' as const, text, chips: [] }
+  const viewer = (messages: Parameters<typeof botChatImages>[0]) => botChatImages(messages, (path) => path, false, undefined, (_id, src) => ({ id: src, url: src })).map((image) => image.url)
+  expect(viewer([message])).toEqual(shown)
+  // The owner's own fence is drawn as code.
+  expect(viewer([{ ...message, author: 'owner' }])).toEqual(['/shots/first.png'])
+})
+
+it('a quote of a reply with a block leads back to that reply', () => {
+  const reply = { id: 'a', role: 'assistant', parts: [{ type: 'text', text: REPLY }] } as unknown as UIMessage
+  const long = { id: 'long', role: 'assistant', parts: [{ type: 'text', text: REPLY.replace('see you at noon.', 'see you at noon. '.repeat(30)) }] } as unknown as UIMessage
+  const turns = [{ userMsg: null, assistantMsgs: [reply] }, { userMsg: null, assistantMsgs: [long] }] as unknown as Parameters<typeof findQuotedMessage>[0]
+  // The whole reply, one cut short, and words across the start of the block.
+  expect(findQuotedMessage(turns, { text: replyOpening(TEXT) })).toMatchObject({ messageId: 'a', whole: true })
+  expect(findQuotedMessage(turns, { text: replyOpening(TEXT.replace('see you at noon.', 'see you at noon. '.repeat(30))) })).toMatchObject({ messageId: 'long', whole: true })
+  expect(findQuotedMessage(turns.slice(0, 1), { text: 'in chat. **Subject:** Friday' })).toMatchObject({ messageId: 'a', whole: false })
 })

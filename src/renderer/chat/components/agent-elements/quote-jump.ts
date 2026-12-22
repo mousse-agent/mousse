@@ -1,4 +1,5 @@
 import type { UIMessage } from "ai";
+import { showChatOnly } from "../../../../shared/chatOnly";
 import { splitSentQuotes } from "../../../lib/composerQuotes";
 import { motionOff, scaleMotionMs } from "../../../lib/motion";
 import { SHOWN_MS, SHOWN_STILL_MS } from "../../../components/bots/botMessageJump";
@@ -61,10 +62,11 @@ function wordsOf(message: UIMessage): { written: string; shown: string } | null 
     const drawn = segments.flatMap((segment) => markdownToSearchBlocks(segment.text, { person: true })).join(" ");
     return own.trim() ? { written: loose(own), shown: loose(drawn) } : null;
   }
+  // A reply's quote is taken without the fence lines of a `chat-only` block, so it is looked for without them.
   const written = shown
     .map(({ partIndex }) => parts[partIndex])
     .filter(isTextPart)
-    .map((part) => part.text)
+    .map((part) => showChatOnly(part.text))
     .join("\n\n");
   return { written: loose(written), shown: loose(shown.flatMap((part) => part.blocks).join(" ")) };
 }
