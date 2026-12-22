@@ -213,6 +213,8 @@ export const BOT_METHODS = {
   'bots.model.setImage': { level: 'full', local: chat(['botId', 'pick']), remote: writes(['botId', 'pick']), refs: BY_BOT },
   // The owner's reaction, from any device that may chat with the bot; the bot reads it with its next turn.
   'bots.chat.react': { level: 'use', local: chat(['botId', 'messageId', 'emoji']), remote: chats(['botId', 'messageId', 'emoji']), refs: BY_BOT },
+  // The owner's Undo on Mousse's line about settings the bot changed.
+  'bots.settings.undo': { level: 'use', local: chat(['botId', 'messageId']), remote: chats(['botId', 'messageId']), refs: BY_BOT },
   // A picture from the web a message of the bot shows, fetched and kept by the bot's computer, in pieces. Only an address
   // the named message shows as a picture is fetched: another device asks the bot's computer, which fetches it, never
   // the web itself.

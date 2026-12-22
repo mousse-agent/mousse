@@ -203,6 +203,8 @@ export interface BotToolHost {
    * gallery's pictures are checked here to be pictures in the bot's files folder. `shown` is false, with why, when it was
    * not kept. Absent: no cards here.
    */
+  /** Mousse's line about settings turn `activationId` changed; `before`: how Undo puts them back (`putSettingsBack`). */
+  settingsChanged?(activationId: string, changed: readonly import('../../shared/bots/personal/mousseSettings').SettingChanged[], before: Record<string, unknown>): void
   cards?: {
     show(botId: string, activationId: string, card: BotCard): { shown: boolean; text: string }
   }

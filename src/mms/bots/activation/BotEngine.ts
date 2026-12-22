@@ -683,6 +683,9 @@ export const BOT_ASK_DUPLICATE_TEXT = "duplicate_ask: Your owner said not now to
 /** What an ask in a new bot's first message is answered with: nothing has been asked of it yet. */
 export const BOT_ASK_NOT_YET_TEXT = "Don't ask for permissions yet: the owner hasn't asked for anything that needs one. Your files folder, memory and the web already work. Ask when they want something that needs more."
 
+/** What `settings_set` is answered with for a model by its name alone, in a turn that asks the owner first. */
+const SETTINGS_MODEL_BY_ID_TEXT = 'Give the model as {instanceId, model}, by their ids from model_list. Nothing was changed.'
+
 /** What a Group turn is told of a tool it does not hold there. */
 export const BOT_GROUP_LACKS_TEXT = "You can't use this when you answer in a chat Group. Don't try it again: answer from what you know and the messages you were given."
 
@@ -1402,6 +1405,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       aloneAsk: (botId, activationId, request) => this.alone.pending(botId, activationId, request),
       passwordFor: (botId, id) => host.memory?.passwordFor(botId, id),
       entryName: (instanceId) => host.providerLabel?.(instanceId),
+      botName: (botId) => this.botName(botId),
       store: host.store,
       ...(host.journal ? { journal: host.journal } : {}),
       emit: (event) => {
@@ -5988,7 +5992,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (decided.ok) {
         // A password its memory keeps, or a change of Mousse's settings, in a turn something from outside has reached: the
         // owner is asked first, and the turn goes on after their tap, a scheduled run too.
-        const asks = input.role === 'activation' && !firstMessage ? this.passwordAsk(row.id, call) ?? this.settingsAsk(row.id, call) : undefined
+        const asks = input.role === 'activation' ? this.passwordAsk(row.id, call) ?? this.settingsAsk(row.id, call) : undefined
+        if (asks && 'refused' in asks) return { ok: false, refused: { text: asks.refused, askId: '' } }
+        if (asks && firstMessage) return { ok: false, refused: { text: BOT_ASK_NOT_YET_TEXT, askId: '' } }
         if (asks && this.repeatedAsk(row.botId, asks)) return { ok: false, refused: { text: repeatedAskText(asks), askId: '' } }
         if (asks) return { ok: false, wall: this.raiseWall(row.id, { dispatchN: input.mainN, kind: 'gate', permission: asks, reason: READ_OUTSIDE_ASK_NOTE }) }
         observe(call)
@@ -11419,16 +11425,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The ask `settings_set` waits on in turn `activationId`: something from outside has reached the turn, and the owner has
-   * not allowed these changes in it. Undefined for changes the tool refuses anyway.
+   * not allowed these changes in it, or has and they were made. Undefined for changes the tool refuses anyway.
    */
-  private settingsAsk(activationId: string, call: NormalisedCall): BotSettingsAsk | undefined {
+  private settingsAsk(activationId: string, call: NormalisedCall): BotSettingsAsk | { refused: string } | undefined {
     if (call.kind !== 'app' || call.tool !== BOT_SETTINGS_SET_TOOL) return undefined
     const changes = settingChanges(call.args.changes, process.platform)
     const row = this.store.activation(activationId)
     if ('problem' in changes || !row || !this.hasReadOutside(row)) return undefined
+    // The card names the account a model runs on, which its name alone does not.
+    if (changes.some(({ setting: { kind }, value }) => kind.type === 'model' && typeof value === 'string' && !kind.words.includes(value))) return { refused: SETTINGS_MODEL_BY_ID_TEXT }
     const ask: BotSettingsAsk = { ask: 'change_settings', changes: settingChangesById(changes), turn: activationId }
-    return this.store.escalations({ activationId }).some(({ status, permission }) =>
-      (status === 'allowed_bot' || status === 'allowed_once') && askFingerprintOf(permission) === askFingerprintOf(ask)) ? undefined : ask
+    const allowed = this.store.escalations({ activationId }).some(({ status, permission, answeredAt }) =>
+      (status === 'allowed_bot' || status === 'allowed_once') && askFingerprintOf(permission) === askFingerprintOf(ask) && !this.chat.settingsChangedSince(activationId, answeredAt ?? ''))
+    return allowed ? undefined : ask
   }
 
   /** Whether what turn `from` sets, hands out or passes on is the owner's alone: nothing from outside has reached it. */
@@ -13608,6 +13617,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     },
     cards: {
       show: (botId, activationId, card) => this.showCard(botId, activationId, card)
+    },
+    settingsChanged: (activationId, changed, before) => {
+      const row = this.store.activation(activationId)
+      try {
+        if (row) this.chat.settingsChanged(row, changed, before)
+      } catch (error) {
+        console.warn('the line about a changed setting could not be posted', { activationId, error: error instanceof Error ? error.message : String(error) })
+      }
     },
     bots: {
       list: (botId) => {

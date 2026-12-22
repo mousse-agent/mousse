@@ -9,6 +9,8 @@ import { createBotJournal } from '../../src/mms/bots/memory/capture'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { botMemoryTools } from '../../src/mms/run/mcp/appTools/botMemory'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
+import { botSetting } from '../../src/shared/bots/personal/mousseSettings'
+import { BOT_ASK_NOT_YET_TEXT } from '../../src/mms/bots/activation/BotEngine'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { appTurn } from '../run/appToolsFixture'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
@@ -30,7 +32,8 @@ import { botFixture, createBot, finish, flush, start, type BotFixture } from './
  * - What it leaves to run later: a wake, work, a schedule, set before and after it read something.
  * - The owner's answer: Allow, Not now; a second lookup of the same entry and of another one; an entry replaced or
  *   forgotten while the card waits, and after Allow. For settings: the same changes in another order, fewer, more, others,
- *   ones no bot makes, and ones too long for the card.
+ *   ones no bot makes, ones too long for the card, and the same once more after they were made. A model by its name
+ *   alone. The first message of a new bot, for both.
  */
 
 let f: BotFixture
@@ -386,17 +389,57 @@ describe('a change of Mousse\'s settings', () => {
     expect(asked(next, { 'appearance.renderMath': false })).toBe('asks')
   })
 
+  it('is one save for one Allow: made, the same changes wait again', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    const id = turn.payload.activationId
+    const line = () => f.bots.tools.settingsChanged!(id, [{ setting: { ...botSetting('appearance.renderMath')!, kind: { type: 'switch' } }, from: true, to: false }], { 'appearance.renderMath': true })
+    // One made before it read anything uses up no Allow.
+    line()
+    f.clock.now += 1000
+    turn.prepared.authority.check(WEB)
+    asked(turn, FAST)
+    const on = await t.taps(turn, 'allow')
+    // Looking twice at a call before it is made, or a save that failed, uses up nothing either.
+    expect([asked(on, FAST), asked(on, FAST)]).toEqual(['runs', 'runs'])
+    line()
+    expect(asked(on, FAST)).toBe('asks')
+    f.clock.now += 1000
+    expect(asked(await t.taps(on, 'allow'), FAST)).toBe('runs')
+  })
+
+  it('takes a model by its entry and id, so the card names the account it runs on', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    expect(asked(turn, { 'provider.model': 'opus' })).toBe('runs')
+    turn.prepared.authority.check(WEB)
+    for (const id of ['provider.model', 'title.model', 'botModel.model']) expect(asked(turn, { ...FAST, [id]: 'opus' }), id).toBe('Give the model as {instanceId, model}, by their ids from model_list. Nothing was changed.')
+    expect(f.store.openAsks(t.botId)).toEqual([])
+    expect(asked(turn, { 'title.model': 'first line only', 'botModel.model': 'automatic', 'provider.model': { instanceId: 'claude', model: 'opus' } })).toBe('asks')
+  })
+
+  it('and a password lookup are refused, with no card, in a new bot\'s first message, which starts from no message of the owner\'s', async () => {
+    const t = await setup()
+    const { botId, firstActivation } = await createBot(f)
+    await flush()
+    const first = await start(f, firstActivation)
+    expect(asked(first, FAST)).toBe(BOT_ASK_NOT_YET_TEXT)
+    const saved = t.store.save(botId, { lane: 'chat', kind: 'owner', text: 'Wifi', secret: PASSWORD })
+    expect(first.prepared.authority.check(app('memory_read', { ref: (saved as { ref: string }).ref })).refused?.text).toBe(BOT_ASK_NOT_YET_TEXT)
+    expect(f.store.openAsks(botId)).toEqual([])
+  })
+
   it('shows a long one cut short, with the whole of it a tap away', async () => {
     const t = await setup()
     const turn = await t.says()
     turn.prepared.authority.check(WEB)
-    const prompt = `Name it after its topic. ${'And keep it short. '.repeat(20)}End.`
-    expect(asked(turn, { 'title.prompt': prompt, 'provider.model': { instanceId: 'claude', model: 'opus', effort: 'high' } })).toBe('asks')
+    const prefix = `${'team-'.repeat(19)}end/`
+    expect(asked(turn, { 'appearance.renderMath': false, 'appearance.replyPacing': false, 'appearance.replyPreviews': false, 'branches.prefix': prefix, 'provider.model': { instanceId: 'claude', model: 'opus', effort: 'high' } })).toBe('asks')
     await finish(f, turn.payload, 'interrupted', { text: 'One moment.', outcome: { interruptedBy: 'bot_wall' } })
     const { note, details } = card(t.botId)
-    expect(note).toMatch(/^Title prompt: Name it after its topic\..{100,200}It has read something from outside in this turn, so it asks first\.$/)
-    expect(note).not.toContain('End.')
-    expect(details).toEqual({ summary: '2 settings', items: [`Title prompt: ${prompt}`, expect.stringMatching(/^Default model: .*opus.*, high/i)] })
+    expect(note).toMatch(/^Render math: off\. Replies by paragraph: off\. Reply previews: off\. Branch prefix: team-.{60,100}It has read something from outside in this turn, so it asks first\.$/)
+    expect(note).not.toContain('end/')
+    expect(details).toEqual({ summary: '5 settings', items: ['Render math: off', 'Replies by paragraph: off', 'Reply previews: off', `Branch prefix: ${prefix}`, expect.stringMatching(/^Default model: .*opus.*, high/i)] })
   })
 
   it('makes no card for changes the tool refuses anyway', async () => {

@@ -85,11 +85,24 @@ export interface BotWatcherCard {
 /** The result stays in the wake. A reply keeps only this reference to it. */
 export interface BotWatcherResultRef { type: 'watcher_result'; watcherId: string }
 
+/** What one `settings_set` changed in Mousse's settings, in the words the chat shows. Mousse's own line, with Undo. */
+export interface BotSettingsCard {
+  type: 'settings'
+  changes: Array<{ name: string; from: string; to: string }>
+  /** The owner can still take it back (`bots.settings.undo`). */
+  undo?: true
+  /** They did. */
+  undone?: true
+}
+
+/** As `bots.db` keeps it: with what each setting held before, by its id, for as long as Undo can put it back. */
+export interface BotKeptSettingsCard extends Omit<BotSettingsCard, 'undo'> { before?: Record<string, unknown> }
+
 /**
  * A card as the bot made it, or Mousse for it, and `bots.db` keeps it (`bot_messages.cards_json`). An offer
  * (`bot_offer`) is Mousse's, as an automation's and a background command's are.
  */
-export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotHtmlCard | BotAutomationCard | BotWatcherCard | BotWatcherResultRef | BotOfferCard | BotSandboxCard
+export type BotCard = BotKeptSettingsCard | BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotHtmlCard | BotAutomationCard | BotWatcherCard | BotWatcherResultRef | BotOfferCard | BotSandboxCard
 
 /**
  * A gallery as the app gets it: each picture with its file's name too. `remote`: a picture of a bot of another
@@ -101,7 +114,7 @@ export interface BotChatGalleryCard extends Omit<BotGalleryCard, 'files'> {
 }
 
 /** A card on a chat message, as the app draws it. */
-export type BotChatCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotHtmlCard | BotAutomationCard | BotWatcherCard | BotOfferCard | BotSandboxCard
+export type BotChatCard = BotSettingsCard | BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotHtmlCard | BotAutomationCard | BotWatcherCard | BotOfferCard | BotSandboxCard
 
 export const BOT_CARD_TYPES = ['facts', 'checklist', 'progress', 'gallery', 'html'] as const
 export const BOT_CHECKLIST_STATES: readonly BotChecklistState[] = ['done', 'doing', 'todo', 'skipped']
@@ -126,7 +139,7 @@ export const CARD_SHOWN_TEXT = 'Shown with your next message. Don\'t repeat what
 /** Over `MAX_CARDS_JSON_BYTES` for one message. */
 export const CARDS_FULL_TEXT = `Your next message already has as many cards as it can hold (${MAX_CARDS_JSON_BYTES / 1024} KB). Say the rest in words.`
 
-const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher' | 'watcher_result' | 'offer' | 'sandbox'>, readonly string[]> = {
+const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher' | 'watcher_result' | 'offer' | 'sandbox' | 'settings'>, readonly string[]> = {
   facts: ['type', 'title', 'rows'],
   checklist: ['type', 'title', 'items'],
   progress: ['type', 'label', 'done', 'total', 'note'],
@@ -249,6 +262,11 @@ export function keptCardOf(value: unknown): BotCard | undefined {
   }
   if (given?.type === 'watcher_result') return typeof given.watcherId === 'string' && given.watcherId ? { type: 'watcher_result', watcherId: given.watcherId } : undefined
   if (given?.type === 'offer') return keptOfferOf(given)
+  if (given?.type === 'settings') {
+    const { changes, before, undone } = given
+    if (!Array.isArray(changes) || !changes.every((change) => record(change) && [change.name, change.from, change.to].every((word) => typeof word === 'string'))) return undefined
+    return { type: 'settings', changes, ...(record(before) ? { before: record(before)! } : {}), ...(undone === true ? { undone } : {}) }
+  }
   // The command sandbox's card (`botSandboxCard`): Mousse's only, never the bot's (`show_card` refuses the type).
   if (given?.type === 'sandbox') {
     if (!isBotSandboxCard(given)) return undefined
@@ -327,6 +345,7 @@ export function plainCard(card: WordedCard): string {
   if (card.type === 'watcher_result') return ''
   if (card.type === 'watcher') return `Background: ${card.title} · ${oneLine(card.command).slice(0, 300)}`
   if (card.type === 'sandbox') return plainSandboxCard(card)
+  if (card.type === 'settings') return [...card.changes.map((change) => `${change.name}: ${change.from} → ${change.to}`), ...(card.undone ? ['Undone'] : [])].join('\n')
   if (card.type === 'offer') return plainOffer(card)
   const head = 'title' in card && card.title ? [card.title] : []
   if (card.type === 'facts') return [...head, ...card.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')

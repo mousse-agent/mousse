@@ -1276,6 +1276,8 @@ export class BotTransferService {
             : null
           const cards = row.cards
             ? row.cards.map((card) => {
+                // Undo would write the settings of the computer the bot comes from.
+                if (card.type === 'settings') return { type: card.type, changes: card.changes, ...(card.undone ? { undone: true as const } : {}) }
                 if (card.type !== 'gallery') return card
                 return {
                   ...card,

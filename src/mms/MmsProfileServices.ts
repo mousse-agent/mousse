@@ -8,6 +8,7 @@ import { ROLLOUT_NOTIFY_KIND } from '../shared/updateRollout'
 import { tellMeOf } from '../shared/types'
 import { onSettingsSaved } from './settings/SettingsStore'
 import { settingsToolHost } from './settings/saveSettings'
+import { putSettingsBack } from './run/mcp/appTools/settings'
 import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
 import { vaultSignInSecrets } from './secrets/signInSecrets'
@@ -1716,7 +1717,9 @@ export class MmsProfileServices {
       restorePoint: this.themeRestore
     })
     // A bot's settings tools: a change is saved as Settings saves it and reaches every window of the profile.
-    this.orchestrator.setSettingsTools(settingsToolHost(this, (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } })))
+    const botSettings = settingsToolHost(this, (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }))
+    this.orchestrator.setSettingsTools(botSettings)
+    this.personalBots?.service.setSettingsUndo((before) => putSettingsBack(before, botSettings))
     // The agents' voice tools: settings save like Settings, and ending voice chat reaches every window of the profile.
     this.orchestrator.setVoiceTools(settingsVoiceHost(
       this.settings,

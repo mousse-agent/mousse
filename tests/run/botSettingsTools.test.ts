@@ -4,26 +4,30 @@
  *
  * Inputs:
  * - Each setting: every one a bot may change, with another value of its kind; the ones it is only told, and the ones it
- *   is not (`CLOSED`): what agents and bots may do, their limits, the tools, servers and accounts there are.
+ *   is not (`CLOSED`): what agents and bots may do and where they work, what goes on or records by itself, the tools,
+ *   servers and accounts there are.
  * - Values: one the setting does not take, a mix with a good one, an unknown id, none at all.
  * - A model: by name, by a name two accounts have, by a name none has, by id, with a level, and the words for none.
  * - Shortcuts: the app's and the pill's, one Mousse keeps for itself, one in use already, none, the default one.
  * - Who asks: a chat turn, work, a consult, a subagent, a chat Group, a thread's own agent.
- * - What stops a save: a meeting that records.
+ * - What stops a save: a meeting that records; a theme edited while the models are looked up.
+ * - Mousse's line about a change, and what its Undo puts back: each setting, a model with its level and name, a theme's
+ *   own accent, a theme gone since.
+ * - What a bot reads, over a profile with an API key, a server's token and an account's address in it.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BotActivityLog } from '../../src/mms/bots/activity/BotActivitySink'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
+import { putSettingsBack } from '../../src/mms/run/mcp/appTools/settings'
 import { settingsToolHost } from '../../src/mms/settings/saveSettings'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import { BOT_SETTINGS_TOOLS, botStarterManifest } from '../../src/shared/bots/personal/manifest'
-import { BOT_SETTINGS, settingChanges, settingValue, type SettingKind } from '../../src/shared/bots/personal/mousseSettings'
+import { BOT_SETTINGS, settingChanges, settingValue, settingValueText, type SettingChanged, type SettingKind } from '../../src/shared/bots/personal/mousseSettings'
 import { COMMANDS, defaultBindingFor } from '../../src/shared/commands'
 import { getDefaultSettings, type LlmProviderOption, type MousseSettings } from '../../src/shared/settings'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
@@ -40,16 +44,19 @@ const CLOSED = [
   'notifications.threadCompletionSound',
   'profile',
   'provider.instanceId', 'provider.llmProvider',
-  'storage.previousWorktreeFolders',
+  'storage',
   'title.instanceId', 'title.llmProvider'
 ]
 const TOLD = [
   'agentAccess.computerDriver', 'agentAccess.computerUse',
+  'branches.instructions',
   'errorReports.anonymous', 'errorReports.enabled',
-  'experimental.botAsksFirstOff', 'experimental.profiler.enabled',
+  'experimental.botAsksFirstOff', 'experimental.profiler.enabled', 'experimental.subagentWorktrees',
   'guardrails.botExchangeLimit', 'guardrails.botMessageMaxChars', 'guardrails.chainNudgeAt', 'guardrails.chainPauseAt', 'guardrails.commandMaxHours', 'guardrails.secretWaitMinutes',
   'integrations.mcp.enabled', 'integrations.skills.enabled', 'integrations.tools.enabled',
-  'permissions.defaultMode', 'runs.goalTurnLimit', 'storage.worktreeFolder.path'
+  'permissions.defaultMode', 'pill.meeting.sources',
+  'runs.goalTurnLimit', 'runs.newThreadWorktree', 'runs.resumeAfterRestart', 'runs.resumeAfterUsageLimit', 'runs.usageLimitPauseCap',
+  'shortcuts.approval.allow', 'shortcuts.approval.deny', 'shortcuts.pill.meetingNotes', 'title.prompt'
 ]
 
 const model = (id: string, label: string, title: 'held' | 'unavailable' = 'held') => ({ id, label, efforts: ['low', 'high'], title: { state: title } })
@@ -60,13 +67,15 @@ const PROVIDERS = [
 ] as unknown as LlmProviderOption[]
 
 const changeable = BOT_SETTINGS.filter((setting) => setting.kind)
+/** The shortcuts only the owner sets: they answer an agent's permission request, or start a recording. */
+const OWNER_KEYS = ['shortcuts.approval.allow', 'shortcuts.approval.deny', 'shortcuts.pill.meetingNotes']
+const SHORTCUTS = COMMANDS.filter((command) => !command.fixed && !OWNER_KEYS.includes(`shortcuts.${command.id}`))
 
 /** Another value the setting takes than `now`. */
 function another(kind: SettingKind, now: unknown): unknown {
   switch (kind.type) {
     case 'switch': return !now
     case 'choice': return kind.choices.find((choice) => choice !== now)
-    case 'list': return [kind.choices[0]]
     case 'number': return now === kind.min ? kind.max : kind.min
     case 'text': return 'in-a-few-words'
     case 'color': return '#123456'
@@ -93,11 +102,14 @@ describe('a bot\'s settings tools', () => {
     const settings = new SettingsStore(MousseConfigStore.loadProfile(home))
     const told: MousseSettings[] = []
     let recording = false
+    let looking = async () => {}
+    const lines: Array<{ changed: string[]; before: Record<string, unknown> }> = []
+    const words = ({ setting, from, to }: SettingChanged) => `${setting.name}: ${[from, to].map((value) => settingValueText(setting.kind, value, process.platform, (_of, id) => `«${id}»`)).join(' → ')}`
     const host = settingsToolHost({
       settings,
       meetings: { isActive: () => recording },
       harness: { listedLlmProviders: () => PROVIDERS, modelName: (_: string, id: string) => `Name of ${id}` },
-      botModels: { pickable: async () => [{ instanceId: 'codex', entry: 'Codex', model: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', efforts: [], names: ['sol'] }, { instanceId: 'claude', entry: 'Claude Code', model: 'haiku', label: 'Haiku 5.5', efforts: [] }] },
+      botModels: { pickable: async () => (await looking(), [{ instanceId: 'codex', entry: 'Codex', model: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', efforts: [], names: ['sol'] }, { instanceId: 'claude', entry: 'Claude Code', model: 'haiku', label: 'Haiku 5.5', efforts: [] }]) },
       personalBots: { list: () => [{ id: 'bot-1', name: 'Alpha' }, { id: 'bot-2', name: 'Beta' }, { id: 'bot-3', name: 'Twin' }, { id: 'bot-4', name: 'twin' }] }
     } as never, (saved) => told.push(saved))
     const profile = join(home, 'profile')
@@ -112,18 +124,21 @@ describe('a bot\'s settings tools', () => {
     })
     if (!compiled.ok) throw new Error(compiled.error.message)
     const role = options.role ?? 'activation'
-    const activity = new BotActivityLog({ emit: () => {} })
-    const at = { botId: 'bot-1', activationId: 'act-1', dispatchId: 'd-1' }
     const authority = createBotAuthority({
       files: NO_FILE_SCOPE, activationId: 'act-1', role, permissions: compiled.permissions, waiting: () => false,
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })
     const run = await fx.runningRun('home')
     const fake = fakeAppToolHost({ settings: () => host, botRole: (id) => (id === 'home' && !options.thread ? role : undefined), permissionModeFor: () => 'ask' })
-    const { registry, turns, request } = appToolRegistry(fx.engine, fake.host, { bots: () => ({ host: { activationOf: () => ({ ...at, lane: 'chat', role }) } as never, activity }) })
+    const { registry, turns, request } = appToolRegistry(fx.engine, fake.host, { bots: () => ({ host: {
+      activationOf: () => ({ botId: 'bot-1', activationId: 'act-1', lane: 'chat', role }),
+      settingsChanged: (activationId: string, changed: readonly SettingChanged[], before: Record<string, unknown>) => {
+        expect(activationId).toBe('act-1')
+        lines.push({ changed: changed.map(words), before })
+      }
+    } as never }) })
     turns.register(appTurn({ threadId: 'home', runId: run.runId, approvals: 'never', ...(options.thread ? {} : { bot: authority }), ...(role === 'subagent' ? { subagent: true } : {}) }))
     const call = async (name: string, args: Record<string, unknown> = {}) => {
-      activity.onAllowed(at, { tool: name, input: args } as never)
       const outcome = await registry.call(name, args, request({ threadId: 'home', runId: run.runId }))
       return { error: outcome.isError === true, text: refusalOf(outcome)?.message ?? outcome.text }
     }
@@ -145,7 +160,7 @@ describe('a bot\'s settings tools', () => {
       return text
     }
     const listed = () => registry.listForThread('home', run.runId).map((tool) => tool.name).filter((name) => name.startsWith('settings_')).sort()
-    return { settings, told, call, answers, set, refused, listed, record: (on: boolean) => { recording = on }, chips: () => activity.drain('d-1').map((chip) => [chip.text, chip.highlight].filter(Boolean).join(' ')) }
+    return { settings, told, call, answers, set, refused, listed, record: (on: boolean) => { recording = on }, whileLooking: (then: () => void) => { looking = async () => then() }, lines, undo: (line = lines.at(-1)!) => putSettingsBack(JSON.parse(JSON.stringify(line.before)), host) }
   }
 
   describe('what a bot may change', () => {
@@ -161,12 +176,12 @@ describe('a bot\'s settings tools', () => {
       expect(BOT_SETTINGS.filter((setting) => !setting.kind).map((setting) => setting.id).sort()).toEqual(TOLD)
     })
 
-    it('is nothing about what agents and bots may do, their limits, or the tools, servers and accounts there are', () => {
-      expect(changeable.filter((setting) => /^(permissions|agentAccess|guardrails|integrations|errorReports|storage|agents|profile|provider\.instances)\b/.test(setting.id))).toEqual([])
+    it('is nothing about what agents and bots may do, where they work, what goes on by itself, or the tools, servers and accounts there are', () => {
+      expect(changeable.filter((setting) => /^(permissions|agentAccess|guardrails|integrations|errorReports|storage|agents|profile|provider\.instances)\b|resume|worktree|record|meeting|prompt|instructions/i.test(setting.id))).toEqual([])
     })
 
     it.each(['darwin', 'win32', 'linux'])('takes keys, none and the default for each shortcut on %s, never keys Mousse keeps for itself', (platform) => {
-      for (const { id } of COMMANDS.filter((command) => !command.fixed)) {
+      for (const { id } of SHORTCUTS) {
         const value = (given: unknown) => { const changes = settingChanges({ [`shortcuts.${id}`]: given }, platform); return 'problem' in changes ? 'refused' : changes[0]!.value }
         expect(value('CommandOrControl+Alt+Shift+F9'), id).toBe('CommandOrControl+Alt+Shift+F9')
         expect(value(null), id).toBeNull()
@@ -175,35 +190,43 @@ describe('a bot\'s settings tools', () => {
       }
     })
 
-    it('has every shortcut a person can change', () => {
-      expect(changeable.filter((setting) => setting.kind!.type === 'shortcut').map((setting) => setting.id)).toEqual(COMMANDS.filter((command) => !command.fixed).map((command) => `shortcuts.${command.id}`))
+    it('has every shortcut a person can change but the ones that answer an agent\'s permission request or start a recording', () => {
+      const all = COMMANDS.filter((command) => !command.fixed).map((command) => `shortcuts.${command.id}`)
+      expect(all).toEqual(expect.arrayContaining(OWNER_KEYS))
+      expect(changeable.filter((setting) => setting.kind!.type === 'shortcut').map((setting) => setting.id)).toEqual(all.filter((id) => !OWNER_KEYS.includes(id)))
     })
   })
 
-  it('changes each of them, tells every window, and reads back what it is now', async () => {
+  it('changes each of them, tells every window, says so in a line of Mousse\'s own, and Undo puts back what it was', async () => {
     const t = await world()
     for (const setting of changeable) {
-      const before = settingValue(setting, t.settings.get(), process.platform)
+      const was = t.settings.get()
+      const before = settingValue(setting, was, process.platform)
       const value = another(setting.kind!, before)
       const { changed } = await t.set({ [setting.id]: value })
       expect(changed, setting.id).toEqual([{ setting: setting.id, name: setting.name, before, now: value }])
       expect(t.told.at(-1), setting.id).toEqual(t.settings.get())
-      // And what it was goes back the same way.
-      const back = setting.id === 'provider.model' ? { instanceId: 'codex', model: 'gpt-6.2-sol' } : before
-      expect((await t.set({ [setting.id]: back })).changed[0].now, setting.id).toEqual(back)
+      expect(t.lines.at(-1)!.changed, setting.id).toEqual([expect.stringMatching(/^.+: .+ → .+$/)])
+      t.undo()
+      expect(settingValue(setting, t.settings.get(), process.platform), setting.id).toEqual(before)
+      expect(t.told.at(-1), setting.id).toEqual(t.settings.get())
     }
+    expect(t.lines).toHaveLength(changeable.length)
+    // Nothing else moved: each one of them holds what a new profile's does.
+    for (const setting of BOT_SETTINGS) expect(settingValue(setting, t.settings.get(), process.platform), setting.id).toEqual(settingValue(setting, getDefaultSettings(), process.platform))
   })
 
   it('reads every setting but the shortcuts, or one group, with what each takes, and the ones only the owner changes apart', async () => {
     const t = await world()
     const all = await t.answers('settings_read')
     expect(all.settings.map((row: { setting: string }) => row.setting)).toEqual(changeable.filter((setting) => setting.kind!.type !== 'shortcut').map((setting) => setting.id))
-    expect(all.yourOwnerChanges.map((row: { setting: string }) => row.setting).sort()).toEqual(TOLD)
+    expect(all.yourOwnerChanges.map((row: { setting: string }) => row.setting).sort()).toEqual(TOLD.filter((id) => !id.startsWith('shortcuts.')))
     expect(all.settings).toContainEqual({ setting: 'appearance.animationSpeed', name: 'Animation speed', value: 'normal', choices: expect.arrayContaining(['off', 'normal']) })
     expect(all.settings).toContainEqual({ setting: 'pill.toastSeconds', name: 'Seconds a reply stays above the pill', value: expect.any(Number), min: 1, max: 60 })
     const shortcuts = await t.answers('settings_read', { group: 'shortcuts' })
-    expect(shortcuts.settings).toHaveLength(COMMANDS.filter((command) => !command.fixed).length)
-    expect(shortcuts).not.toHaveProperty('yourOwnerChanges')
+    expect(shortcuts.settings).toHaveLength(SHORTCUTS.length)
+    expect(shortcuts.yourOwnerChanges.map((row: { setting: string }) => row.setting)).toEqual(OWNER_KEYS)
+    expect((await t.answers('settings_read', { group: 'speech' }))).toEqual({ settings: [expect.objectContaining({ setting: 'speech.speed' })] })
     expect((await t.call('settings_read', { group: 'secrets' })).error).toBe(true)
   })
 
@@ -218,9 +241,9 @@ describe('a bot\'s settings tools', () => {
     ['a choice it does not have', { 'appearance.animationSpeed': 'warp' }, 'appearance.animationSpeed takes '],
     ['a number outside its range', { 'pill.toastSeconds': 61 }, 'pill.toastSeconds takes a whole number from 1 to 60.'],
     ['part of a number', { 'pill.toastSeconds': 1.5 }, 'pill.toastSeconds takes a whole number'],
-    ['an empty list', { 'pill.meeting.sources': [] }, 'pill.meeting.sources takes a list of microphone, computerAudio.'],
     ['a color by name', { 'appearance.accentColor': 'red' }, 'takes a color as #rrggbb'],
-    ['a font with no family', { 'appearance.codeFont': { source: 'google' } }, 'appearance.codeFont takes {source'],
+    ['a font with no family', { 'appearance.codeFont': { source: 'installed' } }, 'appearance.codeFont takes {source'],
+    ['a font Settings downloads', { 'appearance.codeFont': { source: 'google', family: 'Fira Code' } }, 'your owner picks a Google font in Settings'],
     ['text past its length', { 'branches.prefix': 'x'.repeat(101) }, 'branches.prefix takes text of at most 100 characters.'],
     ['keys Mousse keeps for itself', { [`shortcuts.${COMMANDS.find((command) => !command.fixed)!.id}`]: 'CommandOrControl+C' }, 'takes keys such as'],
     ['a good change beside a bad one', { 'appearance.renderMath': false, 'appearance.acrylic': 'off' }, 'appearance.acrylic takes true or false.'],
@@ -278,7 +301,7 @@ describe('a bot\'s settings tools', () => {
   })
 
   describe('a shortcut', () => {
-    const [first, second] = COMMANDS.filter((command) => !command.fixed && command.scope !== 'global')
+    const [first, second] = SHORTCUTS.filter((command) => command.scope !== 'global')
     const pill = COMMANDS.find((command) => !command.fixed && command.scope === 'global')!
 
     it('of the app and of the pill is kept where Settings keeps it, goes off, and goes back to its default', async () => {
@@ -329,14 +352,81 @@ describe('a bot\'s settings tools', () => {
     await t.set({ 'pill.enabled': false })
   })
 
-  it('shows what it changed on the message, by name, and nothing for a call that changed nothing', async () => {
+  describe('Mousse\'s line about a change', () => {
+    it('has every setting of the call that is another now, and there is none for a call that changed nothing', async () => {
+      const t = await world()
+      await t.refused({ 'appearance.acrylic': 'off' })
+      await t.answers('settings_read')
+      await t.set({ 'appearance.renderMath': t.settings.get().appearance.renderMath })
+      expect(t.lines).toEqual([])
+      await t.set({ 'appearance.renderMath': true, 'appearance.chatWidth': 'full', 'pill.botId': 'Beta', 'appearance.animationSpeed': 'fast' })
+      expect(t.lines.map((line) => line.changed)).toEqual([['Chat width: normal → full', 'Bot for the pill: the built-in bot → «bot-2»', 'Animation speed: normal → fast']])
+      t.undo()
+      expect([t.settings.get().appearance.chatWidth, t.settings.get().pill?.botId, t.settings.get().appearance.animationSpeed]).toEqual(['normal', null, 'normal'])
+    })
+
+    it('names the account of a model, and its Undo brings the last one back with its level and name', async () => {
+      const t = await world()
+      await t.set({ 'provider.model': { instanceId: 'claude', model: 'haiku', effort: 'high' }, 'title.model': 'first line only', 'botModel.model': 'sol' })
+      const was = t.settings.get()
+      await t.set({ 'provider.model': { instanceId: 'claude_2', model: 'opus' }, 'title.model': 'Haiku on Claude Code', 'botModel.model': 'automatic' })
+      expect(t.lines.at(-1)!.changed).toEqual([
+        expect.stringMatching(/^Default model: .*haiku.*, high, «claude» → .*opus.*, «claude_2»$/i),
+        expect.stringMatching(/^Thread titles: first line only → .*haiku.*, «claude»$/i),
+        expect.stringMatching(/^Bot model: .*gpt.*, «codex» → automatic$/i)
+      ])
+      t.undo()
+      expect([t.settings.get().provider, t.settings.get().title, t.settings.get().botModel]).toEqual([was.provider, was.title, was.botModel])
+    })
+
+    it('puts the accent back on the theme it was taken from, whatever theme is on by then, and nowhere once that theme is gone', async () => {
+      const t = await world()
+      const theme = (id: string, accent: string) => ({ id, name: id, base: 'dark' as const, colors: {}, css: '', accent })
+      t.settings.set({ appearance: { userThemes: [theme('user-one', '#aa0000'), theme('user-two', '#00aa00')], userTheme: 'user-one', accentColor: '#0000aa' } })
+      await t.set({ 'appearance.accentColor': '#abcdef' })
+      t.settings.set({ appearance: { userTheme: 'user-two' } })
+      t.undo()
+      const accents = () => t.settings.get().appearance.userThemes.map((each) => [each.id, each.accent])
+      expect(accents()).toEqual([['user-one', '#aa0000'], ['user-two', '#00aa00']])
+      t.settings.set({ appearance: { userThemes: [theme('user-two', '#00aa00')] } })
+      t.undo()
+      expect(accents()).toEqual([['user-two', '#00aa00']])
+      expect(t.settings.get().appearance.accentColor).toBe('#0000aa')
+    })
+
+    it('is not undone while Settings would refuse it: the pill stays while a meeting records', async () => {
+      const t = await world()
+      await t.set({ 'pill.enabled': true })
+      t.record(true)
+      expect(() => t.undo()).toThrow('Stop the meeting recording first')
+      expect(t.settings.get().pill?.enabled).toBe(true)
+    })
+  })
+
+  it('keeps an edit of the theme made while it looked a model up', async () => {
     const t = await world()
-    await t.refused({ 'appearance.acrylic': 'off' })
-    expect(t.chips()).toEqual([])
-    await t.answers('settings_read')
-    await t.set({ 'appearance.renderMath': false })
-    await t.set({ 'appearance.renderMath': true, 'appearance.chatWidth': 'full' })
-    expect(t.chips()).toEqual(['looked at Mousse\'s settings', 'changed Render math, Chat width'])
+    const theme = { id: 'user-one', name: 'One', base: 'dark' as const, colors: {}, css: '', accent: '#aa0000' }
+    t.settings.set({ appearance: { userThemes: [theme], userTheme: 'user-one' } })
+    t.whileLooking(() => t.settings.set({ appearance: { userThemes: [{ ...theme, name: 'Renamed' }] } }))
+    await t.set({ 'appearance.accentColor': '#abcdef', 'botModel.model': 'sol' })
+    expect(t.settings.get().appearance.userThemes).toEqual([expect.objectContaining({ name: 'Renamed', accent: '#abcdef' })])
+  })
+
+  it('reads no key, sign-in or address, whatever the profile keeps', async () => {
+    const t = await world()
+    const get = t.settings.get.bind(t.settings)
+    t.settings.get = () => ({
+      ...get(),
+      profile: { name: 'HIDDEN-owner' },
+      provider: { ...get().provider, instances: { proxy: { driver: 'pi', enabled: true, config: { apiKey: 'HIDDEN-key', baseUrl: 'https://HIDDEN-host' } } } },
+      integrations: { ...get().integrations, mcp: { ...get().integrations.mcp, enabledServers: ['HIDDEN-server'], relay: { runtimes: { 'HIDDEN-relay': true } } } },
+      agents: { HIDDEN: 'HIDDEN-agent' },
+      storage: { ...get().storage, worktreeFolder: { kind: 'custom', path: '//HIDDEN-share/work' } }
+    }) as never
+    const groups = ['shortcuts', undefined, ...new Set(BOT_SETTINGS.map((setting) => setting.id.split('.')[0]!))]
+    for (const group of groups) expect((await t.call('settings_read', group ? { group } : {})).text, group).not.toContain('HIDDEN')
+    expect((await t.call('settings_set', { changes: { 'appearance.renderMath': false } })).text).not.toContain('HIDDEN')
+    expect(JSON.stringify(t.lines)).not.toContain('HIDDEN')
   })
 
   it.each([

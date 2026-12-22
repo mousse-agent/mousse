@@ -1551,6 +1551,28 @@ export class BotChatService {
     return { message: this.engine.chat.republish(messageId)! }
   }
 
+  /** Puts settings back as a bot found them (`putSettingsBack`), set once the profile has opened its settings. */
+  private putSettingsBack?: (before: Record<string, unknown>) => void
+
+  setSettingsUndo(putBack: (before: Record<string, unknown>) => void): void {
+    this.putSettingsBack = putBack
+  }
+
+  /** `bots.settings.undo`: the owner's Undo on Mousse's line about settings the bot changed. Once: a second one changes nothing. */
+  undoSettings(botId: string, messageId: string): { message: BotChatMessage } {
+    this.engine.definitionOf(botId)
+    const row = this.store.message(messageId)
+    const card = row?.botId === botId ? row.cards?.find((each) => each.type === 'settings') : undefined
+    if (!card) throw new BotEngineError('message_not_found', 'This bot has no such message.')
+    const { before, ...shown } = card
+    if (before) {
+      if (!this.putSettingsBack) throw new BotEngineError('settings_unavailable', 'Settings are not available here.')
+      this.putSettingsBack(before)
+      this.store.setMessageCards(messageId, [{ ...shown, undone: true }])
+    }
+    return { message: this.engine.chat.republish(messageId)! }
+  }
+
   /** `bots.chat.typing`: the owner is typing to the bot; its messages wait (`BotEngine.ownerTyping`). */
   typing(botId: string): Record<string, never> {
     this.engine.ownerTyping(botId)

@@ -499,11 +499,8 @@ function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified
     case 'voice_look': return chip('looked at voice settings')
     case 'voice': return chip('changed voice settings')
     case 'settings_look': return chip("looked at Mousse's settings")
-    // What it really changed, by name: a call that was refused changed nothing.
-    case 'settings': {
-      const names = all.flatMap((call) => (record(call.result).changed as Array<{ name: string }> | undefined)?.map((change) => change.name) ?? [])
-      return names.length ? chip('changed', listed(names)) : null
-    }
+    // Mousse's own line says what changed (`BotSettingsCard`).
+    case 'settings': return null
     case 'voice_end': return all.some((call) => succeeded(call.result)) ? chip('ended voice chat') : null
     case 'queue': return chip("changed a thread's queue")
     case 'jobs': return chip('changed your scheduled jobs')

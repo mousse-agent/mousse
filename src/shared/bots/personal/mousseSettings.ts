@@ -4,11 +4,9 @@ import { modelChoiceOf } from '../../modelChoice'
 import { DEFAULT_PILL_SETTINGS } from '../../pill'
 import {
   ANIMATION_SPEEDS,
-  BRANCH_NAMING_INSTRUCTIONS_MAX,
   CHAT_WIDTHS,
   FROSTED_COMPOSER_RANGES,
   getDefaultSettings,
-  MAX_USAGE_LIMIT_PAUSE_CAP,
   normalizeSpeechSettings,
   THREAD_NOTIFICATION_EVENTS,
   threadNotificationChannels,
@@ -20,12 +18,12 @@ import {
 import { SPEECH_SPEEDS } from '../../speechRelay'
 import { activeUserTheme } from '../../themes/userThemes'
 import { EXPIRY_PRESETS } from '../../threadExpiry'
-import { TITLE_PROMPT_MAX } from '../../threadTitleText'
 
 /**
  * What a bot may do with each of Mousse's settings when its owner asks (docs/bots.md, "Mousse's settings"): change it
- * (`change`), tell what it is (`tell`), or neither (`closed`). What agents and bots may do, the limits they are held to,
- * and which tools, servers and accounts there are is never a bot's to change. Browser-safe.
+ * (`change`), tell what it is (`tell`), or neither (`closed`). It changes only what does no harm when words from outside
+ * talk it into it: never what agents and bots may do and where they work, what goes on or records by itself, or which
+ * tools, servers and accounts there are. What it reads names no key, sign-in or address. Browser-safe.
  *
  * `SETTINGS` names every setting Mousse has: a new one does not compile until it is put on a side.
  */
@@ -34,8 +32,6 @@ import { TITLE_PROMPT_MAX } from '../../threadTitleText'
 export type SettingKind =
   | { type: 'switch' }
   | { type: 'choice'; choices: ReadonlyArray<string | number> }
-  /** One or more of `choices`. */
-  | { type: 'list'; choices: readonly string[] }
   | { type: 'number'; min: number; max: number; whole?: true }
   | { type: 'text'; max: number }
   | { type: 'color' }
@@ -53,7 +49,6 @@ type Sides<T> = { readonly [K in keyof Required<T>]: Side | (NonNullable<T[K]> e
 const onOff = (change: string): Side => ({ change, as: { type: 'switch' } })
 const oneOf = (change: string, choices: ReadonlyArray<string | number>): Side => ({ change, as: { type: 'choice', choices } })
 const from = (change: string, min: number, max: number, whole?: true): Side => ({ change, as: { type: 'number', min, max, ...(whole ? { whole } : {}) } })
-const words = (change: string, max: number): Side => ({ change, as: { type: 'text', max } })
 const channels = (event: string): Sides<NotificationChannels> => ({
   toast: onOff(`Notify in the app when a thread ${event}`),
   system: onOff(`System notification when a thread ${event}`),
@@ -114,16 +109,18 @@ const SETTINGS: Sides<MousseSettings> = {
       endOfTurnMs: from('Voice chat: pause before sending, in milliseconds', 500, 1500, true),
       processingCues: onOff('Voice chat: say when a reply is slow')
     },
-    meeting: { sources: { change: 'Meeting notes record', as: { type: 'list', choices: ['microphone', 'computerAudio'] } } }
+    meeting: { sources: { tell: 'Meeting notes record' } }
   },
   speech: { speed: oneOf('Read aloud speed', SPEECH_SPEEDS) },
   permissions: { defaultMode: { tell: 'Default permission mode' } },
   agentAccess: { computerUse: { tell: 'Agents can use this computer' }, computerDriver: { tell: 'Computer use driver' } },
   runs: {
-    resumeAfterUsageLimit: onOff('Resume after usage limits reset'),
-    usageLimitPauseCap: from('Times in a row a run resumes after a usage limit', 1, MAX_USAGE_LIMIT_PAUSE_CAP, true),
-    resumeAfterRestart: onOff('Carry on after a restart'),
-    newThreadWorktree: onOff('New threads start in a worktree'),
+    // Runs that go on, and spend, by themselves.
+    resumeAfterUsageLimit: { tell: 'Resume after usage limits reset' },
+    usageLimitPauseCap: { tell: 'Times in a row a run resumes after a usage limit' },
+    resumeAfterRestart: { tell: 'Carry on after a restart' },
+    // Whose files agents work on: the project's own, or a copy.
+    newThreadWorktree: { tell: 'New threads start in a worktree' },
     privateThreadExpiry: oneOf('Archive private threads after', ['never', ...EXPIRY_PRESETS.map((preset) => preset.id)]),
     // Settings lists it with the guardrails: how long an agent goes on by itself.
     goalTurnLimit: { tell: 'Goal turn limit' },
@@ -139,18 +136,19 @@ const SETTINGS: Sides<MousseSettings> = {
   },
   experimental: {
     botAsksFirstOff: { tell: 'Bots send without asking first' },
-    subagentWorktrees: onOff('Worktree per subagent'),
+    subagentWorktrees: { tell: 'Worktree per subagent' },
     sidebarAnimations: onOff('Sidebar animations'),
     newChatAnimations: onOff('New chat animations'),
     shimmerAnimations: onOff('Shimmer animations'),
     // On gives every agent the profiler's tools.
     profiler: { enabled: { tell: 'Profiler' } }
   },
-  storage: { worktreeFolder: { path: { tell: 'Worktree folder' }, id: 'closed' }, previousWorktreeFolders: 'closed' },
+  storage: 'closed',
   branches: {
     mode: oneOf('Worktree branch naming', ['static', 'semantic', 'custom']),
-    prefix: words('Branch prefix', 100),
-    instructions: words('Branch naming instructions', BRANCH_NAMING_INSTRUCTIONS_MAX)
+    prefix: { change: 'Branch prefix', as: { type: 'text', max: 100 } },
+    // Words every later thread's naming follows, as the title prompt's are.
+    instructions: { tell: 'Branch naming instructions' }
   },
   errorReports: { enabled: { tell: 'Report button' }, anonymous: { tell: 'File reports without your name' } },
   // A model and what goes with it (its entry, level and name) are one setting.
@@ -168,7 +166,7 @@ const SETTINGS: Sides<MousseSettings> = {
     model: { change: 'Thread titles', as: { type: 'model', of: 'title', words: ['automatic', 'first line only'] } },
     effort: 'closed',
     instanceId: 'closed',
-    prompt: words('Title prompt', TITLE_PROMPT_MAX),
+    prompt: { tell: 'Title prompt' },
     mode: 'closed'
   },
   botModel: { llmProvider: 'closed', model: { change: 'Bot model', as: { type: 'model', of: 'bots', words: ['automatic'] } }, instanceId: 'closed' },
@@ -199,11 +197,13 @@ function listed(node: object, path: string[]): BotSetting[] {
 }
 
 const SHORTCUT = 'shortcuts.'
+/** The keys that answer an agent's permission request, or start a recording. */
+const OWNER_KEYS: ReadonlySet<CommandId> = new Set(['approval.allow', 'approval.deny', 'pill.meetingNotes'])
 
 /** Every setting a bot may change or tell, the shortcuts last. */
 export const BOT_SETTINGS: readonly BotSetting[] = [
   ...listed(SETTINGS, []),
-  ...COMMANDS.filter((command) => !command.fixed).map((command): BotSetting => ({ id: `${SHORTCUT}${command.id}`, name: `Shortcut: ${command.title}`, kind: { type: 'shortcut', command: command.id } }))
+  ...COMMANDS.filter((command) => !command.fixed).map(({ id, title }): BotSetting => ({ id: `${SHORTCUT}${id}`, name: `Shortcut: ${title}`, ...(OWNER_KEYS.has(id) ? {} : { kind: { type: 'shortcut', command: id } }) }))
 ]
 
 const BY_ID: ReadonlyMap<string, BotSetting> = new Map(BOT_SETTINGS.map((setting) => [setting.id, setting]))
@@ -221,7 +221,7 @@ function at(value: unknown, id: string): unknown {
 
 /** What a setting is now, as `settings_read` gives it and `settings_set` takes it. */
 export function settingValue(setting: BotSetting, settings: MousseSettings, platform: string): unknown {
-  if (setting.kind?.type === 'shortcut') return bindingFor(setting.kind.command, { ...settings.shortcuts, ...settings.pill?.shortcuts }, platform)
+  if (setting.id.startsWith(SHORTCUT)) return bindingFor(setting.id.slice(SHORTCUT.length) as CommandId, { ...settings.shortcuts, ...settings.pill?.shortcuts }, platform)
   if (setting.kind?.type === 'model') {
     const { instanceId, model, ...rest } = setting.kind.of === 'default' ? settings.provider : setting.kind.of === 'title' ? settings.title : settings.botModel
     if (!instanceId || !model) return setting.kind.of === 'default' ? null : 'mode' in rest && rest.mode === 'off' ? 'first line only' : 'automatic'
@@ -246,11 +246,10 @@ export function settingTakes(kind: SettingKind): string {
   switch (kind.type) {
     case 'switch': return 'true or false'
     case 'choice': return kind.choices.join(', ')
-    case 'list': return `a list of ${kind.choices.join(', ')}`
     case 'number': return `a ${kind.whole ? 'whole ' : ''}number from ${kind.min} to ${kind.max}`
     case 'text': return `text of at most ${kind.max} characters`
     case 'color': return 'a color as #rrggbb'
-    case 'font': return '{source: "default" or "system"}, or {source: "installed" or "google", family}'
+    case 'font': return '{source: "default" or "system"}, or {source: "installed", family}; your owner picks a Google font in Settings, which downloads it'
     case 'model': return `${kind.words.map((word) => `"${word}", `).join('')}a model's name, or {instanceId, model${kind.of === 'default' ? ', effort' : ''}}`
     case 'bot': return 'a bot\'s name, or null for the built-in one'
     case 'shortcut': return 'keys such as CommandOrControl+Shift+K, null for none, or "default"'
@@ -262,13 +261,12 @@ function accepted(kind: SettingKind, value: unknown, platform: string): { value:
   switch (kind.type) {
     case 'switch': return typeof value === 'boolean' ? { value } : undefined
     case 'choice': return kind.choices.includes(value as string) ? { value } : undefined
-    case 'list': return Array.isArray(value) && value.length > 0 && new Set(value).size === value.length && value.every((item) => kind.choices.includes(item)) ? { value } : undefined
     case 'number': return typeof value === 'number' && value >= kind.min && value <= kind.max && (!kind.whole || Number.isInteger(value)) ? { value } : undefined
     case 'text': return typeof value === 'string' && value.length <= kind.max ? { value } : undefined
     case 'color': return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? { value: value.toLowerCase() } : undefined
     case 'font': {
       const font = normalizeFontChoice(value)
-      return value && typeof value === 'object' && sameFontChoice(font, value as typeof font) ? { value: font } : undefined
+      return value && typeof value === 'object' && font.source !== 'google' && sameFontChoice(font, value as typeof font) ? { value: font } : undefined
     }
     case 'bot': return value === null || (typeof value === 'string' && value.trim()) ? { value: value === null ? null : value.trim() } : undefined
     case 'model': {
@@ -293,6 +291,13 @@ export interface SettingChange {
   value: unknown
 }
 
+/** A setting a call changed: what it was, and what it is now (`settingValue`). */
+export interface SettingChanged {
+  setting: SettingChange['setting']
+  from: unknown
+  to: unknown
+}
+
 /** The changes a `settings_set` call asks for, or why it asks for none. */
 export function settingChanges(changes: unknown, platform: string): SettingChange[] | { problem: string } {
   const entries = changes && typeof changes === 'object' && !Array.isArray(changes) ? Object.entries(changes) : []
@@ -315,15 +320,14 @@ export function settingChangesById(changes: readonly SettingChange[]): Record<st
   return Object.fromEntries(changes.map(({ setting, value }) => [setting.id, value]))
 }
 
-/** A new value in the words a card shows. `entryName`: the name of an account or API, by its id. */
-export function settingValueText(kind: SettingKind, value: unknown, platform: string, entryName: (instanceId: string) => string | undefined): string {
+/** A value in the words the chat shows. `nameOf`: the name of an account or API, or of a bot, by its id. */
+export function settingValueText(kind: SettingKind, value: unknown, platform: string, nameOf: (of: 'entry' | 'bot', id: string) => string | undefined): string {
   if (typeof value === 'boolean') return value ? 'on' : 'off'
   if (kind.type === 'shortcut') return typeof value === 'string' ? formatBinding(value, platform) || value : 'none'
   if (value === null || value === '') return kind.type === 'bot' ? 'the built-in bot' : 'none'
-  if (Array.isArray(value)) return value.join(', ')
   if (typeof value === 'object') {
     const { family, source, instanceId, model, effort } = value as Record<string, string | undefined>
-    return model ? [modelChoiceOf({ provider: instanceId ?? '', model }).name, effort, entryName(instanceId ?? '')].filter(Boolean).join(', ') : family ?? source ?? ''
+    return model ? [modelChoiceOf({ provider: instanceId ?? '', model }).name, effort, nameOf('entry', instanceId ?? '')].filter(Boolean).join(', ') : family ?? source ?? ''
   }
-  return String(value)
+  return (kind.type === 'bot' && nameOf('bot', String(value))) || String(value)
 }

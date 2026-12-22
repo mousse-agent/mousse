@@ -11,7 +11,7 @@ import { maskedCopy } from '../../secrets/secretMasking'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
 import { askText, READ_OUTSIDE_ASK_NOTE } from '../../../shared/bots/personal/askText'
-import { settingChanges, settingValueText } from '../../../shared/bots/personal/mousseSettings'
+import { settingChanges, settingValueText, type SettingChanged, type SettingKind } from '../../../shared/bots/personal/mousseSettings'
 import { launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
@@ -37,8 +37,11 @@ import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWo
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
 import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
 
+/** The id of Mousse's line about settings a bot changed (`BotSettingsCard`). */
+export const SETTINGS_LINE_PREFIX = 'bm_settings_'
+
 function isServiceLine(id: string): boolean {
-  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', PAUSED_HINT_PREFIX, WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX].some(prefix => id.startsWith(prefix))
+  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', PAUSED_HINT_PREFIX, WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX, SETTINGS_LINE_PREFIX].some(prefix => id.startsWith(prefix))
 }
 import type { AppletReference } from '../../../shared/applets'
 import { BOT_USAGE_WINDOW_MS, botContextSummary, turnUsageSummary } from '../activation/turnUsage'
@@ -198,6 +201,10 @@ function chatCards(cards: readonly BotCard[] | undefined, watcher: (id: string) 
       const result = watcher(card.watcherId)
       return result ? [result] : []
     }
+    if (card.type === 'settings') {
+      const { before, ...shown } = card
+      return [{ ...shown, ...(before ? { undo: true as const } : {}) }]
+    }
     if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => {
       const web = webImageAddress(file.path)
       return { path: web ? '' : file.path, name: galleryPictureName(file.path), ...(file.caption ? { caption: file.caption } : {}), ...(web ? { web } : {}) }
@@ -285,6 +292,8 @@ export class BotChatProjection {
     passwordFor?(botId: string, id: string): string | undefined
     /** An account's or API's name, as Settings shows it. */
     entryName?(instanceId: string): string | undefined
+    /** A bot's name, by its id. */
+    botName?(botId: string): string | undefined
     journal?: BotJournal
     /** `bots.message`, after the row's transaction committed. */
     emit(event: { botId: string; message: BotChatMessage }): void
@@ -743,11 +752,29 @@ export class BotChatProjection {
     }
   }
 
+  /** The name of an account or API, or of a bot, by its id. */
+  private readonly nameOf = (of: 'entry' | 'bot', id: string): string | undefined => (of === 'entry' ? this.options.entryName?.(id) : this.options.botName?.(id))
+
+  /**
+   * Mousse's line under a turn that changed settings: each one, what it was and what it is now, with Undo. `before`: how to
+   * put them back.
+   */
+  settingsChanged(turn: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, changed: readonly SettingChanged[], before: Record<string, unknown>): void {
+    const words = (kind: SettingKind, value: unknown) => settingValueText(kind, value, process.platform, this.nameOf)
+    const card: BotCard = { type: 'settings', changes: changed.map(({ setting, from, to }) => ({ name: setting.name, from: words(setting.kind, from), to: words(setting.kind, to) })), before }
+    this.post({ id: `${SETTINGS_LINE_PREFIX}${randomUUID()}`, botId: turn.botId, author: 'bot', kind: 'notice', text: '', cards: [card], quiet: true, lane: turn.lane, activationId: turn.id })
+  }
+
+  /** Whether turn `activationId` changed a setting at `at` or after. */
+  settingsChangedSince(activationId: string, at: string): boolean {
+    return this.store.get('SELECT 1 FROM bot_messages WHERE activation_id = ? AND at >= ? AND substr(id, 1, ?) = ?', activationId, at, SETTINGS_LINE_PREFIX.length, SETTINGS_LINE_PREFIX) !== undefined
+  }
+
   /** What a `change_settings` card changes: each setting and its new value, in full on a line that opens when long. */
   private settingsCard(escalation: BotEscalationRow, asked: Record<string, unknown>): Pick<BotAskCard, 'details' | 'allowedOnce'> & { note?: string; noteShown?: true } {
     const changes = settingChanges(asked, process.platform)
     if ('problem' in changes) return {}
-    const lines = changes.map(({ setting, value }) => `${setting.name}: ${settingValueText(setting.kind, value, process.platform, (id) => this.options.entryName?.(id))}`)
+    const lines = changes.map(({ setting, value }) => `${setting.name}: ${settingValueText(setting.kind, value, process.platform, this.nameOf)}`)
     const all = lines.join('. ')
     const shown = oneLine(all, 160)
     return {

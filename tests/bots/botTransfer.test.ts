@@ -293,6 +293,12 @@ describe('personal bot transfer engine', () => {
       clientRequestId: null,
       replyTo: null
     })
+    // Settings of Mousse it changed there, with how Undo puts them back there.
+    src.fixture.store.insertMessage({
+      id: 'bm_settings_1', botId, at: '2026-11-07T09:06:10.000Z', author: 'bot', kind: 'notice', text: '', chips: [], askId: null, error: null, activationId: null, attachments: null, clientRequestId: null, replyTo: null,
+      cards: [{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }], before: { 'appearance.animationSpeed': 'normal' } }]
+    })
+    expect(src.fixture.bots.chat.toMessage(src.fixture.store.message('bm_settings_1')!).cards).toEqual([expect.objectContaining({ undo: true })])
     src.fixture.store.setOwnerReaction('msg-bot-1', '🔥', '2026-11-07T09:06:30.000Z')
     const botMsgRow = src.fixture.store.message('msg-bot-1')!
     src.fixture.bots.service.markRead(botId, botMsgRow.seq)
@@ -376,6 +382,8 @@ describe('personal bot transfer engine', () => {
     const dstFiles = dst.fixture.bots.filesFolder(botId)
     expect(transferredOwner?.attachments?.[0]?.path).toBe(join(dstFiles, 'notes', 'reading-list.md'))
     expect(transferredBot?.reaction).toBe('🔥')
+    // The line stays; Undo does not write that computer's old settings here.
+    expect(dstChat.find((m) => m.id === 'bm_settings_1')?.cards).toEqual([{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }] }])
     expect(dst.fixture.store.registry(botId)?.readSeq).toBe(transferredBot?.seq)
 
     // Files copied, empty file preserved, symlink NOT copied
