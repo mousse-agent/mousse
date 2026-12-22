@@ -1676,7 +1676,9 @@ export class RestoreReviewRequired extends Error {
 function* restoreReviewSteps(top: string, ours: string, tree: string, exact: ExactMove | undefined, inTheWay: string[]): Steps<RestoreReview> {
   const changes = yield* treeChanges(top, ours, tree)
   const raw = exact ? yield* treeChanges(top, exact.from, exact.to) : new Map<string, [string | undefined, string | undefined]>()
-  const paths = [...new Set([...changes.keys(), ...raw.keys(), ...inTheWay])].sort()
+  // A nested repository's commit is only recorded: a restore never touches the repository.
+  const nested = (path: string): boolean => Boolean(changes.get(path)?.every((entry) => !entry || entry.startsWith('160000 ')))
+  const paths = [...new Set([...changes.keys(), ...raw.keys(), ...inTheWay])].filter((path) => !nested(path)).sort()
   const files = paths.slice(0, REVIEW_FILES_SHOWN).map((path) => {
     const [from, to] = changes.get(path) ?? (raw.has(path) ? raw.get(path)! : [])
     return { path, change: !to ? 'deleted' as const : from || inTheWay.includes(path) ? 'changed' as const : 'restored' as const }
@@ -1692,8 +1694,8 @@ const REVIEW_FILES_SHOWN = 200
  * files the merge changes are rewritten, through a temporary private index, and the tree it planned is recorded as a new
  * snapshot, so a file saved meanwhile is an edit made after it and Redo leaves it. It never commits, never moves HEAD and never touches the real index. The caller holds the mutation
  * locks and has just taken `ours`. `planned` is told the tree the files are about to become, before they change,
- * so the caller can write it down for recovery. A path that could not be written stays in the recorded result as `ours`
- * has it, so it is not part of the restore and a Redo leaves it alone.
+ * so the caller can write it down for recovery. A path that could not be written is recorded as `ours` has it, so a Redo
+ * leaves it alone, or as missing when its old version was already removed, so a Redo brings that back.
  */
 export function* restoreChangeSteps(cwd: string, input: RestoreChangeInput, planned?: (tree: string, exactTree?: string) => void): Steps<RestoreResult> {
   const top = yield* topOf(cwd)
@@ -1711,8 +1713,10 @@ export function* restoreChangeSteps(cwd: string, input: RestoreChangeInput, plan
   planned?.(tree, exact?.to)
   const moved = yield* moveFilesSteps(top, ours, tree, input.operationId, input.keep, exact)
   const unwritten = (moved.leftAsIs ?? []).map((entry) => entry.path)
-  const end = yield* withPathsOf(top, tree, ours, unwritten)
-  const snapshot = yield* plannedSnapshotSteps(top, input.ours, end, input, exact && (yield* withPathsOf(top, exact.to, exact.from, unwritten)))
+  const gone: string[] = []
+  for (const path of unwritten) if (!(yield* disk.exists(join(top, path)))) gone.push(path)
+  const end = yield* withPathsOf(top, tree, ours, unwritten, gone)
+  const snapshot = yield* plannedSnapshotSteps(top, input.ours, end, input, exact && (yield* withPathsOf(top, exact.to, exact.from, unwritten, gone)))
   const left = [...leftAsIs, ...(moved.leftAsIs ?? [])]
   return { snapshot, tree: end, ...(moved.preserved ? { preserved: moved.preserved } : {}), ...(moved.exact ? { exact: moved.exact } : {}), ...(left.length ? { leftAsIs: left } : {}) }
 }
@@ -1914,15 +1918,15 @@ function* leaveUncovered(top: string, input: RestoreChangeInput, ours: string, m
   }
 }
 
-/** `tree` with each of `paths` as `source` has it, or without it, through a temporary index: nothing on disk changes. */
-function* withPathsOf(top: string, tree: string, source: string, paths: readonly string[]): Steps<string> {
+/** `tree` with each of `paths` as `source` has it, or without it (also when it is in `gone`), through a temporary index: nothing on disk changes. */
+function* withPathsOf(top: string, tree: string, source: string, paths: readonly string[], gone: readonly string[] = []): Steps<string> {
   if (!paths.length) return tree
   const temporary = join((yield* privateFiles(top)).directory, `leave-${randomUUID()}.index`)
   const env = { GIT_INDEX_FILE: temporary }
   try {
     yield* gitStep(top, ['read-tree', tree], env)
     // Removals first, so a path that becomes a folder can be added.
-    const kept = yield* entriesAt(top, source, paths)
+    const kept = yield* entriesAt(top, source, paths.filter((path) => !gone.includes(path)))
     const lines = [...paths.map((path) => `0 ${'0'.repeat(tree.length)}\t${path}`), ...[...kept].map(([path, entry]) => `${entry}\t${path}`)]
     yield* gitStep(top, ['update-index', '-z', '--index-info'], env, lines.join('\0') + '\0')
     return yield* gitStep(top, ['write-tree'], env)

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
@@ -6,7 +6,7 @@ import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
-import type { RestoreReview } from '../src/shared/promptHistory'
+import type { PromptHistory, RestoreReview } from '../src/shared/promptHistory'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { piAdapter } from './run/phase6Fixture'
@@ -59,7 +59,12 @@ describe('sending in a dirty thread workspace', () => {
   }, 45_000)
 
   /** `actions.undoLatest`: what it would change, or with that review's digest, the Undo. */
-  const ask = (threadId: string, reviewedDiffSha?: string) => client.request<RestoreReview>('actions.undoLatest', { threadId, reviewedDiffSha })
+  const ask = async (threadId: string, reviewedDiffSha?: string) => {
+    // As the window does: the answer names the revision of the history the question was asked about.
+    if (!reviewedDiffSha) askedAt = (await client.request<PromptHistory>('actions.list', { threadId, view: 'prompts' })).undoTarget!.journalGeneration
+    return client.request<RestoreReview>('actions.undoLatest', { threadId, reviewedDiffSha, expectedJournalGeneration: askedAt })
+  }
+  let askedAt = 0
   const undoRuns = (threadId: string) => mms.runEngine.listRuns(threadId).filter((run) => run.source === 'undo').map((run) => run.status)
   const LINES = 'one\ntwo\nthree\nfour\nfive\n'
 
@@ -102,6 +107,20 @@ describe('sending in a dirty thread workspace', () => {
     expect(await ask(thread.id)).toMatchObject({ action: { state: 'completed' } })
     expect(readFileSync(file, 'utf8')).toBe('line\r\n')
     expect(undoRuns(thread.id)).toEqual(['completed'])
+  }, 45_000)
+
+  it('Undo does not list a repository the turn made inside the folder, which it leaves alone', async () => {
+    const { thread, directory } = threadWithAgent([(cwd) => {
+      const vendor = join(cwd, 'vendor')
+      mkdirSync(vendor); git(vendor, 'init', '-q'); writeFileSync(join(vendor, 'x'), 'x\n'); git(vendor, 'add', '.')
+      git(vendor, '-c', 'user.name=T', '-c', 'user.email=t@example.test', 'commit', '-qm', 'x')
+      writeFileSync(join(cwd, 'new.txt'), 'new\n'); return 'Done.'
+    }])
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    const review = await ask(thread.id)
+    expect(review.files).toEqual([{ path: 'new.txt', change: 'deleted' }])
+    await ask(thread.id, review.diffSha)
+    expect(existsSync(join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'vendor', 'x'))).toBe(true)
   }, 45_000)
 
   it('Undo and Redo keep pending edits; edits that overlap refuse the Undo and change nothing', async () => {

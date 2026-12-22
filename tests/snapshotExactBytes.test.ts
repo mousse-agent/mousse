@@ -715,7 +715,9 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     for (const name of ['a.txt', 'b.txt', 'c.txt']) writeFileSync(join(cwd, name), `${name}   \n`)
     const action = await turn(() => writeFileSync(join(cwd, 'c.txt'), 'agent\n'))
     expect(action.notCovered).toBe(`Not covered: c.txt (${NOT_CHECKED}), value.txt (${NOT_CHECKED}), b.txt (${NOT_CHECKED}, at the start of the turn).`)
-    await undo()
+    const { notice } = await undo()
+    expect(notice).toContain('c.txt (')
+    expect(notice).not.toMatch(/[ab]\.txt|value\.txt/)
     // a.txt and b.txt were never touched; c.txt comes back in Git's form, as named.
     expect([bytes('a.txt').toString(), bytes('b.txt').toString(), bytes('c.txt').toString()]).toEqual(['a.txt   \n', 'b.txt   \n', 'c.txt\n'])
   })
@@ -732,18 +734,18 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     expect(many.notCovered).toMatch(/^Not covered: 2\d files under a Git filter \(not checked yet, so a change to only what the filter drops is not seen\), many39\.txt \([^)]*\)\.$/)
   })
 
-  it('a file Undo could not write is no part of it: once the person puts it back, Redo leaves it', async () => {
+  it('a file Undo could not write: Redo leaves the one the person put back, and brings back the one Undo had removed', async () => {
     git(cwd, 'config', 'core.autocrlf', 'input')
     writeFileSync(join(cwd, 'gone.txt'), 'mine\r\n')
     await turn(() => { rmSync(join(cwd, 'gone.txt')); writeFileSync(join(cwd, 'value.txt'), 'agent\n') })
-    gitLauncher('*" checkout-index "*', 'if grep -q gone.txt; then echo "fatal: simulated write error" >&2; exit 128; fi')
+    gitLauncher('*" checkout-index "*', 'if grep -q -e gone.txt -e value.txt; then echo "fatal: simulated write error" >&2; exit 128; fi')
     const undone = await undo()
     process.env.PATH = previousPath
     expect(undone.notice).toContain('Left as it is: gone.txt (Git could not write it')
-    expect(existsSync(join(cwd, 'gone.txt'))).toBe(false)
+    expect([existsSync(join(cwd, 'gone.txt')), existsSync(join(cwd, 'value.txt'))]).toEqual([false, false])
     writeFileSync(join(cwd, 'gone.txt'), 'mine\r\n')
     await redo()
-    expect(bytes('gone.txt').toString()).toBe('mine\r\n')
+    expect([bytes('gone.txt').toString(), bytes().toString()]).toEqual(['mine\r\n', 'agent\n'])
   })
 
   it('copies a killed snapshot left are removed by the next one; nothing else in .git/mousse is', async () => {

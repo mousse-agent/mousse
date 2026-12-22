@@ -164,9 +164,12 @@ export class UndoRetentionService {
     return !state.suspended && now >= state.highWater && now <= state.highWater + state.policy.maxForwardStepMs
   }
 
-  /** Called only inside existing task/repository mutation ownership, before historical admission. */
-  assertAvailable(action: ThreadAction): void {
-    this.sweepHeld()
+  /**
+   * Called only inside existing task/repository mutation ownership, before historical admission. Without `sweep` it
+   * writes nothing: until a restore starts, the journal stays at the revision the person was asked about.
+   */
+  assertAvailable(action: ThreadAction, sweep = true): void {
+    if (sweep) this.sweepHeld()
     const eligibility = this.eligibility(action)
     if (eligibility.state === 'expired' || eligibility.state === 'blocked') throw new Error(eligibility.reason)
   }
