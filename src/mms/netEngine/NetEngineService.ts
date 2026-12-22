@@ -2461,6 +2461,7 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(unreachable ? { unreachable } : {}),
           ...(started.pairing.certificateWindow(node) ? { certificateWindow: true } : {}),
           ...(listsError ? { listsError } : {}),
+          ...(this.accessSaid.has(node) ? { accessSaid: this.accessSaid.get(node) } : {}),
           ...(started.pairing.sshParked(node) ? { sshParked: started.pairing.sshParked(node) } : {}),
           ...(row.addresses?.length ? { addresses: row.addresses } : {}),
           ...(approvedAddresses.length ? { approvedAddresses } : {}),
@@ -3049,7 +3050,11 @@ export class NetEngineService implements EngineDirectoryPort {
         if (row) this.helper?.dropCallBack(row.endpoint)
         sessions.closeClients(node, 'peer_forgotten')
       },
-      changedThere: (node) => void this.accessThere(node),
+      changedThere: (node) => {
+        this.accessSaid.set(node, (this.accessSaid.get(node) ?? 0) + 1)
+        void this.accessThere(node)
+        this.changed()
+      },
       endedThere: (node) => pairing.endedThere(node),
       removedThere: (node, after) => pairing.endedByOther(node, 'removed_there', after),
       checkpoint: (step) => pairing.checkpoint(step),
@@ -3067,14 +3072,16 @@ export class NetEngineService implements EngineDirectoryPort {
     const release = [
       rt.policy.onChange(({ node }) => {
         editor.reconcile()
-        sessions.accessChanged(node)
+        this.tellAccess(node)
         this.changed()
       }),
       this.options.botDeviceAccess?.onChange(() => {
-        sessions.accessChanged()
+        this.tellAccess()
         this.changed()
       }) ?? (() => undefined),
-      net.onWorkOnThreadsOff((released) => {
+      net.onWorkOnThreads((enabled, released) => {
+        this.tellAccess()
+        if (enabled) return
         editor.reconcile()
         // A computer reading a private stream here (its lists, a thread) hears at once that it was refused.
         for (const stream of released) sessions.fail(stream, 'forbidden')
@@ -3732,10 +3739,17 @@ export class NetEngineService implements EngineDirectoryPort {
     try {
       await this.deviceWays.set(node, way, on, force)
     } finally {
-      // It hears where it may reach this computer now: a phone asks again, and so does a computer.
-      this.started?.sessions.accessChanged(node)
-      this.started?.access.reachChanged(node)
+      this.tellAccess(node)
     }
+  }
+
+  /**
+   * What `node` (every device, without one) may do here, or where it may reach this computer, changed: it hears so over
+   * its own connection and asks again (`bridge.access.mine`), a phone (`sessions`) and a computer (`access`) alike.
+   */
+  private tellAccess(node?: NodeId): void {
+    this.started?.sessions.accessChanged(node)
+    this.started?.access.changedHere(node)
   }
 
   async chooseRoute(node: NodeId, key: string): Promise<void> {
@@ -3947,6 +3961,8 @@ export class NetEngineService implements EngineDirectoryPort {
   async updateThere(params: UpdateThereParams): Promise<unknown> {
     return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node))
   }
+  /** How often each pairing said that what it lets this computer do there changed (`access.changed`). */
+  private readonly accessSaid = new Map<NodeId, number>()
   /** `bridge.access.there` for a pairing: what that computer lets this one do there now, over the connection that is up. */
   async accessThere(node: NodeId): Promise<BridgeAccessThere> {
     const started = this.started

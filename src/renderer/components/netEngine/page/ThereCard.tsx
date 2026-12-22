@@ -36,7 +36,7 @@ export function ThereCard({
 }) {
   const page = usePage()
   const { name, phone, node, outside } = view
-  const there = useAccessThere(!phone && outside === 'on' && view.online ? node : undefined, view.online, view.engine?.listsError)
+  const there = useAccessThere(!phone && outside === 'on' && view.online ? node : undefined, view.online, `${view.engine?.accessSaid} ${view.engine?.listsError}`)
   const words = accessThereWords(there)
   const off = offThere(there)
   const bots = useBotsStore((state) => state.bots.filter((bot) => bot.lives?.node === node).length)

@@ -1541,36 +1541,38 @@ export class NetService {
   }
   /**
    * "Work on threads" (`bridge.workOnThreads`, and `netEngine.workOnThreads` while v1 is off): the one setting. Off ends what is open, not only the next call: the private streams,
-   * v1's editor tunnels and, through `onWorkOnThreadsOff`, the engine's.
+   * v1's editor tunnels and, through `onWorkOnThreads`, the engine's.
    */
   setWorkOnThreads(enabled: boolean): void {
     const was = this.config.workOnThreads !== false
     this.config = { ...this.config, workOnThreads: enabled }
     this.saveConfig()
+    let released: readonly StreamId[] = []
     if (was && !enabled) {
-      const released = this.domain?.privateStreams?.release() ?? []
+      released = this.domain?.privateStreams?.release() ?? []
       this.endPrivateServing(released)
       // ...and the editor tunnels, which are shell access on this computer.
       this.tunnels?.reconcile()
-      for (const listener of this.workOffListeners) {
+    }
+    if (was !== enabled)
+      for (const listener of this.workListeners) {
         try {
-          listener(released)
+          listener(enabled, released)
         } catch {
           // The engine's own reconcile cannot stop v1's.
         }
       }
-    }
     this.emit()
   }
   /**
-   * Turning "Work on threads" off is heard by the engine too, which ends its editor tunnels and, for `released` (the
-   * private streams it closed), what its own connections served of them.
+   * "Work on threads" turned on or off. The engine hears it too: off, it ends its editor tunnels and, for `released`
+   * (the private streams it closed), what its own connections served of them.
    */
-  onWorkOnThreadsOff(listener: (released: readonly StreamId[]) => void): () => void {
-    this.workOffListeners.add(listener)
-    return () => this.workOffListeners.delete(listener)
+  onWorkOnThreads(listener: (enabled: boolean, released: readonly StreamId[]) => void): () => void {
+    this.workListeners.add(listener)
+    return () => this.workListeners.delete(listener)
   }
-  private readonly workOffListeners = new Set<(released: readonly StreamId[]) => void>()
+  private readonly workListeners = new Set<(enabled: boolean, released: readonly StreamId[]) => void>()
   /** "Use this computer's SSH server": the engine's tunnels end at the system's SSH server too, not the endpoint. */
   editorUsesSystemSsh(): boolean {
     return this.config.editorSystemSsh === true

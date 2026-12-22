@@ -354,6 +354,8 @@ export interface NetEngineDevice {
   certificateWindow?: boolean
   /** Why its threads and projects cannot be read now (an error code such as `conflict`), while they cannot. */
   listsError?: string
+  /** How often it said, since this service started, that what it lets this computer do there changed: a page that shows it asks again. */
+  accessSaid?: number
   /**
    * Its SSH login failed in a way only the owner can fix (§1.4): nothing logs in again until the owner checks it
    * and presses Retry.

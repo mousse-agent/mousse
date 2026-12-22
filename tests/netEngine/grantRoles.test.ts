@@ -71,8 +71,12 @@ describe('what a device may do here', () => {
         () => 'answered',
         (error: { code?: string }) => error.code
       )
+    const said = () => laptop.mms.netEngine.status().devices.find((device) => device.node === there)!.accessSaid ?? 0
     const change = async (fields: Record<string, unknown>) => {
+      const before = said()
       await host.dispatch('bridge.policy', { node, ...fields }, true)
+      // The laptop hears of it over that same connection, so its page shows the new access at once.
+      await eventually(() => expect(said()).toBeGreaterThan(before))
       // Long enough for a helper that cuts the connection to have said so.
       await new Promise((resolve) => setTimeout(resolve, 100))
       expect(client().connection === connection && connection.isOpen()).toBe(true)

@@ -262,9 +262,10 @@ export class EngineAccess {
     }
   }
 
-  /** Where `node` may reach this computer changed: it asks again. */
-  reachChanged(node: NodeId): void {
-    if (!this.stopped) this.send(node, { t: 'access.changed' })
+  /** What `node` (every pairing, without one) may do here, or where it may reach this computer, changed: it asks again. */
+  changedHere(node?: NodeId): void {
+    if (this.stopped) return
+    for (const to of node ? [node] : new Set([...this.clients.keys(), ...this.hosts.keys()])) this.send(to, { t: 'access.changed' })
   }
 
   /**

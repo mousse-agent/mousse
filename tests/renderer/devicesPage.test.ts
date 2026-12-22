@@ -427,6 +427,22 @@ describe('a device whose threads run here', () => {
   })
 })
 
+describe('what the other computer lets this one do', () => {
+  it('is shown as it is now as soon as that computer says it changed', async () => {
+    let fields = accessPreset('work').fields
+    const d = daemon(
+      { devices: [device({ node: 'n1', direction: 'both' })] },
+      { 'bridge.access.there': () => ({ state: 'known', access: { blocked: false, threads: true, bots: 'use', ...fields } }) }
+    )
+    await page()
+    const there = () => text(part('What you can do on Studio'))
+    expect(there()).toContain('Work on threads')
+    fields = accessPreset('full').fields
+    await d.change({ devices: [device({ node: 'n1', direction: 'both', accessSaid: 1 })] })
+    expect(there()).toContain('Full control')
+  })
+})
+
 describe('a request that failed', () => {
   it('says why in the daemon’s words and leaves the page as it was', async () => {
     const d = daemon(

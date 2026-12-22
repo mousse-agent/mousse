@@ -527,7 +527,7 @@ export class BridgeProfileService {
       // A device's access changing, or "Work on threads" going off here, ends at once what it may no longer have.
       onChange: (listener) => {
         const offPolicy = rt.policy.onChange(() => listener())
-        const offWork = this.options.net.onWorkOnThreadsOff(() => listener())
+        const offWork = this.options.net.onWorkOnThreads(() => listener())
         return () => {
           offPolicy()
           offWork()
