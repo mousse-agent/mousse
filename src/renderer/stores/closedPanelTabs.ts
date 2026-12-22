@@ -3,7 +3,8 @@ import { create } from 'zustand'
 /** A side panel tab the person closed, and what opens it again. */
 export interface ClosedPanelTab {
   label: string
-  reopen: () => void | Promise<unknown>
+  /** Throws, or gives false, when the tab did not open. */
+  reopen: () => void | Promise<void | boolean>
 }
 
 /** Closed tabs kept per thread; the oldest go first. */
