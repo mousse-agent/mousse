@@ -188,7 +188,6 @@ export function GroupTransfer({ view }: { view: GroupView }) {
             title="Transfer ownership"
             className="group-dialog"
             closeDisabled={busy}
-            keepOnBackdrop
             onClose={() => {
               if (!busy) setPickerOpen(false)
             }}

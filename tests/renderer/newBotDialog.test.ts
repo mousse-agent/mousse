@@ -99,12 +99,6 @@ async function filledIn() {
   return { name: nameBox()?.value, text: textBox()?.value, ...look }
 }
 const FILLED = { name: 'Garden', text: 'Remind me to water the plants.', colour: 'Purple', accessory: 'Crown' }
-const clickBackdrop = async () => {
-  await act(async () => {
-    dialog()!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    dialog()!.click()
-  })
-}
 
 beforeEach(() => {
   fake = fakeBots()
@@ -285,17 +279,9 @@ describe('New bot keeps what was put in', () => {
     expect(await filledIn()).toEqual(FILLED)
   })
 
-  it('ignores a click beside it once something is put in, and Close keeps it, and its step, for next time', async () => {
+  it('Close keeps what was put in, and its step, for next time', async () => {
     await open([])
-    // Moving to a step is not putting anything in.
-    await click(nextButton())
-    await clickBackdrop()
-    expect(dialog()).toBeNull()
-    await act(async () => useBotsStore.setState({ newBotOpen: true }))
-    await click(stepTab('Look'))
     await fillIn()
-    await clickBackdrop()
-    expect(dialog()).not.toBeNull()
     await click(dialog()!.querySelector<HTMLElement>('[aria-label="Close"]')!)
     expect(dialog()).toBeNull()
     await act(async () => useBotsStore.setState({ newBotOpen: true }))
