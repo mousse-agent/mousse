@@ -816,6 +816,33 @@ describe('a question in a Group', () => {
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
   })
 
+  it.each([['there', true], ['away', false]] as const)('never posts a password its owner had the bot forget while the vault was %s, by the real store', async (_name, open) => {
+    busy()
+    mention(ana, 'what is the code?')
+    const poll = bridge.poll(binding)
+    await (await turn()).end('The code is hunter2.')
+    await poll
+    vault.answers = botVault.answers = open
+    await f.restart()
+    bridge = restart()
+    f.store.onGroupWordsCut = (bot, words) => bridge.forget(bot, words)
+    f.store.cutGroupWords(binding.mousseBotId, cut)
+    vault.answers = botVault.answers = true
+    during = undefined
+    bridge = restart()
+    let over = false
+    const again = bridge.poll(binding).then(() => { over = true })
+    while (!over) {
+      if (f.store.laneActivations(binding.mousseBotId, 'chat', ['running']).length) await (await turn()).end('Ask the owner for the code.')
+      await new Promise((next) => setTimeout(next, 1))
+    }
+    await again
+    await bridge.poll(binding)
+    // With the vault there the bot's record still has the rest; without it that was given up, and the bot says it anew.
+    expect(byBot().map((m) => m.text)).toEqual([open ? 'The code is [removed].' : 'Ask the owner for the code.'])
+    expect(stands()).toMatchObject({ pending: [], asking: [] })
+  })
+
   it('gives up a mention the bot refuses, and reads on', async () => {
     const { receiveBotMessage } = f.bots
     f.bots.receiveBotMessage = async () => { throw new Error('paused') }

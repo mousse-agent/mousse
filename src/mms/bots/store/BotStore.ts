@@ -3023,6 +3023,9 @@ export class BotStore {
     this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, againPlace(id), '{}')
   }
 
+  /** Told of each such cut, in its transaction: a failure undoes it (the Group bridge keeps words of its own, `GroupBotBridge.forget`). */
+  onGroupWordsCut?: (botId: string, cut: (text: string) => string) => void
+
   /** Runs `cut` over the Group words kept of the bot, for a password its owner had it forget. Those that can't be read now are given up. */
   cutGroupWords(botId: string, cut: (text: string) => string): void {
     for (const { key, value } of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB 'draft:*')", botId)) {
@@ -3038,6 +3041,7 @@ export class BotStore {
       const text = cut(opened.text)
       if (text !== opened.text) this.keepWords(botId, place, text)
     }
+    this.onGroupWordsCut?.(botId, cut)
   }
 
   /** Takes a lost Group turn away with its mention's row, so that the mention can be taken again under its key. */
