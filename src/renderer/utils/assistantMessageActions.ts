@@ -1,19 +1,3 @@
-import type { ChatMessage } from '../../shared/types'
-import { isToolTimelineMessage } from '../../shared/types'
-
-/** Action controls belong only to completed, user-visible assistant replies. */
-export function canShowAssistantMessageActions(
-  message: Pick<ChatMessage, 'role' | 'kind' | 'streaming' | 'incomplete'>
-): boolean {
-  return (
-    message.role === 'assistant' &&
-    message.kind !== 'thinking' &&
-    !isToolTimelineMessage(message) &&
-    !message.incomplete &&
-    !message.streaming
-  )
-}
-
 export function formatResponseTime(milliseconds?: number): string {
   if (typeof milliseconds !== 'number' || !Number.isFinite(milliseconds) || milliseconds < 0) {
     return 'Unavailable'

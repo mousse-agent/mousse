@@ -162,7 +162,7 @@ export function cursorMcpServers(attachment: McpAttachment | null | undefined): 
 }
 
 // The name rules live in shared code, so the renderer reads a call's name the same way.
-export { ANTIGRAVITY_MOUSSE_TOOL_PREFIX, ANTIGRAVITY_RELAY_TOOL_PREFIX, CLAUDE_MOUSSE_TOOL_PREFIX, CLAUDE_RELAY_TOOL_PREFIX, mousseServerToolOf }
+export { CLAUDE_MOUSSE_TOOL_PREFIX, CLAUDE_RELAY_TOOL_PREFIX, mousseServerToolOf }
 
 /**
  * While the thread has a question pending, whether a call named `toolName` may be the one asking it: a relayed tool

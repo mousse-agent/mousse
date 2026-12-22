@@ -223,7 +223,6 @@ function fileFromRawCall(
  * and no theme watcher.
  */
 const EditDiff = lazyNamed(() => import("./edit-diff"), "EditDiff");
-export const preloadEditDiff = (): Promise<unknown> => EditDiff.preload();
 
 function Stat({ added, removed }: { added: number; removed: number }) {
   if (added === 0 && removed === 0) return null;

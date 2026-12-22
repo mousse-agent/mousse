@@ -64,8 +64,6 @@ const DECISIONS: Record<string, string> = {
   'an agent-made quick action': 'src/renderer/chat/components/agent-elements/tools/quick-action-tool.tsx',
   'an approval in the composer\'s dock': 'src/renderer/components/ComposerNotice.tsx',
   'an approval in the composer (a plain question is not a decision)': 'src/renderer/components/ComposerQuestionModal.tsx',
-  'Needs you asks (bots, workflows, first-creation)': 'src/renderer/components/asks/AskCard.tsx',
-  'a workflow run\'s approval': 'src/renderer/components/workflows/WorkflowRunPanel.tsx',
   'a bot\'s ask in its chat': 'src/renderer/components/bots/BotAskReplies.tsx',
   'a bot owner\'s permission decision': 'src/renderer/components/chats/BotPermissionDecision.tsx',
   'a device asking to be let in (Allow, over any screen)': 'src/renderer/components/netEngine/AllowPrompt.tsx',
@@ -86,7 +84,6 @@ const GUARDED: Record<string, string> = {
   'the Automations page (permission modes, schedules)': 'src/renderer/components/AutomationsPage.tsx',
   'the composer\'s permission mode menu': 'src/renderer/components/ComposerPermissionPicker.tsx',
   'an automation draft, also in a chat': 'src/renderer/components/automations/DraftCard.tsx',
-  'an agent definition (grants, scripts)': 'src/renderer/components/agentDefinitions/AgentEditor.tsx',
   'a device\'s limits': 'src/renderer/components/devices/DeviceLimitsDialog.tsx',
   'a bot\'s About panel (what it may use, which devices reach it)': 'src/renderer/components/bots/BotAboutPanel.tsx'
 }

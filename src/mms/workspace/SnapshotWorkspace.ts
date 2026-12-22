@@ -6,7 +6,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { getMousseHomeDir } from '../data/paths'
 import { access, realpath, stat } from 'node:fs/promises'
 import { removeOwnedEntry, type RemoveOwnedResult } from '../data/removeOwnedEntry'
-import { BUILT_IN_EXCLUDES, ensureStoreRules, inHiddenStore, insideFolder, registerHiddenStore, runStoreGitAsync, type HiddenStore } from '../git/hiddenStore'
+import { ensureStoreRules, inHiddenStore, insideFolder, registerHiddenStore, runStoreGitAsync, type HiddenStore } from '../git/hiddenStore'
 import { repoProgramEnv } from '../git/repoPrograms'
 import { isUnsafeSnapshotRootAsync, SnapshotRefusedError } from '../actions/snapshots'
 import { waitForFolderAccess } from '../files/folderAccess'
@@ -20,9 +20,6 @@ import { waitForFolderAccess } from '../files/folderAccess'
  * made this worktree and may retire, rebuild and delete it", and the folder here is the person's.
  */
 export const SNAPSHOT_WORKSPACE_FILE = 'snapshot-workspace.json'
-
-/** What a store never saves, besides the folder's own `.gitignore` files (see `hiddenStore.ts`). */
-export { BUILT_IN_EXCLUDES }
 
 export interface SnapshotWorkspaceRecord {
   schemaVersion: 1

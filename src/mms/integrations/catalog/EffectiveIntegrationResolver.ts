@@ -7,7 +7,6 @@ import type {
   SkillsRegistrySnapshot
 } from '../../../shared/integrations'
 import {
-  actorAgentType,
   matchesIntegrationIdentity,
   policyEnabledForActor,
   toolIdentities,
@@ -108,11 +107,4 @@ export function isMcpToolAllowedForActor(
   if (!actor.mcpToolIds?.length) return true
   const allowed = new Set(actor.mcpToolIds)
   return matchesIntegrationIdentity(allowed, toolIdentities(tool))
-}
-
-export function describeActorGrant(actor: IntegrationActor): string {
-  const agentType = actorAgentType(actor)
-  if (actor.kind === 'main') return 'main-agent'
-  if (agentType) return `agent:${agentType}`
-  return actor.kind
 }

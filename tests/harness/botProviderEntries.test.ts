@@ -108,13 +108,13 @@ describe('canHoldBot on owner provider entries', () => {
       models: (id) => models[id] ?? [],
       hold: { canHoldBot: () => ({ ok: true as const }) }
     })
-    expect(await withPi.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy })).toMatchObject({ selection: { instanceId: 'pi:openai' } })
+    expect(await withPi.resolve({ botId: 'b', pick: null, policy: botPolicy })).toMatchObject({ selection: { instanceId: 'pi:openai' } })
     const refused = createBotModelResolver({
       snapshots: async () => [claude],
       models: (id) => models[id] ?? [],
       hold: { canHoldBot: () => ({ ok: false as const, error: { code: 'policy_unenforceable', message: 'nope', missing: ['botControl'] } }) }
     })
-    expect(await refused.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy })).toEqual({ problem: 'no_provider' })
+    expect(await refused.resolve({ botId: 'b', pick: null, policy: botPolicy })).toEqual({ problem: 'no_provider' })
   })
 
   it('piDriver with RPC options exposes exact tool/bot control and platform containment, and canHoldBot admits a local-server Pi instance', () => {

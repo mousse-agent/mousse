@@ -57,17 +57,6 @@ export interface WorkflowDraftRecord {
   schemaVersion: number
 }
 
-export interface WorkflowRevisionRecord {
-  definitionId: string
-  revisionId: string
-  semanticHash: string
-  visualHash: string
-  publishedAt: string
-  slug: string
-  name: string
-  lock: WorkflowLockDocument
-}
-
 export type WorkflowRecordSource = 'profile' | 'project'
 
 export interface WorkflowListItem {
@@ -92,21 +81,5 @@ export class WorkflowConcurrencyError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'WorkflowConcurrencyError'
-  }
-}
-
-export class WorkflowArchiveUnsupportedError extends Error {
-  readonly code = 'WORKFLOW_ARCHIVE_UNSUPPORTED'
-  constructor(message: string) {
-    super(message)
-    this.name = 'WorkflowArchiveUnsupportedError'
-  }
-}
-
-export class WorkflowValidationError extends Error {
-  readonly code = 'WORKFLOW_VALIDATION'
-  constructor(message: string) {
-    super(message)
-    this.name = 'WorkflowValidationError'
   }
 }

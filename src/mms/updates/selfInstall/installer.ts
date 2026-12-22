@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, rmSync, statfsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { RemoteUpdateError, RemoteUpdateStep } from '../../../shared/remoteUpdates'
@@ -350,15 +350,6 @@ export abstract class BaseInstaller {
 
   /** What `activate` does once the switch is journaled (Linux switches its launcher here). */
   protected afterJournal(_version: string): void {}
-}
-
-/** The version folders under `root` (named as a version), whole or not. */
-export function versionFolders(root: string): string[] {
-  try {
-    return readdirSync(root).filter((name) => /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(name))
-  } catch {
-    return []
-  }
 }
 
 /**

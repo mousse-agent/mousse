@@ -343,10 +343,6 @@ export function buildUnifiedDiff(
   return { diff, added: addedLines.length, removed: removedLines.length }
 }
 
-export function unifiedDiff(path: string, oldText: string, newText: string): string {
-  return buildUnifiedDiff(path, oldText, newText).diff
-}
-
 /**
  * The old and new text a stored diff describes, for a viewer that draws two texts. Hunks are joined
  * in order; a diff without hunk headers (Codex gives an added or deleted file's text as it is) is

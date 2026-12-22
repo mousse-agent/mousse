@@ -74,11 +74,6 @@ export function threadAttention(activity: ThreadActivityState | undefined): Thre
   return ATTENTION_OF[threadStatus(activity)]
 }
 
-/** The attention level a status belongs to. */
-export function attentionOfStatus(status: ThreadStatus): ThreadAttention {
-  return ATTENTION_OF[status]
-}
-
 /** The level that needs the person most among `levels`; quiet when there are none. */
 export function worstOf(levels: Iterable<ThreadAttention>): ThreadAttention {
   let worst = ATTENTION_LADDER.length - 1

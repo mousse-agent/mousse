@@ -17,7 +17,7 @@ import {
   type ReviewRange,
   type ReviewSide
 } from '../../shared/review'
-import { gitEnv, guarded, tryGit, tryGitAsync } from '../actions/git'
+import { gitEnv, guarded, tryGitAsync } from '../actions/git'
 import { unchangedWorktreePaths } from './workingTreeStatus'
 import { timeGitChild } from '../diagnostics/turnBoundary'
 import { gitEnvFor, gitFile } from './gitExecutable'
@@ -130,11 +130,6 @@ export async function emptyTreeSha(cwd: string): Promise<string> {
   await checkRepoPrograms(cwd)
   const format = await guardedGit(cwd).raw(['rev-parse', '--show-object-format']).then((value) => value.trim()).catch(() => 'sha1')
   return format === 'sha256' ? hashEmptyTree(cwd) : EMPTY_TREE_SHA
-}
-
-/** Whether a commit object is still in the repository, for example after a receipt's refs were released. */
-export function commitExists(cwd: string, sha: string): boolean {
-  return tryGit(cwd, ['cat-file', '-e', `${sha}^{commit}`]).ok
 }
 
 /** {@link commitExists} without blocking the daemon. */

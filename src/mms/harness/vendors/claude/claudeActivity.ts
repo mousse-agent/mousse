@@ -131,16 +131,6 @@ function changeFromHunks(path: string, change: ActivityFileChange['change'], bui
   }
 }
 
-function joinedEdits(edits: unknown): { oldText: string; newText: string } | undefined {
-  if (!Array.isArray(edits)) return undefined
-  const list = edits.map(record).filter((edit): edit is Record<string, unknown> => Boolean(edit))
-  if (list.length === 0) return undefined
-  return {
-    oldText: list.map((edit) => str(edit.old_string) ?? str(edit.oldText) ?? '').join('\n'),
-    newText: list.map((edit) => str(edit.new_string) ?? str(edit.newText) ?? '').join('\n')
-  }
-}
-
 function fileChangePatch(name: string, args: Record<string, unknown>): ActivityPatch | undefined {
   switch (name) {
     case 'Edit':

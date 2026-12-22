@@ -161,11 +161,6 @@ export function classifyCommand(command: string, ctx: CommandContext): CommandRi
   }
 }
 
-/** The rule by its id. */
-export function commandRule(id: CommandRuleId): CommandRule {
-  return COMMAND_RULES.find((rule) => rule.id === id)!
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Reading a script: segments, wrappers and nested shells.
 // ---------------------------------------------------------------------------------------------------------------------
