@@ -13,6 +13,7 @@ import {
   ProcessLifecycleController,
   createDefaultProcessTreeSignaler,
   isOwnedPidAlive,
+  runsPrograms,
   type ProcessShutdownOptions,
   type TerminalProcessLifecycleOptions
 } from './processLifecycle'
@@ -127,8 +128,9 @@ const CUT_CHARACTER = /[\ud800-\udbff]$/u
 const MAX_WHOLE_SEQUENCE = 64_000
 
 /**
- * A shell still open this long after it was hung up is hung up once more: Bash can miss a hangup that arrives while it
- * draws its prompt, and then waits for a key.
+ * A shell still open this long after it was hung up, and running nothing, is hung up once more: Bash can miss a hangup
+ * that arrives while it draws its prompt, and then waits for a key. A second one would cut short a shell that is still
+ * doing what it was told to do on exit.
  */
 const SECOND_HANGUP_MS = 500
 
@@ -224,7 +226,10 @@ export class PtyManager extends EventEmitter {
         if (process.platform === 'win32') return send()
         // A terminal that closes hangs up its shell, which passes that on to what it runs.
         send(force ? 'SIGKILL' : 'SIGHUP')
-        if (!force) setTimeout(() => { if (this.sessions.get(ptyId) === session) send('SIGHUP') }, SECOND_HANGUP_MS).unref()
+        if (force) return
+        setTimeout(() => {
+          if (this.sessions.get(ptyId) === session && !runsPrograms(instance.pid)) send('SIGHUP')
+        }, SECOND_HANGUP_MS).unref()
       }
     })
 

@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as nodePty from 'node-pty'
@@ -453,6 +453,22 @@ it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('asks a shell 
     await ready
     await manager.killAndWait(id)
     expect((await exit)[0].signal).not.toBe(String(constants.signals.SIGKILL))
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 20_000)
+
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets a shell finish what it does on exit', async () => {
+  const root = trackRoot(makeLifecycleTempRoot())
+  writeFileSync(join(root, '.bashrc'), `trap 'sleep 1; echo done > "${root}/cleaned"' EXIT\n`)
+  const manager = trackRunner(new PtyManager())
+  const prompt = once(manager, 'data')
+  for (const [name, value] of Object.entries({ SHELL: '/bin/bash', HOME: root, HISTFILE: '/dev/null' })) vi.stubEnv(name, value)
+  try {
+    const id = manager.create('shell', root)
+    await prompt
+    await manager.killAndWait(id)
+    expect(existsSync(join(root, 'cleaned'))).toBe(true)
   } finally {
     vi.unstubAllEnvs()
   }
