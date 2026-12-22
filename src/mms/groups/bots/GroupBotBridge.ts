@@ -267,7 +267,9 @@ const cutQuestion = <T extends GroupQuestion>(asks: T, cut: Cut): T => ({
  * are given up: a waiting post is made again from the bot's record, and a question's words are in its channel.
  */
 function without(state: GroupBotBridgeState, mousseBotId: string, cut: Cut): GroupBotBridgeState {
-  const hit = (text: unknown) => text === undefined || cut(JSON.stringify(text)) !== JSON.stringify(text)
+  // Looked for in the words themselves, never in how they are written down.
+  const holds = (value: unknown): boolean => (typeof value === 'string' ? cut(value) !== value : typeof value === 'object' && value !== null && Object.values(value).some(holds))
+  const hit = (text: unknown) => text === undefined || holds(text)
   return {
     ...state,
     pending: state.pending.map(({ text, sealed, ...p }) =>
