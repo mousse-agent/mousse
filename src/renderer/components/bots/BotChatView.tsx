@@ -6,7 +6,7 @@ import { isImageFile } from '../../../shared/replyImages'
 import { ChatWallpaper } from '../ChatWallpaper'
 import { ThreadChip } from '../ThreadChip'
 import { showChatOnly } from '../../../shared/chatOnly'
-import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
+import { chatCard, waitsForCard, withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { plainOfferName } from '../../../shared/bots/personal/offers'
@@ -407,10 +407,10 @@ export function workedMs(message: Pick<BotChatMessage, 'at'>, asked: Pick<BotCha
  * `starts`: the first message of its group, with the group's space above it (messageGroups.ts). `time`: shows its time
  * (the last of a run in one minute does). `marks`: what the bot's replies left on it.
  */
-interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; unsent?: boolean; onRetrySend?(id: string): void; botName: string; quote: boolean; asked?: BotChatMessage; starts: boolean; time: boolean; marks?: OwnerMarks; delivery?: BotTagDelivery; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; unsent?: boolean; onRetrySend?(id: string): void; botName: string; quote: boolean; asked?: BotChatMessage; starts: boolean; time: boolean; waits?: boolean; marks?: OwnerMarks; delivery?: BotTagDelivery; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 // Messages render again only when they change: a poll, a live chip or the bot starting work leaves them alone.
-const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsent = false, onRetrySend, botName, quote, asked, starts, time, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
+const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsent = false, onRetrySend, botName, quote, asked, starts, time, waits = false, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
   const quoted = quote && message.replyTo
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} source={asked} />}
@@ -436,6 +436,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
       </div>
     </div>
     {unsent && onRetrySend && <NotSentLine onRetry={() => onRetrySend(message.id)} />}
+    {waits && <p className="bot-receipt">Waiting for your answer</p>}
     {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
     {/* A tag of a bot of another computer that was not delivered: a quiet mark, never a line in the chat. */}
     {delivery && <DeliveryMark delivery={delivery} />}
@@ -1182,7 +1183,7 @@ function TypingDots({ status, still: hold = false }: { status: string; still?: b
  */
 /** The face's pose while voice chat runs; null keeps the bot's own state (starting, muted). */
 function voiceFaceState(state: VoiceSessionState | null): BotFaceState | null {
-  if (state === 'listening' || state === 'hearing') return 'listening'
+  if (state === 'listening' || state === 'hearing' || state === 'needs-you') return 'listening'
   if (state === 'thinking' || state === 'speaking') return state
   return null
 }
@@ -1569,6 +1570,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // draw).
   const needsYou = useMemo(() => new NeedsYouStore(), [bot.id])
   const waiting = chat?.open ?? EMPTY
+  const card = useMemo(() => chatCard(waiting, messages), [waiting, messages])
   const plainAnswers = useMemo(() => new Map(waiting.flatMap((message) => { const answer = plainAnswerOf(message); return answer ? [[message.id, answer] as const] : [] })), [waiting])
   // Retry sits on the newest failed chat turn only, while nothing the owner wrote came after it.
   const retryOn = useMemo(() => {
@@ -1839,7 +1841,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           return <Fragment key={key}>
             {heading}
             {message.author === 'owner'
-              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
+              ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={place.starts} time={place.time} waits={!sending && waitsForCard(message, card)} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
                 asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>

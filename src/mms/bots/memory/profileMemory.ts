@@ -20,7 +20,7 @@ export function createProfileBotMemory(options: {
   const memory = new BotMemoryStore({ ...options.memory, timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone })
   const journal = createBotJournal({ ...options.journal, store: memory })
   const activations = options.activations
-  const answeredElsewhere = activations ? { answeredElsewhere: (_botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }) => chatRowAnsweredElsewhere(activations, readerId, row) } : {}
+  const answeredElsewhere = activations ? { answeredElsewhere: (botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }) => chatRowAnsweredElsewhere(activations, botId, readerId, row) } : {}
   const rowsHanded = activations ? { rowsHanded: (readerId: string, rows: readonly BotJournalRow[]) => { if (rows.some((row) => chatRowFromOutside(activations, row))) activations.markReadOutside(readerId) } } : {}
   // A Group mention's turn runs in an isolated context (issue #3287, D5).
   const scoped = activations
