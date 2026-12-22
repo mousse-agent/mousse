@@ -28,7 +28,7 @@ export function remoteThreadFingerprint(request: AgentRemoteThreadRequest): stri
     ...(request.hidden !== undefined ? [{ hidden: request.hidden }] : []),
     // A thread in no project there; absent before it, so a key stored before it keeps its fingerprint.
     ...(request.noProject ? [{ noProject: true }] : []),
-    ...(request.level || request.slot ? [{ level: request.level, slot: request.slot }] : [])
+    ...(request.slot ? [{ slot: request.slot }] : [])
   ])
 }
 

@@ -57,7 +57,7 @@ describe('setting up a bot of another computer from a window', () => {
     ['bots.model.get', { botId }],
     ['bots.model.choices', { node: ownerOnViewer }],
     ['bots.model.setImage', { botId, pick: null }],
-    ['bots.model.setSlots', { botId, oneWork: true }],
+    ['bots.model.setSlots', { botId, slots: { work: null } }],
     ['bots.devices.get', { botId }],
     ['bots.devices.set', { botId, access: { mode: 'this_computer' } }],
     ['bots.create', { node: ownerOnViewer, look: LOOK, description: 'Made from the viewer', clientRequestId: 'setup-use-create' }],

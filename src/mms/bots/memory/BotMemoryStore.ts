@@ -36,8 +36,10 @@ import {
   type BotMemoryWrittenIn
 } from '../../../shared/bots/personal/memory'
 import { BOT_ITEM_KEY } from '../../../shared/bots/personal/items'
+import { BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
+import { bringsOutside } from '../../../shared/bots/personal/manifest'
 import type { BotJournalInput, BotStoreTx } from '../seams'
-import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, foldChatSummary, staleDigests } from './chatSummary'
+import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, foldChatSummary, isBotMessageHistory, staleDigests } from './chatSummary'
 import { shortChipText } from '../../../shared/bots/personal/chips'
 import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, MEMORY_SECRET_DOTS, relativeDateRefusal, secretHider, secretPiece, takeCredential } from './guard'
 import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, memorySecretMark, runNotesGauge, usedTokens, zonedDayBound } from './render'
@@ -218,6 +220,20 @@ function journalRowOf(row: Row): BotJournalRow {
     json: parseJson(row.json),
     redactedAt: str(row.redacted_at)
   }
+}
+
+/** Whether a history row holds text from outside: every `external` one but the answer of a tool of the bot's own. */
+function fromOutside(row: BotJournalRow): boolean {
+  const tool = (row.json as { tool?: unknown } | null)?.tool
+  const own = typeof tool === 'string' ? tool.replace(/^mcp__mousse(?:_[a-z0-9]+)?__/i, '') : undefined
+  // `use_tool` answers with what the tool it ran said.
+  return isBotMessageHistory(row) || row.external && (own === undefined || own === BOT_USE_TOOL || bringsOutside(own))
+}
+
+/** An entry's words now, of its versions oldest first: none once it was forgotten, merged into another or ran out. */
+export function currentVersion(versions: readonly BotMemoryVersion[]): BotMemoryVersion | undefined {
+  const last = versions.at(-1)
+  return last?.status === 'active' ? last : undefined
 }
 
 function versionOf(row: Row): BotMemoryVersion {
@@ -679,7 +695,8 @@ export class BotMemoryStore {
       // A digest of the chat is a notice row of its own key: the hit says what it is.
       kind: String(row.source_key).startsWith(CHAT_DIGEST_KEY) ? 'chat digest' : row.kind as string,
       who: row.who as string,
-      snippet: snippet(row, (text) => cut(text, 240))
+      snippet: snippet(row, (text) => cut(text, 240)),
+      ...(fromOutside(journalRowOf(row)) ? { outside: true as const } : {})
     })
     const journalWhere = `j.bot_id = ? AND j.redacted_at IS NULL AND j.kind NOT IN (${HIDDEN_KINDS}) AND (${journalKinds.join(' OR ')}) AND j.at >= ? AND j.at <= ?`
     if (!terms.length) {
@@ -757,9 +774,9 @@ export class BotMemoryStore {
   /**
    * `memory_read`: rows around a hit (`j123`, at most 20 each side), a memory entry's versions
    * (`m12`), or one activation's rows page by page. A page holds about 8k tokens at most; a
-   * redacted row shows its tombstone. An entry's password is given only with `secrets`.
+   * redacted row shows its tombstone. An entry's passwords are given only with `secrets`: every version's, or the current one alone.
    */
-  read(botId: string, input: { ref: string; before?: number; after?: number; secrets?: boolean } | { activationId: string; cursor?: string }): { rows: BotMemoryRow[]; cursor?: string; guidance?: string } | { error: string } {
+  read(botId: string, input: { ref: string; before?: number; after?: number; secrets?: 'all' | 'current' } | { activationId: string; cursor?: string }): { rows: BotMemoryRow[]; cursor?: string; guidance?: string } | { error: string } {
     const budget = BOT_MEMORY_READ_PAGE_TOKENS * 4
     const hide = this.hiding(botId)
     const rowOf = (row: BotJournalRow, max: number): BotMemoryRow => {
@@ -769,7 +786,8 @@ export class BotMemoryStore {
         at: row.at,
         kind: row.kind,
         who: row.who,
-        text: text.length > max ? `${text.slice(0, max)}\n…[${text.length - max} more characters: read j${row.seq} alone]` : text
+        text: text.length > max ? `${text.slice(0, max)}\n…[${text.length - max} more characters: read j${row.seq} alone]` : text,
+        ...(fromOutside(row) ? { outside: true as const } : {})
       }
     }
     if ('activationId' in input) {
@@ -794,14 +812,17 @@ export class BotMemoryStore {
       const guidance = this.copyAdvice(botId, versions.at(-1)!)
       return {
         ...(guidance ? { guidance } : {}),
-        rows: versions.map((version) => ({
-          ref: memoryRef(version.id, version.version),
-          at: version.learnedAt,
-          kind: `memory:${version.kind} (${version.status}${version.reason?.startsWith('merged into ') ? `, ${version.reason}` : ''})`,
-          who: version.writtenIn === 'run' ? 'bot' : 'owner',
-          text: `${maskMemoryCredentials(hide(version.text ?? '[removed at your request]'))}${version.secret && !input.secrets ? ' [hidden: not shown in a turn something outside started]' : ''}`,
-          ...(version.secret && input.secrets ? { secret: version.secret } : {})
-        }))
+        rows: versions.map((version) => {
+          const secret = input.secrets === 'all' || (input.secrets === 'current' && version === currentVersion(versions)) ? version.secret : undefined
+          return {
+            ref: memoryRef(version.id, version.version),
+            at: version.learnedAt,
+            kind: `memory:${version.kind} (${version.status}${version.reason?.startsWith('merged into ') ? `, ${version.reason}` : ''})`,
+            who: version.writtenIn === 'run' ? 'bot' : 'owner',
+            text: `${maskMemoryCredentials(hide(version.text ?? '[removed at your request]'))}${version.secret && !secret ? ' [hidden: not shown in a turn that has read something from outside]' : ''}`,
+            ...(secret ? { secret } : {})
+          }
+        })
       }
     }
     const seq = Number(/^j(\d+)$/.exec(input.ref.trim())?.[1] ?? NaN)

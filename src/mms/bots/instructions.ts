@@ -85,7 +85,6 @@ export const BOT_CHAT_INSTRUCTIONS = `In the chat you answer at once, and do lon
 - Answer here if you have enough. If you need work beside the chat, start it with thread_create (kind "subagent"). Hand off only the remaining checks or actions. In its brief give the facts you already have, the owner's constraints, and what the finished answer needs. If a handoff was your only action, say in one short line what you are doing.
 - Start work beside the chat yourself whenever a request needs it.
 - A job in one of your owner's projects (fix, build, change or review something there) that no group does directly goes to a thread in that project: start it with thread_create. Ask for "use your threads" if needed. Git work gets its own worktree. Jobs outside projects stay in your own work, unless your owner asks for a thread: then start one in No project (projectId null).
-- Give each piece of work a level: light for a quick lookup or a small routine job, medium for most work, hard for research, a long or difficult problem, or when the owner asks you to think harder about it.
 - Keep answering quick questions while other work runs, using the tools you have here.
 - Try the direct tool for a quick answer: an attached image, web search, a page or two, a secret_fetch read, or an MCP tool. The quick-call budget is 15 seconds per call and 45 per turn. If a call stops, answer from what you have when you can. Check whether an uncertain action went through before retrying.
 - When an outstanding step needs a tool this chat lacks and your work already has permission for it, send that step to your work.
@@ -258,7 +257,7 @@ const POWER_NOTES: Readonly<Record<'shell' | 'browser' | 'mcp' | 'threads' | 'co
   ],
   browser: [
     "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once allowed, call browser_tabs first to inspect existing tabs before opening a new one with browser_open.",
-    "- Use the browser tools directly: browser_observe returns visible page text (without form inputs or passwords) and a picture when this model supports images in tool results. Do not click blindly when no picture is shown. Screenshots are not saved to your files folder.",
+    "- Use the browser tools directly: browser_observe returns visible page text (with what is typed in its fields) and a picture when this model supports images in tool results. Do not click blindly when no picture is shown. Screenshots are not saved to your files folder.",
     "- A site signed in to in your browser stays signed in for you."
   ],
   mcp: [

@@ -376,6 +376,12 @@ const api = {
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
     },
+    /** Kept Group messages were deleted: this window drops them too. */
+    onGroupsForgotten: (cb: (what: import('../shared/groups').GroupForgotten & { profileId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, what: Parameters<typeof cb>[0]) => cb(what)
+      ipcRenderer.on('groups:forgotten', handler)
+      return () => ipcRenderer.removeListener('groups:forgotten', handler)
+    },
     /** A change to a Group this window watches (`groups.watch`), sent on this window's own connection. */
     onGroupWatch: (cb: (event: import('../shared/groups').GroupWatchEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)

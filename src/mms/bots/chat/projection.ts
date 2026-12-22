@@ -9,11 +9,11 @@ import { replyPreviewText } from '../../../shared/threadPreview'
 import { maskedCopy } from '../../secrets/secretMasking'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
-import { askText } from '../../../shared/bots/personal/askText'
+import { askText, PASSWORD_ASK_NOTE } from '../../../shared/bots/personal/askText'
 import { launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
-import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
+import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
 import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
@@ -273,6 +273,8 @@ export class BotChatProjection {
     /** About → Can use's switches of what every bot has by default (MCP and each server, skills, automation tools). */
     defaultItems?(botId: string): BotPermissionItem[]
     aloneAsk?(botId: string, activationId: string, request: AloneRequest): { title: string; details: { summary: string; items: string[] } } | undefined
+    /** What the password memory entry `id` keeps now is for (`BotMemoryAdmin.passwordFor`). */
+    passwordFor?(botId: string, id: string): string | undefined
     journal?: BotJournal
     /** `bots.message`, after the row's transaction committed. */
     emit(event: { botId: string; message: BotChatMessage }): void
@@ -707,8 +709,21 @@ export class BotChatProjection {
       // A server ask's card offers Open in browser and Open on port N, and shows the bot's reason.
       ...('server' in escalation.permission ? { server: { ...escalation.permission.server, ...(escalation.reason ? { reason: escalation.reason } : {}) } } : {}),
       ...('ask' in escalation.permission && escalation.permission.ask === 'let_alone' ? this.options.aloneAsk?.(escalation.botId, escalation.activationId, escalation.permission) : {}),
+      ...(isPasswordAsk(escalation.permission) ? this.passwordCard(escalation, escalation.permission.ref) : {}),
       ...this.limitOutcome(escalation),
       ...this.permissionOutcome(escalation)
+    }
+  }
+
+  /**
+   * Which password a `read_password` card is about, in the words the owner's memory keeps it with: read as the card is
+   * shown and never stored with it, so Forget takes them off the card too. Allow counts for that turn alone.
+   */
+  private passwordCard(escalation: BotEscalationRow, ref: string): { note?: string; noteShown?: true; allowedOnce?: true } {
+    const what = this.options.passwordFor?.(escalation.botId, ref)
+    return {
+      ...(what ? { note: `“${oneLine(what, 160).replace(/\.$/, '')}”. ${PASSWORD_ASK_NOTE}`, noteShown: true as const } : {}),
+      ...(cardStatus(escalation.status) === 'allowed' ? { allowedOnce: true as const } : {})
     }
   }
 

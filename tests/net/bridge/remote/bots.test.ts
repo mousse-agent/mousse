@@ -325,7 +325,7 @@ describe('the bot level of the calling device', () => {
       'bots.schedules.add': { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' },
       'bots.model.get': { botId: BOT },
       'bots.model.choices': {},
-      'bots.model.setSlots': { botId: BOT, oneWork: true },
+      'bots.model.setSlots': { botId: BOT, slots: { work: null } },
       'bots.model.setImage': { botId: BOT, pick: null },
       'bots.devices.get': { botId: BOT },
     'bots.devices.set': { botId: BOT, access: { mode: 'this_computer' } },

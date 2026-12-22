@@ -167,7 +167,7 @@ function optionByName(model: string, options: readonly BotModelOption[]): BotMod
 /** A bot's rows as Runs on shows them: a pick on an entry, or null ("Pick a model"); never what the sign-in was. */
 function shownRows(slots: BotModelSlots): BotShownRows {
   const shown = (pick: BotModelPick | null) => (isPinned(pick) ? shownPick(pick) : null)
-  return { talk: shown(slots.talk), light: shown(slots.light), medium: shown(slots.medium), hard: shown(slots.hard) }
+  return { talk: shown(slots.talk), work: shown(slots.work) }
 }
 
 /** How long naming a new bot may take before the description names it (§5.3.1). */
@@ -706,12 +706,14 @@ export class BotChatService {
     // Every pick is checked here, before anything of the bot exists: one not offered now is `BotCreateModelRefused`.
     const slots: BotModelSlots = { ...UNPICKED_SLOTS }
     if (input.slots) {
-      if (!BOT_MODEL_SLOT_KEYS.every((row) => isPinned(input.slots![row]))) throw new BotEngineError('invalid_params', 'Pick a model for Talk and for Work.')
+      if (!isPinned(input.slots.talk)) throw new BotEngineError('invalid_params', 'Pick a model for Talk.')
       const options = await this.pickableOptions().catch(() => [])
       for (const row of BOT_MODEL_SLOT_KEYS) {
-        const option = offeredOption(options, input.slots[row]!)
+        const pick = input.slots[row]
+        if (!pick) continue
+        const option = offeredOption(options, pick)
         if (!option) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
-        slots[row] = stampedPick(option, input.slots[row]!.effort)
+        slots[row] = stampedPick(option, pick.effort)
       }
     }
     // The Images row (#1088), when New bot picked one: offered now, or the create is refused like a row's pick.
@@ -1594,7 +1596,7 @@ export class BotChatService {
     if (this.engine.askClaimed(askId)) throw new BotEngineError('ask_busy', 'This is being answered on another device.')
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
       throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
-    if (isSpecialAsk(escalation.permission)) return escalation.permission.ask
+    if (isSpecialAsk(escalation.permission) && escalation.permission.ask !== 'read_password') return escalation.permission.ask
     // "Use your threads" starts threads that run with full access: another device allows it only if it may run them so.
     return 'tool' in escalation.permission && botGrantTool(escalation.permission.tool) === BOT_THREADS_PERMISSION ? 'threads' : 'permission'
   }
@@ -1976,7 +1978,7 @@ export class BotChatService {
       providers,
       ...(unavailableProviders.length ? { unavailableProviders } : {}),
       ...imageChoices,
-      ...(last ? { last: { talk: offeredNow(last.talk), light: offeredNow(last.light), medium: offeredNow(last.medium), hard: offeredNow(last.hard) } } : {}),
+      ...(last ? { last: { talk: offeredNow(last.talk), work: offeredNow(last.work) } } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
       sandboxOnCreate: true,
       ...(devices.length ? { devices } : {}),
@@ -2021,24 +2023,21 @@ export class BotChatService {
 
   /**
    * `bots.model.setSlots` (#673), from About → Runs on, saved over the rows as they are now, so a change the bot made
-   * meanwhile stays. `slots`: the rows the owner picked, each offered now, saved with what its entry is signed in with
-   * now (picking the same model again on an entry that changed its sign-in accepts the change). `oneWork` (closing
-   * Advanced): Medium work's pick on all work, as it is, even when it can't run now; it keeps what its entry was signed
-   * in with when it was picked.
+   * meanwhile stays. `change`: the rows the owner picked, each offered now, saved with what its entry is signed in with
+   * now (picking the same model again on an entry that changed its sign-in accepts the change). Work as null runs on
+   * Talk's model.
    */
-  async modelSlotsSet(botId: string, change: { slots?: Partial<BotModelSlots>; oneWork?: boolean }): Promise<{ bot: BotSummary }> {
+  async modelSlotsSet(botId: string, change: Partial<BotModelSlots>): Promise<{ bot: BotSummary }> {
     this.engine.definitionOf(botId)
-    if (change.oneWork) {
-      const medium = this.engine.ownerSlots(botId).medium
-      if (!isPinned(medium)) throw new BotEngineError('invalid_params', 'Pick a model for Medium work first.')
-      this.engine.setOwnerSlots(botId, { light: { ...medium }, hard: { ...medium } })
-      return { bot: this.summaryOf(botId) }
-    }
     const options = await this.pickableOptions().catch(() => [])
     const saved: Partial<BotModelSlots> = {}
     for (const row of BOT_MODEL_SLOT_KEYS) {
-      const pick = change.slots?.[row]
+      const pick = change[row]
       if (pick === undefined) continue
+      if (row === 'work' && pick === null) {
+        saved.work = null
+        continue
+      }
       if (!isPinned(pick)) throw new BotEngineError('invalid_params', 'Pick a model for each row.')
       saved[row] = this.offeredPick(options, pick)
     }

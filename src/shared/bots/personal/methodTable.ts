@@ -209,7 +209,7 @@ export const BOT_METHODS = {
   'bots.model.choices': { level: 'full', local: chat([]), remote: reads([]), refs: BOT_KEYS },
   // Names of bots of other computers this one knows: never offered to another device.
   'bots.reach.list': { level: 'local', local: chat(['botId']), refs: BY_BOT },
-  'bots.model.setSlots': { level: 'full', local: chat(['botId', 'slots', 'oneWork']), remote: writes(['botId'], ['slots', 'oneWork']), refs: BY_BOT },
+  'bots.model.setSlots': { level: 'full', local: chat(['botId', 'slots']), remote: writes(['botId', 'slots']), refs: BY_BOT },
   'bots.model.setImage': { level: 'full', local: chat(['botId', 'pick']), remote: writes(['botId', 'pick']), refs: BY_BOT },
   // The owner's reaction, from any device that may chat with the bot; the bot reads it with its next turn.
   'bots.chat.react': { level: 'use', local: chat(['botId', 'messageId', 'emoji']), remote: chats(['botId', 'messageId', 'emoji']), refs: BY_BOT },

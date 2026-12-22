@@ -18,7 +18,7 @@ import type { BotWorkChoices } from '../../src/shared/bots/personal/methods'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const SONNET = { instanceId: 'claude', model: 'sonnet', credential: 'subscription' as const }
-const ROWS: BotModelSlots = { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET }
+const ROWS: BotModelSlots = { talk: SONNET, work: SONNET }
 const CHOICES: BotWorkChoices = {
   options: [
     { instanceId: 'claude', entry: 'Claude Code', model: 'sonnet', label: 'Sonnet 5', efforts: ['low', 'medium', 'high'], credential: 'subscription' },

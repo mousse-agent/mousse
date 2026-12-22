@@ -568,9 +568,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.description !== undefined) ok(p.description === null || text(p.description, MAX_BOT_DESCRIPTION_CHARS))
       break
     case 'bots.model.setSlots':
-      ok((p.slots === undefined) !== (p.oneWork === undefined))
-      if (p.slots !== undefined) ok(modelRowsProblem(p.slots) === undefined)
-      if (p.oneWork !== undefined) ok(p.oneWork === true)
+      ok(modelRowsProblem(p.slots) === undefined)
       break
     case 'bots.model.setImage':
       ok(p.pick === null || imagePickOf(p.pick))
@@ -1976,7 +1974,7 @@ export function remoteBotMethods(options: {
     method('bots.model.get', async (p, port, context) => choicesFor(await port.modelGet(botId(p)), context.caller.node)),
     method('bots.model.choices', async (_p, port, context) => choicesFor(await port.modelChoices(), context.caller.node)),
     method('bots.model.setSlots', async (p, port) => {
-      const { bot } = await port.modelSlotsSet(botId(p), p.oneWork === true ? { oneWork: true } : { slots: p.slots as Partial<BotModelSlots> })
+      const { bot } = await port.modelSlotsSet(botId(p), p.slots as Partial<BotModelSlots>)
       return { bot: remoteBotSummary(bot) }
     }),
     method('bots.model.setImage', async (p, port) => {

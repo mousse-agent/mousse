@@ -27,6 +27,8 @@ The viewer calls `bots.browser.control` with the displayed tab ID, document vers
 
 An authorized run uses `browser_open` to open a new address, `browser_tabs` to select one of its thread’s tabs, `browser_observe` to see it and `browser_act` for a click, scroll, text or a key. The model uses pixels of the observed picture. The host checks the document version again before dispatching input. Read-only observations do not claim a tab.
 
+With the picture comes the page's visible text and, in brackets, what its fields hold: typed text, passwords, the chosen option, `[x]` or `[ ]` for a checkbox. A saved sign-in password never reaches the agent this way: in the page Mousse typed it in, everything typed reads as `[hidden]` until the page is loaded anew. In any tab on a site it was typed on, password fields read as `[hidden]` and the password itself is dotted out. Frames are not read.
+
 On a phone or another computer, **Follow bot** selects the last tab the bot targeted among those this viewer can see. When there is no live target it falls back to an available tab. Selecting a specific tab or taking control pins that viewer to it. Hand-back lets a live run act again only after a new observation. The viewer waits for the next picture to load before accepting more input.
 
 The laptop test in `tests/netEngine/checks/botRouter.test.ts` pairs two local services, supplies a test picture at the browser boundary and drops a click reply. It checks that reconnecting did not resend the click. The separate `tests/nativeTabs-electron.test.ts` runs a real page in Electron, exercises handoff with a simulated viewer and verifies the resulting form contents.
@@ -44,7 +46,7 @@ Native local rendering is required throughout. Do not ship a streamed desktop fa
 
 Electron 44.12.2 on Wayland captured the first frame on a never-shown window but stalled on subsequent captures, including with no navigation. Mounting the live view on a temporary hidden BaseWindow for each requested frame restored painting. The native panel and PiP never use that capture path. The two-tab fixture also passed on X11, where the first sample after an edit can still be the previous frame. Input must be tested against the frame actually displayed.
 
-The repository’s CPU-only Electron fixture uses X11 on Linux when a display is available. Software-only Wayland timed out on the first hidden capture. The hardware-accelerated Wayland experiment passed.
+On Linux, the native-tabs Electron fixtures run on the headless Ozone platform whatever `DISPLAY` says; only the takeover test uses X11, on a private Xvfb display. Software-only Wayland timed out on the first hidden capture. The hardware-accelerated Wayland experiment passed.
 
 A 400-frame Wayland run at 1024 × 768 produced no stale color samples. Capture took 34 ms at the median and 59 ms at the 95th percentile. This measures a local fixture with simple pages and excludes encoding and transport. In a separate JPEG test, the main process held about 290 MiB after a second idle and returned to 225 MiB after diagnostic garbage collection. Pacing alone did not remove that peak. Keep one capture in flight per tab and measure a real remote session before choosing a frame rate.
 
