@@ -6,6 +6,8 @@ import { PassThrough, Writable } from 'node:stream'
 import { expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { GroupMessageCache } from '../../../src/mms/groups/messageCache'
+import { MessageVault } from '../../../src/mms/groups/messageVault'
+import { osVault, readable } from './sealedFolder'
 import { ManagedHosted } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { encodeCbor } from '../../../src/mms/groups/hosted/cbor'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
@@ -38,9 +40,10 @@ it('kept messages of the last account are never read again after a busy switch, 
     return child as never
   }
   let gen = 1
+  const codec = osVault()
   const start = () => {
     const groups = new GroupService('p', home, () => undefined, spawn, () => true, () => true)
-    const cache = new GroupMessageCache(join(home, 'groups', 'message-cache'))
+    const cache = new GroupMessageCache(new MessageVault(join(home, 'groups', 'message-cache'), () => codec))
     groups.setMessageCache(cache)
     const managed = new ManagedHosted(join(home, 'groups', 'managed.json'), { available: async () => true, linked: () => true, account: () => 'x', linkGeneration: () => gen, post: async () => ({ status: 200, body: encodeCbor(new Map([[1, []]])) }) }, groups, home)
     // As MmsProfileServices does on a link change.
@@ -73,8 +76,8 @@ it('kept messages of the last account are never read again after a busy switch, 
     clearFails = false
     expect((await run.groups.call('groups.list', {})).groups).toEqual([])
     expect(run.cached()).toBeNull()
-    const kept = readdirSync(join(home, 'groups', 'message-cache'), { recursive: true })
-    expect(kept.filter((f) => String(f).endsWith('.json'))).toEqual([])
+    expect(readable(join(home, 'groups', 'message-cache'), codec)).toEqual([])
+    expect(readdirSync(join(home, 'groups', 'message-cache'))).toEqual([])
     await run.stop()
   } finally { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) }
 })

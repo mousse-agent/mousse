@@ -170,6 +170,7 @@ import { loginStartQuestion } from './netEngine/loginStart'
 import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingService'
 import { GroupService } from './groups/GroupService'
 import { GroupMessageCache } from './groups/messageCache'
+import { MessageVault } from './groups/messageVault'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
@@ -1991,7 +1992,7 @@ export class MmsProfileServices {
       })
     })
     this.platform.onDispose(() => this.groups.close())
-    const groupMessages = new GroupMessageCache(join(this.homeDir, 'groups', 'message-cache'))
+    const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
     groupMessages.onForgotten = (what) =>
       this.events.emit({

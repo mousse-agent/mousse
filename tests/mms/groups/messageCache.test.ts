@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,13 +21,27 @@ vi.mock('node:fs', async (original) => {
     if (locked) throw Object.assign(new Error('held'), { code: 'EBUSY' })
     real.truncateSync(path, size)
   }
-  return { ...real, rmSync, truncateSync }
+  // Everything any file of the cache is given, temporary ones too.
+  const writeFileSync = ((target: unknown, data: unknown, options: never) => {
+    written.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)))
+    real.writeFileSync(target as never, data as never, options)
+  }) as typeof real.writeFileSync
+  return { ...real, rmSync, truncateSync, writeFileSync }
 })
+const written: Buffer[] = []
+const vaultOfThisUser = vi.hoisted(() => ({ codec: undefined as unknown }))
+vi.mock('../../../src/mms/providers/secretCodec', async (original) => ({
+  ...(await original<typeof import('../../../src/mms/providers/secretCodec')>()),
+  createSecretCodec: () => vaultOfThisUser.codec
+}))
 import { CACHED_CHANNEL_BYTES, CACHED_CHANNELS, GroupMessageCache } from '../../../src/mms/groups/messageCache'
+import { MessageVault } from '../../../src/mms/groups/messageVault'
+import { osVault, readable } from './sealedFolder'
 import { MousseConfigStore } from '../../../src/mms/config/MousseConfigStore'
 import { MmsProfileServices } from '../../../src/mms/MmsProfileServices'
 import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import type { SecretCodec } from '../../../src/mms/providers/secretCodec'
 import { registerGroupWatch } from '../../../src/mms/groups/registerMethods'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
@@ -40,7 +54,8 @@ import { GROUP_CHAT_METHODS, type GroupForgotten } from '../../../src/shared/gro
 // - access: listed, not listed, another member, channel taken away, offered but not joined, refused, left, watch ended
 // - account: same, signed out, another, not known yet; profile: another home
 // - messages: next page, gap, older page, retention, a server restored from a backup, a re-read, with and without details
-// - disk: restart, damaged file, too many channels, too many bytes, too old
+// - disk: restart, damaged file, too many channels, too many bytes, too old, unencrypted from an earlier build
+// - OS vault: there, not there, gone since, another OS account's
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const G = hex(0xa1), G2 = hex(0xa2), GENERAL = hex(0xc1), DESIGN = hex(0xc2), ME = hex(0xe1), JO = hex(0xe2)
 const DAY = 86_400_000
@@ -111,6 +126,8 @@ let home: string
 const open: GroupService[] = []
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'groups-cache-'))
+  vaultOfThisUser.codec = osVault()
+  written.length = 0
 })
 afterEach(async () => {
   await Promise.all(open.splice(0).map((g) => g.close()))
@@ -133,11 +150,11 @@ function clientOf(s: Server) {
 }
 
 /** Mousse started once more on the same profile folder. */
-function start(s: Server, options: { folder?: string; now?: () => number } = {}) {
+function start(s: Server, options: { folder?: string; now?: () => number; codec?: SecretCodec } = {}) {
   const folder = options.folder ?? home
   const child = clientOf(s)
   const groups = new GroupService('p', folder, vi.fn(), () => child)
-  const cache = new GroupMessageCache(join(folder, 'cache'), options.now)
+  const cache = new GroupMessageCache(new MessageVault(join(folder, 'cache'), () => options.codec ?? (vaultOfThisUser.codec as SecretCodec)), options.now)
   groups.setMessageCache(cache)
   const told: GroupForgotten[] = []
   cache.onForgotten = (what) => told.push(what)
@@ -166,11 +183,11 @@ async function readAll(s: Server, options?: Parameters<typeof start>[1]) {
   await app.read(GENERAL, G2)
   return app
 }
-const files = (folder = home) => {
-  const root = join(folder, 'cache')
-  return existsSync(root) ? readdirSync(root).flatMap((account) => readdirSync(join(root, account)).map((name) => join(root, account, name))) : []
-}
-const filesOf = (groupId: string, channelId = '') => files().filter((path) => path.includes(`${groupId}.${channelId}`))
+/** The channels that can be read on disk, and every file there but the key. */
+const readableNow = (folder = home) => readable(join(folder, 'cache'), vaultOfThisUser.codec as SecretCodec)
+const files = () => readableNow().map((file) => file.path)
+const filesOf = (groupId: string, channelId = '') => readableNow().filter((file) => file.id.startsWith(`${groupId}.${channelId}`)).map((file) => file.path)
+const present = () => (existsSync(join(home, 'cache')) ? readdirSync(join(home, 'cache')).filter((name) => name !== 'key') : [])
 
 describe('kept Group messages', () => {
   it('answer after a restart, once the server listed the Group again, without asking it for messages', async () => {
@@ -188,7 +205,7 @@ describe('kept Group messages', () => {
     expect(again.texts()).toEqual(['m1', 'm2', 'm3'])
     expect(s.asked).toEqual(['groups.list', 'groups.list'])
     // Someone who wrote nothing here is not written to disk.
-    expect(filesOf(G).map((path) => readFileSync(path, 'utf8')).join()).not.toContain('Silent')
+    expect(readableNow().map((file) => file.text).join()).not.toContain('Silent')
   })
 
   const loseGroup = { [G]: null, [G2]: ['x1'] }
@@ -253,7 +270,6 @@ describe('kept Group messages', () => {
       app.cache.setAccount('mina@example.com')
       await app.list()
       await app.read()
-      expect(files().join()).not.toContain('mina')
       // Another profile of the same person, in the same Group.
       const profile = start(s, { folder: other })
       await profile.list()
@@ -421,7 +437,7 @@ describe('kept Group messages', () => {
     try {
       s.denied.add('groups.info')
       await expect(app.groups.call('groups.info', { groupId: G })).rejects.toMatchObject({ code: 'access_denied' })
-      expect(filesOf(G).map((path) => readFileSync(path, 'utf8'))).toEqual(['', ''])
+      expect([filesOf(G), filesOf(G2).length, present().length]).toEqual([[], 1, 3])
     } finally {
       heldOpen = false
       warn.mockRestore()
@@ -430,9 +446,9 @@ describe('kept Group messages', () => {
     const again = start(s)
     await again.list()
     expect(again.texts()).toBeNull()
-    writeFileSync(join(home, 'cache', 'local', `${G}.${GENERAL}.json`), '')
+    expect(again.texts(GENERAL, G2)).toEqual(['x1'])
     app.cache.sweep()
-    expect(filesOf(G)).toEqual([])
+    expect(present()).toHaveLength(1)
   })
 
   it('keep what an account reads again after its folder could not be deleted', async () => {
@@ -445,7 +461,7 @@ describe('kept Group messages', () => {
     heldOpen = true
     try {
       app.cache.setAccount('jo@example.com')
-      expect(files().map((path) => readFileSync(path, 'utf8'))).toEqual([''])
+      expect(files()).toEqual([])
       app.cache.setAccount('mina@example.com')
       await app.list()
       await app.read()
@@ -458,10 +474,32 @@ describe('kept Group messages', () => {
     expect(filesOf(G)).toHaveLength(1)
   })
 
-  it('are still deleted in time when their folder was locked, and the account came back', async () => {
+  it('cannot be read when a file can be neither deleted nor emptied, and the others stay', async () => {
     const s = server()
-    let now = Date.now()
-    const app = start(s, { now: () => now })
+    const app = await readAll(s)
+    const [locked1] = filesOf(G, GENERAL), before = readFileSync(locked1)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    heldOpen = locked = true
+    try {
+      s.denied.add('groups.info')
+      await expect(app.groups.call('groups.info', { groupId: G })).rejects.toMatchObject({ code: 'access_denied' })
+    } finally {
+      heldOpen = locked = false
+      warn.mockRestore()
+    }
+    // Its bytes are still there, and nothing on this computer opens them any more.
+    expect(readFileSync(locked1)).toEqual(before)
+    expect([filesOf(G), filesOf(G2).length]).toEqual([[], 1])
+    s.denied.clear()
+    const again = start(s)
+    await again.list()
+    expect([again.texts(), again.texts(DESIGN), again.texts(GENERAL, G2)]).toEqual([null, null, ['x1']])
+    expect(present()).toHaveLength(1)
+  })
+
+  it('of another account cannot be read when nothing could be deleted, and the account came back', async () => {
+    const s = server()
+    const app = start(s)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     app.cache.setAccount('mina@example.com')
     await app.list()
@@ -470,18 +508,18 @@ describe('kept Group messages', () => {
     heldOpen = locked = true
     try {
       app.cache.setAccount('jo@example.com')
+      await app.list()
+      expect(app.texts()).toBeNull()
+      app.cache.setAccount('mina@example.com')
+      await app.list()
+      await app.read()
     } finally {
       heldOpen = locked = false
       warn.mockRestore()
     }
-    app.cache.setAccount('mina@example.com')
-    await app.list()
-    await app.read()
-    expect(filesOf(G)).toHaveLength(2)
-    // Nobody reads #design again.
-    now += 30 * DAY
+    expect([app.texts(), app.texts(DESIGN), filesOf(G).length]).toEqual([['m1', 'm2', 'm3'], null, 1])
     app.cache.sweep()
-    expect(files()).toEqual([])
+    expect(present()).toHaveLength(1)
   })
 
   it('are emptied by a fault of their own when they cannot be deleted', async () => {
@@ -493,7 +531,7 @@ describe('kept Group messages', () => {
     heldOpen = true
     try {
       await app.read()
-      expect(files().map((path) => readFileSync(path, 'utf8'))).toEqual(['', '', ''])
+      expect([present().length, files()]).toEqual([3, []])
     } finally {
       heldOpen = false
       warn.mockRestore()
@@ -588,7 +626,7 @@ describe('kept Group messages', () => {
     again.cache.sweep()
     // Read on the sixth day: still within its own seven.
     expect(again.texts()).toEqual(['m4'])
-    expect(readFileSync(filesOf(G, GENERAL)[0], 'utf8')).not.toContain('m1')
+    expect(readableNow().map((file) => file.text).join()).not.toContain('m1')
     now += 6 * DAY
     again.cache.sweep()
     expect([again.texts(), filesOf(G)]).toEqual([null, []])
@@ -640,32 +678,133 @@ describe('kept Group messages', () => {
     expect(kept.at(-1)).toMatch(/^y/)
   })
 
-  it.each([['cut short', (text: string) => text.slice(0, 80)], ['missing a message', (text: string) => {
-    const file = JSON.parse(text)
-    file.messages.splice(1, 1)
-    return JSON.stringify(file)
-  }], ['another channel’s', (text: string) => text.replace(GENERAL, DESIGN)]])('ignore and delete a file that is %s', async (_name, damage) => {
+  it.each<[string, (path: string, other: string) => void]>([
+    ['cut short', (path) => writeFileSync(path, readFileSync(path).subarray(0, 40))],
+    ['empty', (path) => writeFileSync(path, '')],
+    ['changed in one bit', (path) => {
+      const bytes = readFileSync(path)
+      bytes[30] ^= 1
+      writeFileSync(path, bytes)
+    }],
+    ['a copy of another channel’s', (path, other) => writeFileSync(path, readFileSync(other))],
+    ['not encrypted', (path) => writeFileSync(path, JSON.stringify([`${G}.${GENERAL}`, '{}']))]
+  ])('ignore and delete a file that is %s, and keep the others', async (_name, damage) => {
     const s = server()
     await readAll(s)
     const [path] = filesOf(G, GENERAL)
-    writeFileSync(path, damage(readFileSync(path, 'utf8')))
+    damage(path, filesOf(G, DESIGN)[0])
     const again = start(s)
     await again.list()
-    expect([again.texts(), existsSync(path)]).toEqual([null, false])
+    expect([again.texts(), again.texts(DESIGN), existsSync(path)]).toEqual([null, ['d1', 'd2'], false])
     await again.read()
     expect(again.texts()).toEqual(['m1', 'm2', 'm3'])
+  })
+
+  it('never reach the disk unencrypted, not in a temporary file or a name either', async () => {
+    const s = server()
+    const app = start(s)
+    app.cache.setAccount('mina@example.com')
+    await app.list()
+    await app.groups.call('groups.info', { groupId: G })
+    s.messages.set(`${G}/${GENERAL}`, ['Lunch at the harbour'])
+    await app.read()
+    s.messages.get(`${G}/${GENERAL}`)!.push('The code is 4711')
+    await app.read(GENERAL, G, '1')
+    expect(app.texts()).toEqual(['Lunch at the harbour', 'The code is 4711'])
+    // The decoder reads them, so they were written.
+    expect(readableNow()[0].text).toContain('harbour')
+    expect(written.length).toBeGreaterThanOrEqual(3)
+    const disk = Buffer.concat([...written, Buffer.from(readdirSync(join(home, 'cache')).join())])
+    const account = createHash('sha256').update('mina@example.com').digest('hex').slice(0, 32)
+    const forms = (text: string) => [text, Buffer.from(text).toString('base64').replace(/=+$/, '')]
+    expect(['harbour', 'code is 4711', '"name":"Jo"', 'mina@example', '"sequence"', G, GENERAL, JO, account].filter((text) => forms(text).some((form) => disk.includes(form)))).toEqual([])
+  })
+
+  it.each<[string, () => SecretCodec]>([
+    ['there is none', () => ({ canEncrypt: () => false, encrypt: () => null, decrypt: () => null })],
+    ['it only has a fixed password (Linux without a keyring)', () => osVault('me', { protected: false })],
+    ['this build keeps secrets in plain files (an unsigned Mac build)', () => ({ plainAtRest: true, canEncrypt: () => false, encrypt: () => null, decrypt: () => null })],
+    ['it fails', () => ({ ...osVault(), encrypt: () => null })]
+  ])('stay in memory when the OS vault cannot protect them: %s', async (_name, codec) => {
+    const s = server()
+    s.retentionDays = 1
+    let now = Date.now()
+    const app = await readAll(s, { codec: codec(), now: () => now })
+    expect(app.texts()).toEqual(['m1', 'm2', 'm3'])
+    expect([present(), written]).toEqual([[], []])
+    const again = start(s, { codec: codec() })
+    await again.list()
+    expect(again.texts()).toBeNull()
+    // The same limits hold in memory, and the windows are told.
+    now += DAY
+    app.cache.sweep()
+    expect(app.texts()).toBeNull()
+    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL })
+  })
+
+  it.each<[string, () => SecretCodec]>([
+    ['no OS vault', () => osVault('me', { protected: false })],
+    ['another OS account or computer', () => osVault('someone else')]
+  ])('are destroyed, not shown, when they are opened with %s', async (_name, codec) => {
+    const s = server()
+    await readAll(s)
+    const again = start(s, { codec: codec() })
+    await again.list()
+    expect(again.texts()).toBeNull()
+    expect(existsSync(join(home, 'cache', 'key'))).toBe(false)
+    expect(present()).toEqual([])
+  })
+
+  it('do not ask the OS vault while there is nothing to protect', async () => {
+    const codec = osVault()
+    const app = start(server(), { codec })
+    app.cache.setAccount('mina@example.com')
+    await app.list()
+    app.cache.sweep()
+    expect(app.texts()).toBeNull()
+    expect(codec.asked).toBe(0)
+  })
+
+  it('left unencrypted by an earlier build are deleted at once, never read', async () => {
+    const s = server()
+    const old = join(home, 'cache', 'local', `${G}.${GENERAL}.json`)
+    mkdirSync(dirname(old), { recursive: true })
+    writeFileSync(old, '{"messages":[{"text":"old"}]}')
+    writeFileSync(join(home, 'cache', 'x.sealed.1.tmp'), 'cut short')
+    const app = start(s)
+    expect(present()).toEqual([])
+    await app.list()
+    expect(app.texts()).toBeNull()
+  })
+
+  it('of an account that is not back yet are left alone, not read, and still expire', async () => {
+    const s = server()
+    let now = Date.now()
+    const app = start(s, { now: () => now })
+    app.cache.setAccount('mina@example.com')
+    await app.list()
+    await app.read()
+    // Restarted, and Mousse ID has not said who is signed in.
+    const again = start(s, { now: () => now })
+    await again.list()
+    await again.read(DESIGN)
+    expect([again.texts(), again.texts(DESIGN), filesOf(G).length]).toEqual([null, ['d1', 'd2'], 1])
+    now += 30 * DAY
+    again.cache.sweep()
+    expect(present()).toEqual([])
   })
 
   it('never fail a read when they cannot be written', async () => {
     writeFileSync(join(home, 'cache'), 'a file where the folder goes')
     const app = await readAll(server())
     expect((await app.read()).messages).toHaveLength(3)
-    expect(app.texts()).toBeNull()
+    // In memory it still works, under the same limits.
+    expect(app.texts()).toEqual(['m1', 'm2', 'm3'])
   })
 
   it('are kept by a real profile, and deleted when it signs out of Plus', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    // Left by an account that never signed in here again.
+    // Left unencrypted by an earlier build.
     const left = join(home, 'groups', 'message-cache', 'f'.repeat(32), `${G2}.${GENERAL}.json`)
     mkdirSync(dirname(left), { recursive: true })
     writeFileSync(left, JSON.stringify({ v: 1, groupId: G2, channelId: GENERAL, myMemberId: ME, meta: false, keptUntil: Date.now() - 1, head: '0', members: [], bots: [], messages: [] }))
@@ -680,19 +819,21 @@ describe('kept Group messages', () => {
     try {
       Object.assign(services.groups, { start: () => clientOf(server()) })
       const plus = services.netEngine.plus as unknown as { status(reply: object): void }
-      vi.advanceTimersByTime(10 * 60_000)
       expect(existsSync(left)).toBe(false)
+      const sweep = vi.spyOn(GroupMessageCache.prototype, 'sweep')
+      vi.advanceTimersByTime(10 * 60_000)
+      expect(sweep).toHaveBeenCalledOnce()
       const root = join(home, 'groups', 'message-cache')
-      const kept = () => (existsSync(root) ? readdirSync(root).flatMap((account) => readdirSync(join(root, account))) : [])
+      const kept = () => readable(root, vaultOfThisUser.codec as SecretCodec).map((file) => file.id)
       plus.status({ state: 'connected', linked_account: 'mina@example.com' })
       await services.groups.call('groups.info', { groupId: G })
       await services.groups.call('groups.open', { groupId: G, channelId: GENERAL })
-      expect(kept()).toEqual([`${G}.${GENERAL}.json`])
+      expect(kept()).toEqual([`${G}.${GENERAL}`])
       const told: unknown[] = []
       services.events.on('protocol:event', (event) => told.push((event as { data?: unknown }).data))
       plus.status({ state: 'unlinked' })
       expect(told).toContainEqual({ kind: 'groups.forgotten', profileId: services.profileId })
-      expect(kept()).toEqual([])
+      expect([kept(), existsSync(root) ? readdirSync(root) : []]).toEqual([[], []])
       expect(services.groups.cached({ groupId: G, channelId: GENERAL }).page).toBeNull()
     } finally {
       vi.useRealTimers()

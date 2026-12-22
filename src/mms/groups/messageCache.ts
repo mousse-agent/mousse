@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto'
-import * as fs from 'node:fs'
-import { dirname, join } from 'node:path'
 import { joinGroupHistory } from '../../shared/groupHistory'
 import type { GroupCachedPage, GroupCalls, GroupForgotten, GroupInfo, GroupMethod, GroupPage, GroupSummary } from '../../shared/groups'
-import { atomicWriteFileNoFsyncSync } from '../data/AtomicFs'
-import { ensurePrivateDirectory } from '../data/privateAcl'
+import type { MessageVault } from './messageVault'
 import { validCached } from './validation'
 
 /**
@@ -36,10 +33,10 @@ const keyOf = (groupId: string, channelId: string) => `${groupId}.${channelId}`
  *
  * - It answers only for a Group and channel the server listed for this member since Mousse started, and forgets
  *   whatever the server refuses or no longer lists.
- * - A Group's id names the profile, server, Group and this device's enrollment. The folder also names the Plus account
- *   (or none), and signing in, out or into another account deletes the earlier folder.
- * - Only this computer's account can read the folder; without that nothing is kept. A file that cannot be read is
- *   deleted, and one that cannot be written is not kept: neither ever fails a Group read.
+ * - A Group's id names the profile, server, Group and this device's enrollment. The files are one Plus account's (or
+ *   nobody's), and signing in, out or into another account destroys them (`MessageVault.claim`).
+ * - On disk it is encrypted with a key the OS vault protects (`MessageVault`). Without that it is kept in memory only.
+ *   A file that cannot be read is deleted, and neither ever fails a Group read.
  */
 export class GroupMessageCache {
   /** Least recently used first. */
@@ -48,18 +45,17 @@ export class GroupMessageCache {
   /** The Groups of a listing still being read, by the cursor of its next page. */
   private readonly listings = new Map<string, { started: number; seen: Set<string> }>()
   private started = 0
-  /** `undefined`: signed in, but the account is not known yet, so nothing is read or kept. */
-  private folder: string | undefined = LOCAL
+  /** `undefined`: signed in, but the account is not known yet, so nothing on disk is read or written. */
+  private account: string | undefined = LOCAL
+  /** Mousse ID said who is signed in. Until then another account's files are left alone, and not read. */
+  private certain = false
   /** Grows whenever access or the account is lost, so an answer to an earlier call never gives it back. */
   epoch = 0
-  /** Files the system would not delete (another program held them): emptied where possible, and tried again. */
-  private readonly undeleted = new Set<string>()
-
   /** Told of everything no longer kept here, so no window shows a message whose time nobody watches. */
   onForgotten: (what: GroupForgotten) => void = () => {}
 
   constructor(
-    private readonly root: string,
+    private readonly vault: MessageVault,
     private readonly now: () => number = Date.now
   ) {}
 
@@ -67,15 +63,17 @@ export class GroupMessageCache {
   setAccount(account: string | null | undefined): void {
     const next =
       account === undefined ? undefined : account === null ? LOCAL : createHash('sha256').update(account).digest('hex').slice(0, 32)
-    if (next === this.folder && next !== LOCAL) return
-    if (this.folder !== LOCAL && next !== this.folder) this.access.clear()
-    if (next !== this.folder) this.onForgotten({})
+    if (next === this.account && (this.certain || next === undefined)) return
+    if (next !== this.account) {
+      if (this.account !== LOCAL) this.access.clear()
+      this.onForgotten({})
+    }
     this.epoch++
-    this.folder = next
+    this.account = next
+    this.certain = next !== undefined
     this.entries = undefined
     this.listings.clear()
-    if (!next) return
-    for (const name of this.names(this.root)) if (name !== next) this.remove(join(this.root, name))
+    if (next !== undefined) this.vault.claim(next)
   }
 
   read(groupId: string, channelId: string, meta: boolean): GroupCachedPage | null {
@@ -143,7 +141,7 @@ export class GroupMessageCache {
   wipe(): void {
     this.access.clear()
     this.entries = new Map()
-    this.remove(this.root)
+    this.vault.destroy()
     this.onForgotten({})
   }
 
@@ -155,12 +153,11 @@ export class GroupMessageCache {
     if (had) this.onForgotten({})
   }
 
-  /** Deletes what is past its time, also in the folder of an account that did not sign in again. */
+  /** Deletes what is past its time, also of an account that did not sign in again. */
   sweep(): void {
-    for (const path of [...this.undeleted]) this.remove(path)
+    this.vault.retry()
     for (const entry of [...this.load().values()]) this.expire(entry)
-    for (const account of this.names(this.root))
-      if (account !== this.folder) for (const name of this.names(join(this.root, account))) this.usable(account, name)
+    if (!this.stored) this.readVault()
   }
 
   private listed(cursor: string | undefined, page: GroupCalls['groups.list'][1]): void {
@@ -217,7 +214,7 @@ export class GroupMessageCache {
   private keep(page: GroupPage, meta: boolean, older: boolean): void {
     const { groupId, channelId } = page
     const access = this.access.get(groupId)
-    if (!this.folder || !access?.channels.has(channelId)) return
+    if (!access?.channels.has(channelId)) return
     const known = this.load().get(keyOf(groupId, channelId))
     const same = known && known.meta === meta && known.myMemberId === access.memberId ? known : undefined
     // An older page alone would leave out what came after it.
@@ -256,23 +253,10 @@ export class GroupMessageCache {
   }
 
   private save(entry: CachedChannel): void {
-    const path = this.path(entry.groupId, entry.channelId)
-    this.load().set(keyOf(entry.groupId, entry.channelId), entry)
-    try {
-      this.write(path, entry)
-    } catch {
-      this.drop(entry.groupId, entry.channelId)
-    }
-  }
-
-  private write(path: string, entry: CachedChannel): void {
-    ensurePrivateDirectory(this.root)
-    fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    atomicWriteFileNoFsyncSync(path, JSON.stringify(entry), { mode: 0o600 })
-    // The folder is in use again: a delete of it that failed earlier must not take what is new.
-    this.undeleted.delete(path)
-    this.undeleted.delete(dirname(path))
-    this.undeleted.delete(this.root)
+    const id = keyOf(entry.groupId, entry.channelId)
+    this.load().set(id, entry)
+    // Without an OS vault, or for an account not known yet, it is kept in memory alone, under the same limits.
+    if (this.account) this.vault.write(this.account, id, JSON.stringify(entry))
   }
 
   /** What of a channel is still within its time, and that alone is kept: `undefined` when nothing is. */
@@ -288,69 +272,39 @@ export class GroupMessageCache {
 
   private drop(groupId: string, channelId: string): void {
     this.load().delete(keyOf(groupId, channelId))
-    if (this.folder) this.remove(this.path(groupId, channelId))
+    if (this.stored) this.vault.delete(keyOf(groupId, channelId))
   }
 
-  private path(groupId: string, channelId: string) {
-    return join(this.root, this.folder!, `${keyOf(groupId, channelId)}.json`)
+  /** Whether the files on disk are the ones of this account. */
+  private get stored(): boolean {
+    return this.account !== undefined && this.vault.holds(this.account)
   }
 
-  /** Reads this account's folder once: at most `CACHED_CHANNELS` files, each bounded. */
+  /** What is kept for this account, read from disk once: at most `CACHED_CHANNELS` files, each bounded. */
   private load(): Map<string, CachedChannel> {
     if (this.entries) return this.entries
     const entries = (this.entries = new Map<string, CachedChannel>())
-    if (!this.folder) return entries
-    const folder = join(this.root, this.folder)
-    const found: { entry: CachedChannel; at: number }[] = []
-    for (const name of this.names(folder)) {
-      const file = this.usable(this.folder, name)
-      if (file) found.push(file)
-    }
-    found.sort((a, b) => a.at - b.at)
-    for (const { entry } of found) entries.set(keyOf(entry.groupId, entry.channelId), entry)
+    if (this.stored) for (const entry of this.readVault()) entries.set(keyOf(entry.groupId, entry.channelId), entry)
     return entries
   }
 
-  /** A file that is whole and still within its time; any other is deleted. */
-  private usable(account: string, name: string): { entry: CachedChannel; at: number } | undefined {
-    const path = join(this.root, account, name)
-    try {
-      const { mtimeMs, size } = fs.statSync(path)
-      const entry: unknown = size <= CACHED_CHANNEL_BYTES * 4 ? JSON.parse(fs.readFileSync(path, 'utf8')) : undefined
-      const left =
-        validCached(entry) && name === `${keyOf(entry.groupId, entry.channelId)}.json` ? within(entry, this.now()) : undefined
-      if (left && left !== entry) this.write(path, left)
-      if (left) return { entry: left, at: mtimeMs }
-    } catch {
-      // Deleted below, like any other file that cannot be used.
-    }
-    this.remove(path)
+  /** The files that are whole and still within their time. Any other is deleted, and one partly past its time is cut. */
+  private readVault(): CachedChannel[] {
+    return this.vault.readAll().flatMap(({ id, text }) => {
+      const entry = parsed(text)
+      const left = validCached(entry) && id === keyOf(entry.groupId, entry.channelId) ? within(entry, this.now()) : undefined
+      if (!left) this.vault.delete(id)
+      else if (left !== entry) this.vault.rewrite(id, JSON.stringify(left))
+      return left ?? []
+    })
   }
+}
 
-  private names(folder: string, recursive = false): string[] {
-    try {
-      return fs.readdirSync(folder, { recursive }) as string[]
-    } catch {
-      return []
-    }
-  }
-
-  private remove(path: string): void {
-    try {
-      fs.rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 })
-      this.undeleted.delete(path)
-    } catch (error) {
-      this.undeleted.add(path)
-      // An emptied file is never read back, whatever becomes of its name.
-      for (const file of [path, ...this.names(path, true).map((name) => join(path, name))]) {
-        try {
-          fs.truncateSync(file)
-        } catch {
-          // Tried again by the next sweep.
-        }
-      }
-      console.warn('[groups] could not delete kept messages', { code: (error as NodeJS.ErrnoException).code })
-    }
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
   }
 }
 
