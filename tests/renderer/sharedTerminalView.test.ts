@@ -156,6 +156,21 @@ describe('the shared terminal view', () => {
     expect(host.querySelector('.terminal-ended')).toBeNull()
   })
 
+  it('ends a shell whose tab closed while it started', async () => {
+    let started: (value: { ptyId: string }) => void = () => undefined
+    pty.create.mockImplementationOnce(() => new Promise((resolve) => { started = resolve }))
+    await mountPanel([{ id: 'a', ownerThreadId: null, ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: true }], 'a')
+    await act(async () => { host.querySelector<HTMLButtonElement>('.terminal-ended button')!.click() })
+    await flush()
+    expect(pty.create).toHaveBeenCalledTimes(1)
+    // The old shell had ended already: there was nothing to stop.
+    expect(pty.kill).not.toHaveBeenCalled()
+    await act(async () => { useAppStore.setState({ projectTerminalTabs: [] }) })
+    await act(async () => started({ ptyId: 'pty-late' }))
+    expect(pty.kill.mock.calls.map((call) => (call as unknown[])[0])).toEqual(['pty-late'])
+    expect(undisposed()).toBe(0)
+  })
+
   it('starts a bot\'s shell at the size its tab is shown at', async () => {
     fitSize.current = { cols: 91, rows: 17 }
     const id = useBotTerminals.getState().open('bot-1', null)

@@ -280,8 +280,8 @@ export function ProjectTerminalPanel() {
         if (tab.ptyId) {
           // A terminal found running there is let go of here, never stopped: its Restart opens a new one of this window,
           // and this computer stops reading the old one.
-          if (!tab.attached) await window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
-          else void window.mousse.pty.detach(tab.ptyId, terminalRoute(tab)).catch(() => {})
+          if (tab.attached) void window.mousse.pty.detach(tab.ptyId, terminalRoute(tab)).catch(() => {})
+          else if (!tab.exited) await window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
           unmountTerminal(tab.ptyId)
           updateProjectTerminalTab(tabId, { ptyId: null, exited: false })
         }
@@ -320,6 +320,9 @@ export function ProjectTerminalPanel() {
           // A quick action's terminal: agents are told what runs in it by the action's name.
           ...(tab.quickAction ? { label: tab.quickAction } : {})
         })
+        // The tab closed while its shell started: nothing would show it.
+        if (!useAppStore.getState().projectTerminalTabs.some((entry) => entry.id === tabId))
+          return void window.mousse.pty.kill(ptyId, terminalRoute(tab)).catch(() => {})
         setTabNotice(tabId, null)
         updateProjectTerminalTab(tabId, { ptyId, ...(cwd ? { cwd } : {}), exited: false, ...(tab.attached ? { attached: undefined } : {}) })
         mountTerminal(tabId, ptyId, { view, size })

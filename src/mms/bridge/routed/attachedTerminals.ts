@@ -388,7 +388,7 @@ export class AttachedTerminals {
 
   /** The terminal is over, or this device may no longer have it. Windows are told once, after everything it printed. */
   private ended(term: Terminal): void {
-    if (term.exited) return
+    if (term.exited || term.dropped) return
     term.exited = true
     // What came is shown, though something before it can no longer be fetched.
     for (const chunk of term.waiting.splice(0)) this.output(term, chunk)

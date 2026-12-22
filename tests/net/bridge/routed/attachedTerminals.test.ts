@@ -222,6 +222,23 @@ describe('output', () => {
 })
 
 describe('the end', () => {
+  it('says nothing more of a terminal its window let go of while the owner was asked about it', async () => {
+    let alive: (value: unknown) => void = () => undefined
+    const h = harness(async (method) => {
+      if (method === 'pty.isAlive') return new Promise((resolve) => (alive = resolve))
+      throw new DomainRpcError('rate_limited', 'Slow down.')
+    }, { retryMs: 5 })
+    await h.attached()
+    h.snapshot({ sequence: 0 })
+    h.record('pty.data', { ptyId, sequence: 1, data: 'a' })
+    h.record('pty.data', { ptyId, sequence: 3, data: 'c' })
+    h.error()
+    h.terminals.forget(node, ptyId)
+    alive({ alive: false })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(h.events.map((event) => event.data.data)).toEqual(['a'])
+  })
+
   it('tells the window once, after everything the terminal printed, and lets go of the stream', async () => {
     const h = harness()
     await h.attached()
