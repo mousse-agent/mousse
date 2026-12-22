@@ -50,6 +50,7 @@ export function AccessAskHost() {
         <AllowPrompt
           key={ask.request}
           approval={device}
+          first={ask.access}
           busy={busy}
           line={`Connects over ${engineWay(device)}, already in use.`}
           onAnswer={(yes, access) => void answer(yes, access)}

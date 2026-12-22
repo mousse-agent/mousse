@@ -98,8 +98,9 @@ export interface PairingPort {
   /** Lifts the owner's block of `node`: its owner pairs with it again. */
   unblock?(node: NodeId): void
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
-  /** `returning`: an automatic computer paired here before, which stays blocked with its settings, or at bots Off, if it was. */
-  applyAccess?(node: NodeId, access: AccessPresetFields, returning?: boolean): void
+  applyAccess?(node: NodeId, access: AccessPresetFields): void
+  /** Gives `to` the access of `from`, an earlier pairing of the same device (`EnginePeerStore.carryAccess`). */
+  keepAccess?(from: NodeId, to: NodeId, byHand: boolean): void
   /** Whether the pairing `row` is this computer's Mousse ID account's (the helper never removes its grant here). */
   fromAccount?(row: EnginePeerRow): boolean
   /** Grants were reconciled and committed: which rows are on the account (`source: 'account'`) may have changed. */
@@ -738,6 +739,12 @@ export class EnginePairing {
     this.port.changed()
   }
 
+  /**
+   * Devices whose access was picked in their own Allow, by invitation and identity: Devices need not say it is less than
+   * before. Lost with a restart, which only says so once too often.
+   */
+  private readonly pickedFor = new Set<string>()
+
   /** Drops the Allows kept for invitation that enrolled nothing (its request ended). */
   private dropChoices(invitation: string): void {
     try {
@@ -787,7 +794,8 @@ export class EnginePairing {
   ): Promise<void> {
     if (approval && yes) this.approvedNames.set(approval.invitation, approval.name)
     const known = approval?.identity && yes ? this.keptRow(approval.identity, approval.invitation) : undefined
-    const role = this.roleOf(known?.localId, access)
+    const role = this.roleOf(known?.localId, access ?? (approval?.identity && !known ? this.accessBefore(approval.identity) : undefined))
+    if (approval?.identity && yes && access) this.pickedFor.add(`${approval.invitation} ${approval.identity}`)
     if (approval && yes && access && this.port.applyAccess) {
       const node = known?.localId ?? this.port.peers.pendingAccess(approval.invitation)
       try {
@@ -826,7 +834,8 @@ export class EnginePairing {
         details: { reason: 'answered' }
       })
     const known = yes && approval.identity ? peers.byEndpoint(approval.identity) : undefined
-    const role = this.roleOf(known?.localId, access)
+    const role = this.roleOf(known?.localId, access ?? (approval.identity ? this.accessBefore(approval.identity) : undefined))
+    if (yes && access && approval.identity) this.pickedFor.add(`${approval.invitation} ${approval.identity}`)
     if (yes)
       peers.addDirectChoice({
         request,
@@ -1047,8 +1056,8 @@ export class EnginePairing {
       })!
       peers.dropJournal(facts.invitation)
     } else {
-      // A fresh row; an older pairing with that host stops serving in the same write. It keeps nothing of the older
-      // one but the routes the owner gave that device (its addresses, an SSH route).
+      // A fresh row; an older pairing with that host stops serving in the same write. It keeps the access the owner
+      // gave that device, and the routes (its addresses, an SSH route).
       saved = peers.replaceWith(
         older?.localId,
         {
@@ -1445,7 +1454,7 @@ export class EnginePairing {
     const identity = typeof paired.identity === 'string' ? paired.identity : now.endpoint
     const name = typeof paired.name === 'string' && paired.name ? paired.name : shortName(identity)
     // The link was journaled beside an older pairing with that computer (one added over SSH too): this ceremony replaces
-    // it with a fresh row in one write (rule 7), keeping only the routes the owner gave it. A pairing with only the other
+    // it with a fresh row in one write (rule 7), keeping the access and the routes the owner gave it. A pairing with only the other
     // direction gains this one instead, in place.
     const older = !over && now.state !== 'consented' && !(now.ways === 'in' && !now.source)
     if (older || over) {
@@ -1464,8 +1473,8 @@ export class EnginePairing {
         ...(now.ssh ? { ssh: now.ssh } : {}),
         pairedAt: Date.now()
       })
-      if (over) this.port.unblock?.(fresh.localId)
-      else this.retired(now)
+      this.port.unblock?.(fresh.localId)
+      if (!over) this.retired(now)
       this.unfinished.delete(node)
       void this.helper()
         .request('join.ack', { ticket_hash: link.ticketHash })
@@ -1982,7 +1991,7 @@ export class EnginePairing {
       // It uses this computer now, through a new row (`replace`): the SSH row gives way, its grant going by id. This
       // computer added it over SSH (the new row keeps that route), so it uses that one too: both ways. Added the other
       // way round, only this one; a pairback, if it sends one, adds the other direction. It takes the level picked
-      // with the link, as a device new here would.
+      // with the link, else the one it had.
       const reserved = peers.reserved(invitation)
       // The SSH row is fenced in the same write as the new row: a failed write leaves it as it was.
       const row = peers.replaceWith(
@@ -2002,6 +2011,7 @@ export class EnginePairing {
         reserved ? { reservedFor: invitation } : {}
       )
       this.retired(added, grant)
+      this.port.unblock?.(row.localId)
       this.helper().claim(identity)
       this.helper().reattach(identity, true)
       this.port.granted?.(row.localId)
@@ -2038,9 +2048,8 @@ export class EnginePairing {
     }
     const reservedFor = binding ? (peers.reserved(computerReservation(binding)) ? computerReservation(binding) : computerReservation(identity)) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
-    const access = binding
-      ? { ...accessPreset('work').fields }
-      : projection && { ...accessPreset(presetOfRole(projection.role)).fields }
+    // An automatic computer gets none: nobody chose one for it, so it has what its owner chose before, else the default.
+    const access = projection && !binding ? { ...accessPreset(presetOfRole(projection.role)).fields } : undefined
     let older: EnginePeerRow | undefined
     // An older pairing with that device (another receipt, already let in): this ceremony replaces it (`replace`). The
     // grant the helper gave this ceremony stays, whatever the old row held. A phone on the Plus account is no
@@ -2088,12 +2097,15 @@ export class EnginePairing {
       }
       return
     }
-    // A recovered grant can carry only a role. A reservation without a saved policy still needs its preset.
+    // A recovered grant can carry only a role. A reservation without a saved policy still needs its preset, unless the
+    // access this device had is kept (`add`) and allows no more than that role.
     const held = reservedFor ? peers.reserved(reservedFor) : undefined
-    if (access && reservedFor && (binding || !(held && this.port.levelSaved?.(held)))) {
+    const before = account ? undefined : this.accessBefore(identity)
+    const keeps = !!before && (projection?.role !== 'view' || !before.work)
+    if (access && reservedFor && !keeps && !(held && this.port.levelSaved?.(held))) {
       if (!this.port.applyAccess) return
       try {
-        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access, !!held && !!binding)
+        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access)
       } catch {
         return
       }
@@ -2102,7 +2114,7 @@ export class EnginePairing {
     if (!older) this.accessBack(identity, reservedFor ? peers.reserved(reservedFor) : undefined, !!binding, account)
     // The row takes the id reserved with the owner's level in the same write: a stop before it leaves the
     // reservation for the next start's reconciliation. A replaced pairing is fenced in that write too, and the new row
-    // keeps the routes the owner gave it (addresses, an SSH route), not its access.
+    // keeps the routes the owner gave it (addresses, an SSH route) and, when none was picked now, its access.
     const row = peers.replaceWith(
       older?.localId,
       {
@@ -2121,6 +2133,7 @@ export class EnginePairing {
       reservedFor ? { reservedFor } : {}
     )
     if (projection?.phone && !row.deviceKind) peers.update(row.localId, { deviceKind: 'phone' })
+    if (receipt && this.pickedFor.delete(`${receipt} ${identity}`) && row.hadAccess) peers.update(row.localId, { hadAccess: null })
     if (!account) this.port.unblock?.(row.localId)
     this.helper().claim(identity)
     if (older) {
@@ -2155,9 +2168,19 @@ export class EnginePairing {
     if (automatic)
       this.port.mergeAccess?.(reserved && !back.computerBinding ? [node, reserved] : [node], node, reserved ? [node, reserved] : [node])
     else {
-      if (reserved && this.port.levelSaved?.(reserved)) this.port.copyAccess?.(reserved, node)
+      if (reserved && this.port.levelSaved?.(reserved)) {
+        const before = this.port.peers.savedAccess(node)
+        if (before) this.port.peers.update(node, { hadAccess: before })
+        this.port.copyAccess?.(reserved, node)
+      }
       if (!account) this.port.unblock?.(node)
     }
+  }
+
+  /** The access saved here for the device `identity`, which a new pairing with it keeps. */
+  private accessBefore(identity: string): AccessPresetFields | undefined {
+    const node = this.port.peers.earlierAccess(identity)
+    return node && this.port.peers.savedAccess(node)
   }
 
   /** The role of a grant made now: for `access` when the owner picked it, else for what `node` may do here already. */
@@ -2240,7 +2263,8 @@ export class EnginePairing {
       const removedAccount = ofAccount(row) && (unlinked ||
         (!accountIdentities.has(row.endpoint) && present && (!present.has(row.endpoint) || row.accountGrant === ACCOUNT_PHONE)))
       // Keep the row and its policy when the helper has not confirmed removal yet.
-      // A changed binding (account, Plus endpoint id, or agreement key) replaces the row with default access.
+      // A changed binding (account, Plus endpoint id, or agreement key) replaces the row; it is the same device still,
+      // by its own key, so the access its owner chose is kept for it.
       const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
       const rebound = Boolean(row.computerBinding && nextBinding && nextBinding !== row.computerBinding)
       if (removedAccount && row.source !== 'account') this.accountLeft(row)
@@ -2249,7 +2273,7 @@ export class EnginePairing {
       else if (removedAccount || rebound) {
         // Its bots stay as they were picked: they are the device's, not this row's, and it may be back at once.
         this.port.teardown(row.localId)
-        this.port.peers.prune(row.localId)
+        this.port.peers.prune(row.localId, true)
         this.port.changed()
       }
     }
@@ -2475,8 +2499,9 @@ export class EnginePairing {
   // ---------------------------------------------------------------- connections and recovery
 
   /**
-   * The device is paired: what an earlier pairing with it left, made with a key that was lost since, goes. A block on
-   * one stays on a pairing the account made by itself, which nobody here allowed again.
+   * The device is paired: what an earlier pairing with it left, made with a key that was lost since, goes. The access
+   * its owner chose stays, unless some was picked now; a block, only on a pairing the account made by itself, which
+   * nobody here allowed again.
    */
   private clearOld(node: NodeId): void {
     const { peers } = this.port
@@ -2485,8 +2510,8 @@ export class EnginePairing {
     this.forgetOldRoutes(row)
     const old = peers.rowsOfDevice(row).filter((other) => other.state === 'key_replaced' || other.state === 'ended')
     if (!old.length) return
-    for (const { localId } of old) {
-      if (row.computerBinding) this.port.mergeAccess?.([node, localId], node)
+    for (const { localId } of old.sort((a, b) => b.pairedAt - a.pairedAt)) {
+      this.port.keepAccess?.(localId, node, !row.computerBinding)
       peers.prune(localId)
     }
     this.port.changed()

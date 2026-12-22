@@ -89,6 +89,54 @@ describe('a device asks to be let in', () => {
   })
 })
 
+describe('a device that was here before', () => {
+  const custom = { ...given('work'), terminal: true }
+
+  it.each([
+    ['Full control', given('full')],
+    ['Custom', custom]
+  ] as const)('asks with the level it had, %s, and a yes that picks nothing leaves it to that', async (label, access) => {
+    const approval = asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { access } as never)
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [approval] })
+    await page()
+    expect(text()).toContain(`It keeps “${label}”.`)
+    await click(pill('Laptop'))
+    expect(text(document.querySelector('.dp-pair'))).toContain(label)
+    await click(button('Allow', document.querySelector('.dp-pair')))
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true }])
+  })
+
+  it('gets another level when one is picked', async () => {
+    const approval = asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { access: given('full') } as never)
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [approval] })
+    await page()
+    await click(pill('Laptop'))
+    await choose('Access', 'View and chat')
+    await click(button('Allow', document.querySelector('.dp-pair')))
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true, access: given('view') }])
+  })
+
+  it('keeps its level too when it asks over its own connection, which has to be told', async () => {
+    const d = daemon({
+      devices: [device({ node: 'n1', direction: 'out', other: { offer: 'let' } })],
+      accessAsks: [{ node: 'n1', request: 'r1', name: 'Studio', access: custom }]
+    })
+    await page()
+    await click(button('Allow', document.querySelector('.dp-pair')))
+    expect(d.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: true, access: custom }])
+  })
+
+  it('is said when it can do less here than before, until its owner reads it or gives it back', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' }), device({ node: 'n2', name: 'Laptop', hadAccess: given('full') })] })
+    await page()
+    expect(text()).toContain('Laptop can do less here than before')
+    await click(button('OK'))
+    expect(d.called('netEngine.accessNotice.dismiss')).toEqual([{ node: 'n2' }])
+    await click(button('Give back “Full control”'))
+    expect(d.called('bridge.policy')).toEqual([{ node: 'n2', ...given('full'), running: 'ask' }])
+  })
+})
+
 describe('before the first device', () => {
   // The page is then only "Add your first device": what it hides can't be undone anywhere else.
   it('a phone that was blocked can be let ask again, and what needs the owner still shows', async () => {
