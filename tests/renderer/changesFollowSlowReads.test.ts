@@ -12,6 +12,7 @@ import { ChangesPanel } from '../../src/renderer/components/changes/ChangesPanel
 import { useThreadBranch } from '../../src/renderer/hooks/useThreadBranch'
 import { forgetFollowedFolders } from '../../src/renderer/lib/filesChanged'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import { useChangesStore } from '../../src/renderer/stores/changesStore'
 import { useGitStatusStore } from '../../src/renderer/stores/gitStatusStore'
 import type { FilesChangedEvent } from '../../src/shared/types'
 
@@ -59,6 +60,7 @@ afterEach(() => {
   host.remove()
   forgetFollowedFolders()
   useAppStore.setState(initial, true)
+  useChangesStore.setState({ byThread: {} })
   vi.useRealTimers()
 })
 
@@ -71,6 +73,56 @@ it('shows a new file in Changes while more keep being written', async () => {
   expect(host.textContent).toContain('made-8.txt')
 })
 
+/** The thread's own worktree, with everything the thread changed on screen and the uncommitted list only compared with. */
+async function showThreadChanges() {
+  heads.mockResolvedValue({ projects: {}, threads: { t1: { own: true, branch: 'mousse/t1', folder: '/wt/t1', generation: 0, lifecycle: 'ready' } } })
+  window.mousse.workspace.getStatus = (async () => ({ metadata: { lifecycle: 'ready' }, execution: { lifecycle: 'ready', workspacePath: '/wt/t1', primaryPath: '/work/repo' } })) as never
+  window.mousse.actions = { list: async () => ({ actions: [] }) } as never
+  useAppStore.setState((state) => ({ threads: state.threads.map((thread) => ({ ...thread, worktreeEnabled: true })) }))
+  useChangesStore.getState().openThread('t1')
+  await act(async () => root.render(createElement(ChangesPanel)))
+  // What one read leads to starts at the end of its step.
+  for (let n = 0; n < 5; n++) await pass(1_000)
+}
+
+it('offers the commit for what the newest of two overlapping reads found, also when the older one answers last', async () => {
+  await showThreadChanges()
+  expect(host.textContent).not.toContain('Review 1 uncommitted')
+  const read = window.mousse.review.files
+  const listed = [...written]
+  let answerOld = () => {}
+  let uncommittedReads = 0
+  window.mousse.review.files = ((request: { scope: { kind: string; staged?: boolean } }) => {
+    if (request.scope.kind !== 'worktree' || request.scope.staged) return read(request as never)
+    if (++uncommittedReads === 1) return new Promise((done) => {
+      answerOld = () => done({ root: '/wt/t1', scope: request.scope, range: { from: 'HEAD', to: null }, files: listed.map((path) => ({ path, status: 'added', additions: 1, deletions: 0, binary: false, countsExact: true })), truncated: false, mergeCommits: 0 } as never)
+    })
+    return uncommittedReads === 2 ? read(request as never) : new Promise(() => {})
+  }) as never
+  const changed = () => act(async () => filesChanged({ threadId: 't1', changed: ['files', 'git'] }))
+  await changed()
+  // The status finds the new file while the first read is still out, which starts a second one.
+  written.push('second.txt')
+  await changed()
+  await pass(2_000)
+  expect(uncommittedReads).toBeGreaterThanOrEqual(2)
+  expect(host.textContent).not.toContain('Review 2 uncommitted')
+  await act(async () => answerOld())
+  await pass(300)
+  expect(host.textContent).not.toContain('Review 2 uncommitted')
+})
+
+it('does not read the list again because a turn ended', async () => {
+  const phase = (phase: string) => act(async () => useAppStore.setState({ turnStates: { t1: { phase } } } as never))
+  await showThreadChanges()
+  await phase('running')
+  await pass(2_000)
+  const read = vi.spyOn(window.mousse.review, 'files')
+  await phase('idle')
+  await pass(2_000)
+  expect(read).not.toHaveBeenCalled()
+})
+
 it('asks again for a branch that could not be read once per wait, however many changes are told', async () => {
   heads.mockRejectedValue(new Error('The drive does not answer'))
   const Card = () => { useThreadBranch({ projectId: 'p1', worktreeEnabled: false } as never, 't1'); return null }
@@ -80,5 +132,5 @@ it('asks again for a branch that could not be read once per wait, however many c
   await pass(5_000)
   await change()
   // The one waiting read, and the one for this change.
-  expect(heads.mock.calls.length).toBeLessThanOrEqual(2)
+  expect(heads).toHaveBeenCalledTimes(2)
 })

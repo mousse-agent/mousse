@@ -17,7 +17,7 @@ const follow = vi.fn(async (_folders: FollowedFolder[]) => undefined)
 let changed: (event: FilesChangedEvent) => void
 let reconnected: () => void
 let hidden = false
-const settle = () => new Promise((done) => setTimeout(done, 5))
+const settle = () => new Promise((done) => setTimeout(done, 60))
 const named = () => follow.mock.lastCall?.[0]
 const show = (visible: boolean) => { hidden = !visible; document.dispatchEvent(new Event('visibilitychange')) }
 
@@ -73,6 +73,22 @@ it('watches nothing while the window is hidden, and reads everything again when 
   show(true)
   await settle()
   expect(named()).toEqual([{ projectId: 'p', files: true }])
+  expect(told).toHaveBeenCalledTimes(1)
+})
+
+it('looks at its folders again and reads them once when the window comes back to the front', async () => {
+  const told = vi.fn()
+  followFolder({ threadId: 't', files: true }, told)
+  await settle()
+  expect(follow.mock.lastCall).toEqual([[{ threadId: 't', files: true }], false])
+  follow.mockClear()
+  told.mockClear()
+  // As it comes back from being hidden: it shows, gets focus and has its connection back.
+  show(true)
+  window.dispatchEvent(new Event('focus'))
+  reconnected()
+  await settle()
+  expect(follow.mock.calls).toEqual([[[{ threadId: 't', files: true }], true]])
   expect(told).toHaveBeenCalledTimes(1)
 })
 

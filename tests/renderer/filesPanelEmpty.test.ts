@@ -410,6 +410,40 @@ describe('an open file that something else changed', () => {
     expect(await reloadWindow(async () => undefined)).not.toBe('reloaded')
     expect(writeFile).not.toHaveBeenCalled()
   })
+
+  it('is read once more however many changes are told while it is being read, and not after the panel is gone', async () => {
+    const threadId = 'read-slowly'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ ...filesOpen, activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
+    let disk = 'first'
+    const reads: Array<(content: string) => void> = []
+    window.mousse.fs.readFile = async () => disk
+    const fileChanged = () => act(async () => filesChanged?.({ root: '/repo', changed: ['files'] }))
+    const later = () => act(async () => { await new Promise((done) => setTimeout(done, 500)) })
+    await mountFiles()
+    await act(async () => tree().click())
+    expect(editor()?.value).toBe('first')
+
+    window.mousse.fs.readFile = () => new Promise((done) => { reads.push(done) })
+    for (let n = 0; n < 5; n++) await fileChanged()
+    expect(reads).toHaveLength(1)
+    disk = 'second'
+    await act(async () => reads[0]!('first'))
+    await later()
+    expect(reads).toHaveLength(2)
+    await act(async () => reads[1]!(disk))
+    await later()
+    expect(reads).toHaveLength(2)
+    expect(editor()?.value).toBe('second')
+
+    await fileChanged()
+    await fileChanged()
+    expect(reads).toHaveLength(3)
+    act(() => root.unmount())
+    root = createRoot(host)
+    await later()
+    expect(reads).toHaveLength(3)
+  })
 })
 
 describe('the folder the Files tree shows', () => {

@@ -130,6 +130,20 @@ function useWidth(): [(element: HTMLElement | null) => void, number] {
   return [setElement, width]
 }
 
+/** For reads that overlap: a started read lands unless a newer one already did, so each still shows something. */
+function readsInOrder(): () => () => boolean {
+  let started = 0
+  let landed = 0
+  return () => {
+    const read = ++started
+    return () => {
+      if (landed > read) return false
+      landed = read
+      return true
+    }
+  }
+}
+
 /**
  * The Changes tab: what changed, and what's next. A one-line header (scope, counts, sync chip, "…"), one accordion of
  * file cards (only the open card renders a diff) and a footer with one next step.
@@ -287,16 +301,11 @@ export function ChangesPanel() {
   const isRepo = status?.isRepo === true
 
   // ---- Reads
-  /** A read lands unless a newer one already did, so reads that overlap still show something. */
-  const listOrder = useRef({ next: 0, landed: 0 })
+  const [startList] = useState(readsInOrder)
+  const [startUncommitted] = useState(readsInOrder)
   const loadList = useCallback(async () => {
     if (!targetJson || !scopeReady || !isRepo) return
-    const id = ++listOrder.current.next
-    const lands = () => {
-      if (listOrder.current.landed > id) return false
-      listOrder.current.landed = id
-      return true
-    }
+    const lands = startList()
     const key = listKey
     try {
       const read = await readScopeList(JSON.parse(targetJson) as object, JSON.parse(scopeJson) as ReviewScope)
@@ -307,19 +316,20 @@ export function ChangesPanel() {
     } catch (error) {
       if (lands()) setListError({ key, message: errorText(error) })
     }
-  }, [targetJson, scopeReady, isRepo, listKey, scopeJson])
+  }, [startList, targetJson, scopeReady, isRepo, listKey, scopeJson])
 
   const showsWorktree = reviewScope.kind === 'worktree'
   const uncommittedKey = `${targetJson ?? ''}\0uncommitted`
   const loadUncommitted = useCallback(async () => {
     if (!targetJson || showsWorktree || uncommitted === 0 || !isRepo) return
+    const lands = startUncommitted()
     try {
       const read = await readScopeList(JSON.parse(targetJson) as object, { kind: 'worktree' })
-      setUncommittedList({ key: uncommittedKey, files: read.result.files })
+      if (lands()) setUncommittedList({ key: uncommittedKey, files: read.result.files })
     } catch {
-      setUncommittedList(null)
+      if (lands()) setUncommittedList(null)
     }
-  }, [targetJson, showsWorktree, uncommitted, isRepo, uncommittedKey])
+  }, [startUncommitted, targetJson, showsWorktree, uncommitted, isRepo, uncommittedKey])
 
   const apiKey = `${folderId ?? ''}\0${gitScope.projectId ?? ''}\0${gitScope.workspaceThreadId ?? ''}`
   const hasFolder = gitScope.projectId !== null || gitScope.workspaceThreadId !== null
@@ -363,11 +373,8 @@ export function ChangesPanel() {
   useEffect(() => {
     const before = previousPhase.current
     previousPhase.current = { threadId, phase }
-    if (before?.threadId === threadId && turnReturnedToIdle(before.phase, phase)) {
-      if (ownWorktree) void loadChoices(true)
-      void loadList()
-    }
-  }, [threadId, phase, ownWorktree, loadChoices, loadList])
+    if (ownWorktree && before?.threadId === threadId && turnReturnedToIdle(before.phase, phase)) void loadChoices(true)
+  }, [threadId, phase, ownWorktree, loadChoices])
 
   useEffect(() => {
     setActivity(IDLE_SYNC_ACTIVITY)

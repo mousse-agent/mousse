@@ -8,8 +8,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
-import { MmsThreadSource } from '../../../../src/mms/bridge/remote/MmsThreadSource'
-import { liveFileWatchers } from '../../../../src/mms/diagnostics/liveCounts'
 import { LocalMmsClient } from '../../../../src/mms/protocol/client'
 import { MmsProtocolServer } from '../../../../src/mms/protocol/server'
 
@@ -66,13 +64,11 @@ describe('events raised by a routed call', () => {
     expect(mms.protocolSequence()).toBe(second!.sequence)
   }, 60_000)
 
-  it('says a file changed to the window that follows its folder and to the computer that follows its thread', async () => {
+  it('says a file changed to the window that follows its folder', async () => {
     const project = join(home, 'project')
     mkdirSync(project)
     execFileSync('git', ['init', '-q'], { cwd: project })
     const { id: projectId } = mms.projects.openProject(project)
-    const thread = mms.threads.createThread('Followed', projectId, project, { worktreeEnabled: false })
-    const before = liveFileWatchers()
     const window: unknown[] = []
     client.onEvent((event) => { if (event.type === 'files.changed') window.push(event.data) })
     await client.subscribe(0)
@@ -80,18 +76,7 @@ describe('events raised by a routed call', () => {
     writeFileSync(join(project, 'one.txt'), 'made by a terminal')
     await vi.waitFor(() => expect(window).toContainEqual({ projectId, changed: ['files'] }))
     await vi.waitFor(() => expect(window).toContainEqual({ root: project, changed: ['files'] }))
-    await expect(client.request('files.follow', { folders: [{ projectId, threadId: thread.id }] })).rejects.toMatchObject({ code: 'invalid_params' })
-
-    const computer: unknown[] = []
-    const source = new MmsThreadSource(mms, undefined, { private: { limit: () => 'full' } } as never)
-    const stop = source.onThread(thread.id, (event) => computer.push(event))
-    await client.request('files.follow', { folders: [] })
-    await vi.waitFor(() => {
-      writeFileSync(join(project, 'two.txt'), String(Date.now()))
-      expect(JSON.stringify(computer)).toContain('files.changed')
-    }, { interval: 300, timeout: 10_000 })
-    stop()
-    await vi.waitFor(() => expect(liveFileWatchers()).toBe(before))
+    await expect(client.request('files.follow', { folders: [{ projectId, threadId: 't-1' }] })).rejects.toMatchObject({ code: 'invalid_params' })
   }, 60_000)
 
   it('cannot be claimed by a client: a hello that says it is a bridge connection is refused', async () => {

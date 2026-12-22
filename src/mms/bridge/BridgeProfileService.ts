@@ -397,8 +397,8 @@ export class BridgeProfileService {
           else if (threadId !== LISTS_STREAM_THREAD_ID && !readerOfListsKey(threadId))
             await threadSource.warm(threadId)
         },
-        onThread: (threadId, listener, onError) => {
-          if (isPrivateKey(threadId)) return privateSources.onThread(threadId, listener, onError)
+        onThread: (threadId, listener, onError, isRead) => {
+          if (isPrivateKey(threadId)) return privateSources.onThread(threadId, listener, onError, isRead)
           if (threadId === LISTS_STREAM_THREAD_ID)
             return listsSource.watch((value) => listener({ snapshot: true, value }), onError)
           const reader = readerOfListsKey(threadId)

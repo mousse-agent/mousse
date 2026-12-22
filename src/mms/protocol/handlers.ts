@@ -6340,7 +6340,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { connection } = ctx
       if (!isLocalWindow(ctx) || !connection || connection.bridgeCaller) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer follows folders')
       const folders = asFollowedFolders(ctx, params)
-      await ctx.mms.followedFolders.follow(connection.id, folders, connection.lifetime)
+      const again = isObject(params) && asOptionalBoolean(params.again, 'again')
+      await ctx.mms.followedFolders.follow(connection.id, folders, { lifetime: connection.lifetime, again })
       return { ok: true }
     }
     case 'files.search': {

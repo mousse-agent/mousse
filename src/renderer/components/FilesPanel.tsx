@@ -105,13 +105,6 @@ function outsideFolder(path: string, root: string): boolean {
   return isAbsolutePath(relative) || relative === '..' || relative.startsWith('../')
 }
 
-/** A path's folder and its name in it. */
-function splitPath(path: string): [folder: string, name: string] {
-  const at = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-  // A file at the top of a drive or of the file system keeps the separator (`C:\\`, `/`).
-  return [path.slice(0, at === 0 || path[at - 1] === ':' ? at + 1 : Math.max(at, 0)), path.slice(at + 1)]
-}
-
 function basename(path: string): string {
   return path.replace(/\\/g, '/').split('/').pop() || path
 }
@@ -317,6 +310,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const saveBlockers = useRef(new Set<string>())
   const loadSequences = useRef(new Map<string, number>())
   const revalidating = useRef(new Set<string>())
+  /** Files to read again once what they are doing now is over, one timer each. */
+  const rereads = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const monacoRef = useRef<Monaco | null>(null)
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
   const pendingPosition = useRef<{ path: string; line: number; column: number } | null>(null)
@@ -602,7 +597,12 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       const file = filesRef.current[key]
       if (!file || file.initialLoadFailed || file.saveState === 'conflict') continue
       // Being read or saved right now: that may have been before the change, so it is read once that is over.
-      const later = () => { setTimeout(() => rereadRef.current([path]), REREAD_LATER_MS) }
+      const later = () => {
+        if (!rereads.current.has(key)) rereads.current.set(key, setTimeout(() => {
+          rereads.current.delete(key)
+          rereadRef.current([path])
+        }, REREAD_LATER_MS))
+      }
       if (revalidating.current.has(key) || file.loading || file.saveState === 'saving' || queues.current.get(key)?.isBusy()) {
         later()
         continue
@@ -695,7 +695,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const openFileFolders = openPaths.flatMap((path) => {
     const target = files[fileKey(path)]?.target ?? fileTabTarget(workspace, path)
     if (!target || target.handed) return []
-    const [root, name] = splitPath(absoluteFilesPath(logicalFilePath(target), filesRoot))
+    const { root, path: name } = fileLocation(absoluteFilesPath(logicalFilePath(target), filesRoot))
     return root ? [{ path, folder: { root, paths: [name] } }] : []
   })
   const followed: FollowedFolder[] = !showing ? [] : remote
@@ -824,6 +824,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     queues.current.clear()
     saveBlockers.current.clear()
     revalidating.current.clear()
+    for (const timer of rereads.current.values()) clearTimeout(timer)
+    rereads.current.clear()
     for (const key of loadSequences.current.keys()) {
       loadSequences.current.set(key, (loadSequences.current.get(key) ?? 0) + 1)
     }

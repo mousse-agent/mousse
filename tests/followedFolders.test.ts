@@ -6,14 +6,14 @@
  * is not possible or stopped, followers are still told to read again.
  */
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { FilesChangedEvent } from '../src/shared/types'
 import { liveFileWatchers } from '../src/mms/diagnostics/liveCounts'
 import { FollowedFolders } from '../src/mms/files/FollowedFolders'
-import { FOLDER_WATCH_TIMING, setFolderLimitForTests } from '../src/mms/files/folderWatch'
+import { FOLDER_WATCH } from '../src/mms/files/folderWatch'
 import { getWorkspaceIndexRegistry } from '../src/mms/files/WorkspaceIndexRegistry'
 
 let dir: string
@@ -21,7 +21,7 @@ let repo: string
 let folders: Record<string, string>
 let followed: FollowedFolders
 let events: FilesChangedEvent[]
-const timing = { ...FOLDER_WATCH_TIMING }
+const timing = { ...FOLDER_WATCH }
 const QUIET = 250
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' })
 const write = (path: string, text = 'x\n') => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text) }
@@ -53,7 +53,7 @@ async function told(): Promise<string[]> {
 }
 
 beforeEach(() => {
-  FOLDER_WATCH_TIMING.quietMs = 50
+  FOLDER_WATCH.quietMs = 50
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-follow-')))
   repo = join(dir, 'repo')
   write(join(repo, 'src/app.ts'))
@@ -73,8 +73,7 @@ beforeEach(() => {
 afterEach(async () => {
   followed.dispose()
   await vi.waitFor(() => expect(liveFileWatchers()).toBe(0))
-  Object.assign(FOLDER_WATCH_TIMING, timing)
-  setFolderLimitForTests(undefined)
+  Object.assign(FOLDER_WATCH, timing)
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 })
 
@@ -113,7 +112,7 @@ it('keeps one set of watches for a folder however many follow it, and none once 
   await followed.follow('one', [])
   expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'z\n'))).toEqual(['p: files', 't: files'])
   const connection = new AbortController()
-  await followed.follow('three', [{ projectId: 'p' }], connection.signal)
+  await followed.follow('three', [{ projectId: 'p' }], { lifetime: connection.signal })
   await followed.follow('two', [])
   connection.abort()
   await vi.waitFor(() => expect(liveFileWatchers()).toBe(0))
@@ -170,6 +169,10 @@ it.runIf(process.platform !== 'win32')('follows the file an open link names', as
   symlinkSync(join(dir, 'elsewhere/rules.md'), join(repo, 'src/rules.md'))
   await followed.follow('window', [{ root: join(repo, 'src'), paths: ['rules.md'] }])
   expect(await toldBy(() => appendFileSync(join(dir, 'elsewhere/rules.md'), 'more\n'))).toEqual(['root: files'])
+  // And another file once the link names that one.
+  write(join(dir, 'other/rules.md'))
+  await toldBy(() => { unlinkSync(join(repo, 'src/rules.md')); symlinkSync(join(dir, 'other/rules.md'), join(repo, 'src/rules.md')) })
+  expect(await toldBy(() => appendFileSync(join(dir, 'other/rules.md'), 'more\n'))).toEqual(['root: files'])
 })
 
 it('hears the first fetch of a repository, and a branch folder that was made again', async () => {
@@ -196,18 +199,77 @@ it('hears nothing of a large install in an ignored folder where one watch covers
   }
 })
 
-it('looks again for a folder that could not be found at first', async () => {
-  FOLDER_WATCH_TIMING.pollMs = 100
+it('looks again for a folder that could not be found at first when it is named again', async () => {
   delete folders.p
   await followed.follow('window', [{ projectId: 'p', files: true }])
   folders.p = repo
-  await vi.waitFor(() => expect(events).toEqual([{ projectId: 'p', changed: ['files', 'git'] }]))
+  await followed.follow('window', [{ projectId: 'p', files: true }], { again: true })
   expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'y\n'))).toEqual(['p: files'])
 })
 
+it('follows for the one who comes as the last one leaves, whichever moment that is', async () => {
+  for (let moment = 0; moment < 40; moment++) {
+    await followed.follow('leaves', [{ projectId: 'p', files: true }])
+    const comes = followed.follow('comes', [{ root: repo, paths: ['.', 'src'] }])
+    for (let n = 0; n < moment; n++) await new Promise(setImmediate)
+    await Promise.all([comes, followed.follow('leaves', [])])
+    await vi.waitFor(() => expect(liveFileWatchers(), `left after ${moment} turns`).toBe(2))
+    await followed.follow('comes', [])
+    await vi.waitFor(() => expect(liveFileWatchers()).toBe(0))
+  }
+}, 30_000)
+
+it('follows a folder a rule ignores from the moment a file in it is tracked', async () => {
+  write(join(repo, 'dist/config.json'))
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  expect(await toldBy(() => git(repo, 'add', '-f', 'dist/config.json'))).toEqual(['p: git'])
+  expect(await toldBy(() => write(join(repo, 'dist/config.json'), 'y\n'))).toEqual(['p: files'])
+})
+
+it('follows the checkout that is at the path now once a window looks again', async () => {
+  folders.t = join(dir, 'again/tree')
+  mkdirSync(join(dir, 'again'))
+  git(dir, 'clone', '-q', repo, folders.t)
+  await followed.follow('window', [{ threadId: 't' }])
+  renameSync(folders.t, join(dir, 'again/aside'))
+  git(dir, 'clone', '-q', repo, folders.t)
+  await followed.follow('window', [{ threadId: 't' }], { again: true })
+  expect(await toldBy(() => git(folders.t!, 'checkout', '-qb', 'new'))).toEqual(['t: git'])
+})
+
+it.runIf(process.platform !== 'win32')('reads a folder the system refuses to watch on a timer, and leaves out one below', async () => {
+  FOLDER_WATCH.pollMs = 100
+  const [closed, below] = [join(dir, 'closed'), join(repo, 'secret')]
+  for (const path of [closed, below]) { mkdirSync(path); chmodSync(path, 0o311) }
+  try {
+    await followed.follow('window', [{ root: closed, paths: ['.'] }])
+    await vi.waitFor(() => expect(events.filter(({ root }) => root === closed).length).toBeGreaterThan(1))
+    await followed.follow('window', [{ projectId: 'p', files: true }])
+    expect(await heardOf(() => undefined)).toEqual([])
+    expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'y\n'))).toEqual(['p: files'])
+  } finally {
+    for (const path of [closed, below]) chmodSync(path, 0o755)
+  }
+})
+
+it.runIf(process.platform === 'linux')('covers every folder again when a burst in one may have cost another its events', async () => {
+  const quiet = join(dir, 'quiet')
+  mkdirSync(quiet)
+  git(quiet, 'init', '-q')
+  folders.q = quiet
+  mkdirSync(join(repo, 'many'))
+  await followed.follow('window', [{ projectId: 'p', files: true }, { projectId: 'q', files: true }])
+  await toldBy(() => {
+    // More than the queue holds, before the service gets to read it: the system drops the folder made last.
+    for (let n = 0; n < 17_000; n++) writeFileSync(join(repo, `many/${n}`), '')
+    mkdirSync(join(quiet, 'late'))
+  })
+  expect(await toldBy(() => write(join(quiet, 'late/file.ts')))).toEqual(['q: files'])
+}, 30_000)
+
 it.runIf(process.platform === 'linux')('reads again on a timer when a checkout has too many folders to watch', async () => {
-  FOLDER_WATCH_TIMING.pollMs = 100
-  setFolderLimitForTests(1)
+  FOLDER_WATCH.pollMs = 100
+  FOLDER_WATCH.foldersMax = 1
   await followed.follow('window', [{ projectId: 'p', files: true }])
   await vi.waitFor(() => expect(liveFileWatchers()).toBe(0))
   await vi.waitFor(() => expect(events.length).toBeGreaterThan(1))
@@ -215,7 +277,7 @@ it.runIf(process.platform === 'linux')('reads again on a timer when a checkout h
 })
 
 it('says everything changed when a folder goes away and once it is back, and follows the new one', async () => {
-  FOLDER_WATCH_TIMING.pollMs = 100
+  FOLDER_WATCH.pollMs = 100
   await followed.follow('window', [{ projectId: 'p', files: true }])
   expect(await toldBy(() => renameSync(repo, join(dir, 'aside')))).toEqual(['p: files+git'])
   expect(await heardOf(() => undefined)).toEqual([])

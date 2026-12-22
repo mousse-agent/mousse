@@ -803,8 +803,11 @@ const api = {
       projectId?: string,
       threadId?: string | null
     ): Promise<FileSearchResponse> => invoke('fs:search', query, options, projectId, threadId),
-    /** The folders this window shows, all of them each time: their changes arrive in `onChanged`. Settles once they are watched. */
-    follow: (folders: FollowedFolder[]): Promise<void> => invoke('fs:follow', folders),
+    /**
+     * The folders this window shows, all of them each time: their changes arrive in `onChanged`. Settles once they are
+     * watched. `again`: something may have been missed, so the ones already watched are looked at anew too.
+     */
+    follow: (folders: FollowedFolder[], again?: boolean): Promise<void> => invoke('fs:follow', folders, again),
     onChanged: (cb: (event: FilesChangedEvent) => void): (() => void) => {
       const handler = (_event: Electron.IpcRendererEvent, payload: FilesChangedEvent): void => cb(payload)
       ipcRenderer.on('fs:changed', handler)

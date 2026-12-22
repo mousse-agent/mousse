@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
 import type { FileChangeKind, FilesChangedEvent, FollowedFolder } from '../../shared/types'
-import { FOLDER_WATCH_TIMING, followFolder } from './folderWatch'
+import { followFolder } from './folderWatch'
 import { getWorkspaceIndexRegistry } from './WorkspaceIndexRegistry'
 
 /** The folder a followed thread, project or browsed root is now, and who its events name. */
@@ -11,112 +11,100 @@ export interface FollowedPlace {
   projectId?: string
 }
 
+/** A folder someone follows, once however many windows name it. */
 interface Following {
   followed: FollowedFolder
   place?: FollowedPlace
   release?: () => void
-  /** Counts the times its folder was looked up; an older lookup's late answer is dropped. */
-  lookups: number
+  /** Its latest start; what an older one finds is dropped. */
+  started?: Promise<void>
 }
-
-const scopeOf = ({ threadId, projectId, root }: Pick<FollowedFolder, 'threadId' | 'projectId' | 'root'>): string => JSON.stringify([threadId, projectId, root])
 
 /**
  * The one place that says files changed (`files.changed`): for each folder a window shows or another computer follows,
  * whoever changed it, and for what only Mousse knows (a thread's worktree was made or rebuilt, a commit's selection).
- * Emits `changed` with a {@link FilesChangedEvent}, once per burst and scope however many windows follow it.
+ * Emits `changed` with a {@link FilesChangedEvent}, once per burst.
  */
 export class FollowedFolders extends EventEmitter {
-  private readonly owners = new Map<string, Following[]>()
-  private readonly waiting = new Map<string, { event: Omit<FilesChangedEvent, 'changed'>; changed: Set<FileChangeKind> }>()
+  /** What each owner follows: keys of `folders`. */
+  private readonly owners = new Map<string, Set<string>>()
+  private readonly folders = new Map<string, Following>()
   private readonly stopIndex = getWorkspaceIndexRegistry().onReplaced((root) => {
-    for (const following of this.all()) if (following.place && resolve(following.place.folder) === root) this.tell(following, ['search'])
+    for (const one of this.folders.values()) if (one.place && resolve(one.place.folder) === root) this.tell(one, ['search'])
   })
 
   constructor(private readonly locate: (followed: FollowedFolder) => Promise<FollowedPlace | undefined>) { super() }
 
-  /** Makes these the only folders `owner` follows, until `lifetime` ends. Settles once they are watched. */
-  async follow(owner: string, folders: readonly FollowedFolder[], lifetime?: AbortSignal): Promise<void> {
+  /**
+   * Makes these the only folders `owner` follows, until `lifetime` ends. Settles once they are watched. `again`: those
+   * it followed already are looked up and covered anew too, since something may have been missed.
+   */
+  async follow(owner: string, folders: readonly FollowedFolder[], { lifetime, again }: { lifetime?: AbortSignal; again?: boolean } = {}): Promise<void> {
     if (lifetime?.aborted) return
-    const before = this.owners.get(owner) ?? []
     if (!this.owners.has(owner)) lifetime?.addEventListener('abort', () => void this.follow(owner, []), { once: true })
-    const next = folders.map((followed): Following => before.find((one) => JSON.stringify(one.followed) === JSON.stringify(followed)) ?? { followed, lookups: 0 })
+    const named = new Map(folders.map((followed) => [JSON.stringify(followed), followed]))
     // Kept while its connection lasts, so that is listened for once.
-    if (next.length || lifetime) this.owners.set(owner, next)
+    if (named.size || lifetime) this.owners.set(owner, new Set(named.keys()))
     else this.owners.delete(owner)
     // The new watches first: a folder both followed keeps its watch.
-    await Promise.all(next.filter((one) => !before.includes(one)).map((one) => this.start(one)))
-    for (const one of before) if (!next.includes(one)) this.stop(one)
+    await Promise.all([...named].map(([key, followed]) => {
+      const known = this.folders.get(key)
+      if (known && !again) return known.started
+      const one = known ?? { followed }
+      this.folders.set(key, one)
+      return this.start(one)
+    }))
+    for (const [key, one] of this.folders) if (![...this.owners.values()].some((keys) => keys.has(key))) {
+      this.folders.delete(key)
+      this.stop(one)
+    }
   }
 
   /** Mousse changed this itself, where no watch hears it. `folder`: the thread's folder is another one now. */
   announce(event: FilesChangedEvent): void {
-    this.queue(event, event.changed)
+    this.emit('changed', event)
     if (!event.threadId || !event.changed.includes('folder')) return
-    for (const following of this.all()) if (following.followed.threadId === event.threadId) {
-      this.stop(following)
-      void this.start(following).then(() => this.tell(following, ['files', 'git']))
-    }
+    for (const one of this.folders.values()) if (one.followed.threadId === event.threadId) void this.start(one).then(() => this.tell(one, ['files', 'git']))
   }
 
   dispose(): void {
     this.stopIndex()
-    for (const following of this.all()) this.stop(following)
+    for (const one of this.folders.values()) this.stop(one)
+    this.folders.clear()
     this.owners.clear()
     this.removeAllListeners()
   }
 
-  private all(): Following[] {
-    return [...this.owners.values()].flat()
-  }
-
-  private async start(following: Following): Promise<void> {
-    const { followed } = following
-    const lookup = ++following.lookups
-    const place = await this.locate(followed).catch(() => undefined)
-    if (following.lookups !== lookup) return
-    following.place = place
-    if (!place) {
-      // Not there yet, or its drive did not answer: looked for again while it is followed.
-      setTimeout(() => {
-        if (following.lookups === lookup) void this.start(following).then(() => { if (following.place) this.tell(following, ['files', 'git']) })
-      }, FOLDER_WATCH_TIMING.pollMs).unref()
-      return
+  /** Finds the folder and follows it, then lets go of the one followed before. */
+  private start(one: Following): Promise<void> {
+    const { followed } = one
+    const find = async (): Promise<void> => {
+      const place = await this.locate(followed).catch(() => undefined)
+      // Not there yet, or its drive did not answer: looked up when it is named again.
+      if (!place) return
+      const release = await followFolder(place.folder, {
+        want: followed.root ? 'paths' : followed.files ? 'files' : 'branch',
+        paths: followed.paths ?? [],
+        changed: (what) => {
+          if (what.includes('files')) getWorkspaceIndexRegistry().invalidate(place.folder)
+          this.tell(one, what)
+        }
+      })
+      if (one.started !== started) return release()
+      one.release?.()
+      Object.assign(one, { place, release })
     }
-    const release = await followFolder(place.folder, {
-      want: followed.root ? 'paths' : followed.files ? 'files' : 'branch',
-      paths: followed.paths ?? [],
-      changed: (what) => {
-        if (what.includes('files')) getWorkspaceIndexRegistry().invalidate(place.folder)
-        this.tell(following, what)
-      }
-    })
-    if (following.lookups === lookup) following.release = release
-    else release()
+    const started = find()
+    return one.started = started
   }
 
-  private stop(following: Following): void {
-    following.lookups++
-    following.release?.()
-    following.release = undefined
-    following.place = undefined
+  private stop(one: Following): void {
+    one.started = undefined
+    one.release?.()
   }
 
-  private tell({ followed, place }: Following, changed: readonly FileChangeKind[]): void {
-    this.queue({ threadId: followed.threadId, projectId: followed.projectId ?? place?.projectId, root: followed.root }, changed)
-  }
-
-  /** Windows that follow one folder each hear of its change: it is told once. */
-  private queue(event: Omit<FilesChangedEvent, 'changed'>, changed: readonly FileChangeKind[]): void {
-    const key = scopeOf(event)
-    const waiting = this.waiting.get(key)
-    if (waiting) return void changed.forEach((kind) => waiting.changed.add(kind))
-    const entry = { event, changed: new Set(changed) }
-    this.waiting.set(key, entry)
-    setImmediate(() => {
-      this.waiting.delete(key)
-      const { threadId, projectId, root } = event
-      this.emit('changed', { ...(threadId ? { threadId } : {}), ...(projectId ? { projectId } : {}), ...(root ? { root } : {}), changed: [...entry.changed] } satisfies FilesChangedEvent)
-    })
+  private tell({ followed: { threadId, projectId = undefined, root }, place }: Following, changed: FileChangeKind[]): void {
+    const project = projectId ?? place?.projectId
+    this.emit('changed', { ...(threadId ? { threadId } : {}), ...(project ? { projectId: project } : {}), ...(root ? { root } : {}), changed } satisfies FilesChangedEvent)
   }
 }
