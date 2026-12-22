@@ -2771,7 +2771,8 @@ export class NetEngineService implements EngineDirectoryPort {
       endServing: (node) => this.endInbound(node),
       // The access the owner picked in Allow, saved under the id its row takes before its grant exists.
       applyAccess: (node, access: AccessPresetFields) => {
-        rt.policy.set(node, access)
+        // A computer still blocked when it comes back stays at no bots, as Block left it.
+        rt.policy.set(node, rt.policy.isBlocked(node) ? { ...access, bots: 'off' } : access)
       },
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
       fromAccount: (endpoint) => peers.byEndpoint(endpoint)?.source === 'account',
