@@ -264,11 +264,12 @@ function ThreadViewTabs() {
       ...(item.detail ? { detail: item.detail } : {}),
       title: handed ? handed.path : dirty ? `${item.title} (unsaved)` : item.title ?? item.label,
       icon,
+      ...(item.image ? { image: item.image } : {}),
       selected: active(item),
       closable: Boolean(item.closable),
       // Files and documents close with Delete; a terminal does not by a stray key.
       closesWithDelete: (item.view === 'files' || item.view === 'documents') && Boolean(item.resourceId),
-      className: item.back || item.view === 'subagent' ? 'is-side-chat' : '',
+      className: item.back || item.view === 'subagent' ? 'is-side-chat' : item.view === 'browser' ? 'is-browser' : '',
       ...(file ? {
         extra: <MarkdownFileSpeechControls scope={scope} path={file} />,
         onDragStart: (event: DragEvent<HTMLButtonElement>) => {

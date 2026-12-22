@@ -1,6 +1,8 @@
-import type { BrowserWindow, IpcMainInvokeEvent, NativeImage, Rectangle, WebContents } from 'electron'
+import type { BrowserWindow, ContextMenuParams, IpcMainInvokeEvent, MenuItemConstructorOptions, NativeImage, Rectangle, WebContents } from 'electron'
 import { randomBytes } from 'node:crypto'
 import type { BrowserHostControlRequest, BrowserHostHandler } from './BrowserHostClient'
+import type { PickedRect } from './elementPicker'
+import { pageMenuTemplate } from './pageMenu'
 import { DomainRpcError } from '../../mms/protocol/domainRegistry'
 import { NativeTabs, browserPartition, inScope, type BrowserOwner, type NativeTabEvents, type TabScope } from './NativeTabs'
 import { BROWSER_HOST_MAX_FRAME_BYTES, BrowserHostTransportError, type BrowserHostControlResult, type BrowserHostForgottenSession, type BrowserHostTabControl } from '../../shared/browserHostTransport'
@@ -8,7 +10,9 @@ import {
   browserSessionOf,
   browserThreadRefusal,
   isWebUrl,
+  pickedElementText,
   type BrowserThreadFacts,
+  type NativeBrowserEvent,
   type NativeBrowserHistoryAction,
   type NativeBrowserMountKind,
   type NativeBrowserState,
@@ -17,6 +21,7 @@ import {
 } from '../../shared/nativeBrowser'
 
 export const NATIVE_BROWSER_STATE_CHANNEL = 'browser:changed'
+export const NATIVE_BROWSER_EVENT_CHANNEL = 'browser:event'
 
 /** Who asked: the sending page and the frame in it. */
 export type NativeBrowserCaller = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>
@@ -46,6 +51,13 @@ export interface NativeBrowserHostDeps {
   erasePartition?(partition: string): Promise<boolean>
   /** A tab opened in a partition: an erase still queued for its folder is dropped (`keepBrowserPartition`). */
   keepPartition?(partition: string): void
+  /** What a page's right-click menu needs of the computer. Absent: pages have no menu (a fixture). */
+  desktop?: {
+    showMenu(template: MenuItemConstructorOptions[], window: BrowserWindow): void
+    openExternal(url: string): void
+    copyText(text: string): void
+    copyPicture(png: Uint8Array): Promise<void>
+  }
 }
 
 /**
@@ -64,6 +76,8 @@ export function threadLookupRefusal(error: unknown): null | 'deleting' | undefin
  */
 export const AGENT_TABS_PER_THREAD = 8
 export const AGENT_TABS_PER_BOT = 12
+/** The most tabs pages may open in one thread or bot while a person browses there: links they open add up quickly. */
+export const PERSON_LINK_TABS = 40
 
 interface PlacedSurface {
   threadId: string
@@ -196,7 +210,15 @@ export class NativeBrowserHost {
       popup: (openerId, id, { background }) => this.popup(openerId, id, background),
       mayOpenPage: (openerId) => this.mayOpenPage(openerId),
       changed: (id) => this.push(this.registry?.ownerOf(id)),
-      closed: (id, tab) => this.closed(id, tab.owner, tab.openerId)
+      pageRefused: (openerId) => this.notice(this.registry?.ownerOf(openerId), 'error', 'Too many tabs are open here. Close some to open more.'),
+      blocked: (id) => {
+        const owner = this.registry?.ownerOf(id)
+        if (owner) this.tell(owner, { kind: 'blocked', threadId: owner.threadId, tabId: id })
+      },
+      contextMenu: (id, params) => this.pageMenu(id, params),
+      downloaded: (id, { name, status, path }) => this.notice(this.registry?.ownerOf(id), status === 'saved' ? 'neutral' : 'error',
+        status === 'saved' ? `Saved ${path ?? name}` : `${name} could not be saved`),
+      closed: (id, tab) => this.closed(id, tab)
     })
     return this.registry
   }
@@ -544,7 +566,11 @@ export class NativeBrowserHost {
       const control = this.controlFor(tab.id)
       if (control) controls[tab.id] = control
     }
-    return { profileId: surface.profileId, threadId, tabs, selectedId, ...(agentTarget ? { agentTarget } : {}),
+    const shown = tabs.map((tab) => {
+      const icon = this.registry?.icon?.(tab.id)
+      return icon ? { ...tab, icon } : tab
+    })
+    return { profileId: surface.profileId, threadId, tabs: shown, selectedId, ...(agentTarget ? { agentTarget } : {}),
       ...(Object.keys(controls).length ? { controls } : {}) }
   }
 
@@ -562,6 +588,99 @@ export class NativeBrowserHost {
       if (!surface || surface.window.isDestroyed()) return
       for (const threadId of threads) surface.window.webContents.send(NATIVE_BROWSER_STATE_CHANNEL, this.snapshot(surface, threadId))
     })
+  }
+
+  /** Tells the window something about a thread it follows; a window of another profile hears nothing. */
+  private tell(owner: TabScope, event: NativeBrowserEvent): void {
+    const surface = this.surface
+    if (surface?.profileId !== owner.profileId || surface.window.isDestroyed()) return
+    surface.window.webContents.send(NATIVE_BROWSER_EVENT_CHANNEL, event)
+    // The composer takes the keys next, which the page has until the window itself has focus.
+    if (event.kind === 'chat') surface.window.webContents.focus()
+  }
+
+  private notice(owner: TabScope | undefined, tone: 'neutral' | 'error', message: string): void {
+    // Only for the thread on screen: an agent's page in another thread is not this person's business now.
+    if (owner && this.surface?.placed?.threadId === owner.threadId) this.tell(owner, { kind: 'notice', threadId: owner.threadId, tone, message })
+  }
+
+  /** The person's right click on a page this window shows and may use. */
+  private pageMenu(tabId: string, params: ContextMenuParams): void {
+    const desktop = this.deps.desktop
+    const registry = this.registry
+    const surface = this.surface
+    const owner = registry?.ownerOf(tabId)
+    if (!desktop || !registry || !owner || surface?.profileId !== owner.profileId || surface.window.isDestroyed()) return
+    if (this.lockedHere(tabId) || registry.mountOf(tabId)?.kind === 'hidden') return
+    const page = registry.contents(tabId)
+    const info = registry.info(tabId)
+    const failed = () => this.notice(owner, 'error', 'The page changed. Try again.')
+    /** The tab may have closed, or gone to an agent or another device, while the menu was open. */
+    const run = (act: () => void | Promise<void>) => () => {
+      if (!registry.ownerOf(tabId) || this.lockedHere(tabId)) return
+      void Promise.resolve().then(act).catch(failed)
+    }
+    const openTab = (url: string, background: boolean) => run(() => {
+      const id = registry.openLink(tabId, url)
+      if (id) this.popup(tabId, id, background)
+    })
+    const template = pageMenuTemplate(params, info, {
+      openTab,
+      openExternal: (url) => () => desktop.openExternal(url),
+      copyText: (text) => () => desktop.copyText(text),
+      copyImage: run(() => page.copyImageAt(params.x, params.y)),
+      saveImage: (url) => run(() => page.downloadURL(url)),
+      edit: (command) => run(() => page[command]()),
+      replaceWord: (word) => run(() => page.replaceMisspelling(word)),
+      history: (action) => run(() => registry.go(tabId, action)),
+      addText: (text) => () => this.tell(owner, { kind: 'chat', threadId: owner.threadId, text }),
+      addElement: run(async () => this.addElement(registry, tabId, owner, await registry.elementAt(tabId, params.x, params.y))),
+      pickElement: run(async () => this.addElement(registry, tabId, owner, await registry.pick(tabId), true)),
+      addPage: run(async () => {
+        const data = await registry.picture(tabId)
+        if (!data) return failed()
+        this.tell(owner, { kind: 'chat', threadId: owner.threadId, text: `The page ${info.url}, shown in the attached picture.`, picture: { name: 'page.png', data } })
+      }),
+      copyPage: run(async () => {
+        const data = await registry.picture(tabId)
+        if (!data) return failed()
+        await desktop.copyPicture(data)
+      }),
+      inspect: run(() => {
+        // Docked tools have no window to dock in here.
+        if (!page.isDevToolsOpened()) page.openDevTools({ mode: 'detach' })
+        page.inspectElement(params.x, params.y)
+      })
+    })
+    desktop.showMenu(template, surface.window)
+  }
+
+  /** Sends an element of the page to the chat, with a picture of it. `picked`: none means the person ended the pick. */
+  private async addElement(registry: NativeTabs, tabId: string, owner: BrowserOwner, element: PickedRect | undefined, picked = false): Promise<void> {
+    if (!element) {
+      if (!picked) this.notice(owner, 'error', 'That part of the page could not be read.')
+      return
+    }
+    if (!registry.ownerOf(tabId) || this.lockedHere(tabId)) return
+    const url = registry.info(tabId).url
+    const data = await registry.picture(tabId, element.rect)
+    this.tell(owner, {
+      kind: 'chat', threadId: owner.threadId, text: pickedElementText(element, url),
+      ...(data ? { picture: { name: `${element.tag.replace(/[^a-z0-9-]/gi, '') || 'element'}.png`, data } } : {})
+    })
+  }
+
+  /** The toolbar's pick button: settles when the person picked, ended it, or the page went away. */
+  async pick(caller: NativeBrowserCaller, rawThreadId: unknown, rawTabId: unknown, on: unknown): Promise<void> {
+    const surface = this.caller(caller)
+    const tabId = this.ownTab(surface, threadIdOf(rawThreadId), tabIdOf(rawTabId))
+    if (on !== true) {
+      this.tabs.cancelPick(tabId)
+      return
+    }
+    this.usable(tabId)
+    const owner = this.tabs.ownerOf(tabId)!
+    await this.addElement(this.tabs, tabId, owner, await this.tabs.pick(tabId), true)
   }
 
   /**
@@ -642,12 +761,15 @@ export class NativeBrowserHost {
     if (!registry || !owner) return false
     const opened = registry.owners().filter((tab) => tab.openerId && tab.owner.profileId === owner.profileId)
     const bot = owner.session.kind === 'bot' ? owner.session.botId : undefined
-    if (bot) return opened.filter((tab) => tab.owner.session.kind === 'bot' && tab.owner.session.botId === bot).length < AGENT_TABS_PER_BOT
-    return opened.filter((tab) => tab.owner.session.kind === 'thread' && tab.owner.threadId === owner.threadId).length < AGENT_TABS_PER_THREAD
+    // A page on screen that nobody else controls is the person's own browsing.
+    const mount = registry.mountOf(openerId)?.kind
+    const person = mount !== undefined && mount !== 'hidden' && !this.lockedHere(openerId)
+    if (bot) return opened.filter((tab) => tab.owner.session.kind === 'bot' && tab.owner.session.botId === bot).length < (person ? PERSON_LINK_TABS : AGENT_TABS_PER_BOT)
+    return opened.filter((tab) => tab.owner.session.kind === 'thread' && tab.owner.threadId === owner.threadId).length < (person ? PERSON_LINK_TABS : AGENT_TABS_PER_THREAD)
   }
 
-  /** A closed child returns the panel to its opener; any other closed tab to the thread's first. */
-  private closed(id: string, owner: BrowserOwner, openerId: string | undefined): void {
+  /** A closed child returns the panel to its opener; any other closed tab to the one beside it. */
+  private closed(id: string, { owner, openerId, nextId }: { owner: BrowserOwner; openerId?: string; nextId?: string }): void {
     this.agentOpened.delete(id)
     this.controls.delete(id)
     for (const [key, target] of [...this.targets]) {
@@ -658,7 +780,8 @@ export class NativeBrowserHost {
     const surface = this.surface
     if (surface?.profileId === owner.profileId) {
       if (surface.selected.get(owner.threadId) === id) {
-        if (openerId && this.registry?.ownerOf(openerId)) surface.selected.set(owner.threadId, openerId)
+        const next = [openerId, nextId].find((other) => other && this.registry?.ownerOf(other))
+        if (next) surface.selected.set(owner.threadId, next)
         else surface.selected.delete(owner.threadId)
       }
       if (surface.placed?.tabId === id) {
@@ -882,5 +1005,6 @@ export function registerNativeBrowserIpc(register: Register, host: NativeBrowser
   register('browser:navigate', (event, threadId, tabId, url) => host.navigate(event, threadId, tabId, url))
   register('browser:history', (event, threadId, tabId, action) => host.history(event, threadId, tabId, action))
   register('browser:control', (event, threadId, tabId, op, epoch) => host.control(event, threadId, tabId, op, epoch))
+  register('browser:pick', (event, threadId, tabId, on) => host.pick(event, threadId, tabId, on))
   register('browser:place', (event, placement) => host.place(event, placement))
 }

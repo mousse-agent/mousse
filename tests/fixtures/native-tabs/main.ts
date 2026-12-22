@@ -12,9 +12,10 @@ if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendS
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 app.whenReady().then(async () => {
   const opened: string[] = []
+  const openers: string[] = []
   const tabs = new NativeTabs({
     popup: (opener, child) => {
-      assert.equal(opener, a)
+      openers.push(opener)
       opened.push(child)
     }
   })
@@ -156,24 +157,30 @@ app.whenReady().then(async () => {
   assert.equal(popup.getURL(), provider.origin + '/signin')
   assert.equal(await popup.executeJavaScript('typeof process'), 'undefined')
   assert.equal(popup.debugger.isAttached(), false)
-  assert.equal(await popup.executeJavaScript("window.open('about:blank') === null", true), true)
   assert.equal(await first.executeJavaScript("window.open('file:///') === null", true), true)
   assert.equal(opened.length, 1)
+  // A page that a page opened opens pages too, and they stay when it closes.
+  await popup.executeJavaScript("window.open('about:blank'); true", true)
+  assert.deepEqual(openers, [a, opened[0]])
   const finished = once(popup, 'destroyed')
   await popup.executeJavaScript(`window.opener.postMessage('complete', '${origin}'); setTimeout(() => window.close(), 0); true`)
   assert.equal(await first.executeJavaScript('window.reply'), 'complete')
   assert.equal(BaseWindow.getAllWindows().length, windows)
   await finished
   assert.throws(() => tabs.contents(opened[0]), /closed/)
-  await first.executeJavaScript("window.open('about:blank'); true", true)
-  const popupClosed = once(tabs.contents(opened[1]), 'destroyed')
+  assert.equal(tabs.contents(opened[1]).isDestroyed(), false)
+  // A window with its own size talks to its page and closes with it; a link's tab stays.
+  await first.executeJavaScript("window.open('about:blank', 'signin', 'width=400,height=300'); window.open('about:blank'); true", true)
+  assert.equal(opened.length, 4)
+  const popupClosed = once(tabs.contents(opened[2]), 'destroyed')
   server.close()
   provider.server.close()
   const destroyed = once(first, 'destroyed')
   tabs.close(a)
   await Promise.all([destroyed, popupClosed])
-  assert.throws(() => tabs.contents(opened[1]), /closed/)
+  assert.throws(() => tabs.contents(opened[2]), /closed/)
   assert.throws(() => tabs.contents(a), /closed/)
+  assert.equal(tabs.contents(opened[3]).isDestroyed(), false)
   assert.equal(second.isDestroyed(), false)
   tabs.dispose()
   app.exit(0)

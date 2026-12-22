@@ -163,7 +163,7 @@ vi.mock('../src/main/windowResume', () => ({
   mainWindowLoadTarget: () => ({}), registerWindowForResumeRecovery: vi.fn(),
   attachWindowResumeRecovery: vi.fn(), attachWindowWebContentsRecovery: vi.fn()
 }))
-vi.mock('../src/main/contextMenu', () => ({ attachContextMenu: vi.fn() }))
+vi.mock('../src/main/contextMenu', () => ({ attachContextMenu: vi.fn(), copyText: vi.fn(), writePngToClipboard: vi.fn() }))
 vi.mock('../src/main/applicationMenu', () => ({ setupApplicationMenu: vi.fn() }))
 vi.mock('../src/main/zoomShortcuts', () => ({ attachZoomShortcuts: vi.fn() }))
 vi.mock('../src/main/devgui/devGuiMain', () => ({ isDevGuiMainEnabled: () => false }))

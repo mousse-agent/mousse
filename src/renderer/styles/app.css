@@ -566,7 +566,9 @@ html.platform-darwin .titlebar-left {
   display: inline-flex;
   align-items: center;
   gap: 0;
-  flex-shrink: 0;
+  /* More tabs make every tab narrower, down to its icon and a letter or two; the strip scrolls only after that. */
+  flex-shrink: 1;
+  min-width: 52px;
   padding: 0;
   border-radius: 6px;
   font-size: 13px;
@@ -589,8 +591,14 @@ html.platform-darwin .titlebar-left {
   font: inherit;
 }
 
+.main-view-tab.active {
+  min-width: 76px;
+}
+
 .main-view-tab-select {
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   padding: 6px 8px 6px 10px;
 }
 
@@ -605,13 +613,24 @@ html.platform-darwin .titlebar-left {
   padding: 0;
   border-radius: 4px;
   justify-content: center;
+  flex-shrink: 0;
   opacity: 0.55;
 }
 
-/* One close button in the strip: the selected tab's, plus the hovered or focused one. The others
-   keep their space so the strip does not move. */
+/* One close button in the strip: the selected tab's, plus the hovered or focused one. Another tab's lies over the end
+   of its name, which fades out under it: the name has that room otherwise, and the strip does not move. */
+.main-view-tab:not(.active) .main-view-tab-close {
+  position: absolute;
+  right: 0;
+}
+
 .main-view-tab:not(.active):not(:hover):not(:focus-within) .main-view-tab-close {
   opacity: 0;
+  pointer-events: none;
+}
+
+.main-view-tab:not(.active):is(:hover, :focus-within):has(.main-view-tab-close) .main-view-tab-select {
+  mask-image: linear-gradient(to left, transparent 22px, #000 38px);
 }
 
 .main-view-tab-close:hover,
@@ -655,7 +674,16 @@ html.platform-darwin .titlebar-left {
 
 /* A browser tab names its page (its title, else its host), cut short with an ellipsis. */
 .main-view-tab.is-browser .main-view-tab-label {
-  max-width: 22ch;
+  max-width: 18ch;
+}
+
+.main-view-tab-icon {
+  flex-shrink: 0;
+}
+
+.main-view-tab-image {
+  border-radius: 3px;
+  object-fit: contain;
 }
 
 .main-view-tab-activity {
@@ -684,27 +712,7 @@ html.platform-darwin .titlebar-left {
     max-width: 12ch;
   }
 
-  /* Tabs cut their names shorter before the strip has to scroll, so the add button stays in view; each keeps its
-     icon and a letter or two. Only the selected tab (or one reached from the keyboard) keeps a close button, so the
-     others' names get its room; middle-click still closes any tab. */
-  .main-view-tab {
-    flex-shrink: 1;
-    min-width: 52px;
-  }
-
-  .main-view-tab.active {
-    min-width: 76px;
-  }
-
-  .main-view-tab-select {
-    flex: 1 1 auto;
-    overflow: hidden;
-  }
-
-  .main-view-tab-close {
-    flex-shrink: 0;
-  }
-
+  /* Only the selected tab (or one reached from the keyboard) has a close button; middle-click still closes any tab. */
   .main-view-tab:not(.active):not(:focus-within) .main-view-tab-close {
     display: none;
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { browserSessionOf, browserThreadRefusal, webAddress } from '../src/shared/nativeBrowser'
+import { browserSessionOf, browserThreadRefusal, nativeTabName, pickedElementText, webAddress } from '../src/shared/nativeBrowser'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 
 describe('the address bar', () => {
@@ -20,6 +20,29 @@ describe('the address bar', () => {
   ])('reads %j as %j', (input, expected) => {
     expect(webAddress(input)).toBe(expected)
   })
+})
+
+describe("a tab's short name", () => {
+  it.each([
+    ['(3) Fix the login page by ana · Pull Request #12 · acme/shop · GitHub', 'https://github.com/acme/shop/pull/12', 'Fix the login page by ana'],
+    ['GitHub - acme/shop: A shop', 'https://github.com/acme/shop', 'acme/shop: A shop'],
+    ['Rust (programming language) - Wikipedia', 'https://en.wikipedia.org/wiki/Rust', 'Rust (programming language)'],
+    ['Inbox | Example Mail', 'https://mail.example.com/', 'Inbox'],
+    ['Well-known words', 'https://example.com/', 'Well-known words'],
+    ['Example', 'https://example.com/', 'Example'],
+    ['(12)', 'https://example.com/', '(12)'],
+    ['', 'https://www.example.com/a', 'example.com'],
+    ['', '', 'New tab']
+  ])('%j at %s is %j', (title, url, expected) => {
+    expect(nativeTabName({ title, url })).toBe(expected)
+  })
+})
+
+it('names a picked element in one line, whatever the page put in it', () => {
+  const text = pickedElementText({ tag: 'button', selector: '#buy', text: 'Buy\n\n  now ' + 'x'.repeat(400) }, 'https://shop.example/a')
+  expect(text).toMatch(/^The `button` element “Buy now x+…” on https:\/\/shop\.example\/a \(selector `#buy`\)/)
+  expect(text).not.toContain('\n')
+  expect(text.length).toBeLessThan(400)
 })
 
 describe('which threads have a browser here', () => {
