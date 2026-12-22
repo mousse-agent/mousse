@@ -395,6 +395,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Mousse ID picture or username changed elsewhere now shows as soon as you press Refresh in Settings, and a picture that failed to load tries again when you are back online.
 - Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 - A terminal closed right after it opened no longer takes 7.5 seconds to end now and then.
+- On a Mac with Apple's own Git, messages and Git actions now start a little sooner.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
