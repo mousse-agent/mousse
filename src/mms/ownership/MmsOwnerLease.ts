@@ -22,7 +22,8 @@ export const MMS_LOCK_FILENAME = 'mms.lock'
 export const MMS_OWNER_PROTOCOL_VERSION = 2
 
 /**
- * How long a starting service waits for the one before it to leave. A service asked to stop ends within 8 seconds
+ * How long a starting service waits for a home that is held while nobody answers on it: by a service that shuts down,
+ * or by one that starts too and will answer soon. A service asked to stop ends within 8 seconds
  * (`DAEMON_EXIT_DEADLINE_MS`, and its watchdog's three more).
  */
 export const OWNER_LOCK_WAIT_MS = 10_000
@@ -54,17 +55,19 @@ export interface MmsOwnerHandle {
   release(): void
 }
 
-/** Another service holds the home. `owner` is what its record says, when it has one. */
+/** Another service holds the home. */
 export class MmsOwnerBusyError extends Error {
-  constructor(readonly owner: MmsOwnerRecord | null) {
-    super(formatOwnerBusyMessage(owner))
+  constructor(home: string) {
+    super(formatOwnerBusyMessage(home))
     this.name = 'MmsOwnerBusyError'
   }
 }
 
-export function formatOwnerBusyMessage(owner: MmsOwnerRecord | null): string {
-  const which = owner ? ` (pid ${owner.pid}${owner.version ? `, version ${owner.version}` : ''})` : ''
-  return `Another Mousse service${which} already runs this home folder. Stop it before starting another one.`
+export function formatOwnerBusyMessage(home: string): string {
+  const owner = readOwnerRecord(home)
+  // Without a record `service stop` does not find it: its address is all there is to go by.
+  if (!owner) return `Another Mousse service (at ${resolveLocalEndpoint(home).path}, without a record) already runs this home folder. End its process before starting another one.`
+  return `Another Mousse service (pid ${owner.pid}${owner.version ? `, version ${owner.version}` : ''}) already runs this home folder. Stop it before starting another one.`
 }
 
 export function canonicalizeHome(homeDir: string): string {
@@ -82,8 +85,8 @@ export function createOwnerToken(): string {
 
 /**
  * Takes the home for this process, before anything in it is written: it is free once the lock is ours and nobody answers
- * on its endpoint. Waits a short while for a service that is still shutting down, and throws `MmsOwnerBusyError` when
- * one still holds the home after that.
+ * on its endpoint. Throws `MmsOwnerBusyError` as soon as somebody answers there, and when the home is still held after
+ * a short wait: whoever starts a service in place of another waits for that one to leave first.
  */
 export async function acquireMmsOwnerLease(
   homeDir: string,
@@ -100,16 +103,17 @@ export async function acquireMmsOwnerLease(
     let unavailable: unknown
     try {
       locked ||= lock.tryLock()
-      if (locked && !(await answers(endpoint))) break
     } catch (error) {
       if (!(error instanceof LockUnavailableError)) throw error
       unavailable = error
     }
-    if (Date.now() >= deadline) {
+    const answered = await answers(endpoint)
+    if (locked && !answered) break
+    if (answered || Date.now() >= deadline) {
       lock.release()
-      throw unavailable ?? new MmsOwnerBusyError(readOwnerRecord(home))
+      throw (!answered && unavailable) || new MmsOwnerBusyError(home)
     }
-    if (!tries) logInfo('startup', 'another service still holds this home folder; waiting for it to leave')
+    if (!tries) logInfo('startup', 'another service starts or shuts down on this home folder; waiting for it')
     await new Promise((resolve) => setTimeout(resolve, OWNER_LOCK_RETRY_MS))
   }
 

@@ -20,7 +20,7 @@ import {
   SERVICE_POLL_INTERVAL_MS,
   SERVICE_START_TIMEOUT_MS
 } from './mmsRuntime'
-import { canonicalizeHome, formatOwnerBusyMessage, readOwnerRecord, readyService } from '../mms/ownership/MmsOwnerLease'
+import { canonicalizeHome, formatOwnerBusyMessage, readyService } from '../mms/ownership/MmsOwnerLease'
 import { resolveMousseHome } from './paths'
 
 export interface DaemonClientOptions {
@@ -74,7 +74,7 @@ export async function connectDaemonClient(
       timeoutMs: SERVICE_START_TIMEOUT_MS,
       intervalMs: SERVICE_POLL_INTERVAL_MS
     })
-    if (!service && started.exitCode === OWNER_BUSY_EXIT_CODE) throw new Error(formatOwnerBusyMessage(readOwnerRecord(homeDir)))
+    if (!service && started.exitCode === OWNER_BUSY_EXIT_CODE) throw new Error(formatOwnerBusyMessage(homeDir))
     if (!service) throw new Error(`MMS daemon failed to become ready within ${SERVICE_START_TIMEOUT_MS}ms`)
   }
 

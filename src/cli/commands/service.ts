@@ -28,7 +28,6 @@ import {
   createOwnerToken,
   formatOwnerBusyMessage,
   MmsOwnerBusyError,
-  readOwnerRecord,
   readyService,
   runningService
 } from '../../mms/ownership/MmsOwnerLease'
@@ -390,8 +389,7 @@ async function startDaemon(
 ): Promise<void> {
   const homeDir = canonicalizeHome(resolveMousseHome(homeFlag))
 
-  const running = await readyService(homeDir)
-  if (running) exitWithError(formatOwnerBusyMessage(running), mode)
+  if (await readyService(homeDir)) exitWithError(formatOwnerBusyMessage(homeDir), mode)
 
   const host = resolveDaemonHostInvocation(cliEntryScript(import.meta.url))
   const child = spawn(
@@ -429,7 +427,7 @@ async function startDaemon(
     return
   }
 
-  if (child.exitCode === OWNER_BUSY_EXIT_CODE) exitWithError(formatOwnerBusyMessage(readOwnerRecord(homeDir)), mode)
+  if (child.exitCode === OWNER_BUSY_EXIT_CODE) exitWithError(formatOwnerBusyMessage(homeDir), mode)
   if (child.exitCode !== null && child.exitCode !== 0) {
     exitWithError(`MMS daemon exited before readiness (code ${child.exitCode})`, mode)
   }

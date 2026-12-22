@@ -131,11 +131,14 @@ After=network.target
 [Service]
 ExecStart=/path/to/mousse-cli service run
 Restart=on-failure
+RestartPreventExitStatus=75
 Environment=MOUSSE_HOME=/home/you/.mousse
 
 [Install]
 WantedBy=default.target
 ```
+
+Exit code 75 means that another Mousse service already runs the home folder: systemd does not try again then.
 
 Install then runs:
 

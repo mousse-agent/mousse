@@ -12,7 +12,7 @@ import { OWNER_BUSY_EXIT_CODE, SERVICE_START_TIMEOUT_MS } from '../src/cli/mmsRu
 import { OsLock } from '../src/mms/platform/osLock'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { resolveLocalEndpoint } from '../src/mms/protocol/endpoint'
-import { getMmsOwnerPath, MMS_LOCK_FILENAME, OWNER_LOCK_WAIT_MS, readOwnerRecord, readyService } from '../src/mms/ownership/MmsOwnerLease'
+import { getMmsOwnerPath, MMS_LOCK_FILENAME, OWNER_LOCK_WAIT_MS, readOwnerRecord, readyService, runningService } from '../src/mms/ownership/MmsOwnerLease'
 import { productBuild } from './support/build'
 import { runCli, startDaemon, until, type Daemon } from './support/daemon'
 import { ownedTemp, type OwnedTemp } from './support/tmp'
@@ -102,7 +102,7 @@ it('somebody who answers on the home without a lock or a record keeps a service 
 
   const started = await runCli({ entry, home, args: ['service', 'start'] })
   expect(started.code).toBe(1)
-  expect(started.stderr).toContain('Another Mousse service already runs this home folder')
+  expect(started.stderr).toContain(`Another Mousse service (at ${path}, without a record) already runs this home folder`)
   expect(existsSync(getMmsOwnerPath(home))).toBe(false)
   await new Promise<void>((connected, refused) => { const socket = createConnection(path, () => { socket.destroy(); connected() }).once('error', refused) })
 }, 60_000)
@@ -147,20 +147,41 @@ it('a service killed before it was ready, its process id another program\'s by n
   }))
 }, 90_000)
 
+/** Holds the lock of the home and answers nobody, as a service does that shuts down, or one that still starts. */
+function holdLock(temp: OwnedTemp, home: string): () => void {
+  mkdirSync(home, { recursive: true })
+  const lock = new OsLock(join(home, MMS_LOCK_FILENAME))
+  expect(lock.tryLock()).toBe(true)
+  temp.defer(async () => lock.release())
+  return () => lock.release()
+}
+
 it('a service that starts while the one before it shuts down waits for it, then serves', async () => {
   const { temp, home } = newHome()
-  const first = serve(temp, home)
-  await until(() => readyService(home), Boolean, 30_000)
-  const second = serve(temp, home)
+  const letGo = holdLock(temp, home)
+  const next = serve(temp, home)
   // Said after its first failed try for the home.
-  await until(second.output, (said) => said.includes('waiting for it to leave'), 30_000)
+  await until(next.output, (said) => said.includes('waiting for it'), 30_000)
   // Several more tries fail before the home is free.
   await new Promise((done) => setTimeout(done, 500))
-  expect(readOwnerRecord(home)?.pid).toBe(first.child.pid)
-  first.child.kill('SIGTERM')
-  await first.exited
-  const service = await until(() => readyService(home), (now) => now?.pid === second.child.pid, 30_000)
-  expect(service?.pid).toBe(second.child.pid)
-  expect(second.output()).not.toContain('Another Mousse service')
-  expect(existsSync(getMmsOwnerPath(home))).toBe(true)
+  expect(readOwnerRecord(home)).toBeNull()
+  letGo()
+  expect((await until(() => readyService(home), Boolean, 30_000))?.pid).toBe(next.child.pid)
+  expect(next.output()).not.toContain('Another Mousse service')
+}, 60_000)
+
+it('a waiting service leaves once the other one is ready, and a stop after that stays a stop', async () => {
+  const { temp, home } = newHome()
+  const letGo = holdLock(temp, home)
+  const both = [serve(temp, home), serve(temp, home)]
+  await Promise.all(both.map(({ output }) => until(output, (said) => said.includes('waiting for it'), 30_000)))
+  letGo()
+  const ready = await until(() => readyService(home), Boolean, 30_000)
+  const second = both.find(({ child }) => child.pid !== ready!.pid)!
+  const from = Date.now()
+  expect(await second.exited).toBe(OWNER_BUSY_EXIT_CODE)
+  expect(Date.now() - from).toBeLessThan(OWNER_LOCK_WAIT_MS / 2)
+  expect(await runCli({ entry, home, args: ['service', 'stop'] })).toMatchObject({ code: 0 })
+  expect(await both.find((one) => one !== second)!.exited).toBe(0)
+  expect(runningService(home)).toBeNull()
 }, 60_000)
