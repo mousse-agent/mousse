@@ -64,12 +64,22 @@ const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS + 1_000
  */
 export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTurnStore; timeoutMs?: number; replyWaitMs?: number }): GroupBotTurns {
   const { engine, store } = deps
+  /** One delivery per Group bot mentioned: the same message mentioning two of them asks each. */
+  const delivery = (input: { groupBotId: string; groupId: string; messageId: string; memberId: string }) => {
+    const node = `${GROUP_TURN_NODE_PREFIX}${input.groupId}`
+    const messageId = `${input.groupBotId}-${input.messageId}`
+    return { node, messageId, key: botMessageKey(qualifyId(node, input.memberId), messageId) }
+  }
   return {
+    said(input) {
+      const turn = store.activationByKey(delivery(input).key)
+      if (!turn) return undefined
+      const reply = store.turnReplies(turn.id).join('\n\n').trim()
+      const question = store.groupQuestion(turn.id)
+      return { ...(reply ? { reply } : {}), ...(question ? { question } : {}) }
+    },
     mention(input) {
-      const node = `${GROUP_TURN_NODE_PREFIX}${input.groupId}`
-      // One delivery per Group bot mentioned: the same message mentioning two of them asks each.
-      const messageId = `${input.groupBotId}-${input.messageId}`
-      const key = botMessageKey(qualifyId(node, input.memberId), messageId)
+      const { node, messageId, key } = delivery(input)
       return new Promise((resolve, reject) => {
         const answers: string[] = []
         let original: { id: string; trigger: unknown } | undefined

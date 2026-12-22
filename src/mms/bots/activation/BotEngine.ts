@@ -14238,7 +14238,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return { asked: false, text: 'Too many of your questions to this Group still wait to be posted, so it was not asked. Carry on without it: say what you assume, or that you will ask later. You can ask again in a later message.' }
       this.store.saveGroupQuestion(row.botId, row.id, kept)
     }
-    return { asked: true, text: "It is posted in the channel with your reply, with its buttons. Don't repeat it in your reply; end your turn. The first answer from someone who may mention you starts a new turn." }
+    return { asked: true, text: "It is saved, and goes to the channel with your reply, with its buttons. Don't repeat it in your reply; end your turn. The first answer from someone who may mention you starts a new turn." }
   }
 
   /**
