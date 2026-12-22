@@ -233,16 +233,18 @@ const LEVEL_ROWS: readonly string[] = ['light', 'medium', 'hard']
 
 /**
  * The known rows of `value`, when they are readable. Rows saved while work had levels: Medium work's pick, which most
- * work ran on, is Work's, and none when it is Talk's own.
+ * work ran on, is Work's, and none when it is Talk's own. With no pick on Talk, everything ran on the first of Medium,
+ * Light and Hard work that had one, so that is Talk's.
  */
 function readSlots(value: unknown): BotModelSlots | undefined {
   if (value === undefined || modelSlotsProblem(value)) return undefined
-  const { talk, work, medium } = value as Record<string, BotModelPick | null | undefined>
+  const { talk, work, medium, light, hard } = value as Record<string, BotModelPick | null | undefined>
   if (talk === undefined) return undefined
   if (work !== undefined) return copySlots({ talk, work })
   if (medium === undefined) return undefined
-  const usual = medium && !modelPickProblem(medium) && isPinned(medium) ? medium : null
-  return copySlots(isPinned(talk) ? { talk, work: samePick(talk, usual) ? null : usual } : { talk: usual ?? talk, work: null })
+  const picked = (pick: BotModelPick | null | undefined) => (pick && !modelPickProblem(pick) && isPinned(pick) ? pick : null)
+  if (!isPinned(talk)) return copySlots({ talk: picked(medium) ?? picked(light) ?? picked(hard) ?? talk, work: null })
+  return copySlots({ talk, work: sameStoredPick(talk, medium) ? null : picked(medium) })
 }
 
 /**
@@ -365,6 +367,7 @@ export type BotModelRows = 'talk' | 'work' | 'all'
 /** `slots` with `pick` on `rows`. Talk alone leaves work on the model it runs on now. */
 export function slotsWith(slots: BotModelSlots, rows: BotModelRows, pick: BotModelPick): BotModelSlots {
   if (rows === 'work') return { talk: slots.talk, work: pick }
+  if (rows === 'talk' && samePick(slots.talk, pick)) return { talk: pick, work: slots.work }
   return { talk: pick, work: rows === 'all' ? null : slots.work ?? (isPinned(slots.talk) ? slots.talk : null) }
 }
 

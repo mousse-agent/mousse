@@ -60,9 +60,11 @@ describe('the rows as stored', () => {
     ['Medium work on another model', { talk: TALK, light: OTHER, medium: WORK, hard: OTHER }, { talk: TALK, work: WORK }],
     ['one model for everything', { talk: TALK, light: TALK, medium: TALK, hard: TALK }, { talk: TALK, work: null }],
     ['Medium work not picked', { talk: TALK, light: OTHER, medium: null, hard: OTHER }, { talk: TALK, work: null }],
-    ['Talk not picked', { talk: null, light: null, medium: WORK, hard: null }, { talk: WORK, work: null }]
+    ['Medium work picked again after the account changed', { talk: { ...TALK, account: 'old' }, light: TALK, medium: { ...TALK, account: 'new' }, hard: TALK }, { talk: { ...TALK, account: 'old' }, work: { ...TALK, account: 'new' } }],
+    ['Talk not picked', { talk: null, light: null, medium: WORK, hard: null }, { talk: WORK, work: null }],
+    ['only Hard work picked', { talk: null, light: null, medium: null, hard: WORK }, { talk: WORK, work: null }]
   ] as const)('rows saved while work had levels: %s', (_name, levels, read) => {
-    const stored = { model: { mode: 'named', model: `${(levels.talk ?? levels.medium)!.model} ` }, slots: { ...levels, image: { instanceId: 'pi:x', model: 'img' } } } as unknown as Pick<BotThreadSpec, 'model' | 'slots'>
+    const stored = { model: { mode: 'named', model: `${(levels.talk ?? levels.medium ?? levels.hard)!.model} ` }, slots: { ...levels, image: { instanceId: 'pi:x', model: 'img' } } } as unknown as Pick<BotThreadSpec, 'model' | 'slots'>
     expect(slotsOf(stored)).toEqual(read)
     // Written again, the levels are gone and the row beside them stays.
     expect(withSlots(stored, slotsOf(stored)).slots).toEqual({ ...read, image: { instanceId: 'pi:x', model: 'img' } })
@@ -250,6 +252,8 @@ describe('the engine on rows', () => {
 
   it('use_model from now on: Talk alone leaves work where it was, Work alone leaves Talk, and all puts both on the one model', () => {
     f.bots.setOwnerSlots(botId, { talk: TALK, work: null })
+    expect(f.bots.setModel(botId, 'a', 'always', { pick: TALK, rows: 'talk' })).toEqual({ changed: false })
+    expect(f.bots.ownerSlots(botId)).toEqual({ talk: TALK, work: null })
     expect(f.bots.setModel(botId, 'a', 'always', { pick: OTHER, rows: 'talk' })).toEqual({ changed: true })
     expect(f.bots.ownerSlots(botId)).toEqual({ talk: OTHER, work: TALK })
     f.bots.setModel(botId, 'a', 'always', { pick: WORK, rows: 'work' })
