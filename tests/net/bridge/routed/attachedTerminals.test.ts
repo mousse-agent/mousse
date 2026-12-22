@@ -129,14 +129,14 @@ function harness(
 const settled = () => new Promise((resolve) => setTimeout(resolve, 60))
 
 describe('output', () => {
-  it('hands a window what the terminal printed before it was read, before anything newer, each chunk under its own number', async () => {
+  it('hands a window what the terminal printed before it was read, before anything newer, with where each chunk of it ends', async () => {
     const h = harness()
     h.shell.print('prompt', '> ')
     await h.attached()
     h.shell.print('later')
     await h.printed('prompt> later')
-    // A window leaves out what it has by these numbers.
-    expect(h.events.map((event) => event.data.sequence)).toEqual([1, 2, 3])
+    // A window leaves out what it has by these.
+    expect(h.events.map(({ data }) => [data.data, data.sequence, data.pieces])).toEqual([['prompt> ', 2, [6, 2]], ['later', 3, undefined]])
     expect(h.events.every((event) => !('replay' in event.data))).toBe(true)
     expect(h.events[0]).toMatchObject({ threadId: qualifyId(h.node, threadId), data: { ptyId, agentId: PROJECT_SHELL_AGENT_ID } })
   })
@@ -184,7 +184,7 @@ describe('output', () => {
     h.shell.forget(7)
     await h.there.connect()
     await h.printed('abcdefg123456')
-    expect(h.events.map((event) => event.data.sequence)).toEqual(Array.from({ length: 13 }, (_, index) => index + 1))
+    expect(h.events.at(-1)!.data).toMatchObject({ data: '123456', sequence: 13, pieces: [1, 1, 1, 1, 1, 1] })
     expect(h.events.every((event) => !('replay' in event.data))).toBe(true)
     // Away again, for more than the terminal itself holds: windows show what it holds instead.
     h.there.away()
@@ -195,6 +195,23 @@ describe('output', () => {
     expect(h.events.at(-1)!.data).toMatchObject({ data: 'jklm', sequence: 19, replay: true })
     h.shell.print('!')
     await h.printed('abcdefg123456jklm!')
+  })
+
+  it.each([
+    ['from what was kept of the changes', undefined],
+    ['from the whole terminal', { maxChanges: 4 }]
+  ])('hands over thousands of missed chunks as one event, %s: one each would get the window disconnected', async (_from, limits) => {
+    const h = harness(undefined, { limits })
+    await h.attached()
+    h.shell.print('a')
+    await h.printed('a')
+    h.there.away()
+    const missed = Array.from({ length: 1900 }, (_, index) => `row ${index}\n`)
+    h.shell.print(...missed)
+    await h.there.connect()
+    await h.printed(`a${missed.join('')}`)
+    expect(h.events).toHaveLength(2)
+    expect(h.events[1]!.data).toMatchObject({ sequence: 1901, pieces: missed.map((row) => row.length) })
   })
 
   it('writes nothing again when the whole terminal comes and the window has all of it', async () => {
