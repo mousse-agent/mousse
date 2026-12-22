@@ -48,6 +48,8 @@ export interface PendingGroupReply {
   text: string
   /** Written to the client: from now on it may have committed. Saved directly before the write, not while it waits. */
   dispatched: boolean
+  /** An earlier write may have left it in the client's journal, which can then forget it as soon as it is posted. */
+  again?: true
   /** The local bot whose words these are: dropped once another is bound (absent in older states). */
   mousseBotId?: string
 }
@@ -114,6 +116,9 @@ const CATCH_UP_PAGES = 100
 const NEWEST = '9223372036854775807'
 /** The failures that are a channel's own, so the catch-up goes on without it. Any other says nothing of it: tried again. */
 const CHANNEL_CLOSED = new Set<unknown>(['access_denied', 'not_found', 'unsupported', 'update_required'])
+
+/** The failures the client can also give before it saved a reply, and that may pass. */
+const MAYBE_UNSAVED = new Set<unknown>(['unavailable', 'storage_unavailable', 'trust_failed', 'update_required'])
 
 const key = (binding: GroupBotBinding) => `${binding.groupId}-${binding.botId}`
 const empty = (): GroupBotBridgeState => ({ handled: [], pending: [] })
@@ -346,8 +351,9 @@ export class GroupBotBridge {
         const now = this.current ? this.current(binding) : binding
         return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && (!reply.mousseBotId || reply.mousseBotId === now.mousseBotId)
       }
-      const mark = (dispatched: boolean) => {
-        state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched } : p)) }
+      const mark = (dispatched: boolean, saved = true) => {
+        const written = (p: PendingGroupReply) => (p.dispatched && !dispatched && saved ? { again: true as const } : {})
+        state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched, ...written(p) } : p)) }
         save()
       }
       if (!still()) return done(reply.opId)
@@ -380,15 +386,16 @@ export class GroupBotBridge {
         }
         // Uncertain: kept as pending and read back with reply.status on the next poll.
         mark(true)
-        // Asked at once, the client can't have forgotten it: a reply it does not know was never saved there (it could not
-        // connect), so never sent. Asked later, that would prove nothing.
-        if (codeOf(error) !== 'unavailable') return
+        // Asked at once, the client can't have forgotten a reply that is new to it: it saves each before it sends it, and
+        // forgets the oldest first. One it does not know was never saved, so never sent. Asked later, or of a reply from an
+        // earlier send, that would prove nothing.
+        if (!MAYBE_UNSAVED.has(codeOf(error)) || reply.dispatched || reply.again) return
         const { groupId, botId } = binding
         const found = await this.groups.call('groups.bots.reply.status', { groupId, botId, opId: reply.opId }).then(
           ({ state }) => state,
-          (refusal: unknown) => (codeOf(refusal) === 'unknown_operation' ? 'not_committed' : undefined)
+          (refusal: unknown) => (codeOf(refusal) === 'unknown_operation' ? 'unsaved' : undefined)
         )
-        if (found === 'not_committed') mark(false)
+        if (found === 'unsaved' || found === 'not_committed') mark(false, found !== 'unsaved')
         else if (found) done(reply.opId)
         return
       }
