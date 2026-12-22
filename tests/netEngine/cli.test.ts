@@ -144,9 +144,19 @@ describe('net-engine through a profile\'s local methods', () => {
     await eventually(() => expect(term.emitted).toHaveLength(1))
     const joining = third.dispatch('netEngine.join', { ticket: term.emitted[0]!.value.uri }, true)
     await expect(joining).rejects.toBeTruthy()
+    // The No used the invitation up: the command ends by itself.
+    expect(await inviting).toBe(1)
+    expect(rowFor(owner, third)).toBeUndefined()
+  }, 60_000)
+
+  it('Ctrl+C ends the invitation it made', async () => {
+    const term = terminal()
+    const inviting = executeNetEngineCommand({ kind: 'invite', way: 'lan' }, cli(owner), term.io)
+    await eventually(() => expect(term.emitted).toHaveLength(1))
     term.interrupt.abort()
     expect(await inviting).toBe(130)
-    expect(rowFor(owner, third)).toBeUndefined()
+    const open = owner.mms.netEngine.status().invites ?? []
+    expect(open.map((item) => item.invitation)).not.toContain(term.emitted[0]!.value.invitation)
   }, 60_000)
 
   it('status and devices read the profile; remove takes a device by its name', async () => {
