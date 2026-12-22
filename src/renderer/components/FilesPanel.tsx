@@ -399,8 +399,9 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const ensureQueue = useCallback((key: string, threadId: string | null, ownerProfileId = profileId) => {
     let queue = queues.current.get(key)
     if (queue) return queue
-    const current = () => useAppStore.getState().profileId === ownerProfileId ? filesRef.current[key] : undefined
-    const mustBeCurrent = () => { if (!current()) throw new Error('File save belongs to an inactive profile') }
+    // A queue that was thrown away (another profile, a closed tab) has no more say, even once its profile or file is back.
+    const current = () => queues.current.get(key) === queue && useAppStore.getState().profileId === ownerProfileId ? filesRef.current[key] : undefined
+    const mustBeCurrent = () => { if (!current()) throw new Error('This save was given up') }
     queue = new SerializedAutosave({
       save: async (content) => {
         mustBeCurrent()
@@ -417,7 +418,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         patchFile(key, { sent: content })
         return (await window.mousse.fs.saveFile(target.path, content, { folder, revision }, threadId, target.root).catch((error: unknown) => {
           // The service refused it, which is an answer: nothing was written.
-          if (/^(file|path)_/.test(errorCode(error))) patchFile(key, { sent: undefined })
+          if (current() && /^(file|path)_/.test(errorCode(error))) patchFile(key, { sent: undefined })
           throw error
         })).revision
       },
@@ -689,8 +690,11 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           const current = filesRef.current[key]
           if (!current || !isCurrentPoll()) return
           if (current.refreshFailed) patchFile(key, refreshRecovered(current))
-          // What was typed or undone after that save goes out now.
-          if (takeDisk(key, disk) === 'arrived') void flushPath(key)
+          if (takeDisk(key, disk) !== 'arrived') return
+          // What was typed or undone after that save goes out now. With nothing new, the save has nothing left to do.
+          const { content, savedContent } = filesRef.current[key]
+          if (content === savedContent) queues.current.get(key)?.cancel()
+          else void flushPath(key)
         }).catch((error) => {
           // A failed save keeps its own words.
           if (filesRef.current[key] && isCurrentPoll() && filesRef.current[key].saveState !== 'error') patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })

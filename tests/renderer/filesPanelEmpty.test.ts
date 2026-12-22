@@ -358,6 +358,58 @@ describe('Files panel without an open file', () => {
     expect(sent).toEqual(['mine'])
   })
 
+  it('sends a save once when the disk shows that it arrived, even if every answer is lost', async () => {
+    const computer = await lostAnswer('every-answer-lost')
+    window.mousse.fs.saveFile = async (_path, content) => {
+      computer.saves.push(content)
+      computer.disk = content
+      throw new Error('The other computer is offline')
+    }
+    computer.online = true
+    await settles(() => !host.querySelector('.panel-error'))
+    await saveNow()
+    expect(host.querySelector('.panel-error, .files-save-status')).toBeNull()
+    expect(computer.saves).toEqual(['mine'])
+  })
+
+  it('never writes a discarded edit from a save that began before the profile changed', async () => {
+    const threadId = 'given-up-save'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
+    const saves: string[] = []
+    let disk = 'opened', online = false
+    const read = async () => text(disk)
+    window.mousse.fs.readFile = read
+    window.mousse.fs.saveFile = async (_path, content) => {
+      if (!online) throw new Error('The other computer is offline')
+      saves.push(content)
+      disk = content
+      return { revision: content }
+    }
+    await mountFiles()
+    await act(async () => tree().click())
+    await editText('no answer')
+    await saveNow()
+    online = true
+    // The next save first reads the file, and that read is slow.
+    let answer: (() => void) | undefined
+    window.mousse.fs.readFile = () => new Promise((done) => { answer = () => done(text('opened')) })
+    await editText('discarded')
+    await act(async () => { void reloadWindow(vi.fn()) })
+    const slowRead = answer!
+    expect(slowRead).toBeDefined()
+    window.mousse.fs.readFile = read
+    const { profileId } = useAppStore.getState()
+    await act(async () => useAppStore.setState({ profileId: 'another-profile' }))
+    await act(async () => useAppStore.setState({ profileId }))
+    await act(async () => press('Discard edit')!.click())
+    await settles(() => saves.length > 0)
+    expect(saves).toEqual(['opened'])
+    await act(async () => slowRead())
+    await flush()
+    expect([disk, editor()?.value, saves]).toEqual(['opened', 'opened', ['opened']])
+  })
+
   it('never takes bytes that are not UTF-8 for the text that was sent', async () => {
     const computer = await lostAnswer('other-bytes', 'opened', 'caf\uFFFD')
     Object.assign(computer, { notUtf8: true, online: true })
