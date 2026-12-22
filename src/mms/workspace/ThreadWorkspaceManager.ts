@@ -904,12 +904,14 @@ export class ThreadWorkspaceManager {
     if (!previousRelease) this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'planned', details: { branch: metadata.branch } })
     const lease = await acquireWorkspaceRepositoryLease(await resolveRepositoryIdentityAsync(repository.gitTopLevel, { requireMutationCapability: true }), undefined)
     try {
-      // Checked again under both leases, and right before the folder is renamed aside.
+      const list = worktreeListFor(getMousseHomeDir())
+      // Checked again under both leases, and right before the folder is renamed aside: a terminal of any thread or none
+      // that is open in the folder keeps it.
       const untouched = async (): Promise<string | undefined> => {
         const status = await tryGit(metadata!.worktreePath, ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'])
         return status.ok && status.stdout === '' ? undefined : 'The prepared worktree was written to.'
       }
-      const released = await releaseUnusedWorktreeAsync({ list: worktreeListFor(getMousseHomeDir()), path: metadata.worktreePath, commonDir: repository.gitCommonDirectory, filters: true, untouched, stillDue: () => eligible() ? undefined : 'The draft is in use.' }).catch((error: unknown) => ({ kept: error instanceof Error ? error.message : String(error) }))
+      const released = await releaseUnusedWorktreeAsync({ list, path: metadata.worktreePath, commonDir: repository.gitCommonDirectory, filters: true, untouched, stillDue: () => eligible() ? list.pathInUse(metadata!.worktreePath) : 'The draft is in use.' }).catch((error: unknown) => ({ kept: error instanceof Error ? error.message : String(error) }))
       if ('kept' in released) {
         if (await pathExists(metadata.worktreePath)) this.journal.append({ operationId, operationType: PREPARED_RELEASE_OPERATION, state: 'cancelled' })
         return 'kept'

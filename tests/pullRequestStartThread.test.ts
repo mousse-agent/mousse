@@ -325,5 +325,21 @@ describe('starting a thread from a pull request', () => {
       expect(git(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/heads/mousse', 'refs/mousse')).toBe('')
       expect(trash).not.toHaveBeenCalled()
     })
+
+    it('keeps the worktree of a failed start while a terminal is open in it', async () => {
+      let worktree = ''
+      let ptyId = ''
+      const failing = new PullRequestThreadService({
+        codeHost: host, projects: mms.projects, threads: mms.threads, trashThread: trash, send,
+        prepareThread: (thread) => {
+          worktree = new ThreadWorkspaceManager(mms.threads.getThreadDir(thread.id)).load()!.worktreePath
+          ptyId = mms.ptyManager.create('project-terminal', worktree)
+          throw new Error('model store unavailable')
+        }
+      })
+      await expect(failing.startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).rejects.toMatchObject({ code: 'pull_request_workspace_failed' })
+      expect(existsSync(join(worktree, 'value.txt'))).toBe(true)
+      await mms.ptyManager.killAndWait(ptyId)
+    })
   })
 })
