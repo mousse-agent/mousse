@@ -1,6 +1,6 @@
 /**
- * Bot memory's tables in `bots.db` (docs/plans/bot-context.md §3), run by WP2's v4 migration after
- * its own statements. `BotMemoryStore` reads and writes them; `BotStore` also writes creation
+ * Bot memory's tables in `bots.db` (docs/plans/bot-context.md §3), part of its starting schema
+ * (`BOTS_MIGRATIONS`). `BotMemoryStore` reads and writes them; `BotStore` also writes creation
  * records at `cursor:create:<clientRequestId>`. These are not capture cursors: they use the
  * `cursor:` prefix so `BotMemoryStore.wipe` keeps the create request's identity.
  *

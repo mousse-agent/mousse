@@ -81,8 +81,6 @@ function namesModel(selection: { model?: unknown } | undefined): boolean {
 
 function normalizeSettings(settings: MousseSettings): MousseSettings {
   const defaults = getDefaultSettings()
-  // Bot quiet hours were removed: a value an older version stored, or an older window sends, is ignored.
-  if (settings.notifications) delete (settings.notifications as { quietHours?: unknown }).quietHours
   const integrations = settings.integrations as MousseSettings['integrations'] & {
     tools?: { enabled?: unknown; enabledTools?: unknown; knownTools?: unknown }
   }
