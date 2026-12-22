@@ -12,8 +12,9 @@ type IconSession = Pick<Session, 'fetch' | 'resolveHost'>
 
 /**
  * Whether main may ask for an icon the page named. The browser's own limits on what a page reaches (local network
- * addresses above all) do not hold for main's requests, so a page gets only its own site or a public one. HTTPS holds a
- * name that changes its address after the check: a private server has no certificate for it.
+ * addresses above all) do not hold for main's requests, so a page gets only its own site or a public one. A name could
+ * still change its address after the check; over HTTPS that ends in a failed handshake, as a private server has no
+ * certificate for the name, so it is sent no request and the page learns nothing.
  */
 async function mayFetch(session: IconSession, url: URL, pageOrigin: string): Promise<boolean> {
   if (url.origin === pageOrigin) return true

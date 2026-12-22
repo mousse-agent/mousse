@@ -203,7 +203,10 @@ export class NativeBrowserHost {
   private readonly checking = new Map<string, 'reading' | 'refresh'>()
   /** Tabs an agent opened (through the service), which the caps count and may close. */
   private readonly agentOpened = new Set<string>()
-  /** Tabs opened by a page someone else controlled, and by those tabs in turn: not a person's browsing (`mayOpenPage`). */
+  /**
+   * Tabs opened by a page someone else controlled, and by those tabs in turn: not a person's browsing (`mayOpenPage`),
+   * until the person uses the tab through Mousse's own menu or toolbar, which no page can do.
+   */
   private readonly openedWhileHeld = new Set<string>()
   private flushQueued = false
 
@@ -631,6 +634,7 @@ export class NativeBrowserHost {
     /** For what acts where the keyboard is: a frame may have changed too. */
     const onField = (act: () => void) => onPage(() => (registry.focusedDocument(tabId) === focused ? act() : failed()))
     const openTab = (url: string, background: boolean) => run(() => {
+      this.openedWhileHeld.delete(tabId)
       const id = registry.openLink(tabId, url)
       if (id) this.popup(tabId, id, background)
     })
@@ -642,7 +646,7 @@ export class NativeBrowserHost {
       saveImage: (url) => run(() => page.downloadURL(url)),
       edit: (command) => onField(() => page[command]()),
       replaceWord: (word) => onField(() => page.replaceMisspelling(word)),
-      history: (action) => run(() => registry.go(tabId, action)),
+      history: (action) => onPage(() => registry.go(tabId, action)),
       addText: (text) => () => this.tell(owner, { kind: 'chat', threadId: owner.threadId, text }),
       addElement: onPage(async () => this.addElement(registry, tabId, owner, same, await registry.elementAt(tabId, params.x, params.y))),
       pickElement: onPage(async () => this.addElement(registry, tabId, owner, same, await registry.pick(tabId), true)),
@@ -668,14 +672,15 @@ export class NativeBrowserHost {
   }
 
   /**
-   * Answers whether the tab still shows the page it shows now and is this window's to use; asked again after every wait.
-   * Says so to the person when only the page changed.
+   * Answers whether the tab still shows the page it shows now, is this window's to use and was nobody else's meanwhile;
+   * asked again after every wait. Tells the person to try again when they may.
    */
   private samePage(registry: NativeTabs, tabId: string, owner: BrowserOwner): () => boolean {
     const page = registry.pageVersion(tabId)
+    const epoch = this.controls.get(tabId)?.epoch
     return () => {
       if (!registry.ownerOf(tabId) || this.lockedHere(tabId)) return false
-      if (registry.pageVersion(tabId) === page) return true
+      if (registry.pageVersion(tabId) === page && this.controls.get(tabId)?.epoch === epoch) return true
       this.notice(owner, 'error', PAGE_CHANGED)
       return false
     }
@@ -903,6 +908,7 @@ export class NativeBrowserHost {
   /** The window's own toolbar acts on a tab only while nobody else controls it. */
   private usable(tabId: string): void {
     if (this.lockedHere(tabId)) refuse('Take over this tab first')
+    this.openedWhileHeld.delete(tabId)
   }
 
   /**

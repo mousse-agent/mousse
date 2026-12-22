@@ -184,13 +184,20 @@ app.whenReady().then(async () => {
     assert.deepEqual(events, [changedPage])
   }
   assert.equal(pasted, 1)
+  menu = undefined
+  await pressUntil(() => press(nested, 300, 200, 'right'), () => menu?.some((item) => item.label === 'Reload'), 'the menu of the page')
+  await reload()
+  events.length = 0
+  choose('Reload')
+  await until(() => events.length, 'Reload')
+  assert.deepEqual(events, [changedPage])
 
   // A picture still being taken when the page changes, or when someone else takes the tab, goes nowhere.
   let epoch = 0
   const hold = (tabId: string, holder: 'agent' | 'idle') => host.background.control!('p1', { tabId, epoch: ++epoch, holder })
   const picture = registry.picture.bind(registry)
   for (const label of ['Add this element to chat', 'Add page screenshot to chat']) {
-    for (const [meanwhile, expected] of [[reload, [changedPage]], [async () => hold(child, 'agent'), []]] as const) {
+    for (const [meanwhile, expected] of [[reload, [changedPage]], [async () => hold(child, 'agent'), []], [async () => { hold(child, 'agent'); hold(child, 'idle') }, [changedPage]]] as const) {
       menu = undefined
       await pressUntil(() => press(nested, 10, 50, 'right'), () => menu, 'the menu before a picture')
       events.length = 0
@@ -220,6 +227,7 @@ app.whenReady().then(async () => {
   assert.equal(menu, undefined)
   const shield = main.contentView.children.map((view) => (view as { webContents?: WebContents }).webContents).find((contents) => contents && contents !== nested && contents !== main.webContents)
   assert.ok(shield)
+  events.length = 0
   await pressUntil(() => press(shield, 10, 50), () => events.length > 0, 'the blocked press')
   assert.deepEqual(events[0], { kind: 'blocked', threadId: 'one', tabId: child })
   hold(child, 'idle')
@@ -263,6 +271,14 @@ app.whenReady().then(async () => {
   host.background.control!('p1', { tabId: front, epoch: ++epoch, holder: 'person', lease })
   await popup.executeJavaScript(`window.open('${origin}/'); true`, true)
   assert.equal(pages(), AGENT_TABS_PER_THREAD + 1)
+  // Free again it is still the page's, until the person uses it through Mousse's own menu.
+  hold(front, 'idle')
+  host.select(me, 'two', front)
+  await popup.executeJavaScript(`window.open('${origin}/'); true`, true)
+  assert.equal(pages(), AGENT_TABS_PER_THREAD + 1)
+  popup.emit('context-menu', {}, { ...asked, linkURL: origin + '/next' })
+  choose('Open link in new tab')
+  await until(() => pages() === AGENT_TABS_PER_THREAD + 2, 'the link the person opened')
 
   // Closing a tab shows the one beside it.
   host.select(me, 'one', last)
