@@ -7,7 +7,7 @@
  * was down) is read again once.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { followFolder, forgetFollowedFolders } from '../../src/renderer/lib/filesChanged'
+import { followFolder, forgetFollowedFolders, searchedFolders } from '../../src/renderer/lib/filesChanged'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { qualifyId } from '../../src/shared/threadRef'
 import type { FilesChangedEvent, FollowedFolder } from '../../src/shared/types'
@@ -59,6 +59,16 @@ it('tells a view everything changed once its folder is watched, then only what t
   changed({ threadId: 't', projectId: 'p', changed: ['git'] })
   changed({ threadId: 'other', projectId: 'p', changed: ['files'] })
   expect(told).toEqual(['files+git+search', 'git'])
+})
+
+it('tells a search in a thread of another computer once, when that thread works in its project folder', async () => {
+  const [threadId, projectId] = [qualifyId('nod_0123456789abcdefghjkmnpqrs', 't'), qualifyId('nod_0123456789abcdefghjkmnpqrs', 'p')]
+  const told = vi.fn()
+  for (const folder of searchedFolders(threadId, projectId)) followFolder(folder, told)
+  await settle()
+  told.mockClear()
+  changed({ threadId, projectId, changed: ['files'] })
+  expect(told).toHaveBeenCalledOnce()
 })
 
 it('watches nothing while the window is hidden, and reads everything again when it shows', async () => {

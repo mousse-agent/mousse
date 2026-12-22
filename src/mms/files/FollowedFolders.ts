@@ -109,7 +109,9 @@ export class FollowedFolders extends EventEmitter {
     one.release?.()
   }
 
-  private tell({ followed: { threadId, projectId = undefined, root }, place }: Following, changed: FileChangeKind[]): void {
+  private tell({ followed: { threadId, projectId, root, files }, place }: Following, changed: FileChangeKind[]): void {
+    // Followed for its branch by one and for its files by another: the latter hears all that the former does.
+    if (!files && !root && [...this.folders.values()].some((other) => other.followed.files && other.followed.threadId === threadId && other.followed.projectId === projectId && other.place?.folder === place?.folder)) return
     const project = projectId ?? place?.projectId
     this.emit('changed', { ...(threadId ? { threadId } : {}), ...(project ? { projectId: project } : {}), ...(root ? { root } : {}), changed } satisfies FilesChangedEvent)
   }

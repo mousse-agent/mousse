@@ -14,6 +14,7 @@ import type { FilesChangedEvent } from '../src/shared/types'
 import { liveFileWatchers } from '../src/mms/diagnostics/liveCounts'
 import { FollowedFolders } from '../src/mms/files/FollowedFolders'
 import { FOLDER_WATCH } from '../src/mms/files/folderWatch'
+import { enterFolder } from '../src/mms/git/agentFolders'
 import { getWorkspaceIndexRegistry } from '../src/mms/files/WorkspaceIndexRegistry'
 
 let dir: string
@@ -131,6 +132,20 @@ it('keeps one set of watches for a folder however many follow it, and none once 
   await followed.follow('two', [])
   connection.abort()
   await vi.waitFor(() => expect(liveFileWatchers()).toBe(0))
+})
+
+it('says a change of a project once when one window shows its branch and another its files', async () => {
+  await followed.follow('card', [{ projectId: 'p', files: false }])
+  await followed.follow('changes', [{ projectId: 'p', files: true }])
+  let entering!: ReturnType<typeof enterFolder>
+  expect(await toldBy(() => { entering = enterFolder(repo, new AbortController().signal) })).toEqual(['p: git'])
+  const leave = await entering
+  expect(await toldBy(leave)).toEqual(['p: git'])
+  expect(await toldBy(() => git(repo, 'checkout', '-qb', 'topic'))).toEqual(['p: git'])
+  expect(await toldBy(() => git(repo, 'commit', '-q', '--allow-empty', '-m', 'two'))).toEqual(['p: git'])
+  // The one that shows the branch hears of it by itself again once the other is gone.
+  await followed.follow('changes', [])
+  expect(await toldBy(() => git(repo, 'checkout', '-q', 'main'))).toEqual(['p: git'])
 })
 
 it('leaves nothing watched when a view closes before its folder is watched', async () => {

@@ -37,10 +37,11 @@ export function followedFolder(scope: Pick<GitScope, 'projectId' | 'workspaceThr
 
 /**
  * The folders a file search answers from: the thread's own, or its project's while the thread has none. The project's
- * is only named (`files` off), so it is not watched in full for a thread with its own worktree.
+ * is only named (`files` off), so it is not watched in full for a thread with its own worktree. A thread of another
+ * computer brings all of its changes itself.
  */
 export function searchedFolders(threadId: string | null | undefined, projectId: string | null | undefined): FollowedFolder[] {
-  return [...(threadId ? [{ threadId, files: true }] : []), ...(projectId ? [{ projectId, files: !threadId }] : [])]
+  return [...(threadId ? [{ threadId, files: true }] : []), ...(projectId && !(threadId && isQualifiedId(threadId)) ? [{ projectId, files: !threadId }] : [])]
 }
 
 const ofAnotherComputer = ({ threadId, projectId }: FollowedFolder): boolean => isQualifiedId(threadId ?? projectId ?? '')
