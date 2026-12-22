@@ -18,6 +18,7 @@ import { readReleaseRecord, treeDigest, writeReleaseRecord } from '../../src/mms
 import { atomicExchange, checkBundle, cloneBundle, designatedRequirement, macAssetName, macBundleProblem, MacInstaller, swapBundle, teamIdentifier } from '../../src/mms/updates/selfInstall/macInstaller'
 import { parseSupervisor, parseTarget } from '../../src/mms/updates/selfInstall/target'
 import { carriesVersion, INSTALLED_HANDOFF, installedHandoffScript, psQuote, setupArguments, swapPortable, winArg, winPortableAssetName, winSetupAssetName } from '../../src/mms/updates/selfInstall/winInstaller'
+import { NO_INTEL_MAC_BUILD } from '../../src/shared/updates'
 import { buildSystemdUnitContent, parseExecStart, systemdWord } from '../../src/mms/startup/linuxSystemd'
 import { pointUnitAtLauncher, unitExecutable } from '../../src/mms/updates/selfInstall/linuxLayout'
 
@@ -102,6 +103,24 @@ describe('the install lock across the service, its handoff and anyone else', () 
 describe('macOS: the signed bundle', () => {
   const REQ = 'anchor apple generic and identifier "com.ryspa.mousse" and certificate leaf[subject.OU] = ABCDE12345'
   const sign = (team: string) => `Executable=/x\nIdentifier=com.ryspa.mousse\nTeamIdentifier=${team}\n`
+
+  it('an Intel Mac is told to build a release that has no Intel file from source', async () => {
+    const root = temp('mousse-intel-')
+    const sums = `${'a'.repeat(64)}  ${macAssetName('0.4.0', 'arm64')}\n`
+    const server = createServer((_req, res) => void res.end(sums))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+    try {
+      const installer = new MacInstaller({ platform: 'darwin', root, app: join(root, 'Mousse.app'), arch: 'x64' }, '0.3.0', {
+        feed: { releasesUrl: base, fileUrl: (version, name) => `${base}/${version}/${name}` },
+        lock: () => () => undefined
+      })
+      expect(await installer.prepare('0.4.0')).toEqual({ ok: false, error: 'version_unavailable', detail: NO_INTEL_MAC_BUILD })
+    } finally {
+      server.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 
   it('names the architecture zip and reads the team and requirement a bundle is signed with', () => {
     expect(macAssetName('0.1.5-nightly.20261130.195', 'arm64')).toBe('Mousse-0.1.5-nightly.20261130.195-arm64-mac.zip')

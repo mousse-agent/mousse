@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
 - Voice chat now speaks the replies in a new chat, instead of staying on Thinking.
 - When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.

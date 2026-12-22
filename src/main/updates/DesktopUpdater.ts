@@ -1,5 +1,5 @@
 import { compareVersions } from '../../shared/net/version'
-import { channelForVersion, type UpdateChannel, type UpdateState } from '../../shared/updates'
+import { channelForVersion, NO_INTEL_MAC_BUILD, type UpdateChannel, type UpdateState } from '../../shared/updates'
 import { normalizeReleaseNotes, type RawReleaseNotes } from './releaseNotes'
 import type { UpdaterRecord, UpdaterRecordStore } from './updaterRecord'
 import type { RemoteUpdateError } from '../../shared/remoteUpdates'
@@ -98,6 +98,9 @@ function isNoStableRelease(error: unknown): boolean {
 }
 
 function errorMessage(error: unknown): string {
+  // electron-updater on an Intel Mac, when the feed names only the Apple silicon files.
+  if (process.platform === 'darwin' && process.arch === 'x64' && (error as { code?: unknown } | null)?.code === 'ERR_UPDATER_NO_FILES_PROVIDED')
+    return NO_INTEL_MAC_BUILD
   const text = error instanceof Error ? error.message : String(error)
   const firstLine = text.split('\n')[0]!.trim()
   return firstLine.length > 200 ? `${firstLine.slice(0, 199)}…` : firstLine

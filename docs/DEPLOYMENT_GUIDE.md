@@ -139,8 +139,8 @@ store.
 
 `mousse-site` resolves Windows and Linux downloads server-side from the latest
 GitHub release and falls back to the repository release page. The macOS control
-still links to the repository; releases now include `Mousse-<version>-arm64.dmg`
-and `Mousse-<version>-x64.dmg`, which the site can resolve the same way.
+still links to the repository; releases include `Mousse-<version>-arm64.dmg`
+(Apple silicon only), which the site can resolve the same way.
 
 The site build is local-only while the owner instruction **do not push
 anything** remains in force. The existing Vercel deployment will update only

@@ -72,7 +72,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-          # Release files only: the per-architecture macOS feeds (mac-feed-*) are joined into mousse-mac-feed.
+          # Release files only: the build's own macOS feed (mac-feed-arm64) becomes mousse-mac-feed.
           pattern: mousse-*
           merge-multiple: true
       - name: Write checksums
