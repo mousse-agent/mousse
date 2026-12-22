@@ -1397,7 +1397,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       store: host.store,
       ...(host.journal ? { journal: host.journal } : {}),
       emit: (event) => {
-        this.events.emit('message', event)
+        // A Group turn's words go to its Group (`engineGroupTurns`), never to a window or device showing the private chat.
+        this.events.emit(this.chat.ofGroup(event.message) ? 'groupMessage' : 'message', event)
         this.tellings.read()
         this.armDue()
       },
@@ -4053,7 +4054,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       lastProgressMono: startedMono, workedMono: startedMono, needsInternet: this.needsInternet(row), steering: new Map(), steerSeq: 0, compactions: 0, regiven: 0,
       powers: powersOf(compiled.permissions), consultPowers: new Map(),
       held: effective, subagentStarts: new Map(), subagentsRead: new Set(),
-      ...(noticeClass(row) === 'botmsg' ? { botMessageSource: { botId: row.botId, threadId: payload.threadId } } : {}),
+      ...(noticeClass(row) === 'botmsg' && !inGroup ? { botMessageSource: { botId: row.botId, threadId: payload.threadId } } : {}),
       ...(hiddenChatActivity(row) ? { outOfSight: true as const } : {})
     })
     this.liveRuns.set(payload.runId, row.id)

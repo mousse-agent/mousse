@@ -53,7 +53,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         const ours = (activationId: string | undefined): boolean => !!activationId && activationId === original?.id
         let late: ReturnType<typeof setTimeout> | undefined
         const finish = () => {
-          engine.events.off('message', onMessage)
+          engine.events.off('groupMessage', onMessage)
           engine.events.off('changed', onChanged)
           clearTimeout(timer)
           clearTimeout(late)
@@ -90,7 +90,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           settle()
         }
         const timer = setTimeout(finish, deps.timeoutMs ?? ANSWER_WAIT_MS)
-        engine.events.on('message', onMessage)
+        engine.events.on('groupMessage', onMessage)
         engine.events.on('changed', onChanged)
         engine
           .receiveBotMessage({
@@ -111,7 +111,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
             else finish()
           })
           .catch((error: unknown) => {
-            engine.events.off('message', onMessage)
+            engine.events.off('groupMessage', onMessage)
             engine.events.off('changed', onChanged)
             clearTimeout(timer)
             clearTimeout(late)
