@@ -79,7 +79,7 @@ import {
 } from '../../../shared/bots/personal/escalation'
 import { findServer, installationOf, mcpAskFor, type BotMcpHost, type BotMcpServer } from '../mcp/BotMcp'
 import { canonicalGrantName } from '../../../shared/toolAliases'
-import { bringsOutside, BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_DROPPED_PERMISSIONS, BOT_IMAGE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_MCP_SERVER_SWITCH, BOT_MCP_SWITCH, BOT_SKILLS_SWITCH, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, botGrantTool, isAbsolutePath, isBotAutomationTool, isBotDefaultSwitch, manifestProblem } from '../../../shared/bots/personal/manifest'
+import { bringsOutside, BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_DROPPED_PERMISSIONS, BOT_RETIRED_APP_TOOLS, BOT_MCP_SERVER_SWITCH, BOT_MCP_SWITCH, BOT_SKILLS_SWITCH, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, botGrantTool, isAbsolutePath, isBotAutomationTool, isBotDefaultSwitch, manifestProblem } from '../../../shared/bots/personal/manifest'
 import { checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
 import type { ChargeResult, CountKind, CounterScope } from '../../../shared/harness/counters'
 import type { ReserveResult, SpendLimits, SpendRequest, SpendScope } from '../../../shared/harness/spend'
@@ -524,13 +524,13 @@ export interface BotEngineHost {
   schedulesChanged?(): void
   /**
    * Another device's limit here now, for a turn held to it (`deviceOf`): the most this computer lets it run a turn in
-   * (Settings, Devices), or null once it no longer reaches the bot (it left the account, is blocked, its bot level is
-   * Off, or the bot's Devices leave it out). Undefined, or absent: it can't be read now (Net is not running), and the
+   * (Settings, Devices), or null once it no longer reaches the bot (it left the account, is blocked, or the bot's
+   * Devices leave it out). Undefined, or absent: it can't be read now (Net is not running), and the
    * limit saved with the turn holds alone.
    */
   deviceLimit?(botId: string, node: string): PermissionMode | null | undefined
   /**
-   * Another device's bot level here now (Settings, Devices), as `BotReachPort.level` reads it. Undefined, or absent: it
+   * What another device may do with the bots here now (`botLevelOf`), as `BotReachPort.level` reads it. Undefined, or absent: it
    * can't be read now (Net is not running).
    */
   deviceLevel?(node: string): BotLevel | undefined
@@ -624,7 +624,7 @@ export interface BotEngineHost {
   modelOptions?(): Promise<BotModelOption[]>
   /** The app's model listing (`harness.llmProviders`), which Runs on narrows to `modelOptions` for the model picker. */
   modelListing?(): Promise<LlmProviderOption[]>
-  /** Runs on's Images row (#1088): the image models on offer, and a bot's pictures today (`BotImageMaker`). */
+  /** Runs on's Images row (#1088): the image models on offer (`BotImageMaker`). */
   images?: BotChatImages
   /** This computer's name, the one computer a bot runs on for now. */
   computerName?(): string
@@ -1401,7 +1401,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       store: host.store,
       ...(host.journal ? { journal: host.journal } : {}),
       emit: (event) => {
-        this.events.emit('message', event)
+        // A Group turn's words go to its Group (`engineGroupTurns`), never to a window or device showing the private chat.
+        this.events.emit(this.chat.ofGroup(event.message) ? 'groupMessage' : 'message', event)
         this.tellings.read()
         this.armDue()
       },
@@ -3988,7 +3989,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // needs a grant.
       // A run's main turn holds what its start allows (`BOT_TURN_KINDS`): reminders and background commands (detached),
       // asking, waiting and messaging other bots, each as its row says.
-      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: this.imagePick(row.botId) !== null, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId), ...(profile === 'compact' ? { promptProfile: 'compact' as const } : {}) }
+      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: true, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId), ...(profile === 'compact' ? { promptProfile: 'compact' as const } : {}) }
     })
     const compiled = compileWith(effective, grant.digest)
     if (!compiled.ok) return this.block(row, 'policy_unenforceable', compiled.error.reason ?? compiled.error.message)
@@ -4058,7 +4059,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       lastProgressMono: startedMono, workedMono: startedMono, needsInternet: this.needsInternet(row), steering: new Map(), steerSeq: 0, compactions: 0, regiven: 0,
       powers: powersOf(compiled.permissions), consultPowers: new Map(),
       held: effective, subagentStarts: new Map(), subagentsRead: new Set(),
-      ...(noticeClass(row) === 'botmsg' ? { botMessageSource: { botId: row.botId, threadId: payload.threadId } } : {}),
+      ...(noticeClass(row) === 'botmsg' && !inGroup ? { botMessageSource: { botId: row.botId, threadId: payload.threadId } } : {}),
       ...(hiddenChatActivity(row) ? { outOfSight: true as const } : {})
     })
     this.liveRuns.set(payload.runId, row.id)
@@ -4098,7 +4099,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       canAskMcp: effective.appTools.some((tool) => canonicalGrantName(tool) === 'permission_ask') && !this.defaultsOff(row.botId).mcp, scheduled: row.trigger.kind === 'schedule',
       // Guidance follows the actual local service-read authority; hand-started runs have none.
       secretFetchOffered: Boolean(authority.secretFetch),
-      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : this.withServersLine(row.botId, botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId))) }
+      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : this.withServersLine(row.botId, botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId))) }
     }, profile)
     // A leading `/` never runs a command: the trigger is text for the model.
     const input = this.promptNow(row, dispatch)
@@ -4773,7 +4774,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const off = this.switchedOff(botId)
       allowed = {
         ...botAllowedOf(narrowManifest(held, definition.main.narrow), (ids) => this.mcpServerNames(ids)),
-        ...(image ? { images: true as const } : {}),
         sandboxLine: this.sandboxLineNow(botId),
         ...(Object.keys(off).length ? { off } : {})
       }
@@ -16803,8 +16803,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * The Images row (#1088): the model `make_image` runs on, from the published definition, or null when the owner picked
-   * none (or the definition can't be read). Read at every dispatch and every call, so a change shows at the next turn.
+   * The Images row (#1088): the model `make_image` asks first, from the published definition, or null when the owner
+   * picked none (or the definition can't be read) and Mousse chooses. Read at every call.
    */
   imagePick(botId: string): (BotModelPick & { instanceId: string }) | null {
     try {
@@ -16855,6 +16855,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       lane: 'run',
       trigger: { kind: 'work', title: '', input: '', from: '', slot }
     }).pick
+  }
+
+  /** The bot the owner made last, of those still here: New bot's Devices start from its choice. */
+  lastMade(): string | undefined {
+    const bots = this.store.listRegistry().filter((entry) => !entry.deletedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    return bots.find((row) => {
+      try {
+        const entry = this.host.definitions.get(row.botId)
+        const definition = entry?.published ?? entry?.draft
+        return definition !== undefined && !isBuiltInBot(definition)
+      } catch {
+        // A bot whose definition can't be read is skipped.
+        return false
+      }
+    })?.botId
   }
 
   /**

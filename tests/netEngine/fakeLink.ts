@@ -47,6 +47,9 @@ class FakeStream implements EngineStream {
       if (!this.abandoned) this.other.deliver({ kind: 'data', bytes: copy })
     })
   }
+  done(): boolean {
+    return !this.writable && this.ended
+  }
   end(): void {
     if (!this.writable) return
     this.writable = false
@@ -141,6 +144,10 @@ class FakeConnection implements EngineConnection {
   isOpen(): boolean {
     return this.open_
   }
+  /** Its streams on `label` that still hold a place here: not ended both ways. */
+  held(label: EngineLabel): number {
+    return this.streams.filter((stream) => stream.label === label && !stream.done()).length
+  }
 }
 
 let count = 0
@@ -158,7 +165,7 @@ export function fakeLink(options: {
   /** The owner's endpoint, as the caller's outbound connection reports it; none by default. */
   ownerEndpoint?: string
   crossed?: CrossedMessage[]
-}): { outbound: EngineConnection; inbound: EngineConnection; crossed: CrossedMessage[]; cut(reason?: string): void } {
+}): { outbound: EngineConnection; inbound: EngineConnection; crossed: CrossedMessage[]; cut(reason?: string): void; held(label: EngineLabel): { caller: number; owner: number } } {
   const crossed = options.crossed ?? []
   const id = `link-${++count}`
   const outbound = new FakeConnection(id, options.ownerOnCaller, 'outbound', 'caller', crossed, undefined, options.ownerEndpoint)
@@ -173,7 +180,13 @@ export function fakeLink(options: {
   )
   outbound.other = inbound
   inbound.other = outbound
-  return { outbound, inbound, crossed, cut: (reason = 'link_lost') => outbound.close(reason) }
+  return {
+    outbound,
+    inbound,
+    crossed,
+    cut: (reason = 'link_lost') => outbound.close(reason),
+    held: (label) => ({ caller: outbound.held(label), owner: inbound.held(label) })
+  }
 }
 
 /**

@@ -1094,14 +1094,20 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // ends the caller's own Full control there, `confirmed`. The owner decides who may (`DevicesHost`): Full control to
   // change, any other row to view. Never an agent's (not in `ROUTED_AGENT_METHODS`).
   'devices.read': read('computer', [], KEYS),
-  'devices.policy': write('computer', ['device', 'change', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
-    required: ['device', 'change', 'revision']
+  'devices.policy': write('computer', ['device', 'change', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
+    required: ['device', 'change', 'revision'],
+    version: 2,
+    since: { running: 2 }
   }),
-  'devices.block': write('computer', ['device', 'blocked', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
-    required: ['device', 'blocked', 'revision']
+  'devices.block': write('computer', ['device', 'blocked', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
+    required: ['device', 'blocked', 'revision'],
+    version: 2,
+    since: { running: 2 }
   }),
-  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
-    required: ['device', 'revision']
+  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'running', 'clientRequestId'], KEYS, {
+    required: ['device', 'revision'],
+    version: 2,
+    since: { running: 2 }
   }),
   'devices.workOnThreads': write('computer', ['enabled', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
     required: ['enabled', 'revision']
@@ -1540,6 +1546,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'gui.devtoolsRespond'
     ],
     reason: 'They describe or control the daemon a window is connected to, not a thread.'
+  },
+  {
+    methods: ['files.follow'],
+    reason: 'A window tells its own daemon which local folders it shows. A thread of another computer brings its changes on its stream.'
   },
   {
     methods: ['threads.focus'],

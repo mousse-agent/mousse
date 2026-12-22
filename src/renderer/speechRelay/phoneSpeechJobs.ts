@@ -79,6 +79,7 @@ export interface PhoneSpeechDeps {
       signal: AbortSignal
       voice: string | undefined
       speed: number
+      listContinues: boolean
       onClip: (samples: Float32Array, sampleRate: number) => void | Promise<void>
     }
   ): Promise<void>
@@ -472,7 +473,8 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   if (io.signal.aborted) return cancelled()
   const asked = String(job.params.text ?? '')
   const rawText = withoutChatOnly(asked)
-  const text = markdownToSpeechText(rawText, { capabilities: speechCapabilitiesFor(selection) })
+  // The phone sends a reply sentence by sentence, so "2. Close it." comes without the item before it.
+  const text = markdownToSpeechText(rawText, { capabilities: speechCapabilitiesFor(selection), listContinues: true })
   if (!text) {
     // A piece of a reply with no words to say (`chat-only` text, what is left where a block was, a rule, an emoji): a
     // refusal would end the voice of the phone's whole reply.
@@ -499,6 +501,7 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
         signal: stop.signal,
         voice,
         speed,
+        listContinues: true,
         onClip: (samples, sampleRate) => send(encodeWav(samples, sampleRate), 'audio/wav', 1)
       })
     } else {

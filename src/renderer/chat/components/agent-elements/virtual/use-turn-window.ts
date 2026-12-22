@@ -28,6 +28,8 @@ export type TurnWindowOptions = {
   /** A fresh array each render; the layout is rebuilt only when it differs element-wise. */
   keys: readonly string[];
   estimate: (key: string, index: number) => number;
+  /** Whether the row sits tight against the next one (`JOINED_ROW_GAP`). */
+  joined?: (index: number) => boolean;
   enabled: boolean;
   modeRef: { readonly current: FollowMode };
   /** Called before every programmatic `scrollTop` write. */
@@ -144,7 +146,7 @@ function initialWindow(options: TurnWindowOptions): WindowState {
   }
   // Before any measurement: the last rows mount first when the thread opens at
   // the bottom, the rows around a reading position when it opens there.
-  const layout = buildLayout(options.keys, new Map(), options.estimate);
+  const layout = buildLayout(options.keys, new Map(), options.estimate, ROW_GAP, options.joined);
   const at = options.openAt ? options.keys.indexOf(options.openAt.key) : -1;
   const top =
     at >= 0
@@ -223,7 +225,7 @@ function createEngine(
   };
 
   const rebuildLayout = () => {
-    layout = buildLayout(getOptions().keys, measured, estimateFor, rowGap());
+    layout = buildLayout(getOptions().keys, measured, estimateFor, rowGap(), getOptions().joined);
     keyIndex = new Map(layout.keys.map((key, index) => [key, index]));
   };
 

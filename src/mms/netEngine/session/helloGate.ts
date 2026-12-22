@@ -126,6 +126,8 @@ export class HelloGate {
   message(channel: Channel, role: string | undefined, message: EngineMessage, refuse: (error: unknown) => void): void {
     const h = message.header
     if (this.state === 'closed') return refuse(new NetError('forbidden'))
+    // The caller ends the hello's stream once it is answered: this side ends too, which frees its control place.
+    if (h.t === 'hello') channel.onEnd(() => channel.end())
     if (h.t === 'hello' && this.state !== 'open') {
       // One hello at a time before the gate opens; one whose channel was reset is replaced.
       if (this.handshake && this.handshake !== channel) return refuse(new NetError('forbidden'))

@@ -721,3 +721,41 @@ export interface ExtensionsChangedEventData {
   extensionIds: string[]
   reason: 'installed' | 'updated' | 'enabled' | 'disabled' | 'uninstalled' | 'revoked' | 'rolled-back' | 'connections' | 'registries' | 'catalog' | 'settings' | 'reconnected'
 }
+
+/** `extensions.panel.listSessions`: the open panels of one owner, or every open panel. */
+export interface ExtensionPanelListRequest {
+  ownerKind?: ExtensionPanelOwnerKind
+  ownerId?: string
+}
+
+export interface ExtensionPanelListResponse {
+  sessions: ExtensionPanelSessionSnapshot[]
+}
+
+/** `extensions.panel.open`. */
+export interface ExtensionPanelOpenRequest {
+  extensionId: string
+  panelId: string
+  ownerKind: ExtensionPanelOwnerKind
+  ownerId: string
+  /** Bring it to the front (default true); false attaches quietly. */
+  focus?: boolean
+  payload?: unknown
+}
+
+/** `shown` when a window was there to take it; otherwise `pending`. */
+export interface ExtensionPanelOpenResponse {
+  sessionKey: string
+  shown: boolean
+  pending: boolean
+}
+
+/** `extensions.panel.close`. */
+export interface ExtensionPanelCloseRequest {
+  sessionKey: string
+}
+
+export interface ExtensionPanelCloseResponse {
+  sessionKey: string
+  closed: boolean
+}

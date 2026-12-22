@@ -54,16 +54,16 @@ function renderSettings(workspace: ComposerWorkspace, device?: ComposerDevicePro
 }
 
 function renderPicker(workspace: ComposerWorkspace, projects: Project[] = [project]) {
-  const onChange = vi.fn()
+  const onPick = vi.fn()
   act(() => root.render(createElement(ComposerProjectPicker, {
     projects,
     workspace,
     disabled: false,
-    onChange,
+    onPick,
     onOpenProject: async () => {},
     onError: () => {}
   })))
-  return { onChange }
+  return { onPick }
 }
 
 const workspaceButton = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Where to work"]')
@@ -132,7 +132,7 @@ describe('Add project on another computer', () => {
       workspace: { node: 'n-mini' as NodeId, worktreeEnabled: false },
       disabled: false,
       device,
-      onChange: vi.fn(),
+      onPick: vi.fn(),
       onOpenProject: async () => {},
       onError: () => {}
     })))
@@ -166,7 +166,7 @@ describe('Add project on another computer', () => {
       workspace: { node: 'n-mini' as NodeId, worktreeEnabled: false },
       disabled: false,
       device,
-      onChange: vi.fn(),
+      onPick: vi.fn(),
       onOpenProject: async () => {},
       onError: () => {}
     })))

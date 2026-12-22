@@ -1,5 +1,5 @@
 import type { BotModelPick, BotModelSlotKey } from '../../../shared/bots/personal/definition'
-import type { BotComputerChoice, BotImageUsage, BotRunsOnChoices, BotShownRows } from '../../../shared/bots/personal/methods'
+import type { BotComputerChoice, BotRunsOnChoices, BotShownRows } from '../../../shared/bots/personal/methods'
 import { isPinned } from '../../../shared/bots/personal/modelSlots'
 import { modelLabel } from '../../../shared/modelChoice'
 import { shortModelName } from '../../../shared/modelNames'
@@ -87,17 +87,16 @@ export const SAME_AS_TALK = 'Same as Talk'
 
 /** The Images row's control while no entry of the owner's can make pictures (its tooltip says what to add). */
 export const NO_IMAGE_MODELS = 'None available'
-/** The Images row with no pick: the bot makes no pictures. */
-export const NO_IMAGES = 'None'
+/** The Images row with no pick: Mousse chooses an account that can make pictures. */
+export const AUTOMATIC_IMAGES = 'Automatic'
 
-/** The Images row's tooltip: the model on its entry and today's pictures, why it can't be used, or what a pick does. */
-export function imageRowTitle(providers: readonly LlmProviderOption[], pick: BotModelPick | null, missing?: string, usage?: BotImageUsage): string {
+/** The Images row's tooltip: the model on its entry, why it can't be used, or what Automatic does. */
+export function imageRowTitle(providers: readonly LlmProviderOption[], pick: BotModelPick | null, missing?: string): string {
   const listing = offeredListing(providers, pick)
-  const today = usage ? ` · ${usage.today} of ${usage.perDay} today` : ''
-  if (listing && pick) return `${shortModelName(modelLabel(resolveModelChoice({ instanceId: pick.instanceId, provider: listing.id, model: pick.model }, providers), { effort: false }))} on ${listing.label}${today}`
-  if (isPinned(pick)) return 'Not available now. Pick another model, or None.'
+  if (listing && pick) return `${shortModelName(modelLabel(resolveModelChoice({ instanceId: pick.instanceId, provider: listing.id, model: pick.model }, providers), { effort: false }))} on ${listing.label}`
+  if (isPinned(pick)) return 'Not available now, so Mousse uses another account that can make pictures.'
   if (missing) return missing
-  return `Pick a model to let it make pictures when you ask${usage ? `, up to ${usage.perDay} a day` : ''}`
+  return "Its own account when that can make pictures, else another of yours"
 }
 
 /** The Images row (#1088): absent from an older service, which has no image tool. */
@@ -107,8 +106,7 @@ export interface BotImageRow {
   pick: BotModelPick | null
   /** What to add while `providers` is empty (the tooltip). */
   missing?: string
-  usage?: BotImageUsage
-  /** A model, or null for None. */
+  /** A model, or null for Automatic. */
   onPick: (pick: (BotModelPick & { instanceId: string }) | null) => void
 }
 
@@ -176,14 +174,14 @@ export function BotModelRows({ name, providers, unavailableProviders, slots, nam
 }
 
 /**
- * The Images row (#1088): the same label and model picker as the other rows, fed the entries' image models, with None
- * in the menu's footer. While no entry can make pictures, the control says so and its tooltip says what to add.
+ * The Images row (#1088): the same label and model picker as the other rows, fed the entries' image models, with
+ * Automatic in the menu's footer. While no entry can make pictures, the control says so and its tooltip says what to add.
  */
 function ImageRow({ name, image, disabled, offeredBy }: { name: string; image: BotImageRow; disabled?: boolean; offeredBy?: string }) {
   const listing = offeredListing(image.providers, image.pick)
   const shown = listing && image.pick ? image.pick : null
   const none = image.providers.length === 0
-  // A pick whose entry offers nothing now can still be set to None: the menu opens on its entry, empty, with None.
+  // A pick whose entry offers nothing now can still be set to Automatic: the menu opens on its entry, empty.
   const providers = none && isPinned(image.pick) ? [{ id: image.pick.instanceId.split(':').at(-1) ?? image.pick.instanceId, instanceId: image.pick.instanceId, label: '', models: [] }] : image.providers
   return <div className="bot-model-row" data-testid="bot-model-row-image">
     <span className="bot-model-row-label" title="Pictures it makes when you ask">Images</span>
@@ -193,12 +191,12 @@ function ImageRow({ name, image, disabled, offeredBy }: { name: string; image: B
       providerId={listing?.id ?? ''}
       instanceId={shown?.instanceId}
       modelId={shown?.model ?? ''}
-      placeholder={isPinned(image.pick) && !listing ? `${shortModelName(image.pick.model)} · not available` : none ? NO_IMAGE_MODELS : NO_IMAGES}
-      title={imageRowTitle(image.providers, image.pick, image.missing, image.usage)}
+      placeholder={isPinned(image.pick) && !listing ? `${shortModelName(image.pick.model)} · not available` : none ? NO_IMAGE_MODELS : AUTOMATIC_IMAGES}
+      title={imageRowTitle(image.providers, image.pick, image.missing)}
       entry={severalEntries(image.providers) && listing ? listing.label : undefined}
       disabled={disabled}
       {...(offeredBy ? { offeredBy } : {})}
-      clear={{ label: NO_IMAGES, title: 'It makes no pictures', onClear: () => image.onPick(null) }}
+      clear={{ label: AUTOMATIC_IMAGES, active: !image.pick, onClear: () => image.onPick(null) }}
       onSelect={(_providerId, choice, instanceId) => {
         if (instanceId) image.onPick({ instanceId, model: choice.model })
       }}

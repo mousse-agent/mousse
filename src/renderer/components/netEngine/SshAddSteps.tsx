@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { ChoiceRow } from './pairingParts'
 
@@ -34,9 +34,9 @@ const NEW = ''
  * the profile on the other computer (every one is listed, or a new one), then Connect. One way: this computer uses
  * the other one.
  */
-export function SshAddSteps({ onDone }: { onDone: () => void }) {
+export function SshAddSteps({ start = '', onDone }: { /** The login typed already: it is looked up at once. */ start?: string; onDone: () => void }) {
   const [step, setStep] = useState<Step>({ kind: 'target' })
-  const [target, setTarget] = useState('')
+  const [target, setTarget] = useState(start)
   const [choice, setChoice] = useState<string>()
   const [label, setLabel] = useState('')
   const { busy, error, call } = useDaemonCall()
@@ -53,8 +53,7 @@ export function SshAddSteps({ onDone }: { onDone: () => void }) {
     setStep({ kind: 'profile', resolved, list: answer.value })
   }
 
-  const resolve = async (event: FormEvent) => {
-    event.preventDefault()
+  const resolve = async () => {
     const answer = await call<Resolved>('netEngine.ssh.resolve', { target: target.trim() })
     if (!answer) return
     const resolved = answer.value
@@ -62,6 +61,14 @@ export function SshAddSteps({ onDone }: { onDone: () => void }) {
     const probe = await call<Probe>('netEngine.ssh.probe', { routeId: resolved.routeId, host: host(resolved) })
     if (probe) setStep({ kind: 'key', resolved, probe: probe.value })
   }
+
+  const starting = useRef(!!start)
+  useEffect(() => {
+    if (!starting.current) return
+    starting.current = false
+    void resolve()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const trust = async (resolved: Resolved, probe: Probe) => {
     const done = await call('netEngine.ssh.trust', {
@@ -90,7 +97,13 @@ export function SshAddSteps({ onDone }: { onDone: () => void }) {
     <div className="engine-ssh" data-step={step.kind}>
       {step.kind === 'target' && (
         <>
-          <form className="engine-paste" onSubmit={(event) => void resolve(event)}>
+          <form
+            className="engine-paste"
+            onSubmit={(event: FormEvent) => {
+              event.preventDefault()
+              void resolve()
+            }}
+          >
             <input
               className="settings-input"
               value={target}

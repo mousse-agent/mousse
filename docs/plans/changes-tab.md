@@ -148,7 +148,7 @@ type ChangesResult = {
   - An entry that fails that test (an agent or terminal commit, Undo, Redo or pull touching the file, or an edit that undid a chosen hunk) is never applied as stored. The path is `indexDiverged` (whole-file only, listed even when the working tree equals HEAD). An excluded entry takes the current HEAD's version; a chosen-content entry makes a chosen commit fail with `stale` until the person chooses the file again.
   - The commit index is built fresh at commit time: `read-tree <current HEAD>`, then the working tree for changed paths outside the overlay (excluding `.mousse/**`, as commit-all does), then the valid overlay entries. A commit therefore never reverses a newer commit.
   - `token` = hash of (HEAD oid, overlay revision). It changes when HEAD moves or the overlay is written.
-- A `git.selectionChanged { threadId? | projectId? }` event tells other views to re-read. It is declared with the other daemon events and forwarded over Bridge like `actions.updated`, which only carries thread events: a project folder's selection change reaches another computer only when it re-reads.
+- A `files.changed` event with `git` tells other views to re-read, as for any other change in the folder. It reaches another computer on its thread's stream; a project folder's selection change reaches one only when it re-reads.
 
 ### Include and exclude: `git.include`
 
@@ -214,7 +214,7 @@ New field `selection?: { mode: 'all' } | { mode: 'chosen'; token: string }`.
 
 ## Delivery
 
-- **A1:** `git.changes`, `git.include`, the project marker and thread overlay, `git.commit` and `git.suggestCommitMessage` selection fields (both routed rows bumped), `git.undoLastCommit`, `git.selectionChanged`.
+- **A1:** `git.changes`, `git.include`, the project marker and thread overlay, `git.commit` and `git.suggestCommitMessage` selection fields (both routed rows bumped), `git.undoLastCommit`.
 - **A2:** `git.revert`, `git.restoreReverted`, `git.revertedList`, the new kept-copy operation.
 - Tests for A1 and A2: project folder and thread worktree; restart with a held selection; choose a hunk, an agent commits another file, then a chosen commit does not reverse it; choose a hunk, an agent commits the same file, then a chosen commit returns `stale`; a terminal `git add -p` reads as `chosen` and the first include does not run `add -A`; a chosen commit after a terminal `git add -A` returns `stale`; after a chosen commit in a project folder the rest reads `Commit all`; a revert while the marker is set keeps it `chosen`; an older client committing without the field; an index-diverged project file; untracked files; renames; submodule and mode-only changes; duplicate hunks; autocrlf on Windows with a CRLF file and `.gitattributes eol=crlf`; an LFS/filter file falling back to whole-file; a hook refusing a selection commit (selection and real index unchanged); a hook reformatting during a selection commit; Bridge containment through a junction for revert; `thread_busy`; restore after later edits (`changed`), after chat Undo (idempotent) and after expiry; `suggestCommitMessage` with a selection; the `gitAccessTable` and routed-version tests.
 - Each daemon PR is reviewed by the council before and after coding.

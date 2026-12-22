@@ -102,6 +102,39 @@ describe('a thread of another computer whose stream was lost', () => {
     await vi.advanceTimersByTimeAsync(2_000)
     expect(f.attached.state()[0]).toMatchObject({ attached: true })
   })
+
+  it('goes on when its computer lets this one in again before the old refusal has arrived, and asks once, not for ever', async () => {
+    vi.useFakeTimers({ now: T0 })
+    const f = fake()
+    await f.focus()
+    f.deliver([message('m1', T0)], 517)
+    // Off and on again there: "on" is heard first, the old stream's refusal after it.
+    await f.attached.nodeOnline(NODE)
+    expect(f.hub.attach.mock.calls.length).toBe(1)
+    f.attaches[0].error('forbidden')
+    expect(f.freshness().at(-1)).toMatchObject({ cached: true, refreshing: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(f.hub.attach.mock.calls.length).toBe(2)
+    f.deliver([message('m1', T0), message('m2', T0 + 1_000)], 600)
+    expect(f.freshness().at(-1)).toEqual({ threadId: `${NODE}:t1`, cached: false })
+
+    // Off, and it stays off: nothing asks again until the computer says so.
+    f.attaches[1].error('forbidden')
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(f.hub.attach.mock.calls.length).toBe(2)
+    expect(f.freshness().at(-1)).toMatchObject({ cached: true, refreshing: false })
+    // The same while a stream is still being opened: refused before "on", heard after it.
+    let refuse!: (error: Error) => void
+    f.hub.attach.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject }) as never)
+    const online = f.attached.nodeOnline(NODE)
+    await vi.advanceTimersByTimeAsync(0)
+    await f.attached.nodeOnline(NODE)
+    refuse(new NetError('forbidden', 'blocked'))
+    await online
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(f.hub.attach.mock.calls.length).toBe(4)
+    expect(f.attached.state()[0]).toMatchObject({ attached: true })
+  })
 })
 
 describe('a thread of another computer whose stream looks attached but is no longer fed', () => {
@@ -155,6 +188,42 @@ describe('the subagent list of a thread of another computer', () => {
     f.deliver([message('m1', T0)], 9)
     expect(notes()).toHaveLength(2)
     expect(notes().at(-1)).toMatchObject({ threadId: `${NODE}:t1`, data: { parentThreadId: `${NODE}:t1` } })
+  })
+})
+
+describe('what changed in the folder of a thread of another computer', () => {
+  const everything = ['folder', 'files', 'git', 'search']
+  const told = (f: ReturnType<typeof fake>) =>
+    f.events.filter((event) => event.type === 'files.changed').map((event) => event.data)
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is not read again by the window that opens it, only once its stream was lost, or replaced', async () => {
+    vi.useFakeTimers({ now: T0 })
+    const f = fake()
+    await f.focus()
+    f.deliver([message('m1', T0)], 1)
+    // The window has just read it all, and its computer says once itself that it watches the folder.
+    expect(told(f)).toEqual([])
+    f.attaches[0].error('internal')
+    await vi.advanceTimersByTimeAsync(2_000)
+    f.deliver([message('m1', T0)], 9)
+    expect(told(f)).toEqual([{ threadId: `${NODE}:t1`, changed: everything }])
+    // The link was lost for a moment: the same stream catches up again.
+    f.deliver([message('m1', T0)], 12)
+    expect(told(f)).toHaveLength(2)
+  })
+
+  it('is read again when the stream could not be opened at first: where the thread works could not be read either', async () => {
+    vi.useFakeTimers({ now: T0 })
+    const f = fake()
+    f.answers.push(new NetError('internal'))
+    await f.focus().catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(2_000)
+    f.deliver([message('m1', T0)], 1)
+    expect(told(f)).toEqual([{ threadId: `${NODE}:t1`, changed: everything }])
   })
 })
 

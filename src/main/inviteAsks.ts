@@ -1,6 +1,6 @@
 /**
  * Devices asking in on an open invitation (Settings → Devices → Active invites). Main decides, for every window at
- * once, which asks get a notification: each request once per profile, and none while a Let a device in dialog in any
+ * once, which asks get a notification: each request once per profile, and none while Add a device in any
  * window shows its invitation (the request is answered there). When the last dialog showing one closes with its
  * request still waiting, it is notified then. A click opens that profile's Active invites at that request.
  */

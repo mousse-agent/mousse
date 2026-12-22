@@ -88,18 +88,16 @@ export interface BotRunsOnChoices {
   /** The service takes `sandbox` on `bots.create` (New bot's Sandbox step). Absent from an older service, which refuses the key. */
   sandboxOnCreate?: true
   /**
-   * The owner's other devices (phones too), for New bot's Devices step, which shows only when there is at least one: a
-   * new bot reaches this computer alone plus the ones ticked there. Absent when there are none, from `bots.model.get`,
+   * The owner's last new bot is on every device: New bot's "All my devices" starts on. Absent otherwise, and from
+   * `bots.model.get`.
+   */
+  lastEveryDevice?: true
+  /**
+   * The owner's other devices (phones too), for New bot's Devices step: a new bot reaches this computer alone plus the
+   * ones ticked there, or every device. Absent when there are none, from `bots.model.get`,
    * and from an older service.
    */
   devices?: BotDeviceChoice[]
-}
-
-/** The pictures a bot made today against its caps (#1088), for the Images row's tooltip. */
-export interface BotImageUsage {
-  today: number
-  perDay: number
-  perTurn: number
 }
 
 /** A bot's rows as Runs on shows them: each a pick on an entry, or null (Talk: Pick a model; Work: Same as Talk). */
@@ -376,9 +374,9 @@ export interface BotsPersonalV2Api {
    * `model`: the Talk row's model by name, or null, for an app from before rows. Model names appear here and on the
    * pickers that use them only. `computers` are this one and the person's other computers; a bot runs on the computer
    * that holds it, so the others carry `unavailable` (why they cannot be picked) and `offline`.
-   * `image` is the Images row (#1088), a pick or null, and `images` today's pictures against the caps.
+   * `image` is the Images row (#1088), a pick, or null while Mousse chooses.
    */
-  'bots.model.get': { params: { botId: string }; result: { slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; images?: BotImageUsage; custom?: BotCustomSlot[] } & BotRunsOnChoices }
+  'bots.model.get': { params: { botId: string }; result: { slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; custom?: BotCustomSlot[] } & BotRunsOnChoices }
   /**
    * What New bot's Runs on offers before the bot exists (#673): the same choices as `bots.model.get`, and `last`, the
    * rows of the owner's newest bot with picks, which a new bot starts from (null where it had none). `node` (a window

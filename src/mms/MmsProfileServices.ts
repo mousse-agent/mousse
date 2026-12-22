@@ -14,7 +14,6 @@ import { BugReportService } from './bugReports/BugReportService'
 import { WebPictures } from './webPictures/WebPictures'
 import { gitHubRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
-import { onAgentFolders } from './git/agentFolders'
 import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
@@ -60,7 +59,7 @@ import { spawnCodexAppServer } from './harness/vendors/codex/CodexAppServerClien
 import { createCodexProviderService, findCodexBinary, type CodexProviderService } from './harness/vendors/codex/CodexProviderService'
 import { ANTIGRAVITY_INSTANCE_ID, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID, piProviderIdOf } from '../shared/providerInstances'
 import type { CliProviderConfigPatch } from '../shared/providerAuth'
-import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
+import type { ChatMessage, FilesChangedEvent, FollowedFolder, GitThreadHead, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
 import type { ThreadData } from '../shared/types'
@@ -191,7 +190,6 @@ import type { EditorAsksPort } from './protocol/editorAsksPort'
 import type { BotReachPort } from './protocol/botReachPort'
 import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
-import { PhoneBotOffers } from './bots/definitions/PhoneBotOffers'
 import { BotOfferAccessStore } from './bots/definitions/BotOfferAccessStore'
 import { ensureBuiltInBots, renameOldDefaultBot } from './bots/builtIn'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
@@ -240,7 +238,9 @@ import { systemClock } from './net/clock'
 import { CLAUDE_USAGE_ID, usageStore } from './usage/UsageStore'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
 import { logInfo } from './log/diag'
-import { onThreadBranchChanged } from './workspace/threadHeads'
+import { threadPlacement } from './workspace/threadPlacement'
+import { onThreadBranchChanged, threadHead } from './workspace/threadHeads'
+import { FollowedFolders, type FollowedPlace } from './files/FollowedFolders'
 import { schedulePlaceSweep } from './harness/oneShot/sweep'
 import { ANTIGRAVITY_LEFTOVER_RULES } from './harness/acp/presets/antigravity/oneShotGuards'
 import { botDigestOneShot, botNameOneShot } from './bots/botOneShots'
@@ -531,23 +531,25 @@ export class MmsProfileServices {
     return this.agentBrowserInstance
   }
 
-  /**
-   * Puts a phone on every bot here (each bot's About → Devices), or takes it off all of them, in one write: the answer
-   * to a paired phone's bot access question, and a phone of the account given bot access (`offerBotsToPhones`).
-   */
-  setPhoneBotAccess(node: string, enabled: boolean): void {
-    const bots = this.personalBots
-    if (!bots) throw new Error('Bots are unavailable on this computer.')
-    const ids = bots.botIds()
-    this.botDeviceAccess.setPhoneAccess(ids, node, enabled)
-    // The lists are written: telling each bot is best effort, so a caller never takes the write as not done.
-    for (const id of ids) {
-      try {
-        bots.reachChanged(id)
-      } catch (error) {
-        console.warn('a bot could not hear its devices changed', { botId: id, error: error instanceof Error ? error.message : String(error) })
-      }
+  /** The branch and folder a thread works in, from Mousse's record and Git's files (`git.heads`). */
+  threadHead(threadId: string, fresh = false): Promise<GitThreadHead> {
+    return threadHead(this.getProfileHomeDir(), async () => {
+      const known = await this.threads.peekThreadLocation(threadId)
+      return known && { directory: known.directory, placement: known.thread ? threadPlacement(known.thread) : undefined }
+    }, fresh)
+  }
+
+  /** The folder behind a followed thread, project or browsed folder; none while a thread's worktree is not on disk. */
+  private async placeOf({ threadId, projectId, root }: FollowedFolder): Promise<FollowedPlace | undefined> {
+    if (root) return { folder: root }
+    const inProject = (id: string | undefined) => {
+      const project = id ? this.projects.getProject(id) : undefined
+      return project && { folder: project.path, projectId: project.id }
     }
+    if (!threadId) return inProject(projectId)
+    const head = await this.threadHead(threadId)
+    if ('project' in head || ('own' in head && head.lifecycle === 'unprovisioned')) return inProject(this.threads.getThread(threadId)?.projectId)
+    return 'own' in head && head.folder ? { folder: head.folder } : undefined
   }
 
   /**
@@ -613,6 +615,8 @@ export class MmsProfileServices {
   readonly lineEditStats: LineEditStatsStore
   /** Phase 4 multi-tenant thread runtimes (agents/tasks/PTY ownership). */
   readonly threadRuntimes: ThreadRuntimeManager
+  /** The folders windows and other computers show, and the one event that says one changed (`files.changed`). */
+  readonly followedFolders: FollowedFolders
   /** Profile Run Engine (`<profileHome>/run/run.db`); Phase 1 dual-writes beside the orchestrator. */
   readonly runEngine: RunEngine
   /** Personal bots (PR 6 §4). */
@@ -645,8 +649,6 @@ export class MmsProfileServices {
   readonly usageLimits = new UsageLimitTracker()
   /** Which devices reach each bot (About → Devices), in `<profile>/bots/device-access.json`. */
   readonly botDeviceAccess: BotDeviceAccessStore
-  /** The phones already put on every bot once (`offerBotsToPhones`). */
-  readonly phoneBotOffers: PhoneBotOffers
   /** Which bots here take offered messages (issue #2490); Make private closes a bot. */
   readonly botOfferAccess: BotOfferAccessStore
   /** Pin, hide, mute and marked unread on every bot this computer lists, in `<profile>/bots/bot-marks.json`. */
@@ -1011,9 +1013,8 @@ export class MmsProfileServices {
       chipContext: (ctx) => ({ filesFolder: botFilesFolder(homeDir, ctx.botId), home: homedir() })
     })
     let botMemory: BotMemoryStore | undefined
-    // A bot's pictures (#1088): on the Images row's model, through Mousse's own provider code, saved in its files folder.
+    // A bot's pictures (#1088): on an account that can make them, through Mousse's own provider code, saved in its files folder.
     const botImages = new BotImageMaker({
-      dir: join(homeDir, 'bots'),
       filesFolder: (botId) => botFilesFolder(homeDir, botId),
       pick: (botId) => this.personalBots?.imagePick(botId) ?? null,
       snapshots: () => harness.instances.snapshots({ kind: 'device' }),
@@ -1023,9 +1024,8 @@ export class MmsProfileServices {
     })
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'), undefined, {
       key: (node) => this.netEngine?.deviceKey(node as NodeId) ?? node,
-      active: (key) => this.netEngine?.activeDeviceNode(key)
+      pairings: (key) => this.netEngine?.devicePairings(key) ?? []
     })
-    this.phoneBotOffers = new PhoneBotOffers(join(homeDir, 'bots'))
     this.botOfferAccess = new BotOfferAccessStore(join(homeDir, 'bots'))
     // Read on first use (the Bots list asks once it shows), never here.
     this.botMarks = new BotMarksStore(join(homeDir, 'bots'))
@@ -1210,7 +1210,7 @@ export class MmsProfileServices {
       // shown in the app's model picker from its own listing.
       modelOptions: () => botModels.pickable(),
       modelListing: () => harness.llmProviders({ kind: 'device' }),
-      images: { options: () => botImages.options(), usage: (botId) => botImages.usage(botId) },
+      images: { options: () => botImages.options() },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.
       computerName: () => computerNameIfKnown() || hostname(),
@@ -1574,12 +1574,14 @@ export class MmsProfileServices {
       unseenDone: new UnseenDoneStore(homeDir),
       liveWork: new LiveWorkMarks(homeDir)
     })
-    // Mousse made a thread's worktree or renamed its branch: windows read that card's branch again (`git.heads`).
+    this.followedFolders = new FollowedFolders((followed) => this.placeOf(followed))
+    this.followedFolders.on('changed', (event: FilesChangedEvent) =>
+      this.events.emit({ channel: 'protocol:event', data: { type: 'files.changed', data: event, ...(event.threadId ? { threadId: event.threadId } : {}) } }))
+    this.platform.onDispose(() => this.followedFolders.dispose())
+    // Mousse made a thread's worktree or renamed its branch.
     this.platform.onDispose(onThreadBranchChanged((threadId) => {
-      if (this.threads.getThread(threadId)) this.events.emit({ channel: 'protocol:event', data: { type: 'git.headsChanged', data: { threadIds: [threadId] } } })
+      if (this.threads.getThread(threadId)) this.followedFolders.announce({ threadId, changed: ['folder', 'files', 'git'] })
     }))
-    // An agent, of any profile, entered or left a folder: windows read the status of the folders they show again.
-    this.platform.onDispose(onAgentFolders(() => this.events.emit({ channel: 'protocol:event', data: { type: 'git.selectionChanged', data: {} } })))
     // Minimum MMS-owned persistence so headless turns survive without the GUI.
     // Load-merges agents/tasks/mousse sessions; never writes messageQueue (queue API only).
     this.orchestrator.setPersistCallback((threadId) => {
@@ -1629,15 +1631,22 @@ export class MmsProfileServices {
     if (runs) {
       this.scheduled.setRunLedger(runs)
       let pending: NodeJS.Timeout | null = null
-      // The page and the project dots read again; a burst of changes is one event.
-      runs.onChange(() => {
+      // The page and the project dots read again; a burst of changes is one event. The list can't be read while another
+      // process holds it, and nothing catches what a timer throws: it is sent a little later then.
+      const sendList = (ms: number): void => {
         if (pending) return
         pending = setTimeout(() => {
           pending = null
-          this.events.emit({ channel: 'scheduled:updated', data: this.scheduled.listJobs() })
-        }, 200)
+          try {
+            this.events.emit({ channel: 'scheduled:updated', data: this.scheduled.listJobs() })
+          } catch (error) {
+            console.warn('the automations list could not be sent; it is tried again', { error: error instanceof Error ? error.message : String(error) })
+            if (!this.stopped) sendList(5_000)
+          }
+        }, ms)
         pending.unref?.()
-      })
+      }
+      runs.onChange(() => sendList(200))
       // A deleted automation's Tuning notes and meta go; its runs and their threads stay in the inbox.
       this.scheduled.on('jobRemoved', (jobId: string) => {
         try { runs.forgetAutomation(jobId) } catch { /* the notes stay; nothing reads them */ }
@@ -1906,7 +1915,6 @@ export class MmsProfileServices {
       loginStart: loginStartQuestion(shared.installationHome),
       net: this.net,
       bridge: () => this.bridgeService,
-      setPhoneBotAccess: (node, enabled) => this.setPhoneBotAccess(node, enabled),
       botDeviceAccess: this.botDeviceAccess,
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {

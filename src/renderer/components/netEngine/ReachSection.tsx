@@ -268,7 +268,7 @@ function RouteRows({
           )
         }
         control={
-          // A code-free link over the tunnel: Let a device in on its Link.
+          // A code-free link over the tunnel: Add a device with its link.
           tunnelNow && (
             <button
               type="button"

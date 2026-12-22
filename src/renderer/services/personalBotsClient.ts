@@ -122,7 +122,7 @@ export interface PersonalBotsClient {
    * model. Only a service that sent `slots` has it.
    */
   setSlots(botId: string, slots: Partial<BotModelSlots>): Promise<BotSummary>
-  /** The Images row (#1088): a model to make pictures with, or null for none. Only a service that sent `imageProviders` has it. */
+  /** The Images row (#1088): a model to make pictures with, or null, and Mousse chooses. Only a service that sent `imageProviders` has it. */
   setImage(botId: string, pick: BotModelPick | null): Promise<BotSummary>
   /** Adds or changes a custom slot (`pick`), or removes it (null). An older service lacks it and rejects. */
   setCustomSlot(botId: string, name: string, pick: BotModelPick | null, description?: string): Promise<BotSummary>
@@ -154,8 +154,9 @@ export interface PersonalBotsClient {
   /**
    * Saves which devices reach the bot; only this computer's window and command line may. `closeOffers`: Make private of a
    * bot of another computer, which takes no offered messages there either (when that computer takes the word).
+   * `listed`: the devices the choice was made from; nothing of any other device changes.
    */
-  setDevices(botId: string, access: BotDeviceAccess, closeOffers?: boolean): Promise<BotDevicesView>
+  setDevices(botId: string, access: BotDeviceAccess, options?: { closeOffers?: boolean; listed?: readonly string[] }): Promise<BotDevicesView>
   /** Opens or closes a bot of this computer to offered messages (About; Make private closes it). An older service rejects. */
   setOffers(botId: string, open: boolean): Promise<BotDevicesView>
   /** Send on a message a bot of another computer offered for a bot here (issue #2490): a person at this window only. */
@@ -279,7 +280,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     forgetMemory: async (botId, id) => { await call('bots.memory.forget', { botId, id }) },
     editMemory: async (botId, ref, text) => (await call('bots.memory.edit', { botId, id: ref, text })).entry,
     devices: (botId) => transport.request<BotDevicesView>('bots.devices.get', { botId }),
-    setDevices: (botId, access, closeOffers) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}) }),
+    setDevices: (botId, access, { closeOffers, listed } = {}) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}), ...(listed ? { listed } : {}) }),
     setOffers: (botId, open) => transport.request<BotDevicesView>('bots.devices.offers', { botId, open }),
     offerSend: (input) => transport.request<BotOfferApi['bots.remote.offerSend']['result']>('bots.remote.offerSend', input),
     offerState: (botId, offerIds) => transport.request<BotOfferApi['bots.remote.offerState']['result']>('bots.remote.offerState', { botId, offerIds }),

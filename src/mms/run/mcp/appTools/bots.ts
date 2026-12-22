@@ -78,7 +78,7 @@ const SCOPE = Type.Union([Type.Literal('now'), Type.Literal('always')], { descri
 
 const CARD_TITLE = Type.Optional(Type.String({ description: `A short title, at most ${MAX_CARD_TITLE_CHARS} characters.` }))
 
-/** A card's four kinds (`cardOf` checks each strictly: its own fields only, within their limits). */
+/** A card's kinds (`cardOf` checks each strictly: its own fields only, within their limits). */
 const card = (description?: string) => Type.Union([
   Type.Object({
     type: Type.Literal('facts'),
@@ -110,7 +110,12 @@ const card = (description?: string) => Type.Union([
       path: Type.String({ description: 'A PNG, JPEG, GIF or WebP: in your files folder, its full path or one relative to the folder; on the web, its https: address.' }),
       caption: Type.Optional(Type.String({ description: `At most ${MAX_GALLERY_CAPTION_CHARS} characters.` }))
     }), { description: `1 to ${MAX_GALLERY_FILES} pictures.` })
-  }, { description: 'Pictures: ones from your files folder (you made, saved or were handed by a tool) and ones on the web.' })
+  }, { description: 'Pictures: ones from your files folder (you made, saved or were handed by a tool) and ones on the web.' }),
+  Type.Object({
+    type: Type.Literal('html'),
+    title: CARD_TITLE,
+    html: Type.String({ description: 'HTML with its styles in it (style attributes or a <style>) and inline SVG. It is as wide as the chat allows, which can be narrow, and as tall as what is in it. It has the chat\'s font and colours: var(--text-primary), var(--text-secondary), var(--accent), var(--surface-soft), var(--border). A PNG, JPEG, GIF or WebP from the web shows by its whole https: address. It is drawn as a still picture: scripts, links and controls do nothing there, and an applet is for those.' })
+  }, { description: 'A layout of your own, such as a table, a timeline, a ticket or a small chart.' })
 ], description ? { description } : {})
 
 /** What one `question_ask` question takes besides its words: its answers and what happens if the owner doesn't answer. */
@@ -398,7 +403,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_CARD_TOOL,
-    description: `Show a small card with your next message: facts (keys and values), a checklist, progress, or a gallery of pictures, from your files folder or the web. Use one when it reads better than prose, such as specs to compare, steps and where each stands, or pictures you made or found. Don't repeat what the card says in your words. Text only: no HTML.`,
+    description: `Show a small card with your next message: facts (keys and values), a checklist, progress, a gallery of pictures, from your files folder or the web, or a layout of your own in HTML. Use one when it reads better than prose, such as specs to compare, steps and where each stands, or pictures you made or found. Don't repeat what the card says in your words.`,
     parameters: Type.Object({ card: card() })
   },
   {
@@ -434,7 +439,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_IMAGE_TOOL,
-    description: 'Make a picture with the image model your owner picked, when they ask for one. Describe it in full: what it shows, its style, colours and any words in it. It is saved in your files folder; to show it, put the markdown line the result gives you in your reply, and say in a few words what you made.',
+    description: 'Make a picture. Describe it in full: what it shows, its style, colours and any words in it. It is saved in your files folder; to show it, put the markdown line the result gives you in your reply, and say in a few words what you made.',
     parameters: Type.Object({
       description: Type.String({ description: 'What the picture shows, in full.' }),
       shape: Type.Optional(Type.Union([Type.Literal('square'), Type.Literal('landscape'), Type.Literal('portrait')], { description: 'square, landscape (16:9) or portrait (9:16). Some models keep their own shape.' }))
@@ -460,7 +465,7 @@ export interface BotAppToolDeps {
     /** `model_list` and `work_start` with a model: the same choices, and the entries a bot's work can't run on. */
     workChoices?(): Promise<BotWorkChoices>
   }
-  /** `make_image` (#1088): pictures on the Images row's model. Absent: no bot here makes pictures. */
+  /** `make_image` (#1088): pictures on the owner's accounts that can make them. Absent: no bot here makes pictures. */
   images?: Pick<BotImageMaker, 'make'>
 }
 
@@ -598,7 +603,6 @@ export function ownerModelChoice(owner: string, options: readonly BotModelOption
 
 const NOT_A_BOT = 'Only a bot can use this.'
 const NO_PICTURES_HERE = "Pictures can't be made here. Nothing was made."
-const NO_IMAGE_MODEL_LINE = "Your owner hasn't picked an image model for you. Tell them they can pick one in About → Runs on, in the Images row."
 const CHAT_ONLY = 'Only your chat hands out, stops and adds to work, and sets wake-ups. In a run, do the work yourself and say in your report what should happen next.'
 /** `question_answer` outside the chat: only the chat hears the owner's words to pass on. */
 const ANSWER_CHAT_ONLY = 'Only your chat passes on your owner\'s answers to your work.'
@@ -1360,7 +1364,6 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         handler: async (args, ctx) => {
           const call = botCall(deps, ctx)
           if (isOutcome(call)) return call
-          // The Images row is read again here, at the call: a pick removed since the turn started makes nothing.
           if (!call.deps.images) return error(NO_PICTURES_HERE)
           const description = typeof args.description === 'string' ? args.description.trim() : ''
           if (!description) return error('make_image needs a description of the picture.')
@@ -1369,27 +1372,30 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           const bot = ctx.turn.bot
           const made = await call.deps.images.make({
             botId: call.botId,
-            activationId: call.activationId,
+            // The provider entry this turn runs on: its own account comes before the others.
+            runsOn: ctx.caller.provider,
             prompt: description,
             ...(shape ? { shape } : {}),
             ...(bot?.counters ? { counters: bot.counters } : {}),
             spend: bot?.spend ?? null,
             signal: ctx.signal
           })
-          call.deps.activity?.onAppResult(call.activity, BOT_IMAGE_TOOL, { ok: made.ok })
+          call.deps.activity?.onAppResult(call.activity, BOT_IMAGE_TOOL, { ok: made.ok, ...(made.ok ? { madeWith: made.madeWith } : {}) })
           if (!made.ok) return error(made.text)
           return json({
             saved: made.name,
             path: made.path,
             show: made.markdown,
+            madeWith: made.madeWith,
+            ...(made.passed.length ? { triedFirst: made.passed } : {}),
             ...(made.text ? { modelSaid: made.text } : {}),
             note: 'Saved in your files folder. To show it, put the show line in your reply exactly as it is, and say in a few words what you made. Refer to it by its file name later.'
           })
         }
       }),
-      // Only a turn of a bot whose owner picked an image model holds it (`compileBotThread`): listed and offered then only.
+      // A main turn holds it (`compileBotThread`), never a consult or a subagent.
       listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_IMAGE_TOOL)),
-      available: (turn) => (turn.bot?.appTools.has(BOT_IMAGE_TOOL) && deps?.()?.images ? true : NO_IMAGE_MODEL_LINE),
+      available: (turn) => (turn.bot?.appTools.has(BOT_IMAGE_TOOL) && deps?.()?.images ? true : NO_PICTURES_HERE),
       offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_IMAGE_TOOL) && deps?.()?.images)
     },
     {
