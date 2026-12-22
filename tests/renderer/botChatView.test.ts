@@ -281,6 +281,13 @@ describe('the transcript', () => {
     })
   })
 
+  it('an ask whose note names what it is about shows it without Details', async () => {
+    fake.chats.inbox = [message(1, { id: 'a1', text: 'One moment.', ask: { askId: 'k1', title: 'look up a password it keeps', note: '“Garage door”. It asks first.', noteShown: true, status: 'open' } })]
+    await open()
+    expect(needsYou().textContent).toContain('“Garage door”. It asks first.')
+    expect([...needsYou().querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Allow', 'Not now'])
+  })
+
   describe('a server ask', () => {
     const serverAsk = (askId: string, port: number, hostPort?: number) =>
       ({ askId, title: `open port ${port} on Desktop`, note: '', status: 'open' as const, server: { port, ...(hostPort ? { hostPort } : {}), reason: 'So you can see the page.' } })

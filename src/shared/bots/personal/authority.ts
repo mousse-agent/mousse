@@ -375,6 +375,11 @@ export interface BotAuthority {
    * turn whose runtime counts no tool calls itself counts it here. Absent: nothing is counted here.
    */
   callRuns?(): void
+  /**
+   * Text from outside reaches the turn with this call: a connected tool's answer, or a memory row of what a tool said.
+   * From then on the turn asks before it looks up a password.
+   */
+  readsOutside?(): void
   /** The activation's request and tool-call counts: one atomic row, shared by its main run and consults. */
   counters: CounterScope
   time: ActiveTimeScope
