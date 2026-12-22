@@ -77,7 +77,7 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 }
 
 /** What the broker needs from the chat Group client. */
-export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale'>
+export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale' | 'call'>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
 type Reservation = { devicePublicKey: string; spaceId: string }
@@ -91,7 +91,8 @@ type Creation = { name: string; displayName: string } & (
 /**
  * `issuerGeneration`: the newest the child acknowledged. `reportedGeneration`: the newest Plus reported.
  * `enrollment`: Plus has let new devices join this account's Groups, now or before. `joined`: Spaces the client listed
- * as this device's own. `clearing`: the last account left, and the client still has to drop its Groups.
+ * as this device's own. `owner`: a hash of the account they belong to. `clearing`: that account left, and the client
+ * still has to drop its Groups.
  */
 type Journal = {
   v: 1
@@ -100,6 +101,7 @@ type Journal = {
   reportedGeneration?: number
   enrollment?: boolean
   joined?: string[]
+  owner?: string
   clearing?: true
 }
 
@@ -166,8 +168,9 @@ const DISCOVERY_MAX_PAGES = 32
 const SYNC_RETRY_BASE_MS = 30_000
 const SYNC_RETRY_MAX_MS = 600_000
 const SYNC_DEBOUNCE_MS = 10_000
-/** The client does not ask a node again for a minute after it refused this device. */
-const REFUSAL_PASSED_MS = 65_000
+/** When hidden Groups are looked at again: once the client asks the node anew (a minute), then ever less often. */
+const RECHECK_FIRST_MS = 65_000
+const RECHECK_MAX_MS = 3_600_000
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
 const logCode = (value: unknown) =>
   typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
@@ -182,7 +185,6 @@ const logCode = (value: unknown) =>
 export class ManagedHosted {
   private journal?: Journal
   private readonly inflight = new Map<string, Promise<CreationResult>>()
-  private lastAccount?: string
 
   constructor(
     private readonly path: string,
@@ -243,39 +245,60 @@ export class ManagedHosted {
 
   /** The Space of each Group the client asked an open pass for, by the Group id it lists. */
   private readonly spaces = new Map<string, string>()
-  private recheck?: NodeJS.Timeout
+  /** The Spaces left out of the last list. */
+  private readonly hidden = new Set<string>()
+  private recheckTimer?: NodeJS.Timeout
+  private recheckWait = RECHECK_FIRST_MS
 
   /**
    * What the window lists. The client lists a Group as discovered when this device has not joined it, and also while
    * the node refuses a joined one for a moment. Until Plus has let devices enroll, an unjoined one can only be refused
    * (its key was saved by a build that listed Groups without asking), so it is hidden, never erased: that key joins
    * once enrollment is on. One this device is known to have joined stays. A build before this one kept no such note,
-   * so the first time something is hidden, the list is read once more after the client's refusal has passed.
+   * so a hidden Group is looked at again until the client lists it as this device's own.
    */
   private offered(groups: GroupSummary[]): GroupSummary[] {
-    try {
-      for (const group of groups) {
-        const space = group.discovered ? undefined : this.spaces.get(group.groupId)
-        if (space && !this.load().joined?.includes(space))
-          this.write({ ...this.load(), joined: [...(this.load().joined ?? []), space] })
-      }
-    } catch {
-      /* noted at a later list */
-    }
     let journal: Journal | undefined
     try {
       journal = this.load()
+      const own = groups.flatMap((group) => (group.discovered ? [] : (this.spaces.get(group.groupId) ?? [])))
+      const joined = [...new Set([...(journal.joined ?? []), ...own])]
+      if (joined.length > (journal.joined?.length ?? 0)) this.write((journal = { ...journal, joined }))
     } catch {
-      /* nothing is known: only joined Groups */
+      /* what is not saved is noted at a later list */
     }
-    const shown = groups.filter(
-      (group) => !group.discovered || journal?.enrollment || journal?.joined?.includes(group.spaceId ?? '')
-    )
-    if (shown.length < groups.length && !this.recheck && !this.disposed) {
-      this.recheck = setTimeout(() => this.child.stale(), REFUSAL_PASSED_MS)
-      this.recheck.unref?.()
+    return groups.filter((group) => {
+      const space = group.spaceId ?? ''
+      if (!group.discovered || journal?.enrollment || journal?.joined?.includes(space)) return true
+      this.hidden.add(space)
+      this.recheckLater()
+      return false
+    })
+  }
+
+  private recheckLater() {
+    if (this.recheckTimer || this.disposed) return
+    this.recheckTimer = setTimeout(() => void this.recheck(), this.recheckWait)
+    this.recheckTimer.unref?.()
+    this.recheckWait = Math.min(this.recheckWait * 4, RECHECK_MAX_MS)
+  }
+
+  /** Reads the list without a window; the windows read theirs again only when a hidden Group turned out to be joined. */
+  private async recheck() {
+    const before = [...this.hidden]
+    this.hidden.clear()
+    try {
+      let cursor: string | undefined
+      do {
+        const page = await this.child.call('groups.list', cursor ? { cursor } : {})
+        cursor = page.next
+      } while (cursor && !this.disposed)
+      if (before.some((space) => this.load().joined?.includes(space))) this.child.stale()
+    } catch {
+      for (const space of before) this.hidden.add(space)
     }
-    return shown
+    this.recheckTimer = undefined
+    if (this.hidden.size) this.recheckLater()
   }
 
   private write(next: Journal) {
@@ -284,21 +307,28 @@ export class ManagedHosted {
     this.journal = next
   }
 
+  /** The account signed in now (a hash), when Mousse ID named it. */
+  private account?: string
   /** The last account's Groups are still in the client. Also in memory, for a journal that cannot be written. */
   private clearing?: boolean
+  /** The client has cleared; only the journal does not say so yet. */
+  private cleared = false
   private clearRun?: Promise<void>
+  private clears = 0
 
   /** Nothing of the account that left is read again: every Group request waits for the clear, and fails with it. */
   private leaveAccount(): Promise<void> {
     // Without a chat profile the client holds no Groups.
     if (this.home && !groupProfileProvisioned(this.home)) return Promise.resolve()
     this.clearing = true
+    this.cleared = false
     this.spaces.clear()
+    this.hidden.clear()
     try {
       const { enrollment: _enrollment, joined: _joined, ...kept } = this.load()
       this.write({ ...kept, clearing: true })
     } catch {
-      /* `clearing` holds in this process */
+      /* `clearing` holds in this process, and `owner` tells the next one */
     }
     return this.runClear(this.child.retire())
   }
@@ -315,12 +345,16 @@ export class ManagedHosted {
   }
 
   private runClear(retired?: Promise<void>): Promise<void> {
+    const turn = ++this.clears
     const run = (async () => {
       await retired
-      await this.clear()
-      const { clearing: _clearing, ...rest } = this.load()
+      if (!this.cleared) await this.clear()
+      // Another account left meanwhile: its own clear says when it is done.
+      if (turn !== this.clears) return
+      this.cleared = true
+      const { clearing: _clearing, owner: _owner, ...rest } = this.load()
       // Not done until it is saved: a restart would clear again, and take the next account's Groups.
-      this.write(rest)
+      this.write({ ...rest, ...(this.account ? { owner: this.account } : {}) })
       this.clearing = false
     })()
     this.clearRun = run
@@ -356,7 +390,7 @@ export class ManagedHosted {
     this.timer = undefined
     clearTimeout(this.syncTimer)
     this.syncTimer = undefined
-    clearTimeout(this.recheck)
+    clearTimeout(this.recheckTimer)
   }
 
   /**
@@ -510,17 +544,30 @@ export class ManagedHosted {
     if (this.disposed || this.currentGen() !== gen) return
     this.clearSyncRetry()
     this.syncLastAttemptAt = 0
-    const prevAccount = this.lastAccount
-    this.lastAccount = linked ? (account ?? prevAccount) : undefined
     if (!linked) {
+      this.account = undefined
       await this.leaveAccount().catch(() => undefined)
       return
     }
-    if (prevAccount && account && prevAccount !== account) {
+    // Mousse ID can name no account for a moment: whose Groups these are stays as it was.
+    if (account && this.arrived(createHash('sha256').update(account).digest('hex'))) {
       await this.leaveAccount().catch(() => undefined)
       if (this.disposed || this.currentGen() !== gen) return
     }
     await this.sync().catch(() => undefined)
+  }
+
+  /** Notes who is signed in. Whether the client holds the Groups of another account, also from before a restart. */
+  private arrived(account: string): boolean {
+    let owner = this.account
+    this.account = account
+    try {
+      owner = this.load().owner ?? owner
+      if (!owner) this.write({ ...this.load(), owner: account })
+    } catch {
+      /* compared with the account this process saw last */
+    }
+    return !!owner && owner !== account
   }
 
   /**
@@ -680,12 +727,14 @@ export class ManagedHosted {
     }
   }
 
-  /** Clears hosted bindings, discovered Spaces, and hosted-scoped local rows on unlink / sign-out / account switch. */
-  async clear(): Promise<{ cleared: number }> {
-    const capabilities = await this.child.listed()
-    if (!capabilities.includes('groups.hosted.clear')) return { cleared: 0 }
-    const result = await this.call('groups.hosted.clear', {})
-    return { cleared: typeof result.cleared === 'number' ? result.cleared : 0 }
+  /** Clears hosted bindings, discovered Spaces, and hosted-scoped local rows. Fails unless the client did it. */
+  private async clear(): Promise<void> {
+    try {
+      await this.call('groups.hosted.clear', {})
+    } catch (error) {
+      // An older client than the one Mousse ships cannot clear.
+      if ((error as { code?: unknown })?.code !== 'unsupported') throw error
+    }
   }
 
   // ---- passes ----

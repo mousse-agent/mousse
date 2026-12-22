@@ -51,8 +51,8 @@ class Child extends EventEmitter {
   constructor(
     private readonly answer: (req: Req) => { events?: Frame[]; result?: unknown; error?: string },
     private readonly capabilities = CAPS,
-    /** The operation this child never answers, if any. */
-    private readonly stall: () => string | undefined = () => undefined
+    /** What an answer waits for, if anything: a promise that never settles is a request never answered. */
+    private readonly before: (op: string) => Promise<unknown> | undefined = () => undefined
   ) {
     super()
   }
@@ -61,10 +61,11 @@ class Child extends EventEmitter {
       const req = JSON.parse(bytes.subarray(5).toString()) as Req
       this.requests.push(req)
       done()
-      queueMicrotask(() => {
+      queueMicrotask(async () => {
+        const wait = this.before(req.op)
+        if (wait) await wait
         if (req.op === 'hello') return this.out({ re: req.id, result: { version: req.input.version, capabilities: this.capabilities } })
         const { events = [], result, error } = this.answer(req)
-        if (req.op === this.stall()) return
         for (const event of events) this.out(event)
         this.out(error ? { re: req.id, error } : { re: req.id, result })
       })
@@ -1680,10 +1681,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await run.stop()
   })
 
-  /**
-   * A client process holding the account's Groups on `disk`, which outlives it as `client.sqlite` does. `stall`: a
-   * request it never answers. `clear`: how it answers `groups.hosted.clear`.
-   */
+  /** A client process holding the account's Groups on `disk`, which outlives it as `client.sqlite` does. */
   function accountWorld() {
     const row = (name: string) => ({
       groupId: createHash('sha256').update(name).digest('hex').slice(0, 32),
@@ -1700,18 +1698,22 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     const world = {
       disk: ['Private', 'Account A plans'],
       clear: 'ok' as 'ok' | 'storage_unavailable',
-      stall: undefined as string | undefined,
+      /** What each operation's answer waits for. */
+      holds: new Map<string, Promise<unknown>>(),
+      /** How many of the next client processes end at once. */
+      crashes: 0,
+      heads: '0',
       passes: false,
       ops: [] as string[],
       gen: 1,
       linked: true,
       row,
+      path: join(dir, 'managed.json'),
       journal: () => JSON.parse(readFileSync(join(dir, 'managed.json'), 'utf8')) as Record<string, unknown>,
       start() {
         const spawn = () => {
           let killed = false
           const child = new Child((req) => {
-            world.ops.push(req.op)
             if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
             if (req.op === 'groups.hosted.sync') return { result: { active: 0, pruned: 0 } }
             if (req.op === 'groups.hosted.clear') {
@@ -1721,10 +1723,19 @@ describe('hosted Groups through the chat Group client (D3)', () => {
               return { result: { cleared } }
             }
             if (req.op === 'groups.list') return { result: { groups: world.disk.map(row) } }
+            if (req.op === 'groups.watch')
+              return { result: { groupId: req.input.groupId, channels: [{ channelId: CHANNEL, head: world.heads }] } }
             if (req.op === 'groups.open' && world.passes)
               return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
             return { error: 'unsupported' }
-          }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'], () => world.stall)
+          }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear', 'groups.watch'], (op) => {
+            if (op !== 'hello') world.ops.push(op)
+            return world.holds.get(op)
+          })
+          if (world.crashes > 0) {
+            world.crashes--
+            queueMicrotask(() => child.emit('close'))
+          }
           child.kill = vi.fn(() => {
             if (!killed) queueMicrotask(() => child.emit('close'))
             return (killed = true)
@@ -1774,7 +1785,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await run.account('account-a')
       expect(await run.names()).toEqual(['Private', 'Account A plans'])
       // Eight reads that never end, the most the client takes at once: one it never answers, or a pass Plus never gives.
-      if (held === 'client') world.stall = 'groups.open'
+      if (held === 'client') world.holds.set('groups.open', new Promise(() => undefined))
       else {
         world.passes = true
         run.groups.setPassBroker(() => new Promise(() => undefined))
@@ -1818,6 +1829,101 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await run.stop()
   })
 
+  it('a client that ends before it answers has not cleared anything', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    await run.names()
+    // The process ends, and the next two end too: the clear, and its retry when the new account syncs.
+    ;(run.groups as unknown as { session?: { stop(): void } }).session?.stop()
+    await vi.waitFor(() => expect((run.groups as unknown as { session?: unknown }).session).toBeUndefined())
+    world.crashes = 2
+    await run.account('account-b')
+    expect(world.disk).toContain('Account A plans')
+    expect(await run.names()).toEqual(['Private'])
+    await run.stop()
+  })
+
+  it('clears for another account that is the first one seen after a restart', async () => {
+    const world = accountWorld()
+    let run = world.start()
+    await run.account('account-a')
+    await run.stop()
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private'])
+    world.disk.push('Account B plans')
+    await run.stop()
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private', 'Account B plans'])
+    await run.stop()
+  })
+
+  it('after two quick changes, answers only once the last clear is done', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    const clears = () => world.ops.filter((op) => op === 'groups.hosted.clear').length
+    let first!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (first = resolve)))
+    const b = run.account('account-b')
+    let answered = false
+    const list = run.names().then((names) => ((answered = true), names))
+    await new Promise((resolve) => setImmediate(resolve))
+    const c = run.account('account-c')
+    let second!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (second = resolve)))
+    first()
+    await vi.waitFor(() => expect(clears()).toBe(2))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(answered).toBe(false)
+    expect(world.journal().clearing).toBe(true)
+    second()
+    await Promise.all([b, c])
+    expect(await list).toEqual(['Private'])
+    expect(world.journal().clearing).toBeUndefined()
+    await run.stop()
+  })
+
+  it('a watch that was still starting when the account changed is refused', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    world.heads = '123'
+    let hello!: () => void
+    ;(run.groups as unknown as { session?: { stop(): void } }).session?.stop()
+    await vi.waitFor(() => expect((run.groups as unknown as { session?: unknown }).session).toBeUndefined())
+    world.holds.set('hello', new Promise<void>((resolve) => (hello = resolve)))
+    const watch = run.groups
+      .watch({ groupId: world.row('Account A plans').groupId, channelIds: [CHANNEL] }, 'window', () => undefined)
+      .then((reply) => reply.channels[0].head, (error: { code?: string }) => error.code)
+    const changed = run.account('account-b')
+    hello()
+    expect(await watch).toBe('unavailable')
+    await changed
+    await run.stop()
+  })
+
+  it('a clear that could not be noted as done is not run again, and nothing is answered until it is noted', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    let cleared!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (cleared = resolve)))
+    const changed = run.account('account-b')
+    // A folder in the journal's place: it can't be written.
+    rmSync(world.path)
+    mkdirSync(join(world.path, 'x'), { recursive: true })
+    cleared()
+    await changed
+    expect(await run.names()).toBe('unavailable')
+    rmSync(world.path, { recursive: true })
+    expect(await run.names()).toEqual(['Private'])
+    expect(world.ops.filter((op) => op === 'groups.hosted.clear')).toHaveLength(1)
+    await run.stop()
+  })
+
   it('clears for another account also when Mousse ID named none in between', async () => {
     const world = accountWorld()
     const run = world.start()
@@ -1845,7 +1951,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
   })
 
   // Builds before this one let a device join while enrollment was on and kept no note of it.
-  it('after an upgrade, a joined Group the node refuses for a moment is read again by itself, and then never hidden', async () => {
+  it('after an upgrade, a joined Group the node refuses for a moment comes back by itself, and then is never hidden', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const dir = mkdtempSync(join(tmpdir(), 'hosted-upgrade-'))
     dirs.push(dir)
@@ -1863,10 +1969,12 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
     const placeholder = { groupId: 'd'.repeat(32), spaceId: SPACE, name: 'Group 222222', discovered: true, owned: false, epoch: 0, channels: [] }
     let refused = true
+    let lists = 0
     const changed = vi.fn()
     const start = () => {
       const child = new Child((req) => {
         if (req.op !== 'groups.list') return { result: {} }
+        lists++
         return refused
           ? { result: { groups: [placeholder] } }
           : { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }], result: { groups: [own] } }
@@ -1878,11 +1986,13 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     try {
       let run = start()
       expect(await run.names()).toEqual([])
-      await vi.advanceTimersByTimeAsync(60_000)
+      // Still refused at the first look: nothing to show, so the window is left alone.
+      await vi.advanceTimersByTimeAsync(65_000)
+      expect(lists).toBe(2)
       expect(changed).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(changed).toHaveBeenCalledTimes(1)
       refused = false
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(changed).toHaveBeenCalledTimes(1)
       expect(await run.names()).toEqual(['Plans'])
       // From now on it stays, whatever Plus says about enrollment, and after a restart.
       refused = true
@@ -1891,9 +2001,17 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await run.groups.close()
       run = start()
       expect(await run.names()).toEqual(['Group 222222'])
-      // A Group that is really refused is not asked about over and over.
+      run.managed.dispose()
+      await run.groups.close()
+      // One that stays refused is looked at ever less often, down to once an hour.
+      writeFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations: {}, issuerGeneration: 1 }))
       changed.mockClear()
-      await vi.advanceTimersByTimeAsync(600_000)
+      run = start()
+      expect(await run.names()).toEqual([])
+      lists = 0
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+      expect(lists).toBeGreaterThan(20)
+      expect(lists).toBeLessThan(30)
       expect(changed).not.toHaveBeenCalled()
       run.managed.dispose()
       await run.groups.close()
