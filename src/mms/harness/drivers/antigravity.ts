@@ -174,6 +174,8 @@ export function antigravityDriver(options: {
           return email && email === before ? { ...usage, signedInAs: { email } } : usage
         },
         usageOnRequest: true,
+        imageModels: () => service.imageModels(),
+        generateImage: (spec, signal) => service.generateImage(spec, signal),
         refreshModels: async (cwd) => void (await service.refreshModels(cwd)),
         signIn: (session, cwd) => service.login(session, cwd),
         signOut: () => service.logout(),

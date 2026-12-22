@@ -3,9 +3,10 @@
 // FAKE_ACP_MODE: answer (default) | tool (reports a tool call) | write (writes a file in its folder) |
 //   grandchild (starts a process that outlives it, then answers: detached on Windows, where the place's job holds it;
 //   in the agent's own process group on POSIX, which is what a place ends there) | permission (asks to run a command) |
-//   auth (answers the prompt that it needs a sign-in)
+//   auth (answers the prompt that it needs a sign-in) | picture (asks to start agy's image subagent, reports its calls,
+//   saves a picture in `<FAKE_ACP_APP_DATA>/brain/<session>`, and works on without answering)
 // FAKE_ACP_ANSWER: the answer's text. FAKE_ACP_LOG: a file it appends what it saw to, one JSON line per event.
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
@@ -23,6 +24,7 @@ agent({ name: 'fake-one-shot' })
     log({ event: 'session', cwd: c.params.cwd, mcpServers: c.params.mcpServers })
     return { sessionId: `s-${process.pid}` }
   })
+  .onRequest(methods.agent.session.setConfigOption, () => ({ configOptions: [] }))
   .onRequest(methods.agent.session.prompt, async (c) => {
     const text = c.params.prompt.map((block) => block.text ?? '').join('')
     log({ event: 'prompt', text })
@@ -31,6 +33,18 @@ agent({ name: 'fake-one-shot' })
       await c.client.notify(methods.client.session.update, { sessionId: c.params.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Run command', kind: 'execute', status: 'pending' } })
     } else if (mode === 'permission') {
       await c.client.request(methods.client.session.requestPermission, { sessionId: c.params.sessionId, toolCall: { toolCallId: 't1', title: 'Run command' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] }).catch(() => undefined)
+    } else if (mode === 'picture') {
+      const call = { toolCallId: 'c1', name: 'invoke_subagent', title: 'Run invoke_subagent', rawInput: { TypeName: 'image-generator', Role: 'Image Generator', Prompt: 'a kite' } }
+      const update = (update) => c.client.notify(methods.client.session.update, { sessionId: c.params.sessionId, update })
+      await update({ ...call, sessionUpdate: 'tool_call', status: 'pending' })
+      const answer = await c.client.request(methods.client.session.requestPermission, { sessionId: c.params.sessionId, toolCall: call, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] })
+      log({ event: 'answer', answer })
+      await update({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' })
+      await update({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'generate_image', title: 'Generate image', status: 'in_progress' })
+      const folder = join(process.env.FAKE_ACP_APP_DATA, 'brain', c.params.sessionId)
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'kite.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]))
+      await new Promise(() => setInterval(() => {}, 1000))
     } else if (mode === 'write') {
       writeFileSync(join(process.cwd(), 'notes.txt'), 'written by the agent')
     } else if (mode === 'grandchild') {

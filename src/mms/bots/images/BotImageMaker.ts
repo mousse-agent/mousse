@@ -11,8 +11,8 @@ import { accountOf, instanceReady } from '../model/candidates'
 import { imageFileStem, imageTypeOf, saveBotPicture } from './pictures'
 
 /**
- * A bot's pictures (#1088, #3714): `make_image` asks this service, which makes the picture through Mousse's own provider
- * code (`HarnessGateway.generateImage`), never through a runtime's own image tool. No model has to be picked. It goes
+ * A bot's pictures (#1088, #3714): `make_image` asks this service, which has the picture made outside the bot's turn
+ * (`HarnessGateway.generateImage`), never by the turn's own runtime. No model has to be picked. It goes
  * down the accounts that can make pictures (`choices`): the owner's pick in Runs on's Images row, the account the turn
  * runs on, an API entry, then any other agent's account. One picture is one request: only an account that turned the
  * request away, or was never reached, hands it to the next; after a lost connection nothing is sent again, since the

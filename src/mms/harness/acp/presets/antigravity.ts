@@ -153,6 +153,8 @@ export interface AntigravityLaunchOptions {
    * folder: its tree is recorded before it runs and ends with proof. Without it a single request does not start.
    */
   spawnOneShot?(cwd: string, launch: { command: string; args: string[]; env: NodeJS.ProcessEnv }): ChildProcessWithoutNullStreams
+  /** Whether the single request in `cwd` makes a picture: it keeps Google's default customizations (`antigravityOneShotArgs`). */
+  makesPicture?(cwd: string): boolean
 }
 
 /**
@@ -258,7 +260,7 @@ function prepareAntigravityLaunch(options: AntigravityLaunchOptions, request: Pi
   if (process.platform === 'win32') { env.TEMP = tempDir; env.TMP = tempDir }
   else env.TMPDIR = tempDir
   // Bot turns must use ACP approvals and the MCP servers Mousse supplies for their grant; a one-shot runs nothing.
-  const args = oneShotHome ? antigravityOneShotArgs(binary, oneShotHome, acpDir, place!.id)
+  const args = oneShotHome ? antigravityOneShotArgs(binary, oneShotHome, acpDir, place!.id, options.makesPicture?.(request.cwd!))
     : entryBot ? antigravityPrivateBotArgs(binary, geminiHome, acpDir)
     : ['acp', '--gemini-dir', geminiHome, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR, ...(request.bot ? ['--include-default-customizations=false'] : options.args())]
   // The flag belongs to `agy acp`, and applies to bot and one-shot launches as well.
@@ -458,12 +460,14 @@ export function antigravityOneShotHome(placeDir: string): string {
  * entry's own app data `acpDir` (its sign-in and sessions) as `--app-data-dir`, a settings folder of its own, and none
  * of Google's default customizations where this `agy` can leave them out. `agy` refuses an absolute app data path and
  * reads a relative one from the gemini dir. Refused when this `agy`'s flags were not read ({@link readAgyAcpFlags}),
- * it cannot keep the settings apart, or the app data has no relative path from `home`.
+ * it cannot keep the settings apart, or the app data has no relative path from `home`. A `picture` keeps Google's
+ * default customizations, as the run that was seen to make one had them: whether leaving them out also takes `agy`'s own
+ * subagents away is not known.
  */
-function antigravityOneShotArgs(binary: string, home: string, acpDir: string, placeId: string): string[] {
+function antigravityOneShotArgs(binary: string, home: string, acpDir: string, placeId: string, picture = false): string[] {
   const { args, flags } = appDataLaunch(binary, home, acpDir, antigravityOneShotCliDir(placeId), ANTIGRAVITY_ONE_SHOT_SETTINGS,
     'This agy cannot keep a single request apart from its other sessions. Update agy.')
-  return [...args, ...(flags.customizations ? ['--include-default-customizations=false'] : [])]
+  return [...args, ...(flags.customizations && !picture ? ['--include-default-customizations=false'] : [])]
 }
 
 /** The settings folder of an added entry's bot in the entry's app data (`antigravityPrivateBotArgs`). */

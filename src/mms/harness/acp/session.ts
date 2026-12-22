@@ -304,6 +304,8 @@ export interface AcpProcess extends AcpConnection {
    * file read or write, a terminal, a question, an unknown request) is refused, and ends the request.
    */
   refuseTools?: (what: string) => void
+  /** The tools this one-shot may use all the same (`OneShotInput.allowsTool`). */
+  allowsTool?: (tool: OneShotTool) => boolean
   /** Settles once the process has ended (its factory's `onExit`). */
   exited?: Promise<void>
   /** Background commands/subagents still running in the agent process after a turn settled (`quirks.backgroundWork`). */
@@ -391,6 +393,14 @@ const ONE_SHOT_MODE = 'default'
 /** How long a one-shot waits for its ended process to go (a kill follows the polite signal after 3 s). */
 const ONE_SHOT_REAP_MS = 8_000
 
+/** A tool as an agent reports it or asks leave for it (`tool_call`, `tool_call_update`, a permission request). */
+export interface OneShotTool {
+  toolCallId?: string | null
+  name?: string | null
+  status?: string | null
+  rawInput?: unknown
+}
+
 /** `AcpSessions.oneShot`. */
 export interface OneShotInput {
   /** An empty folder of the request's own: the session's workspace and the process's working folder. */
@@ -413,6 +423,11 @@ export interface OneShotInput {
    * "authentication required" answer fails the request without marking the profile signed out.
    */
   signInUnverified?: boolean
+  /**
+   * For a request that makes something (an Antigravity picture): a tool this says yes to is let through once, every
+   * other one still ends the request. {@link ONE_SHOT_INSTRUCTION} is then left out of the prompt.
+   */
+  allowsTool?(tool: OneShotTool): boolean
   /** Tests: {@link ONE_SHOT_DEADLINE_MS} and {@link ONE_SHOT_OUTPUT_CAP}. */
   deadlineMs?: number
   outputCap?: number
@@ -1278,8 +1293,10 @@ export class AcpSessions {
     const classify = this.options.classifyOption ?? classifyGenericOption
     const handlers: AcpClientHandlers = {
       requestPermission: async (request) => {
-        // A one-shot runs no tool: refused unasked, and the request ends.
+        // A one-shot runs no tool but those it allows: refused unasked, and the request ends.
         if (active?.refuseTools) {
+          const allow = active.allowsTool?.(request.toolCall) ? request.options.map(classify).find((option) => option?.kind === 'allow_once') : undefined
+          if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
           active.refuseTools(request.toolCall?.title ?? 'a tool')
           return { outcome: { outcome: 'cancelled' } }
         }
@@ -1408,9 +1425,9 @@ export class AcpSessions {
       }
       // From its output, beside the SDK: a tool reported while the process ends still refuses the answer.
       handlers.observe = (message) => {
-        const sent = message as { method?: unknown; params?: { update?: { sessionUpdate?: unknown; title?: unknown } } } | null
+        const sent = message as { method?: unknown; params?: { update?: OneShotTool & { sessionUpdate?: unknown; title?: unknown } } } | null
         const update = sent?.method === methods.client.session.update ? sent.params?.update : undefined
-        if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update')
+        if ((update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') && !active?.allowsTool?.(update))
           active?.refuseTools?.(typeof update.title === 'string' ? update.title : 'a tool')
       }
       handlers.refuseRequest = (method) => refuseFile(active?.refuseTools ?? (() => undefined), ACP_TERMINAL_METHODS.includes(method) ? `a terminal (${method})` : `an unknown request (${method})`)
@@ -2777,7 +2794,7 @@ export class AcpSessions {
    * also starts, with no MCP server and no client file system, in the agent's `default` mode when it has one. The
    * prompt is {@link ONE_SHOT_INSTRUCTION}, the system text and the prompt. Every permission, file, terminal or
    * unknown request and every question is refused, and so is any tool call the agent reports; each ends the request
-   * as `one_shot_tool_refused`. The answer is the agent's text, ended past {@link ONE_SHOT_OUTPUT_CAP} characters or
+   * as `one_shot_tool_refused`, but for the tools `allowsTool` lets through. The answer is the agent's text, ended past {@link ONE_SHOT_OUTPUT_CAP} characters or
    * {@link ONE_SHOT_DEADLINE_MS}. One attempt, never saved or resumed; `signal` stops it. The process tree is ended
    * while the refusals still listen, so a tool it reports while it ends refuses the answer too, and is waited for up
    * to {@link ONE_SHOT_REAP_MS}: one still running then fails the request. A quota notice sent as the answer, or reported
@@ -2796,6 +2813,7 @@ export class AcpSessions {
       closeAcpConnection(active)
     }
     // Set before `initialize`: whatever the agent asks for from its start is refused.
+    if (input.allowsTool) active.allowsTool = (tool) => input.allowsTool!(tool)
     active.refuseTools = (what) => fail(harnessAppError({ code: 'one_shot_tool_refused', message: `${label} tried to use a tool (${what}) in a request that runs none, so Mousse stopped it.` }))
     const deadlineMs = input.deadlineMs ?? ONE_SHOT_DEADLINE_MS
     const deadline = setTimeout(() => fail(harnessAppError({ code: 'timeout', message: `${label} did not answer within ${Math.round(deadlineMs / 1000)} seconds.` })), deadlineMs)
@@ -2806,10 +2824,11 @@ export class AcpSessions {
     // From the start too: a tool call before any prompt is refused like one during it.
     active.onUpdate = (update) => {
       if (!update || typeof update !== 'object' || failed) return
-      const event = update as { sessionUpdate?: string; content?: { type?: string; text?: string }; title?: string; name?: string }
+      const event = update as OneShotTool & { sessionUpdate?: string; content?: { type?: string; text?: string }; title?: string }
       // A tool is refused before anything else runs, a slow activity callback included.
       if (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') {
-        active.refuseTools?.(event.title ?? event.name ?? 'a tool')
+        if (active.allowsTool?.(event)) input.onActivity()
+        else active.refuseTools?.(event.title ?? event.name ?? 'a tool')
         return
       }
       if (!prompting) return
@@ -2843,7 +2862,7 @@ export class AcpSessions {
         input.signal.throwIfAborted()
       }
       if (failed) throw failed
-      const prompt = [ONE_SHOT_INSTRUCTION, input.system, input.prompt].filter((part) => part.trim()).join('\n\n')
+      const prompt = [input.allowsTool ? '' : ONE_SHOT_INSTRUCTION, input.system, input.prompt].filter((part) => part.trim()).join('\n\n')
       const promptCaps = active.info?.agentCapabilities.promptCapabilities as { image?: unknown } | undefined
       const imageBlocks = promptCaps?.image === false ? [] : (input.images ?? []).flatMap((image) => acpImageBlock(image) ?? [])
       input.beforePrompt?.()

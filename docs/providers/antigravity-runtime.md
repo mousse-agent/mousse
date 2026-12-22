@@ -150,6 +150,27 @@ stops the request.
   not proven gone) stays with the place's record for the places sweep, which runs a minute after the
   daemon is ready and every 30 minutes after.
 
+## Pictures
+
+A bot's picture on an Antigravity entry (`make_image`, [Images in `docs/bots.md`](../bots.md)) is a single request too,
+in a place of its own with the same sealed settings (`AntigravityProviderService.generateImage`, `images.ts`).
+
+- **How `agy` makes one:** its agent hands the request to its own `image-generator` subagent
+  (`invoke_subagent`), which calls `generate_image` ("powered by Nano Banana") and leaves the file in the folder of the
+  session that asked, `antigravity-acp/brain/<session id>/`. Seen once on agy 1.6.2, in a thread's turn: a 1024×1024 JPEG
+  in 26 seconds.
+- **What it may use:** one `image-generator` subagent, one `generate_image` and the subagent's `send_message`, each let
+  through once when `agy` asks. Any other tool ends the request, as in a title's.
+- **One picture:** the subagent may try an image three times. The prompt asks for one, and Mousse looks at the session's
+  folder four times a second and ends the run at the first whole picture. Mousse never sends the request again.
+- **Another account is asked** only when the subagent never started: signed out, quota used up, or no such call.
+- **Which model passes it on:** the smallest the account lists, at its lowest level.
+- **Its launch** keeps Google's default customizations, as the run above had them.
+- **After:** the subagent's own session files are the place's leftovers too.
+
+Not yet seen on a real account: this sealed run itself, so whether `agy` asks before these tools and accepts them under
+`strict` is not proven.
+
 ## Start-up time
 
 On Windows 11 x64 on 20 November 2026, `agy acp` 1.5.13 answered `initialize` in about

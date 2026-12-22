@@ -10,7 +10,7 @@ import type { UserQuestionService } from '../../../../orchestrator/UserQuestionS
 import { atomicWriteJsonSync } from '../../../../data/AtomicFs'
 import { harnessAppError } from '../../../../../shared/harness/types'
 import { accountEmail } from '../../../../../shared/harness/status'
-import { compareVersions, type LiveProcessHost, type OneShotSpec, type RuntimeUsage } from '../../../driver'
+import { compareVersions, ImageRequestError, type GeneratedImage, type ImageModelFacts, type ImageRequestSpec, type LiveProcessHost, type OneShotSpec, type RuntimeUsage } from '../../../driver'
 import { agyStandalonePaths, cliNames, findOnPath } from '../../../env'
 import { isAuthRequired } from '../../auth'
 import { initializeAgent } from '../../capabilities'
@@ -19,13 +19,14 @@ import { closeAcpConnection, type AcpConnectionFactory } from '../../connection'
 import { hasAvailableModelList, mergeModelOptions, modelOptions, thoughtConfigOption } from '../../models'
 import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, antigravityGeminiHome, antigravityLoginLauncher, readAgyAcpFlags, forwardAntigravityCallback, privateSignInEnv, scrubbedAntigravityEnv, withoutAgySelfUpdate, terminalLoginAnswer, terminalLoginState, type AntigravityLaunchOptions, type AntigravityLoginLauncher, type AntigravityLoginRun, type AntigravityRuntimeChoice } from '../antigravity'
 import { keepOption } from '../../permissions'
-import { AcpSessions, type AcpChatInput, type AcpProcess, type SavedAcpSession } from '../../session'
+import { AcpSessions, type AcpChatInput, type AcpProcess, type OneShotInput, type SavedAcpSession } from '../../session'
 import type { LoginSession } from '../../../../providers/LoginSession'
 import { requireExecutable, sharedCliVersions, storedCliArgs, storedCliEnv, withUserEnv, type CliVersionCache, type StoredCliConfig } from '../../../cliConfig'
 import { directLaunch } from '../../../resolveWindowsShim'
 import { antigravityInstallState, cancelAntigravityInstall, manualAntigravityBinary, onAntigravityInstallEvent, runSharedAntigravityInstall, type AntigravityInstallProgress } from './installation'
 import { activeNativeRuntime, declinedNativeVersion, installNativeAntigravity, keptNativeRuntime, readVendorFeed, restoreNativeAntigravity, type NativeRuntime, type NativeVerifier } from './nativeInstall'
 import { NATIVE_FEED_BASE, NATIVE_MIN_VERSION, WITHDRAWN_NATIVE_VERSIONS, nativeReleaseRefusal, nativeTarget, parseVendorFeed, type NativeRelease, type NativeTarget } from './nativeRelease'
+import { ANTIGRAVITY_IMAGE_MODELS, antigravityPictureAgent, antigravityPicturePrompt, AntigravityPictureTools, pictureFailure, pictureIn, subagentSessions } from './images'
 import { ANTIGRAVITY_LEFTOVER_RULES, sessionLeftovers, settingsLeftover } from './oneShotGuards'
 import { addLeftover, releasePlace, reservePlace, spawnInPlace, type Place, type PlaceProcess } from '../../../oneShot/places'
 import type { OneShotTransport } from '../../../oneShot/route'
@@ -34,6 +35,9 @@ import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../../threadWor
 
 /** How long a single shared `agy -p /usage` read may run under the service's own AbortController. */
 const AGY_USAGE_DEADLINE_MS = 20_000
+
+/** How often a picture's run looks for its picture (`generateImage`). */
+const PICTURE_LOOK_MS = 250
 
 /** Google's update feed is read at most this often. */
 const FEED_TTL_MS = 6 * 60 * 60_000
@@ -47,6 +51,10 @@ const USER_AGY_TTL_MS = 15_000
 const underTest = (): boolean => process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST)
 
 export const ANTIGRAVITY_PROVIDER_ID = 'antigravity'
+
+/** A single request running now, in its place; `picture`: it makes one. */
+interface OneShotPlace { place: Place; proc?: PlaceProcess; picture?: true; launching(executable: string): void }
+
 type ProfileSettings = {
   models?: LlmModelOption[]
   /** ISO time `models` was last listed by the agent. */
@@ -323,12 +331,13 @@ export class AntigravityProviderService {
       args: () => storedCliArgs(this.launchSettings()),
       telemetryArgs: this.options.telemetryArgs,
       env: (base) => withUserEnv(base, storedCliEnv(this.launchSettings())),
-      spawnOneShot: (cwd, launch) => this.spawnOneShot(cwd, launch)
+      spawnOneShot: (cwd, launch) => this.spawnOneShot(cwd, launch),
+      makesPicture: (cwd) => this.oneShotPlaces.get(cwd)?.picture === true
     }
   }
 
   /** The places of the single requests running now, by their `work` folder (`oneShotTransport`). */
-  private readonly oneShotPlaces = new Map<string, { place: Place; proc?: PlaceProcess; launching(executable: string): void }>()
+  private readonly oneShotPlaces = new Map<string, OneShotPlace>()
 
   /** Starts a single request's agent in its place: its tree is recorded before it runs (`spawnInPlace`). */
   private spawnOneShot(cwd: string, launch: { command: string; args: string[]; env: NodeJS.ProcessEnv }) {
@@ -826,46 +835,126 @@ export class AntigravityProviderService {
   oneShotTransport(spec: Pick<OneShotSpec, 'model'>): OneShotTransport {
     return {
       send: async (wire, events, signal) => {
-        signal.throwIfAborted()
-        if (!this.configured()) throw harnessAppError({ code: 'signed_out', message: SIGN_IN_REQUIRED_MESSAGE })
-        const runtime = this.runtime()
-        // Its own launch reads which flags this `agy` takes, once per executable (`antigravityOneShotArgs`).
-        if (runtime && !this.options.connect && !this.options.connectIn) await readAgyAcpFlags(runtime.binary)
-        signal.throwIfAborted()
-        const place = reservePlace(this.profileHome, { route: 'acp:antigravity', instanceId: this.instanceId })
-        const work = join(place.dir, 'work')
-        const appData = join(antigravityGeminiHome(this.geminiRoot), ANTIGRAVITY_APP_DATA_DIR)
-        const held: { place: Place; proc?: PlaceProcess; launching(executable: string): void } = { place, launching: (executable) => events.launching(executable) }
-        let text = ''
-        let failure: unknown
-        try {
-          mkdirSync(work, { recursive: true, mode: 0o700 })
-          // Recorded before `agy` can write it: its settings folder, named after the place.
-          addLeftover(place, settingsLeftover(appData, place.id))
-          this.oneShotPlaces.set(work, held)
-          text = await this.acp.oneShot({
-            cwd: work, model: spec.model, system: wire.system, prompt: wire.prompt, ...(wire.images?.length ? { images: wire.images } : {}), signal,
+        const run = await this.runInPlace({
+          launching: (executable) => events.launching(executable),
+          request: {
+            model: spec.model, system: wire.system, prompt: wire.prompt, ...(wire.images?.length ? { images: wire.images } : {}), signal,
             onActivity: () => events.activity(),
             onText: (chunk) => events.text(chunk),
-            beforePrompt: () => events.sending(),
-            // The session's files are this place's once its saved conversation names the place.
-            onSession: (sessionId) => { for (const leftover of sessionLeftovers(appData, sessionId)) addLeftover(place, leftover) },
-            // An added entry's sign-in is a file kept in its app data, which its single-request launch keeps; not seen on a real one.
-            ...(this.options.entry ? { signInUnverified: true } : {})
-          })
-        } catch (error) {
-          failure = error
-        } finally {
-          this.oneShotPlaces.delete(work)
-        }
-        const released = await releasePlace(place, held.proc, ANTIGRAVITY_LEFTOVER_RULES, { written: 'work' })
-        if (failure) throw failure
-        if (!released.reaped) throw harnessAppError({ code: 'protocol', message: 'The Antigravity process did not end after its request.' })
-        if (released.written)
-          throw harnessAppError({ code: 'one_shot_tool_refused', reason: 'tool_detected', message: `Antigravity left ${released.written} in the empty folder of a request that runs no tools, so Mousse did not use its answer.` })
-        return text
+            beforePrompt: () => events.sending()
+          }
+        })
+        if (run.failure !== undefined) throw run.failure
+        if (!run.reaped) throw harnessAppError({ code: 'protocol', message: 'The Antigravity process did not end after its request.' })
+        if (run.written)
+          throw harnessAppError({ code: 'one_shot_tool_refused', reason: 'tool_detected', message: `Antigravity left ${run.written} in the empty folder of a request that runs no tools, so Mousse did not use its answer.` })
+        return run.text
       }
     }
+  }
+
+  /** The pictures this account's plan makes (`images.ts`); none until it is signed in and has listed its models. */
+  imageModels(): readonly ImageModelFacts[] {
+    return this.configured() && this.models().length ? ANTIGRAVITY_IMAGE_MODELS : []
+  }
+
+  /**
+   * One picture (`DriverRuntime.generateImage`), by `agy`'s own image subagent in a single request of its own, sealed as
+   * a title's is except for the tools of `AntigravityPictureTools`. The run ends at the first whole picture in the
+   * session's folder: the subagent would look at it, and may make another. It is never sent again.
+   */
+  async generateImage(spec: ImageRequestSpec, signal: AbortSignal): Promise<GeneratedImage> {
+    const agent = antigravityPictureAgent(this.models())
+    if (!agent) throw new ImageRequestError('unsupported', 'Antigravity lists no model.')
+    const tools = new AntigravityPictureTools()
+    const made = new AbortController()
+    let picture: GeneratedImage | undefined
+    let look = (_last: boolean): void => {}
+    let looking: ReturnType<typeof setInterval> | undefined
+    const run = await this.runInPlace({
+      picture: true,
+      launching: () => {},
+      request: { model: agent, system: '', prompt: antigravityPicturePrompt(spec), signal: AbortSignal.any([signal, made.signal]), onActivity: () => {}, allowsTool: tools.allows },
+      onSession: (folder, own) => {
+        const find = pictureIn(folder)
+        look = (last) => {
+          for (const session of subagentSessions(folder)) {
+            tools.asked = true
+            own(session)
+          }
+          picture ??= find(last)
+          if (picture) made.abort()
+        }
+        looking = setInterval(() => look(false), PICTURE_LOOK_MS)
+      },
+      ended: () => {
+        clearInterval(looking)
+        look(true)
+      }
+    }).catch((error: unknown) => ({ text: '', failure: error }))
+    signal.throwIfAborted()
+    if (picture) return picture
+    throw pictureFailure(tools.asked, run.failure, run.text)
+  }
+
+  /**
+   * One request in a place of its own: its record first, then its folder, the agent (`AcpSessions.oneShot`), and the
+   * place's removal with its leftovers once the tree has gone. Gives what the agent wrote, or why it failed.
+   */
+  private async runInPlace(run: {
+    request: Omit<OneShotInput, 'cwd' | 'onSession' | 'signInUnverified'>
+    picture?: true
+    launching(executable: string): void
+    /** The session opened: its folder in `agy`'s app data. `own` makes the files of a subagent's session this place's too. */
+    onSession?(folder: string, own: (sessionId: string) => void): void
+    /** The agent has ended, and its files are still there. */
+    ended?(): void
+  }): Promise<{ text: string; failure?: unknown; reaped: boolean; written?: string }> {
+    const { signal } = run.request
+    signal.throwIfAborted()
+    if (!this.configured()) throw harnessAppError({ code: 'signed_out', message: SIGN_IN_REQUIRED_MESSAGE })
+    const runtime = this.runtime()
+    // Its own launch reads which flags this `agy` takes, once per executable (`antigravityOneShotArgs`).
+    if (runtime && !this.options.connect && !this.options.connectIn) await readAgyAcpFlags(runtime.binary)
+    signal.throwIfAborted()
+    const place = reservePlace(this.profileHome, { route: 'acp:antigravity', instanceId: this.instanceId })
+    const work = join(place.dir, 'work')
+    const appData = join(antigravityGeminiHome(this.geminiRoot), ANTIGRAVITY_APP_DATA_DIR)
+    const held: OneShotPlace = { place, ...(run.picture ? { picture: true } : {}), launching: run.launching }
+    // A session's files are this place's once its saved conversation names the place.
+    const own = (sessionId: string) => { for (const leftover of sessionLeftovers(appData, sessionId)) addLeftover(place, leftover) }
+    const subagents = new Set<string>()
+    const ownSubagent = (sessionId: string) => {
+      if (subagents.has(sessionId)) return
+      subagents.add(sessionId)
+      // Not recorded (a full disk): its files stay, and the request goes on.
+      try { own(sessionId) } catch { /* kept */ }
+    }
+    let text = ''
+    let failure: unknown
+    try {
+      mkdirSync(work, { recursive: true, mode: 0o700 })
+      // Recorded before `agy` can write it: its settings folder, named after the place.
+      addLeftover(place, settingsLeftover(appData, place.id))
+      this.oneShotPlaces.set(work, held)
+      text = await this.acp.oneShot({
+        ...run.request,
+        cwd: work,
+        onSession: (sessionId) => {
+          own(sessionId)
+          run.onSession?.(join(appData, 'brain', sessionId), ownSubagent)
+        },
+        // An added entry's sign-in is a file kept in its app data, which its single-request launch keeps; not seen on a real one.
+        ...(this.options.entry ? { signInUnverified: true } : {})
+      })
+    } catch (error) {
+      failure = error
+    } finally {
+      this.oneShotPlaces.delete(work)
+    }
+    run.ended?.()
+    const released = await releasePlace(place, held.proc, ANTIGRAVITY_LEFTOVER_RULES, { written: 'work' })
+    return { text, reaped: released.reaped, ...(failure !== undefined ? { failure } : {}), ...(released.written !== undefined ? { written: released.written } : {}) }
   }
 
   /** Explicit model-picker refresh; never run this from background health checks. */
