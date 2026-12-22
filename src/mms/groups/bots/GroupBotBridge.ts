@@ -785,6 +785,8 @@ export class GroupBotBridge {
         return
       }
       if (text === LOST) {
+        // Its sealed form is still here: it is opened once the OS vault answers.
+        if (reply.sealed !== undefined) return
         // Never posted, and its words are nowhere: what it was said to is taken up again, and the bot says it anew.
         const { from } = reply
         const anew = <T extends { redo?: number }>(one: T): T => ({ ...one, redo: (one.redo ?? 0) + 1 })
