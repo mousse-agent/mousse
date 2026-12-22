@@ -8,7 +8,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { sharedThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
+import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { AGENT_WORKING_MESSAGE, type GitChangesResult, type GitStatusSnapshot } from '../src/shared/types'
+import { resolvedDefinition } from './fixtures/agent-platform/agent-runtime-policy/helpers'
 import { git } from './fixtures/gitFoundation'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { piAdapter, waitFor } from './run/phase6Fixture'
@@ -25,6 +27,8 @@ describe('Git while an agent works in the folder', () => {
   let sent: Promise<unknown>
   let working: number
   let finish: () => void
+  /** How long the provider goes on after a Stop, as one that is slow to let go does. */
+  let lingersMs: number
 
   beforeEach(async () => {
     f = await lifecycleHarness()
@@ -43,6 +47,7 @@ describe('Git while an agent works in the folder', () => {
     writeFileSync(join(repo, 'a.txt'), 'edited\n')
 
     working = 0
+    lingersMs = 0
     sent = Promise.resolve()
     f.services.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'deterministic' } })
     f.services.orchestrator.setHarness(testHarness({
@@ -51,7 +56,7 @@ describe('Git while an agent works in the folder', () => {
         working++
         await new Promise<void>((resolve) => {
           finish = resolve
-          input.signal?.addEventListener('abort', () => resolve(), { once: true })
+          input.signal?.addEventListener('abort', () => setTimeout(resolve, lingersMs), { once: true })
         })
         return 'done'
       })]
@@ -60,6 +65,7 @@ describe('Git while an agent works in the folder', () => {
     project = f.services.projects.openProject(repo)
   })
   afterEach(async () => {
+    vi.restoreAllMocks()
     finish?.()
     await sent
     // The thread's last save sends its search index notice a second later; its file has to be closed before the folder goes.
@@ -138,6 +144,30 @@ describe('Git while an agent works in the folder', () => {
     expect(git(repo, 'branch', '--list', 'from-bob')).toBe('')
   })
 
+  it('counts a saved agent that runs in the folder', async () => {
+    const { orchestrator } = f.services
+    const running = Promise.withResolvers<never>()
+    vi.spyOn(orchestrator, 'checkDefinitionTurn').mockReturnValue(undefined)
+    const turn = vi.spyOn(orchestrator, 'executeDefinitionTurn').mockReturnValue(running.promise)
+    const thread = f.services.threads.createThread('Saved agent', project.id, undefined, { worktreeEnabled: false })
+    const run = orchestrator.runAgentDefinition({ profileId: f.alice.id, input: 'inspect', resolved: resolvedDefinition({ profileId: f.alice.id }), threadId: thread.id, projectPath: repo } as never).catch(() => undefined)
+    await vi.waitFor(() => expect(turn).toHaveBeenCalled())
+    await expect(f.rpc.request('git.commit', { projectId: project.id, message: 'x' })).rejects.toMatchObject(REFUSED)
+    running.reject(new Error('ended'))
+    await run
+    await f.rpc.request('git.commit', { projectId: project.id, message: 'after the run' })
+    expect(git(repo, 'log', '-1', '--format=%s')).toBe('after the run')
+  })
+
+  it('refuses a Publish into the project folder an agent works in', async () => {
+    const source = f.services.threads.createThread('To publish', project.id)
+    await new WorkspaceResolver(f.services.threads.getThreadDir(source.id), source.id, repo).resolve('agent')
+    const head = git(repo, 'rev-parse', 'HEAD')
+    await agentStarts()
+    await expect(f.rpc.request('publish.start', { threadId: source.id, targetBranch: 'main' })).rejects.toMatchObject(REFUSED)
+    expect(git(repo, 'rev-parse', 'HEAD')).toBe(head)
+  })
+
   it('leaves the project folder alone while the agent works in a worktree of its own, whose own changes are refused', async () => {
     const thread = await agentStarts(true)
     await expect(f.rpc.request('git.commit', { threadId: thread.id, message: 'x' })).rejects.toMatchObject(REFUSED)
@@ -147,11 +177,14 @@ describe('Git while an agent works in the folder', () => {
     expect(git(repo, 'branch', '--show-current')).toBe('beside')
   })
 
-  it('a stopped turn turns the changes on again', async () => {
+  it('refuses a change after Stop until the agent has let go, then takes it', async () => {
     const thread = await agentStarts()
-    await f.rpc.request('orchestrator.abort', { threadId: thread.id })
+    lingersMs = 2_000
+    const stopped = f.rpc.request('orchestrator.abort', { threadId: thread.id })
+    await vi.waitFor(async () => expect((await statusOf({ projectId: project.id })).agentWorking).toBeUndefined(), { timeout: 1_500, interval: 50 })
+    await expect(f.rpc.request('git.commit', { projectId: project.id, message: 'too early' })).rejects.toMatchObject(REFUSED)
+    await stopped
     await sent
-    expect((await statusOf({ projectId: project.id })).agentWorking).toBeUndefined()
     await f.rpc.request('git.commit', { projectId: project.id, message: 'after stop' })
     expect(git(repo, 'log', '-1', '--format=%s')).toBe('after stop')
   })

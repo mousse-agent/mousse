@@ -281,6 +281,7 @@ import {
   isTurnStoppable,
   isTurnActivePhase
 } from '../../shared/types'
+import type { AgentFolder } from '../git/agentFolders'
 import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
@@ -1421,6 +1422,8 @@ interface DefinitionStop {
   runIds: Set<string>
   /** The run holds the session's admission for its whole execution. */
   admitted: boolean
+  /** Where the agent works. */
+  folder?: string
 }
 
 /** What a definition turn takes from its run besides the request. */
@@ -1904,7 +1907,7 @@ export class OrchestratorService extends EventEmitter {
       if (fenced) session.turnAdmitted = true
       // The thread's public Stop (`stopThread`, `abortRun`, a `turn.interrupt`) ends the whole run,
       // between records too: it aborts this, which every turn and backoff of the run listens to.
-      const stop: DefinitionStop = { abort: new AbortController(), runIds: new Set(), admitted: fenced }
+      const stop: DefinitionStop = { abort: new AbortController(), runIds: new Set(), admitted: fenced, folder: request.projectPath?.trim() }
       const stops = this.definitionStops.get(request.threadId) ?? new Set<DefinitionStop>()
       stops.add(stop)
       this.definitionStops.set(request.threadId, stops)
@@ -10919,11 +10922,17 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The folders agents work in now, as the turns' shown phases say, so a window knows when to ask again. Once a turn's
-   * end shows, its checkpoint holds the repository's lease, which Git changes wait for.
+   * The folders agents work in now: turns whose shown phase says so (a window follows those), stopped turns that have
+   * not ended yet, and saved agents' runs. Once a turn's own end shows, its checkpoint holds the repository's lease,
+   * which Git changes wait for.
    */
-  workingFolders(): string[] {
-    return this.liveWorkspaceClaims().filter((claim) => isAgentWorkingPhase(this.turnStates.get(claim.threadId)?.phase)).map((claim) => claim.path)
+  workingFolders(): AgentFolder[] {
+    const turns = this.liveWorkspaceClaims().flatMap(({ threadId, path }) => {
+      const announced = isAgentWorkingPhase(this.turnStates.get(threadId)?.phase)
+      return announced || this.isStopping(threadId) ? [{ path, announced }] : []
+    })
+    const runs = [...this.definitionStops.values()].flatMap((stops) => [...stops]).flatMap(({ folder }) => (folder ? [{ path: folder, announced: false }] : []))
+    return [...turns, ...runs]
   }
 
   /** SPEC §16.2: queueing on a thread waiting for a merge-back is refused until its next turn consumes it. */

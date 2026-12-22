@@ -429,9 +429,13 @@ export async function suggestGitCommitMessage(key: string, scope: GitScope, sele
 /** Push the current branch (publishing it when it has no upstream), then refresh. Rejects with Git's message. */
 export async function pushGitBranch(key: string, scope: GitScope): Promise<void> {
   const expectedBranch = useGitStatusStore.getState().entries[key]?.status?.branch ?? undefined
-  await trackGitOperation(key, 'push', (operationId) => window.mousse.git.push(scope, { expectedBranch, operationId }), gitOperationOwner(scope))
-  forgetUpstreamCheck(key)
-  await refreshAfterMutation(key, scope)
+  try {
+    await trackGitOperation(key, 'push', (operationId) => window.mousse.git.push(scope, { expectedBranch, operationId }), gitOperationOwner(scope))
+  } finally {
+    forgetUpstreamCheck(key)
+    // Refused because the branch changed or is gone: the next click names the one shown now.
+    await refreshAfterMutation(key, scope)
+  }
   await refreshBranchPullRequest(key, refreshProjectId(scope))
 }
 

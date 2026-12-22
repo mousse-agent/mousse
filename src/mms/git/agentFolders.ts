@@ -14,10 +14,16 @@ const agentErrors = createErrorProvider({
   thread_busy: { category: 'conflict', retryable: true, message: AGENT_WORKING_MESSAGE }
 })
 
-const sources = new Set<() => readonly string[]>()
+export interface AgentFolder {
+  path: string
+  /** Windows hear when this work ends, so its folder's Git buttons may turn off until then. */
+  announced: boolean
+}
+
+const sources = new Set<() => readonly AgentFolder[]>()
 
 /** Adds a profile's source of the folders its agents work in; the returned call takes it away again. */
-export function addAgentFolders(source: () => readonly string[]): () => void {
+export function addAgentFolders(source: () => readonly AgentFolder[]): () => void {
   sources.add(source)
   return () => { sources.delete(source) }
 }
@@ -33,14 +39,20 @@ async function checkoutOf(folder: string): Promise<string> {
   }
 }
 
-export async function agentWorksIn(folder: string): Promise<boolean> {
-  const working = new Set([...sources].flatMap((source) => source()))
+async function worksIn(folder: string, among: (work: AgentFolder) => boolean): Promise<boolean> {
+  const working = new Set([...sources].flatMap((source) => source()).filter(among).map((work) => work.path))
   if (working.size === 0) return false
   const [checkout, ...busy] = await Promise.all([folder, ...working].map(checkoutOf))
   return busy.includes(checkout)
 }
 
-/** Refuses a change of a folder's files, index, branches or history while an agent works there. */
+/** What `git.status` answers for the buttons. */
+export const agentWorksIn = (folder: string): Promise<boolean> => worksIn(folder, (work) => work.announced)
+
+/**
+ * Refuses a change of a folder's files, index, branches or history while an agent works there, also where no window
+ * hears of the end: a saved agent's run, and a stopped turn whose provider has not let go yet.
+ */
 export async function assertNoAgentWorks(folder: string): Promise<void> {
-  if (await agentWorksIn(folder)) throw agentErrors.create('thread_busy')
+  if (await worksIn(folder, () => true)) throw agentErrors.create('thread_busy')
 }

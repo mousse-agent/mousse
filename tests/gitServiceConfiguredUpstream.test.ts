@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -96,6 +96,35 @@ describe('GitService configured upstream and push behavior', () => {
     await service.push(fixture.cwd, USER, { expectedBranch: 'feature', ...target })
     expect(git(fixture.cwd, 'branch', '--show-current')).toBe('elsewhere')
     expect(git(fixture[remote], 'rev-parse', ref)).toBe(fixture.local)
+  })
+
+  it('publishes an unpublished branch the folder has already left', async () => {
+    const fixture = repo()
+    git(fixture.cwd, 'branch', '--unset-upstream', 'feature')
+    // What the folder is on now tracks a local branch, which says nothing about the branch that is sent.
+    git(fixture.cwd, 'checkout', '-q', '-b', 'elsewhere', '--track', 'main')
+    await new GitService().push(fixture.cwd, USER, { expectedBranch: 'feature' })
+    expect(git(fixture.origin, 'rev-parse', 'refs/heads/feature')).toBe(fixture.local)
+    expect(git(fixture.cwd, 'rev-parse', '--abbrev-ref', 'feature@{upstream}')).toBe('origin/feature')
+  })
+
+  it.each([
+    ['Amend', (service: GitService, cwd: string) => service.commit(cwd, USER, 'rewritten', { amend: true })],
+    ['Undo last commit', (service: GitService, cwd: string) => service.undoLastCommit(cwd, USER, git(cwd, 'rev-parse', 'HEAD'))]
+  ])('%s during a push waits for it and is then refused, so the branch never parts from what was sent', async (_name, rewrite) => {
+    const fixture = repo()
+    const hooks = join(fixture.cwd, '..', 'hooks')
+    const started = join(hooks, 'started')
+    mkdirSync(hooks)
+    writeFileSync(join(hooks, 'pre-push'), `#!/bin/sh\ntouch "${started.replace(/\\/g, '/')}"\nsleep 1\n`, { mode: 0o755 })
+    git(fixture.cwd, 'config', 'core.hooksPath', hooks)
+    const service = new GitService()
+    const pushing = service.push(fixture.cwd, USER)
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), 10_000)
+    await expect(rewrite(service, fixture.cwd)).rejects.toMatchObject({ code: 'git_amend_pushed' })
+    await pushing
+    expect(git(fixture.cwd, 'rev-parse', 'HEAD')).toBe(fixture.local)
+    expect(git(fixture.upstream, 'rev-parse', 'refs/heads/release')).toBe(fixture.local)
   })
 
   it('refuses a detached HEAD, which has no branch to send', async () => {

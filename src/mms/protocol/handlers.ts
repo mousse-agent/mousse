@@ -5721,6 +5721,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Everything uncommitted goes, the results of the thread's turns included. The files as they are now are recorded
       // as a snapshot first (the turns' receipts keep theirs), and a copy stays for the thread's Undo window.
       return await withGitMutationLocks(operation.threadDirectory, workspace.worktreePath, 'discard-pending-changes', async () => {
+        await assertNoAgentWorks(workspace.worktreePath)
         let before: string
         // The files are recorded first. When the record cannot be written (a pending operation), a plain snapshot stands in,
         // kept as one of the thread's copies so it expires with them; when either fails, nothing is discarded. The copy of
@@ -6131,9 +6132,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const workspace = new ThreadWorkspaceManager(operation.threadDirectory).load()
       if (record.operationType !== 'publish' && !workspace) throw new DomainRpcError('workspace_not_ready', 'Thread workspace is missing')
       assertNoRunningTurn(ctx, operation.threadId)
+      const folder = record.operationType === 'publish' ? operation.projectPath : workspace!.worktreePath
+      await assertNoAgentWorks(folder)
       let aborted: Awaited<ReturnType<ManagedConflictService['abort']>>
       try {
-        aborted = await new ManagedConflictService(operation.threadDirectory).abort(record.operationType === 'publish' ? operation.projectPath : workspace!.worktreePath, operationId)
+        aborted = await new ManagedConflictService(operation.threadDirectory).abort(folder, operationId)
       } catch (error) {
         // Why the merge could not be aborted is for the person to read in the banner or the CLI.
         throw new DomainRpcError(isLeaseBusy(error) ? 'thread_busy' : 'abort_failed', isLeaseBusy(error) ? THREAD_BUSY_TEXT : recoveryErrorText(error))

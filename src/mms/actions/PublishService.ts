@@ -15,6 +15,7 @@ import { ThreadActionService } from './ThreadActionService'
 import { ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
 import { mergeIdentityAsync } from './leftMerge'
 import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
+import { assertNoAgentWorks } from '../git/agentFolders'
 import { waitForFolderAccess } from '../files/folderAccess'
 
 /** Whether `path` is there, as `existsSync` answers, once its volume answers; never blocks the daemon. */
@@ -172,6 +173,7 @@ export class PublishService {
         if (recovered.state === 'completed') return recovered.result
         if (recovered.state === 'pending') throw new Error(`An earlier publish is not settled yet: ${recovered.reason}.`)
       }
+      await assertNoAgentWorks(primaryCheckout)
       // Another publish that did not finish is settled first; one that cannot be settled yet stops only this publish.
       for (const entry of this.journal.latestByOperation().values()) {
         if (entry.operationId === options.operationId || entry.operationType !== 'publish' || !PENDING_STATES.includes(entry.state)) continue
