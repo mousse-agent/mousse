@@ -1,23 +1,25 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import DOMPurify, { type Config } from 'dompurify'
 import type { BotHtmlCard as HtmlCard } from '../../../shared/bots/personal/cards'
-import { cardWebPictures, cardWithPictures } from '../../../shared/bots/personal/cardHtml'
+import { cardHtmlText, cardWebPictures, cardWithPictures } from '../../../shared/bots/personal/cardHtml'
 import { readBotWebPicture } from '../../stores/botsStore'
 import { useNearViewport } from '../../lib/nearViewport'
 import { usePictures } from '../../lib/remotePictures'
 import { webPictureKey } from '../../lib/webPictures'
 import { subscribeAppletAppearance } from '../applets/appearance'
-import geist from '../../assets/fonts/geist/Geist-Variable.woff2'
+import { appletHeightKey, rememberAppletHeight, rememberedAppletHeight } from '../applets/appletHeights'
+import { cardPage, cardPageSize, cardPicturePlace, type CardPageInput } from './botHtmlPage'
 
 /**
  * A card of the bot's own HTML (`show_card`, type `html`), drawn as a still picture is.
  *
- * - **It runs nothing and reaches nothing.** It is drawn in a frame of its own whose `sandbox` lets no script run and no
- *   form send, and whose policy loads nothing but pictures this window already holds. The bot's computer reads its
- *   pictures from the web, as a gallery's (`bots.chat.webPicture`), and only those written out in its source.
+ * - **It runs nothing and reaches nothing.** It is drawn on a page of Mousse's own (`botHtmlPage.ts`) in a frame, and a
+ *   process, apart from the window's. The page loads no address: the bot's computer reads the card's pictures from the
+ *   web, as a gallery's (`bots.chat.webPicture`), only those written out in its source, and the window hands them over.
  * - **It holds only what is read.** `STILL` keeps text, tables, lists, pictures and drawings. Links, buttons, fields,
  *   other frames and anything that names an address leave only their words.
  * - **It stays in its place.** The frame clips it, and takes no click, key or wheel, so the chat keeps them all.
+ * - **It can't hold up the chat.** One that has no size in time (`ANSWER_MS`) is taken out, and its words are shown.
  */
 
 /** What a card is made of. A name not here is left out, and its words stay. */
@@ -29,107 +31,100 @@ const STILL: Config = {
     'svg', 'g', 'defs', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'title', 'desc', 'lineargradient', 'radialgradient', 'stop', 'clippath'
   ],
   FORBID_ATTR: ['href', 'xlink:href', 'srcset', 'background'],
-  // An address is a picture this window holds (`blob:`) or one written into the source. Every other attribute's value is
-  // held to this too, so what doesn't begin as an address does (`0 0 40 20`, `url(#fade)`) stays.
+  // An address is a picture handed over (`blob:`) or one written into the source. Every other attribute's value is held
+  // to this too, so what doesn't begin as an address does (`0 0 40 20`, `url(#fade)`) stays.
   ALLOWED_URI_REGEXP: /^(?:blob:|data:image\/|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
-  FORCE_BODY: true,
-  RETURN_DOM_FRAGMENT: true
+  FORCE_BODY: true
 }
 
-/**
- * The frame's page before the card is put in it. Its first rule is its policy: nothing loads but pictures held here.
- * Motion goes straight to its end: the card is still, and what fades in is there.
- */
-const PAGE = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'"><style>
-html{overflow:hidden;background:transparent;font-family:var(--card-font);font-size:var(--card-font-size);line-height:1.5;color:var(--text-primary)}
-html,body{height:auto!important;min-height:0!important}
-body{margin:0;position:relative;display:flow-root;overflow-wrap:break-word}
-*,*::before,*::after{box-sizing:border-box;animation-duration:0s!important;animation-delay:0s!important;animation-iteration-count:1!important;transition:none!important}
-img,svg{max-width:100%}img{height:auto}
-table{border-collapse:collapse}th{text-align:start}
-</style></head><body></body></html>`
+const PAGE = cardPage(crypto.randomUUID())
 
-/** The app's own font, which its stylesheet gives this window alone. A card's page may load none, so it is handed this one. */
-let chatFont: Promise<FontFace> | undefined
-const loadChatFont = (): Promise<FontFace> => (chatFont ??= new FontFace('Geist', `url("${geist}")`, { weight: '100 900' }).load())
+/** A card's page says how large it is well within this, its process' start included. */
+const ANSWER_MS = 10_000
 
-/**
- * How often a card is measured again at one width. What is in it changes its height as its pictures and its font come in
- * and as the theme changes. One whose styles follow their frame's height would change it on every turn, and the chat
- * with it.
- */
-const TURNS = 64
+/** The app's own font, which its stylesheet gives this window alone. */
+let chatFont: Promise<string | undefined> | undefined
+const loadChatFont = (): Promise<string | undefined> => (chatFont ??= import('../../assets/fonts/geist/Geist-Variable.woff2?inline').then((file) => file.default, () => undefined))
 
-export function BotHtmlCard({ card, botId, messageId }: { card: HtmlCard; botId?: string; messageId?: string }) {
+export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlCard; botId?: string; messageId?: string; place?: number }) {
   const [section, setSection] = useState<HTMLElement | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
-  /** The frame's document once it holds `PAGE`. */
-  const [page, setPage] = useState<Document | null>(null)
+  const heightKey = appletHeightKey(null, botId ?? null, `${messageId ?? ''}#${place}`)
+  /** How often the frame's page has loaded: a frame put elsewhere in the window loads its page again, empty. */
+  const [loads, setLoads] = useState(0)
+  /** Its page never said how large it is. */
+  const [lost, setLost] = useState(false)
 
-  const readers = useMemo(() => new Map(botId && messageId
-    ? cardWebPictures(card.html).map((src) => [webPictureKey({ kind: 'bot', id: botId }, messageId, src), () => readBotWebPicture(botId, messageId, src)] as const)
-    : []), [card.html, botId, messageId])
+  const pictures = useMemo(() => cardWebPictures(card.html).map((src) => ({ src, key: webPictureKey({ kind: 'bot', id: botId ?? '' }, messageId ?? '', src) })), [card.html, botId, messageId])
+  const readers = useMemo(() => new Map(botId && messageId ? pictures.map(({ src, key }) => [key, () => readBotWebPicture(botId, messageId, src)] as const) : []), [pictures, botId, messageId])
   const urls = usePictures(readers, useNearViewport(section))
 
-  // Written at once, before the chat is painted, so the message has its height from the start. A frame put elsewhere in
-  // the page starts empty again, and is written again.
-  const write = () => {
-    const doc = frame.current?.contentDocument
-    if (!doc || doc.querySelector('meta')) return
-    doc.open()
-    doc.write(PAGE)
-    doc.close()
-    setPage(doc)
-  }
-  useLayoutEffect(write, [])
+  // Its size, whenever its page says one. A layout wider than the chat gets its width and scrolls sideways in its box;
+  // it is asked for only at the chat's own width, or one that follows its frame's width would grow with it.
+  useEffect(() => {
+    if (lost) return
+    const missing = setTimeout(() => setLost(true), ANSWER_MS)
+    const hear = ({ source, data }: MessageEvent) => {
+      const view = frame.current
+      const size = view && source === view.contentWindow ? cardPageSize(data) : null
+      if (!view || !size) return
+      clearTimeout(missing)
+      view.style.height = `${size.height}px`
+      rememberAppletHeight(heightKey, size.height)
+      const room = scroller.current?.clientWidth ?? 0
+      if (Math.abs(size.inner - room) <= 1) view.style.minWidth = size.width > size.inner ? `${size.width}px` : ''
+    }
+    window.addEventListener('message', hear)
+    return () => { clearTimeout(missing); window.removeEventListener('message', hear) }
+  }, [lost, heightKey])
+
+  // At another width of the chat, its own is asked for again.
+  useEffect(() => {
+    const box = scroller.current
+    if (!box || typeof ResizeObserver === 'undefined') return
+    let room = box.clientWidth
+    const watch = new ResizeObserver(() => {
+      if (box.clientWidth === room) return
+      room = box.clientWidth
+      if (frame.current) frame.current.style.minWidth = ''
+    })
+    watch.observe(box)
+    return () => watch.disconnect()
+  }, [lost])
+
+  const say = (input: CardPageInput) => frame.current?.contentWindow?.postMessage(input, '*')
+  useEffect(() => {
+    if (!loads) return
+    let gone = false
+    void loadChatFont().then((font) => { if (font && !gone) say({ font }) })
+    // The same scheme as the chat's, or the frame gets a background of its own.
+    const stop = subscribeAppletAppearance((now) => say({ look: { ...now.tokens, 'color-scheme': now.colorScheme, '--card-font': now.fontFamily, '--card-font-size': now.fontSize } }))
+    return () => { gone = true; stop() }
+  }, [loads])
 
   useEffect(() => {
-    if (page && typeof FontFace !== 'undefined') loadChatFont().then((font) => page.fonts.add(font), () => { /* The next font of the chat's list. */ })
-  }, [page])
-
-  useEffect(() => page ? subscribeAppletAppearance((look) => {
-    const root = page.documentElement
-    // The same scheme as the chat's, or the frame gets a background of its own.
-    root.style.colorScheme = look.colorScheme
-    root.style.setProperty('--card-font', look.fontFamily)
-    root.style.setProperty('--card-font-size', look.fontSize)
-    for (const [name, value] of Object.entries(look.tokens)) if (value) root.style.setProperty(name, value)
-  }) : undefined, [page])
-
-  useLayoutEffect(() => {
-    const view = frame.current
-    if (!page || !view) return
-    const source = cardWithPictures(card.html, (src) => urls.get(webPictureKey({ kind: 'bot', id: botId ?? '' }, messageId ?? '', src)))
-    page.body.replaceChildren(DOMPurify.sanitize(source, STILL) as unknown as DocumentFragment)
-    // As tall as what is in it (its margins, and what is placed out of the flow), and as wide when that is wider than the
-    // chat, which then scrolls sideways around it.
-    const fit = () => {
-      const left = scroller.current?.scrollLeft ?? 0
-      view.style.width = '100%'
-      const wide = page.documentElement.scrollWidth
-      if (wide > view.clientWidth) view.style.width = `${wide}px`
-      view.style.height = `${Math.ceil(Math.max(page.documentElement.getBoundingClientRect().height, page.body.getBoundingClientRect().top + page.body.scrollHeight))}px`
-      if (left) scroller.current!.scrollLeft = left
-    }
-    fit()
-    if (typeof ResizeObserver === 'undefined') return
-    let width = -1
-    let turns = 0
-    const watch = new ResizeObserver(() => {
-      const now = scroller.current?.clientWidth ?? 0
-      if (now !== width) [width, turns] = [now, TURNS]
-      if (turns-- > 0) fit()
+    if (!loads) return
+    let gone = false
+    void Promise.all(pictures.map(async ({ src, key }) => {
+      const url = urls.get(key)
+      const picture = url && await fetch(url).then((answer) => answer.blob(), () => undefined)
+      return picture ? [{ src, picture }] : []
+    })).then((read) => {
+      if (gone) return
+      const held = read.flat()
+      const places = new Map(held.map(({ src }, index) => [src, cardPicturePlace(index)]))
+      say({ html: DOMPurify.sanitize(cardWithPictures(card.html, (src) => places.get(src)), STILL), pictures: held.map(({ picture }) => picture) })
     })
-    watch.observe(page.body)
-    if (scroller.current) watch.observe(scroller.current)
-    return () => watch.disconnect()
-  }, [page, card.html, urls, botId, messageId])
+    return () => { gone = true }
+  }, [loads, card.html, pictures, urls])
 
   return <section ref={setSection} className="bot-card bot-html" aria-label={card.title ?? 'Card'}>
     {card.title && <p className="bot-card-title">{card.title}</p>}
-    <div ref={scroller} className="bot-html-scroll">
-      <iframe ref={frame} sandbox="allow-same-origin" title={card.title ?? 'Card'} tabIndex={-1} onLoad={write} />
-    </div>
+    {lost
+      ? <p className="bot-html-words">{cardHtmlText(card.html)}</p>
+      : <div ref={scroller} className="bot-html-scroll">
+        <iframe ref={frame} sandbox="allow-scripts" srcDoc={PAGE} title={card.title ?? 'Card'} tabIndex={-1} style={{ height: rememberedAppletHeight(heightKey) ?? 0 }} onLoad={() => setLoads((count) => count + 1)} />
+      </div>}
   </section>
 }

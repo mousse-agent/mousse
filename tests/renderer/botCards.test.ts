@@ -97,13 +97,14 @@ describe('cards in the bot chat', () => {
     expect(bubbleOf('c2').textContent).not.toContain('Suction: ')
   })
 
-  it("draws a bot's own layout under the words, which don't say it again", async () => {
-    await open([carded(2, 'Here it is.', [{ type: 'html', title: 'Rome', html: '<h2>Saturday</h2><p>Colosseum <a href="https://example.com">tickets</a></p>' }])])
+  it("draws a bot's own layout under the words, on a page apart that is given none of the bot's source", async () => {
+    await open([carded(2, 'Here it is.', [{ type: 'html', title: 'Rome', html: '<h2>Saturday</h2>' }])])
     const card = bubbleOf('c2').querySelector('.bot-html')!
     expect(card.getAttribute('aria-label')).toBe('Rome')
-    const drawn = card.querySelector('iframe')!.contentDocument!.body
-    expect(drawn.querySelector('h2')?.textContent).toBe('Saturday')
-    expect(drawn.querySelector('p')?.innerHTML).toBe('Colosseum tickets')
+    const page = card.querySelector('iframe')!
+    expect(page.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(page.srcdoc).not.toContain('Saturday')
+    // The words stop where the plain copy starts: the card is not said twice.
     expect(bubbleOf('c2').textContent).toMatch(/^Here it is\.Rome(?!Rome)/)
     expect(bubbleOf('c2').textContent).not.toContain('Saturday')
   })

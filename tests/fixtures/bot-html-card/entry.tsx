@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom'
 import type { PersonalBotsClient } from '../../../src/renderer/services/personalBotsClient'
 import { BotCards } from '../../../src/renderer/components/bots/BotCards'
 import { setBotsClient } from '../../../src/renderer/stores/botsStore'
-import { FOLLOWS, HOSTILE, LAYOUT, PAPER, PHOTO, WIDE } from './source'
+import { BREAKS, ENDLESS, FOLLOWS, HOSTILE, LAYOUT, PAPER, PHOTO, WIDE } from './source'
 import '../../../src/renderer/styles/app.css'
 import '../../../src/renderer/styles/chats.css'
 import '../../../src/renderer/styles/bots.css'
@@ -40,18 +40,19 @@ window.addEventListener('click', (event) => heard.push(`click ${(event.target as
 window.addEventListener('keydown', (event) => heard.push(`key ${event.key}`))
 
 const root = createRoot(document.getElementById('root')!)
-const SOURCES = { layout: LAYOUT, hostile: HOSTILE, wide: WIDE, follows: FOLLOWS }
+const SOURCES = { layout: LAYOUT, hostile: HOSTILE, wide: WIDE, follows: FOLLOWS, endless: ENDLESS, breaks: BREAKS }
 const chat = () => document.getElementById('chat')!
 const frame = () => document.querySelector<HTMLIFrameElement>('.bot-html iframe')!
-const inside = () => frame().contentDocument!
 const box = (element: Element) => { const { left, top, width, height } = element.getBoundingClientRect(); return { left, top, width, height } }
+const widths = (element: Element) => ({ scrollWidth: element.scrollWidth, clientWidth: element.clientWidth })
 
 ;(window as unknown as { qa: unknown }).qa = {
-  /** The card in a chat `width` wide that scrolls, with room under it. A new message each time. */
-  render: (name: keyof typeof SOURCES, width: number) => {
+  /** The card in a chat `width` wide that scrolls, `above` pixels down, with room under it. A new message each time. */
+  render: (name: keyof typeof SOURCES, width: number, above = 0) => {
     heard.length = 0
     flushSync(() => root.render(<div id="chat" key={name} style={{ width, height: 700, overflow: 'auto' }}>
       <button id="before">Before</button>
+      <div style={{ height: above }} />
       <div className="bot-bubble"><BotCards botId="b" messageId={name} cards={[{ type: 'html', title: 'Card', html: SOURCES[name] }]} /></div>
       <button id="after">After</button>
       <div style={{ height: 2000 }} />
@@ -61,43 +62,19 @@ const box = (element: Element) => { const { left, top, width, height } = element
   /** The card taken out and put back, as a list that reorders its rows does. */
   move: () => { const card = document.querySelector('.bot-html')!; const parent = card.parentElement!; card.remove(); parent.append(card) },
   recolour: () => { document.documentElement.style.setProperty('--text-primary', 'rgb(9, 8, 7)'); document.documentElement.dataset.theme = 'light' },
-  /** The card as drawn: its frame and what the chat gives it, and everything in it. */
-  drawn: () => {
-    const doc = inside()
-    const all = [...doc.body.querySelectorAll('*')]
-    return {
-      frame: box(frame()), card: box(document.querySelector('.bot-html')!), scroller: box(document.querySelector('.bot-html-scroll')!),
-      chat: { scrollWidth: chat().scrollWidth, clientWidth: chat().clientWidth },
-      sideways: { scrollWidth: document.querySelector('.bot-html-scroll')!.scrollWidth, clientWidth: document.querySelector('.bot-html-scroll')!.clientWidth },
-      mode: doc.compatMode, colour: getComputedStyle(doc.body).color, scheme: getComputedStyle(doc.documentElement).colorScheme,
-      tags: [...new Set(all.map((element) => element.localName))].sort(),
-      attributes: [...new Set(all.flatMap((element) => element.getAttributeNames()))].sort(),
-      words: doc.body.innerText.split('\n').map((line) => line.trim()).filter(Boolean),
-      photo: doc.querySelector<HTMLImageElement>('#photo')?.naturalWidth, paper: doc.querySelector('.paper') && getComputedStyle(doc.querySelector('.paper')!).backgroundImage.slice(0, 9),
-      bar: doc.querySelector('#bar') && box(doc.querySelector('#bar')!), joined: doc.querySelector<HTMLTableCellElement>('#joined')?.colSpan,
-      fades: doc.querySelector('.fades') && getComputedStyle(doc.querySelector('.fades')!).opacity,
-      label: doc.querySelector('.label') && box(doc.querySelector('.label')!)
-    }
+  /** The card's place in the chat. */
+  placed: () => ({ frame: box(frame()), card: box(document.querySelector('.bot-html')!), scroller: box(document.querySelector('.bot-html-scroll')!), chat: widths(chat()), sideways: widths(document.querySelector('.bot-html-scroll')!) }),
+  /** What the card says as text, once it is not drawn. */
+  words: () => document.querySelector<HTMLElement>('.bot-html-words')?.innerText ?? null,
+  /** Whether the window's own code can reach into the frame. */
+  reach: () => { try { return frame().contentWindow!.document.body.innerText } catch (error) { return (error as Error).name } },
+  /** The longest the window went without drawing over `ms`. */
+  stall: async (ms: number) => {
+    let longest = 0
+    let last = performance.now()
+    for (const end = last + ms; last < end;) { await new Promise((done) => requestAnimationFrame(done)); const now = performance.now(); longest = Math.max(longest, now - last); last = now }
+    return longest
   },
-  /** The middle of what says `words` in the card, in the window. */
-  point: (words: string) => {
-    const at = [...inside().body.querySelectorAll('*')].reverse().find((element) => element.textContent?.includes(words)) ?? inside().body
-    const range = inside().createRange()
-    const walker = inside().createTreeWalker(at, NodeFilter.SHOW_TEXT)
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.textContent!.includes(words)) { range.selectNodeContents(node); break }
-    const inner = range.getBoundingClientRect()
-    const outer = frame().getBoundingClientRect()
-    return { x: Math.round(outer.left + inner.left + 4), y: Math.round(outer.top + inner.top + inner.height / 2) }
-  },
-  /** How wide narrow and wide letters are in the card: the same in the fixture's fallback font, and not in the app's. */
-  letters: () => ['i', 'm'].map((letter) => {
-    const word = inside().createElement('span')
-    word.textContent = letter.repeat(20)
-    inside().body.append(word)
-    const { width } = word.getBoundingClientRect()
-    word.remove()
-    return width
-  }),
   /** The card's height in each of the next `count` frames, told apart. */
   heights: async (count: number) => {
     const seen = new Set<number>()
@@ -110,7 +87,6 @@ const box = (element: Element) => { const { left, top, width, height } = element
   scroll: (top: number) => { chat().scrollTop = top },
   heard: () => [...heard],
   asked: () => [...asked],
-  ran: () => (window as unknown as { ran?: number }).ran ?? 0,
   errors: () => errors,
   unmount: () => root.unmount()
 }

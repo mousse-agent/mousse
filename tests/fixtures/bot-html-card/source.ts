@@ -43,3 +43,7 @@ export const HOSTILE = `<style>
 <form action="https://form.invalid/x"><input name="q" value="typed" autofocus><textarea>notes</textarea><select><option>One</option></select><button>Buy now</button></form>
 <details open><summary>More</summary>inside</details><dialog open>A dialog</dialog><p contenteditable>Edit me</p><p tabindex="0" onclick="top.ran=9">Tap me</p>
 <meta http-equiv="refresh" content="1;url=https://refresh.invalid/x"><base href="https://base.invalid/" target="_top"><img src="under-base.png">`
+
+/** Layouts Chromium can't finish, or that end its page: columns in columns, and boxes in boxes. */
+export const ENDLESS = `<p>Columns</p>${'<div style="columns:2">a'.repeat(18)}`
+export const BREAKS = `<p>Boxes</p>${'<div style="display:inline-block">b'.repeat(600)}`

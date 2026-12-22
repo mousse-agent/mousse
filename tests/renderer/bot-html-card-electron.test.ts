@@ -1,7 +1,8 @@
 /**
  * A bot's HTML card in a real Chromium window (tests/fixtures/bot-html-card). The words it is held to: it is drawn as
- * written, in the chat's own colours and inside its own box; no script runs in it and nothing in it can be used; and
- * the only pictures it shows are the ones its message's computer hands over.
+ * written, in the chat's own colours and inside its own box; no script of its own runs and nothing in it can be used;
+ * the only pictures it shows are the ones its message's computer hands over; and one that can't be drawn never holds up
+ * the chat.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -12,14 +13,28 @@ import electron from 'electron'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
 type Box = { left: number; top: number; width: number; height: number }
-interface Drawn {
+/** The card's place in the chat. */
+interface Placed {
   frame: Box; card: Box; scroller: Box
   chat: { scrollWidth: number; clientWidth: number }; sideways: { scrollWidth: number; clientWidth: number }
+}
+/** And what is in it, as its own frame has it. */
+interface Drawn extends Placed {
   mode: string; colour: string; scheme: string; tags: string[]; attributes: string[]; words: string[]
   photo?: number; paper: string | null; bar: Box | null; joined?: number; fades: string | null; label: Box | null
+  /** The widths of twenty i's and twenty m's. */
+  letters: [number, number]
+  /** What a script of the card's would have counted, and what the frame has of the app's own interface. */
+  ran: number; app: string
 }
 interface Evidence {
   layout: Drawn; recoloured: Drawn; moved: Drawn; wide: Drawn; narrowed: Drawn; hostile: Drawn
+  /** One far below what the chat shows. */
+  below: Placed
+  /** Its frame has a process of its own, and what the window's code gets when it reaches in. */
+  apart: boolean; reach: string
+  /** Cards that hang or end their page, each in a window of its own for 11 seconds. */
+  bad: Record<'endless' | 'breaks', { early: string | null; stall: number; words: string | null; errors: string[] }>
   /** The pictures asked of the bot's computer: for the ordinary card alone, and in all. */
   shown: string[]; askedFor: string[]
   /** What the window's own address was asked for beside its page. */
@@ -28,11 +43,9 @@ interface Evidence {
   names: string[]
   /** The heights a card whose styles follow its frame's height still takes after a while. */
   follows: number[]
-  /** The widths of twenty i's and twenty m's in it. */
-  letters: [number, number]
   ran: number; reached: string[]; scrolled: number; heard: string[]; errors: string[]
-  /** The window is still where it was. */
-  at: boolean
+  /** Whether the window is still where it was, and where the frame is. */
+  at: [boolean, string]
 }
 let evidence: Evidence
 let directory: string
@@ -78,13 +91,14 @@ it('is drawn as written: its pictures, its chart, its table and what fades in', 
   expect([layout.bar!.width, layout.bar!.height]).toEqual([100, 100])
   expect([layout.joined, layout.fades]).toEqual([2, '1'])
   // Its frame ends where the lowest thing in it does, and neither leaves the card.
-  expect(layout.frame.height).toBe(bottom(layout.label!))
+  expect(layout.frame.height).toBe(Math.ceil(bottom(layout.label!)))
   expect(within(layout.frame, layout.card)).toBe(true)
   expect([...evidence.shown].sort()).toEqual(['https://pictures.invalid/paper.png', 'https://pictures.invalid/rome.png'])
 })
 
 it("has the chat's font and colours, follows a theme change, and is drawn again when its row moves", () => {
-  expect(evidence.letters[0]).toBeLessThan(evidence.letters[1])
+  // The fixture's window has a font of one width for all letters, so these are the app's.
+  expect(evidence.layout.letters[0]).toBeLessThan(evidence.layout.letters[1])
   expect([evidence.layout.colour, evidence.layout.scheme]).toEqual(['rgb(1, 2, 3)', 'dark'])
   expect([evidence.recoloured.colour, evidence.recoloured.scheme]).toEqual(['rgb(9, 8, 7)', 'light'])
   expect(evidence.moved).toEqual(evidence.recoloured)
@@ -96,6 +110,8 @@ it('scrolls sideways in its own box when it is wider than the chat, which does n
     expect(within(drawn.scroller, drawn.card)).toBe(true)
     expect(drawn.chat.scrollWidth).toBe(drawn.chat.clientWidth)
   }
+  // Its size is known before it is scrolled to.
+  expect([evidence.below.frame.width, evidence.below.frame.height]).toEqual([evidence.wide.frame.width, evidence.wide.frame.height])
   expect(evidence.narrowed.scroller.width).toBeLessThan(evidence.wide.scroller.width)
 })
 
@@ -104,11 +120,22 @@ it("comes to rest when its styles follow its own frame's height", () => {
   expect(evidence.follows[0]).toBeLessThan(500)
 })
 
+it('never holds up the chat: one that hangs or breaks its page is left out, and its words are shown', () => {
+  expect(evidence.apart).toBe(true)
+  for (const [card, words] of [[evidence.bad.endless, /^Columns\na\n/], [evidence.bad.breaks, /^Boxes\nb\n/]] as const) {
+    expect(card.early).toBeNull()
+    expect(card.words).toMatch(words)
+    expect(card.stall).toBeLessThan(1_000)
+    expect(card.errors).toEqual([])
+  }
+})
+
 it('runs nothing, and holds nothing that acts: only the words of a link, a button or a field are left', () => {
   const { hostile } = evidence
-  expect(evidence.ran).toBe(0)
+  expect([evidence.ran, hostile.ran, hostile.app]).toEqual([0, 0, 'undefined'])
+  expect(evidence.reach).toBe('SecurityError')
   expect(evidence.errors).toEqual([])
-  expect(evidence.at).toBe(true)
+  expect(evidence.at).toEqual([true, 'about:srcdoc'])
   expect(hostile.tags).toEqual(['div', 'img', 'p', 'style', 'svg', 'table', 'tbody', 'td', 'tr'])
   expect(hostile.attributes).toEqual(['alt', 'class', 'src', 'tabindex'])
   const words = hostile.words.join(' ')

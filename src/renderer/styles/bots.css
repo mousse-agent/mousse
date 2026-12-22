@@ -650,6 +650,7 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 /* A layout of the bot's own (`BotHtmlCard`): its frame is a still picture, so clicks, keys and the wheel stay the chat's. */
 .bot-html { width: min(520px, 100%); }
 .bot-html-scroll { overflow: auto hidden; }
+.bot-html-words { margin: 0; white-space: pre-line; }
 .bot-html iframe { display: block; width: 100%; height: 0; border: 0; pointer-events: none; }
 /* An offered message (`bot_offer`): its exact words as written, a pick of this computer's bots and Send, one state line. */
 /* Its Send is a settings button, whose sizes are set only on settings surfaces: the chat sets them here, as the memory tools do. */
