@@ -126,6 +126,71 @@ describe('a hand-made pairing the account lists too', () => {
   }, 60_000)
 })
 
+describe('a hand-made pairing whose computers sign in and out', () => {
+  const fabric = fabricOf()
+  fabric.network.features.push('account-computers')
+  afterAll(() => fabric.close(), 60_000)
+  let grants = 9_700
+
+  /** `caller` uses `owner`, whose helper holds the account's grant for it; `refused` counts the dials told of a refusal. */
+  async function signedIn(name: string) {
+    const owner = await computer(fabric, `${name}-owner`),
+      caller = await computer(fabric, `${name}-caller`)
+    const pair = await fabric.pair(owner, caller, { back: false })
+    const grant = (grants += 1)
+    fabric.network.accountGrants.add(String(grant))
+    fabric.network.computerBindings.set(String(grant), 'a'.repeat(64))
+    fabric.network.grant(owner.endpoint, caller.endpoint, grant, 'work')
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(stored(owner, pair.callerOnOwner)?.grant).toBe(String(grant)))
+    await fabric.restartHelper(caller)
+    await fabric.connect(caller, pair.ownerOnCaller)
+    let tell = () => {}
+    const told = new Promise<void>((resolve) => (tell = resolve))
+    const refused = vi.fn()
+    fabric.network.keeper = { told: () => (refused(), told) }
+    return { owner, caller, ...pair, grant, tell, refused }
+  }
+
+  it('connects again after a sign-out, also when a dial came between the account’s grant and the pairing’s own', async () => {
+    const { owner, caller, callerOnOwner, ownerOnCaller, grant, tell, refused } = await signedIn('gap')
+    // The helper takes the account's grant away; the caller dials before the owner's app gave the pairing its own again.
+    fabric.network.revoke(owner.endpoint, grant)
+    await eventually(() => expect(refused).toHaveBeenCalled())
+    await owner.dispatch('netEngine.account.automaticComputers', { on: false }, true)
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ caller: caller.endpoint })]))
+    // Only now does the caller hear that it was refused.
+    tell()
+    await eventually(() => {
+      expect(device(caller, ownerOnCaller)).toMatchObject({ state: 'connected' })
+      expect(device(owner, callerOnOwner)).toMatchObject({ state: 'connected' })
+    })
+    expect(stored(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
+  }, 60_000)
+
+  it('says it was removed there once a second try is refused too', async () => {
+    const { owner, caller, ownerOnCaller, grant, tell, refused } = await signedIn('gone')
+    fabric.network.revoke(owner.endpoint, grant)
+    await eventually(() => expect(refused).toHaveBeenCalled())
+    expect(device(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
+    tell()
+    await eventually(() => expect(device(caller, ownerOnCaller)?.notAccepted).toBe(true))
+  }, 60_000)
+
+  it('asks nothing about a computer it is paired with already, and still asks about a phone', async () => {
+    const { owner, caller, ownerOnCaller } = await signedIn('asks')
+    const asks = (identity: string, name: string) =>
+      caller.fake!.emit({ ev: 'approval', kind: 'account', request: `account-${identity}-e1`, identity, device: identity.slice(0, 16), name, platform: name, endpoint: 'e1', since: 1 })
+    asks(owner.endpoint, 'Linux x64')
+    asks('77'.repeat(32), 'Android')
+    const asked = () => caller.mms.netEngine.status().approvals.map((approval) => approval.name)
+    await eventually(() => expect(asked()).toEqual(['Android']))
+    // Which of the two uses which stays as they were paired.
+    expect(device(caller, ownerOnCaller)).toMatchObject({ direction: 'out' })
+  }, 60_000)
+})
+
 describe('an account row and an older pairing with the same computer', () => {
   const cleanup: Array<() => void> = []
   afterEach(() => {

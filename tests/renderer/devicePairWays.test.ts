@@ -33,6 +33,7 @@ const status = (fields: Partial<NetEngineStatus> = {}): NetEngineStatus =>
   }) as NetEngineStatus
 const signedIn = status({ plus: { configured: true, state: 'connected' } })
 const relay = (destination: string, kind: 'mousse' | 'own' | 'other', extra = {}) => ({ allowed: [destination], offered: [], kinds: { [destination]: kind }, ...extra }) as NetEngineDevice['relay']
+const ownRelay = (state: 'registered' | 'retrying') => status({ relays: { available: true, list: [{ id: 'r', endpoint: 'r1.example:443', state, callers: 1 }] } })
 const states = (item: NetEngineDevice, on = signedIn) => Object.fromEntries(pairWays(item, on).map((way) => [way.way, way.state]))
 
 describe('the ways between this computer and a device', () => {
@@ -45,14 +46,21 @@ describe('the ways between this computer and a device', () => {
     expect(why(device({ route: 'lan', routeAddress: LAN, addresses: [LAN] }), blocked)).toBeUndefined()
   })
 
-  it.each<[string, string, Partial<NetEngineDevice>]>([
+  it.each<[string, string, Partial<NetEngineDevice>, NetEngineStatus?]>([
     ['answers over Tailscale too', 'Works anywhere', { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET], routeChoice: { checks: [{ key: TAILNET, ms: 12 }] } }],
     ['has only the same network', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN] }],
+    ['is let in here and could come over the Mousse relay', 'Works anywhere', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, signedIn],
+    ['is let in here while the Mousse relay can’t be reached', 'Only on this network', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, status({ plus: { configured: true, state: 'degraded' } })],
+    ['has the Mousse relay while Mousse’s servers are away', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN], relay: relay(MOUSSE, 'mousse') }, status({ plus: { configured: true, state: 'offline', since: 1 } })],
+    ['runs over the Mousse relay all the same', 'Works anywhere', { route: 'relay', viaKind: 'mousse', viaDestination: MOUSSE, relay: relay(MOUSSE, 'mousse') }, status({ plus: { configured: true, state: 'degraded' } })],
+    ['is let in over an own relay this computer is at', 'Works anywhere', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, ownRelay('registered')],
+    ['is let in over an own relay this computer can’t reach', 'Only on this network', { direction: 'in', inbound: { ways: ['lan', 'relay'], route: 'lan' } }, ownRelay('retrying')],
+    ['has an own relay of its own, whatever this computer’s does', 'Works anywhere', { route: 'lan', routeAddress: LAN, addresses: [LAN], relay: relay(OWN, 'own') }, ownRelay('retrying')],
     ['is let in here over Tailscale, which only it can try', 'Connected', { direction: 'in', inbound: { ways: ['lan', 'tailnet'], route: 'lan' } }],
     ['gave a Tailscale address that can’t be reached from here', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET], reach: { addresses: [TAILNET], off: [] }, routeChoice: { checks: [{ key: TAILNET, failed: true }] } }]
-  ])('a device that %s: %s', (_what, text, fields) => {
+  ])('a device that %s: %s', (_what, text, fields, here = status()) => {
     const item = device(fields)
-    expect(pairLine(item, { kind: 'connected' }, pairWays(item, status()), { now: 0 }).text).toBe(text)
+    expect(pairLine(item, { kind: 'connected' }, pairWays(item, here), { now: 0 }).text).toBe(text)
   })
 
   it.each<[string, Partial<NetEngineDevice>, Record<string, string>]>([

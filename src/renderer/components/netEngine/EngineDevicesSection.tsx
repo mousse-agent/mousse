@@ -313,7 +313,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         {!on && !notInBuild && (
           <section className="dp-off">
             <b>Networking is off</b>
-            <p className="dp-muted">Nothing can reach this computer, and it can’t use your other devices. They’re all still saved.</p>
+            <p className="dp-muted">Nothing can reach this computer, and it can’t use other devices. Devices you paired stay saved.</p>
             <button type="button" className="settings-btn ui-btn-primary" disabled={busy} onClick={() => void act('netEngine.enable', {})}>
               Turn on
             </button>

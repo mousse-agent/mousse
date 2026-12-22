@@ -252,8 +252,8 @@ export class EnginePairing {
   private readonly endRetries = new Map<NodeId, ReturnType<typeof setTimeout>>()
   /** Unfinished joins, each ended at the time its invitation ends. */
   private readonly expiries = new Map<NodeId, ReturnType<typeof setTimeout>>()
-  /** Identities whose grant this computer is removing now: a connection closed for that is not their refusal. */
-  private readonly revokingHere = new Map<string, number>()
+  /** Endpoints that refused a dial and are being asked once more (`checkRefusal`). */
+  private readonly checking = new Set<string>()
   /** Removed devices being told so over a connection now, by endpoint. */
   private readonly telling = new Map<string, { done: Promise<void>; hurry: AbortController }>()
   /** Send links this computer shows, by invitation: the code to read out and the tries left (§5.1). */
@@ -533,6 +533,27 @@ export class EnginePairing {
   private refused(node: NodeId): void {
     if (this.port.peers.serving(node)?.notAccepted !== undefined) return
     this.port.peers.advance(node, SERVING, { notAccepted: true })
+  }
+  /**
+   * A dial was refused. The other computer may have been between two grants when it was asked: it takes the account's
+   * away and gives the pairing its own back when this computer signs out. So it is asked once more, and only a second
+   * refusal counts. The helper stops trying after a refusal, so this is also what connects the two again.
+   */
+  private async checkRefusal(row: EnginePeerRow): Promise<void> {
+    const refusedRows = () =>
+      this.port.peers.all().filter((other) =>
+        other.endpoint === row.endpoint && isServingState(other.state) && directionOf(other) !== 'in' && !other.notAccepted)
+    if (this.checking.has(row.endpoint) || !refusedRows().length) return
+    this.checking.add(row.endpoint)
+    try {
+      await this.helper().dial(row.endpoint, row.localId)
+    } catch (error) {
+      if (!isRefusal(error)) return
+      for (const other of refusedRows()) this.refused(other.localId)
+      this.port.changed()
+    } finally {
+      this.checking.delete(row.endpoint)
+    }
   }
   private admitted(node: NodeId): void {
     if (this.port.peers.serving(node)?.notAccepted) this.port.peers.advance(node, SERVING, { notAccepted: null })
@@ -2751,16 +2772,9 @@ export class EnginePairing {
             this.outsideWindow.add(row.localId)
             this.port.changed()
           }
-          if (reason !== 'not_authorized' && reason !== 'grant_revoked') return
-          // A connection the other computer dialled that ends so was ended by this one: that is no refusal of its. Nor is
-          // one closed while this computer takes a replaced pairing's grant away.
-          if (event.ev === 'conn.down' && (event.dir === 'in' || this.revokingHere.has(row.endpoint))) return
-          for (const other of this.port.peers.all()) {
-            if (other.endpoint !== row.endpoint || !isServingState(other.state) || directionOf(other) === 'in') continue
-            // No word of a removal: a grant also goes when a new pairing replaces it, or the account's does.
-            this.refused(other.localId)
-          }
-          this.port.changed()
+          // A closed connection says nothing yet: a grant also goes when a new pairing takes its place, or the account's
+          // does. The helper dials again by itself, and that dial is let in or refused.
+          if (event.ev === 'dial.failed' && (reason === 'not_authorized' || reason === 'grant_revoked')) void this.checkRefusal(row)
           return
         }
       }
@@ -2867,16 +2881,11 @@ export class EnginePairing {
       // A grant another row holds now (the helper handed the same one to the new ceremony) stays.
       if (peers.all().some((other) => other.localId !== row.localId && (other.grant === held || other.revoking === held)))
         continue
-      this.revokingHere.set(row.endpoint, (this.revokingHere.get(row.endpoint) ?? 0) + 1)
       try {
         // Only the grant: `grant.remove` takes the approvals kept for that device too, and those are the new pairing's.
         await this.helper().request('grant.revoke_local', { grant: Number(held) })
       } catch (error) {
         if (helperCode(error) !== 'not_found') throw error
-      } finally {
-        const left = this.revokingHere.get(row.endpoint)! - 1
-        if (left) this.revokingHere.set(row.endpoint, left)
-        else this.revokingHere.delete(row.endpoint)
       }
     }
     this.alive()

@@ -322,6 +322,8 @@ export class NetEngineService implements EngineDirectoryPort {
       this.changed()
     }
   )
+  /** The helper `keepShownReach` is through with: what this computer listens on may be changed by itself from then on. */
+  private reachKept?: EngineHelper
   /**
    * What the helper running now said of relays (Phase 3): undefined until it answered, null when it has none (it
    * refused `relay.list`).
@@ -431,6 +433,9 @@ export class NetEngineService implements EngineDirectoryPort {
       loginStart?: LoginStartQuestion
     }
   ) {
+    this.plus.onLinkChange((_, linked) => {
+      if (linked) void this.openToNetwork().catch(() => undefined)
+    })
     this.statuses.onChange((node, status, before) => {
       this.callBackWhenIn(node, status, before)
       this.tellBridge(node, status, before)
@@ -1393,6 +1398,36 @@ export class NetEngineService implements EngineDirectoryPort {
    * helper, about a second offline (§1.5's one rule); any other change shows in the next invitation.
    */
   async setReach(change: Partial<NetEngineReach>): Promise<{ restarted: boolean }> {
+    const kept = existsSync(this.networkClosedPath)
+    // Kept first: saving may restart the helper, and the new one would open this computer again (`openToNetwork`).
+    if (change.lan === false) atomicWriteJsonSync(this.networkClosedPath, { closed: true })
+    try {
+      const answer = await this.saveReach(change)
+      if (change.lan) rmSync(this.networkClosedPath, { force: true })
+      return answer
+    } catch (error) {
+      if (change.lan === false && !kept) rmSync(this.networkClosedPath, { force: true })
+      throw error
+    }
+  }
+
+  /** There while the owner has "Same Wi-Fi or network" turned off by hand. */
+  private get networkClosedPath(): string {
+    return join(this.directory, 'network-closed.json')
+  }
+
+  /**
+   * Signed in to Mousse ID, this computer is open to its own network, unless its owner turned that off: its devices
+   * link by themselves, and two in one house keep working while Mousse's servers can't be reached. Not before
+   * `keepShownReach` is through with `helper`, so the two never save over each other.
+   */
+  private async openToNetwork(): Promise<void> {
+    if (!this.helper?.ready() || this.reachKept !== this.helper || !this.plus.linked()) return
+    if (this.reach()?.lan !== false || existsSync(this.networkClosedPath)) return
+    await this.saveReach({ lan: true })
+  }
+
+  private async saveReach(change: Partial<NetEngineReach>): Promise<{ restarted: boolean }> {
     this.require()
     const helper = this.helper
     if (!helper?.ready()) throw new NetError('peer_offline', 'Turn networking on first.')
@@ -1417,7 +1452,7 @@ export class NetEngineService implements EngineDirectoryPort {
   async removeHostTunnel(route: string): Promise<void> {
     const tunnels = this.reach()?.tunnels
     if (!tunnels?.includes(route)) return
-    await this.setReach({ tunnels: tunnels.filter((tunnel) => tunnel !== route) })
+    await this.saveReach({ tunnels: tunnels.filter((tunnel) => tunnel !== route) })
   }
 
   /**
@@ -1846,7 +1881,7 @@ export class NetEngineService implements EngineDirectoryPort {
     }
     await running()
     if (!wasOn && this.helper) {
-      await this.setReach({ lan: false, tailnet: false, public: [], tunnels: [] })
+      await this.saveReach({ lan: false, tailnet: false, public: [], tunnels: [] })
       await running()
     }
   }
@@ -3009,6 +3044,10 @@ export class NetEngineService implements EngineDirectoryPort {
           peers.prune(row.localId)
         }
       },
+      paired: (identity) => {
+        const row = peers.byEndpoint(identity)
+        return !!row && !row.deviceKind && row.source !== 'account'
+      },
       // What the account's other computers and phones call this one (`account.label`, account trust §16).
       label: () => this.selfName(),
       computerLabels: (labels) => {
@@ -3535,6 +3574,10 @@ export class NetEngineService implements EngineDirectoryPort {
     // A device refused coming in again within the helper's hour between notices raises no event: read on a timer too.
     if (this.helper === helper) this.tickRefusals(helper)
     if (this.helper === helper) await this.keepShownReach(helper).catch(() => undefined)
+    if (this.helper === helper) {
+      this.reachKept = helper
+      void this.openToNetwork().catch(() => undefined)
+    }
     // `managed_tunnel` in the helper's hello says its local origin for a managed tunnel runs now (false when the port
     // could not bind).
     if (this.helper === helper && helper.info.managed_tunnel === true &&

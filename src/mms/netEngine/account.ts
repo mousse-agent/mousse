@@ -76,6 +76,8 @@ export interface AccountPort {
    */
   saveLevel(identity: string, access: AccessPresetFields, elsewhere?: boolean): void
   reset?(identity: string): void
+  /** Whether `identity` is a computer this one is paired with by hand. */
+  paired?(identity: string): boolean
   /** This computer's name, as the account's other computers and phones show it (`account.label`). */
   label?(): string
   /** Called when `account.devices` reports display labels (`account.label`) for other computers on the account. */
@@ -306,9 +308,12 @@ export class EngineAccount {
       [...this.cards.values()].some((card) => card.identity === identity)
   }
 
-  /** The account phones' cards showing, for `netEngine.status`'s `approvals`. */
+  /**
+   * The account phones' cards showing, for `netEngine.status`'s `approvals`. A computer paired by hand asks nothing by
+   * signing in: its helper only tries whether it may come in, and the pairing says already which of the two uses which.
+   */
   approvals(): NetEngineAccountApproval[] {
-    return [...this.cards.values()]
+    return [...this.cards.values()].filter((card) => !this.port?.paired?.(card.identity))
   }
 
   /**

@@ -123,6 +123,17 @@ function relayWho(device: NetEngineDevice, status: NetEngineStatus | undefined):
   return { name: kind === 'own' ? 'Your own relay' : 'A relay', ownRelay: true }
 }
 
+/** Why a relay nothing runs over carries nothing right now, when this computer can tell. */
+function relayDown(device: NetEngineDevice, who: Pick<PairWay, 'ownRelay'>, status: NetEngineStatus | undefined): string | undefined {
+  if (device.relay?.limit) return 'The relay is full'
+  // Signed in and not at a Mousse relay: none can be reached. A device that is only let in needs this computer to be
+  // at its own one; for any other device its relay may work all the same.
+  const away = who.ownRelay
+    ? device.direction === 'in' && !status?.relays?.list.some((relay) => relay.state === 'registered')
+    : plusLinked(status?.plus) && status?.plus?.state !== 'connected'
+  return away ? 'Can’t be reached now' : undefined
+}
+
 /**
  * The ways this computer and `device` can connect by, each once however many addresses it has and whichever side
  * dials: the routes this computer dials it on, joined with the ways it may come in over that this computer has set
@@ -162,12 +173,11 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
     })
   }
   const relay = best.get('relay')
-  if (relay)
-    best.set('relay', {
-      ...relay,
-      ...relayWho(device, status),
-      ...(device.relay?.limit && relay.state !== 'live' ? { state: 'failed' as const, why: 'The relay is full' } : {})
-    })
+  if (relay) {
+    const who = relayWho(device, status)
+    const why = relay.state === 'live' ? undefined : relayDown(device, who, status)
+    best.set('relay', { ...relay, ...who, ...(why ? { state: 'failed' as const, why } : {}) })
+  }
   // Off on either side is off for both.
   const off = new Set([...(device.waysOff ?? []), ...(device.reach?.off ?? [])])
   return DEVICE_WAYS.flatMap((way) => {

@@ -49,6 +49,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A paired device now shows once, says when the other computer stopped letting this one in, and one Remove clears it for good on both computers.
 - When another computer removes this one, it now leaves your device list by itself, and pairing the two again right away always works.
 - Pairing by hand with a computer that Mousse ID already connected now finishes instead of waiting forever.
+- Computers signed in to the same Mousse ID now also connect straight over your own network, without turning anything on, so they keep working while Mousse's servers are away.
+- Signing out of Mousse ID on a device you had paired by hand no longer breaks that pairing, and signing in no longer asks about a computer you already paired.
 - A pairing that expired, was declined or was given up now goes away by itself instead of staying half finished.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
 - A command line command whose output is closed early, for example piped into `head`, now stops quietly instead of showing an error window and staying open.

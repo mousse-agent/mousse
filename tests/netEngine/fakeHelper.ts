@@ -310,6 +310,12 @@ export class FakeNetwork {
    * for the dialled side (refused without one). Off: such opens answer `one_way`.
    */
   bothWays = false
+  /**
+   * The helper's own redial, off unless a test sets it: a computer whose connection closed dials again by itself. A
+   * refusal is what the other side held when that dial came in, and is told only once `told` resolves (the helper waits
+   * out its proof window first); after it nothing dials until the app does.
+   */
+  keeper?: { told(): Promise<void> }
   /** Identities no one can dial (a computer that only dials out, behind its firewall); they still dial others. */
   readonly outboundOnly = new Set<string>()
   /** What each identity's helper listens on besides what it advertises (its loopback listener, say). */
@@ -679,6 +685,22 @@ export class FakeNetwork {
     this.conns.delete(conn)
     for (const end of conn.ends) end.helper.endGone(end, reason)
     for (const side of [conn.a, conn.b]) side.connDown(conn, conn.id[side.identity]!, reason)
+    this.keep(conn.a, conn.b.identity)
+  }
+
+  private keep(from: FakeHelper, to: string): void {
+    const { keeper } = this
+    if (!keeper) return
+    setTimeout(() => {
+      if (!from.alive || [...this.conns].some((conn) => conn.a === from && conn.b.identity === to)) return
+      try {
+        this.dial(from, to)
+      } catch (error) {
+        const why = (error as { code?: string }).code
+        if (why === 'not_authorized')
+          void keeper.told().then(() => from.emit({ ev: 'dial.failed', identity: to, why, reason: 'closed by the peer', retry_ms: null }))
+      }
+    }, 1)
   }
 
   /**

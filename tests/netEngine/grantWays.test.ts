@@ -117,8 +117,9 @@ describe('a route refused for one device', { timeout: 120_000 }, () => {
     })
     await eventually(() => expect(device(caller, ownerOnCaller)?.certificateWindow).toBe(true))
     expect(device(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
-    // The control: a refusal of this computer does mark it.
-    caller.fake!.emit({ ev, identity: owner.endpoint, [field]: 'grant_revoked', retry_ms: 1000 })
+    // The control: a dial that is refused does mark it.
+    for (const { grant } of fabric.network.grantsAt(owner.endpoint)) fabric.network.revoke(owner.endpoint, grant)
+    caller.fake!.emit({ ev: 'dial.failed', identity: owner.endpoint, why: 'not_authorized', retry_ms: null })
     await eventually(() => expect(device(caller, ownerOnCaller)?.notAccepted).toBe(true))
   })
 })
