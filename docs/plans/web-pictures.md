@@ -9,7 +9,7 @@ Rules the design keeps:
 1. The window never requests a picture from the web. It shows only bytes the service hands it (`blob:` or `data:`).
 2. The service fetches only `https:` addresses on port 443, with no cookies, credentials or referrer, under a timeout and a size cap, and keeps the bytes only when they are PNG, JPEG, GIF or WebP by their first bytes.
 3. No fetch reaches a private, loopback, link-local or carrier-NAT address, through DNS or through a redirect.
-4. Neither the window, an applet's page nor another computer can make a service fetch an address of its own choosing: only an address a stored reply of that chat or thread shows as a picture, in its words, in a gallery card or in an applet.
+4. Neither the window, an applet's page nor another computer can make a service fetch an address of its own choosing: only an address a stored reply of that chat or thread shows as a picture, in its words, in a card or in an applet.
 5. Another computer gets a picture only with its access to the bot or thread checked, on every request.
 6. Each picture is loading, shown, or failed with a reason.
 
@@ -26,6 +26,7 @@ The service of the computer that has the reply owns every picture from the web i
 ## Cards and applets
 
 - **A gallery card** names a picture by its `https:` address in place of a file's path. It is no file of the message. The chat reads it as it reads one in the words, `bots.chat.webPicture` with the message that shows the card, so a bot of another computer needs nothing new.
+- **An HTML card's page has no network either.** The window reads the pictures its source writes out (`cardWebPictures`, the applet's rule below) as it reads a gallery's, by the message, and hands the page their bytes. The page's own policy refuses every address, so a picture that can't be read shows its `alt`.
 - **An applet's page still has no network.** Mousse reads its source for addresses written out whole where a picture goes (`appletWebPictures`, `src/shared/appletPictures.ts`), leaving out comments: an `<img>` and the like, a CSS `url(…)`, or a string in its JavaScript or data whose name or address says it is a picture. The service fetches those, and the page's own session answers its `https:` requests from their bytes and refuses the rest (`src/main/applets/README.md`). A window reads them with `applets.picture`, by the applet, which checks the address against that applet's stored source. An applet of another computer's bot reads them with `bots.chat.webPicture`, by the message that shows it.
 - **A plain link is never fetched.** Reading an address can do what it is for (unsubscribe, confirm), so a string counts only when it is a picture's.
 - **An exported HTML file** holds its pictures as `data:` and asks the web for nothing. It runs in a browser, without the locks an applet's page has in Mousse, as before.

@@ -1,6 +1,6 @@
 import { parseThreadLink } from '../../shared/threadLink'
 import { parseQualifiedId } from '../../shared/threadRef'
-import { UNKNOWN_COMPUTER_NAME, threadIdOfHere, useComputersStore } from './computers'
+import { UNKNOWN_COMPUTER_NAME, linkedThreadIdHere, useComputersStore } from './computers'
 import { useAppStore } from '../stores/appStore'
 
 /**
@@ -247,16 +247,17 @@ export function registerThreadChip(link: string, label: ThreadChipLabel): string
   return token
 }
 
-/** What the chip for `threadId` says, from this window's thread list; null for a thread it does not list. */
+/** What the chip for a link's thread says, from this window's thread list; null for a thread it does not list. */
 export function threadChipLabel(linked: string): ThreadChipLabel | null {
-  // A link copied here names this computer's thread with this computer's node.
-  const threadId = threadIdOfHere(linked)
-  const thread = useAppStore.getState().threads.find((entry) => entry.id === threadId)
+  const { threads } = useAppStore.getState()
+  const computers = useComputersStore.getState()
+  const threadId = linkedThreadIdHere(linked, computers, threads)
+  const thread = threads.find((entry) => entry.id === threadId)
   if (!thread) return null
   const title = thread.name.trim() || 'Untitled thread'
   const node = thread.node ?? parseQualifiedId(threadId)?.node
   if (!node) return { title }
-  return { title, computer: useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME }
+  return { title, computer: computers.byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME }
 }
 
 /** `expandThreadChips` with the app's registry. */

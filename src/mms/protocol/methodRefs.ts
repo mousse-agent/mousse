@@ -309,6 +309,7 @@ const DECLARED = {
   'files.drives': 'none',
   'files.readAsset': AS_ROUTED,
   'files.search': AS_ROUTED,
+  'files.follow': KEYS,
   'files.grep': AS_ROUTED,
   'git.status': AS_ROUTED,
   'git.heads': KEYS,

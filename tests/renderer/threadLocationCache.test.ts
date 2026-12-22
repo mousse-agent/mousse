@@ -5,7 +5,7 @@
  * other surface uses (and every request is made with) is only the current selection's own lookup: a revisit or a
  * reconnect looks the thread up again before it has one. Nothing kept is remembered once it may be wrong:
  *
- * - Mousse says the thread's worktree changed (`git.headsChanged`), also while nothing shows the thread;
+ * - Mousse says the thread's worktree changed (`files.changed` with `folder`), also while nothing shows the thread;
  * - the window's link to its service changed (a reconnect may have missed such a change);
  * - a lookup that started before either answers late (its generation may be the one before);
  * - an older generation of the same worktree never replaces a newer one.
@@ -16,7 +16,8 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { forgetThreadLocations, useActiveProjectLocation, useCachedThreadLocation } from '../../src/renderer/hooks/useActiveProjectPath'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { ActiveProject } from '../../src/renderer/lib/activeProject'
-import type { GitHeadsChangedEvent, GitHeadsRequest, GitHeadsResult, Thread } from '../../src/shared/types'
+import { forgetFollowedFolders } from '../../src/renderer/lib/filesChanged'
+import type { FilesChangedEvent, GitHeadsRequest, GitHeadsResult, Thread } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -31,7 +32,7 @@ let generations: Record<string, number>
 /** Threads whose lookups wait until released; each answers what was true when it was asked. */
 let held: Set<string>
 const waiting: Array<{ id: string; go: () => void }> = []
-let headsChanged: ((event: GitHeadsChangedEvent) => void) | undefined
+let filesChanged: ((event: FilesChangedEvent) => void) | undefined
 let connectionChanged: ((state: string) => void) | undefined
 let windowReconnected: (() => void) | undefined
 
@@ -58,6 +59,7 @@ const windowReconnect = () => act(() => { windowReconnected?.() })
 
 beforeEach(async () => {
   forgetThreadLocations()
+  forgetFollowedFolders()
   generations = {}
   held = new Set()
   waiting.length = 0
@@ -72,9 +74,9 @@ beforeEach(async () => {
         const id = request.threadIds![0]!
         const answer: GitHeadsResult = { projects: {}, threads: { [id]: { own: true, branch: `mousse/${id}`, folder: `/wt/${id}`, generation: generations[id] ?? 0, lifecycle: 'ready' } } }
         return held.has(id) ? new Promise((resolve) => { waiting.push({ id, go: () => resolve(answer) }) }) : Promise.resolve(answer)
-      },
-      onHeadsChanged: (listener: typeof headsChanged) => { headsChanged = listener; return () => { headsChanged = undefined } }
-    }
+      }
+    },
+    fs: { onChanged: (listener: typeof filesChanged) => { filesChanged = listener; return () => { filesChanged = undefined } } }
   }
   const thread = (id: string) => ({ id, name: id, projectId: 'p1', worktreeEnabled: true, startedAt: '2026-11-15T09:00:00.000Z', createdAt: '2026-11-15T09:00:00.000Z', updatedAt: '2026-11-15T09:00:00.000Z' }) as unknown as Thread
   useAppStore.setState({ activeThreadId: 'a', profileId: 'prf', profileReady: true, projects: [{ id: 'p1', name: 'repo', path: PROJECT, createdAt: '', order: 0 }], threads: [thread('a'), thread('b')], messages: [], turnStates: {} })
@@ -106,7 +108,7 @@ it('a revisit remembers the folder found before at once, while the location in u
 })
 
 it.each([
-  ['Mousse says its worktree changed while another thread shows', () => act(() => headsChanged?.({ threadIds: ['a'] }))],
+  ['Mousse says its worktree changed while another thread shows', () => act(() => filesChanged?.({ threadId: 'a', changed: ['folder', 'files', 'git'] }))],
   ['the window reconnects to its service', reconnect],
   ['the window’s own event connection reopens', windowReconnect]
 ])('nothing kept is remembered once %s', async (_case, change) => {
@@ -139,7 +141,7 @@ it('a lookup that started before a worktree change keeps nothing, even when it a
   await select('a')
   await select('b')
   generations.a = 1
-  act(() => headsChanged?.({ threadIds: ['a'] }))
+  act(() => filesChanged?.({ threadId: 'a', changed: ['folder', 'files', 'git'] }))
   // Its answer comes after the change: it is not kept, and the thread is never remembered at generation 0 again.
   for (const entry of waiting.splice(0)) entry.go()
   await flush()

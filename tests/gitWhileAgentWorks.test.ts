@@ -290,13 +290,14 @@ describe('Git while an agent works in the folder', () => {
   it('tells the windows of every profile when an agent entered and left, so the buttons agree with the refusal', async () => {
     const read: Array<boolean | undefined> = []
     f.rpc.onEvent((event) => {
-      if (event.type === 'git.selectionChanged') void statusOf({ projectId: project.id }).then((status) => read.push(status.agentWorking))
+      if (event.type === 'files.changed') void statusOf({ projectId: project.id }).then((status) => read.push(status.agentWorking))
     })
     await f.rpc.subscribe(0)
+    await f.rpc.request('files.follow', { folders: [{ projectId: project.id, files: true }] })
     const agent = await bobsAgent(repo)
-    await vi.waitFor(() => expect(read).toEqual([true]))
+    await vi.waitFor(() => expect(read.at(-1)).toBe(true))
     await agent.leaves()
-    await vi.waitFor(() => expect(read).toEqual([true, undefined]))
+    await vi.waitFor(() => expect(read.at(-1)).toBeUndefined())
   })
 
   it('leaves the project folder alone while the agent works in a worktree of its own, whose own changes are refused', async () => {
