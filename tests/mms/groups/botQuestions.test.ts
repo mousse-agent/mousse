@@ -658,6 +658,33 @@ describe('a question in a Group', () => {
     expect(byBot()).toHaveLength(1)
   })
 
+  it.each([['hands them over', true], ['has none', false]] as const)('posts a question with the words that were not in the record yet, when the engine %s', async (_name, has) => {
+    mention(ana, 'make the poster')
+    const poll = bridge.poll(binding).catch(() => undefined)
+    const first = await turn()
+    first.ask(COLOUR)
+    const readable = unreadable()
+    await first.end('Use the April budget.')
+    await poll
+    readable()
+    // Mousse stopped before the reply was written to the bot's chat.
+    const { turnReplies } = f.store
+    const { receiveBotMessage } = f.bots
+    f.store.turnReplies = () => []
+    f.bots.receiveBotMessage = async (...input) => {
+      const done = await receiveBotMessage.call(f.bots, ...input)
+      // As `postReply` does: into the record first.
+      if (has) Object.assign(f.store, { turnReplies })
+      return done
+    }
+    bridge = restart()
+    await bridge.poll(binding)
+    Object.assign(f.store, { turnReplies })
+    Object.assign(f.bots, { receiveBotMessage })
+    expect(byBot()).toHaveLength(1)
+    expect(readGroupQuestion(byBot()[0]!.text)).toMatchObject({ lead: has ? 'Use the April budget.' : '', question: { question: 'Which colour?' } })
+  })
+
   it('gives up a mention the bot refuses, and reads on', async () => {
     const { receiveBotMessage } = f.bots
     f.bots.receiveBotMessage = async () => { throw new Error('paused') }
