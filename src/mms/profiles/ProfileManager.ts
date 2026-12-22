@@ -430,18 +430,6 @@ export class ProfileManager {
     })
   }
 
-  replaceManifestForMigration(manifest: InstallationManifest): void {
-    this.withLock(() => {
-      this.writeManifestUnlocked(manifest)
-    })
-  }
-
-  writeProfileRecordForMigration(record: ProfileRecord): void {
-    this.withLock(() => {
-      this.writeProfileUnlocked(record)
-    })
-  }
-
   private mutateStatus(
     profileRef: string,
     expectedRevision: number,
