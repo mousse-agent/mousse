@@ -77,10 +77,10 @@ describe('Markdown preview safety', () => {
 
 describe('FilesPanel markdown extraction', () => {
   it('keeps file writes in FilesPanel; editor owns no daemon or fs calls', () => {
-    expect(filesPanelSource).toContain('window.mousse.fs.writeFile')
+    expect(filesPanelSource).toContain('window.mousse.fs.saveFile')
     expect(filesPanelSource).toContain('window.mousse.fs.readFile')
     expect(editorSource).not.toContain('window.mousse')
-    expect(editorSource).not.toContain('writeFile')
+    expect(editorSource).not.toContain('saveFile')
     expect(editorSource).not.toContain('readFile')
     expect(editorSource).toContain('readOnly')
     expect(editorSource).toContain('variableSuggestions')

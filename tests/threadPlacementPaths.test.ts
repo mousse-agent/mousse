@@ -110,9 +110,10 @@ describe('where a thread works', () => {
     expect(turnFolders.at(-1)).toBe(repo)
     noWorktree(off.id)
 
-    // File write: the file lands in the project folder.
-    await dispatchMethod(ctx(), 'files.write', { threadId: off.id, path: 'written.txt', content: 'from files.write\n' })
-    expect(readFileSync(join(repo, 'written.txt'), 'utf8')).toBe('from files.write\n')
+    // Save: the file is saved in the project folder.
+    const { content: _content, ...opened } = await dispatchMethod(ctx(), 'files.read', { threadId: off.id, path: 'value.txt' }) as { content: string }
+    await dispatchMethod(ctx(), 'files.save', { threadId: off.id, ...opened, content: 'saved\n' })
+    expect(readFileSync(join(repo, 'value.txt'), 'utf8')).toBe('saved\n')
     noWorktree(off.id)
 
     // Terminal: it starts in the project folder (the shell itself is not started here).
