@@ -24,6 +24,7 @@ import {
   GRANT_WAYS,
   grantWays as readGrantWays,
   isNetEngineWay,
+  type DeviceWay,
   type GrantWay,
   type NetEngineDevice,
   type NetEngineInbound,
@@ -77,6 +78,7 @@ import { ACCESS_CHANGES_FEATURE, type EngineConnection, type EngineStream } from
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper, deviceRoute, isDirectClient } from './helper/connections'
 import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
+import { DeviceWays, openWays } from './deviceWays'
 import { EngineGrantWays } from './grantWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
@@ -127,7 +129,7 @@ import {
 } from './relays'
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { automatic, loopbackClass, readJoinHints } from './routes'
+import { automatic, loopbackClass, ownerRoutes, readJoinHints } from './routes'
 import { DeviceRegistry, directionOf, isServingState, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
@@ -323,7 +325,24 @@ export class NetEngineService implements EngineDirectoryPort {
    */
   private relayView?: RelayView | null
   /** Which ways each device that uses this computer may reach it over (its grant's ways). */
-  private readonly grantWays = new EngineGrantWays({ helper: () => this.helper, changed: () => this.changed() })
+  private readonly grantWays: EngineGrantWays = new EngineGrantWays({
+    helper: () => this.helper,
+    changed: () => this.changed(),
+    listed: () => this.deviceWays.enforce()
+  })
+  private readonly deviceWays: DeviceWays = new DeviceWays({
+    peers: () => this.started?.peers,
+    helper: () => this.helper,
+    grants: this.grantWays,
+    relays: () => this.relayView,
+    onLan: (node) => deviceRoute(this.started?.sessions.inUse(node)?.route) === 'lan',
+    setAddresses: (row, addresses) => this.setAddresses(row, addresses),
+    dial: (row) => {
+      if (directionOf(row) !== 'in' && !this.started?.sessions.online(row.localId))
+        void this.helper?.dial(row.endpoint, row.localId).catch(() => undefined)
+    },
+    changed: () => this.changed()
+  })
   /** Why relayed hosts stay relayed, and round trips (`path.direct`, `conn.rtt`). */
   private readonly direct = new DirectStatus({
     measure: async (conn) => {
@@ -814,6 +833,7 @@ export class NetEngineService implements EngineDirectoryPort {
    */
   async allowRelay(node: NodeId, destination: string, allow: boolean): Promise<void> {
     const { row, parsed } = this.relayRoute(node, destination)
+    if (allow) this.deviceWays.refuseOff(row, parsed.destination)
     const helper = this.relayHelper()
     try {
       await helper.request(allow ? 'peer.relay.allow' : 'peer.relay.disallow', {
@@ -1284,6 +1304,7 @@ export class NetEngineService implements EngineDirectoryPort {
     }
     // Allowed without asking first, so no window is shown a card for a relay about to be allowed.
     this.autoAllowRelays()
+    this.deviceWays.enforce()
     this.changed()
   }
 
@@ -1338,7 +1359,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.dismissed()
     if (this.dismissedUnreadable) return
     for (const row of started.peers.all()) {
-      if (!started.peers.serving(row.localId)) continue
+      if (!started.peers.serving(row.localId) || row.waysOff?.relay) continue
       for (const route of view.peers.get(row.endpoint.toLowerCase())?.routes ?? []) {
         const key = dismissKey(row.endpoint, route.destination)
         if (this.autoAllowed.has(key) || !this.relayTrusted(row.endpoint, route)) continue
@@ -1667,8 +1688,9 @@ export class NetEngineService implements EngineDirectoryPort {
         user: choice.user,
         shell: choice.shell ?? this.sshAdd().shellFor(choice.routeId)
       }
-      started.peers.update(paired.localId, { ssh })
-      await this.setAddresses({ ...paired, ssh }, paired.addresses ?? [])
+      const { ssh: _on, ...waysOff } = paired.waysOff ?? {}
+      started.peers.update(paired.localId, { ssh, waysOff })
+      await this.setAddresses({ ...paired, ssh, waysOff }, paired.addresses ?? [])
       return started.peers.get(paired.localId)!
     }
     return this.sshAdd().connect(choice)
@@ -1682,6 +1704,11 @@ export class NetEngineService implements EngineDirectoryPort {
     const helper = () => {
       if (!this.helper) throw new NetError('peer_offline', 'Networking is starting.')
       return this.helper
+    }
+    // Added over SSH from the other computer, by a person signed in to this one: that way is on again.
+    const sshOn = (row: EnginePeerRow): void => {
+      const { ssh: off, ...waysOff } = row.waysOff ?? {}
+      if (off) started.peers.update(row.localId, { waysOff })
     }
     return {
       identity: String(this.helper?.info.identity ?? ''),
@@ -1738,6 +1765,7 @@ export class NetEngineService implements EngineDirectoryPort {
       setRowGrant: (key, grant) => {
         const row = started.peers.serving(key as NodeId)
         if (!row) return
+        sshOn(row)
         if (row.source === 'ssh' && directionOf(row) === 'in') started.peers.update(row.localId, { grant })
         // A row of a device this computer only used, or whose grant is gone: it uses this computer now too, at the
         // level kept for it here.
@@ -1759,7 +1787,8 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       allowSsh: async (key) => {
         const row = started.peers.serving(key as NodeId)
-        if (!row?.grant || row.waysOff?.ssh) return
+        if (!row?.grant) return
+        sshOn(row)
         const listed = await helper().request('grants.list')
         const held = (Array.isArray(listed.grants) ? listed.grants : []).find(
           (grant: Record<string, unknown>) => String(grant.grant) === row.grant
@@ -1976,6 +2005,7 @@ export class NetEngineService implements EngineDirectoryPort {
           : 'Use an address and port, like 192.168.1.20:47100, or a tunnel URL.',
         { details: { reason: 'bad_address' } }
       )
+    this.deviceWays.refuseOff(row, route)
     const addresses = storedRoutes([...(row.addresses ?? []).filter((known) => storedRoute(known) !== route), route])
     await this.setAddresses(row, addresses)
   }
@@ -2309,10 +2339,12 @@ export class NetEngineService implements EngineDirectoryPort {
         const via = viaDestination && viaKind !== 'mousse' ? relayText(viaDestination) : undefined
         const relay = this.relayView
           ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown, {
-              // Being allowed without asking: not asked about. Tried and still waiting: asked about.
-              skip: (destination) => this.autoAllowed.get(dismissKey(row.endpoint, destination)) === 'pending'
+              // Its relays turned off, or one being allowed without asking: not asked about. Tried and still waiting: asked about.
+              skip: (destination) => !!row.waysOff?.relay || this.autoAllowed.get(dismissKey(row.endpoint, destination)) === 'pending'
             })
           : undefined
+        const waysOff = this.deviceWays.off(row)
+        const sshRoute = !!row.ssh && !row.ssh.removed && !waysOff.includes('ssh')
         const other = started.access.other(row)
         // The ticket's approved hints beyond the same network (LAN ones are found automatically anyway).
         const approvedAddresses = (row.approved ?? []).filter((address) => {
@@ -2341,6 +2373,7 @@ export class NetEngineService implements EngineDirectoryPort {
             ? { outEnded: row.stoppedUsing ? ('here' as const) : ('there' as const) }
             : {}),
           ...(row.inUnused && row.grant ? { inUnused: true as const } : {}),
+          ...(waysOff.length ? { waysOff } : {}),
           state,
           online,
           ...(row.source === 'account' ? { fromAccount: true as const } : {}),
@@ -2357,10 +2390,10 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(started.pairing.sshParked(node) ? { sshParked: started.pairing.sshParked(node) } : {}),
           ...(row.addresses?.length ? { addresses: row.addresses } : {}),
           ...(approvedAddresses.length ? { approvedAddresses } : {}),
-          ...(row.ssh && !row.ssh.removed && (row.ssh.target || row.ssh.host)
+          ...(sshRoute && (row.ssh?.target || row.ssh?.host)
             ? { ssh: row.ssh.target || (row.ssh.user ? `${row.ssh.user}@${row.ssh.host}` : row.ssh.host!) }
             : {}),
-          ...(row.ssh && !row.ssh.removed && row.ssh.routeId ? { sshRoute: `ssh://mousse-${row.ssh.routeId}` } : {}),
+          ...(sshRoute && row.ssh?.routeId ? { sshRoute: `ssh://mousse-${row.ssh.routeId}` } : {}),
           ...(route ? { route } : {}),
           ...(via ? { via } : {}),
           ...(viaKind ? { viaKind } : {}),
@@ -3229,6 +3262,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.relayWanted.clear()
     this.dropRefusals()
     this.grantWays.reset()
+    this.deviceWays.stop()
     clearInterval(started.timer)
     this.options.net.setEngineAuthorizer(undefined)
     started.sessions.closeAll('stopped')
@@ -3438,6 +3472,8 @@ export class NetEngineService implements EngineDirectoryPort {
         .request('approvals.list')
         .then((answer) => this.dropRemoved(answer))
         .catch(() => undefined)
+    // A way being turned on or off when the helper stopped is finished.
+    if (this.helper === helper) this.deviceWays.enforce()
     // Its relays, and what each pairing's relays need (Phase 3); a helper without them says so once.
     if (this.helper === helper) this.rereadRelays()
     // Which devices are cut off for their version, as this helper recorded them (kept across its restarts).
@@ -3592,7 +3628,7 @@ export class NetEngineService implements EngineDirectoryPort {
       .sessions.openRoutes()
       .find((open) => open.node === node && (open.direction === 'inbound') !== open.reversed)
     const route = deviceRoute(dialled?.route)
-    return { ...(ways ? { ways } : {}), ...(route ? { route } : {}) }
+    return { ...(ways ? { ways: openWays(ways) } : {}), ...(route ? { route } : {}) }
   }
 
   /**
@@ -3602,7 +3638,20 @@ export class NetEngineService implements EngineDirectoryPort {
   async setGrantWays(node: NodeId, ways: GrantWay[]): Promise<void> {
     const row = this.require().peers.serving(node)
     if (!row?.grant) throw new NetError('bad_request', "It doesn't use this computer.", { details: { reason: 'no_grant' } })
+    if (ways.some((way) => way !== 'quic' && row.waysOff?.[way]))
+      throw new NetError('bad_request', `That way is turned off for ${row.name}. Turn it on first.`, {
+        details: { reason: 'way_off' }
+      })
     await this.grantWays.set(row.grant, GRANT_WAYS.filter((way) => ways.includes(way)))
+  }
+
+  /**
+   * One whole way to a device (Same network, Tailscale, a tunnel, SSH, a relay) on or off, in both directions: its way
+   * in, and every route this computer dials it on. The last one is turned off only with `force`.
+   */
+  async setWay(node: NodeId, way: DeviceWay, on: boolean, force = false): Promise<void> {
+    this.require()
+    await this.deviceWays.set(node, way, on, force)
   }
 
   async chooseRoute(node: NodeId, key: string): Promise<void> {
@@ -4094,30 +4143,6 @@ export function engineOn(home: string): boolean {
   } catch {
     return false
   }
-}
-
-/** An SSH route entry as `peer.addresses.set` takes it (§3.4 step 5). */
-export interface SshRouteEntry {
-  route_id: string
-  selector: string
-  shell: string
-}
-
-/**
- * The owner's routes as `peer.addresses.set` takes them: the addresses as text, then the row's SSH route as
- * `{route_id, selector, shell}` when it was added over SSH.
- */
-export function ownerRoutes(
-  row: Pick<EnginePeerRow, 'ssh'>,
-  addresses: readonly string[]
-): Array<string | SshRouteEntry> {
-  const ssh = row.ssh
-  return [
-    ...addresses,
-    ...(ssh?.routeId && ssh.selector
-      ? [{ route_id: ssh.routeId, selector: ssh.selector, shell: ssh.shell ?? 'sh' }]
-      : [])
-  ]
 }
 
 /** A helper's refusal of the owner's addresses, as the row's dialog says it. */

@@ -21,7 +21,7 @@ import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
-import { approvedHints, loopbackClass, offersRelay, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
+import { approvedHints, loopbackClass, offersRelay, ownerRoutes, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
 import {
   computerReservation,
@@ -32,7 +32,8 @@ import {
   type EnginePeerChange,
   type EnginePeerRow,
   type EnginePeerStore,
-  type EngineWays
+  type EngineWays,
+  type EngineWaysOff
 } from './store'
 import { LINK_KIND, pairingLink, readTicket, sendLink, type TicketFacts } from './ticket'
 import { parseRoute, routeClass } from '../../shared/netEngine/routes'
@@ -1394,6 +1395,8 @@ export class EnginePairing {
       // One way only while nothing lets that computer in here already (a row added over SSH, say).
       ways: link.oneWay && now.grant === '' ? 'out' : now.ways === 'out' ? null : (now.ways ?? null),
       oneWay: link.oneWay ? true : null,
+      // A new pairing starts with the ways it was made with, all of them on.
+      waysOff: null,
       ...USED_AGAIN
     })!
     this.unfinished.delete(node)
@@ -2260,12 +2263,12 @@ export class EnginePairing {
     const fresh = offered.filter((route) => !known.includes(route))
     // A tailnet address is inside the owner's own tailnet: it is used at once, as a LAN one is, so a computer that
     // paired over Tailscale is reached back over Tailscale without a Use. Internet addresses and tunnels still wait.
-    let now = fresh.filter(tailnetRoute)
+    let now = row.waysOff?.tailnet ? [] : fresh.filter(tailnetRoute)
     let waiting = fresh.filter((route) => !now.includes(route))
     if (now.length) {
       const addresses = [...now, ...known]
       try {
-        await this.helper().request('peer.addresses.set', { identity: row.endpoint, routes: addresses })
+        await this.helper().request('peer.addresses.set', { identity: row.endpoint, routes: ownerRoutes(row, addresses) })
         peers.setAddresses(row.localId, addresses)
       } catch {
         // A helper that refuses them: they wait for Use like the others, and the pairback goes on.
@@ -2437,6 +2440,7 @@ export class EnginePairing {
         ...new Set([keep, ...others].flatMap((row) => row[key] ?? []))
       ]
       const addresses = list('addresses')
+      const waysOff: EngineWaysOff = Object.assign({}, ...rows.map((row) => row.waysOff ?? {}))
       this.port.mergeAccess?.(
         (letIn.length ? letIn : [keep]).map((row) => row.localId),
         keep.localId,
@@ -2457,6 +2461,7 @@ export class EnginePairing {
           ...(routes.length && !keep.ssh?.routeId ? { ssh: routes[0]! } : {}),
           approved: list('approved').filter((route) => !addresses.includes(route)),
           offered: list('offered').filter((route) => !addresses.includes(route)),
+          waysOff,
           ...(using.length ? USED_AGAIN : {}),
           notAccepted: using.length && using.every((row) => row.notAccepted) ? true : null,
           inUnused: holder?.inUnused ? true : null
@@ -3136,9 +3141,10 @@ function ticketExpiry(ticket: string | undefined): number | undefined {
 function joinWays(
   row: EnginePeerRow,
   back: boolean
-): Pick<EnginePeerChange, 'ways' | 'oneWay'> & typeof USED_AGAIN {
-  if (back) return { oneWay: null, ...USED_AGAIN, ...(row.ways === 'out' ? { ways: null } : {}) }
-  return { oneWay: true, ...USED_AGAIN, ...(!row.ways && row.grant === '' ? { ways: 'out' as const } : {}) }
+): Pick<EnginePeerChange, 'ways' | 'oneWay' | 'waysOff'> & typeof USED_AGAIN {
+  // The ways it is joined over are on again, whatever was turned off before.
+  if (back) return { oneWay: null, waysOff: null, ...USED_AGAIN, ...(row.ways === 'out' ? { ways: null } : {}) }
+  return { oneWay: true, waysOff: null, ...USED_AGAIN, ...(!row.ways && row.grant === '' ? { ways: 'out' as const } : {}) }
 }
 
 /**

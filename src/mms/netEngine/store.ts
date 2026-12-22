@@ -198,8 +198,8 @@ export interface EngineWayOff {
   relays?: string[]
   /** The row's SSH route. */
   ssh?: true
-  /** Written before the helper is asked, until it has done all of it: a start finishes what is left. */
-  pending?: true
+  /** The change under way, written before the helper is asked, until all of it is done: a start finishes what is left. */
+  pending?: 'on' | 'off'
 }
 
 export type EngineWaysOff = Partial<Record<DeviceWay, EngineWayOff>>
@@ -1268,7 +1268,7 @@ function readWaysOff(value: unknown): EngineWaysOff | undefined {
         ...(offered!.length ? { offered } : {}),
         ...(relays!.length ? { relays } : {}),
         ...(off.ssh === true ? { ssh: true as const } : {}),
-        ...(off.pending === true ? { pending: true as const } : {})
+        ...(off.pending === 'on' || off.pending === 'off' ? { pending: off.pending } : {})
       }
     }
     return Object.keys(out).length ? out : undefined

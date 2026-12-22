@@ -5,8 +5,10 @@ import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { isAgentReach, isBotLevel } from '../../shared/net/local'
 import { isPermissionMode } from '../../shared/permissionMode'
 import {
+  DEVICE_WAYS,
   DIRECT_ADDRESS_MAX,
   GRANT_WAYS,
+  isDeviceWay,
   isGrantWay,
   isNetEngineWay,
   NET_ENGINE_LOCAL_METHODS,
@@ -173,6 +175,12 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
       new Set(fields.ways).size !== fields.ways.length)
   )
     throw new DomainRpcError('bad_request', `${method} needs ways, one or more of ${GRANT_WAYS.join(', ')}, each once`)
+  if (method === 'netEngine.way.set' && !isDeviceWay(fields.way))
+    throw new DomainRpcError('bad_request', `${method} needs way, one of ${DEVICE_WAYS.join(', ')}`)
+  if (method === 'netEngine.way.set' && typeof fields.on !== 'boolean')
+    throw new DomainRpcError('bad_request', `${method} needs on`)
+  if (method === 'netEngine.way.set' && fields.force !== undefined && typeof fields.force !== 'boolean')
+    throw new DomainRpcError('bad_request', `${method} takes force as true or false`)
   if (method === 'netEngine.invite' && fields.access !== undefined && (fields.kind !== 'link' || !accessFields(fields.access)))
     throw new DomainRpcError('bad_request', `${method} takes access, as a preset's fields, with kind "link"`)
   if (method === 'netEngine.approve' && fields.access !== undefined && !accessFields(fields.access))
@@ -339,6 +347,9 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.grant.setWays':
               await engine.setGrantWays(p.node, p.ways)
+              return engine.status()
+            case 'netEngine.way.set':
+              await engine.setWay(p.node, p.way, p.on, p.force === true)
               return engine.status()
             case 'netEngine.retry':
               await engine.retry(p.node)

@@ -2333,7 +2333,10 @@ export class FakeHelper {
           if (this.network.minor >= 1) {
             // As a 1.1 helper: every owner kind, each an `owner` approval; those no longer listed lose theirs.
             const entries = message.routes as unknown[]
-            const routes = entries.filter((entry): entry is string => typeof entry === 'string')
+            // Kept as the helper writes them: a tunnel's default port written out.
+            const routes = entries
+              .filter((entry): entry is string => typeof entry === 'string')
+              .map((route) => parseRoute(route)?.canonical ?? route)
             const ssh = entries.filter(
               (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object'
             )
