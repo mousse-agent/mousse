@@ -289,7 +289,8 @@ export type GroupBotMemoryTarget = { groupId: string; botId: string; mousseBotId
 export type GroupBotTool = { id: string; kind: 'web' | 'folders' | 'app'; name: string; folders?: string[] }
 /** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
 export type GroupBotBindingCalls = {
-  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[] }]
+  /** `memory`: the memory choice of the account signed in now (`GROUP_TOOL_MEMORY`); any other in a binding gives nothing. */
+  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[]; memory?: string }]
   'groups.bots.bindings.set': [GroupBotBindingRecord, { binding: GroupBotBindingRecord }]
   'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
   /** What a bot of this computer could be let use in a Group. */
@@ -298,9 +299,10 @@ export type GroupBotBindingCalls = {
   'groups.bots.bindings.tools.set': [GroupBotToolsChange, { binding: GroupBotBindingRecord }]
   /**
    * The memory choice of a bound bot in that Group: its id for `tools.set` (absent: whose Groups these are is not known
-   * now, so it can't be switched on), and how many notes it keeps of that Group.
+   * now, so it can't be switched on), and how many notes it keeps of that Group
+   * (null: they can't be read; they can still be deleted, and memory switched off).
    */
-  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number }]
+  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number | null }]
   /** Delete the notes it keeps of that Group. */
   'groups.bots.bindings.memory.clear': [GroupBotMemoryTarget, Record<string, never>]
   /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */
