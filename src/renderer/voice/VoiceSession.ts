@@ -1,3 +1,4 @@
+import { withoutChatOnly } from '../../shared/chatOnly'
 import type { VoiceConversation } from '../../shared/microphone'
 import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
 import { useDictationStore } from '../dictation/dictationStore'
@@ -609,9 +610,11 @@ export class VoiceSession {
     }
     // Corrections may replace words already sent to playback. Only an extending row adds speech.
     if (previous !== undefined && !update.text.startsWith(previous)) return
-    const delta = update.text.slice(previous?.length ?? 0)
+    // Read from the whole row, not from what is new: a `chat-only` block may have opened before a tool ended the speaker.
+    const spoken = withoutChatOnly(update.text)
+    const delta = spoken.slice(previous === undefined ? 0 : withoutChatOnly(previous).length)
     if (!delta) return
-    if (update.text.trim()) reply.lastProse = update.text
+    if (spoken.trim()) reply.lastProse = spoken
     const highlightKey = update.botId ? `bot-voice:${update.botId}:${update.turnId}` : `message:${update.rowId}`
     const rowChanged = reply.activeRowId !== undefined && reply.activeRowId !== update.rowId
     if (!reply.speaker) {

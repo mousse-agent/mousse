@@ -1,3 +1,4 @@
+import { withoutChatOnly } from '../../shared/chatOnly'
 import {
   LOCAL_STT_MODELS,
   RECOMMENDED_STT_MODEL_ID,
@@ -469,9 +470,14 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   const missing = await localModelReady('readAloud', selection, deps)
   if (missing) return missing
   if (io.signal.aborted) return cancelled()
-  const rawText = String(job.params.text ?? '')
+  const asked = String(job.params.text ?? '')
+  const rawText = withoutChatOnly(asked)
   const text = markdownToSpeechText(rawText, { capabilities: speechCapabilitiesFor(selection) })
-  if (!text) return refuse('invalid', 'There is nothing to read aloud in this message.')
+  if (!text) {
+    // A piece of a reply with no words to say (`chat-only` text, what is left where a block was, a rule, an emoji): a
+    // refusal would end the voice of the phone's whole reply.
+    return asked ? { ok: true, clips: 0 } : refuse('invalid', 'There is nothing to read aloud in this message.')
+  }
   const preferences = deps.preferences()
   const requestedSpeed = typeof job.params.speed === 'number' && (SPEECH_SPEEDS as readonly number[]).includes(job.params.speed) ? job.params.speed : undefined
   const speed = requestedSpeed ?? preferences.speed

@@ -5,10 +5,25 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
-import { describedInOrder } from '../../src/mms/bots/chat/messagePictures'
+import { describedInOrder, shownInOwnWords, shownPictures } from '../../src/mms/bots/chat/messagePictures'
 
 const at = '2026-12-01T00:00:00.000Z'
 const message = (id: string, fields: Partial<BotChatMessage>): BotChatMessage => ({ seq: 1, id, at, author: 'bot', kind: 'text', text: '', chips: [], ...fields })
+
+describe('pictures in a chat-only block', () => {
+  const WEB = 'https://pictures.example/tower.png'
+  const block = `\`\`\`chat-only\n![file](/shots/page.png) ![web](${WEB})\n\`\`\``
+
+  it('count as shown in the bot\'s words, whose chat draws them, and not in the owner\'s or in ordinary code', () => {
+    const own = message('own', { text: block })
+    expect(shownPictures(own)).toEqual({ files: ['/shots/page.png'], web: [WEB] })
+    expect(shownInOwnWords(own, '/shots/page.png')).toBe(true)
+    for (const other of [message('owner', { author: 'owner', text: block }), message('code', { text: block.replace('chat-only', 'md') })]) {
+      expect(shownPictures(other), other.id).toEqual({ files: [], web: [] })
+      expect(shownInOwnWords(other, '/shots/page.png'), other.id).toBe(false)
+    }
+  })
+})
 
 describe('live messages with pictures', () => {
   it('go in the order they came, the ones after a picture waiting for it', async () => {
