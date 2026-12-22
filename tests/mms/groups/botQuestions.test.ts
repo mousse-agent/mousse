@@ -48,6 +48,8 @@ let timeoutMs: number | undefined
 let start0 = 0
 let codec: ReturnType<typeof osVault>
 /** The vault as the bot's own records see it. */
+/** Asked at each text of the bot's records that the vault opens: whether it does not answer this time. */
+let readFails: (() => boolean) | undefined
 let botVault: { answers: boolean; protects?: boolean }
 const kept = () => fileBridgeStore(dir, {}, () => codec)
 
@@ -108,7 +110,8 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'group-questions-'))
   botVault = { answers: true }
   const own = osVault(botVault)
-  f = botFixture({ codec: () => own })
+  readFails = undefined
+  f = botFixture({ codec: () => ({ ...own, decrypt: (sealed) => (readFails?.() ? null : own.decrypt(sealed)) }) })
   await f.bots.reconcileOnStartup()
   const bot = await createBot(f, { name: 'Notes', reply: 'Hello.' })
   binding = { groupId, botId, mousseBotId: bot.botId, allowed: [ana, ben] }
@@ -925,6 +928,65 @@ describe('a question in a Group', () => {
     expect(step).toBeGreaterThan(20)
     expect(step).toBeLessThan(200)
   }, 400_000)
+
+  it.each([['one read', 1], ['three reads in a row', 3]] as const)('loses and doubles nothing when the vault does not answer %s, wherever that is', async (_how, long) => {
+    // Every text is opened by the vault each time: what the store remembers would hide a failure.
+    const { known } = (f.store as unknown as { words: { known: Map<string, unknown> } }).words
+    known.set = () => known
+    let step = 1
+    for (; step < 400; step++) {
+      log = []
+      start0 = step * 1000
+      vault.answers = true
+      kept().save(binding, { handled: [], pending: [], cursor: '0' } as never)
+      bridge = restart()
+      let n = 0
+      readFails = () => ++n >= step && n < step + long
+      /** Reads until all is quiet, and plays the bot's turns as they come. One that can't go on is left to Mousse. */
+      const read = async () => {
+        for (let i = 0; i < 8; i++) {
+          let over = false
+          const poll = bridge.poll(binding).catch(() => undefined).then(() => { over = true })
+          for (let waits = 0; !over; waits++) {
+            const row = f.store.laneActivations(binding.mousseBotId, 'chat', ['running'])[0]
+            if (row && f.store.dispatch(row.id, 1)?.runId) {
+              const started = await start(f, row.id).catch(() => undefined)
+              if (started) {
+                const carriesOn = started.prepared.prompt.includes('The answer that counts')
+                const asks = questionAsksOf(COLOUR)
+                if (!carriesOn && !('problem' in asks)) {
+                  // The bot calls its tool again when that fails.
+                  const call = () => { try { return f.bots.askOwner(binding.mousseBotId, row.id, asks).asked } catch { return false } }
+                  for (let tries = 0; tries < 5 && !call();) tries++
+                }
+                await finish(f, started.payload, 'completed', { text: carriesOn ? 'Here is the poster.' : 'I can do that.' })
+              }
+            }
+            await new Promise((next) => setTimeout(next, 1))
+            if (waits > 3_000) throw new Error(`step ${step} never ended`)
+          }
+          await poll
+        }
+      }
+      mention(ana, 'make the poster')
+      await read()
+      if (asked()?.question.startsWith('Which colour?')) answer(ben, 'Blue')
+      await read()
+      const hit = n >= step
+      readFails = undefined
+      const name = `read ${step}`
+      const said = byBot().map((m) => m.text)
+      expect(said.filter((t) => readGroupQuestion(t)?.question.question.startsWith('Which colour?')), name).toHaveLength(1)
+      expect(said.filter((t) => t === 'Here is the poster.'), name).toHaveLength(1)
+      expect(settled().map((s) => s.words), name).toEqual(['Answered by Ben: Blue'])
+      expect(said, name).toHaveLength(3)
+      const left = kept().load(binding)
+      expect([left.pending, left.asking ?? [], left.answered ?? []], name).toEqual([[], [], []])
+      if (!hit) break
+    }
+    expect(step).toBeGreaterThan(10)
+    expect(step).toBeLessThan(400)
+  }, 240_000)
 
   it.each(['says nothing more', 'fails', 'is interrupted', 'says more once the vault is there'] as const)('asks again for a question a restart without a vault lost, when its turn %s', async (how) => {
     vault.protects = botVault.protects = false
