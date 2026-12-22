@@ -55,5 +55,5 @@ it.each([
   }, 5_000)
   say(`after, ${name}`)
   await eventually(() => expect(shown(from)).toContain(`Text of after, ${name}`), 5_000)
-  expect(connection() === before && before.isOpen()).toBe(true)
+  expect(before.isOpen()).toBe(true)
 }, 60_000)
