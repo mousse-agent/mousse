@@ -4,8 +4,7 @@
  * this computer shows its first page, a sound a Play button, any other file its icon, each with its size. A file of
  * another computer's thread shows its icon and name only: it is not on this computer to read.
  *
- * Files an agent attached to its reply show in place (HandedFilePreview.tsx). One of another computer's thread is copied
- * here whole to be shown, so that happens only when asked, by the reply and the file's id.
+ * Files an agent attached to its reply show as the same tiles (HandedFileChips.tsx), with the same rule.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -60,31 +59,22 @@ it('keeps the files of another computer’s thread as plain tiles, without readi
   expect(stamp).not.toHaveBeenCalled()
 })
 
-it('copies a video another computer’s reply attached only once Load preview is pressed, and lets it go after', async () => {
+it('never reads a file another computer’s reply attached by its path, and opens it by the reply and the file’s id', async () => {
   const REMOTE = `nod_${'0'.repeat(26)}:remote1`
-  const handedFileMedia = vi.fn(async () => ({ url: 'mousse-media://clip', mimeType: 'video/mp4', size: 9 }))
-  const releaseMediaUrl = vi.fn(async () => undefined)
-  const openMediaUrl = vi.fn(async () => { throw new Error('read here') })
+  const read = vi.fn(async () => { throw new Error('read here') })
   ;(window as unknown as { mousse: unknown }).mousse = {
     localFiles: { stamp },
-    fs: { openMediaUrl, releaseMediaUrl },
-    threads: { handedFileMedia, handedFileStates: async () => ({ files: [] }) }
+    fs: { openMediaUrl: read, readAsset: read, assetStamp: read },
+    threads: { handedFileStates: async () => ({ files: [] }) }
   }
-  const video = (id: string, size: number) => ({ id, name: `${id}.mp4`, path: `/home/me/${id}.mp4`, size, modifiedAt: '2026-12-22T00:00:00Z', type: 'other' })
-  const files = [video('clip', 9), video('huge', 26 * 1024 * 1024)]
+  const handed = (id: string, name: string, type: string) => ({ id, name, path: `/home/me/${name}`, size: 9, modifiedAt: '2026-12-22T00:00:00Z', type })
+  const files = [handed('hf_1', 'clip.mp4', 'other'), handed('hf_2', 'shot.png', 'image'), handed('hf_3', 'report.pdf', 'pdf')]
   await act(async () => root.render(createElement(TranscriptThread.Provider, { value: REMOTE }, createElement(HandedFileChips, { files, messageId: 'reply-1' }))))
-  const load = [...host.querySelectorAll<HTMLButtonElement>('button')].filter((button) => button.textContent === 'Load preview')
-  // One too large to copy here is only its chip.
-  expect(load.map((button) => button.getAttribute('aria-label'))).toEqual(['Load preview of clip.mp4'])
-  expect(handedFileMedia).not.toHaveBeenCalled()
-
-  await act(async () => load[0]!.click())
-  expect(handedFileMedia.mock.calls).toEqual([[REMOTE, 'reply-1', 'clip', '/home/me/clip.mp4']])
-  expect(host.querySelector('video')?.getAttribute('src')).toBe('mousse-media://clip')
+  const tiles = [...host.querySelectorAll<HTMLButtonElement>('.chat-file-tile')]
+  expect(tiles.map((tile) => tile.getAttribute('aria-label'))).toEqual(['Open clip.mp4', 'Open shot.png', 'Open report.pdf'])
   // The same path may name another file on this computer.
   expect(stamp).not.toHaveBeenCalled()
-  expect(openMediaUrl).not.toHaveBeenCalled()
-
-  await act(async () => root.render(null))
-  expect(releaseMediaUrl).toHaveBeenCalledWith('mousse-media://clip')
+  expect(read).not.toHaveBeenCalled()
+  await act(async () => tiles[0]!.click())
+  expect(openFileInPanel).toHaveBeenCalledWith(expect.objectContaining({ handed: expect.objectContaining({ threadId: REMOTE, messageId: 'reply-1', fileId: 'hf_1' }) }))
 })

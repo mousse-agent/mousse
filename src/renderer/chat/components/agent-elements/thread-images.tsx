@@ -68,7 +68,7 @@ function rememberSize(key: string, event: SyntheticEvent<HTMLImageElement>): voi
  * can't be, so the words around it never move. Its shape is the one the picture had when last shown here, chosen once
  * when the box first draws; a picture that arrives meanwhile is fitted into it.
  */
-export function usePictureFrame(key: string): { style?: CSSProperties; onLoad(event: SyntheticEvent<HTMLImageElement>): void } {
+function usePictureFrame(key: string): { style?: CSSProperties; onLoad(event: SyntheticEvent<HTMLImageElement>): void } {
   const [style] = useState<CSSProperties | undefined>(() => {
     const known = shownSizes.get(key);
     if (!known) return undefined;
@@ -78,7 +78,7 @@ export function usePictureFrame(key: string): { style?: CSSProperties; onLoad(ev
   return { style, onLoad: (event) => rememberSize(key, event) };
 }
 
-export function PictureFrame({ state, style, label, boxRef, children }: { state: "loading" | "shown" | "failed"; style?: CSSProperties; label: string; boxRef?: (element: HTMLElement | null) => void; children?: ReactNode }) {
+function PictureFrame({ state, style, label, boxRef, children }: { state: "loading" | "shown" | "failed"; style?: CSSProperties; label: string; boxRef?: (element: HTMLElement | null) => void; children?: ReactNode }) {
   const loading = state === "loading";
   return (
     <span
@@ -117,11 +117,8 @@ function ThreadWebImage({ threadId, messageId, src, alt }: { threadId: string; m
   return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
 }
 
-/**
- * An image file of this computer a reply shows: read once near the view; its box says it is coming until then.
- * `fallback`: what shows in its place when it can't be drawn (an attached file's chip).
- */
-export function ThreadFileImage({ path, alt, fallback }: { path: string; alt?: string; fallback?: ReactNode }) {
+/** An image file of this computer a reply shows: read once near the view; its box says it is coming until then. */
+function ThreadFileImage({ path, alt }: { path: string; alt?: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const near = useNearViewport(box);
   const frame = usePictureFrame(`file:${path}`);
@@ -132,7 +129,6 @@ export function ThreadFileImage({ path, alt, fallback }: { path: string; alt?: s
   if (image?.url && brokenUrl !== image.url) {
     return <PictureFrame state="shown" style={frame.style} label={label}><MessageImage framed src={image.url} alt={label} title={path} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
   }
-  if ((image?.failed || image?.url) && fallback) return <>{fallback}</>;
   if (image?.failed || image?.url) return <PictureFrame state="failed" style={frame.style} label={label}><PictureNotShown label={label} title={path} /></PictureFrame>;
   return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
 }

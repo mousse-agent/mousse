@@ -10,7 +10,6 @@ import { reason, useBotFiles } from './botFilesHost'
 import { useBotFileMenu, type BotFileMenuTarget } from './botFileMenu'
 import { botFileKey, changedSince, shownFileKind, type FirstPreview, LARGE_PREVIEW_BYTES, PDF_READ_MAX_BYTES, type BotFileKind, type BotShownFile } from './botFileKinds'
 import { drawPdfPreview, drawVideoPreview, filePreview, keptPreview, PREVIEW_WIDTH, type DrawnPreview, type FileStamp } from './filePreviewCache'
-import '../../styles/file-previews.css'
 
 /**
  * A bot chat's files that are not pictures, in place in their message: a video plays in the bubble (its first frame
@@ -29,7 +28,7 @@ export type BotSameFiles = { first: ReadonlyMap<string, FirstPreview>; show(mess
 export const BotSameFilesContext = createContext<BotSameFiles | null>(null)
 
 /** A PDF this large or smaller has its first page drawn on its own; a larger one when asked. */
-export const PDF_AUTO_BYTES = 30 * 1024 * 1024
+const PDF_AUTO_BYTES = 30 * 1024 * 1024
 
 /** The file's size and write time once read; `failed` when it could not be (gone, or not a file here). */
 type Stamp = FileStamp | 'failed' | undefined
@@ -141,7 +140,7 @@ function LocalChip({ file, onOpen }: { file: BotShownFile; onOpen?: () => void }
 }
 
 /** "Load preview": draws a large file's preview only when asked. */
-export const LoadPreview = ({ name, onLoad, busy = false }: { name: string; onLoad(): void; busy?: boolean }) =>
+const LoadPreview = ({ name, onLoad, busy = false }: { name: string; onLoad(): void; busy?: boolean }) =>
   <button type="button" className="bot-file-load" aria-label={`Load preview of ${name}`} disabled={busy} aria-busy={busy || undefined} onClick={onLoad}>Load preview</button>
 
 /** The box a video or its first frame takes: its own shape, at most 360 wide and 320 tall; 16:9 until its frame is known. */
@@ -155,11 +154,11 @@ function videoBox(preview: DrawnPreview | 'failed' | undefined): CSSProperties {
  * A video in place: its first frame and a Play button until played, then the player's own controls (play and pause,
  * seek, volume, full screen). Nothing plays on its own; the stream is opened at Play and let go when the message leaves.
  */
-function VideoInline({ file, onOpen, loadLarge = false }: { file: BotShownFile; onOpen?: () => void; loadLarge?: boolean }) {
+function VideoInline({ file, onOpen }: { file: BotShownFile; onOpen?: () => void }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const stamp = useFileStamp(file.path, near)
-  const [asked, setAsked] = useState(loadLarge)
+  const [asked, setAsked] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [failed, setFailed] = useState(false)
   const player = useRef<HTMLVideoElement>(null)
@@ -211,11 +210,11 @@ function AudioInline({ file, onOpen }: { file: BotShownFile; onOpen?: () => void
 }
 
 /** A PDF as a card: its first page (drawn once, kept) and page count; a click opens it in the Files pane. */
-function PdfCard({ file, onOpen, loadLarge = false }: { file: BotShownFile; onOpen?: () => void; loadLarge?: boolean }) {
+function PdfCard({ file, onOpen }: { file: BotShownFile; onOpen?: () => void }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const stamp = useFileStamp(file.path, near)
-  const [asked, setAsked] = useState(loadLarge)
+  const [asked, setAsked] = useState(false)
   const open = useOpen(file.path, onOpen)
   const bytes = typeof stamp === 'object' ? stamp.size : 0
   const readable = bytes <= PDF_READ_MAX_BYTES
@@ -268,15 +267,12 @@ function RemotePreview({ file, kind, messageId }: { file: BotShownFile; kind: Bo
   return <FileChip file={file} kind={kind} {...(openHere ? { onOpen: openHere } : {})} extra={<LoadPreview name={file.name} onLoad={load} busy={busy} />} />
 }
 
-/**
- * A file of this computer as its kind shows it; a thread's reply shows its files with it too (`HandedFilePreview`).
- * `loadLarge`: a large file's preview was already asked for.
- */
-export function ShownFile({ file, kind, onOpen, loadLarge = false }: { file: BotShownFile; kind: BotFileKind; onOpen?: () => void; loadLarge?: boolean }) {
+/** A file of this computer as its kind shows it. */
+function ShownFile({ file, kind, onOpen }: { file: BotShownFile; kind: BotFileKind; onOpen?: () => void }) {
   const opens = onOpen ? { onOpen } : {}
-  if (kind === 'video') return <VideoInline file={file} loadLarge={loadLarge} {...opens} />
+  if (kind === 'video') return <VideoInline file={file} {...opens} />
   if (kind === 'audio') return <AudioInline file={file} {...opens} />
-  if (kind === 'pdf') return <PdfCard file={file} loadLarge={loadLarge} {...opens} />
+  if (kind === 'pdf') return <PdfCard file={file} {...opens} />
   return <LocalChip file={file} {...opens} />
 }
 
