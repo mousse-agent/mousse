@@ -444,7 +444,7 @@ it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets what a c
 
 it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('asks a shell that missed the first request to close again, long before it is forced', async () => {
   const root = trackRoot(makeLifecycleTempRoot())
-  const manager = terminalsRunning("trap '' TERM; trap 'if [ $asked ]; then exit 0; fi; asked=1' HUP; echo ready; while :; do read -r; done")
+  const manager = terminalsRunning("trap '' TERM; trap 'if [ $asked ]; then exit 0; fi; asked=1' HUP; echo ready; while :; do read -t 0.1 -r; done")
   const ready = once(manager, 'data')
   const exit = once(manager, 'exit')
   vi.stubEnv('SHELL', '/bin/bash')
@@ -460,7 +460,8 @@ it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('asks a shell 
 
 it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets a shell finish what it does on exit', async () => {
   const root = trackRoot(makeLifecycleTempRoot())
-  writeFileSync(join(root, '.bashrc'), `trap 'sleep 1; echo done > "${root}/cleaned"' EXIT\n`)
+  // macOS opens a login shell, which reads the profile instead.
+  for (const file of ['.bashrc', '.bash_profile']) writeFileSync(join(root, file), `trap 'sleep 1; echo done > "${root}/cleaned"' EXIT\n`)
   const manager = trackRunner(new PtyManager())
   const prompt = once(manager, 'data')
   for (const [name, value] of Object.entries({ SHELL: '/bin/bash', HOME: root, HISTFILE: '/dev/null' })) vi.stubEnv(name, value)

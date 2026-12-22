@@ -213,7 +213,7 @@ export function listDirectChildPids(pid: number): number[] {
   return [...found]
 }
 
-/** Whether an owned process has programs of its own running (Linux and macOS). Where that cannot be read, it may have. */
+/** Whether an owned process has programs of its own running. Known on Linux and macOS; elsewhere it may have. */
 export function runsPrograms(pid: number): boolean {
   if (process.platform === 'linux') return listDirectChildPids(pid).length > 0
   try { return loadDarwinProcess().children(pid).length > 0 } catch { return true }
