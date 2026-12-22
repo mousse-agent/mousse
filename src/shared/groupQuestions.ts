@@ -2,14 +2,15 @@
  * A bot's question in a chat Group: three plain channel messages, as the Group protocol carries only text. They are
  * ordinary words, with nothing in them for Mousse alone, so an app that does not know them shows them as they are.
  *
- * - the question, written by the bot: its last paragraph, one line each for the question, its choices and how to answer
+ * - the question, written by the bot: its last paragraph, one line each for the question, its choices (a detail on a line
+ *   of its own, set in) and how to answer
  * - an answer, written by a person and mentioning the bot, so it reaches the computer the bot runs on: the question
  *   quoted, then the answer
  * - the settlement, written by the bot: the question quoted, then whose answer counted. Only that computer decides it
  *   (`GroupBotBridge`)
  *
  * The quoted question tells which one is meant, so a bot never asks the same words twice in a channel: asked again, the
- * question says so (`askedAgain`). Who wrote a message is the server's word (`memberId`, `botId`), never the text's.
+ * question says so (`askedAs`). Who wrote a message is the server's word (`memberId`, `botId`), never the text's.
  * A message is read as one of these only when it is exactly what is written here. Browser-safe.
  */
 import {
@@ -34,11 +35,13 @@ export type GroupSettlement = { question: string; by?: { name?: string; answer: 
 export const MAX_GROUP_ANSWER_CHARS = 2000
 const MAX_SETTLED_ANSWER_CHARS = 300
 const MAX_NAME_CHARS = 80
-/** Room for what `askedAgain` adds. */
+/** Room for what `askedAs` adds. */
 const MAX_ASKED_CHARS = MAX_QUESTION_CHARS + 40
 const CLOSED = 'Closed without an answer.'
-/** Between a choice and its detail: never in a label. */
-const DETAIL = ' \u2013 '
+/** Before a choice's detail. No other line starts with a space. */
+const DETAIL = '   '
+/** What `askedAs` adds. */
+const TIMES = /(?: \((?:asked again(?:, time \d+)?|question \d+)\))+$/
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 const isLine = (text: string, max: number) => !!text && text.length <= max && oneLine(text) === text
@@ -50,19 +53,30 @@ const quoted = (question: string, words: string) => `> ${question}\n\n${words}`
 const howToAnswer = ({ choices, other }: GroupQuestion) =>
   `To answer, mention me with ${choices.length ? `one of these${other ? ' or your own words' : ''}` : 'your own words'}.`
 
-/** What a bot asks, in the shape its message can carry: one line each, and a dash only before a detail. */
-export function groupQuestionOf({ question, choices, other }: GroupQuestion): GroupQuestion {
-  const lines = choices.map(({ label, detail }) => ({ label: oneLine(label.replaceAll('\u2013', '-')), ...(detail && oneLine(detail) ? { detail: oneLine(detail) } : {}) }))
-  return { question: oneLine(question), choices: lines.filter((c, i) => lines.findIndex((other) => other.label === c.label) === i), other }
-}
+/** What a bot asks, in the shape its message can carry: one line each. How often it was asked is only Mousse's to say. */
+export const groupQuestionOf = ({ question, choices, other }: GroupQuestion): GroupQuestion => ({
+  question: oneLine(question).replace(TIMES, ''),
+  choices: choices.map(({ label, detail }) => ({ label: oneLine(label), ...(detail && oneLine(detail) ? { detail: oneLine(detail) } : {}) })),
+  other
+})
 
-/** The question as it is asked for the `time`th time in a channel. */
-export const askedAgain = (question: string, time: number): string =>
-  time < 2 ? question : `${question} (asked again${time > 2 ? `, time ${time}` : ''})`
+/** How many questions of a channel are remembered. */
+export const ASKED = 256
+/** What a bot asked in a channel: how many questions, and the words of each, until there are `ASKED`. */
+export type Asked = { count: number; words: string[] }
+
+/** The question in words that this channel has not had: as it is, as asked again, or by its number once too many were asked. */
+export function askedAs(question: string, { count, words }: Asked = { count: 0, words: [] }): string {
+  if (count >= ASKED) return `${question} (question ${count + 1})`
+  for (let time = 1; ; time++) {
+    const as = time < 2 ? question : `${question} (asked again${time > 2 ? `, time ${time}` : ''})`
+    if (!words.includes(as)) return as
+  }
+}
 
 /** `lead`: what the bot says before it asks. */
 export function groupQuestionText(question: GroupQuestion, lead = ''): string {
-  const choices = question.choices.map(({ label, detail }, i) => `${i + 1}. ${label}${detail ? `${DETAIL}${detail}` : ''}`)
+  const choices = question.choices.flatMap(({ label, detail }, i) => [`${i + 1}. ${label}`, ...(detail ? [`${DETAIL}${detail}`] : [])])
   return `${lead ? `${lead}\n\n` : ''}${[question.question, ...choices, howToAnswer(question)].join('\n')}`
 }
 
@@ -70,12 +84,14 @@ export function readGroupQuestion(text: string): { question: GroupQuestion; lead
   const at = text.lastIndexOf('\n\n')
   const lead = at < 0 ? '' : text.slice(0, at)
   const lines = text.slice(at < 0 ? 0 : at + 2).split('\n')
-  if (lines.length < 2 || lines.length > MAX_QUESTION_CHOICES + 2 || !isLine(lines[0]!, MAX_ASKED_CHARS)) return undefined
-  const choices = lines.slice(1, -1).map((line, i) => {
-    const words = line.startsWith(`${i + 1}. `) ? line.slice(`${i + 1}. `.length) : ''
-    const dash = words.indexOf(DETAIL)
-    return dash < 0 ? { label: words } : { label: words.slice(0, dash), detail: words.slice(dash + DETAIL.length) }
-  })
+  if (lines.length < 2 || lines.length > 2 * MAX_QUESTION_CHOICES + 2 || !isLine(lines[0]!, MAX_ASKED_CHARS)) return undefined
+  const choices: GroupQuestion['choices'] = []
+  for (const line of lines.slice(1, -1)) {
+    const last = choices.at(-1)
+    if (line.startsWith(DETAIL) && last && last.detail === undefined) last.detail = line.slice(DETAIL.length)
+    else choices.push({ label: line.startsWith(`${choices.length + 1}. `) ? line.slice(`${choices.length + 1}. `.length) : '' })
+  }
+  if (choices.length > MAX_QUESTION_CHOICES) return undefined
   if (!choices.every((c) => isLine(c.label, MAX_CHOICE_LABEL_CHARS) && (c.detail === undefined || isLine(c.detail, MAX_CHOICE_DETAIL_CHARS)))) return undefined
   if (new Set(choices.map((c) => c.label)).size !== choices.length) return undefined
   const question = { question: lines[0]!, choices, other: lines.at(-1)!.endsWith('your own words.') }
@@ -116,6 +132,8 @@ export function readGroupSettlement(text: string): { question: string; words: st
 
 /** Words a bot wrote itself, which must never read as a question or a settlement Mousse posted for it. */
 export function botWordsAlone(text: string): string {
-  const words = readGroupSettlement(text) ? text.slice(2) : text
+  let words = text
+  // A quote may hold another one.
+  while (readGroupSettlement(words)) words = words.slice(2)
   return readGroupQuestion(words) ? words.slice(0, -1) : words
 }

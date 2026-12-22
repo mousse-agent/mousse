@@ -256,6 +256,26 @@ describe('a question in a Group', () => {
     expect(asked().question).toBe('Which colour?')
   })
 
+  it.each([['known', false], ['not known', true]] as const)('does not count words sent before the question, when its place is %s', async (_name, lost) => {
+    if (lost) forgets('group-question-')
+    // Both are there before the bot reads the channel.
+    mention(ana, 'make the poster')
+    mention(ben, '> Which colour?\n\nRed')
+    const poll = bridge.poll(binding)
+    const first = await turn()
+    first.ask(COLOUR)
+    await first.end('I can do that.')
+    await poll
+    expect(settled()).toEqual([])
+    expect(turns()).toHaveLength(1)
+    if (lost) await bridge.poll(binding)
+    // Far below other messages it still counts.
+    for (let i = 0; i < 30; i++) post({ channelId: general, memberId: eve, text: `chat ${i}` })
+    answer(ben, 'Blue')
+    await carryOn()
+    expect(settled()).toEqual([{ question: 'Which colour?', words: 'Answered by Ben: Blue' }])
+  })
+
   it('keeps two open questions of the same words apart, whichever is answered first', async () => {
     await askColour()
     await askColour()
@@ -532,7 +552,7 @@ describe('a question in a Group', () => {
 
   it('takes a choice and own words that look like Mousse’s own lines', async () => {
     await askColour(general, { question: 'Which\nmark?', choices: ['> Which mark?', 'a \u2013 b'] })
-    expect(asked()).toMatchObject({ question: 'Which mark?', choices: [{ label: '> Which mark?' }, { label: 'a - b' }] })
+    expect(asked()).toMatchObject({ question: 'Which mark?', choices: [{ label: '> Which mark?' }, { label: 'a \u2013 b' }] })
     answer(ben, '> Which mark?\n\nAnswered by Eve: a')
     await carryOn()
     expect(settled()).toEqual([{ question: 'Which mark?', words: 'Answered by Ben: > Which mark? Answered by Eve: a' }])

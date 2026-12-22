@@ -528,7 +528,7 @@ function GroupTranscript({
   }
   // Retention removed messages before the first one shown here.
   const removed = history?.floor !== undefined && history.floor !== '0'
-  const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
+  const questions = useMemo(() => groupQuestionsOf(messages ?? [], mentionsOf), [messages, mentionsOf])
   // A settled question says so itself; only one out of sight leaves its line. A second copy of a question adds nothing.
   const shownInQuestion = (m: GroupDisplayMessage) => {
     const copy = m.botId ? readGroupQuestion(m.text)?.question : undefined
@@ -673,6 +673,11 @@ export function GroupConversation({
   const revision = useStore(chat.store, (s) => s.revision)
   const live = useStore(chat.store, (s) => s.live)
   const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(id))
+  // Only the message the mentions were verified against: a sequence alone may name another message.
+  const mentionsOf = useCallback((message: GroupDisplayMessage) => {
+    const marked = liveMentions?.get(message.sequence)
+    return message.mentions ?? (marked?.messageId === message.messageId ? marked.mentions : undefined)
+  }, [liveMentions])
   const history = useStore(chat.store, (s) => s.history.get(id))
   const [status, setStatus] = useState<'loading' | 'ready' | 'gap' | 'error'>(history ? 'ready' : 'loading')
   const [errorMessage, setErrorMessage] = useState('Could not load messages.')
@@ -745,11 +750,7 @@ export function GroupConversation({
         channel={{ groupId: group.groupId, channelId: channel.channelId, name: channel.name, myMemberId: group.myMemberId }}
         history={history && { ...history, members: group.members, bots: group.bots }}
         botLooks={botLooks}
-        // Only the message the mentions were verified against: a sequence alone may name another message.
-        mentionsOf={(message) => {
-          const marked = liveMentions?.get(message.sequence)
-          return message.mentions ?? (marked?.messageId === message.messageId ? marked.mentions : undefined)
-        }}
+        mentionsOf={mentionsOf}
         empty={status === 'ready' && !!history}
         answering={{ unanswerable, onAnswer: (botId, answer) => chat.answer(view, botId, answer) }}
         onReply={canReply ? handleReply : undefined}

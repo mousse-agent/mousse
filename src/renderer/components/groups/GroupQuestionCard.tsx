@@ -23,13 +23,15 @@ export type GroupQuestions = {
 export const questionKey = (botId: string, question: string) => `${botId}:${question}`
 export const answerKey = (memberId: string, botId: string, question: string) => `${memberId}:${questionKey(botId, question)}`
 
-export function groupQuestionsOf(messages: readonly Message[]): GroupQuestions {
+/** `mentionsOf`: whom a message mentions, or nothing while that is not known. */
+export function groupQuestionsOf(messages: readonly Message[], mentionsOf: (message: Message) => readonly string[] | undefined = (m) => m.mentions): GroupQuestions {
   const asked = new Map<string, string>()
   const settled = new Map<string, string>()
   const answers = new Map<string, string>()
   /** The bots that asked a question in these words. */
   const askers = new Map<string, string[]>()
-  for (const { botId, memberId, messageId, text, mentions } of messages) {
+  for (const message of messages) {
+    const { botId, memberId, messageId, text } = message
     if (botId) {
       const question = readGroupQuestion(text)?.question.question
       const asks = question && questionKey(botId, question)
@@ -42,8 +44,10 @@ export function groupQuestionsOf(messages: readonly Message[]): GroupQuestions {
       if (key && !settled.has(key)) settled.set(key, settlement.words)
     } else {
       const answer = readGroupAnswer(text)
-      for (const bot of (answer && askers.get(answer.question)) ?? [])
-        if (!mentions || mentions.includes(bot)) answers.set(answerKey(memberId, bot, answer!.question), messageId)
+      const bots = (answer && askers.get(answer.question)) ?? []
+      const mentions = bots.length ? mentionsOf(message) : undefined
+      // Not known whom it mentions: only one bot asked that, or it is not said.
+      for (const bot of mentions ? bots.filter((b) => mentions.includes(b)) : bots.length === 1 ? bots : []) answers.set(answerKey(memberId, bot, answer!.question), messageId)
     }
   }
   return { asked, settled, answers }

@@ -77,11 +77,11 @@ A bot that can't answer well without knowing something asks the channel, with `q
 
 On the wire these are plain messages in ordinary words (`src/shared/groupQuestions.ts`), so an app that doesn't know them, the phone app included, shows them as they are:
 
-- **The question** is the last paragraph of what the bot says: one line each for the question, its numbered choices, and how to answer.
+- **The question** is the last paragraph of what the bot says: one line each for the question, its numbered choices (a detail on a line of its own), and how to answer.
 - **An answer** mentions the bot and quotes the question (`> Which colour?`), with the answer under it.
 - **What became of it** quotes the question too: "Answered by Ben: Blue", or "Closed without an answer."
 
-The quote says which question is meant, so a bot never asks the same words twice in a channel: asked again, the question reads "Which colour? (asked again)". Its computer remembers the last 1,024. A late answer to an earlier question so never counts for a later one, and a quote of anything else is an ordinary mention. A message is read as a question or its outcome only when a bot wrote it and it is exactly what Mousse writes; a bot's own words that would read as one are changed before they are posted.
+The quote says which question is meant, so a bot never asks the same words twice in a channel: asked again, the question reads "Which colour? (asked again)". Its computer remembers the last 256 of each channel, and once a channel has had that many, every new one carries its number instead: "Which colour? (question 257)". So a late answer to an earlier question never counts for a later one. Nor do words that stand in the channel before the question they quote. A quote of anything else is an ordinary mention. A message is read as a question or its outcome only when a bot wrote it and it is exactly what Mousse writes; a bot's own words that would read as one are changed before they are posted.
 
 ## Messages kept on this computer
 

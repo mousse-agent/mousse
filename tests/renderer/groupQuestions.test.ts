@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import type { GroupPage, GroupSend } from '../../src/shared/groups'
-import { askedAgain, groupAnswerText, groupQuestionText, groupSettlementText } from '../../src/shared/groupQuestions'
+import { groupAnswerText, groupQuestionText, groupSettlementText } from '../../src/shared/groupQuestions'
 import { atlas } from '../fixtures/groups/atlas'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -166,7 +166,7 @@ describe('a bot question in a Group channel', () => {
   it('is a question of its own when the same is asked again', async () => {
     ask()
     settle('Jo', 'Red')
-    const again = askedAgain(question.question, 2)
+    const again = `${question.question} (asked again)`
     ask({ question: again })
     await open()
     const cards = [...host.querySelectorAll<HTMLElement>('.group-question')]
@@ -182,6 +182,11 @@ describe('a bot question in a Group channel', () => {
     await open()
     const cards = [...host.querySelectorAll<HTMLElement>('.group-question')]
     expect(cards.map((c) => c.textContent!.includes('Answer sent.'))).toEqual([false, true])
+    // Not known whom it mentions: neither says that it waits.
+    log.at(-1)!.mentions = undefined
+    log.at(-1)!.messageId = hex('e')
+    await open()
+    expect(host.textContent).not.toContain('Answer sent.')
   })
 
   it('stays open for others while someone else’s answer is not confirmed', async () => {
