@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
+- Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.
 - Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
 - Your Groups on this computer are no longer lost when networking restarts or is turned off, and signing in to another Mousse ID never shows the last account's Groups.
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
@@ -75,7 +76,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
 - You can now name extra folders to trim per project, such as .venv, in Settings → Storage.
 - Bots and threads remember how you left the side panel, including its width and whether it was open. Threads also remember when you hide the info card.
-- Browser observations now include bounded visible page text (leaving out passwords and form values), distinguish pending navigations and failed captures, refuse blind clicks when the model cannot see images, and deliver browser pictures to Gemini Helium on Antigravity.
+- Browser observations now include bounded visible page text, distinguish pending navigations and failed captures, refuse blind clicks when the model cannot see images, and deliver browser pictures to Gemini Helium on Antigravity.
 - Group channels hide the Refresh messages button while live updates are connected, showing it with Retry only when reconnecting or unavailable.
 - A message from your phone waits for an approval card restored after a restart, then runs after you answer it.
 - Clicking the reply count on a finished turn's Worked for line now opens only the hidden replies, keeping tool calls and thoughts collapsed, and agents are guided not to bury answers before trailing tool calls.
