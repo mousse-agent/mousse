@@ -260,6 +260,8 @@ export type ClaudeSubscriptionChatInput = {
   cwd: string
   model: string
   prompt: string
+  /** A bot's turn Claude Code saves no session of, and none is resumed for (`TurnInput.unwritten`). */
+  unwritten?: true
   /** Prefixed to the prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
   /** Immutable head entry ID before this turn (`latestModelHeadEntryId`), or `null`. */
@@ -4309,6 +4311,7 @@ export class ClaudeSubscriptionProviderService {
         for (const name of CLAUDE_BOT_REMOVED_OPTIONS) delete options[name]
         // The same thread's own session resumes; nothing else is carried over.
         if (resume) options.resume = resume
+        if (input.unwritten) options.persistSession = false
         return options
       }
       // A batch offered before the live run exists would have nowhere to go, so a turn takes queued messages only once
@@ -4663,6 +4666,7 @@ export class ClaudeSubscriptionProviderService {
       assertSignIn()
       const sessionId = frames.sessionId
       if (!success || !sessionId) throw new Error('Claude Code ended before completing the turn')
+      if (input.unwritten) return frames.text
       this.settings.sessions = {
         ...this.settings.sessions,
         [input.threadId]: { sessionId, cwd: resolve(input.cwd), model: selected.baseId, usageBaseline: metrics.snapshot(), instanceId, credentialIdentity, turns: withTurn(sessionId), ...ranEntrypoint() }
@@ -4735,7 +4739,7 @@ export class ClaudeSubscriptionProviderService {
         // that session, and the adapter may fingerprint it (`commitInterrupted`, `commitFailed`).
         const stopped = !success && sessionId !== undefined && (input.signal?.aborted === true || usageLimited)
         const savedSessionId = baseline?.sessionId ?? (stopped ? sessionId : undefined)
-        if (savedSessionId && this.configured()) {
+        if (savedSessionId && !input.unwritten && this.configured()) {
           const current = this.settings.sessions?.[input.threadId]
           // A fork's branch Claude Code made is the thread's session now, whatever became of the turn.
           const { fork: _made, entrypoint: _ranWith, ...kept }: Partial<SavedSession> = current?.sessionId === savedSessionId ? current : {}

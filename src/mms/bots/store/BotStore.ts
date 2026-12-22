@@ -23,6 +23,9 @@ import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork,
 import type { BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_FILE_ACCESS_NONE, type BotFileAccessScope, type BotFileAccessSetting } from '../../../shared/bots/personal/fileAccess'
 import { fileAccessScopeOf } from '../files/fileAccessScope'
+import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
+import type { SecretCodec } from '../../providers/secretCodec'
+import { GroupWords, GroupWordsUnreadable, isProtectedWords } from './groupWords'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -1024,6 +1027,8 @@ export interface BotActivationRow {
   scratch: string | null
   autoRestarts: number
   result: string | null
+  /** Words of a chat Group's turn that can't be read now: `gone` with a restart that had no OS vault, else for the time being. */
+  wordsUnreadable?: { input?: 'away' | 'gone'; result?: 'away' | 'gone' }
   createdAt: string
   endedAt: string | null
   endReason: string | null
@@ -1074,6 +1079,8 @@ export interface BotDispatchRow {
      */
     merged?: string[]
   }
+  /** The prompt is a chat Group's and can't be read now: it is never sent. */
+  wordsUnreadable?: true
   policyDigest: string
   deadlineMs: number | null
   prepaidMs: number | null
@@ -1283,6 +1290,13 @@ function jobOf(row: Row): BotJob {
 }
 type Param = string | number | null
 
+/** Why a chat Group's turn ended that a restart left without the words it was asked. */
+export const GROUP_WORDS_LOST = 'group_words_lost'
+const inputPlace = (activationId: string) => `${activationId}:input`
+const resultPlace = (activationId: string) => `${activationId}:result`
+const promptPlace = (activationId: string, n: number) => `${activationId}:d${n}`
+const messagePlace = (id: string) => `message:${id}`
+
 /** The `bot_messages` rows that are no chat Group's: neither a mention nor what its turn said (`isGroupTurnKey`). */
 export const NOT_OF_GROUP = String.raw`id NOT LIKE 'bm\_botmsg\_group-%' ESCAPE '\'
   AND NOT EXISTS (SELECT 1 FROM bot_activations mention WHERE mention.id = bot_messages.activation_id AND mention.idempotency_key LIKE 'botmsg:group-%')`
@@ -1408,16 +1422,22 @@ export const SUBAGENT_THREAD_KEY = '@subagent:'
  * are the notices' (`ChatSide`), beside the owner's on the home thread.
  */
 export const NOTICES_THREAD_KEY = '@notices'
+/**
+ * The key of the thread that chat Groups' turns run on: a `home` row, as the notices'. It is apart from the notices thread
+ * because nothing said there is written to disk (`Thread.unwritten`).
+ */
+export const GROUPS_THREAD_KEY = '@groups'
 
 /**
  * A bot's thread as the engine reads it: the home thread runs the owner's chat turns, the notices thread the notices'
  * chat turns, and the rest are a run's, a context's or a subagent's (`BotThreadRole`).
  */
-export type BotThreadKind = 'home' | 'notices' | BotThreadRole
+export type BotThreadKind = 'home' | 'notices' | 'groups' | BotThreadRole
 
 /** A thread's role as the engine reads it: a context thread kept under a subagent's key is a subagent's; a home row under the notices key is the notices thread. */
 function roleOfRow(row: Row): BotThreadKind {
   if (row.role === 'home' && row.key === NOTICES_THREAD_KEY) return 'notices'
+  if (row.role === 'home' && row.key === GROUPS_THREAD_KEY) return 'groups'
   return row.role === 'context' && typeof row.key === 'string' && row.key.startsWith(SUBAGENT_THREAD_KEY) ? 'subagent' : row.role as 'home' | BotThreadRole
 }
 
@@ -1456,13 +1476,16 @@ export type BotStoreTx = Pick<ProfileDatabase, 'statement' | 'inTransaction'>
 /** The profile's `bots.db`: typed reads and the writes the bot engine and its scopes make. */
 export class BotStore {
   readonly db: ProfileDatabase
+  /** What a chat Group's turns were asked and said, as it is on disk. */
+  private readonly words: GroupWords
   /**
    * Told when what a bot's turns start with changes: its grant (approved, revoked, moved), its published revision (model,
    * instructions), a pause, or its deletion. The engine closes the process kept warm for the bot's chat then. Must not throw.
    */
   launchChanged?: (botId: string) => void
 
-  constructor(options: { profileHome: string; clock?: () => number; fault?: ProfileDatabaseFault }) {
+  constructor(options: { profileHome: string; clock?: () => number; fault?: ProfileDatabaseFault; codec?: () => SecretCodec }) {
+    this.words = new GroupWords(options.codec)
     this.db = new ProfileDatabase({ profileHome: options.profileHome, name: 'bots', ...(options.clock ? { clock: options.clock } : {}), ...(options.fault ? { fault: options.fault } : {}) })
     try {
       this.copyBeforeMigration()
@@ -1876,10 +1899,10 @@ export class BotStore {
    */
   putThread(input: { threadId: string; botId: string; role: BotThreadKind; key: string; activationId?: string }): void {
     const subagent = input.role === 'subagent'
-    const notices = input.role === 'notices'
+    const chat = input.role === 'notices' ? NOTICES_THREAD_KEY : input.role === 'groups' ? GROUPS_THREAD_KEY : undefined
     this.run(
       'INSERT INTO bot_threads(thread_id, bot_id, role, key, activation_id) VALUES(?, ?, ?, ?, ?) ON CONFLICT(thread_id) DO NOTHING',
-      input.threadId, input.botId, subagent ? 'context' : notices ? 'home' : input.role, subagent ? `${SUBAGENT_THREAD_KEY}${input.key}` : notices ? NOTICES_THREAD_KEY : input.key, input.activationId ?? null
+      input.threadId, input.botId, subagent ? 'context' : chat ? 'home' : input.role as string, subagent ? `${SUBAGENT_THREAD_KEY}${input.key}` : chat ?? input.key, input.activationId ?? null
     )
   }
 
@@ -1891,6 +1914,11 @@ export class BotStore {
   /** The bot's notices thread (`NOTICES_THREAD_KEY`), once its first notice turn made it. */
   noticesThread(botId: string): string | undefined {
     return str(this.get("SELECT thread_id FROM bot_threads WHERE bot_id = ? AND role = 'home' AND key = ?", botId, NOTICES_THREAD_KEY)?.thread_id) ?? undefined
+  }
+
+  /** The thread of the bot's chat Group turns (`GROUPS_THREAD_KEY`), once its first one made it. */
+  groupsThread(botId: string): string | undefined {
+    return str(this.get("SELECT thread_id FROM bot_threads WHERE bot_id = ? AND role = 'home' AND key = ?", botId, GROUPS_THREAD_KEY)?.thread_id) ?? undefined
   }
 
   threadBot(threadId: string): string | undefined {
@@ -1911,7 +1939,7 @@ export class BotStore {
    * the owner's message (`owner_message`) while its mark holds (`ownerBotTrust`). The stored provenance is unchanged.
    */
   private activationOf(raw: Row): BotActivationRow {
-    const row = activationRowOf(raw)
+    const row = isGroupTurnKey(String(raw.idempotency_key)) ? this.openTurn(activationRowOf(raw)) : activationRowOf(raw)
     if (row.provenance !== 'botmsg' || row.lane !== 'chat' || row.trigger.kind !== 'manual' || !row.trigger.ownerBot || !this.ownerBotTrust) return row
     let trusted = false
     try {
@@ -2007,7 +2035,7 @@ export class BotStore {
   insertActivation(row: Pick<BotActivationRow, 'id' | 'botId' | 'revision' | 'grantDigest' | 'trigger' | 'idempotencyKey' | 'status' | 'createdAt'> & { lane?: BotLane }, limits: ActivationLimits, start: { provenance?: BotActivationProvenance; readOutside?: boolean } = {}): void {
     this.run(
       'INSERT INTO bot_activations(id, bot_id, revision, grant_digest, trigger_json, idempotency_key, status, created_at, lane, provenance, read_outside) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.id, row.botId, row.revision, row.grantDigest, JSON.stringify(row.trigger), row.idempotencyKey, row.status, row.createdAt, row.lane ?? 'run', provenanceToWrite(row, start.provenance), start.readOutside === false ? 0 : 1
+      row.id, row.botId, row.revision, row.grantDigest, JSON.stringify(this.triggerToWrite(row)), row.idempotencyKey, row.status, row.createdAt, row.lane ?? 'run', provenanceToWrite(row, start.provenance), start.readOutside === false ? 0 : 1
     )
     this.run('INSERT INTO bot_counters(activation_id, limits_json) VALUES(?, ?)', row.id, JSON.stringify(limits))
     this.run('INSERT INTO bot_spend(activation_id) VALUES(?)', row.id)
@@ -2083,12 +2111,17 @@ export class BotStore {
        WHERE id = ? AND status IN (${marks})`,
       to,
       patch.endReason !== undefined ? 1 : 0, patch.endReason ?? null, BOT_OFFLINE_REASON, to,
-      patch.result !== undefined ? 1 : 0, patch.result ?? null,
+      patch.result !== undefined ? 1 : 0, patch.result ? this.resultToWrite(id, patch.result) : patch.result ?? null,
       patch.threadId ?? null,
       patch.scratch ?? null,
       ended ? 1 : 0, ended ? this.now() : null,
       id, ...from
     ) > 0
+  }
+
+  /** An ended turn's words that came after its end, when it has none. */
+  setLateResult(id: string, text: string): void {
+    this.run("UPDATE bot_activations SET result = ? WHERE id = ? AND status IN ('done', 'paused', 'waiting_grant', 'blocked') AND (result IS NULL OR result = '')", this.resultToWrite(id, text), id)
   }
 
   deleteActivation(id: string): void {
@@ -2185,7 +2218,7 @@ export class BotStore {
 
   dispatch(activationId: string, n: number): BotDispatchRow | undefined {
     const row = this.get('SELECT * FROM bot_dispatches WHERE activation_id = ? AND n = ?', activationId, n)
-    return row ? dispatchOf(row) : undefined
+    return row ? this.dispatchOf(row) : undefined
   }
 
   /**
@@ -2215,19 +2248,19 @@ export class BotStore {
   }
 
   dispatches(activationId: string): BotDispatchRow[] {
-    return this.all('SELECT * FROM bot_dispatches WHERE activation_id = ? ORDER BY n', activationId).map(dispatchOf).filter((dispatch) => dispatch !== undefined)
+    return this.all('SELECT * FROM bot_dispatches WHERE activation_id = ? ORDER BY n', activationId).map((row) => this.dispatchOf(row)).filter((dispatch) => dispatch !== undefined)
   }
 
   dispatchByRun(runId: string): BotDispatchRow | undefined {
     const row = this.get('SELECT * FROM bot_dispatches WHERE run_id = ?', runId)
-    return row ? dispatchOf(row) : undefined
+    return row ? this.dispatchOf(row) : undefined
   }
 
   insertDispatch(row: Pick<BotDispatchRow, 'activationId' | 'n' | 'kind' | 'clientRequestId' | 'threadId' | 'prompt' | 'policyDigest'> & { mainN?: number; send?: BotDispatchRow['send'] }): void {
     const prompt = hasWorkUpdates(row.prompt) ? { ...row.prompt, workTold: row.prompt.workTold ?? 'pending' } : row.prompt
     this.run(
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
+      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(this.ofGroup(row.activationId) ? { ...prompt, text: this.words.seal(promptPlace(row.activationId, row.n), prompt.text) } : prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
     )
     this.markWithNotices(row.activationId, row.prompt.merged)
   }
@@ -2240,7 +2273,7 @@ export class BotStore {
   /** The activation's latest main dispatch (`start` or `continue`). */
   lastMainDispatch(activationId: string): BotDispatchRow | undefined {
     const row = this.get("SELECT * FROM bot_dispatches WHERE activation_id = ? AND kind IN ('start', 'continue') ORDER BY n DESC LIMIT 1", activationId)
-    return row ? dispatchOf(row) : undefined
+    return row ? this.dispatchOf(row) : undefined
   }
 
   /** A dispatch whose time is not settled yet made a call at `at` (it only moves forward). */
@@ -2774,7 +2807,7 @@ export class BotStore {
   insertActivationOnce(row: Parameters<BotStore['insertActivation']>[0], limits: ActivationLimits, start: { provenance?: BotActivationProvenance; readOutside?: boolean } = {}): boolean {
     const inserted = this.run(
       'INSERT OR IGNORE INTO bot_activations(id, bot_id, revision, grant_digest, trigger_json, idempotency_key, status, created_at, lane, provenance, read_outside) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.id, row.botId, row.revision, row.grantDigest, JSON.stringify(row.trigger), row.idempotencyKey, row.status, row.createdAt, row.lane ?? 'run', provenanceToWrite(row, start.provenance), start.readOutside === false ? 0 : 1
+      row.id, row.botId, row.revision, row.grantDigest, JSON.stringify(this.triggerToWrite(row)), row.idempotencyKey, row.status, row.createdAt, row.lane ?? 'run', provenanceToWrite(row, start.provenance), start.readOutside === false ? 0 : 1
     )
     if (!inserted) return false
     this.run('INSERT INTO bot_counters(activation_id, limits_json) VALUES(?, ?)', row.id, JSON.stringify(limits))
@@ -2809,9 +2842,11 @@ export class BotStore {
    * row with the same id or client request id exists already.
    */
   insertMessage(row: Omit<BotMessageRow, 'seq' | 'tell' | 'tellAt' | 'toldAt'>): boolean {
+    // A tool's chip can quote what was asked. No window shows a Group turn's row, so it keeps none.
+    const group = isGroupMentionRow(row.id) || this.ofGroup(row.activationId)
     return this.run(
       'INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-      row.id, row.botId, row.at, row.author, row.kind, row.text, JSON.stringify(row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
+      row.id, row.botId, row.at, row.author, row.kind, group ? this.words.seal(messagePlace(row.id), row.text) : row.text, JSON.stringify(group ? [] : row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
       row.cards?.length ? JSON.stringify(row.cards) : null
     ) > 0
@@ -2822,7 +2857,7 @@ export class BotStore {
    * restart. Clearing the bot's history takes it, as it takes the turn's words; one the bridge took over is on its way.
    */
   saveGroupQuestion(botId: string, activationId: string, question: BotGroupQuestion): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `group-question:${activationId}`, JSON.stringify(question))
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `group-question:${activationId}`, this.stateToWrite(activationId, `group-question:${activationId}`, question))
     // The bridge may read one long after its turn ended, while its post waits: kept for 30 days, however many there are.
     const old = new Date(Date.parse(this.now()) - 30 * 86_400_000).toISOString()
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ?1 AND key GLOB 'group-question:*' AND substr(key, 16) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ?1 AND (ended_at IS NULL OR ended_at > ?2))", botId, old)
@@ -2830,17 +2865,131 @@ export class BotStore {
 
   groupQuestion(activationId: string): BotGroupQuestion | undefined {
     const row = this.get("SELECT s.value FROM bot_memory_state s JOIN bot_activations a ON a.bot_id = s.bot_id WHERE a.id = ? AND s.key = 'group-question:' || a.id", activationId)
-    return row ? JSON.parse(String(row.value)) as BotGroupQuestion : undefined
+    return row ? this.openState<BotGroupQuestion>(`group-question:${activationId}`, String(row.value)) : undefined
   }
 
-  /** What a chat turn said, in order: its answer, never a card, a notice or an error. */
+  /**
+   * What a chat turn said, in order: its answer, never a card, a notice or an error. Throws `GroupWordsUnreadable` while
+   * it is kept but can't be read.
+   */
   turnReplies(activationId: string): string[] {
-    return this.all("SELECT text FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' AND ask_id IS NULL AND error_json IS NULL ORDER BY seq", activationId).map((row) => String(row.text))
+    const rows = this.all("SELECT id, text FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' AND ask_id IS NULL AND error_json IS NULL ORDER BY seq", activationId)
+    if (!this.ofGroup(activationId)) return rows.map((row) => String(row.text))
+    if (!rows.length && this.activation(activationId)?.wordsUnreadable?.result === 'away') throw new GroupWordsUnreadable()
+    return rows.flatMap((row) => {
+      const opened = this.words.open(messagePlace(String(row.id)), String(row.text))
+      if ('text' in opened) return [opened.text]
+      if (opened.unreadable === 'away') throw new GroupWordsUnreadable()
+      return []
+    })
+  }
+
+  // -- The words of chat Groups (`GroupWords`) ---------------------------------------------------
+
+  private ofGroup(activationId: string | null | undefined): boolean {
+    return !!activationId && isGroupTurnKey(String(this.get('SELECT idempotency_key FROM bot_activations WHERE id = ?', activationId)?.idempotency_key ?? ''))
+  }
+
+  private triggerToWrite(row: Pick<BotActivationRow, 'id' | 'trigger' | 'idempotencyKey'>): BotActivationRow['trigger'] {
+    return isGroupTurnKey(row.idempotencyKey) ? { ...row.trigger, input: this.words.seal(inputPlace(row.id), row.trigger.input) } : row.trigger
+  }
+
+  private resultToWrite(id: string, text: string): string {
+    return this.ofGroup(id) ? this.words.seal(resultPlace(id), text) : text
+  }
+
+  private openTurn(row: BotActivationRow): BotActivationRow {
+    if (!isProtectedWords(row.trigger.input) && !isProtectedWords(row.result)) return row
+    const input = this.words.open(inputPlace(row.id), row.trigger.input)
+    const result = this.words.open(resultPlace(row.id), row.result ?? '')
+    const unreadable = { ...('text' in input ? {} : { input: input.unreadable }), ...('text' in result ? {} : { result: result.unreadable }) }
+    return {
+      ...row,
+      trigger: { ...row.trigger, input: 'text' in input ? input.text : '' },
+      result: row.result === null || !('text' in result) ? null : result.text,
+      ...(Object.keys(unreadable).length ? { wordsUnreadable: unreadable } : {})
+    }
+  }
+
+  private dispatchOf(raw: Row): BotDispatchRow | undefined {
+    const row = dispatchOf(raw)
+    if (!row || !isProtectedWords(row.prompt.text) || !this.ofGroup(row.activationId)) return row
+    const opened = this.words.open(promptPlace(row.activationId, row.n), row.prompt.text)
+    return { ...row, prompt: { ...row.prompt, text: 'text' in opened ? opened.text : '' }, ...('text' in opened ? {} : { wordsUnreadable: true as const }) }
+  }
+
+  private messageOf(raw: Row): BotMessageRow {
+    const row = messageOf(raw)
+    if (!isProtectedWords(row.text) || !(isGroupMentionRow(row.id) || this.ofGroup(row.activationId))) return row
+    const opened = this.words.open(messagePlace(row.id), row.text)
+    return { ...row, text: 'text' in opened ? opened.text : '' }
+  }
+
+  /** A value of `bot_memory_state` that holds words of activation `activationId`: sealed whole for a Group's turn. */
+  stateToWrite(activationId: string, key: string, value: unknown): string {
+    const plain = JSON.stringify(value)
+    return this.ofGroup(activationId) ? JSON.stringify({ words: this.words.seal(key, plain) }) : plain
+  }
+
+  /** What `stateToWrite` kept. Throws while it can't be read; undefined when a restart lost it. */
+  openState<T>(key: string, stored: string): T | undefined {
+    const value = JSON.parse(stored) as { words?: unknown }
+    if (!isProtectedWords(value?.words)) return value as T
+    const opened = this.words.open(key, value.words)
+    if ('text' in opened) return JSON.parse(opened.text) as T
+    if (opened.unreadable === 'away') throw new GroupWordsUnreadable()
+    return undefined
+  }
+
+  /**
+   * Whether a Group turn can go no further with what is kept of it: it had not ended and what it was asked can't be read,
+   * or it ended and a restart without a vault lost what it said. The Group still has the message, so it is asked again.
+   */
+  groupTurnLost(row: BotActivationRow): boolean {
+    if (!isGroupTurnKey(row.idempotencyKey)) return false
+    if (!row.endedAt || row.endReason === GROUP_WORDS_LOST) return row.wordsUnreadable?.input !== undefined
+    if (row.status !== 'done') return false
+    const said = this.all("SELECT id, text FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
+    const gone = (value: { id: unknown; text: unknown }) => { const opened = this.words.open(messagePlace(String(value.id)), String(value.text)); return 'unreadable' in opened && opened.unreadable === 'gone' }
+    return said.length ? said.some((message) => gone(message as { id: unknown; text: unknown })) : row.wordsUnreadable?.result === 'gone'
+  }
+
+  /** Runs `cut` over the Group words kept of the bot that can be read now, for a password its owner had it forget. */
+  cutGroupWords(botId: string, cut: (text: string) => string): void {
+    const recut = (place: string, stored: unknown, write: (sealed: string) => void) => {
+      const opened = isProtectedWords(stored) ? this.words.open(place, stored) : undefined
+      if (!opened || !('text' in opened)) return
+      const text = cut(opened.text)
+      if (text !== opened.text) write(this.words.seal(place, text))
+    }
+    for (const row of this.all("SELECT id, trigger_json, result FROM bot_activations WHERE bot_id = ? AND idempotency_key LIKE 'botmsg:group-%'", botId)) {
+      const id = String(row.id)
+      const trigger = JSON.parse(String(row.trigger_json)) as { input: string }
+      recut(inputPlace(id), trigger.input, (input) => this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify({ ...trigger, input }), id))
+      recut(resultPlace(id), row.result, (result) => this.run('UPDATE bot_activations SET result = ? WHERE id = ?', result, id))
+      for (const { n, prompt_json } of this.all('SELECT n, prompt_json FROM bot_dispatches WHERE activation_id = ?', id)) {
+        const prompt = JSON.parse(String(prompt_json)) as { text: string }
+        recut(promptPlace(id, Number(n)), prompt.text, (text) => this.run('UPDATE bot_dispatches SET prompt_json = ? WHERE activation_id = ? AND n = ?', JSON.stringify({ ...prompt, text }), id, Number(n)))
+      }
+      for (const key of [`draft:${id}`, `group-question:${id}`]) {
+        const kept = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)
+        if (kept) recut(key, (JSON.parse(String(kept.value)) as { words?: unknown }).words, (sealed) => this.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify({ words: sealed }), botId, key))
+      }
+    }
+    for (const row of this.all(`SELECT id, text FROM bot_messages WHERE bot_id = ? AND NOT (${NOT_OF_GROUP})`, botId))
+      recut(messagePlace(String(row.id)), row.text, (text) => this.run('UPDATE bot_messages SET text = ? WHERE id = ?', text, String(row.id)))
+  }
+
+  /** Takes a lost Group turn away with its mention's row, so that the mention can be taken again under its key. */
+  dropLostGroupTurn(row: BotActivationRow, mentionRowId: string): void {
+    this.run('DELETE FROM bot_messages WHERE bot_id = ? AND (id = ? OR activation_id = ?)', row.botId, mentionRowId, row.id)
+    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key IN (?, ?)', row.botId, `draft:${row.id}`, `group-question:${row.id}`)
+    this.deleteActivation(row.id)
   }
 
   message(id: string): BotMessageRow | undefined {
     const row = this.get('SELECT * FROM bot_messages WHERE id = ?', id)
-    return row ? messageOf(row) : undefined
+    return row ? this.messageOf(row) : undefined
   }
 
   /** Replaces a message's cards (an offer's outcome, issue #2490): Mousse's own cards only, never the bot's. */
@@ -2861,12 +3010,12 @@ export class BotStore {
     const rows = since === undefined
       ? this.all('SELECT * FROM bot_messages WHERE bot_id = ? AND owner_reaction IS NOT NULL ORDER BY owner_reaction_at, seq LIMIT ?', botId, limit)
       : this.all('SELECT * FROM bot_messages WHERE bot_id = ? AND owner_reaction IS NOT NULL AND owner_reaction_at > ? ORDER BY owner_reaction_at, seq LIMIT ?', botId, since, limit)
-    return rows.map(messageOf)
+    return rows.map((row) => this.messageOf(row))
   }
 
   messageByRequest(clientRequestId: string): BotMessageRow | undefined {
     const row = this.get('SELECT * FROM bot_messages WHERE client_request_id = ?', clientRequestId)
-    return row ? messageOf(row) : undefined
+    return row ? this.messageOf(row) : undefined
   }
 
   deletedSend(request: string): string | undefined {
@@ -2876,12 +3025,12 @@ export class BotStore {
   /** The newest message carrying an ask's card. */
   messageForAsk(askId: string): BotMessageRow | undefined {
     const row = this.get('SELECT * FROM bot_messages WHERE ask_id = ? ORDER BY seq DESC LIMIT 1', askId)
-    return row ? messageOf(row) : undefined
+    return row ? this.messageOf(row) : undefined
   }
 
   /** Every message carrying an ask's card, oldest first. */
   messagesForAsk(askId: string): BotMessageRow[] {
-    return this.all('SELECT * FROM bot_messages WHERE ask_id = ? ORDER BY seq', askId).map(messageOf)
+    return this.all('SELECT * FROM bot_messages WHERE ask_id = ? ORDER BY seq', askId).map((row) => this.messageOf(row))
   }
 
   /** A page of a bot's chat, oldest first: the `limit` rows before `beforeSeq` (the newest without it). */
@@ -2889,7 +3038,7 @@ export class BotStore {
     const rows = options.beforeSeq === undefined
       ? this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.limit)
       : this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND seq < ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.beforeSeq, options.limit)
-    return rows.map(messageOf).reverse()
+    return rows.map((row) => this.messageOf(row)).reverse()
   }
 
   /** All owner-visible messages of `botId`, oldest first. */
@@ -2897,7 +3046,7 @@ export class BotStore {
   heldMessages(botId?: string): BotMessageRow[] {
     return (botId === undefined
       ? this.all('SELECT * FROM bot_messages WHERE held IS NOT NULL ORDER BY seq')
-      : this.all('SELECT * FROM bot_messages INDEXED BY bot_messages_held WHERE bot_id = ? AND held IS NOT NULL ORDER BY seq', botId)).map(messageOf)
+      : this.all('SELECT * FROM bot_messages INDEXED BY bot_messages_held WHERE bot_id = ? AND held IS NOT NULL ORDER BY seq', botId)).map((row) => this.messageOf(row))
   }
 
   /**
@@ -2916,7 +3065,7 @@ export class BotStore {
   }
 
   allShownMessages(botId: string): BotMessageRow[] {
-    return this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq ASC`, botId).map(messageOf)
+    return this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq ASC`, botId).map((row) => this.messageOf(row))
   }
 
   /**
@@ -2943,7 +3092,7 @@ export class BotStore {
     for (const raw of stmt.iterate(botId) as Iterable<Row>) {
       if (scanned >= maxScanned) break
       scanned += 1
-      const row = messageOf(raw)
+      const row = this.messageOf(raw)
       const text = options.textOf ? options.textOf(row) : row.text
       if (!text) continue
       const lower = text.toLowerCase()
@@ -2970,13 +3119,13 @@ export class BotStore {
 
   lastMessage(botId: string): BotMessageRow | undefined {
     const row = this.get(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT 1`, botId)
-    return row ? messageOf(row) : undefined
+    return row ? this.messageOf(row) : undefined
   }
 
   /** The bot's latest message with text, for the preview of its row in the Bots list. */
   lastBotReply(botId: string): BotMessageRow | undefined {
     const row = this.get(`SELECT * FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND COALESCE(text, '') != '' AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT 1`, botId)
-    return row ? messageOf(row) : undefined
+    return row ? this.messageOf(row) : undefined
   }
 
   /** The bot's messages after the owner's read marker. */
@@ -3105,7 +3254,7 @@ export class BotStore {
    * `question_id` naming only the first), its nudges, and the owner's answer.
    */
   messagesForQuestion(questionId: string): BotMessageRow[] {
-    return this.all('SELECT * FROM bot_messages WHERE question_id = ? OR id = (SELECT message_id FROM bot_questions WHERE id = ?) ORDER BY seq', questionId, questionId).map(messageOf)
+    return this.all('SELECT * FROM bot_messages WHERE question_id = ? OR id = (SELECT message_id FROM bot_questions WHERE id = ?) ORDER BY seq', questionId, questionId).map((row) => this.messageOf(row))
   }
 
   /**
@@ -3464,7 +3613,7 @@ export class BotStore {
    */
   recentRowsWithPrefix(botId: string, prefix: string, since: string, limit: number): BotMessageRow[] {
     const end = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1)
-    return this.all('SELECT * FROM bot_messages WHERE id >= ? AND id < ? AND +bot_id = ? AND at >= ? ORDER BY seq DESC LIMIT ?', prefix, end, botId, since, limit).map(messageOf)
+    return this.all('SELECT * FROM bot_messages WHERE id >= ? AND id < ? AND +bot_id = ? AND at >= ? ORDER BY seq DESC LIMIT ?', prefix, end, botId, since, limit).map((row) => this.messageOf(row))
   }
 
   /** How many of bot `botId`'s chat rows whose id starts with `prefix` came after row `afterSeq`. */

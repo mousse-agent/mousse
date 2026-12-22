@@ -42,11 +42,13 @@ let loseReceipt: ((opId: string) => boolean) | undefined
 /** Runs before a call is answered: what changes while the bridge waits. */
 let during: ((method: string, input: Record<string, string>) => void) | undefined
 let bridge: GroupBotBridge
-let vault: { answers: boolean }
+let vault: { answers: boolean; protects?: boolean }
 let timeoutMs: number | undefined
 /** The channel's messages are numbered from here. */
 let start0 = 0
 let codec: ReturnType<typeof osVault>
+/** The vault as the bot's own records see it. */
+let botVault: { answers: boolean; protects?: boolean }
 const kept = () => fileBridgeStore(dir, {}, () => codec)
 
 const post = (row: Omit<Row, 'messageId' | 'sequence'>) => {
@@ -104,7 +106,9 @@ let restart: () => GroupBotBridge
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'group-questions-'))
-  f = botFixture()
+  botVault = { answers: true }
+  const own = osVault(botVault)
+  f = botFixture({ codec: () => own })
   await f.bots.reconcileOnStartup()
   const bot = await createBot(f, { name: 'Notes', reply: 'Hello.' })
   binding = { groupId, botId, mousseBotId: bot.botId, allowed: [ana, ben] }
@@ -767,7 +771,7 @@ describe('a question in a Group', () => {
    * One whole exchange with room to make: a mention, a question, its answer and the reply. At the `step`th save or call of
    * the bridge something goes wrong once: it `fails`, or Mousse stops right `before` or `after` it. Then it goes on.
    */
-  async function broken(step: number, how: 'fails' | 'before' | 'after') {
+  async function broken(step: number, how: 'fails' | 'before' | 'after', reboots = false) {
     let n = 0
     let stopped = false
     let hit = false
@@ -829,6 +833,7 @@ describe('a question in a Group', () => {
         }
         await poll
         if (stopped) {
+          if (reboots) await f.restart({ crashed: true })
           stopped = false
           bridge = boot()
         }
@@ -836,7 +841,7 @@ describe('a question in a Group', () => {
     }
     mention(ana, 'make the poster')
     await read()
-    if (asked()?.question === 'Which colour?') answer(ben, 'Blue')
+    if (asked()?.question.startsWith('Which colour?')) answer(ben, 'Blue')
     await read()
     return hit
   }
@@ -869,6 +874,30 @@ describe('a question in a Group', () => {
     expect(step).toBeGreaterThan(20)
     expect(step).toBeLessThan(200)
   }, 240_000)
+
+  it.each([['before', false], ['after', false], ['before', true], ['after', true]] as const)('loses and doubles nothing when Mousse restarts %s any step, with an OS vault: %s', async (how, protects) => {
+    let step = 1
+    for (; step < 200; step++) {
+      log = []
+      start0 = step * 1000
+      vault.protects = botVault.protects = true
+      seed(opened(16))
+      vault.protects = botVault.protects = protects
+      const hit = await broken(step, how, true)
+      const name = `${how} ${step}`
+      const said = byBot().slice(16).map((m) => m.text)
+      expect(said.filter((t) => readGroupQuestion(t)?.question.question.startsWith('Which colour?')), name).toHaveLength(1)
+      expect(said.filter((t) => t === 'Here is the poster.'), name).toHaveLength(1)
+      expect(settled().filter((s) => s.question.startsWith('Which colour?')).map((s) => s.words), name).toEqual(['Answered by Ben: Blue'])
+      expect(closed(), name).toEqual(['Old 0?'])
+      const left = kept().load(binding)
+      expect([left.questions?.length, left.pending, left.asking, left.answered], name).toEqual([15, [], [], []])
+      expect(onDisk(), name).not.toMatch(/colour|poster|Blue/)
+      if (!hit) break
+    }
+    expect(step).toBeGreaterThan(20)
+    expect(step).toBeLessThan(200)
+  }, 400_000)
 
   it('posts a repeated question under the words it was asked in, when they come from the bot’s record', async () => {
     await askColour()
@@ -909,6 +938,37 @@ describe('a question in a Group', () => {
     answer(ben, 'Blue')
     await carryOn()
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+  })
+
+  it.each([['had not read', true], ['had not sent, with no vault of its own', false]] as const)('waits with what the bot said while its record can’t be read, which the bridge %s, and posts it once', async (_what, unread) => {
+    // From its stop on, that Mousse saves and posts nothing.
+    let stopped = false
+    const store = kept()
+    vault.answers = unread
+    const dying = new GroupBotBridge(
+      { call: ((method: string, input: Record<string, string>) => (stopped || (!unread && method === 'groups.bots.reply') ? Promise.reject(Object.assign(new Error('stopped'), { code: 'unavailable' })) : callAs(method, input))) as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] },
+      engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }),
+      { ...store, save: (b, state) => void (stopped || store.save(b, state)) },
+      () => binding
+    )
+    mention(ana, 'make the poster')
+    const poll = dying.poll(binding).catch(() => undefined)
+    const first = await turn()
+    stopped = unread
+    await first.end('The poster is done.')
+    await poll
+    stopped = true
+    botVault.answers = false
+    await f.restart()
+    bridge = restart()
+    await bridge.poll(binding).catch(() => undefined)
+    await bridge.poll(binding).catch(() => undefined)
+    expect(byBot()).toHaveLength(0)
+    botVault.answers = true
+    await bridge.poll(binding)
+    await bridge.poll(binding)
+    expect(byBot().map((m) => m.text)).toEqual(['The poster is done.'])
+    expect(turns()).toHaveLength(1)
   })
 
   it('keeps a closure while its bot is unbound, and tells it once bound again', async () => {
