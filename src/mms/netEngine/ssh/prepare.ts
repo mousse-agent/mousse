@@ -179,8 +179,12 @@ async function prepareLocked(port: PreparePort, request: PrepareRequest): Promis
     let key = record.rowKey
     if (!record.row) {
       const row = engine.rowFor(request.joiner)
-      if (row?.state === 'removing')
+      if (row?.state === 'removing') {
+        // Turned away with nothing done: the removal, which ends every request it finds, is not of this one. A repeat of
+        // the request the pairing being removed was made with ends with it.
+        if (row.requestId !== request.requestId) port.requests.drop(request.requestId)
         throw new NetError('conflict', 'Busy; try again.', { details: { reason: 'busy' } })
+      }
       if (row && row.requestId !== request.requestId && row.grant && (await engine.grantLive(row.grant))) {
         // Any other live row is never overwritten: it is kept, with its grant.
         await engine.allowSsh?.(row.key)

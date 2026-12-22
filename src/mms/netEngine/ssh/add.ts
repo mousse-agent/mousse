@@ -67,6 +67,10 @@ export interface SshAddPort {
   park?(node: EnginePeerRow['localId'], why: NetEngineSshParked): void
   /** Runs `work` under the lock a removal of the computer `endpoint` takes; unset runs it as it is. */
   exclusive?<T>(endpoint: string, work: () => Promise<T>): Promise<T>
+  /** Waits for the removals of `endpoint` under way here, before that lock is taken. */
+  settled?(endpoint: string): Promise<void>
+  /** The owner adds a computer blocked earlier: the block ends. */
+  unblock?(node: EnginePeerRow['localId']): void
   /** A device paired already took the SSH route (`row`): it may be dialled again now. */
   joined?(row: EnginePeerRow): void
   /** The owner trusted the host key of `routeId` (`host`): parked logins to that host may be tried again. */
@@ -98,6 +102,8 @@ export function sshErrorText(reason: string, host = 'the other computer', user =
     case 'unreachable':
     case 'timeout':
       return `Couldn't reach ${host} over SSH.`
+    case 'busy':
+      return `${host} is still removing this computer. Try again in a moment.`
     default:
       return `Mousse on ${host} didn't answer as expected.`
   }
@@ -117,8 +123,13 @@ const SSH_REASONS = new Set([
   'ssh_proxy_unsupported',
   'windows_remote_unsupported',
   'unreachable',
-  'timeout'
+  'timeout',
+  'busy'
 ])
+
+/** How often a computer that is still removing this one is asked to let it in, and the wait in between. */
+const BUSY_TRIES = 8
+const BUSY_WAIT_MS = 1_000
 
 /**
  * A helper's or B's refusal, as a NetError carrying its §3.5 reason. A helper reply names its reason as its code and
@@ -412,8 +423,22 @@ export class SshAdd {
   }
 
   private forgetRoute(routeId: string | undefined): void {
-    if (!routeId || this.port.peers.all().some((row) => row.ssh?.routeId === routeId && row.state !== 'removed')) return
+    if (!routeId || this.port.peers.all().some((row) => row.ssh?.routeId === routeId && (row.state !== 'removed' || row.telling !== undefined))) return
     void this.port.helper()?.request('ssh.forget', { route_id: routeId }).catch(() => undefined)
+  }
+
+  /** A computer removed a moment ago may still be ending the old pairing: it is asked again, under the same request. */
+  private async whenFree<T>(node: EnginePeerRow['localId'], ask: () => Promise<T>): Promise<T> {
+    for (let left = BUSY_TRIES; ; ) {
+      try {
+        return await ask()
+      } catch (error) {
+        const busy = error instanceof NetError && reasonOf(error) === 'busy'
+        if (!busy || !(left -= 1) || this.disposed) throw error
+        await new Promise((resolve) => setTimeout(resolve, BUSY_WAIT_MS))
+        if (this.disposed || this.port.peers.get(node)?.state !== 'ssh_requested') throw error
+      }
+    }
   }
 
   private async prepareOnce(row: EnginePeerRow): Promise<EnginePeerRow> {
@@ -427,8 +452,8 @@ export class SshAdd {
       throw new NetError('bad_request', 'That request is too old. Add it again.', {
         details: { reason: 'expired' }
       })
-    const { reply, shell } = await this.run(
-      ssh.routeId,
+    const { reply, shell } = await this.whenFree(row.localId, () => this.run(
+      ssh.routeId!,
       {
         op: 'prepare',
         request_id: ssh.requestId,
@@ -439,7 +464,7 @@ export class SshAdd {
       },
       ssh.host,
       ssh.user
-    )
+    ))
     const identity = typeof reply.identity === 'string' ? reply.identity : ''
     if (!/^[0-9a-f]{2,}$/i.test(identity)) throw refusal('remote_failed', 'It named no computer.', ssh.host)
     const name = typeof reply.name === 'string' && reply.name ? reply.name : (ssh.host ?? row.name)
@@ -451,6 +476,7 @@ export class SshAdd {
       startsAtLogin: reply.starts_at_login === true
     }
     // A removal of that computer here takes the same lock: neither undoes the other.
+    await this.port.settled?.(identity)
     const work = () => this.record(row, identity, name, journal)
     return this.port.exclusive ? this.port.exclusive(identity, work) : work()
   }
@@ -488,13 +514,25 @@ export class SshAdd {
     const now = known && peers.serving(known.localId)
     const saved = now
       ? peers.absorb([row.localId], now.localId, joinedOverSsh(now, journal))!
-      : peers.advance(row.localId, ['ssh_requested'], { endpoint: identity, name, state: 'ssh_granted', ssh: journal })!
+      : this.recordNew(row, identity, name, journal)
+    this.port.unblock?.(saved.localId)
     if (now?.ssh?.routeId && now.ssh.routeId !== journal.routeId) this.forgetRoute(now.ssh.routeId)
     this.port.changed()
     helper.claim(identity)
     if (saved.state === 'ssh_granted') this.dialUntilConnected(saved.localId, identity)
     else this.port.joined?.(saved)
     return saved
+  }
+
+  /** The row of a computer with none here: the request's own, or, when that computer ended the last pairing, that one's. */
+  private recordNew(row: EnginePeerRow, identity: string, name: string, journal: EngineSshJournal): EnginePeerRow {
+    const { peers } = this.port
+    if (!peers.endedRow(identity))
+      return peers.advance(row.localId, ['ssh_requested'], { endpoint: identity, name, state: 'ssh_granted', ssh: journal })!
+    const { localId, ownEnrollment: _own, ...asked } = row
+    const back = peers.add({ ...asked, endpoint: identity, name, state: 'ssh_granted', ssh: journal })
+    peers.prune(localId)
+    return back
   }
 
   /** Retries of first dials waiting now; `dispose` clears them. */

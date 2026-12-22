@@ -72,16 +72,19 @@ describe('one row per device', () => {
     })
   }, 60_000)
 
-  it('connects a device that no longer accepted this computer again, on its row', async () => {
+  it('connects a device that had removed this computer again, on its row', async () => {
     const owner = await computer(fabric, 'again-owner'),
       caller = await computer(fabric, 'again-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
     await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
-    await eventually(() => expect(device(caller, ownerOnCaller)?.notAccepted).toBe(true))
+    await eventually(() => {
+      expect(devices(caller)).toEqual([])
+      expect(caller.mms.netEngine.status().ended).toMatchObject([{ node: ownerOnCaller, why: 'removed_there' }])
+    })
     await sshAdd(caller, owner, 'again-owner.test')
     await eventually(() => {
       expect(devices(caller).map((row) => row.node)).toEqual([ownerOnCaller])
-      expect(device(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
+      expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
       expect(caller.mms.netEngine.online(ownerOnCaller)).toBe(true)
     })
   }, 60_000)

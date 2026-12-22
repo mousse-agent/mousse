@@ -15,7 +15,7 @@ import {
   type Channel,
   type EngineConnection
 } from './session/transport'
-import { directionOf, type EnginePeerRow, type EnginePeerStore } from './store'
+import { directionOf, isPairedState, type EnginePeerRow, type EnginePeerStore } from './store'
 
 /** What asking for the other direction needs from the profile's engine. */
 export interface EngineAccessPort {
@@ -43,6 +43,11 @@ export interface EngineAccessPort {
   endedThere(node: NodeId): void
   /** What `node` lets this computer do there, or where it can be reached, changed: it is asked again. */
   changedThere(node: NodeId): void
+  /**
+   * The other computer removed the pairing (`EnginePairing.endedByOther`): it ends here too. What closes its
+   * connections waits for `after`, so the answer to what it said still goes out.
+   */
+  removedThere(node: NodeId, after: Promise<void>): void
   /** A test's crash point (`EnginePairing.checkpoint`). */
   checkpoint(step: PairingStep): void
   changed(): void
@@ -66,6 +71,8 @@ interface AccessLink {
   connection: EngineConnection
   /** What this computer last said on it (`access.state`). */
   sent?: AccessState
+  /** How often it said so and was not answered yet (`access.heard`). */
+  unheard: number
 }
 
 /** Whether what is said on `link` still gets there: closing a connection does not end the exchanges on it. */
@@ -117,7 +124,7 @@ const only = (header: EngineMessage['header'], keys: readonly string[]): boolean
  *   message says grants anything here: only this owner's Allow (or Let) does. Nor does one alone start this computer
  *   using the other: that takes an Allow to its own request, or a call over the connection that was served there, and
  *   never happens in a direction its owner removed until that owner asks again. A message may only narrow: "not
- *   granted" ends this computer's use of the other, and "not used" is noted on the row.
+ *   granted" ends this computer's use of the other, "not used" is noted on the row, and a removal ends the pairing.
  */
 export class EngineAccess {
   private readonly clients = new Map<NodeId, AccessLink>()
@@ -176,10 +183,11 @@ export class EngineAccess {
     } catch {
       return
     }
-    const link: AccessLink = { channel, connection: client.connection }
+    const link: AccessLink = { channel, connection: client.connection, unheard: 0 }
     this.clients.set(node, link)
     channel.onMessage((message) => {
       if (message.header.t === 'error') return channel.end()
+      if (message.header.t === 'access.heard') link.unheard -= 1
       // Its row is read again for each message: a removed pairing says nothing more.
       if (this.port.peers.serving(node)) this.receive(node, message.header, channel)
     })
@@ -194,9 +202,12 @@ export class EngineAccess {
   /** The other computer opened its exchange here (its caller was checked). */
   opened(node: NodeId, connection: EngineConnection, channel: Channel): void {
     if (this.stopped || this.port.peers.serving(node)?.deviceKind) return channel.end()
-    const link: AccessLink = { channel, connection }
+    const link: AccessLink = { channel, connection, unheard: 0 }
     this.hosts.get(node)?.channel.end()
     this.hosts.set(node, link)
+    channel.onMessage((message) => {
+      if (message.header.t === 'access.heard') link.unheard -= 1
+    })
     channel.onEnd(() => {
       channel.end()
       if (this.hosts.get(node) === link) {
@@ -229,9 +240,9 @@ export class EngineAccess {
     if (!this.stopped) this.send(node, { t: 'access.changed' })
   }
 
-  /** Whether this computer lets `node` use it now. */
+  /** Whether this computer lets `node` use it now, or does again once its helper made the grant (`regrant`). */
   private grants(row: EnginePeerRow | undefined): boolean {
-    return !!row && row.state === 'connected' && !!row.grant && !row.revoking
+    return !!row && row.state === 'connected' && (!!row.grant || !!row.regrant) && !row.revoking
   }
 
   /** What this computer says of the pairing now; nothing while its ceremony (or its removal) runs. */
@@ -256,6 +267,7 @@ export class EngineAccess {
     try {
       link.channel.send({ t: 'access.state', ...state })
       link.sent = state
+      link.unheard += 1
     } catch {
       // Said again on the next change.
     }
@@ -263,31 +275,38 @@ export class EngineAccess {
 
   /**
    * Says what holds here now on every open exchange (`ended`: that the pairing is removed) and waits, at most
-   * `accessHeardMs`, until the other computer heard it: the connection it went over is about to close.
+   * `accessHeardMs`, until the other computer heard it: the connection it went over is about to close. Answers
+   * whether it heard.
    */
-  async told(node: NodeId, ended = false): Promise<void> {
-    if (this.stopped) return
-    const waits: Promise<void>[] = []
+  async told(node: NodeId, ended = false): Promise<boolean> {
+    if (this.stopped) return false
+    const waits: Promise<boolean>[] = []
     for (const link of [this.clients.get(node), this.hosts.get(node)]) {
       if (!isLive(link)) continue
       const before = link.sent
-      const heard = new Promise<void>((resolve) => {
+      const heard = new Promise<boolean>((resolve) => {
+        // Answers come in the order this computer said things: the last one is this one's.
         link.channel.onMessage((message) => {
-          if (message.header.t === 'access.heard') resolve()
+          if (message.header.t === 'access.heard' && !link.unheard) resolve(true)
         })
-        link.channel.onEnd(() => resolve())
+        link.channel.onEnd(() => resolve(false))
       })
       if (ended) this.say(link, ENDED)
       else this.tell(node, link)
       if (link.sent !== before) waits.push(heard)
     }
-    if (!waits.length) return
+    if (!waits.length) return false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, engineLimits().accessHeardMs)
+    const late = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), engineLimits().accessHeardMs)
     })
-    await Promise.race([Promise.any(waits), late])
+    const any = new Promise<boolean>((resolve) => {
+      for (const wait of waits) void wait.then((heard) => heard && resolve(true))
+      void Promise.all(waits).then((all) => resolve(all.includes(true)))
+    })
+    const heard = await Promise.race([any, late])
     clearTimeout(timer)
+    return heard
   }
 
   /** After any change here: each open exchange says what holds now, if that changed, and what waited is taken. */
@@ -296,7 +315,7 @@ export class EngineAccess {
     for (const [node, link] of [...this.clients, ...this.hosts]) this.tell(node, link)
     for (const [node, { state, channel }] of [...this.early]) {
       const row = this.port.peers.serving(node)
-      if (row && channel?.isOpen() !== false && !this.takes(row)) continue
+      if (row && channel?.isOpen() !== false && !this.takes(row, state)) continue
       this.early.delete(node)
       if (row && channel?.isOpen() !== false) this.stated(node, state, channel)
     }
@@ -413,31 +432,34 @@ export class EngineAccess {
     this.port.changed()
   }
 
-  /** Whether `row` can take what the other computer says of the pairing now: not during a ceremony or a stop. */
-  private takes(row: EnginePeerRow): boolean {
-    return row.state === 'connected' && !row.forgetting
+  /**
+   * Whether `row` can take what the other computer says of the pairing now: not during a ceremony or a stop, but for
+   * that it removed the pairing, which any pairing made takes.
+   */
+  private takes(row: EnginePeerRow, state: AccessState): boolean {
+    return sameState(state, ENDED) ? isPairedState(row.state) : row.state === 'connected' && !row.forgetting
   }
 
   /**
    * What it says holds there now. It only ever narrows what this computer does: "not granted" ends this computer's use
-   * of it, and "not used" is noted, its access here kept. What the Mousse ID account manages is the account's to end.
+   * of it, "not used" is noted, its access here kept, and a removal ends the pairing. The Mousse ID account manages
+   * both directions with its computers: of those, only a removal is taken.
    */
   private stated(node: NodeId, state: AccessState, channel?: Channel): void {
     const row = this.port.peers.serving(node)
-    if (!row || row.deviceKind || row.source === 'account') return
-    if (!this.takes(row)) {
+    const ended = sameState(state, ENDED)
+    if (!row || row.deviceKind || (row.source === 'account' && !(ended && row.computerBinding))) return
+    if (!this.takes(row, state)) {
+      // A removal is of a pairing that was made, never of the one being made now.
+      if (ended) return
       this.early.set(node, { state, ...(channel ? { channel } : {}) })
       return
     }
     this.early.delete(node)
     const direction = directionOf(row)
     const { peers } = this.port
-    if (sameState(state, ENDED)) {
-      if (row.notAccepted && !row.inUnused) return
-      peers.advance(node, ['connected'], { notAccepted: true, inUnused: null })
-      this.port.changed()
-      return
-    }
+    // It removed the pairing, or lets this computer in no more where it was only used: nothing of it is left.
+    if (ended || (!state.granted && direction === 'out')) return this.port.removedThere(node, this.answerRead(channel))
     const unused = direction !== 'out' && this.grants(row) && !state.uses
     // The pairing is there after all. Whether it accepts this computer's calls is for a connection to say.
     const back = direction === 'in' && !!row.notAccepted
@@ -447,14 +469,21 @@ export class EngineAccess {
     }
     if (!state.granted) {
       if (direction === undefined && this.grants(row)) this.port.endedThere(node)
-      else if (direction !== 'in' && !row.notAccepted) {
-        // It only used this computer: nothing of the pairing is left.
-        peers.advance(node, ['connected'], { notAccepted: true })
-        this.port.changed()
-      }
       return
     }
     this.grantedThere(node)
+  }
+
+  /** The other computer read the answer to what it just said on `channel` and ended it, or had the time to. */
+  private answerRead(channel: Channel | undefined): Promise<void> {
+    if (!channel?.isOpen()) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, engineLimits().accessHeardMs)
+      channel.onEnd(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
   }
 
   /**
@@ -469,7 +498,7 @@ export class EngineAccess {
       .catch(() => false)
       .then((served) => {
         this.checking.delete(node)
-            if (!served) return
+        if (!served) return
         if (!this.stopped && this.mayGain(node)) {
           const ask = this.asks.get(node)
           if (ask) clearTimeout(ask.timer)

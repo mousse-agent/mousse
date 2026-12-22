@@ -50,11 +50,14 @@ describe('a pairing made again with a device already paired', () => {
       .run('queued-send', stream, new Uint8Array([1]), new Uint8Array([2]), Date.now())
     expect(outbox()).toEqual(['queued-send'])
     // The owner removed the caller (its grant there is gone), and the caller has not heard: its row still serves.
+    // What the owner says of it is lost, until the new pairing is made.
+    fabric.decide = (row) => (row.from === owner.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
     await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
     expect(rowFor(caller, owner)?.localId).toBe(first.ownerOnCaller)
 
     // Pairing again is a real ceremony on both sides: the caller's join replaces its old row.
     const again = await fabric.pair(owner, caller)
+    fabric.decide = undefined
     expect(again.ownerOnCaller).not.toBe(first.ownerOnCaller)
     await eventually(() => expect(started(caller).peers.get(first.ownerOnCaller)?.state ?? 'removed').toBe('removed'))
     expect(rowsOf(caller, owner).filter((row) => row.state === 'connected').map((row) => row.localId)).toEqual([again.ownerOnCaller])

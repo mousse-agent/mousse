@@ -10,7 +10,7 @@ import {
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
-import type { EnginePeerStore } from './store'
+import { directionOf, type EnginePeerStore } from './store'
 
 /**
  * The role a grant holds at the helper (pairing flow design §8). The helper reads only `owner`: a caller with it gets
@@ -205,6 +205,9 @@ export class EngineRoles {
     )
     // Not a computer this one uses, or recorded already.
     if (!peer || peer.role === role) return
+    // Removed, or used no more, since the list was read: adding it would bring the forgotten peer back.
+    const now = this.port.peers.serving(node)
+    if (this.stopped || !now || now.forgetting || directionOf(now) === 'in') return
     await helper.request('peer.add', {
       identity: row.endpoint,
       name: typeof peer.name === 'string' ? peer.name : row.name,

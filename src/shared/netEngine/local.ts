@@ -38,6 +38,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.route.remove',
   // One whole way to a device (Same network, Tailscale, relay, …) on or off, in both directions at once
   'netEngine.way.set',
+  'netEngine.ended.dismiss',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
@@ -297,6 +298,22 @@ export type NetEngineDeviceState =
   | 'offline'
   /** Removal is under way. */
   | 'removing'
+
+/**
+ * How the other side ended a pairing: `removed_there`, it removed this computer; `signed_out_there`, it left the
+ * Mousse ID account that linked the two.
+ */
+export type NetEngineEndedWhy = 'removed_there' | 'signed_out_there'
+
+/** A device that left the list because its own side ended the pairing. Pairing with it again brings its settings back. */
+export interface NetEngineEnded {
+  /** The id it had, and gets again: what `netEngine.ended.dismiss` takes. */
+  node: string
+  name: string
+  /** When this computer heard of it, ms since 1970. */
+  at: number
+  why: NetEngineEndedWhy
+}
 
 export interface NetEngineDevice {
   /** Only supplied for pairings that proved the same computer key. */
@@ -1060,6 +1077,8 @@ export interface NetEngineStatus {
    * `pairing_declined` or another. A dialog still showing one says how it ended.
    */
   endedInvites?: Array<{ invitation: string; reason: string }>
+  /** Devices whose own side ended the pairing, newest first, each until dismissed or paired again. */
+  ended?: NetEngineEnded[]
   /** Pair with IP joins run from here, until the dialog that started one has shown how it ended. */
   directJoins?: NetEngineDirectJoin[]
   /** This computer's own relays, when its helper has relays (Phase 3). */

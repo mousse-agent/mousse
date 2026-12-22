@@ -307,6 +307,8 @@ describe('the row an allowed phone gets (pairing)', () => {
       byEndpoint: (endpoint: string) => rows.find((row) => row.endpoint === endpoint),
       serving: (node: string) => rows.find((row) => row.localId === node),
       rowsOfDevice: () => [],
+      endedRow: () => undefined,
+      toldNext: () => undefined,
       reserved: (key: string | undefined) => (key ? reserved[key] : undefined),
       pendingAccess: (key: string) => (reserved[key] ??= `node-reserved-${key.slice(0, 12)}`),
       add: (row: { endpoint: string; grant: string }, reservedFor?: string) => {

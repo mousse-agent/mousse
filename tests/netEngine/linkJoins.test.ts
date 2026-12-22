@@ -69,6 +69,21 @@ describe('an unfinished pairing ends by itself', () => {
     })
   }, 60_000)
 
+  it.each(['new here', 'paired already'])('goes on when another connection to that computer took its place (%s)', async (known) => {
+    const again = known === 'paired already'
+    const owner = await computer(fabric, `path-owner-${again}`),
+      caller = await computer(fabric, `path-caller-${again}`)
+    if (again) {
+      const { callerOnOwner } = await fabric.pair(owner, caller)
+      await fabric.away(caller)
+      await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+      await fabric.back(caller)
+    }
+    caller.fake!.refuse('join', 'path_replaced')
+    await fabric.pair(owner, caller)
+    for (const on of [owner, caller]) expect(on.mms.netEngine.status().devices).toHaveLength(1)
+  }, 60_000)
+
   it('ends at the time its invitation ends, with nothing pressed', async () => {
     const owner = await computer(fabric, 'time-owner'),
       caller = await computer(fabric, 'time-caller')

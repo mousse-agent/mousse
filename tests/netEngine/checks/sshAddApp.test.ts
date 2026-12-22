@@ -16,7 +16,7 @@
  */
 import { GRANT_WAYS } from '../../../src/shared/netEngine/local'
 import { PassThrough } from 'node:stream'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { runNetEngineCommand } from '../../../src/cli/commands/netEngineSsh'
 import type { PrepareStep } from '../../../src/mms/netEngine/ssh/prepare'
 import { offLoopbackBinds } from './binds'
@@ -29,6 +29,10 @@ import {
   step,
   type Computer
 } from './harness'
+
+vi.hoisted(() => {
+  process.env.MOUSSE_NET_ENGINE_TELL_REMOVED_MS = '500'
+})
 
 const HOST = 'b.test'
 /** Why the last Connect did not go through, for a failed step's message. */
@@ -261,12 +265,16 @@ describe('phase1b.ssh-add-app', () => {
   it('keeps an existing 1a row and answers a lost existing reply again', async () => {
     const a = await make(`a${++made}`)
     const { ownerOnCaller } = await fabric.pair(b, a)
-    // A drops its side; B's row for A stays, with A's grant.
+    // A drops its side and B does not hear of it: B's row for A stays, with A's grant.
+    fabric.decide = (row) => (row.from === a.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
     await a.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
     const kept = rowFor(b, a)!
     const { resolved } = await begin(a)
     loseOnce()
     expect(await connect(a, resolved.routeId, { selector: bSelector() })).toBe(false)
+    // An add that is not finished may have paired the two again: B is not told of the removal before it.
+    fabric.decide = undefined
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
     await step('existing_reply_lost', async () => {
       const row = await repeat(a)
       expect(row.state).toBe('ssh_granted')
@@ -277,6 +285,22 @@ describe('phase1b.ssh-add-app', () => {
       expect(now.source).toBeUndefined()
       expect(now.grant).toBe(kept.grant)
     })
+  }, 180_000)
+
+  it('adds a computer removed a moment ago, which could not end the old pairing yet', async () => {
+    const a = await make(`a${++made}`)
+    const { ownerOnCaller } = await fabric.pair(b, a)
+    const { resolved } = await begin(a)
+    // Its first try fails; until the next one it answers a request to be added with `busy`.
+    b.fake?.refuse('grant.remove', 'store_failed')
+    await a.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
+    if (b.fake) await eventually(() => expect(b.mms.netEngine.peerRows().find((row) => row.endpoint === a.endpoint)?.state).toBe('removing'))
+    expect(await connect(a, resolved.routeId, { selector: bSelector() }), lastError).toBe(true)
+    for (const [on, other] of [[a, b], [b, a]] as const) {
+      expect(on.mms.netEngine.peerRows().filter((row) => row.endpoint === other.endpoint && row.state !== 'removed')).toHaveLength(1)
+      expect(rowFor(on, other)).toMatchObject({ state: expect.stringMatching(/^(connected|ssh_granted)$/) })
+    }
+    expect(await grantsAt(b.endpoint, a.endpoint)).toHaveLength(1)
   }, 180_000)
 
   it('leaves no grant and no row after a crash past the grant, a removal and a restart with no retry', async () => {

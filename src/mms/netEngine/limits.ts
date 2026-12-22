@@ -250,6 +250,8 @@ export interface EngineLimits {
   accessAskMs: number
   /** How long an end here (Remove, Stop) waits for the other computer to say it heard, before the connection closes. */
   accessHeardMs: number
+  /** How often a removed device that was offline is tried again, to tell it that it was removed. */
+  tellRemovedMs: number
   /** The least time between two such requests from this computer to one other computer. */
   accessAskGapMs: number
   /**
@@ -376,6 +378,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   plusReadTries: 5,
   accessAskMs: 2 * 60_000,
   accessHeardMs: 1_000,
+  tellRemovedMs: 60_000,
   accessAskGapMs: 30_000,
   accessPromptGapMs: 20_000,
   accessSeenMs: 60 * 60_000,
@@ -469,6 +472,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   plusReadTries: 'MOUSSE_NET_ENGINE_PLUS_READ_TRIES',
   accessAskMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_MS',
   accessHeardMs: 'MOUSSE_NET_ENGINE_ACCESS_HEARD_MS',
+  tellRemovedMs: 'MOUSSE_NET_ENGINE_TELL_REMOVED_MS',
   accessAskGapMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS',
   accessPromptGapMs: 'MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS',
   accessSeenMs: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_MS',

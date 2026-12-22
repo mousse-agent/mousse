@@ -9,7 +9,7 @@ import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 import { isComputerId, type ComputerId } from '../../shared/ref'
 import { newEnrollment } from './computerProof'
-import { DEVICE_WAYS, grantWays, type DeviceWay, type GrantWay } from '../../shared/netEngine/local'
+import { DEVICE_WAYS, grantWays, type DeviceWay, type GrantWay, type NetEngineEndedWhy } from '../../shared/netEngine/local'
 
 /** Account reservations survive startup until the helper verifies the same membership again. */
 /** What stays of an automatic computer between two of its pairings: by its identity, or by its binding in an earlier build. */
@@ -42,6 +42,20 @@ export type EnginePeerState =
    * never serves or dials again and shows "Pair again". The row and what it held stay (`retired`).
    */
   | 'key_replaced'
+  /**
+   * The other side ended the pairing (`EnginePeerRow.ended`): nothing of it serves and nothing here lists it as a
+   * device. The row stays with the access, nickname and thread references kept under its id, which pairing with that
+   * device again takes up.
+   */
+  | 'ended'
+
+/** How the other side ended a pairing: it removed this computer, or it left the Mousse ID account that linked them. */
+export interface EngineEnded {
+  at: number
+  why: NetEngineEndedWhy
+  /** The owner dismissed the note about it. */
+  dismissed?: boolean
+}
 
 /**
  * An SSH add's journal on a row (§3.4). On A (`ssh_requested` → `ssh_granted` → `connected`): the request it sent
@@ -171,6 +185,28 @@ export interface EnginePeerRow {
   /** The ways the owner turned off for the device, each with what brings it back. */
   waysOff?: EngineWaysOff
   /**
+   * The other side ended the pairing. On a row still `removing`, what is left here goes first; on a new consent, it
+   * is `ended` again should the join end without pairing.
+   */
+  ended?: EngineEnded
+  /**
+   * Removed here while the other computer could not hear it (since when): its helper record stays, and this computer
+   * says so on the first connection it makes to it.
+   */
+  telling?: number
+  /**
+   * The Mousse ID binding of a computer removed on either side. The account goes on listing it, and gives it no row
+   * again under that binding, until it is paired by hand.
+   */
+  keptOut?: string
+  /** The ways the grant of a hand-made pairing let the device in over, as last listed: what `regrant` gives back. */
+  ownWays?: GrantWay[]
+  /**
+   * The account's grant, which stood in for this hand-made pairing's own, is gone: the pairing's own is made again,
+   * at the access and over the ways it had. Set until the helper made it.
+   */
+  regrant?: boolean
+  /**
    * When this computer's key was replaced: when, the state the row had, and the old key's grant numbers it held. On
    * a `key_replaced` row, and on a tombstone of the old key.
    */
@@ -277,6 +313,11 @@ export type EnginePeerChange = Partial<
   deviceKind?: EnginePeerRow['deviceKind']
   botsPicked?: true | null
   proofRefused?: ProofRefused | null
+  ended?: EngineEnded | null
+  telling?: number | null
+  keptOut?: string | null
+  ownWays?: GrantWay[] | null
+  regrant?: true | null
 }
 
 /** What a row says of a use that ended, or was never finished ending, once this computer uses the device again. */
@@ -312,11 +353,27 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   waysOff: 'ways_off',
   deviceKind: 'device_kind',
   botsPicked: 'bots_picked',
-  proofRefused: 'proof_refused'
+  proofRefused: 'proof_refused',
+  ended: 'ended',
+  telling: 'telling',
+  keptOut: 'kept_out',
+  ownWays: 'own_ways',
+  regrant: 'regrant'
 }
 
 /** Columns kept as JSON text; an empty list or object is stored as NULL. */
-const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'reach', 'ssh', 'link', 'proofRefused', 'waysOff'])
+const JSON_COLUMNS = new Set<keyof EnginePeerChange>([
+  'approved',
+  'share',
+  'offered',
+  'reach',
+  'ssh',
+  'link',
+  'proofRefused',
+  'waysOff',
+  'ended',
+  'ownWays'
+])
 
 /** A change's value as its column stores it. */
 function columnValue(key: keyof EnginePeerChange, value: unknown): string | null {
@@ -356,13 +413,24 @@ const ADDED_COLUMNS = [
   'forgetting',
   'account_grant',
   'ways_off',
-  'reach'
+  'reach',
+  'ended',
+  'telling',
+  'kept_out',
+  'own_ways',
+  'regrant'
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
-  state !== 'removing' && state !== 'removed' && state !== 'key_replaced' && state !== 'replaced'
+  state !== 'removing' && state !== 'removed' && state !== 'key_replaced' && state !== 'replaced' && state !== 'ended'
+/** The states of a pairing that is made: at least one side lets the other in. */
+export const isPairedState = (state: EnginePeerState | undefined): boolean =>
+  state === 'joined' || state === 'granted' || state === 'awaiting_pairback' || state === 'connected' || state === 'ssh_granted'
+/** A row that is paired has not ended, and nothing keeps it out. */
+const whenPaired = (change: EnginePeerChange): EnginePeerChange =>
+  isPairedState(change.state) ? { ...change, ended: null, keptOut: null } : change
 /** The states `isServingState` refuses, as an SQL list. */
-const NOT_SERVING = "'removing','removed','key_replaced','replaced'"
+const NOT_SERVING = "'removing','removed','key_replaced','replaced','ended'"
 
 /** The refusal of a subscribe to a stream another pairing (or v1) already reads. */
 export const streamBoundElsewhere = (): NetError =>
@@ -504,6 +572,9 @@ export class DeviceRegistry {
    * Saves a pairing; a new one gets a fresh local id. `reservedFor`: the row of the device that invitation let in
    * takes the id `pendingAccess` reserved for it (and the access saved under it), released in the same transaction,
    * so a stop at any point leaves either the reservation or the row.
+   *
+   * A device whose last pairing the other side ended comes back under that pairing's id, with what was kept for it
+   * (its access, nickname and thread references). The grant that pairing still held here goes on being revoked.
    */
   add(
     row: Omit<EnginePeerRow, 'localId' | 'ownEnrollment'> & { localId?: NodeId },
@@ -513,8 +584,22 @@ export class DeviceRegistry {
     this.db.transaction(() => {
       this.db.charge(1)
       const reserved = reservedFor ? this.reserved(reservedFor) : undefined
+      const back = row.localId ? undefined : this.endedRow(row.endpoint)
+      if (back) {
+        const held = back.grant || back.revoking
+        saved = {
+          ...saved,
+          localId: back.localId,
+          ...(held && held !== saved.grant ? { revoking: held } : {}),
+          ...(back.deviceKind ? { deviceKind: back.deviceKind } : {}),
+          ...(back.botsPicked ? { botsPicked: true as const } : {})
+        }
+        this.db.database.prepare('DELETE FROM net_engine_peers WHERE local_id=?').run(back.localId)
+      }
       if (reserved) {
-        saved = { ...saved, localId: reserved }
+        if (!back) saved = { ...saved, localId: reserved }
+        else if (this.db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'").get())
+          this.db.database.prepare('DELETE FROM net_node_policy WHERE node=?').run(reserved)
         this.db.database.prepare('DELETE FROM net_engine_pending_access WHERE invitation=?').run(reservedFor!)
       }
       this.db.database
@@ -549,8 +634,67 @@ export class DeviceRegistry {
           DeviceRegistry.deviceKey(saved),
           saved.computerBinding ?? null
         )
+      if (back) {
+        // Until it is paired, what ended it stays: a join that ends without pairing gives the row back as it was.
+        const change: EnginePeerChange = {
+          ...(back.deviceKind ? { deviceKind: back.deviceKind } : {}),
+          ...(back.botsPicked ? { botsPicked: true as const } : {}),
+          ...(isPairedState(saved.state) ? {} : { ended: back.ended, ...(back.keptOut ? { keptOut: back.keptOut } : {}) })
+        }
+        // A pairing made now proves its computer itself, which may have started over as a new one.
+        if (back.computer && !isPairedState(saved.state))
+          this.db.database.prepare('UPDATE net_engine_peers SET computer=? WHERE local_id=?').run(back.computer, saved.localId)
+        this.update(saved.localId, change)
+        saved = this.get(saved.localId)!
+      }
+      if (isPairedState(saved.state)) this.pairedAgain(saved.endpoint, saved.localId)
     })
     return saved
+  }
+
+  /** The pairing with `endpoint` that the other side ended, whether or not what it left here is gone yet. */
+  endedRow(endpoint: string): (EnginePeerRow & { computer?: ComputerId }) | undefined {
+    if (!endpoint) return undefined
+    const row = this.all().find((other) => other.endpoint === endpoint && !!other.ended && (other.state === 'ended' || other.state === 'removing'))
+    const computer = row && this.computerColumn(row.localId)
+    return row && { ...row, ...(computer ? { computer } : {}) }
+  }
+
+  /**
+   * The device `endpoint` is paired (again): this computer owes it no word of an earlier removal, and nothing keeps
+   * it out any more. `ended`: the row takes up one the other side ended, whose computer is proven again.
+   */
+  private pairedAgain(endpoint: string, localId: NodeId, ended = false): void {
+    if (ended) this.db.database.prepare('UPDATE net_engine_peers SET computer=NULL WHERE local_id=?').run(localId)
+    if (!endpoint) return
+    this.db.database
+      .prepare("UPDATE net_engine_peers SET telling=NULL,kept_out=NULL WHERE endpoint=? AND local_id!=? AND (telling IS NOT NULL OR kept_out IS NOT NULL)")
+      .run(endpoint, localId)
+  }
+
+  /** Removed pairings whose other computer has not heard so, and which this computer is not pairing with again. */
+  owedTelling(): EnginePeerRow[] {
+    const rows = this.all()
+    const serving = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
+    return rows.filter((row) => row.state === 'removed' && row.telling !== undefined && !serving.has(row.endpoint))
+  }
+
+  /** The owed one for `endpoint`, if any. */
+  toldNext(endpoint: string): EnginePeerRow | undefined {
+    return this.owedTelling().find((row) => row.endpoint === endpoint)
+  }
+
+  /** Whether the owner removed the Mousse ID computer `endpoint` here, or it removed this one, under this `binding`. */
+  keptOut(endpoint: string, binding: string): boolean {
+    return this.all().some((row) => row.endpoint === endpoint && row.keptOut === binding)
+  }
+
+  /** Mousse ID computers removed earlier may be listed again (its owner turned the automatic list off, then on). */
+  clearKeptOut(): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database.prepare('UPDATE net_engine_peers SET kept_out=NULL WHERE kept_out IS NOT NULL').run()
+    })
   }
 
   get(localId: NodeId): EnginePeerRow | undefined {
@@ -605,7 +749,9 @@ export class DeviceRegistry {
   }
 
   /** Changes a pairing's row (a step of its ceremony). */
-  update(localId: NodeId, change: EnginePeerChange): EnginePeerRow | undefined {
+  update(localId: NodeId, given: EnginePeerChange): EnginePeerRow | undefined {
+    const change = whenPaired(given)
+    const before = isPairedState(change.state) ? this.get(localId) : undefined
     const keys = (Object.keys(change) as (keyof EnginePeerChange)[]).filter(
       (key) => change[key] !== undefined
     )
@@ -624,6 +770,7 @@ export class DeviceRegistry {
             `UPDATE net_engine_peers SET ${sets.join(',')} WHERE local_id=?`
           )
           .run(...values, localId)
+        if (isPairedState(change.state)) this.pairedAgain(this.get(localId)?.endpoint ?? '', localId, !!before?.ended)
       })
     return this.get(localId)
   }
@@ -635,8 +782,10 @@ export class DeviceRegistry {
   advance(
     localId: NodeId,
     from: readonly EnginePeerState[],
-    change: EnginePeerChange
+    given: EnginePeerChange
   ): EnginePeerRow | undefined {
+    const change = whenPaired(given)
+    const before = isPairedState(change.state) ? this.get(localId) : undefined
     const keys = (Object.keys(change) as (keyof EnginePeerChange)[]).filter(
       (key) => change[key] !== undefined
     )
@@ -656,6 +805,7 @@ export class DeviceRegistry {
             `UPDATE net_engine_peers SET ${sets.join(',')} WHERE local_id=? AND state IN (${from.map(() => '?').join(',')})`
           )
           .run(...values, localId, ...from).changes > 0
+      if (changed && isPairedState(change.state)) this.pairedAgain(this.get(localId)?.endpoint ?? '', localId, !!before?.ended)
     })
     return changed ? this.get(localId) : undefined
   }
@@ -732,10 +882,16 @@ export class DeviceRegistry {
       })
   }
 
-  /** Deletes a row that never served (a consented link whose join ended without pairing): nothing else holds it. */
+  /**
+   * Deletes a row that never served (a consented link whose join ended without pairing): nothing else holds it. One
+   * that took up a pairing the other side ended is that again, once what the join left is gone (`removing`).
+   */
   forgetUnpaired(localId: NodeId): void {
     this.db.transaction(() => {
       this.db.charge(1)
+      this.db.database
+        .prepare("UPDATE net_engine_peers SET state='removing' WHERE local_id=? AND state='consented' AND grant='' AND ended IS NOT NULL")
+        .run(localId)
       this.db.database
         .prepare("DELETE FROM net_engine_peers WHERE local_id=? AND state='consented' AND grant=''")
         .run(localId)
@@ -797,6 +953,18 @@ export class DeviceRegistry {
   clearPendingAccess(): void {
     if (!this.db.database.prepare('SELECT 1 FROM net_engine_pending_access LIMIT 1').get()) return
     this.db.transaction(() => this.dropPendingAccess((key) => !key.startsWith('account:')))
+  }
+
+  /** What is kept of the device of `localId` for its next automatic pairing (a block, bots Off) goes. */
+  dropKeptAccess(localId: NodeId): void {
+    const row = this.get(localId)
+    if (!row) return
+    const keys = new Set([computerReservation(row.endpoint)])
+    for (const other of this.all())
+      if (other.endpoint === row.endpoint)
+        for (const binding of [other.computerBinding, other.accountGrant, other.keptOut]) if (binding) keys.add(computerReservation(binding))
+    if (![...keys].some((key) => this.reserved(key))) return
+    this.db.transaction(() => this.dropPendingAccess((key) => keys.has(key)))
   }
 
   dropAccountReservation(key: string): void {
@@ -928,6 +1096,8 @@ export class DeviceRegistry {
       for (const row of this.all()) {
         if (row.state === 'key_replaced') continue
         const removing = row.state === 'removing'
+        // The other computer let the old key in: nothing can be told over the new one.
+        if (row.telling !== undefined) this.update(row.localId, { telling: null })
         if (!isServingState(row.state) && !removing && !row.grant && !row.revoking) continue
         this.db.charge(removing ? 16 : 1)
         const kept: EngineRetired = {
@@ -988,14 +1158,40 @@ export class DeviceRegistry {
     return this.get(into)
   }
 
-  /** Marks pairings as being removed, all in one write: from here none of them serves, and a start finishes each. */
-  markRemoving(localIds: readonly NodeId[]): void {
+  /**
+   * Marks pairings as being removed, all in one write: from here none of them serves, and a start finishes each.
+   * `ended`: the other side ended them, so they end as `ended`. `telling`: the pairings whose other computer is still
+   * to hear of this removal.
+   */
+  markRemoving(localIds: readonly NodeId[], how: { ended?: EngineEnded; telling?: readonly NodeId[]; at?: number } = {}): void {
     this.db.transaction(() => {
       this.db.charge(1)
       const mark = this.db.database.prepare(
-        "UPDATE net_engine_peers SET state='removing',not_accepted=NULL,in_unused=NULL WHERE local_id=? AND state NOT IN ('removed','replaced')"
+        "UPDATE net_engine_peers SET state='removing',not_accepted=NULL,in_unused=NULL,regrant=NULL,kept_out=CASE WHEN ? THEN COALESCE(computer_binding,account_grant,kept_out) END,ended=?,telling=? WHERE local_id=? AND state NOT IN ('removed','replaced')"
       )
-      for (const localId of localIds) mark.run(localId)
+      for (const localId of localIds)
+        mark.run(
+          how.ended?.why === 'signed_out_there' ? 0 : 1,
+          how.ended ? JSON.stringify(how.ended) : null,
+          how.telling?.includes(localId) ? String(how.at ?? Date.now()) : null,
+          localId
+        )
+    })
+  }
+
+  /**
+   * The last step of a pairing the other side ended, in one transaction: what that device read and saved here goes;
+   * its access, this computer's own copies of its threads and the row, as `ended`, stay for the next pairing with it.
+   */
+  endRow(localId: NodeId): void {
+    this.db.transaction(() => {
+      this.db.charge(16)
+      this.dropRows(localId, true, true)
+      this.db.database
+        .prepare(
+          "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,offered=NULL,share=NULL,ways_off=NULL,not_accepted=NULL,in_unused=NULL,ways=NULL,one_way=NULL,stopped_using=NULL,out_ended=NULL,proof_refused=NULL,own_ways=NULL,regrant=NULL,addresses=NULL,ssh=NULL,telling=NULL WHERE local_id=? AND state='removing'"
+        )
+        .run(localId)
     })
   }
 
@@ -1004,8 +1200,12 @@ export class DeviceRegistry {
     return this.all().filter((row) => row.state === state)
   }
 
-  /** Whether any row, whatever its state, is for the grant `grant` this computer issued, or is revoking it. */
-  holdsGrant(grant: string, identity?: string): boolean {
+  /**
+   * Whether any row, whatever its state, is for the grant `grant` this computer issued, or is revoking it. `live`: only
+   * a pairing that is not over. The account's grant outlives a pairing removed here, and may let that device in again.
+   */
+  holdsGrant(grant: string, identity?: string, live = false): boolean {
+    if (live) return this.all().some((row) => row.endpoint === identity && row.state !== 'removed' && row.state !== 'ended' && (row.grant === grant || row.revoking === grant))
     if (identity !== undefined)
       return !!this.db.database.prepare('SELECT 1 FROM net_engine_peers WHERE endpoint=? AND (grant=? OR revoking=?) LIMIT 1')
         .get(identity, grant, grant)
@@ -1024,8 +1224,9 @@ export class DeviceRegistry {
       // Opt-out, a changed binding, signing out and loss of a grant retire the link, not the owner's Block, nor a
       // computer's bots Off. Move only such a policy to a fresh id in this transaction, kept for the device itself: back
       // through the account it is still blocked, with the settings it had. A computer at bots Off alone starts over in
-      // every other field.
-      const row = this.get(localId)
+      // every other field. A pairing a newer one took the place of keeps nothing: that one has what it is to have.
+      const pruned = this.get(localId)
+      const row = pruned?.state === 'replaced' ? undefined : pruned
       // A computer's, or a hand-made pairing's the account's grant stands in for; else an account phone's.
       const computer = !!row && !!(row.computerBinding || row.accountGrant)
       const key = !row ? undefined : computer ? computerReservation(row.endpoint) : row.source === 'account' ? accountReservation(row.endpoint) : undefined
@@ -1050,7 +1251,7 @@ export class DeviceRegistry {
    */
   sweep(): NodeId[] {
     const swept: NodeId[] = []
-    for (const row of this.inState('removed'))
+    for (const row of this.inState('removed').filter((gone) => gone.telling === undefined && !gone.keptOut))
       this.db.transaction(() => {
         this.db.charge(16)
         this.dropRows(row.localId)
@@ -1159,8 +1360,11 @@ export class DeviceRegistry {
     })
   }
 
-  /** Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. */
-  private dropRows(localId: NodeId, keepPolicy = false): void {
+  /**
+   * Deletes every row this profile keeps for the pairing `localId`, inside the caller's transaction. `keepOwn`: not
+   * what this computer keeps for itself of that device's threads.
+   */
+  private dropRows(localId: NodeId, keepPolicy = false, keepOwn = false): void {
     const database = this.db.database
     const has = (table: string): boolean =>
       !!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
@@ -1170,11 +1374,13 @@ export class DeviceRegistry {
     // What the pairing said of itself (its version, whether it updates itself).
     if (has(ENGINE_PRESENCE_TABLE))
       database.prepare(`DELETE FROM ${ENGINE_PRESENCE_TABLE} WHERE node=?`).run(localId)
-    for (const row of database
-      .prepare('SELECT stream FROM net_engine_streams WHERE peer_local_id=?')
-      .all(localId))
-      streams.add(String(row.stream))
-    database.prepare('DELETE FROM net_engine_streams WHERE peer_local_id=?').run(localId)
+    if (!keepOwn) {
+      for (const row of database
+        .prepare('SELECT stream FROM net_engine_streams WHERE peer_local_id=?')
+        .all(localId))
+        streams.add(String(row.stream))
+      database.prepare('DELETE FROM net_engine_streams WHERE peer_local_id=?').run(localId)
+    }
     if (has('bridge_thread_streams'))
       for (const row of database
         .prepare('SELECT thread_id,stream FROM bridge_thread_streams')
@@ -1194,7 +1400,7 @@ export class DeviceRegistry {
     }
     if (has('net_bridge_artifact_uploads'))
       database.prepare('DELETE FROM net_bridge_artifact_uploads WHERE caller=?').run(localId)
-    if (has('net_bridge_hub_threads'))
+    if (!keepOwn && has('net_bridge_hub_threads'))
       database.prepare('DELETE FROM net_bridge_hub_threads WHERE target=?').run(localId)
     for (const stream of streams) dropStream(this.db, stream)
   }
@@ -1233,6 +1439,8 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     link = readLink(row.link),
     retired = readRetired(row.retired),
     waysOff = readWaysOff(row.ways_off),
+    ended = readEnded(row.ended),
+    ownWays = readOwnWays(row.own_ways),
     proofRefused = readProofRefused(row.proof_refused)
   return {
     localId: row.local_id as NodeId,
@@ -1269,6 +1477,11 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.forgetting === 'true' ? { forgetting: true } : {}),
     ...(typeof row.account_grant === 'string' ? { accountGrant: row.account_grant } : {}),
     ...(waysOff ? { waysOff } : {}),
+    ...(ended ? { ended } : {}),
+    ...(typeof row.telling === 'string' ? { telling: Number(row.telling) } : {}),
+    ...(typeof row.kept_out === 'string' ? { keptOut: row.kept_out } : {}),
+    ...(ownWays ? { ownWays } : {}),
+    ...(row.regrant === 'true' ? { regrant: true } : {}),
     ...(retired ? { retired } : {}),
     ...(proofRefused ? { proofRefused } : {})
   }
@@ -1278,6 +1491,29 @@ function parsed(value: unknown): unknown {
   if (typeof value !== 'string') return undefined
   try {
     return JSON.parse(value)
+  } catch {
+    return undefined
+  }
+}
+
+function readEnded(value: unknown): EngineEnded | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const saved = JSON.parse(value) as Partial<EngineEnded>
+    return {
+      at: typeof saved.at === 'number' ? saved.at : 0,
+      why: saved.why === 'signed_out_there' ? 'signed_out_there' : 'removed_there',
+      ...(saved.dismissed === true ? { dismissed: true } : {})
+    }
+  } catch {
+    // Unreadable, but the pairing did end.
+    return { at: 0, why: 'removed_there' }
+  }
+}
+
+function readOwnWays(value: unknown): GrantWay[] | undefined {
+  try {
+    return typeof value === 'string' ? grantWays(JSON.parse(value)) : undefined
   } catch {
     return undefined
   }

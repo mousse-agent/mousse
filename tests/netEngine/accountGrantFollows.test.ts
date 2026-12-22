@@ -440,8 +440,7 @@ describe('account-computer row stability across reconcileGrants', () => {
   it.each([
     ['signedOut flag', true, true, undefined, undefined],
     ['account.status signed_out', true, false, { state: 'signed_out' }, undefined],
-    ['startup recovery with account.status signed_out', false, false, { state: 'signed_out' }, undefined],
-    ['active list excluding endpoint', true, false, { state: 'active' }, [{ identity: 'other', kind: 'computer' }]]
+    ['startup recovery with account.status signed_out', false, false, { state: 'signed_out' }, undefined]
   ])('prunes the account-only row on authoritative removal (%s)', async (_, accountsOnly, signedOut, status, members) => {
     const s = setup()
     try {
@@ -453,6 +452,18 @@ describe('account-computer row stability across reconcileGrants', () => {
     } finally {
       s.close()
     }
+  })
+
+  it('ends the row of a computer the account lists no more, and keeps its access for its return', async ({ onTestFinished }) => {
+    const s = setup()
+    onTestFinished(s.close)
+    const members = [{ identity: 'other', kind: 'computer' }]
+    await s.pairing.reconcileGrants(s.use(s.makeHelper({ grants: [], status: { state: 'active' }, members })), true, false)
+    await eventually(() => expect(s.peers.get(s.row.localId)?.state).toBe('ended'))
+    expect(s.peers.get(s.row.localId)?.ended?.why).toBe('signed_out_there')
+    expect(s.peers.byEndpoint(ENDPOINT)).toBeUndefined()
+    expect(s.policies.get(s.row.localId)).toEqual({ maxPermissionMode: 'full', bots: 'use' })
+    expect(s.tornDown).toEqual([s.row.localId])
   })
 
   it('replaces the row with a fresh node id and default policy when the binding changes', async ({

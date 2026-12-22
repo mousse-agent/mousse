@@ -2,6 +2,7 @@ import { NetError } from '../../shared/net/errors'
 import { routePriority } from '../../shared/netEngine/verifiedRoutes'
 import type { NodeId, StreamId } from '../../shared/net'
 import { engineLimits } from './limits'
+import { sayRemoved } from './farewell'
 import { EngineClient, type EngineClientPort } from './session/client'
 import { EngineHost, type EngineHostPort } from './session/host'
 import type { EngineConnection, EngineRoute } from './session/transport'
@@ -100,6 +101,11 @@ export class EngineSessions {
     } finally {
       if (this.handoffs.get(node) === handoff) this.handoffs.delete(node)
     }
+  }
+
+  /** Tells the removed device `connection` goes to that it was removed, over that connection only: whether it heard. */
+  sayRemoved(connection: EngineConnection, still: () => boolean): Promise<boolean> {
+    return sayRemoved(connection, this.options.client, this.options.name(), still)
   }
 
   private readonly handoffs = new Map<NodeId, Promise<void>>()
