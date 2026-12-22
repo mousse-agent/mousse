@@ -63,8 +63,7 @@ function snapshot(
       order: 0,
       ...thread
     })),
-    status: extra.status ?? {},
-    chats: []
+    status: extra.status ?? {}
   }
 }
 
@@ -591,7 +590,6 @@ describe('threads A started, read on another computer C', () => {
       threads: { listAllThreads: () => threads },
       orchestrator: { getTurnSnapshot: () => ({}) },
       threadRuntimes: { getActivitySnapshot: () => ({}) },
-      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },
       // The reader may not see `hiddenBot` (its Devices leave it out).
       botReach: { hiddenFor: () => (botId: string) => botId === hiddenBot }
     } as never, undefined, options).snapshot()

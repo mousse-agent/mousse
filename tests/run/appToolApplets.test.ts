@@ -9,6 +9,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { appletFromFiles, appletTools, prepareAppletArgs } from '../../src/mms/run/mcp/appTools/applets'
 import { APPLET_SOURCE_LIMIT, validateAppletSubmission } from '../../src/shared/applets'
+import type { AppletPreviewRequest } from '../../src/shared/appletPreview'
+import type { WebPictures } from '../../src/mms/webPictures/WebPictures'
 import type { AppToolTurn, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { appTurn, refusalOf } from './appToolsFixture'
 
@@ -91,5 +93,51 @@ describe('applet creation vs revision validation', () => {
     const tool = appletTools().find((t) => t.name === 'publish_applet')!
     const failed = await tool.handler({ ...base, appletId: 'app-1' }, ctx(() => ({ queued: true })))
     expect(refusalOf(failed)?.code).toBe('invalid_arguments')
+  })
+})
+
+describe('a preview of an applet with pictures from the web', () => {
+  const HOUSE = 'https://pictures.example/house.png'
+  const GONE = 'https://pictures.example/gone.png'
+  /** Previews a draft with both pictures as `bot` (or a thread's agent): what was fetched, what was drawn with, the report. */
+  async function preview(bot?: { appTools: ReadonlySet<string> }, settingsOff?: string) {
+    const fetched: string[] = []
+    let drawn: AppletPreviewRequest | undefined
+    const tool = appletTools({
+      appletPreview: () => ({ preview: async (request) => { drawn = request; return { result: { frames: [], ms: 1 } } } }),
+      webPictures: () => ({ get: async (_scope: unknown, address: string) => {
+        fetched.push(address)
+        if (address === GONE) throw new Error('The site has no such picture.')
+        return { path: '/kept/house', size: 1, mimeType: 'image/png' }
+      } }) as unknown as WebPictures
+    }).find((t) => t.name === 'preview_applet')!
+    const out = await tool.handler({ schemaVersion: 1, title: 'T', description: 'D', html: `<img src="${HOUSE}"><img src="${GONE}">` }, {
+      caller: { threadId: 't1', runId: 'r1', provider: 'pi', accessLevel: 'manage' },
+      turn: { turnToken: 'tok', ...appTurn({ threadId: 't1', runId: 'r1', onPrepareApplet: validateAppletSubmission, settingsEnabled: (name) => name !== settingsOff, ...(bot ? { bot: bot as AppToolTurn['bot'] } : {}) }) },
+      toolCallId: 'c1',
+      signal: new AbortController().signal,
+      transport: 'mcp'
+    })
+    return { fetched, drawn: drawn?.pictures, report: out.text }
+  }
+
+  it.each([
+    ["a thread's agent", undefined],
+    ['a bot with the web', { appTools: new Set(['preview_applet', 'web_fetch']) }]
+  ])('is drawn with the ones that can be read for %s, and says which can’t', async (_who, bot) => {
+    const { fetched, drawn, report } = await preview(bot)
+    expect(fetched).toEqual([HOUSE, GONE])
+    expect(drawn).toEqual([{ address: HOUSE, path: '/kept/house', mimeType: 'image/png' }])
+    expect(report).toContain(`The site has no such picture. ${GONE}`)
+    expect(report).not.toContain(HOUSE)
+  })
+
+  it.each([
+    ['a bot without the web', { appTools: new Set(['preview_applet']) }, undefined],
+    ["a thread's agent with web_fetch off in Settings", undefined, 'web_fetch']
+  ])('fetches nothing for %s, since nobody has been shown the applet', async (_who, bot, off) => {
+    const { fetched, drawn, report } = await preview(bot, off)
+    expect([fetched, drawn]).toEqual([[], undefined])
+    expect(report).toContain(HOUSE)
   })
 })

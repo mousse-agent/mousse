@@ -25,8 +25,7 @@ describe('the snapshot an owner sends', () => {
       projects: { listProjects: () => [] },
       threads: { listAllThreads: () => threads },
       orchestrator: { getTurnSnapshot: () => ({}) },
-      threadRuntimes: { getActivitySnapshot: () => ({}) },
-      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
+      threadRuntimes: { getActivitySnapshot: () => ({}) }
     }) as never
   const row = (n: number, extra: Partial<Thread> = {}): Thread => ({
     id: `0b1c2d3e-0000-4000-8000-${String(n).padStart(12, '0')}`,
@@ -84,8 +83,7 @@ describe('the snapshot an owner sends', () => {
       threads: { listAllThreads: () => [shown, bot] },
       orchestrator: { getTurnSnapshot: () => ({}), getTurnState: () => ({}), getMessages: () => [], listQueue: () => [], isTurnActive: () => false, isActiveTurnRunning: () => false },
       threadRuntimes: { getActivitySnapshot: () => ({ [shown.id]: 'processing', [bot.id]: 'processing' }) },
-      questions: { listPendingForThread: () => [] },
-      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
+      questions: { listPendingForThread: () => [] }
     } as never
     for (const options of [{}, { private: true }]) {
       const snapshot = new MmsListsSource(fake, undefined, options).snapshot()
@@ -108,8 +106,7 @@ describe('the snapshot an owner sends', () => {
       threads: { listAllThreads: () => [shown, hidden, below], getThread: (id: string) => [shown, hidden, below].find((thread) => thread.id === id) },
       orchestrator: { getTurnSnapshot: () => ({}), getTurnState: () => ({}), getMessages: () => [], listQueue: () => [], isTurnActive: () => false, isActiveTurnRunning: () => false },
       threadRuntimes: { getActivitySnapshot: () => ({ [shown.id]: 'processing', [hidden.id]: 'processing', [below.id]: 'processing' }) },
-      questions: { listPendingForThread: () => [] },
-      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
+      questions: { listPendingForThread: () => [] }
     } as never
     // Another computer lists it and the subagent below it, with its lineage.
     const own = new MmsListsSource(fake, undefined, { private: true }).snapshot()
@@ -134,8 +131,7 @@ describe('the snapshot an owner sends', () => {
       threads: { listAllThreads: () => all, getThread: (id: string) => all.find((thread) => thread.id === id) },
       orchestrator: { getTurnSnapshot: () => ({}), getTurnState: () => ({}), getMessages: () => [], listQueue: () => [], isTurnActive: () => false, isActiveTurnRunning: () => false },
       threadRuntimes: { getActivitySnapshot: () => ({}) },
-      questions: { listPendingForThread: () => [] },
-      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
+      questions: { listPendingForThread: () => [] }
     } as never
     const own = new MmsListsSource(fake, undefined, { private: true }).snapshot().threads as Array<Record<string, unknown>>
     expect(own.map((thread) => thread.id)).toEqual([shown.id, launched.id, below.id])
@@ -176,8 +172,7 @@ describe('the snapshot an owner sends', () => {
       orchestrator,
       threadRuntimes: runtimes,
       questions: new EventEmitter(),
-      events,
-      platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
+      events
     } as never
     return { fake, threadEmitter, projectStore, events, timers }
   }

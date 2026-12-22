@@ -79,6 +79,11 @@
     "digest": "0e698fe2a6c79b61",
     "security": "04f7c680ffd36337"
   },
+  "applets.picture": {
+    "version": 1,
+    "digest": "1b98c31320134f8d",
+    "security": "04f7c680ffd36337"
+  },
   "applets.state.get": {
     "version": 1,
     "digest": "0e698fe2a6c79b61",

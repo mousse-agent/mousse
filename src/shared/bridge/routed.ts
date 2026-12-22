@@ -490,6 +490,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'applets.export': read('thread', ['threadId', 'appletId', 'revisionId', 'format', 'appearance'], KEYS, {
     required: ['appletId', 'revisionId', 'format']
   }),
+  // A picture from the web an applet of the thread shows, in pieces: only an address that applet's own source writes out
+  // as a picture (`appletWebPictures`), fetched and kept by the thread's computer as a reply's is.
+  'applets.picture': read('thread', ['threadId', 'appletId', 'revisionId', 'src', 'offset', 'length'], KEYS, {
+    required: ['appletId', 'revisionId', 'src']
+  }),
   // `/secform` on a thread this computer runs, filled in at a window of another of the user's computers: the values go
   // to this computer's secret store and stay here; the reply and the chips name the secrets only.
   'secrets.share': write('thread', ['threadId', 'fields', 'values', 'expiry', 'singleUse'], KEYS, { via: 'domain', required: ['fields', 'values', 'expiry'] }),
@@ -1256,6 +1261,7 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'thread.messages',
   'thread.messageImage',
   'thread.replyImage',
+  'applets.picture',
   'thread.handedFile',
   'files.read',
   'files.readAsset',
@@ -1657,12 +1663,12 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A meeting record and its transcript belong to the window on the computer that recorded them.'
   },
   {
-    prefixes: ['browser.', 'chatResources.', 'integrations.'],
+    prefixes: ['browser.', 'integrations.'],
     reason: 'They need the window of the computer that hosts them.'
   },
   {
-    prefixes: ['chats.', 'spaces.', 'bots.'],
-    reason: 'Shared chats, spaces and bots are their own Net features with their own routing.'
+    prefixes: ['bots.'],
+    reason: 'Bots are their own Net feature with their own routing.'
   },
   {
     methods: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send'],

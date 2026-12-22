@@ -147,7 +147,6 @@ export interface NetLinkCheck {
     | 'own_link'
     | 'other_list'
     | 'join_unfinished'
-    | 'space_host'
     | 'live_devices'
   /** For `start_over`, and for a refusal that comes from it. */
   startOver?: NetStartOverCheck
@@ -306,16 +305,12 @@ export interface NetStatus {
 export interface NetStartOverCheck {
   /** It was removed, no other device holds a pass in its list, or its own pass lapsed past renewal. */
   allowed?: 'removed' | 'alone' | 'lapsed'
-  /** It hosts a Space, or other devices still hold a pass in its list. */
-  refused?: 'space_host' | 'live_devices'
+  /** Other devices still hold a pass in its list. */
+  refused?: 'live_devices'
   /** It keeps the list; its key stays in the set-aside folder. */
   keeper: boolean
-  /** The Spaces it hosts, when that is why it is refused. */
-  hosted?: string[]
   /** The other devices that still hold a pass in its list. */
   live?: string[]
-  /** The Spaces it belongs to, to join again afterwards. */
-  spaces: string[]
 }
 /** Why a remote machine check stopped; the dialog shows `detail` and picks its remedy from this. */
 export type SshCheckProblem =

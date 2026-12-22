@@ -1,6 +1,8 @@
 # Mousse Net threat model
 
-This models the P0 contracts. Mitigations below are requirements for later implementations; a test ID names required coverage, not a passing test. [state-machines.md](state-machines.md) gives the normative guards, [protocol.md](protocol.md) freezes codecs, and [bot-runtime.md](bot-runtime.md) qualifies enforceable profiles. Frozen cases in `test-vectors/net/security/` are inputs/oracles for future tests. A parser/signature unit test does not prove executor containment or an end-to-end fix.
+> Spaces and the bots in them were removed from the desktop app. What this document says about them describes how they worked, not code that exists.
+
+This models the P0 contracts. Mitigations below are requirements for later implementations; a test ID names required coverage, not a passing test. [state-machines.md](state-machines.md) gives the normative guards, [protocol.md](protocol.md) freezes codecs, and bot-runtime.md qualifies enforceable profiles. Frozen cases in `test-vectors/net/security/` are inputs/oracles for future tests. A parser/signature unit test does not prove executor containment or an end-to-end fix.
 
 ## Assets and trust boundaries
 

@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { markWebContentsRole } from '../diagnostics/webContentsRoles'
 import type { AppletAppearance } from '../../shared/appletAppearance'
 import { appletFrameHeight } from '../../shared/appletRuntime'
+import { readAppletPictures, type AppletPicture } from '../../shared/appletPictures'
+import { webImageAddress } from '../../shared/replyImages'
 import { appletToRelease } from './slots'
 import { APPLET_EVENT_PREFIX, APPLET_APPLY_APPEARANCE, appletDocument, type AppletSource } from './document'
 
@@ -45,6 +47,11 @@ export interface AppletMount {
   source: AppletSource
   state?: unknown
   appearance?: AppletAppearance
+  /**
+   * The pictures from the web its source shows (`appletWebPictures`) and how to read one. All are read as the page
+   * starts, whatever the page does, so the web never learns from its requests what happened in the page.
+   */
+  pictures?: { addresses: readonly string[]; read(address: string): Promise<AppletPicture> }
 }
 export interface AppletRuntimeEvent {
   runtimeId: string
@@ -72,6 +79,8 @@ interface Runtime {
   /** False while the applet's card is out of sight; such an applet is not watched and may be released for a new one. */
   visible: boolean
   parkedAt?: number
+  /** Its pictures from the web, by address; each settles once read. */
+  pictures: ReadonlyMap<string, Promise<AppletPicture | undefined>>
 }
 
 /**
@@ -141,14 +150,7 @@ export class AppletRuntimeManager {
     )!
     this.isolatedSession(slot)
     const documentUrl = `${APPLET_DOCUMENT_PREFIX}${randomUUID()}`
-    this.documents.set(
-      documentUrl,
-      appletDocument(input.source, input.state, input.appearance, [
-        ...(this.scrollPositions
-          .get(JSON.stringify([input.threadId, input.revisionId]))
-          ?.values() ?? [])
-      ], { transparent: true })
-    )
+    this.documents.set(documentUrl, this.document(input))
     this.runtimes.set(input.runtimeId, {
       mount: input,
       guest: null,
@@ -161,9 +163,15 @@ export class AppletRuntimeManager {
       probing: false,
       wheels: 0,
       wheelEpoch: 0,
-      visible: true
+      visible: true,
+      pictures: input.pictures ? readAppletPictures(input.pictures.addresses, input.pictures.read) : new Map()
     })
     return documentUrl
+  }
+
+  private document(input: AppletMount): string {
+    const scroll = this.scrollPositions.get(JSON.stringify([input.threadId, input.revisionId]))
+    return appletDocument(input.source, input.state, input.appearance, [...(scroll?.values() ?? [])], { transparent: true, webPictures: Boolean(input.pictures?.addresses.length) })
   }
 
   /**
@@ -200,7 +208,10 @@ export class AppletRuntimeManager {
       disableDialogs: true,
       backgroundThrottling: true,
       transparent: true,
-      disablePopups: true
+      disablePopups: true,
+      // A `<link rel="dns-prefetch">` asks the web's name servers for any name the page makes up, past every check on
+      // requests: with it a page could spell out what is typed into it.
+      additionalArguments: ['--blink-settings=dnsPrefetchingEnabled=false']
     } as WebPreferences)
     return true
   }
@@ -264,9 +275,7 @@ export class AppletRuntimeManager {
     // Before the page exists the next document would carry it; the page reads its first appearance from the document.
     if (!runtime.guest) {
       if (!runtime.claimed)
-        this.documents.set(runtime.documentUrl, appletDocument(runtime.mount.source, runtime.mount.state, appearance, [
-          ...(this.scrollPositions.get(JSON.stringify([runtime.mount.threadId, runtime.mount.revisionId]))?.values() ?? [])
-        ], { transparent: true }))
+        this.documents.set(runtime.documentUrl, this.document(runtime.mount))
       return
     }
     const argument = JSON.stringify(appearance).replace(/</g, '\\u003c')
@@ -295,8 +304,9 @@ export class AppletRuntimeManager {
     clearInterval(this.watchdog)
     for (const id of [...this.runtimes.keys()]) this.unmount(id)
     for (const isolated of this.sessions.values()) {
-      isolated.protocol.unhandle('mousse-applet')
       isolated.webRequest.onBeforeRequest(denyRequests)
+      isolated.protocol.unhandle('mousse-applet')
+      isolated.protocol.unhandle('https')
       isolated.setPermissionRequestHandler(denyPermissionRequest)
       isolated.setPermissionCheckHandler(denyPermission)
       isolated.setDevicePermissionHandler(denyPermission)
@@ -325,13 +335,22 @@ export class AppletRuntimeManager {
     if (existing) return existing
     const ownsDocument = (url: string) =>
       [...this.runtimes.values()].some((runtime) => runtime.slot === slot && runtime.documentUrl === url)
+    const pictureOf = (url: string) =>
+      [...this.runtimes.values()].find((runtime) => runtime.slot === slot)?.pictures.get(webImageAddress(url) ?? '')
     const isolated = session.fromPartition(this.partition(slot), { cache: false })
     isolated.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
     isolated.setPermissionCheckHandler(() => false)
     isolated.setDevicePermissionHandler(() => false)
     isolated.webRequest.onBeforeRequest((details, callback) =>
-      callback({ cancel: !details.url.startsWith('data:') && !ownsDocument(details.url) })
+      callback({ cancel: !details.url.startsWith('data:') && !ownsDocument(details.url) && !(details.resourceType === 'image' && pictureOf(details.url)) })
     )
+    // This session never asks the web for anything: an address it lets through is answered here, with bytes already read.
+    isolated.protocol.handle('https', async (request) => {
+      const picture = await pictureOf(request.url)
+      return picture
+        ? new Response(new Uint8Array(picture.data), { headers: { 'Content-Type': picture.mimeType, 'Access-Control-Allow-Origin': '*' } })
+        : new Response('', { status: 404 })
+    })
     isolated.protocol.handle(
       'mousse-applet',
       (request) =>

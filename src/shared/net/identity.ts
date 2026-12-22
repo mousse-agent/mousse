@@ -109,34 +109,5 @@ export interface RoutesRecord {
   issuedAt: number
 }
 
-/** Owner-signed. Pins which host is the authority for a space and at which epoch. */
-export interface SpaceDescriptor {
-  v: 1
-  space: SpaceId
-  owner: UserId
-  hostNode: NodeId
-  hostTransportKey: Base64Url
-  /** Signed RoutesRecord of the host. */
-  routes: Signed
-  epoch: number
-  issuedAt: number
-}
-
 export type KeystoreState = 'unlocked' | 'locked' | 'missing'
 export type RosterState = 'ok' | 'conflict'
-
-/** Node-signed space admission authorization; bearer tokens never enter history. */
-export interface SpaceInviteAuthorization {
-  v: 1
-  invite: InviteId
-  space: SpaceId
-  epoch: number
-  issuer: { user: UserId; node: NodeId; delegation: Signed }
-  /** Meta position at which the issuer's role is proved. */
-  auth: { metaEpoch: number; metaSeq: number }
-  role: 'member' | 'admin'
-  issuedAt: number
-  expiresAt: number
-  uses: number
-  joiner?: UserId
-}
