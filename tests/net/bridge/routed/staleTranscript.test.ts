@@ -191,6 +191,42 @@ describe('the subagent list of a thread of another computer', () => {
   })
 })
 
+describe('what changed in the folder of a thread of another computer', () => {
+  const everything = ['folder', 'files', 'git', 'search']
+  const told = (f: ReturnType<typeof fake>) =>
+    f.events.filter((event) => event.type === 'files.changed').map((event) => event.data)
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is not read again by the window that opens it, only once its stream was lost, or replaced', async () => {
+    vi.useFakeTimers({ now: T0 })
+    const f = fake()
+    await f.focus()
+    f.deliver([message('m1', T0)], 1)
+    // The window has just read it all, and its computer says once itself that it watches the folder.
+    expect(told(f)).toEqual([])
+    f.attaches[0].error('internal')
+    await vi.advanceTimersByTimeAsync(2_000)
+    f.deliver([message('m1', T0)], 9)
+    expect(told(f)).toEqual([{ threadId: `${NODE}:t1`, changed: everything }])
+    // The link was lost for a moment: the same stream catches up again.
+    f.deliver([message('m1', T0)], 12)
+    expect(told(f)).toHaveLength(2)
+  })
+
+  it('is read again when the stream could not be opened at first: where the thread works could not be read either', async () => {
+    vi.useFakeTimers({ now: T0 })
+    const f = fake()
+    f.answers.push(new NetError('internal'))
+    await f.focus().catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(2_000)
+    f.deliver([message('m1', T0)], 1)
+    expect(told(f)).toEqual([{ threadId: `${NODE}:t1`, changed: everything }])
+  })
+})
+
 describe('the agents and tasks of a thread of another computer', () => {
   it('are never older in a snapshot than ones the stream brought while the owner answered', async () => {
     const f = fake()

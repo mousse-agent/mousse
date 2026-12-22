@@ -12,6 +12,11 @@
       "run": ["tests/windowsNoConsoleWindow.test.ts"]
     },
     {
+      "name": "the picture code runs bundled inside Electron",
+      "when": ["tests/fixtures/pictureInElectron.ts", "src/mms/pictures/pictureCodec.ts"],
+      "run": ["tests/pictureInElectron.test.ts"]
+    },
+    {
       "name": "cli, main, preload and build inputs reach every spawned process",
       "when": ["src/cli/**", "src/main/**", "src/preload/**", "scripts/build*", "scripts/after-pack*", "scripts/prepare-package*", "scripts/ensure-*", "scripts/cached-build*", "scripts/start.mjs", "electron-builder*.yml", "build/**", "resources/**"],
       "projects": ["process", "heavy"]

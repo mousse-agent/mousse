@@ -50,7 +50,6 @@ function bridge(getStatus: () => Promise<unknown>, extra: Record<string, unknown
       getActiveProjectPath: async () => null
     },
     workspace: { getStatus },
-    git: { onHeadsChanged: () => () => undefined },
     fs: { listDir, listDrives: async () => ({ home: '/home/me', drives: [] }) },
     pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, outputSince: async () => ({ sequence: 0, gap: false, chunks: [] }), kill: async () => undefined, detach: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined },
     ...extra

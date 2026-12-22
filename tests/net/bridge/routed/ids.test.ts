@@ -167,7 +167,8 @@ describe('the walker', () => {
     t.owner.orchestrator.emit('turn-started', { threadId: parent.id })
     t.owner.orchestrator.emit('turn-completed', { threadId: parent.id })
     t.owner.threads.updateThreadMeta(child.id, { name: 'Child renamed' })
-    await vi.waitFor(() => expect(t.events.length - from).toBeGreaterThanOrEqual(4), { timeout: 10_000 })
+    const raised = ['thread.message', 'queue.updated', 'turn.started', 'turn.completed']
+    await vi.waitFor(() => expect(t.events.slice(from).map((event) => event.type)).toEqual(expect.arrayContaining(raised)), { timeout: 10_000 })
     // A subagent's note and a question, as the owner's stream sends them.
     const attached = (t.router.attached as unknown as { apply(a: unknown, type: string, data: unknown, note: boolean): void; threads: Map<string, unknown> })
     const attachment = [...attached.threads.values()][0]

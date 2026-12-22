@@ -1,6 +1,6 @@
 // The one place the Changes tab reaches the daemon's selection, undo and revert methods (`git.changes`,
-// `git.include`, `git.undoLastCommit`, `git.revert`, `git.restoreReverted`, `git.revertedList` and the
-// `git.selectionChanged` event; see docs/plans/changes-tab.md). Like the other Git calls they name their folder by
+// `git.include`, `git.undoLastCommit`, `git.revert`, `git.restoreReverted` and `git.revertedList`; see
+// docs/plans/changes-tab.md). Like the other Git calls they name their folder by
 // `GitScope`; the main process turns it into the daemon's `{ threadId? | projectId? }`. The app refuses a local
 // service without these methods (`GUI_REQUIRED_METHODS`); an older computer over Bridge answers with an error code.
 import type {
@@ -32,12 +32,6 @@ export type CommitSelectionField = GitCommitSelection
 /** Which hunks or lines of a file; neither means the whole file. */
 export type FileChoice = Pick<GitIncludeRequest, 'hunks' | 'lines'>
 
-/** Who `git.selectionChanged` is about: a thread's worktree (`threadId` alone) or a project's folder (`projectId`). */
-export interface SelectionChangedEvent {
-  threadId?: string
-  projectId?: string
-}
-
 export const changesApi = {
   /** HEAD → working tree as hunks, and what the next commit takes; `paths` re-reads just those. */
   changes: (scope: GitScope, paths?: string[]): Promise<ChangesResult> => window.mousse.git.changes(scope, paths ? { paths } : undefined),
@@ -51,17 +45,7 @@ export const changesApi = {
   revert: (scope: GitScope, file: Pick<ChangedFile, 'path' | 'version'>, choice: FileChoice = {}): Promise<RevertResult> =>
     window.mousse.git.revert(scope, { path: file.path, version: file.version, ...choice } satisfies GitRevertRequest),
   restoreReverted: (scope: GitScope, revertId: string): Promise<RestoreResult> => window.mousse.git.restoreReverted(scope, revertId),
-  revertedList: (scope: GitScope): Promise<RevertedEntry[]> => window.mousse.git.revertedList(scope),
-  onSelectionChanged: (cb: (event: SelectionChangedEvent) => void): (() => void) => window.mousse.git.onSelectionChanged(cb)
-}
-
-/**
- * Whether a `git.selectionChanged` event is about the folder the tab shows. A thread's worktree is named by its
- * thread alone; a project folder by its project (a thread working there may be named too).
- */
-export function selectionEventMatches(scope: GitScope, event: SelectionChangedEvent): boolean {
-  if (scope.workspaceThreadId) return event.threadId === scope.workspaceThreadId && !event.projectId
-  return scope.projectId !== null && event.projectId === scope.projectId
+  revertedList: (scope: GitScope): Promise<RevertedEntry[]> => window.mousse.git.revertedList(scope)
 }
 
 /** The `selection` a commit or a suggestion sends: exactly the chosen hunks, or everything. */

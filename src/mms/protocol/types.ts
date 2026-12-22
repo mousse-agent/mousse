@@ -561,6 +561,7 @@ export const PROTOCOL_METHODS = [
   'files.drives',
   'files.readAsset',
   'files.search',
+  'files.follow',
   'files.grep',
   'git.status',
   'git.heads',
@@ -669,8 +670,7 @@ export type ProtocolEventType =
   | 'threads.row'
   | 'threads.touched'
   | 'pullRequests.updated'
-  | 'git.selectionChanged'
-  | 'git.headsChanged'
+  | 'files.changed'
   | 'thread.title-generation-failed'
   | 'subagents.updated'
   | 'thread.backgroundWork'

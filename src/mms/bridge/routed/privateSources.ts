@@ -104,9 +104,10 @@ export class PrivateSources {
   onThread(
     key: string,
     listener: (event: ThreadSourceEvent) => void,
-    onError?: (error: unknown) => void
+    onError?: (error: unknown) => void,
+    isRead?: () => boolean
   ): () => void {
-    return this.sourceFor(key).watch(listener, onError)
+    return this.sourceFor(key).watch(listener, onError, isRead)
   }
 
   private boundaryOf(key: string): SnapshotBoundary {
@@ -128,7 +129,8 @@ export class PrivateSources {
     snapshot(): unknown
     watch(
       listener: (event: ThreadSourceEvent) => void,
-      onError?: (error: unknown) => void
+      onError?: (error: unknown) => void,
+      isRead?: () => boolean
     ): () => void
   } {
     const spec = parsePrivateKey(key)
@@ -142,7 +144,7 @@ export class PrivateSources {
         })
         return {
           snapshot: () => source.snapshot(spec.subject),
-          watch: (listener, onError) => source.onThread(spec.subject, listener, onError)
+          watch: (listener, onError, isRead) => source.onThread(spec.subject, listener, onError, isRead)
         }
       }
       case 'lists': {
