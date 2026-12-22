@@ -143,12 +143,10 @@ export interface NewBotDraft {
   sandbox: NewBotSandbox
   /** The step New bot shows, so closing and reopening returns to it. */
   step: NewBotStep
-  /** The owner typed or picked something: a click beside the dialog no longer closes it. */
-  touched: boolean
 }
 /** New bot's steps: the look, what it does (name and sentence), where it runs, its sandbox, and (with other devices) which reach it. */
 export type NewBotStep = 'look' | 'about' | 'runsOn' | 'sandbox' | 'devices'
-const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look', touched: false }
+const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look' }
 
 /**
  * The step that can fix a refused create: a model no longer offered is Runs on's, a name or sentence the service
@@ -377,7 +375,7 @@ interface BotsState {
   openNewBot(): void
   /** Closes New bot; what was put in stays for the next time it opens. */
   closeNewBot(): void
-  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'touched' | 'step'>>): void
+  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'step'>>): void
   /**
    * New bot's rows once Runs on's choices come: the draft's rows, else `last` (the owner's last bot's picks), each kept
    * only while `offered` (a pick no longer offered is empty again). Seeding is not putting anything in.
@@ -1692,7 +1690,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     closeNewBot() { set({ newBotOpen: false, error: null }) },
 
-    setNewBotDraft(change) { set((state) => ({ newBotDraft: { ...state.newBotDraft, ...change, touched: true } })) },
+    setNewBotDraft(change) { set((state) => ({ newBotDraft: { ...state.newBotDraft, ...change } })) },
 
     seedNewBotRows(last, offered) {
       set((state) => {

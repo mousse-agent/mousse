@@ -7,7 +7,7 @@ import { ChangelogList } from './ChangelogList'
 /**
  * Once, on the first launch after an update: what changed in every version since the one last used here, up to 8
  * highlights per version, and "See all changes" for the full list in Settings. Closing it
- * (Escape, the close button or a click outside) remembers this version, so it never shows again for it. With nothing
+ * (Escape or the close button) remembers this version, so it never shows again for it. With nothing
  * to list it is remembered at once, without showing.
  */
 export function WhatsNewModal({ changelog = BUNDLED_CHANGELOG }: { changelog?: readonly ChangelogRelease[] }) {

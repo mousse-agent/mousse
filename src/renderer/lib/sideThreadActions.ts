@@ -66,12 +66,17 @@ export async function openSubagentThread(
     const current = useAppStore.getState()
     if (current.activeThreadId !== parentId || current.profileId !== app.profileId ||
         (current.sidebarMode === 'chats' && !botThreadShownNow())) return
-    useSideThreadStore.getState().openSubagent(parentId, childThreadId)
-    closeNativeInPanel(parentId)
-    useAppStore.setState({ mainView: 'subagent', mainAreaOpen: true })
+    showSubagentBeside(parentId, childThreadId)
     return
   }
   await fallback(childThreadId)
+}
+
+/** Shows a subagent's thread in the side panel beside its parent, whatever the panel setting and the window's width. */
+export function showSubagentBeside(parentThreadId: string, childThreadId: string): void {
+  useSideThreadStore.getState().openSubagent(parentThreadId, childThreadId)
+  closeNativeInPanel(parentThreadId)
+  useAppStore.setState({ mainView: 'subagent', mainAreaOpen: true })
 }
 
 /** Closes the native subagent open beside `parentThreadId`, if one is: one subagent shows beside a thread at a time. */
@@ -91,12 +96,17 @@ export async function openNativeSubagent(view: Omit<NativeSubagentView, 'panel'>
   if (app.activeThreadId === view.threadId && panelAvailable && shouldOpenSubagentInSidePanel(event)) {
     if (app.mainView !== 'subagent' && !await confirmNavigation()) return
     if (useAppStore.getState().activeThreadId !== view.threadId) return
-    useSideThreadStore.getState().closeSubagent(view.threadId)
-    useNativeSubagentViewStore.getState().show({ ...view, panel: true })
-    useAppStore.setState({ mainView: 'subagent', mainAreaOpen: true })
+    showNativeSubagentBeside(view)
     return
   }
   useNativeSubagentViewStore.getState().show(view)
+}
+
+/** `showSubagentBeside` for a native subagent. */
+export function showNativeSubagentBeside(view: Omit<NativeSubagentView, 'panel'>): void {
+  useSideThreadStore.getState().closeSubagent(view.threadId)
+  useNativeSubagentViewStore.getState().show({ ...view, panel: true })
+  useAppStore.setState({ mainView: 'subagent', mainAreaOpen: true })
 }
 
 /** Moves the native subagent open beside its thread to a page over that chat ("Open in main view"). */
