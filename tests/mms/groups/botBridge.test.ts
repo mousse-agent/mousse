@@ -162,7 +162,7 @@ describe('GroupBotBridge', () => {
     // A reply kept as pending but never committed.
     store.save(binding, {
       ...store.load(binding),
-      pending: [{ opId: 'group-reply-x', channelId, text: 'kept', dispatched: false }]
+      pending: [{ opId: 'group-reply-x', channelId, text: 'kept', mousseBotId: 'mousse-bot-1', dispatched: false }]
     })
     await bridge.poll(binding)
     expect(fake.calls('groups.bots.reply')).toContainEqual({ groupId, botId, opId: 'group-reply-x', channelId, text: 'kept' })
@@ -192,12 +192,12 @@ describe('GroupBotBridge review fixes', () => {
     const store = memoryBridgeStore()
     const bridge = new GroupBotBridge(fake.groups, turns(), store)
     await bridge.poll(binding)
-    store.save(binding, { ...store.load(binding), pending: [{ opId: 'group-reply-p', channelId, text: 'later', dispatched: false }] })
+    store.save(binding, { ...store.load(binding), pending: [{ opId: 'group-reply-p', channelId, text: 'later', mousseBotId: 'mousse-bot-1', dispatched: false }] })
     fake.call.mockImplementationOnce(async () => {
       throw Object.assign(new Error('pass'), { code: 'pass_required' })
     })
     await bridge.poll(binding)
-    expect(store.load(binding).pending).toEqual([{ opId: 'group-reply-p', channelId, text: 'later', dispatched: false }])
+    expect(store.load(binding).pending).toEqual([{ opId: 'group-reply-p', channelId, text: 'later', mousseBotId: 'mousse-bot-1', dispatched: false }])
     await bridge.poll(binding)
     expect(fake.calls('groups.bots.reply')).toContainEqual({ groupId, botId, opId: 'group-reply-p', channelId, text: 'later' })
     expect(fake.calls('groups.bots.reply.status')).toEqual([])
