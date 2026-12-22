@@ -6,11 +6,12 @@ import type {
   CancelCreation,
   CreationResult,
   GroupCreateRequest,
+  GroupSummary,
   HostedSyncResult
 } from '../../../shared/groups'
 import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
-import { groupProfileHasIssuers, provisionHostedProfile } from '../pipe'
+import { groupProfileHasIssuers, groupProfileProvisioned, provisionHostedProfile } from '../pipe'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
 import {
   SpacesTransportError,
@@ -76,7 +77,7 @@ export async function readIssuers(transport: Pick<SpacesTransport, 'post'>): Pro
 }
 
 /** What the broker needs from the chat Group client. */
-export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setDiscoveredFilter'>
+export type ManagedChild = Pick<GroupService, 'managed' | 'listed' | 'setPassBroker' | 'setListFilter' | 'setGate' | 'retire' | 'stale'>
 
 /** One hosted creation. Only public values: the device key stays in the child. */
 type Reservation = { devicePublicKey: string; spaceId: string }
@@ -89,7 +90,8 @@ type Creation = { name: string; displayName: string } & (
 )
 /**
  * `issuerGeneration`: the newest the child acknowledged. `reportedGeneration`: the newest Plus reported.
- * `enrollment`: Plus has let new devices join this account's Groups, now or before.
+ * `enrollment`: Plus has let new devices join this account's Groups, now or before. `joined`: Spaces the client listed
+ * as this device's own. `clearing`: the last account left, and the client still has to drop its Groups.
  */
 type Journal = {
   v: 1
@@ -97,6 +99,8 @@ type Journal = {
   issuerGeneration?: number
   reportedGeneration?: number
   enrollment?: boolean
+  joined?: string[]
+  clearing?: true
 }
 
 const HEX = /^[0-9a-f]+$/u
@@ -162,6 +166,8 @@ const DISCOVERY_MAX_PAGES = 32
 const SYNC_RETRY_BASE_MS = 30_000
 const SYNC_RETRY_MAX_MS = 600_000
 const SYNC_DEBOUNCE_MS = 10_000
+/** The client does not ask a node again for a minute after it refused this device. */
+const REFUSAL_PASSED_MS = 65_000
 const FIXED_LOG_CODE = /^[a-z0-9_]{1,40}$/u
 const logCode = (value: unknown) =>
   typeof value === 'string' && FIXED_LOG_CODE.test(value) ? value : 'unknown'
@@ -188,7 +194,8 @@ export class ManagedHosted {
     private readonly issuers?: () => Promise<PlusIssuers>
   ) {
     child.setPassBroker((events) => this.supplyAll(events))
-    child.setDiscoveredFilter(() => this.enrollmentSeen())
+    child.setListFilter((groups) => this.offered(groups))
+    child.setGate(() => this.settle())
   }
 
   /** On only when the helper serves `plus.spaces`, and the child has the managed operations. */
@@ -234,38 +241,94 @@ export class ManagedHosted {
     return (!!this.home && groupProfileHasIssuers(this.home)) || acked !== undefined
   }
 
+  /** The Space of each Group the client asked an open pass for, by the Group id it lists. */
+  private readonly spaces = new Map<string, string>()
+  private recheck?: NodeJS.Timeout
+
   /**
-   * Whether Plus has ever let new devices join this account's Groups. Until then, a Group the client lists as
-   * discovered is one the node refuses (its key was saved by a build that listed Groups without asking), so it is
-   * hidden, never erased: that key joins once enrollment is on. Later this device may have joined it, and the client
-   * lists a joined Group the same way while the node refuses it for a moment, so it stays listed even if enrollment
-   * is turned off again.
+   * What the window lists. The client lists a Group as discovered when this device has not joined it, and also while
+   * the node refuses a joined one for a moment. Until Plus has let devices enroll, an unjoined one can only be refused
+   * (its key was saved by a build that listed Groups without asking), so it is hidden, never erased: that key joins
+   * once enrollment is on. One this device is known to have joined stays. A build before this one kept no such note,
+   * so the first time something is hidden, the list is read once more after the client's refusal has passed.
    */
-  private enrollmentSeen(): boolean {
+  private offered(groups: GroupSummary[]): GroupSummary[] {
     try {
-      return this.load().enrollment === true
+      for (const group of groups) {
+        const space = group.discovered ? undefined : this.spaces.get(group.groupId)
+        if (space && !this.load().joined?.includes(space))
+          this.write({ ...this.load(), joined: [...(this.load().joined ?? []), space] })
+      }
     } catch {
-      return false
+      /* noted at a later list */
     }
+    let journal: Journal | undefined
+    try {
+      journal = this.load()
+    } catch {
+      /* nothing is known: only joined Groups */
+    }
+    const shown = groups.filter(
+      (group) => !group.discovered || journal?.enrollment || journal?.joined?.includes(group.spaceId ?? '')
+    )
+    if (shown.length < groups.length && !this.recheck && !this.disposed) {
+      this.recheck = setTimeout(() => this.child.stale(), REFUSAL_PASSED_MS)
+      this.recheck.unref?.()
+    }
+    return shown
   }
 
-  private noteEnrollment(seen: boolean) {
-    const journal = this.load()
-    if ((journal.enrollment ?? false) === seen) return
-    const next: Journal = { ...journal, enrollment: seen }
+  private write(next: Journal) {
     mkdirSync(dirname(this.path), { recursive: true })
     atomicWriteFileSync(this.path, JSON.stringify(next))
     this.journal = next
   }
 
-  /** Ends what belonged to the account that left: its enrollment answer first, since the client can refuse to clear. */
-  private async leaveAccount(): Promise<void> {
+  /** The last account's Groups are still in the client. Also in memory, for a journal that cannot be written. */
+  private clearing?: boolean
+  private clearRun?: Promise<void>
+
+  /** Nothing of the account that left is read again: every Group request waits for the clear, and fails with it. */
+  private leaveAccount(): Promise<void> {
+    // Without a chat profile the client holds no Groups.
+    if (this.home && !groupProfileProvisioned(this.home)) return Promise.resolve()
+    this.clearing = true
+    this.spaces.clear()
     try {
-      this.noteEnrollment(false)
+      const { enrollment: _enrollment, joined: _joined, ...kept } = this.load()
+      this.write({ ...kept, clearing: true })
     } catch {
-      /* the client's own rows are still cleared */
+      /* `clearing` holds in this process */
     }
-    await this.clear().catch(() => undefined)
+    return this.runClear(this.child.retire())
+  }
+
+  /** Settles once no earlier account's Groups are left, trying a clear that failed again. */
+  private settle(): Promise<void> {
+    if (this.clearRun) return this.clearRun
+    try {
+      this.clearing ??= this.load().clearing === true
+    } catch {
+      return Promise.resolve()
+    }
+    return this.clearing ? this.runClear() : Promise.resolve()
+  }
+
+  private runClear(retired?: Promise<void>): Promise<void> {
+    const run = (async () => {
+      await retired
+      await this.clear()
+      const { clearing: _clearing, ...rest } = this.load()
+      // Not done until it is saved: a restart would clear again, and take the next account's Groups.
+      this.write(rest)
+      this.clearing = false
+    })()
+    this.clearRun = run
+    const ended = () => {
+      if (this.clearRun === run) this.clearRun = undefined
+    }
+    run.then(ended, ended)
+    return run
   }
 
   /** Saves the newest issuer generation Plus has reported, before any push of it. */
@@ -293,6 +356,7 @@ export class ManagedHosted {
     this.timer = undefined
     clearTimeout(this.syncTimer)
     this.syncTimer = undefined
+    clearTimeout(this.recheck)
   }
 
   /**
@@ -449,11 +513,11 @@ export class ManagedHosted {
     const prevAccount = this.lastAccount
     this.lastAccount = linked ? account : undefined
     if (!linked) {
-      await this.leaveAccount()
+      await this.leaveAccount().catch(() => undefined)
       return
     }
     if (prevAccount && account && prevAccount !== account) {
-      await this.leaveAccount()
+      await this.leaveAccount().catch(() => undefined)
       if (this.disposed || this.currentGen() !== gen) return
     }
     await this.sync().catch(() => undefined)
@@ -499,6 +563,12 @@ export class ManagedHosted {
     })
     if (this.disposed || this.currentGen() !== gen) return stale()
     if (!this.transport.linked()) return failed(false)
+    try {
+      await this.settle()
+    } catch {
+      if (this.disposed || this.currentGen() !== gen) return stale()
+      return failed(true)
+    }
     const available = await this.availability().catch((): HostedAvailability => 'hosted_unsupported')
     if (this.disposed || this.currentGen() !== gen) return stale()
     if (available === 'hosted_not_ready') return failed(true)
@@ -550,7 +620,7 @@ export class ManagedHosted {
           break
         }
         try {
-          this.noteEnrollment(true)
+          if (!this.load().enrollment) this.write({ ...this.load(), enrollment: true })
         } catch {
           return failed(true)
         }
@@ -644,6 +714,7 @@ export class ManagedHosted {
 
   private async supply(event: PassNeeded): Promise<void> {
     const gen = this.currentGen()
+    if (event.purpose === 'open' && event.groupId && event.spaceId) this.spaces.set(event.groupId, event.spaceId)
     if (event.purpose === 'bot') {
       const { spaceId, botKeyHash, botPublicKey } = event
       if (!spaceId || !botKeyHash || !botPublicKey) throw new SpacesTransportError('invalid')

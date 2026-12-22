@@ -2,6 +2,7 @@ import {
   GROUP_SEND_MENTIONS,
   GROUP_WATCH,
   type GroupCalls,
+  type GroupSummary,
   type GroupCapability,
   type GroupMethod,
   type GroupWatchEvent,
@@ -491,10 +492,33 @@ export class GroupService {
     this.broker = broker
   }
 
-  private offersDiscovered: () => boolean = () => true
-  /** Whether `groups.list` shows the hosted Groups the client lists as discovered (not joined, or refused). */
-  setDiscoveredFilter(offers: () => boolean) {
-    this.offersDiscovered = offers
+  private listFilter?: (groups: GroupSummary[]) => GroupSummary[]
+  /** Which Groups of a list page this service answers with. */
+  setListFilter(filter: (groups: GroupSummary[]) => GroupSummary[]) {
+    this.listFilter = filter
+  }
+
+  private gate?: () => Promise<void>
+  /** Runs before every request but the clear itself. While it fails, no Group is read, watched or changed. */
+  setGate(gate: () => Promise<void>) {
+    this.gate = gate
+  }
+
+  private async pass() {
+    try {
+      await this.gate?.()
+    } catch {
+      throw failure()
+    }
+  }
+
+  /**
+   * Ends the client process when it still works for someone: its unanswered requests fail and its watches end, so
+   * nothing asked before this is answered after it. The next request starts a new one.
+   */
+  async retire(): Promise<void> {
+    this.discoveredIds.clear()
+    if (this.active || this.watches.size) await this.session?.close()
   }
 
   /**
@@ -552,6 +576,8 @@ export class GroupService {
   ): Promise<GroupCalls[M][1]> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validInput(method, params)) throw failure('invalid_params')
+    await this.pass()
+    if (this.disposed || signal?.aborted) throw failure()
     if (this.active >= 8) {
       console.warn('[groups] client busy', { op: method, active: this.active })
       throw failure('busy')
@@ -573,8 +599,8 @@ export class GroupService {
       const result = await this.passing(session, method, input, requireChat, valid)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       if (method === 'groups.list' && result && typeof result === 'object' && 'groups' in result) {
-        const page = result as { groups: { groupId: string; discovered?: true }[] }
-        if (!this.offersDiscovered()) page.groups = page.groups.filter((group) => !group.discovered)
+        const page = result as { groups: GroupSummary[] }
+        if (this.listFilter) page.groups = this.listFilter(page.groups)
         const groups = page.groups
         for (const group of groups) {
           if (group.discovered) this.discoveredIds.add(group.groupId)
@@ -603,6 +629,7 @@ export class GroupService {
   ): Promise<GroupWatchReply> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validWatchInput(input)) throw failure('invalid_params')
+    await this.pass()
     if (!(await this.capabilities()).includes(GROUP_WATCH)) throw failure('unsupported')
     if (signal?.aborted) throw failure()
     const session = this.connect()
@@ -946,7 +973,11 @@ export class GroupService {
     if (this.disposed) throw failure()
     // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
     // so gating it behind `this.active >= 8` would starve the call waiting on it.
-    const internal = op === 'groups.pass.supply' || op === 'groups.issuers.set'
+    // The clear of an account that left must not wait for a free slot either.
+    const clear = op === 'groups.hosted.clear'
+    const internal = clear || op === 'groups.pass.supply' || op === 'groups.issuers.set'
+    if (!clear) await this.pass()
+    if (this.disposed) throw failure()
     if (!internal && this.active >= 8) {
       console.warn('[groups] client busy', { op, active: this.active })
       throw failure('busy')
@@ -961,11 +992,10 @@ export class GroupService {
         const { result } = await session.call(op, input, false, valid).catch((error: unknown) => {
           throw error instanceof DomainRpcError ? failure(error.code) : failure()
         })
+        if (clear) this.discoveredIds.clear()
         return result
       }
-      const result = await this.passing(session, op, input, false, valid)
-      if (op === 'groups.hosted.clear') this.discoveredIds.clear()
-      return result
+      return await this.passing(session, op, input, false, valid)
     } finally {
       if (!internal) this.active--
     }
