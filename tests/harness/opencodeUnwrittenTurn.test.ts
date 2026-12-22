@@ -137,6 +137,22 @@ it.each(['the turn is stopped', 'Mousse stops'] as const)('asks their own server
   if (how === 'Mousse stops') expect(up).toBe(0)
 })
 
+it('asks nothing of their server when they changed accounts while it started, and keeps the turn on its own', async () => {
+  sign(signIn(1, Date.now() + 30_000))
+  let servers = 0
+  hold = () => {
+    if (++servers !== 2) return undefined
+    const db = new DatabaseSync(database)
+    db.prepare("INSERT INTO credential VALUES ('other', 'anthropic', ?, 1, 2, 2)").run(JSON.stringify(signIn(9)))
+    db.prepare("UPDATE credential SET active = 0 WHERE id = 'theirs'").run()
+    db.close()
+    return undefined
+  }
+  expect((await turn()).text).toBe('ok')
+  expect(fake.calls.some((call) => call.path.endsWith('/generate'))).toBe(false)
+  expect(fake.calls.filter((call) => call.method === 'POST' && call.path === '/api/credential').map((call) => (call.body!.value as { access: string }).access)).toEqual(['access-1'])
+})
+
 it('is an error, not an empty answer, when its server is stopped while the bot answers', async () => {
   fake.onPrompt = () => void runtime.stop()
   await expect(turn()).rejects.toThrow('stopped while the bot answered')

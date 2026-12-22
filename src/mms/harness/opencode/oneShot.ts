@@ -208,7 +208,7 @@ export interface HandedSignIn {
  * always is (`renew`), and read again. It stays the account it began with. The user's OpenCode renews only the account it
  * uses now: once the user has changed to another, the turn goes on with what it has while the provider lets it.
  */
-export async function handSignIn(client: OpencodeClient, database: string | undefined, integrationID: string, renew: () => Promise<void>, signal?: AbortSignal, before?: HandedSignIn): Promise<HandedSignIn | undefined> {
+export async function handSignIn(client: OpencodeClient, database: string | undefined, integrationID: string, renew: (row: string) => Promise<void>, signal?: AbortSignal, before?: HandedSignIn): Promise<HandedSignIn | undefined> {
   let stored = await readOpencodeSignIn(database, integrationID, before?.row)
   if (!stored) return before
   if (stored.kind === 'key') {
@@ -219,8 +219,7 @@ export async function handSignIn(client: OpencodeClient, database: string | unde
   // With some room, as the timer for a newer one ends right at the time.
   if ((ends(stored.value) ?? Infinity) <= Date.now() + RENEW_AHEAD_MS + 5_000) {
     const { id } = stored
-    const inUse = await readOpencodeSignIn(database, integrationID)
-    if (inUse?.kind === 'oauth' && inUse.id === id) await renew()
+    await renew(id)
     const now = await readOpencodeSignIn(database, integrationID, id)
     if (now?.kind === 'oauth') stored = now
   }
@@ -231,6 +230,12 @@ export async function handSignIn(client: OpencodeClient, database: string | unde
   // The new one is there first, so the server is never without. The old one left behind would only be unused.
   if (before?.copy) await client.request('DELETE', `/api/credential/${encodeURIComponent(before.copy)}`, signal ? { signal } : {}).catch(() => undefined)
   return { row: stored.id, copy, ...(until === undefined ? {} : { until: until - RENEW_AHEAD_MS }) }
+}
+
+/** Whether `row` is the account the user's OpenCode uses now: a request to it would renew that one. */
+export async function usesSignIn(database: string | undefined, integrationID: string, row: string): Promise<boolean> {
+  const now = await readOpencodeSignIn(database, integrationID)
+  return now?.kind === 'oauth' && now.id === row
 }
 
 /** Has the user's own OpenCode renew its sign-in for a model when that is due: a request with a few words of Mousse's and no tools. */

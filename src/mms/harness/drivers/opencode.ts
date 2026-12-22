@@ -20,7 +20,7 @@ import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
 import type { AcpChatInput } from '../acp/session'
 import type { OpencodeClient } from '../opencode/client'
-import { OPENCODE_MEMORY_ENV, askForRenewal, handSignIn, opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type HandedSignIn, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
+import { OPENCODE_MEMORY_ENV, askForRenewal, usesSignIn, handSignIn, opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type HandedSignIn, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
 
 /**
  * OpenCode on its own server API (`opencode serve`, `../opencode/`). It runs an executable the user sets, else the copy
@@ -457,7 +457,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     const provider = input.model.split('/')[0]!
     let newer: ReturnType<typeof setTimeout> | undefined
     const hand = async (client: OpencodeClient, before?: HandedSignIn): Promise<void> => {
-      const handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), provider, () => renewed(input.model, signal), signal, before)
+      const handed = await handSignIn(client, theirDatabase(), provider, (row) => renewed(input.model, row, signal), signal, before)
       // One that could not be renewed is not asked for again and again: the turn goes on while the provider lets it.
       if (handed?.until === undefined || handed.until <= Date.now() || signal.aborted) return
       // A long turn gets a newer one before this one ends.
@@ -488,29 +488,32 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   }
 
   /**
-   * The user's own OpenCode renewing its sign-in to a provider now, by provider. Turns that need it wait for the same one;
+   * The user's own OpenCode renewing a sign-in now, by the sign-in's row. Turns that need it wait for the same one;
    * once none waits any more, or the servers end, it is given up.
    */
   const renewing = new Map<string, { done: Promise<void>; waiting: number; stop: AbortController }>()
-  const renewed = async (model: string, signal: AbortSignal): Promise<void> => {
+  const theirDatabase = () => opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) })
+  const renewed = async (model: string, row: string, signal: AbortSignal): Promise<void> => {
     signal.throwIfAborted()
     const provider = model.split('/')[0]!
-    let renewal = renewing.get(provider)
+    let renewal = renewing.get(row)
     if (!renewal) {
       const stop = new AbortController()
       const work = async (): Promise<void> => {
         const until = AbortSignal.any([stop.signal, AbortSignal.timeout(RENEWAL_WAIT_MS)])
         const release = server.hold()
         try {
-          await askForRenewal(await started(until), model, standaloneWorkspace('sign-in'), until)
+          const client = await started(until)
+          // Read once the server is there: the user may have changed accounts, and it renews the one it uses.
+          if (await usesSignIn(theirDatabase(), provider, row)) await askForRenewal(client, model, standaloneWorkspace('sign-in'), until)
         } catch (error) {
           if (!stop.signal.aborted) console.warn(`[opencode] ${label} was asked to renew its sign-in to ${provider}, and the request failed.`, { instanceId: context.instanceId, error: error instanceof Error ? error.message : String(error) })
         } finally {
           release()
         }
       }
-      const made = { done: work().finally(() => { if (renewing.get(provider) === made) renewing.delete(provider) }), waiting: 0, stop }
-      renewing.set(provider, made)
+      const made = { done: work().finally(() => { if (renewing.get(row) === made) renewing.delete(row) }), waiting: 0, stop }
+      renewing.set(row, made)
       renewal = made
     }
     renewal.waiting += 1
@@ -520,7 +523,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
       renewal.waiting -= 1
       if (!renewal.waiting) {
         renewal.stop.abort(new Error('Nobody waits for it any more.'))
-        if (renewing.get(provider) === renewal) renewing.delete(provider)
+        if (renewing.get(row) === renewal) renewing.delete(row)
       }
     }
   }
