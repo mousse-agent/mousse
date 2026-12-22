@@ -1,72 +1,100 @@
 // @vitest-environment jsdom
+/**
+ * A click outside a modal never closes it, in every modal that draws its own dimmed layer: what was typed stays, and
+ * so does the keyboard focus, so Escape still closes it. The close button closes it too.
+ */
 import { act, createElement, useState, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Project } from '../../src/shared/types'
+import { ImageLightbox } from '../../src/renderer/chat/components/agent-elements/image-lightbox'
+import { CommandPalette } from '../../src/renderer/components/CommandPalette'
+import { NewProjectDialog } from '../../src/renderer/components/NewProjectDialog'
+import { NewThreadPicker } from '../../src/renderer/components/NewThreadPicker'
 import { Modal } from '../../src/renderer/components/ui/Modal'
+import { useAppStore } from '../../src/renderer/stores/appStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-/** A component with one text field whose value starts empty, as dialogs with entries do. */
-function WithInput() {
-  const [value, setValue] = useState('')
-  return createElement('label', null, 'Name', createElement('input', { value, onChange: (event: { target: { value: string } }) => setValue(event.target.value) }))
+const project: Project = { id: 'p1', name: 'acme-web', path: '/work/acme-web', createdAt: '2026-12-01T00:00:00.000Z', order: 0 }
+
+/** A modal whose owner holds whether it is open. */
+function Owned({ children }: { children: (open: boolean, close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(true)
+  return children(open, () => setOpen(false))
 }
+const owned = (children: (open: boolean, close: () => void) => ReactNode) => createElement(Owned, null, children)
 
-/**
- * A stray click on the dimmed area outside a dialog must not throw away what is in it: the
- * press has to start out there, the body has to hold no typed text, and dialogs that lose
- * state on a close (a pairing invite) opt out with `keepOnBackdrop`.
- */
-describe('dialog outside clicks', () => {
-  let root: Root | undefined
-  let host: HTMLElement
+const MODALS: { name: string; element: () => ReactNode; open?: () => void }[] = [
+  { name: 'the shared dialog', element: () => owned((open, onClose) => createElement(Modal, { open, title: 'Rename', onClose }, createElement('input'))) },
+  { name: 'New thread', element: () => owned((open, onClose) => createElement(NewThreadPicker, { open, onClose })) },
+  { name: 'the command palette', element: () => createElement(CommandPalette), open: () => useAppStore.setState({ paletteOpen: true }) },
+  { name: 'New project', element: () => createElement(NewProjectDialog), open: () => useAppStore.getState().setNewProjectOpen(true) },
+  { name: 'the image preview', element: () => owned((open, onClose) => createElement(ImageLightbox, { open, onClose, images: [{ id: 'i1', url: 'data:image/png;base64,iVBORw0KGgo=' }] })) }
+]
 
-  beforeEach(() => {
-    host = document.body.appendChild(document.createElement('div'))
-    root = createRoot(host)
+let root: Root
+let host: HTMLElement
+const behind = vi.fn()
+
+beforeEach(() => {
+  behind.mockClear()
+  Object.assign(window, {
+    mousse: { platformRequest: { request: vi.fn(async () => ({ providers: [], repositories: [], chats: [] })) } }
   })
+  useAppStore.setState({ projects: [project], threads: [], paletteOpen: false, newProjectOpen: false })
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
 
-  afterEach(() => {
-    act(() => root?.unmount())
-    root = undefined
-    document.body.innerHTML = ''
-  })
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
 
-  const open = (onClose: () => void, keepOnBackdrop?: boolean, children?: ReactNode) => {
-    act(() => root!.render(createElement(Modal, { open: true, title: 'Test dialog', onClose, keepOnBackdrop }, children)))
-  }
+const dialog = () => document.querySelector<HTMLElement>('[aria-modal="true"]')
+/** Closed: gone, or fading out. */
+const closed = () => !dialog() || dialog()!.closest('.is-closing') !== null
+const show = async (modal: (typeof MODALS)[number]) => {
+  await act(async () => root.render(createElement('div', { onClick: behind }, modal.element())))
+  await act(async () => modal.open?.())
+  expect(closed()).toBe(false)
+}
+/** The dimmed layer: the outermost element of the modal. */
+const backdrop = () => dialog()!.closest<HTMLElement>('.ui-modal-overlay, .image-preview-overlay')!
 
-  const overlay = () => host.querySelector('.modal-overlay')!
-  const press = (target: Element) =>
-    act(() => { target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
-  const click = (target: Element) =>
-    act(() => { target.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-
-  it('keeps the dialog open on an outside click while a text field holds what was typed', () => {
-    const onClose = vi.fn()
-    open(onClose, undefined, createElement(WithInput))
-    const input = host.querySelector('input')!
-    act(() => {
-      input.value = 'half typed'
-      input.dispatchEvent(new Event('input', { bubbles: true }))
+describe.each(MODALS)('$name', (modal) => {
+  it('stays open, with its text and focus, on a click outside; then Escape closes it', async () => {
+    await show(modal)
+    const field = dialog()!.querySelector('input')
+    if (field) {
+      field.focus()
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'acme')
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const outside = backdrop()
+    // The browser moves the focus off the dialog on a press unless the press is prevented.
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      outside.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      outside.dispatchEvent(press)
+      outside.click()
     })
-    press(overlay())
-    click(overlay())
-    expect(onClose).not.toHaveBeenCalled()
-    expect((host.querySelector('input') as HTMLInputElement).value).toBe('half typed')
+    expect(closed()).toBe(false)
+    expect(press.defaultPrevented).toBe(true)
+    if (field) expect(field.value).toBe('acme')
+    // Nor does the click reach what opened it.
+    expect(behind).not.toHaveBeenCalled()
+
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(closed()).toBe(true)
   })
 
-  it('never closes on an outside click with keepOnBackdrop, typed or not', () => {
-    const onClose = vi.fn()
-    open(onClose, true, createElement(WithInput))
-    const input = host.querySelector('input')!
-    act(() => {
-      input.value = 'an invite code'
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    press(overlay())
-    click(overlay())
-    expect(onClose).not.toHaveBeenCalled()
+  it('closes with its close button', async () => {
+    await show(modal)
+    await act(async () => dialog()!.querySelector<HTMLElement>('button[aria-label^="Close"]')!.click())
+    expect(closed()).toBe(true)
   })
-
 })

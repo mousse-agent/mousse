@@ -11,8 +11,10 @@ export interface NativeBrowserTab {
   loading: boolean
   canGoBack: boolean
   canGoForward: boolean
-  /** Set on a page another tab opened (a sign-in window): it closes back to its opener. */
+  /** Set on a page another tab opened (a sign-in window, a link to a new tab): it closes back to its opener. */
   openerId?: string
+  /** The site's icon as an image `data:` address; only the panel's window is given it. */
+  icon?: string
 }
 
 /** A thread's tabs in this window, and the one this window shows. */
@@ -40,6 +42,15 @@ export interface NativeTabControl {
 }
 
 export type NativeTabControlOp = 'take' | 'release'
+
+/** What main tells the window besides the tabs themselves. */
+export type NativeBrowserEvent =
+  /** The person pressed or typed on a page someone else controls: nothing reached it. */
+  | { kind: 'blocked'; threadId: string; tabId: string }
+  /** Something of a page the person picked for the chat: words, and a picture (PNG) of it. */
+  | { kind: 'chat'; threadId: string; text: string; picture?: { name: string; data: Uint8Array } }
+  /** Something a page did or could not do that shows nowhere else. */
+  | { kind: 'notice'; threadId: string; tone: 'neutral' | 'error'; message: string }
 
 /** Where the panel's viewport is, in the window's CSS pixels. */
 export interface NativeBrowserBounds {
@@ -85,9 +96,12 @@ export interface NativeBrowserApi {
    * control this window shows. Refused when the tab's control changed meanwhile.
    */
   control(threadId: string, tabId: string, op: NativeTabControlOp, epoch: number): Promise<NativeBrowserState>
+  /** Lets the person pick an element of the page for the chat (`true`), or ends that (`false`). Settles when it is over. */
+  pick(threadId: string, tabId: string, on: boolean): Promise<void>
   /** Shows a live tab over `bounds`; null hides any mount, `{ clear }` hides only that mount kind. */
   place(placement: NativeBrowserPlaceRequest): Promise<void>
   onState(listener: (state: NativeBrowserState) => void): () => void
+  onEvent(listener: (event: NativeBrowserEvent) => void): () => void
 }
 
 /** Only web pages load as a tab's top-level document. */
@@ -152,7 +166,7 @@ export function browserSessionOf(thread: BrowserThreadFacts): BrowserSession {
   return thread.ownerBot ? { kind: 'bot', botId: thread.ownerBot.botId } : { kind: 'thread' }
 }
 
-/** A tab's name in the panel's strip: its title, else its host, else "New tab". */
+/** A tab's full name: its title, else its host, else "New tab". */
 export function nativeTabLabel(tab: Pick<NativeBrowserTab, 'title' | 'url'>): string {
   const title = tab.title.trim()
   if (title && title !== tab.url && title !== 'about:blank') return title
@@ -162,4 +176,54 @@ export function nativeTabLabel(tab: Pick<NativeBrowserTab, 'title' | 'url'>): st
   } catch {
     return 'New tab'
   }
+}
+
+/** What sites put between a page's name and their own ("Page | Site", "Page · Section · Site"). */
+const TITLE_SEPARATOR = /\s+[|\-\u2013\u2014\u00b7\u2022\u00bb:]+\s+/
+
+/**
+ * A tab's short name for the strip, where its icon already names the site: the page's own part of the title, without the
+ * site's name or an unread count. The tooltip keeps the full one (`nativeTabLabel`).
+ */
+export function nativeTabName(tab: Pick<NativeBrowserTab, 'title' | 'url'>): string {
+  const label = nativeTabLabel(tab)
+  const parts = label.replace(/^\(\d+\+?\)\s*/, '').split(TITLE_SEPARATOR).map((part) => part.trim()).filter(Boolean)
+  if (parts.length < 2) return parts[0] ?? label
+  let site = ''
+  try {
+    site = new URL(tab.url).hostname.replace(/^www\./, '').split('.').slice(0, -1).join('').replace(/[^a-z0-9]/gi, '').toLowerCase()
+  } catch { /* a page without an address keeps its first part */ }
+  const plain = (part: string) => part.replace(/[^a-z0-9]/gi, '').toLowerCase()
+  // "Site - Page" names the page second.
+  return parts.find((part) => !site || plain(part) !== site) ?? parts[0]!
+}
+
+/** An element of a page as the person picked it: where it is, and how a person and a script would name it. */
+export interface PickedElement {
+  tag: string
+  selector: string
+  /** Its accessible name or a hint, when it has one. */
+  label?: string
+  /** Its visible text; never what is typed in a field. */
+  text?: string
+}
+
+/** Control characters (line breaks among them), and marks that turn the reading direction around. */
+const UNSEEN = /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
+
+/** What a page said, as one plain line: it can neither start a line of its own nor close a code span around it. */
+const oneLine = (value: string, max: number): string => {
+  const text = value.replace(UNSEEN, ' ').replaceAll('`', '').replace(/\s+/g, ' ').trim()
+  return text.length > max ? `${text.slice(0, max - 1)}\u2026` : text
+}
+
+/** Text of a page as a quote for the chat: every line of it is marked, so none reads as the person's own words. */
+export function quotePageText(text: string): string {
+  return text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((line) => `> ${line}`).join('\n')
+}
+
+/** The words that go to the chat with a picture of `element` of the page at `url`; the page's own words are quoted. */
+export function pickedElementText(element: PickedElement, url: string): string {
+  const name = oneLine(element.label || element.text || '', 160)
+  return `The \`${oneLine(element.tag, 40)}\` element on ${oneLine(url, 600)} (selector \`${oneLine(element.selector, 300)}\`), shown in the attached picture.${name ? ` Its text on the page:\n${quotePageText(name)}` : ''}`
 }

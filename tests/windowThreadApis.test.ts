@@ -107,6 +107,7 @@ const WINDOW_LOCAL: Readonly<Record<string, string>> = {
   'nativeBrowser.navigate': 'Navigates a local tab.',
   'nativeBrowser.history': 'Uses the history of a local tab.',
   'nativeBrowser.control': 'Only a tab in this window can be taken over here.',
+  'nativeBrowser.pick': 'Picks an element of a page in this window.',
   'nativeBrowser.place': 'Mounts a local view in this window.',
   'threads.attachmentPath': 'A file picked in this window is a file of this computer; the window reads its path (a pasted one is staged by main).',
   'fileDrag.start': 'Drags a file of this computer out of the window.',
