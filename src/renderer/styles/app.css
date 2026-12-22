@@ -618,8 +618,9 @@ html.platform-darwin .titlebar-left {
 }
 
 /* One close button in the strip: the selected tab's, plus the hovered or focused one. Another tab's lies over the end
-   of its name, which fades out under it: the name has that room otherwise, and the strip does not move. */
-.main-view-tab:not(.active) .main-view-tab-close {
+   of its name, which fades out under it: the name has that room otherwise, and the strip does not move. A tab with
+   controls of its own after the name (reading a file aloud) keeps the close button beside them. */
+.main-view-tab:not(.active) .main-view-tab-select + .main-view-tab-close {
   position: absolute;
   right: 0;
 }
@@ -629,7 +630,7 @@ html.platform-darwin .titlebar-left {
   pointer-events: none;
 }
 
-.main-view-tab:not(.active):is(:hover, :focus-within):has(.main-view-tab-close) .main-view-tab-select {
+.main-view-tab:not(.active):is(:hover, :focus-within) .main-view-tab-select:has(+ .main-view-tab-close) {
   mask-image: linear-gradient(to left, transparent 22px, #000 38px);
 }
 

@@ -49,14 +49,16 @@ export const CANCEL_PICK = `globalThis.__mousseEndPick && globalThis.__mousseEnd
 /**
  * Lights up the element under the mouse and settles with the one clicked, or undefined on Escape or `CANCEL_PICK`. A
  * clear sheet over the page takes the mouse meanwhile, so the click never reaches the page. The page's scripts can reach
- * the sheet, so only the person's own input counts (`isTrusted`), never an event a script made. It settles once the
- * page drew without the sheet, so a picture taken next shows only the page.
+ * the sheet, so only the person's own input counts (`isTrusted`), never an event a script made. An open modal dialog
+ * takes no input for anything outside it: the sheet then lies in that dialog, and with no place that takes the mouse
+ * there is no pick. It settles once the page drew without the sheet, so a picture taken next shows only the page.
  */
 export const PICK_ELEMENT = `new Promise((settle) => {
   ${DESCRIBE}
   if (globalThis.__mousseEndPick) globalThis.__mousseEndPick();
   const sheet = document.createElement('div');
   sheet.style.cssText = 'all:initial;position:fixed;inset:0;width:auto;height:auto;margin:0;border:0;padding:0;background:transparent;z-index:2147483647;cursor:crosshair';
+  sheet.popover = 'manual';
   const root = sheet.attachShadow({ mode: 'closed' });
   const mark = document.createElement('div');
   mark.style.cssText = 'position:fixed;display:none;box-sizing:border-box;border:2px solid #8b5cf6;border-radius:3px;background:rgba(139,92,246,.16);pointer-events:none';
@@ -97,5 +99,12 @@ export const PICK_ELEMENT = `new Promise((settle) => {
   sheet.addEventListener('click', click);
   addEventListener('keydown', key, true);
   addEventListener('scroll', show, true);
-  document.documentElement.append(sheet);
+  const covers = (parent) => {
+    parent.append(sheet);
+    sheet.showPopover();
+    return sheet.getRootNode().elementFromPoint(innerWidth / 2, innerHeight / 2) === sheet;
+  };
+  const modals = (within) => [...within.querySelectorAll('*')].flatMap((element) => [
+    ...(element.matches('dialog:modal') ? [element] : []), ...(element.shadowRoot ? modals(element.shadowRoot) : [])]);
+  if (!covers(document.documentElement) && !modals(document).some(covers)) end(null);
 })`

@@ -4,7 +4,8 @@
  * controls turns its control into a lit "Take control" for a moment, and what the person picked on a page goes to the
  * composer of that browser's chat, or says why it could not.
  */
-import { act, createElement, Fragment } from 'react'
+import { readFileSync } from 'node:fs'
+import { act, createElement, Fragment, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { NativeBrowserApi, NativeBrowserEvent, NativeBrowserState } from '../../src/shared/nativeBrowser'
@@ -65,8 +66,13 @@ it('lights up Take control when a held page is pressed, for a moment, and takes 
   expect(button('Take control')).toBeNull()
   act(() => say({ kind: 'blocked', threadId: 't1', tabId: tab.id }))
   expect(button('Take control')!.textContent).toBe('Take control')
+  // It is one button throughout: the keyboard stays on it when the cue starts, repeats and ends.
+  const control = button('Take control')!
+  control.focus()
+  act(() => say({ kind: 'blocked', threadId: 't1', tabId: tab.id }))
   act(() => { vi.advanceTimersByTime(NUDGE_MS) })
   expect(button('Take control')).toBeNull()
+  expect(document.activeElement).toBe(control)
   // The toolbar the hold turned off points at it too.
   act(() => { host.querySelector('form')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
   await act(async () => { button('Take control')!.click() })
@@ -112,4 +118,16 @@ it("names a browser tab shortly beside the site's icon, with the full title in t
     tabs: [{ key: 'a', label: item!.label, image: item!.image!, icon: Globe, selected: true, closable: true }], label: 'Tabs', onSelect() {}, onClose() {}
   })))
   expect(host.querySelector('.main-view-tab img')!.getAttribute('src')).toBe(tab.icon)
+})
+
+it("lays a tab's close button over the end of its name, never over the controls after it", () => {
+  const css = document.head.appendChild(document.createElement('style'))
+  css.textContent = readFileSync('src/renderer/styles/app.css', 'utf8').match(/^\.main-view-tab[^{}]*\{[^{}]*\}/gm)!.join('\n')
+  const tabOf = (key: string, extra?: ReactNode) => ({ key, label: key, icon: Globe, selected: false, closable: true, ...(extra ? { extra } : {}) })
+  act(() => root.render(createElement(PanelTabStrip, {
+    tabs: [tabOf('page'), tabOf('notes.md', createElement('button', null, 'Read aloud'))], label: 'Tabs', onSelect() {}, onClose() {}
+  })))
+  const position = (name: string) => getComputedStyle(host.querySelector(`[aria-label="Close ${name}"]`)!).position
+  expect([position('page'), position('notes.md')]).toEqual(['absolute', 'static'])
+  css.remove()
 })

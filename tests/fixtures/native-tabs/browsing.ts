@@ -149,6 +149,32 @@ app.whenReady().then(async () => {
   await ended
   assert.deepEqual(events, [])
 
+  // An open dialog takes the mouse from everything outside it; the pick works there, and never lets a click through in a
+  // component's own tree either.
+  for (const [where, inside] of [['document.body', 'document'], ['host.attachShadow({ mode: "open" })', 'document.getElementById("host").shadowRoot']]) {
+    await nested.executeJavaScript(`{
+      const host = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'host' }))
+      const dialog = ${where}.appendChild(document.createElement('dialog'))
+      dialog.id = 'ask'
+      dialog.style.cssText = 'margin:0;border:0;padding:0;transform:translate(0,0);overflow:hidden;inset:0 auto auto 0'
+      dialog.innerHTML = '<button id="yes" onclick="window.agreed = true" style="width:100px;height:60px">Agree</button>'
+      dialog.showModal()
+    }`)
+    events.length = 0
+    picking = true
+    const inDialog = host.pick(me, 'one', child, true).then(() => { picking = false })
+    await until(() => nested.executeJavaScript(`!!${inside}.querySelector('#ask > [popover]')`), 'the picker in the dialog')
+    press(nested, 20, 20)
+    await until(() => !picking, 'the pick in the dialog')
+    await inDialog
+    // A component's insides have no selector to name them by.
+    if (inside === 'document') assert.match((events[0] as { text: string }).text, /#yes.*\n> Agree$/)
+    else assert.deepEqual(events, [])
+    assert.equal(await nested.executeJavaScript('window.agreed === undefined'), true)
+    await nested.executeJavaScript(`${inside}.querySelector('#ask').close(); document.getElementById('host').remove(); document.querySelector('#ask')?.remove()`)
+  }
+  events.length = 0
+
   // A pick from the menu ends when its tab leaves the screen.
   menu = undefined
   await pressUntil(() => press(nested, 10, 50, 'right'), () => menu, 'the menu before a pick')

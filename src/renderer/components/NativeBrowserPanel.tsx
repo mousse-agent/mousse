@@ -69,8 +69,6 @@ export function NativeTabControlButton({ threadId, tabId, control, className }: 
   return (
     <>
       <button
-        // Each press plays the ring again.
-        key={calls ? nudged : 0}
         type="button"
         className={`${className}${calls ? ' is-calling' : ''}`}
         aria-label={calls ? 'Take control' : 'Control this tab'}

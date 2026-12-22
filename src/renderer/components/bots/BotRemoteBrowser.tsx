@@ -649,7 +649,7 @@ function RemoteBrowser({
               </p>
               <div className="remote-browser-control-actions">
                 {!inControl && (
-                  <button key={calling} type="button" className={`remote-browser-btn is-primary${calling ? ' is-calling' : ''}`} disabled={sending || status !== 'live'} onClick={() => void control('take')}>
+                  <button type="button" className={`remote-browser-btn is-primary${calling ? ' is-calling' : ''}`} disabled={sending || status !== 'live'} onClick={() => void control('take')}>
                     Take control
                   </button>
                 )}
