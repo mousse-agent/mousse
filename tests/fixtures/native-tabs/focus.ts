@@ -10,7 +10,7 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
  * focus change and each new document, and text typed for one generation refused whole once focus moved on.
  */
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendSwitch('ozone-platform', 'x11')
+if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 /**

@@ -7,8 +7,8 @@ import { NativeTabs } from '../../../src/main/browser/NativeTabs'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 runWithoutGpu({ app, BrowserWindow })
-// Software rendering on an unmapped Wayland surface stalls. Use X11 for this CPU-only fixture.
-if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendSwitch('ozone-platform', 'x11')
+// Drawn without any display on Linux: a hidden window is never drawn on Wayland, and nothing reaches the desktop.
+if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 app.whenReady().then(async () => {
   const opened: string[] = []
@@ -56,10 +56,16 @@ app.whenReady().then(async () => {
   tabs.setPageSize(b, { width: 390, height: 700, scale: 2 })
   tabs.setPageSize(b, null)
   await Promise.all([first.loadURL(html), second.loadURL(html)])
-  assert.equal(await first.executeJavaScript('screen.width'), 390)
-  assert.notEqual(await second.executeJavaScript('screen.width'), 390)
+  // A page is told of its size a moment after the call.
+  const widthIs = async (page: typeof first, width: number) => {
+    for (let tries = 0; tries < 50 && await page.executeJavaScript('screen.width') !== width; tries++) await delay(20)
+    assert.equal(await page.executeJavaScript('screen.width'), width)
+  }
+  await widthIs(first, 390)
+  const desktop = await second.executeJavaScript('screen.width')
+  assert.notEqual(desktop, 390)
   tabs.setPageSize(a, null)
-  assert.equal(await first.executeJavaScript('screen.width'), await second.executeJavaScript('screen.width'))
+  await widthIs(first, desktop)
   const checkColor = async (id: string, channel: number) => {
     // X11 can deliver the previous compositor frame immediately after a DOM edit.
     const deadline = performance.now() + 1500
