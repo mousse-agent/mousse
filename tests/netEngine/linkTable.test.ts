@@ -7,7 +7,8 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
-import { computer, fabricOf, sleep } from './linkStateKit'
+import type { EnginePeerStore } from '../../src/mms/netEngine/store'
+import { computer, fabricOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -76,6 +77,68 @@ describe('every way a link is made and ends', () => {
     return devices.length ? 'device' : (ended?.[0]?.why ?? 'nothing')
   }
   const policy = (on: Computer, node: NodeId) => on.mms.net.runtime().policy.saved(node)
+
+  it('owes nothing to a computer that heard it was removed, also when this one restarts right then', async () => {
+    const [here, there] = await Promise.all([computer(fabric, 'h-heard'), computer(fabric, 't-heard')])
+    const { callerOnOwner: node } = await fabric.pair(here!, there!)
+    const row = () => stored(here!, node)
+    await fabric.away(there!)
+    await here!.dispatch('netEngine.remove', { node }, true)
+    expect(row()?.telling).toBeDefined()
+    // The last step, the helper forgetting the device, does not come through before the restart.
+    here!.fake!.hold('peer.forget')
+    await fabric.back(there!)
+    await eventually(() => expect(listed(there!)).toBe('removed_there'))
+    await eventually(() => expect(here!.fake!.held('peer.forget')).toBe(1))
+    expect(row()).toMatchObject({ forgetting: true })
+    expect(row()?.telling).toBeUndefined()
+    await fabric.restartEngine(here!)
+    await eventually(() => expect(row()?.forgetting).toBeUndefined())
+  }, 60_000)
+
+  it('pairs again at once with a computer that gives no answer to the removal before', async () => {
+    const [here, there] = await Promise.all([computer(fabric, 'h-silent'), computer(fabric, 't-silent')])
+    await fabric.pair(there!, here!)
+    account(here!, there!)
+    await eventually(() => expect([rowFor(here!, there!)?.accountGrant, rowFor(there!, here!)?.accountGrant]).toEqual([expect.anything(), expect.anything()]))
+    const node = rowFor(here!, there!)!.localId
+    await here!.dispatch('netEngine.remove', { node }, true)
+    await eventually(() => expect(listed(there!)).toBe('removed_there'))
+    // Its answer was lost. The account still lets this one in there, and nothing there answers a device it does not list.
+    const { started } = here!.mms.netEngine as unknown as { started: { peers: EnginePeerStore; pairing: { telling: Map<string, unknown> } } }
+    await eventually(() => expect(started.peers.get(node)?.forgetting).toBeUndefined())
+    started.peers.update(node, { telling: Date.now() })
+    fabric.network.grant(there!.endpoint, here!.endpoint, (grants += 1), 'work')
+    await eventually(() => expect(started.pairing.telling.size).toBe(1))
+    await sleep(300)
+    expect(started.pairing.telling.size).toBe(1)
+    const from = Date.now()
+    await fabric.pair(there!, here!)
+    expect(Date.now() - from).toBeLessThan(8_000)
+    expect([listed(here!), listed(there!)]).toEqual(['device', 'device'])
+  }, 60_000)
+
+  it('keeps the pairing just made when a list of who is let in, asked for before it, comes in after it', async () => {
+    const [here, there] = await Promise.all([computer(fabric, 'h-late'), computer(fabric, 't-late')])
+    await fabric.pair(there!, here!)
+    account(here!, there!)
+    await eventually(() => expect([rowFor(here!, there!)?.accountGrant, rowFor(there!, here!)?.accountGrant]).toEqual([expect.anything(), expect.anything()]))
+    // The list itself is in; what is asked for after it is not, and the two are paired again meanwhile.
+    const release = there!.fake!.hold('account.devices')
+    listAgain(there!)
+    await eventually(() => expect(there!.fake!.held('account.devices')).toBe(1))
+    const before = rowFor(there!, here!)!.grant
+    await fabric.pair(there!, here!)
+    const lets = () => String(fabric.network.grantsAt(there!.endpoint).find((item) => item.caller === here!.endpoint)?.grant)
+    expect(lets()).not.toBe(before)
+    release()
+    await (there!.mms.netEngine as unknown as { started: { pairing: { projection: Promise<void> } } }).started.pairing.projection
+    expect(rowFor(there!, here!)?.grant).toBe(lets())
+    // So what that computer sends is taken in, also on a new connection.
+    await fabric.restartHelper(here!)
+    await eventually(() => expect([listed(here!), listed(there!)]).toEqual(['device', 'device']))
+    await eventually(() => expect(here!.mms.netEngine.online(rowFor(here!, there!)!.localId)).toBe(true), 30_000)
+  }, 60_000)
 
   for (const { name, made, ended, blocked, reachable } of CASES) it.concurrent(name, async () => {
     const id = `${made.slice(3, 9)}-${ended}-${blocked}-${reachable}`.replace(/ /g, '')

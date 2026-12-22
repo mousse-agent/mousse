@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Settings > Devices is new. It shows this computer and one device side by side: what each may do on the other, and every way they connect, which you add, turn off or test in one place.
 - Each device now shows once in Devices, however many times it was paired, and there is one Remove that ends both sides and says which computers it couldn't reach.
+- Pairing a device again right after you removed it, or after a restart, no longer hangs or leaves only one of the two connected.
 - Adding a device is one page: the code to scan is already there, and a link, an address or an SSH name from the other computer goes in the same box.
 - Changing what a device may do here now applies at once, without the device dropping off and coming back.
 - If you lower a device's access or turn it off while its threads still run here, Mousse first asks whether to stop them or let them finish.

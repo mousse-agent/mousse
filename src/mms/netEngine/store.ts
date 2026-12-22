@@ -1226,7 +1226,7 @@ export class DeviceRegistry {
    */
   sweep(): NodeId[] {
     const swept: NodeId[] = []
-    for (const row of this.inState('removed').filter((gone) => gone.telling === undefined && !gone.keptOut))
+    for (const row of this.inState('removed').filter((gone) => gone.telling === undefined && !gone.forgetting && !gone.keptOut))
       this.db.transaction(() => {
         this.db.charge(16)
         this.dropRows(row.localId)

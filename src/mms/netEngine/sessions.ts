@@ -102,8 +102,8 @@ export class EngineSessions {
   }
 
   /** Tells the removed device `connection` goes to that it was removed, over that connection only: whether it heard. */
-  sayRemoved(connection: EngineConnection, still: () => boolean): Promise<boolean> {
-    return sayRemoved(connection, this.options.client, this.options.name(), still)
+  sayRemoved(connection: EngineConnection, still: () => boolean, hurry: AbortSignal): Promise<boolean> {
+    return sayRemoved(connection, this.options.client, this.options.name(), still, hurry)
   }
 
   private readonly handoffs = new Map<NodeId, Promise<void>>()

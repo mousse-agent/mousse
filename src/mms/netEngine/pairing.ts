@@ -255,7 +255,7 @@ export class EnginePairing {
   /** Identities whose grant this computer is removing now: a connection closed for that is not their refusal. */
   private readonly revokingHere = new Map<string, number>()
   /** Removed devices being told so over a connection now, by endpoint. */
-  private readonly telling = new Map<string, Promise<void>>()
+  private readonly telling = new Map<string, { done: Promise<void>; hurry: AbortController }>()
   /** Send links this computer shows, by invitation: the code to read out and the tries left (§5.1). */
   private readonly linkInvites = new Map<string, NetEngineLinkInvite>()
   /**
@@ -2116,6 +2116,10 @@ export class EnginePairing {
   /**
    * Rows the host owes (§5.1 recovery: the app stopped between `enrolled` and its write): every live grant with no
    * row gets one. The helper keeps account grant IDs across restarts. Only a fresh explicit Allow takes a new ID.
+   *
+   * A list that was on its way while a device was paired or removed is older than that: it is read again. Or the pairing
+   * just made would take up the grant of the one before, which the helper no longer has, and nothing that device sends
+   * would be taken in.
    */
   private projection = Promise.resolve()
 
@@ -2140,6 +2144,7 @@ export class EnginePairing {
     const accountStatus = hasAccountRows && !signedOut
       ? await helper.request('account.status').catch(() => undefined)
       : undefined
+    const held = this.heldGrants()
     const answer = await helper.request('grants.list')
     this.alive()
     if (this.port.helper() !== helper) return
@@ -2158,6 +2163,7 @@ export class EnginePairing {
         : undefined
     this.alive()
     if (this.port.helper() !== helper) return
+    if (this.heldGrants() !== held) return this.projectGrants(helper, accountsOnly, signedOut, retrying)
     const members = Array.isArray(directory?.members) ? directory.members.filter((member) => member && member.blocked !== true) : undefined
     // account.devices returns only { members } without state: require the same active snapshot before and after.
     const consistentActive = sameActiveStatus(accountStatus, statusAfter)
@@ -2199,6 +2205,8 @@ export class EnginePairing {
     } else if (retrying || latestStatus?.state !== 'off' || !stillHasAccountRows) {
       this.clearAccountRetry()
     }
+    // Nothing is waited for from here to the last grant: the list stays as new as the rows it is laid on.
+    const removals: Array<Promise<unknown>> = []
     for (const grant of grants) {
       const computerBinding = automatic.get(grant.identity)
       if (grant.computer_binding !== undefined && (!computerBinding || grant.computer_binding !== computerBinding)) continue
@@ -2206,7 +2214,7 @@ export class EnginePairing {
       // A grant an SSH add made belongs to its request, never to an owed row; a removed request's goes.
       const request = typeof grant.receipt === 'string' ? this.port.sshRequest?.(grant.receipt) : undefined
       if (request === 'removed')
-        await this.helper().request('grant.remove', { grant: grant.grant }).catch(() => undefined)
+        removals.push(helper.request('grant.remove', { grant: grant.grant }).catch(() => undefined))
       if (request) continue
       // Nor is one whose request this computer no longer keeps while its SSH row still waits: the row settles it.
       if (
@@ -2248,6 +2256,17 @@ export class EnginePairing {
         }
       )
     }
+    await Promise.all(removals)
+  }
+
+  /** Which device holds which grant here now: two answers are the same only when no pairing was made or ended between. */
+  private heldGrants(): string {
+    return this.port.peers
+      .all()
+      .filter((row) => isServingState(row.state) && row.grant)
+      .map((row) => `${row.localId} ${row.grant}`)
+      .sort()
+      .join()
   }
 
   /**
@@ -3031,11 +3050,14 @@ export class EnginePairing {
 
   /**
    * Before a new pairing with `endpoint`: every removal of an earlier one under way here is done, or failed and waits
-   * for its next try, and nothing is being said to it about one.
+   * for its next try, and nothing is being said to it about one: the new pairing doesn't wait for a device to hear of
+   * the old one's end.
    */
   async settled(endpoint: string): Promise<void> {
     for (const row of this.port.peers.inState('removing')) if (row.endpoint === endpoint) await this.endAgain(row.localId)
-    await this.telling.get(endpoint)
+    const telling = this.telling.get(endpoint)
+    telling?.hurry.abort()
+    await telling?.done
   }
 
   /** The row uses the device no more, from this write on; its peer record goes next (`closeOut`), a start included. */
@@ -3078,8 +3100,10 @@ export class EnginePairing {
       .all()
       .some((other) => other.localId !== row.localId && other.endpoint === row.endpoint && isServingState(other.state) && directionOf(other) !== 'in')
     if (!used) await this.helper().request('peer.forget', { identity: row.endpoint })
+    const routeId = row.state === 'removed' ? row.ssh?.routeId : undefined
+    if (routeId) await this.helper().request('ssh.forget', { route_id: routeId }).catch(() => undefined)
     this.alive()
-    peers.update(row.localId, { forgetting: null })
+    peers.update(row.localId, { forgetting: null, ...(routeId ? { ssh: null } : {}) })
     this.port.changed()
   }
 
@@ -3170,12 +3194,14 @@ export class EnginePairing {
     if (!owed.length) return
     const helper = this.port.helper()
     if (!helper) return
-    for (const row of this.addingOverSsh() ? [] : owed)
+    for (const row of this.addingOverSsh() ? [] : owed) {
+      if (this.telling.has(row.endpoint)) continue
       void helper.dial(row.endpoint).catch((error) => {
         // It lets this computer in no more, or the helper knows it no more: there is nothing left to end or to reach.
         if (isRefusal(error) || helperCode(error) === 'no_peer') return this.forgetTold(row.localId).catch(() => undefined)
         return undefined
       })
+    }
     this.tellTimer = setTimeout(() => this.tellOwed(), engineLimits().tellRemovedMs)
     this.tellTimer.unref?.()
   }
@@ -3202,28 +3228,28 @@ export class EnginePairing {
     const node = connection.peer
     if (connection.direction !== 'outbound' || !this.owesTelling(node)) return undefined
     const endpoint = this.port.peers.get(node)!.endpoint
-    const run = this.port.sessions.sayRemoved(connection, () => this.owesTelling(node)).then(async (heard) => {
+    const hurry = new AbortController()
+    const run = this.port.sessions.sayRemoved(connection, () => this.owesTelling(node), hurry.signal).then(async (heard) => {
       if (!heard) throw new NetError('peer_offline')
       await this.forgetTold(node)
     })
-    const settled = run.catch(() => undefined)
-    this.telling.set(endpoint, settled)
-    void settled.then(() => {
-      if (this.telling.get(endpoint) === settled) this.telling.delete(endpoint)
+    const telling = { done: run.catch(() => undefined), hurry }
+    this.telling.set(endpoint, telling)
+    void telling.done.then(() => {
+      if (this.telling.get(endpoint) === telling) this.telling.delete(endpoint)
     })
     return run
   }
 
-  /** The removed device heard (or refuses this computer): what was kept to reach it goes. A failure is tried again. */
+  /**
+   * The removed device heard (or refuses this computer). Written down at once, so nothing dials it again; what was kept
+   * to reach it goes after, at the next try or start when the helper can't now (`forgetting`).
+   */
   private async forgetTold(node: NodeId): Promise<void> {
     if (!this.owesTelling(node)) return
-    const { peers } = this.port
-    const row = peers.get(node)!
-    const helper = this.helper()
-    await helper.request('peer.forget', { identity: row.endpoint })
-    if (row.ssh?.routeId) await helper.request('ssh.forget', { route_id: row.ssh.routeId }).catch(() => undefined)
-    this.alive()
-    peers.update(node, { telling: null, ssh: null })
+    this.port.peers.update(node, { telling: null, forgetting: true })
+    await this.removals.get(node)?.catch(() => undefined)
+    await this.endAgain(node)
   }
 
   private async removing(rows: EnginePeerRow[]): Promise<void> {
