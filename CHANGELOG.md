@@ -7,7 +7,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A bot you add to a Group now answers when people mention it, also right after you add it. In Group info, choose which tools it may use there: none until you do.
-- A bot you add to a Group now answers when people mention it, also right after you add it. There it uses none of its tools, files or apps.
 - Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
 - Your Groups on this computer are no longer lost when networking restarts or is turned off, and signing in to another Mousse ID never shows the last account's Groups.
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
