@@ -2879,7 +2879,8 @@ export class NetEngineService implements EngineDirectoryPort {
         sessions.closeClients(node, 'peer_forgotten')
       },
       checkpoint: (step) => pairing.checkpoint(step),
-      changed: () => this.changed()
+      changed: () => this.changed(),
+      accessThereChanged: (node) => this.options.bridge()?.accessThereChanged(node)
     })
     const timer = setInterval(() => {
       try {
@@ -2889,18 +2890,26 @@ export class NetEngineService implements EngineDirectoryPort {
       }
     }, engineLimits().renewIntervalMs)
     timer.unref?.()
+    // What `node` (or any device) may do here changed: a phone and a computer are each told their own way.
+    const accessChanged = (node?: NodeId): void => {
+      sessions.accessChanged(node)
+      access.policyChanged(node)
+    }
     // A block, a device's editor switch, the work switch: tunnels without the right end at once.
     const release = [
       rt.policy.onChange(({ node }) => {
         editor.reconcile()
-        sessions.accessChanged(node)
+        accessChanged(node)
         this.changed()
       }),
       this.options.botDeviceAccess?.onChange(() => {
-        sessions.accessChanged()
+        accessChanged()
         this.changed()
       }) ?? (() => undefined),
-      net.onWorkOnThreadsOff(() => editor.reconcile())
+      net.onWorkOnThreads(() => {
+        editor.reconcile()
+        accessChanged()
+      })
     ]
     this.started = { rt, peers, sessions, timer, revocations, pairing, access, roles, editor, rights, release }
     try {

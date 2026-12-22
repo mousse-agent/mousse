@@ -42,6 +42,8 @@ export interface EngineAccessPort {
   /** A test's crash point (`EnginePairing.checkpoint`). */
   checkpoint(step: PairingStep): void
   changed(): void
+  /** `node` says that what this computer may do there changed. */
+  accessThereChanged(node: NodeId): void
 }
 
 /** One open `access.*` exchange with a pairing: this computer opened it (`client`), or the other one did. */
@@ -96,6 +98,7 @@ const only = (header: EngineMessage['header'], keys: readonly string[]): boolean
  *   message says grants anything here: only this owner's Allow (or Let) does. Nor does one alone move a row: this
  *   computer starts using the other only on an Allow to its own request, or once a call over the connection was
  *   served there, and never in a direction its owner removed until that owner asks again.
+ * - `access.changed` tells that what the receiver may do on the sender changed: it asks again for what it was refused.
  */
 export class EngineAccess {
   private readonly clients = new Map<NodeId, AccessLink>()
@@ -231,6 +234,13 @@ export class EngineAccess {
     for (const [node, link] of [...this.clients, ...this.hosts]) this.tell(node, link)
   }
 
+  /** What `node` may do here changed (without one, what any computer may): each is told. */
+  policyChanged(node?: NodeId): void {
+    if (this.stopped) return
+    for (const each of node === undefined ? new Set([...this.clients.keys(), ...this.hosts.keys()]) : [node])
+      this.send(each, { t: 'access.changed' })
+  }
+
   // ---------------------------------------------------------------- what the other computer says
 
   /** One message of a pairing's exchange. One that is not exactly as defined is dropped. */
@@ -255,6 +265,9 @@ export class EngineAccess {
       case 'access.state':
         if (only(header, ['t', 'granted']) && typeof header.granted === 'boolean')
           this.stated(node, header.granted)
+        return
+      case 'access.changed':
+        if (only(header, ['t'])) this.port.accessThereChanged(node)
         return
     }
   }

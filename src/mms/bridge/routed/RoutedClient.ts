@@ -615,7 +615,10 @@ export class RoutedClient {
     return reader
   }
 
-  /** `node`'s status changed: what waits for it goes on at once, and what it shows is offline while it is. */
+  /**
+   * `node`'s status changed, or what this computer may do there: what waits for it or was refused goes on at once, and
+   * what it shows is offline while it is.
+   */
   statusChanged(node: NodeId): void {
     for (const reader of [...(this.readers.get(node) ?? [])]) reader.statusChanged()
   }

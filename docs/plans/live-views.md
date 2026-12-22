@@ -23,7 +23,7 @@ A reader opens a stream (`mousse.sub`, or `mousse.botsub` for bots) and sends `{
 
 The next batch is built only when the one before left (`drained`), from what is newest then. Text of a reply being written goes at most every 100 ms.
 
-`LiveReader` (one class, used for every kind here and by the phone app) has one named state: `loading`, `live`, `catching_up`, `offline`, `refused`. `offline` comes from the computer's status (`online-status.md`); nothing else sets it.
+`LiveReader` (one class, used for every kind here and by the phone app) has one named state: `loading`, `live`, `catching_up`, `offline`, `refused`. `offline` comes from the computer's status (`online-status.md`); nothing else sets it. A `refused` view is not asked for on a timer: the computer says when what a device may do there changed (`access.changed`), or the connection is new, and then it is asked for again at once.
 
 ## Rules
 

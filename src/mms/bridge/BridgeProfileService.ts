@@ -434,7 +434,7 @@ export class BridgeProfileService {
       // A device's access changing, or "Work on threads" going off here, ends at once what it may no longer have.
       onChange: (listener) => {
         const offPolicy = rt.policy.onChange(() => listener())
-        const offWork = this.options.net.onWorkOnThreadsOff(() => listener())
+        const offWork = this.options.net.onWorkOnThreads(() => listener())
         return () => {
           offPolicy()
           offWork()
@@ -663,7 +663,7 @@ export class BridgeProfileService {
     const offViews = [
       reach.onChange(accessChanged),
       rt.policy.onChange(accessChanged),
-      net.onWorkOnThreadsOff(accessChanged),
+      net.onWorkOnThreads(accessChanged),
       // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
       reach.onChange(() => routes.pages.dropAll())
     ]
@@ -1089,6 +1089,10 @@ export class BridgeProfileService {
   /** A computer came online or went away over the engine. */
   peersChanged(): void {
     if (!this.stopped) this.peers.changed()
+  }
+  /** What this computer may do on `node` changed: what it was refused there is asked for again. */
+  accessThereChanged(node: NodeId): void {
+    if (!this.stopped) this.router.client.statusChanged(node)
   }
   /**
    * The bytes of a value another device sends with a message (`stage.put` on the bulk lane), checked like the call that

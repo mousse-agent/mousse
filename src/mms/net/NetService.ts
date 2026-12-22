@@ -1515,7 +1515,7 @@ export class NetService {
   }
   /**
    * "Work on threads" (`bridge.workOnThreads`, and `netEngine.workOnThreads` while v1 is off): the one setting. Off ends what is open, not only the next call: what is held for other computers (`releaseHeld`),
-   * v1's editor tunnels and, through `onWorkOnThreadsOff`, the engine's.
+   * v1's editor tunnels and, through `onWorkOnThreads`, the engine's.
    */
   setWorkOnThreads(enabled: boolean): void {
     const was = this.config.workOnThreads !== false
@@ -1525,22 +1525,26 @@ export class NetService {
       this.domain?.releaseHeld?.()
       // ...and the editor tunnels, which are shell access on this computer.
       this.tunnels?.reconcile()
-      for (const listener of this.workOffListeners) {
+    }
+    if (was !== enabled)
+      for (const listener of this.workListeners) {
         try {
           listener()
         } catch {
           // The engine's own reconcile cannot stop v1's.
         }
       }
-    }
     this.emit()
   }
-  /** Turning "Work on threads" off is heard by the engine too, which ends its editor tunnels, and by the live views. */
-  onWorkOnThreadsOff(listener: () => void): () => void {
-    this.workOffListeners.add(listener)
-    return () => this.workOffListeners.delete(listener)
+  /**
+   * "Work on threads" turned off or on: the engine ends its editor tunnels and tells the other devices, and the live
+   * views end.
+   */
+  onWorkOnThreads(listener: () => void): () => void {
+    this.workListeners.add(listener)
+    return () => this.workListeners.delete(listener)
   }
-  private readonly workOffListeners = new Set<() => void>()
+  private readonly workListeners = new Set<() => void>()
   /** "Use this computer's SSH server": the engine's tunnels end at the system's SSH server too, not the endpoint. */
   editorUsesSystemSsh(): boolean {
     return this.config.editorSystemSsh === true
