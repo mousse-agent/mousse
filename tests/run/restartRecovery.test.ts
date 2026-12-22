@@ -190,6 +190,28 @@ describe('restart recovery of a turn cut off by a killed daemon', () => {
     }, 120_000)
   }
 
+  it('killed after a message was saved with its model, and the thread switched to another before it recovers: the message runs on the model it was saved with, the next one on the new pick', () => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-restart-accepted-switched-'))
+    homes.push(home)
+    expect(spawnSync('git', ['-C', home, 'rev-parse', '--git-dir'], { encoding: 'utf-8' }).status, `${home} is inside a git repository`).not.toBe(0)
+    const killed = runChild(['first', home, 'accepted-switched'])
+    expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', killed.stderr).toBe('')
+    expect(killed.status === 0).toBe(false)
+
+    const restarted = runChild(['restart', home, 'accepted-switched'])
+    expect(existsSync(join(home, 'error.txt')) ? readFileSync(join(home, 'error.txt'), 'utf-8') : '', restarted.stderr).toBe('')
+    expect(restarted.status).toBe(0)
+    const result = JSON.parse(readFileSync(join(home, 'result.json'), 'utf-8')) as Result
+    expect(result.timedOut).toBe(false)
+
+    expect(readPrompts(home)).toEqual(['first:earlier', expect.stringMatching(/^restart:[\s\S]*\n\ncut$/), expect.stringMatching(/^restart:[\s\S]*next$/)])
+    expect(readFileSync(join(home, 'models.log'), 'utf-8').trim().split('\n')).toEqual(['first:vendor-model', 'restart:other-model', 'restart:vendor-model'])
+    // What the transcript says of each turn is what it ran on: one switch before `cut`, and one back before `next`.
+    expect(result.cutRanOn).toEqual(['other-model'])
+    expect(result.modelChanges).toEqual(['other-model', 'vendor-model'])
+    expect(result.transcript.filter((row) => row === 'user:cut')).toHaveLength(1)
+  }, 120_000)
+
   // Reads per token (docs/design/steer-and-interruptions.md §2.6): reading `next` must not read `later`, which was offered
   // separately and is owned by the provider, unread, when the daemon dies. Killed after the read, and inside it (its
   // row `consumed` with its transcript write, not yet dropped).

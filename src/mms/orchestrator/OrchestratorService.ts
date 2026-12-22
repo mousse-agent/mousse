@@ -14071,6 +14071,13 @@ export class OrchestratorService extends EventEmitter {
     return !queueItemId && Boolean(runId) && session.messages.some((message) => message.role === 'user' && message.turnId === runId)
   }
 
+  /** The model the saved message of a run says it runs on: the run started again must not follow a model picked since. */
+  private savedMessageModel(session: ThreadSession, runId: string | undefined): ModelOverride | undefined {
+    const saved = session.messages.find((message) => message.role === 'user' && message.turnId === runId)?.modelSelection
+    if (!saved?.instanceId) return undefined
+    return { instanceId: saved.instanceId, llmProvider: saved.provider, model: saved.model, ...(saved.effort ? { effort: saved.effort } : {}), ...(saved.name ? { name: saved.name } : {}) }
+  }
+
   /**
    * Whether admitting this turn will save a new user message that opens a new transcript turn (not a wake,
    * background/settle notice, reuse, or restart re-run). Requires `runEngine` + `runId` so the saved message
@@ -17568,6 +17575,8 @@ export class OrchestratorService extends EventEmitter {
     // A run started again after a restart (reconciler rule 5) whose message the transcript already has, tagged with
     // its run, does not take it in a second time: the turn runs on it.
     const rerunOfSavedMessage = (): boolean => this.isRerunOfSavedMessage(session, opts?.runId, queueItemId)
+    // Its message is saved with the model it runs on before the run records one, so the message says which.
+    const turnModel = opts?.modelOverride ?? (!reuseLastUser && rerunOfSavedMessage() ? this.savedMessageModel(session, opts?.runId) : undefined)
     // A person's message starts its thread, on top of its group, as its turn is admitted: not once the worktree and
     // snapshot are set up, which can take a while. Until then a new chat's empty thread would still be an unstarted
     // draft: its row would not open, and New thread would open it again instead of a fresh one. Internal wakes stay hidden.
@@ -17848,7 +17857,7 @@ export class OrchestratorService extends EventEmitter {
           session.workspace = null
           session.projectCwd = projectPath ? resolveProjectWorkingDirectory(projectPath) : this.automationManagerCwd(session.threadId)
         }
-        if (threadDir && !opts?.bot && modeMutatesFiles(request.mode)) snapshotFolder = this.snapshotFolderFor(session, request.mode, threadDir, projectPath, opts?.modelOverride)
+        if (threadDir && !opts?.bot && modeMutatesFiles(request.mode)) snapshotFolder = this.snapshotFolderFor(session, request.mode, threadDir, projectPath, turnModel)
         // Only move worktree root when this is the bound session and no concurrent turn
         // is relying on ALS projectCwd alone (GUI tools that still read WorktreeManager).
         if (session.projectCwd && this.boundSession.threadId === session.threadId) {
@@ -17994,7 +18003,7 @@ export class OrchestratorService extends EventEmitter {
     // selection. Otherwise migrated to the instance shape (SPEC §13.8): `llmProvider` is
     // re-derived from a known instance.
     const runBinding = this.runEngine.bindingForRun(engineRunId)
-    const selectedModel = runBinding ? this.harness.selectionOf(runBinding) : this.turnSelection(session, mode, opts?.modelOverride)
+    const selectedModel = runBinding ? this.harness.selectionOf(runBinding) : this.turnSelection(session, mode, turnModel)
     /** The line that says this turn runs on another model or reasoning level than the one before it. */
     let switchMarker: ChatMessage | undefined
     let ranOn: { selection: MessageModelSelection; marker?: ChatMessage } | undefined
