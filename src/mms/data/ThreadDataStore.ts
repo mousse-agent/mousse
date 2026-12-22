@@ -1402,6 +1402,8 @@ export class ThreadDataStore extends EventEmitter {
       const metaPath = join(threadDir, 'meta.json')
       let meta = existsSync(metaPath) ? readThreadMeta<ThreadMeta>(metaPath) : initial
       if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt) throw new Error('Execution thread identity or state changed')
+      // Never a thread that keeps what is said on it, for one that must not.
+      if (opts?.unwritten === true && meta.unwritten !== true) throw new Error('This thread keeps what is said on it')
       let markedBot = false
       if (opts?.botOwned === true && !meta.botOwned && meta !== initial) {
         markedBot = true
@@ -1674,7 +1676,7 @@ export class ThreadDataStore extends EventEmitter {
    */
   setThreadLastReply(id: string, lastReply: string | undefined): boolean {
     const thread = this.getThread(id)
-    if (!thread || thread.lastReply === lastReply) return false
+    if (!thread || thread.lastReply === lastReply || thread.unwritten) return false
     const updated = this.writeThreadMeta(thread, (base) => {
       const next: Thread = { ...base }
       if (lastReply) next.lastReply = lastReply

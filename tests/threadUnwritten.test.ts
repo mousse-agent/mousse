@@ -52,3 +52,11 @@ it('leaves every other thread as it was', async () => {
   store = open()
   expect(store.loadThreadData(other.id).messages.map((m) => m.content)).toEqual(talk().map((m) => m.content))
 })
+
+it('keeps no preview of its reply, and never takes over a thread that keeps what is said', async () => {
+  const thread = store.ensureExecutionThread('quiet', 'Quiet', undefined, undefined, { unwritten: true })
+  expect(store.setThreadLastReply(thread.id, WORD)).toBe(false)
+  store.ensureExecutionThread('other', 'Other')
+  expect(() => store.ensureExecutionThread('other', 'Other', undefined, undefined, { unwritten: true })).toThrow('This thread keeps what is said on it')
+  expect(onDisk()).toEqual([])
+})

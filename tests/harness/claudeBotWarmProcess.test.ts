@@ -100,6 +100,15 @@ describe("a bot's warm chat process", () => {
     expect(cli.processes).toHaveLength(2)
     expect(cli.last.options.resume).toBeUndefined()
     expect(readFileSync(settings, 'utf8')).not.toContain('bot-groups')
+    // Nor on a thread that has a session: neither that one nor its process.
+    await turn(lockedTurn())
+    const before = readFileSync(settings, 'utf8')
+    const register = vi.fn(() => () => undefined)
+    await service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'asked in a Group', locked: lockedTurn(), unwritten: true, headEntryId: 'h1', delivery: { register, atBoundary: async () => undefined } as never, onText: vi.fn() })
+    expect(cli.last.options).toMatchObject({ persistSession: false })
+    expect(cli.last.options.resume).toBeUndefined()
+    expect(register).not.toHaveBeenCalled()
+    expect(readFileSync(settings, 'utf8')).toBe(before)
     // The bot's own chat is kept as before.
     await turn(lockedTurn())
     expect(cli.last.options.persistSession).toBeUndefined()
