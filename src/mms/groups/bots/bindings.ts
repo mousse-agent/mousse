@@ -27,6 +27,12 @@ export class BotBindings {
     return file.bindings
   }
 
+  /** What the bot may use now when that person mentions it in that Group; nothing once either is taken off. */
+  toolsFor(turn: { groupId: string; groupBotId: string; memberId: string; mousseBotId: string }): readonly string[] {
+    const binding = this.list().find((b) => b.groupId === turn.groupId && b.botId === turn.groupBotId)
+    return binding?.mousseBotId === turn.mousseBotId && binding.allowed.includes(turn.memberId) ? (binding.tools ?? []) : []
+  }
+
   /** Bind (or rebind) one Group bot. */
   set(binding: GroupBotBindingRecord): void {
     const others = this.list().filter((b) => !(b.groupId === binding.groupId && b.botId === binding.botId))
