@@ -376,6 +376,50 @@ describe('a question in a Group', () => {
     expect(turns()).toHaveLength(1)
   })
 
+  it('waits ten minutes in all for the vault, however often Mousse restarts', async () => {
+    await askColour()
+    vault.now = false
+    answer(ben, 'Blue')
+    const at = Date.now()
+    const clock = vi.spyOn(Date, 'now')
+    for (const minutes of [0, 4, 8]) {
+      clock.mockReturnValue(at + minutes * 60_000)
+      bridge = restart()
+      await expect(bridge.poll(binding)).rejects.toThrow('cannot be read now')
+    }
+    clock.mockReturnValue(at + 11 * 60_000)
+    bridge = restart()
+    await bridge.poll(binding)
+    vi.restoreAllMocks()
+    expect(settled().map((s) => s.words)).toEqual(['Closed without an answer.'])
+  })
+
+  it('is not held up or closed by a person who may not answer, while the vault does not answer', async () => {
+    await askColour()
+    vault.now = false
+    answer(eve, 'Red')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
+    await bridge.poll(binding)
+    clock.mockRestore()
+    expect(settled()).toEqual([])
+    vault.now = true
+    answer(ben, 'Blue')
+    await carryOn()
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+  })
+
+  it('stays open past sixteen others that were asked while the vault did not answer', async () => {
+    await askColour()
+    vault.now = false
+    for (let i = 0; i < 17; i++) await askColour(general, { ...COLOUR, question: `Which ${i}?` })
+    vault.now = true
+    // The two oldest that can be read made room.
+    expect(settled().map((s) => s.question)).toEqual(['Which 0?', 'Which 1?'])
+    answer(ben, 'Blue', { question: 'Which colour?' })
+    await carryOn()
+    expect(settled().at(-1)).toEqual({ question: 'Which colour?', words: 'Answered by Ben: Blue' })
+  }, 60_000)
+
   it('keeps a question in memory when another bot is saved, or its own save fails', async () => {
     vault.now = false
     let full = false

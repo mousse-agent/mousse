@@ -101,6 +101,8 @@ export interface OpenGroupQuestion {
   at?: string
   /** Who the bot was answering when it asked. */
   asker: string
+  /** Since when an answer waits for the words, which the OS vault does not give (ms). */
+  waiting?: number
   /** What it asks, and what the asker wrote. Missing and `sealed` as in `PendingGroupReply`. */
   text?: GroupQuestion & { asked: string }
   sealed?: string
@@ -529,16 +531,6 @@ export class GroupBotBridge {
     return (await this.groups.call('groups.info', { groupId })).members.find((member) => member.memberId === memberId)
   }
 
-  /** Since when an answer waits for the words of its question, which the OS vault does not give. */
-  private readonly unread = new Map<string, number>()
-  private waits(questionId: string): boolean {
-    const since = this.unread.get(questionId) ?? Date.now()
-    this.unread.set(questionId, since)
-    if (Date.now() - since < VAULT_WAIT_MS) return true
-    this.unread.delete(questionId)
-    return false
-  }
-
   /** Whether the question was in its channel before that place: words sent earlier may read like an answer to it. */
   private async askedBefore({ groupId, botId }: GroupBotBinding, question: OpenGroupQuestion, sequence: string): Promise<boolean> {
     if (question.at) return BigInt(question.at) < BigInt(sequence)
@@ -769,9 +761,11 @@ export class GroupBotBridge {
         dispatched: false
       }
       const questions = open ? [...(state.questions ?? []), open] : state.questions
-      const closed = (questions?.slice(0, -OPEN_QUESTIONS) ?? []).flatMap((q) => (q.text ? closing(q, q.text.question) : []))
+      // One whose words can't be read now can't be closed either: it stays, and a later one goes.
+      const over = questions?.filter((q) => q.text).slice(0, Math.max(0, questions.length - OPEN_QUESTIONS)) ?? []
+      const closed = over.map((q) => closing(q, q.text!.question))
       // In one save: carried on with, and what it said.
-      state = { ...state, ...(questions ? { questions: questions.slice(-OPEN_QUESTIONS) } : {}), ...(open ? { asked: { ...state.asked, [open.channelId]: { count: before.count + 1, keys: [...before.keys, open.key].slice(-ASKED) } } } : {}), pending: [...state.pending, pending, ...closed] }
+      state = { ...state, ...(questions ? { questions: questions.filter((q) => !over.includes(q)) } : {}), ...(open ? { asked: { ...state.asked, [open.channelId]: { count: before.count + 1, keys: [...before.keys, open.key].slice(-ASKED) } } } : {}), pending: [...state.pending, pending, ...closed] }
       settle()
       for (const next of [pending, ...closed]) await send(next)
     }
@@ -807,9 +801,9 @@ export class GroupBotBridge {
         unstarted ??= { error }
       }
     }
-    /** Who gave an answer, if it counts now. A failure leaves it for the next read. */
-    const counts = async (question: OpenGroupQuestion, answer: GroupAnswer, { memberId, sequence }: Mentioned) => {
-      if (!question.text || !answersQuestion(question.text, answer) || !entitled(memberId) || !offered.includes('groups.channels.info')) return undefined
+    /** Who wrote an answer, if they may answer that question now. A failure leaves it for the next read. */
+    const counts = async (question: OpenGroupQuestion, { memberId, sequence }: Mentioned) => {
+      if (!entitled(memberId) || !offered.includes('groups.channels.info')) return undefined
       const person = (await this.inChannel(binding, question.channelId)) ? await this.reader(binding.groupId, question.channelId, memberId) : undefined
       if (!person || !(await this.askedBefore(binding, question, sequence))) return undefined
       // Read again last: taken off meanwhile, it no longer counts.
@@ -859,6 +853,9 @@ export class GroupBotBridge {
         for (const next of stale) await send(next)
       }
 
+      // The OS vault gave the words again: a later wait starts anew.
+      state = { ...state, questions: state.questions?.map(({ waiting, ...q }) => (q.text || waiting === undefined ? q : { ...q, waiting })) }
+
       // Answers that counted before a stop, or whose turn could not be started.
       for (const answered of [...(state.answered ?? [])]) await resume(answered)
 
@@ -889,13 +886,19 @@ export class GroupBotBridge {
         if (answer && asked && !seen && state.asked?.[mention.channelId]?.keys.includes(asked)) {
           // An answer is never a mention to reply to: one that is late, or not theirs to give, only moves the feed on.
           const question = state.questions?.find((q) => q.key === asked && q.channelId === mention.channelId)
-          // The OS vault may answer soon: the answer waits for that a while, and the feed with it.
-          if (question?.sealed !== undefined && !question.text && this.waits(question.questionId))
+          const open = question && (!question.text || answersQuestion(question.text, answer)) ? question : undefined
+          const person = open && (await counts(open, mention))
+          if (person && !open.text && open.sealed !== undefined && Date.now() - (open.waiting ?? Date.now()) < VAULT_WAIT_MS) {
+            // The OS vault may answer soon: the answer waits for that a while, and the feed with it.
+            if (open.waiting === undefined) {
+              state = { ...state, questions: state.questions?.map((q) => (q === open ? { ...q, waiting: Date.now() } : q)) }
+              save()
+            }
             throw Object.assign(new Error('the question cannot be read now'), { code: 'storage_unavailable' })
-          const person = question?.text && (await counts(question, answer, mention))
-          const taken = person && question
+          }
+          const taken = person && open.text ? open : undefined
           // Its words are gone, or its bot is: nobody can answer it any more.
-          const dead = question && !question.text ? question : undefined
+          const dead = person && !open.text ? open : undefined
           const { memberId, messageId, sequence } = mention
           const settled: PendingGroupReply | undefined = dead ? closing(dead, answer.question) : taken && {
             opId: settledOp(taken.questionId),
