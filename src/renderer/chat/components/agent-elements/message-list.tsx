@@ -29,11 +29,10 @@ import { FoldLayoutProvider } from "./message-fold";
 import { ImageGalleryProvider } from "./image-gallery";
 import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
-import { HandedFileChips, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
+import { HandedFileChips, handedPictureUrl, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
 import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
-import { botFileImageUrl } from "../../../components/bots/fileImageCache";
 import { isQualifiedId } from "../../../../shared/threadRef";
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
@@ -2833,7 +2832,7 @@ export const MessageList = memo(function MessageList({
     collectThreadImages(
       normalizedMessages.filter((message) => !isResultNotice(message)),
       (src, messageId) => threadImageUrl(src, messageId, threadId),
-      isQualifiedId(threadId) ? undefined : botFileImageUrl,
+      isQualifiedId(threadId) ? undefined : handedPictureUrl,
     );
 
   // A thread opened at its newest page while older messages exist above it (`earlierByThread`) anchors a short
