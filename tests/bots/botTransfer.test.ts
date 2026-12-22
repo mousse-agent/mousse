@@ -312,6 +312,7 @@ describe('personal bot transfer engine', () => {
     const mem1 = src.memory.save(botId, {
       kind: 'owner',
       text: 'Always write concise bullet points.',
+      secret: 'sunshine rain',
       lane: 'chat'
     })
     const mem2 = src.memory.save(botId, {
@@ -389,6 +390,8 @@ describe('personal bot transfer engine', () => {
     // Memory entries + FTS5 search + open items + chat summary preserved
     const dstMemEntries = dst.memory.active(botId)
     expect(dstMemEntries.map((e) => e.id).sort()).toEqual([mem1Id, mem2Id].sort())
+    // A password kept with an entry moves with it.
+    expect(dst.memory.versions(botId, mem1Id).at(-1)!.secret).toBe('sunshine rain')
     const ftsHits = dst.memory.search(botId, { query: 'distributed systems' })
     expect(ftsHits.some((hit) => hit.ref.startsWith(mem2Id))).toBe(true)
     const openItemRow = dst.fixture.store.get(

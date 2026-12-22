@@ -271,7 +271,7 @@ memory_forget({ id?: string; refs?: string[]; reason: string })
 
 - **Guard on every `memory_save` and on journal text entering a pack:**
   - It rejects invisible and bidi Unicode.
-  - Credential shapes (`sk-`, `ghp_`, `AKIA`, JWTs, PEM, `password=`, long high-entropy tokens) may be saved, but a pack shows a mark in their place ([`bot-memory.md`](../bot-memory.md)).
+  - Credential shapes (`sk-`, `ghp_`, `AKIA`, JWTs, PEM, `password=`, long high-entropy tokens) are kept apart from the entry's text, which is all a pack holds ([`bot-memory.md`](../bot-memory.md)).
   - It rejects instruction-shaped text ("ignore previous", "you must now", tool-call syntax).
   - Guard results are heuristics, not proofs.
 - **Lane taint.** Runs can't write owner facts or standing notes, can't forget, and can't redact. A web page read in a run can at most add a run note, capped at 500 tokens and framed as data.

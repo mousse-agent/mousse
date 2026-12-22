@@ -16,7 +16,7 @@ import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQu
 import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
 import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
-import { BOT_MEMORY_SCHEMA_SQL } from '../memory/schema'
+import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../memory/schema'
 import { runProvenance } from '../activation/turnKinds'
 import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
@@ -678,6 +678,10 @@ UPDATE bot_actions SET nudges = 0 WHERE nudges != 0;
 ALTER TABLE bot_messages ADD COLUMN held TEXT CHECK(held IN ('now', 'soon', 'later', 'quiet'));
 CREATE INDEX bot_messages_held ON bot_messages(bot_id, seq) WHERE held IS NOT NULL;
 `
+  },
+  {
+    version: 27,
+    sql: BOT_MEMORY_SECRET_SQL
   }
 ]
 

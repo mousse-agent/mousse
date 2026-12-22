@@ -3,7 +3,6 @@ import { dataFrame } from '../../shared/bots/personal/dataFrames'
 import type { BotMemoryEntry } from '../../shared/bots/personal/memory'
 import { threadLink } from '../../shared/threadLink'
 import type { Thread } from '../../shared/types'
-import { maskMemoryEntry } from './memory/guard'
 import type { BotJournalInput } from './seams'
 
 /** The bot's current role and kept memories, without an activation or bot tools. */
@@ -12,10 +11,9 @@ export function answeredAsPreamble(
   memories: readonly BotMemoryEntry[],
   now: number
 ): string {
-  // The thread's agent has no way to look an entry up, so a password in one is only marked as held back.
   const kept = memories.flatMap(({ text, status, until }) =>
     status === 'active' && text && (!until || Date.parse(until) > now)
-      ? [dataFrame('kept bot memory (read only)', maskMemoryEntry(text))]
+      ? [dataFrame('kept bot memory (read only)', text)]
       : [])
   return [
     'Answer this thread as the bot described below. Use the thread’s usual tools and permissions.',

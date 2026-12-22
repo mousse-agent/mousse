@@ -5,15 +5,14 @@ import {
   MAX_BOT_MEMORY_READ_AROUND,
   MAX_BOT_MEMORY_SEARCH_LIMIT,
   MAX_BOT_MEMORY_TEXT_CHARS,
-  parseMemoryRef,
-  type BotMemorySaveResult,
   type BotMemorySearchKind,
   type BotMemoryTool
 } from '../../../../shared/bots/personal/memory'
 import type { BotLane } from '../../../../shared/bots/personal/definition'
 import type { BotMemoryStore } from '../../../bots/memory/BotMemoryStore'
 import { BotJournalError } from '../../../bots/memory/BotMemoryStore'
-import { holdsHiddenMarker, isOwnRefusal, memoryChipText, memoryEntryText } from '../../../bots/memory/guard'
+import { isOwnRefusal, maskMemoryCredentials } from '../../../bots/memory/guard'
+import { memoryEntryText } from '../../../bots/memory/render'
 import type { BotToolHost } from '../../../bots/seams'
 import { json, plainSchema, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 import { refused } from './refusal'
@@ -85,7 +84,8 @@ export const BOT_MEMORY_TOOL_DEFINITIONS: Record<BotMemoryTool, Tool> = {
     name: 'memory_save',
     description: `Save something to remember in every later turn. Save the owner's wishes and corrections ("don't…", "always…", "call me Sam"), including how or when to be told, as kind owner the moment they say them; every later turn follows them. One fact or note an entry, at most ${MAX_BOT_MEMORY_TEXT_CHARS} characters, without today's date (each shows it); other dates in full. kind owner: a fact about the owner, only from what the owner said; kind note: your own standing note. When it changes or contradicts an entry, pass replaces with that entry's ref (m12, or m12v2 for its second version). When memory is full, the save fails with the current list: combine entries of the same kind using merges: their current refs. Their text stays in history; replaces on a superseded current ref puts it back, except exact copies: follow the refusal and replace the kept entry instead. In a run or a chat turn you started yourself, saves become run notes.`,
     parameters: Type.Object({
-      text: Type.String({ description: 'For a password, key or code, say what it is for, then "password: …". It is left out of what you get each turn; memory_read shows it.' }),
+      text: Type.String(),
+      secret: Type.Optional(Type.String({ description: 'A password, key or code itself, with what it is for in text. It is not part of what you get each turn: memory_read with the entry\'s ref shows it.' })),
       kind: Type.Union([Type.Literal('owner'), Type.Literal('note')]),
       merges: Type.Optional(Type.Array(Type.String(), { description: 'Current refs of entries of the same kind to absorb. May be used with replaces. Runs absorb only run notes the owner has not edited.' })),
       replaces: Type.Optional(Type.String({ description: 'The ref of the entry this replaces.' })),
@@ -104,22 +104,8 @@ export const BOT_MEMORY_TOOL_DEFINITIONS: Record<BotMemoryTool, Tool> = {
   }
 }
 
-/** `outside`: something outside started the turn, so `memory_read` keeps a saved password hidden. */
+/** `outside`: something outside started the turn, so `memory_read` gives it no password. */
 interface MemoryCaller { botId: string; activationId: string; lane: BotLane; outside: boolean }
-
-const shownEntry = <T extends { ref: string; text: string }>(entry: T): T => {
-  const ref = parseMemoryRef(entry.ref)
-  return ref ? { ...entry, text: memoryEntryText({ id: ref.id, version: ref.version ?? 1, text: entry.text }) } : entry
-}
-
-/** A save's answer: the other entries it lists show a password as every turn does. */
-function shownResult(result: BotMemorySaveResult): BotMemorySaveResult {
-  if ('error' in result) {
-    if (result.error === 'stale') return { ...result, current: shownEntry(result.current) }
-    return result.error === 'over_cap' ? { ...result, core: result.core.map(shownEntry) } : result
-  }
-  return result.absorbed ? { ...result, absorbed: result.absorbed.map(shownEntry) } : result
-}
 
 const error = (text: string): ToolOutcome => ({ text, isError: true })
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
@@ -208,7 +194,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
       store.noteSearch(botId, query.trim() ? { query, hits: hits.length } : undefined, readless ? 1 : 0)
       return json({ note: QUOTED, hits, ...(hits.length ? {} : { tip: 'Nothing found. Try other words, fewer words, or no query to see the latest.' }) })
     }),
-    tool('memory_read', (args) => `Read back · ${str(args.ref) ?? str(args.activationId) ?? ''}`.trim(), (args, ctx, { botId, outside }, store) => {
+    tool('memory_read', (args) => `Read back · ${str(args.ref) ?? str(args.activationId) ?? ''}`.trim(), (args, ctx, { botId, activationId: turn, outside }, store) => {
       const ref = str(args.ref)
       const activationId = str(args.activationId)
       if (!ref && !activationId) return error('memory_read needs a ref (j123, m12) or an activationId.')
@@ -216,6 +202,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
         ? store.read(botId, { ref, secrets: !outside, ...(int(args.before) !== undefined ? { before: int(args.before)! } : {}), ...(int(args.after) !== undefined ? { after: int(args.after)! } : {}) })
         : store.read(botId, { activationId: activationId!, ...(str(args.cursor) ? { cursor: str(args.cursor)! } : {}) })
       if ('error' in result) return error(result.error)
+      if (result.rows.some((row) => row.secret)) store.endNoticesConversation(botId, turn)
       const stats = runStats(ctx.caller.runId)
       stats.reads++
       if (stats.counted) {
@@ -228,9 +215,9 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
       const listing = store.list(botId, args.history === true)
       // Run notes were written by unattended work, which reads pages and files: data, as the pack frames them.
       const runNotes = listing.entries.some((entry) => entry.kind === 'run_note')
-      return json({ ...(runNotes ? { note: RUN_NOTES_NOTE } : {}), ...listing, entries: listing.entries.map(({ id, version, ref, kind, text, since, until, learnedAt, by, status, absorbedBy }) => ({ id: ref, kind, text: text === null ? text : memoryEntryText({ id, version, text }), since, ...(until ? { until } : {}), learnedAt, by, status, ...(absorbedBy ? { absorbedBy } : {}) })) })
+      return json({ ...(runNotes ? { note: RUN_NOTES_NOTE } : {}), ...listing, entries: listing.entries.map(({ id, ref, kind, text, secret, since, until, learnedAt, by, status, absorbedBy }) => ({ id: ref, kind, text: secret ? memoryEntryText({ id, text, secret }) : text, since, ...(until ? { until } : {}), learnedAt, by, status, ...(absorbedBy ? { absorbedBy } : {}) })) })
     }),
-    tool('memory_save', (args) => `Remember · ${memoryChipText(str(args.text) ?? '').slice(0, 60)}`, (args, ctx, activation, store) => {
+    tool('memory_save', (args) => `Remember · ${maskMemoryCredentials(str(args.text) ?? '', '•••••').slice(0, 60)}`, (args, ctx, activation, store) => {
       const text = str(args.text)
       if (!text) return refused('invalid_arguments', 'memory_save needs the text to remember.')
       if (args.kind !== undefined && args.kind !== 'owner' && args.kind !== 'note')
@@ -245,15 +232,16 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
         return refused('invalid_arguments', 'validFrom must be a date like 2026-11-12.')
       if (args.expiresAt !== undefined && (typeof args.expiresAt !== 'string' || !args.expiresAt.trim()))
         return refused('invalid_arguments', 'expiresAt must be a date like 2026-11-12.')
+      if (args.secret !== undefined && typeof args.secret !== 'string')
+        return refused('invalid_arguments', 'secret must be the password, key or code as text.')
       if (isOwnRefusal(text))
         return refused('invalid_arguments', 'That says what you won\'t or can\'t do yourself. Memory keeps the owner\'s wishes and facts. If it is about the owner, say so: "The owner …".')
-      if (holdsHiddenMarker(text))
-        return refused('invalid_arguments', 'That has the mark shown in place of a password, not the password. memory_read with the entry\'s ref shows its words.')
       const result = store.save(activation.botId, {
         ...(Array.isArray(args.merges) ? { merges: args.merges as string[] } : {}),
         lane: activation.lane,
         kind: args.kind === 'owner' ? 'owner' : 'note',
         text,
+        ...(str(args.secret) ? { secret: str(args.secret)! } : {}),
         activationId: activation.activationId,
         ...(str(args.replaces) ? { replaces: str(args.replaces)! } : {}),
         ...(str(args.validFrom) ? { validFrom: str(args.validFrom)! } : {}),
@@ -261,14 +249,13 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
       })
       if ('error' in result) {
         // The store's fields (`current` of a stale entry, `core` over the cap) stay beside the refusal.
-        const { reason, ...rest } = shownResult(result) as { error: string; reason?: string }
+        const { reason, ...rest } = result as { error: string; reason?: string }
         if (rest.error === 'stale') return refused('conflict', 'That entry changed since you read it: current has it as it is now.', { data: rest })
         if (rest.error === 'over_cap') return refused('conflict', reason ?? 'That part of memory is full: gauge says how full, core lists what is in it. Combine or replace entries to make room.', { data: rest })
         return refused('invalid_arguments', reason ?? rest.error, { data: rest })
       }
-      const absorbed = result.absorbed?.map((entry) => ({ ...entry, text: memoryChipText(entry.text) }))
-      report(ctx, activation, 'memory_save', { ...result, text: memoryChipText(text), ...(absorbed ? { absorbed } : {}) })
-      return json({ ...shownResult(result), ...(activation.lane === 'run' ? { kind: 'run_note', note: 'In a run or a turn you started yourself, saves are run notes.' } : {}) })
+      report(ctx, activation, 'memory_save', { ...result, text: store.current(activation.botId, result.id)?.text ?? '' })
+      return json(activation.lane === 'run' ? { ...result, kind: 'run_note', note: 'In a run or a turn you started yourself, saves are run notes.' } : result)
     }),
     tool('memory_forget', () => 'Forget', (args, ctx, activation, store) => {
       if (activation.lane === 'run') return refused('scope_denied', 'Ask the owner in the chat.')

@@ -5,7 +5,7 @@ import { memoryRef, parseMemoryRef } from '../../../shared/bots/personal/memory'
 import { entryOf, type BotMemoryStore } from './BotMemoryStore'
 import { renderMemoryBlocks } from './render'
 import { shortChipText } from '../../../shared/bots/personal/chips'
-import { guardPackText, maskMemoryEntry, MEMORY_SECRET_MARKER } from './guard'
+import { guardPackText, MEMORY_SECRET_MARKER } from './guard'
 
 /**
  * The owner's side of bot memory (bot-context.md §8, §10): what `bots.memory.*` and the engine's
@@ -48,7 +48,7 @@ export function createBotMemoryAdmin(options: BotMemoryAdminOptions): BotMemoryA
       const result = store.forget(botId, { id, by: 'owner_ui' })
       if ('error' in result) {
         const labels = result.holders?.map((entry) => {
-          const screened = guardPackText(maskMemoryEntry(entry.text ?? ''), 'owner', MEMORY_SECRET_MARKER)
+          const screened = guardPackText(entry.text ?? '', 'owner', MEMORY_SECRET_MARKER)
           return `“${shortChipText(screened.ok ? screened.text : 'Saved memory (text held back)')}”`
         })
         const message = labels?.length

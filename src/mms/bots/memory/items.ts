@@ -8,7 +8,7 @@ import type { BotJob } from '../../../shared/bots/personal/jobs'
 import { namesPromise, promiseParts, replyPromises } from '../../../shared/bots/personal/promises'
 import { threadLink } from '../../../shared/threadLink'
 import type { BotMemoryStore } from './BotMemoryStore'
-import { guardItemText } from './guard'
+import { guardMemoryText } from './guard'
 
 /**
  * Where a bot's open items live (docs/bot-memory.md, "Open items"): one row each in `bot_memory_state` (`item:<n>`), so
@@ -83,10 +83,11 @@ export type BotItemSaveResult =
 
 const refuse = (reason: string): BotItemSaveResult => ({ error: 'refused', reason })
 
-function checkedText(text: string, max: number, what: string): string | BotItemSaveResult {
-  const line = oneLine(text)
+function checkedText(store: BotMemoryStore, botId: string, text: string, max: number, what: string): string | BotItemSaveResult {
+  // An open item is part of every message: a password memory keeps is only named in it.
+  const line = oneLine(store.hideSecrets(botId, text))
   if (line.length > max) return refuse(`Keep ${what} to one line of at most ${max} characters (got ${line.length}): the details are in the chat row it points to.`)
-  const guard = guardItemText(line)
+  const guard = guardMemoryText(line)
   return guard.ok ? line : refuse(guard.message)
 }
 
@@ -107,16 +108,16 @@ function put(store: BotMemoryStore, botId: string, item: BotItem): void {
  * returns that item. A write outside a chat turn the owner started is marked (`by: 'run'`) until such a turn confirms it.
  */
 export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItemSave): BotItemSaveResult {
-  const text = input.text === undefined ? undefined : checkedText(input.text, MAX_BOT_ITEM_TEXT_CHARS, 'an item')
+  const text = input.text === undefined ? undefined : checkedText(store, botId, input.text, MAX_BOT_ITEM_TEXT_CHARS, 'an item')
   if (typeof text === 'object') return text
-  const note = input.note === undefined ? undefined : checkedText(input.note, MAX_BOT_ITEM_NOTE_CHARS, 'a note')
+  const note = input.note === undefined ? undefined : checkedText(store, botId, input.note, MAX_BOT_ITEM_NOTE_CHARS, 'a note')
   if (typeof note === 'object') return note
   const links: string[] = []
   for (const value of input.links ?? []) {
     const link = oneLine(value)
     if (!link) continue
     if (link.length > MAX_BOT_ITEM_LINK_CHARS) return refuse(`A link is at most ${MAX_BOT_ITEM_LINK_CHARS} characters (got ${link.length}).`)
-    const guard = guardItemText(link)
+    const guard = guardMemoryText(link)
     if (!guard.ok) return refuse(guard.message)
     if (!links.includes(link)) links.push(link)
   }

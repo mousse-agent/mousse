@@ -91,7 +91,7 @@ it('memory_read shows a saved password in the owner\'s turns, and not in one som
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello' })
   const { store } = memoryFixture()
-  store.save(botId, { lane: 'chat', kind: 'owner', text: 'Statement PDFs open with password: ABCD1234' })
+  store.save(botId, { lane: 'chat', kind: 'owner', text: 'Statement PDFs', secret: 'ABCD1234' })
   const read = botMemoryTools({ activationOf: (id) => f!.bots.tools.activationOf(id), memory: store }).find((tool) => tool.name === 'memory_read')!
   const shows = async (activationId: string) => {
     await flush()
@@ -101,7 +101,7 @@ it('memory_read shows a saved password in the owner\'s turns, and not in one som
       turn: { turnToken: 't', ...appTurn({ threadId: payload.threadId, runId: payload.runId }) },
       toolCallId: 'call', signal: new AbortController().signal, transport: 'mcp'
     })
-    expect(result.text).toContain('Statement PDFs open with password: ')
+    expect(result.text).toContain('Statement PDFs')
     await finish(f!, payload)
     return result.text.includes('ABCD1234')
   }

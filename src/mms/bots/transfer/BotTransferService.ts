@@ -730,6 +730,7 @@ export class BotTransferService {
         version: Number(row.version),
         kind: row.kind as BotTransferBundle['memories'][number]['kind'],
         text: typeof row.text === 'string' ? row.text : null,
+        ...(typeof row.secret === 'string' ? { secret: row.secret } : {}),
         textHash: String(row.text_hash),
         learnedAt: String(row.learned_at),
         validFrom: typeof row.valid_from === 'string' ? row.valid_from : null,
@@ -1224,13 +1225,14 @@ export class BotTransferService {
         for (const row of bundle.memories) {
           const sourceSeq = row.sourceSeq !== null ? (journalSeqMap.get(row.sourceSeq) ?? null) : null
           store.run(
-            `INSERT INTO bot_memories(id, version, bot_id, kind, text, text_hash, learned_at, valid_from, expires_at, written_in, source_seq, status, reason)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_memories(id, version, bot_id, kind, text, secret, text_hash, learned_at, valid_from, expires_at, written_in, source_seq, status, reason)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.id,
             row.version,
             botId,
             row.kind,
             row.text,
+            row.secret ?? null,
             row.textHash,
             row.learnedAt,
             row.validFrom,

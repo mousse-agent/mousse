@@ -339,7 +339,7 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
   {
     id: 62,
     date: '2026-12-22',
-    text: 'Memory keeps a password, key or code your owner gives you. What you get each turn shows [hidden] in its place; memory_read with the entry\'s ref shows it.',
+    text: 'Memory keeps a password, key or code your owner gives you: put it in memory_save\'s secret. It is not part of what you get each turn; memory_read with the entry\'s ref shows it.',
     gone: [/never go into memory/i, /save a secret to memory/i]
   }
 ]

@@ -123,6 +123,8 @@ export interface BotTransferMemoryRow {
   version: number
   kind: BotMemoryKind
   text: string | null
+  /** The password, key or code kept with it. */
+  secret?: string
   textHash: string
   learnedAt: string
   validFrom: string | null
