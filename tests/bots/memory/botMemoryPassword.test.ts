@@ -71,7 +71,8 @@ describe('a password kept with a memory entry', () => {
     ['Deploy key sk-abcdefghijklmnopqrstuvwx for staging', undefined, 'Deploy key for staging', 'sk-abcdefghijklmnopqrstuvwx'],
     [`The Wi-Fi password is "${VALUE}", upstairs too`, VALUE, 'The Wi-Fi password is , upstairs too', VALUE],
     ['Hall Wi-Fi password: blue moon\nAttic Wi-Fi password: blue moon', undefined, 'Hall Wi-Fi password Attic Wi-Fi password', 'blue moon'],
-    ['Gate code', 'a•••••b', 'Gate code', 'a•••••b'],
+    ['Gate code a•••••b', 'a•••••b', 'Gate code', 'a•••••b'],
+    ['Gate password: x•••••y', undefined, 'Gate password', 'x•••••y'],
     ['Server key', '-----BEGIN KEY-----\nab\n  cd\n-----END KEY-----', 'Server key', '-----BEGIN KEY-----\nab\n  cd\n-----END KEY-----']
   ])('takes it out of the text: %s', (text, given, kept, value) => {
     const { fx, save, secret } = setup()
@@ -110,6 +111,7 @@ describe('a password kept with a memory entry', () => {
     ok(save('Wi-Fi password', { secret: VALUE }))
     // A digest from before it was saved, with a password of two lines among the constraints the next digest carries over.
     ok(save('Safe code', { secret: 'moonlight\ntide' }))
+    ok(save('Club password', { secret: 'constraints' }))
     const digest = { id: 'd0', fromSeq: 0, throughSeq: 0, fingerprint: '', firstAt: store.now(), lastAt: store.now(), headline: 'Codes', text: 'Standing constraints:\n- The safe opens with moonlight\ntide\nDecisions:\n- none' }
     store.write(() => store.setState('ada', 'chat_summary', { ...foldChatSummary([], undefined, 'UTC', store.now()), digests: [digest] }))
     const prompts: string[] = []

@@ -407,8 +407,9 @@ export type BotActivationTrigger =
    * the owner's own bots (`BotOwnerBotMark`), never the model: while that still holds (`BotEngine.ownerBotTrusted`,
    * read again each time the turn is read), the turn runs as its owner's own message. `relayNews`: news from a bot this
    * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.
+   * `ownerBegan`: the turn that asked the thread for the work this tells of went back to the owner (`BotEngine.ownerBegan`).
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor; ownerBegan?: true }
   /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; ownerBegan?: true; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**

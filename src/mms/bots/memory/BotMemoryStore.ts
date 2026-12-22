@@ -270,7 +270,7 @@ export function memoryTextHash(text: string): string {
 }
 
 /** What stands where a value was hidden or removed, as a save may copy it: it is no value. */
-const SECRET_MARKS = /\s*(?:\[(?:hidden: [^\]\n]*|held back(?:: looks like a secret)?|removed at your request[^\]\n]*|secret [^\]\n]* hidden)\]|•{5})/g
+const SECRET_MARKS = /\s*(?:\[(?:hidden: [^\]\n]*|held back(?:: looks like a secret)?|removed at your request[^\]\n]*|secret [^\]\n]* hidden)\]|(?<![\p{L}\p{N}])•{5}(?![\p{L}\p{N}]))/gu
 
 /**
  * Where a bot's words are kept besides its journal: a forgotten password is cut out of each (`cutSecrets`). `turn`: rows

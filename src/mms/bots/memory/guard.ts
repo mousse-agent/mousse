@@ -184,7 +184,7 @@ export function secretHider(secrets: ReadonlyArray<{ value: string; mark: string
     : text
 }
 
-const OWN_REFUSAL = /(?:^|[.!?;:]\s+|\n\s*)(?:[-*•]\s*)?[*_]*i(?:['’]m| am)?\s+(?:can['’]?t|cannot|can not|won['’]?t|will (?:not|never)|(?:not|un)\s?(?:able|allowed|willing)|refuse|decline)\b/i
+const OWN_REFUSAL = /(?:^|[.!?;:]\s+|\n\s*)(?:[-+*•]\s*)?[*_]*i(?:['’]m| am)?\s+(?:can['’]?t|cannot|can not|won['’]?t|will (?:not|never)|(?:not|un)\s?(?:able|allowed|willing)|refuse|decline)\b/i
 
 /** Whether a note says what the bot itself won't or can't do. Kept, the bot would follow it for good. */
 export function isOwnRefusal(text: string): boolean {

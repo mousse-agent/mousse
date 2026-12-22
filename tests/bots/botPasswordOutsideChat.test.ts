@@ -72,14 +72,16 @@ it('a question and a work title that say it show dots in the bot list', async ()
   expect(JSON.stringify(summary())).not.toContain('cedar')
 })
 
-it('an error, a background command and a reminder that say it show dots in the bot list and on the bot\'s page', async () => {
+it('an error, a background command, a reminder and a schedule that say it show dots in the bot list and on the bot\'s page', async () => {
   await f.bots.service.chatSend({ botId, text: 'Remind me', clientRequestId: 'ask' })
   const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
   f.bots.tools.reminders.add(botId, turn.id, { dueAt: new Date(f.clock.now + 3_600_000).toISOString(), text: `Change ${VALUE}` })
   vi.spyOn((f.bots as unknown as { watchers: BotWatchers }).watchers, 'list').mockReturnValue([{ id: 'w1', title: `Try ${VALUE}`, command: `join ${VALUE}`, lastLine: `${VALUE} failed`, startedAt: f.store.now(), until: f.store.now() }] as never)
+  f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: `Rotate ${VALUE}` }, 'owner')
+  f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, say: `Retire ${VALUE}` }, 'owner')
   f.store.setError(botId, { code: 'model_unavailable', error: { text: `Could not sign in with ${VALUE}.` } })
   const text = JSON.stringify([summary(), f.bots.service.get(botId)])
-  for (const words of ['Could not sign in with •••••.', 'Change •••••', 'Try •••••', 'join •••••', '••••• failed']) expect(text).toContain(words)
+  for (const words of ['Could not sign in with •••••.', 'Change •••••', 'Try •••••', 'join •••••', '••••• failed', 'Rotate •••••', 'Says “Retire •••••”']) expect(text).toContain(words)
   expect(text).not.toContain('cedar')
 })
 

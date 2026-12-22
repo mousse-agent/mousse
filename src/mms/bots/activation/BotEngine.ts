@@ -2379,9 +2379,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Queues the chat activation of the owner's message inside the caller's `bots.db` transaction,
    * the one that writes the message (§5.3.2): a kept message always has the turn that answers it.
    * Why the bot cannot run is returned, not thrown, so the message is still kept; `startQueuedChat`
-   * starts the activation after the commit.
+   * starts the activation after the commit. `jobTurn`: the turn that asked a thread for the work this is news or a message
+   * of; whether the owner began it is kept as it is now (`ownerBegan`), whatever job the thread gets later.
    */
-  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, options?: { fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: boolean; spoken?: true; issued?: BotIssuedFor }): BotEngineError | undefined {
+  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, options?: { fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: boolean; spoken?: true; issued?: BotIssuedFor; jobTurn?: string }): BotEngineError | undefined {
     if (this.store.activationByKey(key)) return undefined
     let admitted: ReturnType<BotEngine['admissible']>
     try {
@@ -2405,7 +2406,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(options?.threadMessageNodes?.length ? { threadMessageNodes: options.threadMessageNodes } : {}),
       ...(options?.fast ? { fast: true } : {}),
       ...(options?.spoken ? { spoken: true } : {}),
-      ...(options?.issued ? { issued: options.issued } : {})
+      ...(options?.issued ? { issued: options.issued } : {}),
+      ...(options?.jobTurn && this.ownerBeganBy(botId, options.jobTurn) ? { ownerBegan: true as const } : {})
     }
     // Said at once: the chat shows the owner's reply coming (`BotSummary.chat`) from the moment their message is kept.
     if (this.insertQueued(botId, activationId, key, trigger, 'chat', admitted)) this.store.db.afterCommit(() => this.changed({ botId }))
@@ -11288,8 +11290,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const before = id ? this.store.activation(id) : undefined
       return before?.botId === row.botId && this.ownerBegan(before, depth + 1)
     }
-    const job = (of: BotJob | undefined): boolean => of?.botId === row.botId && (of.askedBy === 'owner' || from(of.activationId))
-    const [, start, id = ''] = /^(?:resume:)*([a-z]+):([^:]+)/.exec(row.idempotencyKey) ?? []
+    const [, id = ''] = /^(?:resume:)*[a-z]+:([^:]+)/.exec(row.idempotencyKey) ?? []
     const { trigger } = row
     // Another bot's message: the turn that sent it (known on this computer only), or the owner's tap that handed its ask over.
     const mark = this.ownerBotOf(row)
@@ -11300,8 +11301,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       case 'wake': return this.store.reminder(id)?.ownerBegan === true
       case 'question': return from(this.store.question(id)?.activationId)
       case 'action_result': return from(this.store.get('SELECT activation_id FROM bot_actions WHERE id = ?', id)?.activation_id as string | undefined)
-      case 'job': return start === 'job' ? job(this.store.job(id)) : trigger.kind === 'manual' && from(trigger.relayNews?.turn)
-      case 'threadmsg': return trigger.kind === 'manual' && Boolean(trigger.fromThread) && job(this.store.latestJobOn(row.botId, trigger.fromThread!.threadId))
+      case 'job': case 'threadmsg': return trigger.kind === 'manual' && (trigger.ownerBegan === true || from(trigger.relayNews?.turn))
       case 'botmsg': return this.handoffOfKey(row.botId, row.idempotencyKey) !== undefined || (sender !== undefined && this.ownerBegan(sender, depth + 1))
       case 'work': return trigger.kind === 'work' && (this.store.reminder(trigger.from)?.ownerBegan ?? from(trigger.from))
       case 'schedule': return trigger.kind === 'schedule' && trigger.ownerBegan === true && !this.webhookRooted(row)
@@ -12653,7 +12653,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
       // A thread that waits on a person is fast: its turn starts before other notices that wait.
       // Held to the device the turn that started the thread was held to, as that turn was.
-      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { fast: state === 'needs_input', ...(issued ? { issued } : {}) })
+      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { fast: state === 'needs_input', ...(issued ? { issued } : {}), jobTurn: job.activationId })
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) return true
       // A run that never started says why, as the job's line keeps it: the owner sees it with no turn of the bot's.
@@ -12715,7 +12715,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}), ...(elsewhere ? { elsewhere: true as const } : {}),
         ...(fromName ? { computer: { name: fromName, ...(fromVersion ? { version: fromVersion } : {}) } } : {}) })
       const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), {
-        fromThread, threadMessageNodes: [...threadMessageNodes].sort()
+        fromThread, threadMessageNodes: [...threadMessageNodes].sort(), jobTurn: this.store.latestJobOn(botId, threadId)?.activationId
       })
       // Kept under the same id prefix for the flood guard. Its own work's message is a notice, out of the owner's sight
       // (`outOfSightRow`); a tagged thread's shows.

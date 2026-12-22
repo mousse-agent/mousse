@@ -974,8 +974,8 @@ export class BotChatProjection {
       const last = lastRuns.get(schedule.scheduleId)
       const does = scheduleDoes(hide(schedule.prompt ?? ''))
       return {
-        id: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
-        ...(schedule.name ? { name: schedule.name } : {}), ...(does ? { does } : {}),
+        id: schedule.scheduleId, label: hide(schedule.label), ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
+        ...(schedule.name ? { name: hide(schedule.name) } : {}), ...(does ? { does } : {}),
         ...(last ? { lastAt: last.endedAt, lastOutcome: last.status === 'done' ? 'ok' as const : last.status === 'failed' ? 'failed' as const : 'stopped' as const } : {})
       }
     })
