@@ -5,6 +5,7 @@ import { scaleMotionMs, useMotionScale } from '../lib/motion'
 import { Turning } from '../lib/turning'
 import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
+import { pillRoomOf, usePillRoom } from '../chat/components/agent-elements/composer-pill-room'
 import type { BackgroundLine, BackgroundMarkKind } from './BackgroundWorkRow'
 import { BackgroundCommandBlock } from './BackgroundCommand'
 import type { IslandNotice } from '../stores/islandNoticeStore'
@@ -352,6 +353,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   const islandRef = useRef<HTMLDivElement>(null)
   const size = useRef<{ open: boolean; width: number; height: number } | null>(null)
   const resize = useRef<Animation | null>(null)
+  const pillRoom = usePillRoom()
   const [turn, setTurn] = useState(0)
   const [held, setHeld] = useState(false)
   const [allAgents, setAllAgents] = useState(false)
@@ -398,6 +400,8 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
     resize.current = null
     const next = { open, width: island.offsetWidth, height: island.offsetHeight }
     size.current = next
+    // At its settled size, before it animates there: the transcript's end makes room for it once.
+    pillRoom?.set(pillRoomOf(island))
     if (!from || !changed || !moving || typeof island.animate !== 'function') return
 
     const nextAnimation = island.animate(
@@ -409,12 +413,30 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
       if (resize.current !== nextAnimation) return
       resize.current = null
       size.current = { open, width: island.offsetWidth, height: island.offsetHeight }
+      pillRoom?.set(pillRoomOf(island))
     }
     if (open && !resizing) island.firstElementChild?.animate(
       [{ opacity: 0, filter: 'blur(4px)' }, { opacity: 1, filter: 'blur(0)' }],
       { duration: scaleMotionMs(300), delay: scaleMotionMs(90), easing: 'ease-out', fill: 'backwards' }
     )
   })
+
+  // The open list wraps again as the pane changes width, and what stands above or below the pill in the composer's stack
+  // (a notice, a card) comes and goes without a render here.
+  useEffect(() => {
+    const island = islandRef.current
+    const stack = island?.closest('.chat-composer-stack')
+    if (!pillRoom || !island || !stack || typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(() => {
+      if (!resize.current) pillRoom.set(pillRoomOf(island))
+    })
+    observer.observe(island)
+    observer.observe(stack)
+    return () => {
+      observer.disconnect()
+      pillRoom.set(0)
+    }
+  }, [pillRoom])
 
   // Focus follows the swap of bar and list. Opening removes the bar focus was on, so it moves to Hide details in the
   // list (and Escape still closes it); closing with Hide or Escape moves it back to what opens the list. A click outside

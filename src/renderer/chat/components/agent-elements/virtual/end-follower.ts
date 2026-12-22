@@ -22,6 +22,8 @@ import type { FollowMode } from "./follow-mode";
  *   queued, the queue is held where it was painted until the next turn starts; its prompt then
  *   takes that place at the end and its reply grows from there. The turn's work folding away
  *   above it moves only what is above it, and leaves no space.
+ * - **Pill:** the pill that floats above the composer covers the end of the transcript, so the end stands that much
+ *   higher while it shows (`setPillRoom`). The room eases in and out with the view riding it, and is never held.
  * - **Close:** a space nothing grew into never stays. While the reader follows the end (the turn
  *   ended, they came back down, they asked for the latest), the part they do not see is dropped and
  *   the rest closes over a quarter of a second. A reader up in the thread keeps their view: the space only shrinks as they scroll away
@@ -44,6 +46,11 @@ export function createEndFollower(options: {
 }) {
   let reserveEl: HTMLElement | null = null;
   let reserve = 0;
+  /** What the floating pill covers, as laid out now, under the held space in the same element. */
+  let pillRoom = 0;
+  /** The size `pillRoom` is easing to. */
+  let pillRoomTarget = 0;
+  let pillRoomFrame = 0;
   /** A turn is running: content that leaves near the end has its space held. */
   let live = false;
   /** The height (content and space) the transcript is held at; null when nothing is held. */
@@ -74,11 +81,16 @@ export function createEndFollower(options: {
   let rewrapping = false;
   let rewrapFrame = 0;
 
+  const sizeEnd = () => {
+    const height = reserve + pillRoom;
+    if (reserveEl) reserveEl.style.height = height ? `${height}px` : "";
+  };
+
   const setReserve = (px: number) => {
     const next = Math.max(0, Math.round(px));
     if (next === reserve) return;
     reserve = next;
-    if (reserveEl) reserveEl.style.height = next ? `${next}px` : "";
+    sizeEnd();
   };
 
   /** A viewport position in scroll space. */
@@ -102,7 +114,7 @@ export function createEndFollower(options: {
 
   /** Where the content ends: the top of the space under it. */
   const contentHeight = (container: HTMLElement) =>
-    reserveEl ? offsetIn(container, reserveEl) : container.scrollHeight - reserve;
+    reserveEl ? offsetIn(container, reserveEl) : container.scrollHeight - reserve - pillRoom;
 
   const write = (container: HTMLElement, top: number) => {
     options.onProgrammaticScroll();
@@ -131,7 +143,8 @@ export function createEndFollower(options: {
     heldReserve({
       reserve,
       scrollTop: container.scrollTop,
-      clientHeight: container.clientHeight,
+      // The pill's room lies under the held space, so the view stands on it first.
+      clientHeight: container.clientHeight - pillRoom,
       contentHeight: contentHeight(container),
     });
 
@@ -167,7 +180,7 @@ export function createEndFollower(options: {
     // Something near the end left while a turn runs at the end: hold its space for what replaces it.
     // Only for a transcript taller than the viewport; a short one does not scroll either way.
     const total = lastContent + reserve;
-    if (holdTotal === null && live && following && !closing && !collapseFrame && content < lastContent - 0.5 && total > container.clientHeight) {
+    if (holdTotal === null && live && following && !closing && !collapseFrame && content < lastContent - 0.5 && total + pillRoom > container.clientHeight) {
       holdTotal = total;
     }
     if (holdTotal !== null) {
@@ -252,11 +265,51 @@ export function createEndFollower(options: {
     if (Math.abs(container.scrollTop - end) >= 1) write(container, end);
   };
 
+  const stopPillRoom = () => {
+    if (pillRoomFrame) cancelAnimationFrame(pillRoomFrame);
+    pillRoomFrame = 0;
+  };
+
+  const writePillRoom = (px: number) => {
+    if (px === pillRoom) return;
+    // Smaller, the browser clamps the view to the shorter end; marked as ours.
+    options.onProgrammaticScroll();
+    pillRoom = px;
+    sizeEnd();
+    const container = options.container();
+    if (container) landOnEnd(container);
+  };
+
   return {
     /** The element under the content that holds the space. */
     reserveRef(el: HTMLElement | null) {
       reserveEl = el;
-      if (el) el.style.height = reserve ? `${reserve}px` : "";
+      sizeEnd();
+    },
+
+    /**
+     * How much of the transcript's end the pill above the composer covers now; 0 without one. Eased, from where it is
+     * when it changes again on the way; `instant` for a thread that opens with its pill. A reader up in the thread
+     * keeps their view: the room is below it.
+     */
+    setPillRoom(px: number, instant = false) {
+      const next = Math.max(0, Math.round(px));
+      if (next === pillRoomTarget && !(instant && pillRoomFrame)) return;
+      pillRoomTarget = next;
+      stopPillRoom();
+      const duration = COLLAPSE_MS * motionScale();
+      if (instant || duration <= 0) {
+        writePillRoom(next);
+        return;
+      }
+      const from = pillRoom;
+      const startedAt = performance.now();
+      const step = (now: number) => {
+        const left = collapsedReserve(Math.abs(next - from), now - startedAt, duration);
+        writePillRoom(next > from ? next - left : next + left);
+        pillRoomFrame = pillRoom === next ? 0 : requestAnimationFrame(step);
+      };
+      pillRoomFrame = requestAnimationFrame(step);
     },
 
     /** Whether a turn is running, read on every render. */
@@ -364,6 +417,7 @@ export function createEndFollower(options: {
 
     dispose() {
       stopCollapse();
+      stopPillRoom();
       releaseHold();
       if (rewrapFrame) cancelAnimationFrame(rewrapFrame);
       rewrapFrame = 0;
