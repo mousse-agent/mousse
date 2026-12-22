@@ -446,10 +446,11 @@ export function unplacedNode(
 }
 
 /**
- * The thread a link names, as this window reads it (`threadIdOfHere`). An older link that names its computer by an id
- * this window doesn't know (`unplacedNode`) is read by its thread's id: the one thread this window lists with that id
- * there, on whichever computer (or this one), since thread ids are unique. With none, or more than one, it stays as
- * written, and its chip says that its computer can't be told.
+ * The thread a link names, as this window reads it (`threadIdOfHere`). Two kinds of link name their computer by an id
+ * this window can't place: a reference to another computer (`cmp_<computer>:<id>`, as Copy reference writes it), whose
+ * id only the service matches with the one threads are listed by, and an older link (`unplacedNode`). Both are read by
+ * their thread's id: the one thread this window lists with that id there, on whichever computer (or this one), since
+ * thread ids are unique. With none, or more than one, it stays as written.
  */
 export function linkedThreadIdHere(
   linked: string,
@@ -457,8 +458,8 @@ export function linkedThreadIdHere(
   threads: readonly Pick<Thread, 'id' | 'node'>[]
 ): string {
   const threadId = threadIdOfHere(linked, computers)
-  if (!unplacedNode(threadId, computers, threads)) return threadId
-  const id = parseQualifiedId(threadId)!.id
+  const id = parseRef(threadId)?.id ?? (unplacedNode(threadId, computers, threads) ? parseQualifiedId(threadId)!.id : undefined)
+  if (id === undefined) return threadId
   const found = threads.filter((thread) => (parseQualifiedId(thread.id)?.id ?? thread.id) === id)
   return found.length === 1 ? found[0]!.id : threadId
 }

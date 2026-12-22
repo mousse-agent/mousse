@@ -7,6 +7,7 @@ import { LocalMmsClient } from '../src/mms/protocol/client'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { RepositoryIdentityError } from '../src/mms/git/RepositoryIdentity'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
+import type { FilesChangedEvent } from '../src/shared/types'
 import type { PromptHistory, RestoreReview } from '../src/shared/promptHistory'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { testHarness } from '../src/mms/run/testkit/harness'
@@ -179,6 +180,22 @@ describe('sending in a dirty thread workspace', () => {
     expect(review.files).toEqual([{ path: 'new.txt', change: 'deleted' }])
     await ask(thread.id, review.diffSha)
     expect(existsSync(join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'vendor', 'x'))).toBe(true)
+  }, 45_000)
+
+  it('tells the windows that show the folder that its files changed, after Undo and after Redo', async () => {
+    const { thread } = threadWithAgent([(cwd) => { writeFileSync(join(cwd, 'agent.txt'), 'agent\n'); return 'Done.' }])
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    const review = await ask(thread.id)
+    let told = 0
+    client.onEvent((event) => { if (event.type === 'files.changed' && event.threadId === thread.id && (event.data as FilesChangedEvent).changed.includes('files')) told++ })
+    await client.request('events.subscribe', {})
+    await client.request('files.follow', { folders: [{ threadId: thread.id, files: true }] })
+    for (const change of [() => ask(thread.id, review.diffSha), () => client.request('actions.redo', { threadId: thread.id })]) {
+      await new Promise((done) => setTimeout(done, 500))
+      told = 0
+      await change()
+      await vi.waitFor(() => expect(told).toBeGreaterThan(0), { timeout: 10_000 })
+    }
   }, 45_000)
 
   it('Undo and Redo keep pending edits; edits that overlap refuse the Undo and change nothing', async () => {
