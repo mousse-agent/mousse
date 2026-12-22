@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { restoreMarkdownSelection } from '../src/renderer/components/editors/markdownEditorState'
 import {
   isExternalOrUnsafePreviewUrl,
   isSafePreviewHref,
@@ -17,6 +18,13 @@ const editorSource = readFileSync(
   new URL('../src/renderer/components/editors/MarkdownDocumentEditor.tsx', import.meta.url),
   'utf8'
 )
+
+describe('MarkdownDocumentEditor selection', () => {
+  it('restores the kept selection when Source shows again', () => {
+    const selection = { startLineNumber: 3, startColumn: 6, endLineNumber: 3, endColumn: 10 }
+    expect(restoreMarkdownSelection(selection)).toEqual(selection)
+  })
+})
 
 describe('Markdown preview safety', () => {
   it('blocks remote, protocol, and renderer-origin image fetches', () => {

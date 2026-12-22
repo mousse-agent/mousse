@@ -8,6 +8,29 @@ import { testProfileContext } from './fixtures/agent-platform/integrations/helpe
 import { makeTempProfile } from './fixtures/agent-platform/integrations/helpers'
 
 describe('I01 native discovery alignment', () => {
+  it('lists the skills folder of a project opened through a symlink before the folder exists', async () => {
+    const { root, project, context } = await makeTempProfile()
+    try {
+      const alias = join(root, 'project-alias')
+      try {
+        await symlink(project, alias, process.platform === 'win32' ? 'junction' : 'dir')
+      } catch {
+        return
+      }
+
+      const { sources } = await new SkillsRegistry(context).discover({ projectPath: alias })
+      expect(sources).toContainEqual(expect.objectContaining({
+        source: 'mousse-project',
+        scope: 'project',
+        managed: false,
+        exists: false,
+        path: join(realpathSync.native(project), '.mousse', 'skills')
+      }))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('does not crawl another profile’s managed skills', async () => {
     const a = await makeTempProfile()
     const b = await makeTempProfile()
