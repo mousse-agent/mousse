@@ -2,7 +2,6 @@ export type RepositoryId = string
 export type ConversationBranchId = string
 export type TurnId = string
 export type ActionId = string
-export type OperationId = string
 
 export interface WorkspaceActor {
   kind: 'main' | 'agent' | 'workflow' | 'user' | 'scheduler'

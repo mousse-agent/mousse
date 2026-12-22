@@ -124,12 +124,6 @@ export function groupLineageSubagents<T extends LineageSubagent>(subagents: read
   return { running, finished }
 }
 
-/** Running subagents first, then finished ones, each in their group's order. */
-export function orderLineageSubagents<T extends LineageSubagent>(subagents: readonly T[]): T[] {
-  const { running, finished } = groupLineageSubagents(subagents)
-  return [...running, ...finished]
-}
-
 /** Label of the folded group of finished subagents: "3 finished", or "3 finished · 1 failed". */
 export function finishedGroupLabel(finished: readonly Pick<LineageEntry, 'state' | 'launched'>[]): string {
   const failed = finished.filter((subagent) => subagent.state === 'failed').length
@@ -148,8 +142,6 @@ export function sliceLineage<T>(ordered: readonly T[], expanded: boolean, limit 
   if (expanded || ordered.length <= limit) return { visible: [...ordered], hiddenCount: 0 }
   return { visible: ordered.slice(0, limit), hiddenCount: ordered.length - limit }
 }
-
-export { formatAgo }
 
 const RUNNING_LABELS: Record<string, string> = {
   needs_input: 'Needs input',

@@ -46,11 +46,6 @@ export function mousseServerName(threadId: string): string {
   return `mousse_${createHash('sha256').update(threadId).digest('hex').slice(0, 12)}`
 }
 
-/** Whether OpenCode's shell runs unasked in `mode` and so stays offered (see `sessionRules`). */
-export function shellOffered(mode: PermissionMode): boolean {
-  return mode === 'full'
-}
-
 /**
  * The rules of a session in `mode`. Every rule set ends with the same tails: other threads' Mousse servers denied (their
  * tools are on the same server, with another thread's bearer), this thread's allowed (Mousse checks those calls
@@ -112,9 +107,4 @@ export function permissionKind(action: string): string {
   if (action === 'glob' || action === 'grep') return 'search'
   if (action === 'webfetch' || action === 'websearch') return 'fetch'
   return 'other'
-}
-
-/** A stable key of a rule set, so a resumed session is given new rules only when they changed. */
-export function rulesKey(rules: readonly OpencodeRule[]): string {
-  return createHash('sha256').update(JSON.stringify(rules)).digest('hex').slice(0, 16)
 }

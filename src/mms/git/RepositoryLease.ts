@@ -142,18 +142,10 @@ export function olderBuildText(holder: RepositoryLeaseHolder | undefined, leaseP
   return `This may be a lock an older Mousse left behind: restart that Mousse, or, once no Mousse is running, delete ${leasePath ?? REPOSITORY_LEASE_FILENAME}.`
 }
 export class RepositoryLeaseAbortedError extends Error { constructor() { super('Repository mutation lease acquisition was aborted'); this.name = 'RepositoryLeaseAbortedError' } }
-export class RepositoryLockOrderError extends Error { constructor(message: string) { super(message); this.name = 'RepositoryLockOrderError' } }
 
 export function getRepositoryLeasePath(identity: Pick<RepositoryIdentity, 'metadataDir'>): string { return join(identity.metadataDir, REPOSITORY_LEASE_FILENAME) }
 export function getRepositoryLockPath(identity: Pick<RepositoryIdentity, 'metadataDir'>): string { return join(identity.metadataDir, REPOSITORY_LOCK_FILENAME) }
 export function createRepositoryLeaseToken(): string { return randomBytes(16).toString('hex') }
-
-/** Development-only check for callers taking multiple repository locks. */
-export function assertRepositoryLockOrder(held: readonly Pick<RepositoryIdentity, 'key'>[], next: Pick<RepositoryIdentity, 'key'>): void {
-  if (process.env.NODE_ENV === 'production' || held.length === 0) return
-  const last = held[held.length - 1].key
-  if (last > next.key) throw new RepositoryLockOrderError(`Repository locks must be acquired by key order (${last} before ${next.key})`)
-}
 
 function parseOwner(text: string): RepositoryLeaseOwner | null {
   try {
@@ -523,32 +515,6 @@ function busyError(key: string, leasePath: string): RepositoryLeaseBusyError {
     ? `Repository mutation lease is busy. ${stopped}`
     : ['Repository mutation lease is busy', holder ? `: ${describeLeaseHolder(holder)}` : '', failed ? ` (the lock file could not be used: ${failed})` : '', older ? `. ${older}` : ''].join('')
   return new RepositoryLeaseBusyError(message, { ...(holder ? { holder } : {}), ...(note?.cause !== undefined ? { cause: note.cause } : {}), leasePath })
-}
-
-/** Acquire in FIFO order within this process and retry asynchronously across processes. */
-/**
- * Whether anyone in this process is waiting for the repository's lease, so background work holding it (a cleanup
- * batch) can let go between its steps and take it again after them.
- */
-export function repositoryLeaseWanted(key: string): boolean {
-  return (queues.get(key)?.length ?? 0) > 0
-}
-
-/** Synchronous lifecycle publishers either take a free lease or stop before publishing anything. */
-export function tryAcquireRepositoryLease(identity: RepositoryIdentity): RepositoryLeaseHandle | undefined {
-  requireRepositoryMutationCapability(identity)
-  if (locallyHeldKeys.has(identity.key) || pumping.has(identity.key) || repositoryLeaseWanted(identity.key)) return undefined
-  const connection = new LockConnection(getRepositoryLockPath(identity))
-  let granted = false
-  try {
-    const attempt = tryAcquire(identity, {}, connection)
-    if (!('handle' in attempt)) return undefined
-    locallyHeldKeys.add(identity.key)
-    granted = true
-    return attempt.handle
-  } finally {
-    if (!granted) connection.close()
-  }
 }
 
 export function acquireRepositoryLease(identity: RepositoryIdentity, opts: AcquireRepositoryLeaseOptions = {}): Promise<RepositoryLeaseHandle> {

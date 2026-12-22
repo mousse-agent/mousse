@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   CircleCheck,
@@ -84,8 +84,6 @@ const PULL_REQUEST_ICONS = {
   merged: GitMerge,
   closed: GitPullRequestClosed
 } as const
-
-export type { PullRequestChange, PullRequestMergeMethodRead }
 
 interface PullRequestLinkProps {
   row: PullRequestFoundRow

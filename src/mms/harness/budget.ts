@@ -22,19 +22,12 @@ import type { RunPolicy } from '../../shared/harness/types'
  */
 
 // The scopes' types are shared with PR 6's bot authority (`shared/bots/personal/authority.ts`).
-export type { ChargeResult, CountKind, CountLimitKey, CounterScope } from '../../shared/harness/counters'
-export type { ReserveResult, SettleResult, SpendLimits, SpendOutcome, SpendRequest, SpendScope } from '../../shared/harness/spend'
+export type { CounterScope } from '../../shared/harness/counters'
+export type { SpendRequest, SpendScope } from '../../shared/harness/spend'
 
 export type CountLimits = Pick<NonNullable<RunPolicy['budget']>, 'maxTurns' | 'maxToolCalls'>
 /** The limits a runtime enforces step by step: counts, and token and USD spend. */
 export type BudgetLimits = CountLimits & SpendLimits
-
-/** The count limits of a policy, or undefined when it has none. */
-export function countLimitsOf(policy: Pick<RunPolicy, 'budget'>): CountLimits | undefined {
-  const { maxTurns, maxToolCalls } = policy.budget ?? {}
-  if (maxTurns === undefined && maxToolCalls === undefined) return undefined
-  return { ...(maxTurns !== undefined ? { maxTurns } : {}), ...(maxToolCalls !== undefined ? { maxToolCalls } : {}) }
-}
 
 /** The count and spend limits of a policy, or undefined when it has none. */
 export function budgetLimitsOf(policy: Pick<RunPolicy, 'budget'>): BudgetLimits | undefined {

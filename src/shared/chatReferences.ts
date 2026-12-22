@@ -1,7 +1,6 @@
 import { threadLink } from './threadLink'
 
 export const MOUSSE_REFERENCE_MIME = 'application/x-mousse-reference'
-export const MOUSSE_FILE_SCHEME = 'mousse-file:'
 
 export type ChatReferenceKind = 'file' | 'folder' | 'project' | 'thread' | 'terminal' | 'browser' | 'agent' | 'review-comment'
 
@@ -95,12 +94,6 @@ export function capReviewExcerpt(excerpt: string): string {
     cut = true
   }
   return cut ? `${text}\n${EXCERPT_MARKER}` : text
-}
-
-/** The turn id inside a `turn:<turnId>` review scope, or undefined for other scopes. */
-export function turnIdOfScope(reviewScope: string | undefined): string | undefined {
-  if (!reviewScope?.startsWith('turn:')) return undefined
-  return reviewScope.slice('turn:'.length) || undefined
 }
 
 function positiveInteger(value: unknown): number | undefined {

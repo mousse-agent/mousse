@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RemoteHeldSends, type RemoteHeldNote, type RemoteHeldSend, type RemoteHeldSendsDeps } from '../../src/mms/orchestrator/remoteHeldSends'
 import type { RemoteHeld, RemoteHeldState } from '../../src/mms/orchestrator/RemoteLaunchedThreads'
-import { formatInboxNotice } from '../../src/mms/run/delegation/notice'
+import { formatWakeNotice } from '../../src/mms/run/delegation/notice'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { RunStore } from '../../src/mms/run/RunStore'
 import type { RoutedAgentMark } from '../../src/shared/bridge/routed'
@@ -129,10 +129,10 @@ describe('RemoteHeldSends', () => {
     const [note] = follow.fakes.notes.values()
     expect(note.text).not.toContain(reason)
     expect(note.quote).toEqual({ from: 'Desk', text: reason })
-    const text = formatInboxNotice({
+    const text = formatWakeNotice([{
       inboxId: 'i1', threadId: 'sender', runId: null, kind: 'reconcile_notice', status: 'pending', createdAt: '', deliveredBy: null,
       payload: { kind: 'agent_note', senderThreadId: 'sender', senderRunId: 'run-sender', senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'none', ...note }
-    })
+    }])
     expect(text).toContain(`<quoted from="Desk">\n${reason}\n</quoted>`)
     expect(text.indexOf('could not be sent')).toBeLessThan(text.indexOf('<quoted'))
   })

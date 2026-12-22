@@ -54,5 +54,3 @@ export class ThreadActivityTracker {
     return snapshot
   }
 }
-
-export const threadActivityTracker = new ThreadActivityTracker()

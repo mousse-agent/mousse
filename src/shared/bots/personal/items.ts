@@ -102,12 +102,6 @@ export function parseJournalRef(ref: string | number): number | undefined {
   return match ? Number(match[1]) : undefined
 }
 
-/** The item tool a call names, bare or as Mousse's MCP tool (`mcp__mousse__item_save`); undefined for any other. */
-export function itemToolOf(tool: string): BotItemTool | undefined {
-  const name = /(?:^|__)(item_[a-z]+)$/.exec(tool)?.[1]
-  return name && (BOT_ITEM_TOOLS as readonly string[]).includes(name) ? name as BotItemTool : undefined
-}
-
 /** The threads an item links, by id. */
 export function itemThreads(item: Pick<BotItem, 'links'>): string[] {
   return item.links.map((link) => parseThreadLink(link)).filter((id): id is string => Boolean(id))

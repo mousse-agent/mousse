@@ -47,11 +47,6 @@ export function sharpModule(): SharpModule | null {
   return loaded
 }
 
-/** Uses `sharp` (or none) from now on: tests. */
-export function setSharpModule(sharp: SharpModule | null | undefined): void {
-  loaded = sharp
-}
-
 const input = { limitInputPixels: PICTURE_MAX_PIXELS, failOn: 'error', sequentialRead: true }
 
 /**

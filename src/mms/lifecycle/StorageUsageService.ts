@@ -109,11 +109,6 @@ interface Containment {
 
 const ORDER: Record<StorageUsageKind, number> = { threads: 0, worktrees: 1, browser: 2, logs: 3, other: 4 }
 
-function within(root: string, path: string): boolean {
-  const rel = relative(skipKey(root), skipKey(path))
-  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
-}
-
 const object = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const text = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined
 const rootId = (key: string): string => createHash('sha1').update(key).digest('hex').slice(0, 16)

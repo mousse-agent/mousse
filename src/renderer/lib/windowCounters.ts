@@ -6,8 +6,6 @@
 import { useEffect } from 'react'
 import type { WindowCacheSize } from '../../shared/diagnostics/profiler'
 
-export type { WindowCacheSize }
-
 const caches = new Map<string, () => WindowCacheSize>()
 
 /** Registers a cache by a fixed name (`codeHighlight`); its size is read when the profiler asks. */

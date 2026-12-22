@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 /**
- * The one ask card (Path step 3): a bot's ask in its message (bot-ui §4.5, Bot Phase 1 §5.4, §5.11): "<name> wants
- * to <title>", the note, Not now and Allow, then one line. An `export_memory` ask's Allow picks a folder and saves the
- * memory there through `bots.memory.export`. Needs you renders every ask through the same card, as a row.
+ * A bot's ask in its chat (bot-ui §4.5, Bot Phase 1 §5.4, §5.11): the answers a destructive command offers.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -20,7 +18,6 @@ vi.mock('../../src/renderer/components/editors/MarkdownPreview', async () => {
 // The chat's composer pulls in the microphone's audio worklets, which jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
-const { BotAsk, askAnswerLine } = await import('../../src/renderer/components/asks/AskCard')
 const { BotChatView } = await import('../../src/renderer/components/bots/BotChatView')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 

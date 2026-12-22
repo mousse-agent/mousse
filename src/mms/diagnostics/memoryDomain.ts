@@ -23,15 +23,6 @@ import type { AppViewInfo, ProfilerState, WindowCounters } from '../../shared/di
 import type { MemoryMonitor } from './MemoryMonitor'
 import { KEYS } from '../../shared/bridge/refDeclarations'
 
-export const MEMORY_DIAGNOSTICS_METHODS = [
-  'diagnostics.memory.state',
-  'diagnostics.memory.status',
-  'diagnostics.memory.appReport',
-  'diagnostics.memory.noticeShown',
-  'diagnostics.memory.issue',
-  'diagnostics.memory.heapSnapshot'
-] as const
-
 export const MEMORY_NOTICE_EVENT = 'diagnostics.memory.notice'
 export const PROFILER_STATE_EVENT = 'diagnostics.memory.state'
 export const PROFILER_COLLECT_EVENT = 'diagnostics.memory.collect'

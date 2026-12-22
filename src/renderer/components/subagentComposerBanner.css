@@ -49,16 +49,3 @@ button.composer-banner-row:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.composer-banner-dot {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--warning);
-}
-
-.composer-banner-chevron {
-  flex: 0 0 auto;
-  color: var(--ui-faint);
-}

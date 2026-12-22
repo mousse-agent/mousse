@@ -66,11 +66,3 @@ export function possibleProjects(
     return [{ id: candidate.id, weak: !shares }]
   })
 }
-
-/** `matchProjectWithEvidence` for a caller that wants only the id. */
-export function matchProject(
-  source: ProjectIdentity,
-  candidates: ReadonlyArray<{ id: string; identity: ProjectIdentity | null }>
-): string | undefined {
-  return matchProjectWithEvidence(source, candidates)?.id
-}

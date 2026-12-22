@@ -1572,13 +1572,6 @@ html[data-theme='high-contrast'] .toggle-switch.on::after {
   font-size: 14px;
 }
 
-/* Empty states are one muted line, not a box (rule 12). */
-.provider-empty-hint {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--settings-fs-small, 12.5px);
-}
-
 /* Provider sign-in dialog (providers/SignInDialog, on ui/Modal): flat content, neutral
    buttons, one-row choices with a neutral hover. */
 .provider-login-option {
@@ -1914,10 +1907,6 @@ html[data-theme='high-contrast'] .notification-channel.on {
   color: var(--danger);
 }
 
-/* Settings → Labs: a profiler tool's switch sits one step under Agent access. Padding only, no bars. */
-.settings-group-rows > .settings-item.indent.indent-2 {
-  padding-left: calc(var(--settings-surface-x) + 2 * var(--space-24));
-}
 .settings-tool-name { font-size: 11px; color: var(--text-secondary); }
 
 /* Settings → Agents → Secrets: a secret's name, then what it is. */
