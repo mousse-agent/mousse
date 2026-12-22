@@ -50,7 +50,10 @@ export interface PendingGroupReply {
   dispatched: boolean
   /** An earlier write may have left it in the client's journal, which can then forget it as soon as it is posted. */
   again?: true
-  /** The local bot whose words these are: dropped once another is bound (absent in older states). */
+  /**
+   * The local bot whose words these are: dropped once another is bound. Older states lack it (and often who asked), so
+   * nothing tells whether they may still go out: they are dropped too.
+   */
   mousseBotId?: string
 }
 
@@ -349,12 +352,19 @@ export class GroupBotBridge {
       // Never committed so far, so it can still be taken back, until the client is handed it.
       const still = () => {
         const now = this.current ? this.current(binding) : binding
-        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && (!reply.mousseBotId || reply.mousseBotId === now.mousseBotId)
+        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && reply.mousseBotId === now.mousseBotId
       }
       const mark = (dispatched: boolean, saved = true) => {
+        const before = state
         const written = (p: PendingGroupReply) => (p.dispatched && !dispatched && saved ? { again: true as const } : {})
         state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched, ...written(p) } : p)) }
-        save()
+        try {
+          save()
+        } catch (error) {
+          // Not noted, so what it stands for did not happen either: nothing is written then.
+          if (dispatched) state = before
+          throw error
+        }
       }
       if (!still()) return done(reply.opId)
       const inChannel: GroupSendGuard<'groups.channels.info'>['first'] = {

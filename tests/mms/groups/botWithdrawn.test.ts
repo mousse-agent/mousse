@@ -403,6 +403,44 @@ describe('a stop of Mousse', () => {
     await groups.close()
   })
 
+  it.each([false, true])('drops a reply an older version kept, which does not say whose it is (handed over: %s)', async (dispatched) => {
+    const { child, groups, bridge, bound, store, change } = setup('a reply')
+    store.save(bound, { ...store.load(bound), pending: [{ ...waits['a reply'], channelId, dispatched }] })
+    const answer = child.asked
+    child.asked = (r) => (r.op === 'groups.bots.reply.status' ? child.say({ re: r.id, result: { state: 'not_committed', messageId: hex('d') } }) : answer(r))
+    change({ ...bound, mousseBotId: 'bot-2', allowed: [] })
+    await bridge.poll(bound)
+    expect(child.posts()).toEqual([])
+    expect(store.load(bound).pending).toEqual([])
+    await groups.close()
+  })
+
+  it('is posted once later after a mark that could not be saved, then a client that could not save it', async () => {
+    const { child, groups, bridge, bound, store } = setup('a reply')
+    const save = store.save.bind(store)
+    let failed = false
+    store.save = (binding, state) => {
+      if (failed || !state.pending[0]?.dispatched) return save(binding, state)
+      failed = true
+      throw new Error('disk full')
+    }
+    const answer = child.asked
+    child.asked = (r) => {
+      if (r.op === 'groups.bots.reply.status') return child.say({ re: r.id, error: 'unknown_operation' })
+      if (r.op === 'groups.bots.reply' && child.posts().length === 1) return child.say({ re: r.id, error: 'unavailable' })
+      answer(r)
+    }
+    await bridge.poll(bound)
+    expect(child.posts()).toEqual([])
+    await bridge.poll(bound)
+    expect(store.load(bound).pending).toMatchObject([{ dispatched: false }])
+    await bridge.poll(bound)
+    expect(child.posts()).toHaveLength(2)
+    expect(store.load(bound)).toEqual(expect.not.objectContaining({ uncertain: expect.anything() }))
+    expect(store.load(bound).pending).toEqual([])
+    await groups.close()
+  })
+
   it('does not write a reply it cannot note as written, and posts it once later', async () => {
     const { child, groups, bridge, bound, store } = setup('a reply')
     const save = store.save.bind(store)
