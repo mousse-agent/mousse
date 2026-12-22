@@ -1,3 +1,4 @@
+import { followedFolder, useFilesChanged } from '../../lib/filesChanged'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown, ChevronRight, MessageSquare, MoreHorizontal } from '../../lib/icons'
 import { joinReviewPath, type ChatReference } from '../../../shared/chatReferences'
@@ -27,7 +28,6 @@ import {
   changesErrorText,
   commitSelectionFor,
   mergeFiles,
-  selectionEventMatches,
   withInclude,
   type ChangedFile,
   type ChangesResult,
@@ -287,19 +287,25 @@ export function ChangesPanel() {
   const isRepo = status?.isRepo === true
 
   // ---- Reads
-  const requestId = useRef(0)
+  /** A read lands unless a newer one already did, so reads that overlap still show something. */
+  const listOrder = useRef({ next: 0, landed: 0 })
   const loadList = useCallback(async () => {
     if (!targetJson || !scopeReady || !isRepo) return
-    const id = ++requestId.current
+    const id = ++listOrder.current.next
+    const lands = () => {
+      if (listOrder.current.landed > id) return false
+      listOrder.current.landed = id
+      return true
+    }
     const key = listKey
     try {
       const read = await readScopeList(JSON.parse(targetJson) as object, JSON.parse(scopeJson) as ReviewScope)
-      if (id !== requestId.current) return
+      if (!lands()) return
       setList({ key, list: read })
       setListError(null)
       setVersion((value) => value + 1)
     } catch (error) {
-      if (id === requestId.current) setListError({ key, message: errorText(error) })
+      if (lands()) setListError({ key, message: errorText(error) })
     }
   }, [targetJson, scopeReady, isRepo, listKey, scopeJson])
 
@@ -334,17 +340,24 @@ export function ChangesPanel() {
       setApiFailed(apiKey)
     }
   }, [hasFolder, gitScope, folderId, isRepo, uncommitted, apiKey])
-  // Another window, computer or view changed the selection of this folder.
-  useEffect(() => changesApi.onSelectionChanged((event) => {
-    if (selectionEventMatches(gitScope, event)) void loadApi()
-  }), [gitScope, loadApi])
-
-  // Every status change (a commit, a stage, files written by a turn) re-reads what is shown, in place.
+  // A change in the folder (a commit, a stage, a file written by anyone, a selection made elsewhere) re-reads what is
+  // shown, in place. Changes that come during a read are read once it is over: while an agent keeps writing, each
+  // read still lands.
+  const [folderChanges, setFolderChanges] = useState(0)
+  const reading = useRef({ count: 0, again: false })
+  useFilesChanged(followedFolder(gitScope), (changed) => {
+    if (!changed.has('files') && !changed.has('git')) return
+    if (reading.current.count) reading.current.again = true
+    else setFolderChanges((count) => count + 1)
+  })
   useEffect(() => {
-    void loadList()
-    void loadUncommitted()
-    void loadApi()
-  }, [loadList, loadUncommitted, loadApi, status])
+    reading.current.count++
+    void Promise.all([loadList(), loadUncommitted(), loadApi()]).finally(() => {
+      if (--reading.current.count || !reading.current.again) return
+      reading.current.again = false
+      setFolderChanges((count) => count + 1)
+    })
+  }, [loadList, loadUncommitted, loadApi, folderChanges])
 
   const previousPhase = useRef<{ threadId: string | null; phase: typeof phase } | null>(null)
   useEffect(() => {

@@ -1,0 +1,244 @@
+/**
+ * `FollowedFolders`: the one place that says files changed, on real folders and repositories.
+ *
+ * What a view relies on: a change by anyone in a followed folder is told once per burst, with what kind it was; what Git
+ * ignores is not; one real folder has one set of watches; nothing is watched once nobody follows; and wherever watching
+ * is not possible or stopped, followers are still told to read again.
+ */
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { FilesChangedEvent } from '../src/shared/types'
+import { liveFileWatchers } from '../src/mms/diagnostics/liveCounts'
+import { FollowedFolders } from '../src/mms/files/FollowedFolders'
+import { FOLDER_WATCH_TIMING, setFolderLimitForTests } from '../src/mms/files/folderWatch'
+import { getWorkspaceIndexRegistry } from '../src/mms/files/WorkspaceIndexRegistry'
+
+let dir: string
+let repo: string
+let folders: Record<string, string>
+let followed: FollowedFolders
+let events: FilesChangedEvent[]
+const timing = { ...FOLDER_WATCH_TIMING }
+const QUIET = 250
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' })
+const write = (path: string, text = 'x\n') => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text) }
+
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
+
+/** What `act` makes followers hear: from the first event, however long a busy computer takes, until it has been quiet. */
+async function toldBy(act: () => void): Promise<string[]> {
+  await told()
+  events.length = 0
+  act()
+  await vi.waitFor(() => expect(events.length).toBeGreaterThan(0), { timeout: 10_000 })
+  return told()
+}
+/** What they hear of something that is no news. */
+async function heardOf(act: () => void): Promise<string[]> {
+  await told()
+  events.length = 0
+  act()
+  await pause(QUIET)
+  return told()
+}
+async function told(): Promise<string[]> {
+  for (let count = -1; count !== events.length;) {
+    count = events.length
+    await pause(QUIET)
+  }
+  return events.map((event) => `${event.threadId ?? event.projectId ?? 'root'}: ${[...event.changed].sort().join('+')}`).sort()
+}
+
+beforeEach(() => {
+  FOLDER_WATCH_TIMING.quietMs = 50
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-follow-')))
+  repo = join(dir, 'repo')
+  write(join(repo, 'src/app.ts'))
+  write(join(repo, '.gitignore'), 'dist/\n*.log\n')
+  git(repo, 'init', '-q', '-b', 'main')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-qm', 'one')
+  folders = { p: repo }
+  events = []
+  followed = new FollowedFolders(async ({ threadId, projectId, root }) => {
+    const folder = root ?? folders[(threadId ?? projectId)!]
+    return folder ? { folder } : undefined
+  })
+  followed.on('changed', (event: FilesChangedEvent) => events.push(event))
+})
+
+afterEach(async () => {
+  followed.dispose()
+  await vi.waitFor(() => expect(liveFileWatchers()).toBe(0))
+  Object.assign(FOLDER_WATCH_TIMING, timing)
+  setFolderLimitForTests(undefined)
+  rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+})
+
+it('tells what changed, once per burst, and nothing Git ignores', async () => {
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  expect(await toldBy(() => { for (let n = 0; n < 30; n++) write(join(repo, `src/new${n}.ts`)) })).toEqual(['p: files'])
+  expect(await heardOf(() => { write(join(repo, 'dist/deep/out.js')); appendFileSync(join(repo, 'debug.log'), 'line\n') })).toEqual([])
+  expect(await toldBy(() => git(repo, 'add', '.'))).toEqual(['p: git'])
+  expect((await toldBy(() => git(repo, 'checkout', '-qb', 'team/topic')))).toEqual(['p: git'])
+  // A commit and a branch made elsewhere change only refs.
+  expect(await toldBy(() => git(repo, 'branch', 'team/deeper/other'))).toEqual(['p: git'])
+  // Reading the status, as every view does when told, is not a change: no loop.
+  expect(await heardOf(() => execFileSync('git', ['status'], { cwd: repo, stdio: 'pipe', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }))).toEqual([])
+})
+
+it('follows folders made, moved and no longer ignored after it began', async () => {
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  expect(await toldBy(() => mkdirSync(join(repo, 'empty/inner'), { recursive: true }))).toEqual(['p: files'])
+  expect(await toldBy(() => write(join(repo, 'empty/inner/a.ts')))).toEqual(['p: files'])
+  expect(await toldBy(() => renameSync(join(repo, 'empty'), join(repo, 'moved')))).toEqual(['p: files'])
+  expect(await toldBy(() => write(join(repo, 'moved/inner/b.ts')))).toEqual(['p: files'])
+  write(join(repo, 'dist/deep/out.js'))
+  await toldBy(() => write(join(repo, '.gitignore'), '*.log\n'))
+  expect(await toldBy(() => write(join(repo, 'dist/deep/out.js'), 'y\n'))).toEqual(['p: files'])
+})
+
+it('keeps one set of watches for a folder however many follow it, and none once nobody does', async () => {
+  folders.t = join(repo, 'src')
+  await followed.follow('one', [{ projectId: 'p', files: true }])
+  const alone = liveFileWatchers()
+  expect(alone).toBeGreaterThan(0)
+  await followed.follow('two', [{ projectId: 'p', files: true }, { threadId: 't', files: true }])
+  expect(liveFileWatchers()).toBe(alone)
+  // Both windows and the thread working in a folder of the same repository hear of it, once each.
+  expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'y\n'))).toEqual(['p: files', 't: files'])
+  await followed.follow('one', [])
+  expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'z\n'))).toEqual(['p: files', 't: files'])
+  const connection = new AbortController()
+  await followed.follow('three', [{ projectId: 'p' }], connection.signal)
+  await followed.follow('two', [])
+  connection.abort()
+  await vi.waitFor(() => expect(liveFileWatchers()).toBe(0))
+})
+
+it('leaves nothing watched when a view closes before its folder is watched', async () => {
+  for (const wait of [0, 1, 2, 5, 10, 20]) {
+    const opening = followed.follow('window', [{ projectId: 'p', files: true }])
+    await pause(wait)
+    await Promise.all([opening, followed.follow('window', [])])
+  }
+  await pause(QUIET)
+  expect(liveFileWatchers()).toBe(0)
+})
+
+it('watches only HEAD for a card that shows a branch, in a worktree too', async () => {
+  folders.t = join(dir, 'tree')
+  git(repo, 'worktree', 'add', '-q', '-b', 'card', folders.t)
+  await followed.follow('window', [{ threadId: 't' }])
+  expect(liveFileWatchers()).toBe(1)
+  expect(await heardOf(() => { write(join(folders.t!, 'a.ts')); git(folders.t!, 'add', '.') })).toEqual([])
+  expect(await toldBy(() => git(folders.t!, 'checkout', '-q', '--detach'))).toEqual(['t: git'])
+})
+
+it('follows a tracked file inside a folder a rule ignores, and nothing else there', async () => {
+  write(join(repo, 'dist/kept/config.json'))
+  git(repo, 'add', '-f', 'dist/kept/config.json')
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  expect(await toldBy(() => write(join(repo, 'dist/kept/config.json'), 'y\n'))).toEqual(['p: files'])
+  expect(await heardOf(() => write(join(repo, 'dist/other/out.js')))).toEqual([])
+})
+
+it('follows an open file and an open folder that Git ignores, and any folder outside a project', async () => {
+  write(join(repo, '.git/info/exclude'), '.env\n')
+  write(join(repo, '.env'))
+  write(join(dir, 'elsewhere/deep/x.txt'))
+  await followed.follow('window', [{ root: repo, paths: ['.env'] }, { root: join(dir, 'elsewhere'), paths: ['.'] }])
+  expect(await toldBy(() => write(join(repo, '.env'), 'KEY=1\n'))).toEqual(['root: files'])
+  expect(await heardOf(() => write(join(repo, 'README.md')))).toEqual([])
+  expect(await toldBy(() => write(join(dir, 'elsewhere/y.txt')))).toEqual(['root: files'])
+  // Below the folders on screen nobody looks.
+  expect(await heardOf(() => write(join(dir, 'elsewhere/deep/z.txt')))).toEqual([])
+})
+
+it('follows an open folder that was deleted and made again, as a build does with an ignored one', async () => {
+  write(join(repo, 'dist/a.js'))
+  await followed.follow('window', [{ root: repo, paths: ['.', 'dist'] }])
+  await toldBy(() => { rmSync(join(repo, 'dist'), { recursive: true }); write(join(repo, 'dist/a.js')) })
+  expect(await toldBy(() => write(join(repo, 'dist/b.js')))).toEqual(['root: files'])
+})
+
+it.runIf(process.platform !== 'win32')('follows the file an open link names', async () => {
+  write(join(dir, 'elsewhere/rules.md'))
+  symlinkSync(join(dir, 'elsewhere/rules.md'), join(repo, 'src/rules.md'))
+  await followed.follow('window', [{ root: join(repo, 'src'), paths: ['rules.md'] }])
+  expect(await toldBy(() => appendFileSync(join(dir, 'elsewhere/rules.md'), 'more\n'))).toEqual(['root: files'])
+})
+
+it('hears the first fetch of a repository, and a branch folder that was made again', async () => {
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  expect(await toldBy(() => git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD'))).toEqual(['p: git'])
+  git(repo, 'branch', 'team/one')
+  await toldBy(() => { git(repo, 'branch', '-D', 'team/one'); git(repo, 'branch', 'team/two') })
+  expect(await toldBy(() => git(repo, 'branch', 'team/three'))).toEqual(['p: git'])
+  // Mousse's own refs are no news.
+  expect(await heardOf(() => git(repo, 'update-ref', 'refs/mousse/kept', 'HEAD'))).toEqual([])
+})
+
+it('hears nothing of a large install in an ignored folder where one watch covers the whole tree', async () => {
+  const platform = process.platform
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  try {
+    write(join(repo, 'dist/a.js'))
+    await followed.follow('window', [{ projectId: 'p', files: true }])
+    await pause(QUIET)
+    expect(await heardOf(() => { for (let n = 0; n < 6_000; n++) writeFileSync(join(repo, `dist/${n}.js`), '') })).toEqual([])
+    expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'y\n'))).toEqual(['p: files'])
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform })
+  }
+})
+
+it('looks again for a folder that could not be found at first', async () => {
+  FOLDER_WATCH_TIMING.pollMs = 100
+  delete folders.p
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  folders.p = repo
+  await vi.waitFor(() => expect(events).toEqual([{ projectId: 'p', changed: ['files', 'git'] }]))
+  expect(await toldBy(() => write(join(repo, 'src/app.ts'), 'y\n'))).toEqual(['p: files'])
+})
+
+it.runIf(process.platform === 'linux')('reads again on a timer when a checkout has too many folders to watch', async () => {
+  FOLDER_WATCH_TIMING.pollMs = 100
+  setFolderLimitForTests(1)
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  await vi.waitFor(() => expect(liveFileWatchers()).toBe(0))
+  await vi.waitFor(() => expect(events.length).toBeGreaterThan(1))
+  expect(events[0]).toEqual({ projectId: 'p', changed: ['files', 'git'] })
+})
+
+it('says everything changed when a folder goes away and once it is back, and follows the new one', async () => {
+  FOLDER_WATCH_TIMING.pollMs = 100
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  expect(await toldBy(() => renameSync(repo, join(dir, 'aside')))).toEqual(['p: files+git'])
+  expect(await heardOf(() => undefined)).toEqual([])
+  expect((await toldBy(() => renameSync(join(dir, 'aside'), repo))).at(-1)).toBe('p: files+git')
+  expect(await toldBy(() => write(join(repo, 'src/after.ts')))).toEqual(['p: files'])
+})
+
+it('follows a thread into its new worktree when Mousse says it has one', async () => {
+  await followed.follow('window', [{ threadId: 't', files: true }])
+  folders.t = join(dir, 'tree')
+  git(repo, 'worktree', 'add', '-q', '-b', 'late', folders.t)
+  expect(await toldBy(() => followed.announce({ threadId: 't', changed: ['folder', 'files', 'git'] }))).toContain('t: files+folder+git')
+  expect(await toldBy(() => write(join(folders.t!, 'src/app.ts'), 'y\n'))).toEqual(['t: files'])
+})
+
+it('says when a newer file index replaced the one a search answered from', async () => {
+  const index = getWorkspaceIndexRegistry()
+  await followed.follow('window', [{ projectId: 'p', files: true }])
+  await index.getComplete(repo, { deadline: Date.now() + 5_000 })
+  expect(await toldBy(() => write(join(repo, 'src/found.ts')))).toEqual(['p: files'])
+  // The first search after a change still answers from the old index, and starts the new one.
+  let stale: string[] = []
+  expect(await toldBy(() => void index.get(repo).then(({ snapshot }) => { stale = snapshot!.files }))).toEqual(['p: search'])
+  expect(stale).not.toContain('src/found.ts')
+  expect((await index.get(repo)).snapshot!.files).toContain('src/found.ts')
+})

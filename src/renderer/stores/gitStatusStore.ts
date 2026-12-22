@@ -21,8 +21,7 @@ import type {
 import { WORKSPACE_CHANGED_MESSAGE } from '../../shared/types'
 import type { PullRequestScope } from '../../shared/pullRequests'
 import { errorText } from '../lib/errorText'
-import { anyTurnEnded } from '../lib/turnEnded'
-import { useAppStore } from './appStore'
+import { followedFolder, followFolder } from '../lib/filesChanged'
 import { gitOperationOwner, trackGitOperation } from './gitOperationStore'
 import { forgetUpstreamCheck } from './upstreamCheckStore'
 import { createPullRequestForBranch, pullRequestKey, refreshPullRequest, useGitPullRequestStore, type PullRequestFormHost } from './pullRequestStore'
@@ -77,6 +76,8 @@ export interface GitRefreshOptions {
   quiet?: boolean
   /** Which folder the daemon reads: the thread's own worktree, else the project's folder. */
   scope: GitScope
+  /** Only files changed: the commits and branches are as they were. */
+  filesOnly?: boolean
   /** Retry: never joins a read in flight, here or in the service, whose request carries its own number (`GitScope.attempt`). */
   fresh?: boolean
 }
@@ -86,7 +87,7 @@ let retries = 0
 
 interface Flight {
   promise: Promise<void>
-  rerun: boolean
+  rerun: false | 'files' | 'all'
   startedAt: number
 }
 
@@ -114,7 +115,7 @@ type GitDetail = 'commits' | 'branches' | 'diffStats'
  * reads' Git processes to show it. The other three are read once the status says the folder is a repository; until
  * they answer the previous fetch's values stay.
  */
-async function fetchInto(key: string, scope: GitScope, current: () => boolean = () => true): Promise<void> {
+async function fetchInto(key: string, scope: GitScope, filesOnly: boolean, current: () => boolean = () => true): Promise<void> {
   const git = window.mousse.git
   // A read a newer one replaced (Retry past a read that hung) changes nothing shown.
   const patch = (value: Partial<GitStatusEntry>) => { if (current()) patchEntry(key, value) }
@@ -143,11 +144,8 @@ async function fetchInto(key: string, scope: GitScope, current: () => boolean = 
     return
   }
   patch({ status: keepIfEqual(previous.status, status), loading: false, loaded: true, error: null, fetchedAt: Date.now() })
-  const details: Array<[GitDetail, Promise<GitStatusEntry[GitDetail]>]> = [
-    ['commits', git.log(GIT_LOG_LIMIT, scope)],
-    ['branches', git.branches(scope)],
-    ['diffStats', git.diffStats(scope)]
-  ]
+  const details: Array<[GitDetail, Promise<GitStatusEntry[GitDetail]>]> = [['diffStats', git.diffStats(scope)]]
+  if (!filesOnly) details.push(['commits', git.log(GIT_LOG_LIMIT, scope)], ['branches', git.branches(scope)])
   // Each one as it arrives; a failed read keeps what the folder showed before.
   await Promise.all(details.map(([field, read]) => read.then((value) => {
     const current = useGitStatusStore.getState().entries[key] ?? EMPTY_GIT_ENTRY
@@ -167,7 +165,7 @@ export function refreshGitStatus(key: string, options: GitRefreshOptions): Promi
   const flight = flights.get(key)
   // Retry, and a forced read past a read that hung, do not wait for it.
   if (flight && !options.fresh && !(options.force && Date.now() - flight.startedAt >= GIT_STALE_FLIGHT_MS)) {
-    if (options.force) flight.rerun = true
+    if (options.force) flight.rerun = options.filesOnly && flight.rerun !== 'all' ? 'files' : 'all'
     return flight.promise
   }
 
@@ -181,11 +179,14 @@ export function refreshGitStatus(key: string, options: GitRefreshOptions): Promi
   // Only a folder with nothing loaded yet shows a spinner; a refresh keeps the cached data on screen.
   patchEntry(key, { loading: !entry?.loaded })
   next.promise = (async () => {
+    let filesOnly = options.filesOnly === true && entry?.loaded === true
     try {
-      do {
+      for (;;) {
         next.rerun = false
-        await fetchInto(key, options.fresh ? { ...options.scope, attempt: ++retries } : options.scope, () => flights.get(key) === next)
-      } while (next.rerun && flights.get(key) === next)
+        await fetchInto(key, options.fresh ? { ...options.scope, attempt: ++retries } : options.scope, filesOnly, () => flights.get(key) === next)
+        if (!next.rerun || flights.get(key) !== next) break
+        filesOnly = next.rerun as Flight['rerun'] === 'files'
+      }
     } finally {
       if (flights.get(key) === next) {
         flights.delete(key)
@@ -447,48 +448,25 @@ export async function initGitRepository(key: string, scope: GitScope): Promise<v
   }
 }
 
-const retained = new Map<string, { count: number; scope: GitScope }>()
-let detach: (() => void) | null = null
+const retained = new Map<string, { count: number; stop: () => void }>()
 
-function refreshRetained(force: boolean) {
-  for (const [key, { scope }] of retained) {
-    void refreshGitStatus(key, { force, quiet: true, scope })
-  }
-}
-
-// One window listener and one store subscription serve every reader, however many
-// there are: the window regaining focus, and a run finishing (it has been editing files).
-function attach() {
-  if (typeof window === 'undefined' || detach) return
-  const onFocus = () => refreshRetained(false)
-  window.addEventListener('focus', onFocus)
-  const unsubscribe = useAppStore.subscribe((state, previous) => {
-    if (anyTurnEnded(previous.turnStates, state.turnStates)) refreshRetained(true)
-  })
-  detach = () => {
-    window.removeEventListener('focus', onFocus)
-    unsubscribe()
-  }
-}
-
-/** Keep a folder's state refreshing on focus and run completion until the returned release runs. */
+/** Keep a folder's state read again as it changes (`filesChanged`) until the returned release runs. */
 export function retainGitPath(key: string, scope: GitScope): () => void {
   const current = retained.get(key)
-  retained.set(key, { count: (current?.count ?? 0) + 1, scope })
-  attach()
+  const folder = followedFolder(scope)
+  if (current) current.count++
+  else if (folder) retained.set(key, { count: 1, stop: followFolder(folder, (changed) => {
+    if (changed.has('git') || changed.has('files')) void refreshGitStatus(key, { force: true, quiet: true, filesOnly: !changed.has('git'), scope })
+  }) })
   let released = false
   return () => {
     // A second call would take a count that belongs to another holder.
     if (released) return
     released = true
     const entry = retained.get(key)
-    if (!entry) return
-    if (entry.count > 1) retained.set(key, { ...entry, count: entry.count - 1 })
-    else retained.delete(key)
-    if (retained.size === 0 && detach) {
-      detach()
-      detach = null
-    }
+    if (!entry || --entry.count > 0) return
+    retained.delete(key)
+    entry.stop()
   }
 }
 

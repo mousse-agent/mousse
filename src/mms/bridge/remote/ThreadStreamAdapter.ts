@@ -62,7 +62,7 @@ export const PRIVATE_DELTA_TYPES = [
   'pullRequests.updated',
   'actions.updated',
   'workspace.updated',
-  'git.selectionChanged',
+  'files.changed',
   'thread.title-generation-failed',
   // What the thread runs in the background (the composer's status row): the whole picture, which is small. A reader
   // from before it ignores it, as it ignores any note it does not know.

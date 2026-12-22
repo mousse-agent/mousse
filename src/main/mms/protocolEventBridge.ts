@@ -328,14 +328,9 @@ export function bridgeProtocolEvent(
       if (threadId != null) broadcast('actions:updated', { threadId })
       return true
     }
-    // Another view changed what the next commit takes: the Changes tab reads it again.
-    case 'git.selectionChanged': {
-      broadcast('git:selectionChanged', event.data)
-      return true
-    }
-    // Mousse changed these threads' branches: their cards read them again.
-    case 'git.headsChanged': {
-      broadcast('git:headsChanged', event.data)
+    // Something changed in a folder: whatever shows it reads it again (`lib/filesChanged`).
+    case 'files.changed': {
+      broadcast('fs:changed', event.data)
       return true
     }
     case 'scheduled.status': {

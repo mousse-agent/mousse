@@ -59,7 +59,7 @@ import { spawnCodexAppServer } from './harness/vendors/codex/CodexAppServerClien
 import { createCodexProviderService, findCodexBinary, type CodexProviderService } from './harness/vendors/codex/CodexProviderService'
 import { ANTIGRAVITY_INSTANCE_ID, CLAUDE_INSTANCE_ID, CODEX_INSTANCE_ID, piProviderIdOf } from '../shared/providerInstances'
 import type { CliProviderConfigPatch } from '../shared/providerAuth'
-import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
+import type { ChatMessage, FilesChangedEvent, FollowedFolder, GitThreadHead, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
 import type { ThreadData } from '../shared/types'
@@ -242,7 +242,9 @@ import { systemClock } from './net/clock'
 import { CLAUDE_USAGE_ID, usageStore } from './usage/UsageStore'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
 import { logInfo } from './log/diag'
-import { onThreadBranchChanged } from './workspace/threadHeads'
+import { threadPlacement } from './workspace/threadPlacement'
+import { onThreadBranchChanged, threadHead } from './workspace/threadHeads'
+import { FollowedFolders, type FollowedPlace } from './files/FollowedFolders'
 import { schedulePlaceSweep } from './harness/oneShot/sweep'
 import { ANTIGRAVITY_LEFTOVER_RULES } from './harness/acp/presets/antigravity/oneShotGuards'
 import { botDigestOneShot, botNameOneShot } from './bots/botOneShots'
@@ -532,6 +534,27 @@ export class MmsProfileServices {
     return this.agentBrowserInstance
   }
 
+  /** The branch and folder a thread works in, from Mousse's record and Git's files (`git.heads`). */
+  threadHead(threadId: string, fresh = false): Promise<GitThreadHead> {
+    return threadHead(this.getProfileHomeDir(), async () => {
+      const known = await this.threads.peekThreadLocation(threadId)
+      return known && { directory: known.directory, placement: known.thread ? threadPlacement(known.thread) : undefined }
+    }, fresh)
+  }
+
+  /** The folder behind a followed thread, project or browsed folder; none while a thread's worktree is not on disk. */
+  private async placeOf({ threadId, projectId, root }: FollowedFolder): Promise<FollowedPlace | undefined> {
+    if (root) return { folder: root }
+    const inProject = (id: string | undefined) => {
+      const project = id ? this.projects.getProject(id) : undefined
+      return project && { folder: project.path, projectId: project.id }
+    }
+    if (!threadId) return inProject(projectId)
+    const head = await this.threadHead(threadId)
+    if ('project' in head || ('own' in head && head.lifecycle === 'unprovisioned')) return inProject(this.threads.getThread(threadId)?.projectId)
+    return 'own' in head && head.folder ? { folder: head.folder } : undefined
+  }
+
   /**
    * Puts a phone on every bot here (each bot's About → Devices), or takes it off all of them, in one write: the answer
    * to a paired phone's bot access question, and a phone of the account given bot access (`offerBotsToPhones`).
@@ -626,6 +649,8 @@ export class MmsProfileServices {
   readonly lineEditStats: LineEditStatsStore
   /** Phase 4 multi-tenant thread runtimes (agents/tasks/PTY ownership). */
   readonly threadRuntimes: ThreadRuntimeManager
+  /** The folders windows and other computers show, and the one event that says one changed (`files.changed`). */
+  readonly followedFolders: FollowedFolders
   /** Profile Run Engine (`<profileHome>/run/run.db`); Phase 1 dual-writes beside the orchestrator. */
   readonly runEngine: RunEngine
   /** Personal bots (PR 6 §4). */
@@ -1583,9 +1608,13 @@ export class MmsProfileServices {
       unseenDone: new UnseenDoneStore(homeDir),
       liveWork: new LiveWorkMarks(homeDir)
     })
-    // Mousse made a thread's worktree or renamed its branch: windows read that card's branch again (`git.heads`).
+    this.followedFolders = new FollowedFolders((followed) => this.placeOf(followed))
+    this.followedFolders.on('changed', (event: FilesChangedEvent) =>
+      this.events.emit({ channel: 'protocol:event', data: { type: 'files.changed', data: event, ...(event.threadId ? { threadId: event.threadId } : {}) } }))
+    this.platform.onDispose(() => this.followedFolders.dispose())
+    // Mousse made a thread's worktree or renamed its branch.
     this.platform.onDispose(onThreadBranchChanged((threadId) => {
-      if (this.threads.getThread(threadId)) this.events.emit({ channel: 'protocol:event', data: { type: 'git.headsChanged', data: { threadIds: [threadId] } } })
+      if (this.threads.getThread(threadId)) this.followedFolders.announce({ threadId, changed: ['folder', 'files', 'git'] })
     }))
     // Minimum MMS-owned persistence so headless turns survive without the GUI.
     // Load-merges agents/tasks/mousse sessions; never writes messageQueue (queue API only).

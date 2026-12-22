@@ -20,7 +20,7 @@ import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefus
 import { chooseWorktreeFolder, recordedWorktreePaths, worktreeFolderStatus } from '../worktree/worktreeFolderSetting'
 import { userAction, withGitAccess, withUserRequest, type UserAction } from '../git/gitPolicy'
 import { gitAccessOf, USER_REQUEST_LABELS } from './gitAccess'
-import { folderHead, readWorkspaceRecord, threadHead } from '../workspace/threadHeads'
+import { folderHead, readWorkspaceRecord } from '../workspace/threadHeads'
 import { projectIconFor, readIconFile, resolveStoredIconPath } from '../data/projectIcon'
 import { WALLPAPER_PIECE_MAX_BYTES, WallpaperRefused } from '../appearance/WallpaperStore'
 import { isWallpaperBucket, WALLPAPER_MAX_BYTES, WALLPAPER_UPLOAD_MAX_BASE64, WALLPAPER_UPLOAD_MAX_BYTES } from '../../shared/themes/wallpaperImage'
@@ -57,7 +57,7 @@ import { parsePullRequestReference, sameLinkedPullRequest, type GitPullRequestIn
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
-import type { ChatMessage, FileGrepResponse, FileSearchResponse, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
+import type { ChatMessage, FileGrepResponse, FileSearchResponse, FollowedFolder, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
 import { WORKSPACE_CHANGED_MESSAGE, isProjectShellAgentId } from '../../shared/types'
 import { botTerminalOwner, type BotTerminalCreated } from '../../shared/bots/personal/terminal'
 import { isBotId } from '../bots/definitions/BotDefinitionStore'
@@ -199,7 +199,7 @@ import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../
 import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
 import { WebPictureError } from '../net-public/publicImageFetch'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { clearMarker, type SelectionPlace } from '../git/gitSelection'
 import { FolderNotAnsweringError, waitForFolderAccess } from '../files/folderAccess'
 import { listFilesPlaces } from '../files/drives'
@@ -1109,6 +1109,25 @@ function browsedFilesRoot(ctx: HandlerContext, params: Record<string, unknown>):
   return normalizedBrowsedRoot(root)
 }
 
+/**
+ * `files.follow`'s folders: each names a thread, a project or a folder of this computer. One the Files panel may not
+ * browse (a network path, which opening signs in to) is left out, unless it is in a project's own folder.
+ */
+function asFollowedFolders(ctx: HandlerContext, params: unknown): FollowedFolder[] {
+  const listed = isObject(params) ? params.folders : undefined
+  if (!Array.isArray(listed) || listed.length > 2 * GIT_HEADS_MAX) throw new DomainRpcError('invalid_params', 'folders must be a list')
+  return listed.flatMap((each) => {
+    const p = isObject(each) ? each : {}
+    const threadId = asOptionalString(p.threadId, 256)
+    const projectId = asOptionalString(p.projectId, 256)
+    const root = asOptionalString(p.root, 4096)
+    if ([threadId, projectId, root].filter(Boolean).length !== 1) throw new DomainRpcError('invalid_params', 'Each folder names one of threadId, projectId and root')
+    if (root && browsedRootRefusal(root) && !ctx.mms.projects.listProjects().some((project) => root === project.path || root.startsWith(project.path + sep))) return []
+    const paths = p.paths === undefined ? undefined : asStringArray(p.paths, 'paths', { unique: true, maxItems: 10_000, maxItemLen: 4096 })
+    return [{ threadId, projectId, root, files: asOptionalBoolean(p.files, 'files'), paths }]
+  })
+}
+
 /** The folder of a `pullRequests.*` call; a missing or doubled reference is the caller's mistake, not an internal error. */
 function pullRequestFolder(ctx: HandlerContext, params: Record<string, unknown>): string {
   const threadId = asOptionalString(params.threadId, 256)
@@ -1805,11 +1824,8 @@ function assertSelectionIdle(ctx: HandlerContext, threadId: string | null, proje
 /** Tells every view of the folder to read its selection again. */
 function announceSelection(ctx: HandlerContext, p: Record<string, unknown>, place: SelectionPlace): void {
   const threadId = asOptionalString(p.threadId, 256)
-  if (place.kind === 'thread' && threadId) ctx.emitEvent?.('git.selectionChanged', { threadId }, threadId)
-  else {
-    const projectId = requestProjectId(ctx, p)
-    if (projectId) ctx.emitEvent?.('git.selectionChanged', { projectId, ...(threadId ? { threadId } : {}) }, threadId)
-  }
+  const projectId = place.kind === 'thread' && threadId ? undefined : requestProjectId(ctx, p)
+  if (threadId || projectId) ctx.mms.followedFolders.announce({ threadId, projectId, changed: ['git'] })
 }
 
 /** `git.commit`'s and `git.suggestCommitMessage`'s `selection`. */
@@ -1847,7 +1863,7 @@ async function clearProjectSelectionAfter(ctx: HandlerContext, method: string, p
   if (!thread?.projectId || threadPlacement(thread) !== 'project-folder') return
   try {
     await clearMarker(join(projectKeptFilesOwner(profileHome(ctx), thread.projectId), PROJECT_SELECTION_MARKER))
-    ctx.emitEvent?.('git.selectionChanged', { projectId: thread.projectId, threadId: thread.id }, thread.id)
+    ctx.mms.followedFolders.announce({ projectId: thread.projectId, threadId: thread.id, changed: ['git'] })
   } catch {
     /* the marker only remembers "everything left out"; a stale one is cleared by the next index change */
   }
@@ -1861,10 +1877,7 @@ async function clearingSelectionWhenHeadMoves<T>(ctx: HandlerContext, p: Record<
   const marker = threadWorktree(target) ? undefined : selectionMarkerOf(() => selectionPlaceFor(ctx, p, target.root))
   const { result, moved } = await ctx.mms.gitService.clearingMarkerWhenHeadMoves(target.root, marker, work)
   const projectId = moved ? requestProjectId(ctx, p) : undefined
-  if (projectId) {
-    const threadId = asOptionalString(p.threadId, 256)
-    ctx.emitEvent?.('git.selectionChanged', { projectId, ...(threadId ? { threadId } : {}) }, threadId)
-  }
+  if (projectId) ctx.mms.followedFolders.announce({ projectId, threadId: asOptionalString(p.threadId, 256), changed: ['git'] })
   return result
 }
 
@@ -6281,8 +6294,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
               presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
               conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null }
             }, () => ctx.mms.fileService.writeFile(root, path, content, guard, guarded)).catch(refusalOfAction)
-            // Covers daemon-side writers only: desktop saves and agent edits never reach this method
-            // (the search index refreshes on its own 15 s stale rule).
+            // For a folder nothing on screen follows; a followed one hears of the write itself (`FollowedFolders`).
             getWorkspaceIndexRegistry().invalidate(root)
             ctx.emitEvent?.('actions.updated', { threadId, action }, threadId)
             return { path, lineEdits, receiptId: action.receiptId }
@@ -6330,6 +6342,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       await materializeRequestedWorkspace(ctx, p)
       const root = projectRootContext(ctx, p)
       return { stat: await ctx.mms.fileService.stat(root, requiredContainedPath(ctx, root, p.path), guardFor(ctx)) }
+    }
+    case 'files.follow': {
+      // The folders a window shows, all of them each time: watched until it says otherwise or its connection ends.
+      const { connection } = ctx
+      if (!isLocalWindow(ctx) || !connection || connection.bridgeCaller) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer follows folders')
+      const folders = asFollowedFolders(ctx, params)
+      await ctx.mms.followedFolders.follow(connection.id, folders, connection.lifetime)
+      return { ok: true }
     }
     case 'files.search': {
       const p = isObject(params) ? params : {}
@@ -6391,10 +6411,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           projects[projectId] = project ? await folderHead(project.path) : { error: 'Project not found' }
         }),
         ...ids('threadIds').map(async (threadId) => {
-          threads[threadId] = await threadHead(ctx.mms.getProfileHomeDir(), async () => {
-            const known = await ctx.mms.threads.peekThreadLocation(threadId)
-            return known && { directory: known.directory, placement: known.thread ? threadPlacement(known.thread) : undefined }
-          }, typeof p.attempt === 'number')
+          threads[threadId] = await ctx.mms.threadHead(threadId, typeof p.attempt === 'number')
         })
       ])
       return { projects, threads } satisfies GitHeadsResult

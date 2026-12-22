@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import type { FilesChangedEvent } from '../../../shared/types'
 import { withoutStandingRules } from '../../orchestrator/UserQuestionService'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../../run/delegation/subagentEvents'
@@ -235,8 +237,15 @@ export class MmsThreadSource implements ThreadSourcePort {
     // Saves, Undo and workspace changes raise these through the protocol server, whichever window or computer asked.
     on(s.events, 'thread:event', (event: { type?: string; data?: unknown; threadId?: string }) => {
       if (event?.threadId !== threadId) return
-      if (event.type === 'actions.updated' || event.type === 'workspace.updated' || event.type === 'git.selectionChanged')
+      if (event.type === 'actions.updated' || event.type === 'workspace.updated')
         deliver(event.type, event.data, true)
+    })
+    // The thread's folder is watched while another computer follows the thread, and its changes travel with it.
+    const follower = `stream:${randomUUID()}`
+    void s.followedFolders.follow(follower, [{ threadId, files: true }])
+    disposers.push(() => void s.followedFolders.follow(follower, []))
+    on(s.followedFolders, 'changed', (event: FilesChangedEvent) => {
+      if (event.threadId === threadId) deliver('files.changed', event, true)
     })
     return disposers
   }

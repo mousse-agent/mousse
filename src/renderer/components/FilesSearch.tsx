@@ -3,6 +3,7 @@ import { File, FileText, Search } from '../lib/icons'
 import { ipcErrorLine } from '../lib/errorText'
 import type { FileGrepMatch, FileSearchResponse } from '../../shared/types'
 import { folderErrorText, pathInside } from '../utils/filesBrowse'
+import { searchedFolders, useFilesChanged } from '../lib/filesChanged'
 import { walkSearch, type WalkSearchProgress } from './filesWalkSearch'
 import { MarkedText, splitMentionPath } from './ComposerSuggestionList'
 import {
@@ -306,8 +307,6 @@ export function FilesSearchResults({ state, onAction, onOpenFile, onOpenLine }: 
 // ---------------------------------------------------------------------------------------------
 
 const FILES_DEBOUNCE_MS = 120
-const INDEXING_REQUERY_MS = 500
-const TEXT_INDEXING_RETRY_MS = 1_000
 
 export interface FilesSearchOpenRequest {
   mode: FilesSearchMode
@@ -354,7 +353,6 @@ export function useFilesSearch(options: UseFilesSearchOptions): FilesSearchContr
   const target = useRef({ scopeKey, projectId, threadId, browseRoot, listRoot, indexRoot })
   target.current = { scopeKey, projectId, threadId, browseRoot, listRoot, indexRoot }
   const requestSeq = useRef(0)
-  const autoRetried = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const walk = useRef<AbortController | null>(null)
 
@@ -418,7 +416,6 @@ export function useFilesSearch(options: UseFilesSearchOptions): FilesSearchContr
 
   const onAction = useCallback((action: FilesSearchViewAction) => {
     if (action.type === 'submit') {
-      autoRetried.current = false
       void run(stateRef.current)
       return
     }
@@ -461,20 +458,13 @@ export function useFilesSearch(options: UseFilesSearchOptions): FilesSearchContr
     return () => { window.clearTimeout(timer); walk.current?.abort() }
   }, [open, state.mode, state.query, state.scopeKey, scopeKey, projectId, threadId, listRoot, indexRoot, run])
 
-  // While the index builds, ask again for a fuller answer.
-  useEffect(() => {
-    if (state.status !== 'indexing' || !state.query.trim()) return
-    if (state.mode === 'text') {
-      if (autoRetried.current) return
-      const timer = window.setTimeout(() => {
-        autoRetried.current = true
-        void run(stateRef.current)
-      }, TEXT_INDEXING_RETRY_MS)
-      return () => window.clearTimeout(timer)
-    }
-    const timer = window.setTimeout(() => void run(stateRef.current), INDEXING_REQUERY_MS)
-    return () => window.clearTimeout(timer)
-  }, [state.status, state.request, state.mode, state.query, run])
+  // The rows follow the files, and an answer from an index still being built is replaced once it is ready. A text
+  // search, which reads every file, is only made again for that.
+  const indexed = Boolean(indexRoot && browseRoot && pathInside(browseRoot, indexRoot) !== null)
+  useFilesChanged(open && indexed && state.query.trim() ? searchedFolders(threadId, projectId) : null, (changed) => {
+    const { mode, status } = stateRef.current
+    if (mode === 'text' ? status === 'indexing' && changed.has('search') : changed.has('search') || changed.has('files')) void run(stateRef.current)
+  })
 
   return { state, onAction, inputRef }
 }

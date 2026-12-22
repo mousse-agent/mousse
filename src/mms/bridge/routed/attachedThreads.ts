@@ -712,7 +712,7 @@ export class AttachedThreads {
       case 'pullRequests.updated':
       case 'actions.updated':
       case 'workspace.updated':
-      case 'git.selectionChanged':
+      case 'files.changed':
       case 'thread.title-generation-failed':
         return [{ type, data: qualified(type, isRecord(data) ? { threadId: owner, ...data } : data) }]
       // The whole picture, with the thread's id qualified; one too large to send says only that it changed
@@ -789,6 +789,11 @@ export class AttachedThreads {
     this.push(attachment, {
       type: 'subagents.updated',
       data: qualifyRoutedEvent('subagents.updated', { parentThreadId: owner }, context)
+    })
+    // So does what changed in its folder. Where it works was just read by a window opening it: only a later loss asks again.
+    this.push(attachment, {
+      type: 'files.changed',
+      data: qualifyRoutedEvent('files.changed', { threadId: owner, changed: [...(before ? ['folder'] : []), 'files', 'git', 'search'] }, context)
     })
   }
 

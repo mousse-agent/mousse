@@ -72,6 +72,8 @@ import type {
   FileMediaSource,
   FileText,
   FileGrepResponse,
+  FilesChangedEvent,
+  FollowedFolder,
   FileSearchResponse,
   GitBranchInfo,
   GitBranchOptions,
@@ -105,7 +107,6 @@ import type {
   GitPushOptions,
   GitScope,
   GitStatusSnapshot,
-  GitHeadsChangedEvent,
   GitHeadsRequest,
   GitHeadsResult,
   MainView,
@@ -803,6 +804,13 @@ const api = {
       projectId?: string,
       threadId?: string | null
     ): Promise<FileSearchResponse> => invoke('fs:search', query, options, projectId, threadId),
+    /** The folders this window shows, all of them each time: their changes arrive in `onChanged`. Settles once they are watched. */
+    follow: (folders: FollowedFolder[]): Promise<void> => invoke('fs:follow', folders),
+    onChanged: (cb: (event: FilesChangedEvent) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: FilesChangedEvent): void => cb(payload)
+      ipcRenderer.on('fs:changed', handler)
+      return () => ipcRenderer.removeListener('fs:changed', handler)
+    },
     grep: (
       query: string,
       options?: { regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; limit?: number; timeoutMs?: number },
@@ -826,12 +834,6 @@ const api = {
     /** The branches thread cards name, from Git's files: no Git process. */
     heads: (request: GitHeadsRequest): Promise<GitHeadsResult> =>
       invoke('git:heads', request),
-    /** Mousse changed these threads' branches (made a worktree, renamed its branch). */
-    onHeadsChanged: (cb: (event: GitHeadsChangedEvent) => void): (() => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, payload: GitHeadsChangedEvent): void => cb(payload)
-      ipcRenderer.on('git:headsChanged', handler)
-      return () => ipcRenderer.removeListener('git:headsChanged', handler)
-    },
     log: (limit: number | undefined, scope: GitScope): Promise<GitCommit[]> =>
       invoke('git:log', limit, scope),
     branches: (scope: GitScope): Promise<GitBranchInfo> =>
@@ -863,12 +865,6 @@ const api = {
     /** The reverts of the folder whose copies are still kept, newest first. */
     revertedList: (scope: GitScope): Promise<GitRevertedItem[]> =>
       storageInvoke('git:revertedList', scope),
-    /** Another view changed what the next commit takes in a thread's or project's folder. */
-    onSelectionChanged: (cb: (event: { threadId?: string; projectId?: string }) => void): (() => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, payload: { threadId?: string; projectId?: string }): void => cb(payload)
-      ipcRenderer.on('git:selectionChanged', handler)
-      return () => ipcRenderer.removeListener('git:selectionChanged', handler)
-    },
     push: (scope: GitScope, options?: GitPushOptions): Promise<GitMutationResult> =>
       storageInvoke('git:push', scope, options),
     init: (scope: GitScope): Promise<GitMutationResult> =>

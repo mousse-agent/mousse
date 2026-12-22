@@ -1,3 +1,4 @@
+import { searchedFolders, useFilesChanged } from '../lib/filesChanged'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
@@ -455,7 +456,6 @@ interface ChipHit {
 const COMPOSER_TEXT_MIME = 'application/x-mousse-composer-text'
 
 const MENTION_SEARCH_DEBOUNCE_MS = 120
-const MENTION_INDEXING_RETRY_MS = 500
 const MENTION_ROW_LIMIT = 20
 
 interface MentionSearchState {
@@ -1076,9 +1076,13 @@ export function ChatComposer({
     }
   }, [selectedSuggestion, pickerOpen])
 
-  // Search the project for the typed query after a short pause. The effect re-runs only when the
-  // query or the scope changes; a response is kept only while it still belongs to both.
+  // Search the project for the typed query after a short pause. The effect re-runs when the query, the scope or the
+  // files change (or their index is ready); a response is kept only while it still belongs to the query and scope.
   const mentionQueryText = mentionQuery?.query
+  const [mentionFilesChanged, setMentionFilesChanged] = useState(0)
+  useFilesChanged(mentionQueryText !== undefined && mentionScope ? searchedFolders(mentionScope.threadId, mentionScope.projectId) : null, (changed) => {
+    if (changed.has('files') || changed.has('search')) setMentionFilesChanged((count) => count + 1)
+  })
   useEffect(() => {
     setMentionSearch((current) => (current && current.scopeKey === mentionScopeKey ? current : null))
     // `@model:account` names a model's account, never a file: no search for it.
@@ -1111,8 +1115,6 @@ export function ChatComposer({
               truncated: response.truncated,
               failed: false
             })
-            // The first index of a large project is still building: ask again for fuller results.
-            if (response.indexing) timer = setTimeout(run, MENTION_INDEXING_RETRY_MS)
           },
           () => {
             if (!owned()) return
@@ -1125,7 +1127,7 @@ export function ChatComposer({
       cancelled = true
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [mentionQueryText, mentionScopeKey])
+  }, [mentionQueryText, mentionScopeKey, mentionFilesChanged])
 
   const addFiles = useCallback(
     (files: Array<File | Omit<AttachedFile, 'id'>>) => {

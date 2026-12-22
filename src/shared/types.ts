@@ -2448,9 +2448,34 @@ export interface GitHeadsResult {
   threads: Record<string, GitThreadHead>
 }
 
-/** Mousse changed these threads' branches (made a worktree, renamed its branch): their cards read them again. */
-export interface GitHeadsChangedEvent {
-  threadIds: string[]
+/**
+ * What changed in a folder. `files`: its files. `git`: its branch, commits, index or refs, or what the next commit
+ * takes. `folder`: the thread works in another folder now (its worktree was made, rebuilt or renamed). `search`: a
+ * newer file index is there to search.
+ */
+export type FileChangeKind = 'files' | 'git' | 'folder' | 'search'
+
+/**
+ * `files.changed`: something changed in a folder, whoever changed it; whoever shows it reads it again. `threadId` alone
+ * names the thread's own worktree, `projectId` a project's folder (with the thread that works there, when there is one),
+ * `root` a folder the Files panel browses.
+ */
+export interface FilesChangedEvent {
+  threadId?: string
+  projectId?: string
+  root?: string
+  changed: FileChangeKind[]
+}
+
+/** A folder a window shows (`files.follow`): one of a thread's own worktree, a project's folder, a browsed one. */
+export interface FollowedFolder {
+  threadId?: string
+  projectId?: string
+  root?: string
+  /** Its files are on screen too; otherwise only its branch is. */
+  files?: boolean
+  /** Open files and folders in it, relative to it (`.` is the folder itself): followed even where Git ignores them. */
+  paths?: string[]
 }
 
 export interface GitCommit {

@@ -173,6 +173,7 @@ import type {
   FileMediaSource,
   FileText,
   FileGrepResponse,
+  FollowedFolder,
   FileSearchResponse,
   GitBranchInfo,
   GitBranchOptions,
@@ -4502,6 +4503,9 @@ export function registerGuiIpc(
     }
     return guiMms.request<T>(method, { ...params, projectId })
   }
+  registerHandler('fs:follow', async (_e, folders: FollowedFolder[]) => {
+    await guiMms.request('files.follow', { folders })
+  })
   registerHandler(
     'fs:search',
     (
