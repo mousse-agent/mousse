@@ -413,11 +413,12 @@ export class WorktreeList {
 
   /**
    * Whether `folder` is in a worktree being deleted now. A delete says so on its record before it looks for what uses
-   * the folder ({@link inUse}), so what starts there right after this answers is always seen by one or the other.
+   * the folder ({@link inUse}), so what starts there right after this answers is always seen by one or the other. The
+   * folder it is moved to before its files go counts too.
    */
   leaving(folder: string): boolean {
     const at = canonicalPathSync(folder)
-    return [...this.byId.values()].some((record) => record.state.kind === 'sweeping' && pathWithin(canonicalPathSync(record.path), at))
+    return [...this.byId.values()].some(({ path, state }) => state.kind === 'sweeping' && [path, state.aside].some((root) => pathWithin(canonicalPathSync(root), at)))
   }
 
   /** The worktree at `path` is on `branch` now (Mousse renamed the branch it made). */

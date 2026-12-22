@@ -130,9 +130,13 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
   it('a terminal of no thread does not start in a worktree cleanup has said goes', async () => {
     const { worktreePath } = await liveThread('Being put away')
     const record = await mms.worktreeList.atPath(worktreePath)
-    const open = () => gui.request<{ ptyId: string }>('pty.create', { threadId: '__unbound__', agentId: 'project-terminal', cwd: worktreePath })
-    await mms.worktreeList.changeState(record!.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: { ref: 'refs/mousse/saved/none', commit: git(f.repo, 'rev-parse', 'HEAD'), branch: record!.branch }, aside: `${worktreePath}.aside`, commonDir: join(f.repo, '.git') })
+    const open = (cwd = worktreePath) => gui.request<{ ptyId: string }>('pty.create', { threadId: '__unbound__', agentId: 'project-terminal', cwd })
+    const aside = `${worktreePath}.aside`
+    await mms.worktreeList.changeState(record!.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: { ref: 'refs/mousse/saved/none', commit: git(f.repo, 'rev-parse', 'HEAD'), branch: record!.branch }, aside, commonDir: join(f.repo, '.git') })
     await expect(open()).rejects.toThrow('being put away')
+    // Nor in the folder it is moved to before its files go.
+    mkdirSync(aside)
+    await expect(open(aside)).rejects.toThrow('being put away')
     expect(mms.ptyManager.runningTerminals()).toEqual([])
     await mms.worktreeList.changeState(record!.id, ['sweeping'], { kind: 'live' })
     await closed((await open()).ptyId)

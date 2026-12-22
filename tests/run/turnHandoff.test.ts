@@ -253,6 +253,18 @@ describe('a turn in the thread\'s own worktree', () => {
     expect(existsSync(join(worktree, 'three.txt'))).toBe(false)
   })
 
+  it('an ignored file the person stops tracking before Send is not named as removed by the turn', async () => {
+    const { actionOf, worktreeOf, turn } = await setup()
+    await turn('write one')
+    const worktree = worktreeOf()
+    writeFileSync(join(worktree, '.gitignore'), 'secret.log\n')
+    writeFileSync(join(worktree, 'secret.log'), 'mine\n')
+    git(worktree, 'add', '-f', 'secret.log')
+    await turn('write two')
+    git(worktree, 'rm', '-q', '--cached', 'secret.log')
+    expect(actionOf(await turn('write three'))?.changedPaths.map((change) => change.path)).toEqual(['three.txt'])
+  })
+
   it('captures a fresh start when the retained snapshot object is missing, so Undo keeps pre-turn edits', async () => {
     const { threadDir, starts, actionOf, worktreeOf, turn, undo } = await setup()
     await turn('write one')

@@ -1477,7 +1477,8 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
       const forget = onWorkspaceSettled(directory, () => settled.abort())
       let lease: ThreadLeaseHandle
       try {
-        if (await worksInPlace(directory, manager, project) || !await workspaceNeedsWriter(manager, manager.load(), placement)) break
+        if (await worksInPlace(directory, manager, project)) return
+        if (!await workspaceNeedsWriter(manager, manager.load(), placement)) break
         lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace', signal: settled.signal, maxAttempts: WORKSPACE_WAIT_ATTEMPTS })
       } catch (error) {
         if (settled.signal.aborted) continue
@@ -1490,7 +1491,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
       }
     }
   }
-  if (await worksInPlace(directory, manager, project)) return
+  if (heldThreadLease && await worksInPlace(directory, manager, project)) return
   const workspace = manager.load()
   if (workspace?.prepared) {
     await new WorkspaceResolver(directory, threadId, project, placement).resolve('agent', 'main', undefined, heldThreadLease, branchNameSource(ctx, threadId))

@@ -1348,8 +1348,9 @@ export function* takeSnapshotSteps(cwd: string, input: SnapshotInput, checkpoint
 /**
  * Whether the files of a linked worktree are still those of its last recorded snapshot. Reads side by side against the
  * index the last snapshot left (or the worktree's own, before its first one), whose stat data lets Git skip every file
- * nobody touched; nothing is written and no lock is needed. An ignored file someone force-added since shows only in the
- * worktree's own index (`followTrackedFiles`). Anything unsure counts as changed: a snapshot then says.
+ * nobody touched; nothing is written and no lock is needed. An ignored file someone force-added, or stopped tracking,
+ * since shows only in the worktree's own index (`followTrackedFiles`). Anything unsure counts as changed: a snapshot then
+ * says.
  */
 export async function filesAreAtSnapshot(worktree: string, gitDir: string, sha: string): Promise<boolean> {
   const index = join(gitDir, 'mousse', 'snapshot-index')
@@ -1362,8 +1363,9 @@ export async function filesAreAtSnapshot(worktree: string, gitDir: string, sha: 
     tryGitAsync(worktree, forced, env)
   ])
   if (!tracked.ok || !untracked.ok || untracked.stdout || !added.ok || !known.ok) return false
-  const before = new Set(nul(known.stdout))
-  return nul(added.stdout).every((path) => before.has(path) || !ownPath(path))
+  const now = nul(added.stdout).filter(ownPath)
+  const before = new Set(nul(known.stdout).filter(ownPath))
+  return now.length === before.size && now.every((path) => before.has(path))
 }
 
 /** Records the worktree's files as a snapshot (see `takeSnapshotSteps`), without blocking the daemon. */
