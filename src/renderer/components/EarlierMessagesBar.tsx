@@ -19,11 +19,21 @@ export function EarlierMessagesErrorView({ error, onRetry }: EarlierMessagesErro
   )
 }
 
+// The pages on their way, by thread and place: whoever asks for one of them meanwhile waits for the same answer.
+const onTheirWay = new Map<string, Promise<void>>()
+
 /** Loads the page of messages before `before` into the open thread. */
-export async function loadEarlierPage(threadId: string, before: string): Promise<void> {
-  const page = await window.mousse.threads.loadEarlier(threadId, before)
-  useAppStore.getState().applyEarlierMessages(threadId, before, page.messages, page.earlier)
-  void hydrateMessageImages(threadId)
+export function loadEarlierPage(threadId: string, before: string): Promise<void> {
+  const key = JSON.stringify([threadId, before])
+  const loading = onTheirWay.get(key)
+  if (loading) return loading
+  const page = (async () => {
+    const { messages, earlier } = await window.mousse.threads.loadEarlier(threadId, before)
+    useAppStore.getState().applyEarlierMessages(threadId, before, messages, earlier)
+    void hydrateMessageImages(threadId)
+  })().finally(() => onTheirWay.delete(key))
+  onTheirWay.set(key, page)
+  return page
 }
 
 /**
@@ -50,9 +60,12 @@ const LIST = '.an-message-list'
  */
 const nearTop = (list: HTMLElement): boolean => list.scrollTop <= 2 * list.clientHeight
 
-/** The loaded messages are shown and do not fill the view: there is nothing to scroll up, so the next page loads by itself. */
+/**
+ * The loaded messages are shown and do not fill the view: there is nothing to scroll up, so the next page loads by
+ * itself. A transcript behind another page (Usage) has no height, and fills nothing.
+ */
 const unfilled = (list: HTMLElement): boolean =>
-  list.querySelector('[data-turn-key]') !== null && list.scrollHeight - list.clientHeight < 1
+  list.clientHeight > 0 && list.querySelector('[data-turn-key]') !== null && list.scrollHeight - list.clientHeight < 1
 
 /**
  * The selected thread's older messages load as the reader scrolls its transcript up near the top, a page at a time;
@@ -67,16 +80,13 @@ export function EarlierMessagesBar() {
   const marker = useRef<HTMLSpanElement>(null)
   // A page that failed is not loaded again by scrolling; Retry still loads it.
   const failedAt = useRef<string | null>(null)
-  // The pages on their way. One for a place the transcript has left is dropped, so it holds up no other one.
-  const loading = useRef(new Set<string>())
   // The reader moved the transcript (wheel, keys, touch, a scrollbar drag) since the last page came in. The view moves
   // by itself when a page comes in, and a move nobody made asks for nothing: one turn of the wheel, one page at most.
   const readerMoved = useRef(false)
 
   const before = earlier?.before
   const load = useCallback((): void => {
-    if (!threadId || before === undefined || loading.current.has(before) || failedAt.current === before) return
-    loading.current.add(before)
+    if (!threadId || before === undefined || failedAt.current === before) return
     void loadEarlierPage(threadId, before)
       .catch((cause: unknown) => {
         const now = useAppStore.getState()
@@ -84,7 +94,6 @@ export function EarlierMessagesBar() {
         failedAt.current = before
         setError(ipcErrorLine(cause) || 'Could not load earlier messages.')
       })
-      .finally(() => loading.current.delete(before))
   }, [threadId, before])
 
   // The transcript begins elsewhere now (a page came in, a newer view, another thread): what failed was for the old place.

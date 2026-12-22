@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
-import { EarlierMessagesBar } from '../../src/renderer/components/EarlierMessagesBar'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { EarlierMessagesBar, loadEarlierPage } from '../../src/renderer/components/EarlierMessagesBar'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { ChatMessage } from '../../src/shared/types'
 
@@ -21,8 +21,13 @@ const view = (messages: ChatMessage[], earlier: Page['earlier']) =>
 const undo = (messages: ChatMessage[], earlier: Page['earlier']) =>
   act(async () => { useAppStore.getState().applyThreadMessages({ threadId: 't', messages, replace: true, earlier } as never, 'p') })
 
+/** How high the transcript is: jsdom measures every element as 0. Its one turn never fills it. */
+let height: number
+
 beforeEach(() => {
   asked = []
+  height = 600
+  for (const side of ['clientHeight', 'scrollHeight'] as const) vi.spyOn(Element.prototype, side, 'get').mockImplementation(() => height)
   ;(window as unknown as { mousse: unknown }).mousse = {
     threads: { loadEarlier: (_thread: string, before: string) => new Promise<Page>((answer, fail) => asked.push({ before, answer, fail })) }
   }
@@ -31,11 +36,14 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  // No page stays on its way into the next test.
+  await act(async () => { for (const page of asked) page.answer({ messages: [] }) })
+  vi.restoreAllMocks()
   document.body.innerHTML = ''
   useAppStore.setState({ ...initial })
 })
 
-/** The bar beside a transcript of one turn, which does not fill the view (jsdom measures every element as 0 high). */
+/** The bar beside a transcript of one turn, which does not fill the view. */
 const show = async () => {
   const transcript = createElement('div', { className: 'an-message-list' }, createElement('div', { 'data-turn-key': 'a' }))
   await act(async () => root.render(createElement('div', null, transcript, createElement(EarlierMessagesBar))))
@@ -92,4 +100,37 @@ it('says a page failed only at the place it was for, and loads it when the trans
   await frame()
   expect(failure()).toBeUndefined()
   expect(places()).toEqual(['3', '7', '3'])
+})
+
+it('loads a page that failed once Retry is pressed', async () => {
+  await view([message('3'), message('4')], { before: '3', count: 2 })
+  await show()
+  await act(async () => { asked[0]!.fail(new Error('The other computer is off.')) })
+  await act(async () => document.querySelector<HTMLButtonElement>('.earlier-messages-load')!.click())
+  expect(failure()).toBeUndefined()
+  expect(places()).toEqual(['3', '3'])
+  await act(async () => { asked[1]!.answer({ messages: [message('1'), message('2')] }) })
+  expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['1', '2', '3', '4'])
+})
+
+it('shares a page on its way with whoever else needs it, such as a quote further up', async () => {
+  await view([message('3'), message('4')], { before: '3', count: 2 })
+  await show()
+  const forQuote = loadEarlierPage('t', '3')
+  expect(places()).toEqual(['3'])
+  await act(async () => { asked[0]!.answer({ messages: [message('1'), message('2')] }) })
+  await forQuote
+  expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['1', '2', '3', '4'])
+  // Answered: asked again, it is a new request.
+  void loadEarlierPage('t', '3')
+  expect(places()).toEqual(['3', '3'])
+})
+
+it('loads nothing by itself while the transcript is behind another page', async () => {
+  await view([message('5'), message('6')], { before: '5', count: 4 })
+  await show()
+  height = 0
+  await act(async () => { asked[0]!.answer({ messages: [message('3'), message('4')], earlier: { before: '3', count: 2 } }) })
+  await frame()
+  expect(places()).toEqual(['5'])
 })
