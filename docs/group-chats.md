@@ -31,7 +31,8 @@ this adapter.
 - A sent message shows in the channel at once and leaves the composer free for the
   next one. The outbox (`src/renderer/stores/groupOutbox.ts`) delivers each
   channel's messages in order, one at a time, also after switching channels.
-- Nothing marks a message as delivered or on its way. When an attempt gets no clear
+- A small clock in the bubble's corner shows that a message is on its way, as in bot
+  chats. It goes when the server confirms the message. When an attempt gets no clear
   answer it is repeated quietly for about 30 seconds. Every attempt uses the same
   message ID, which the Group's client answers with the first receipt, so a message
   is never sent twice.

@@ -897,7 +897,9 @@ it('ignores a stale history denial after a newer authorized refresh', async () =
 const bubbles = () => [...host.querySelectorAll('.group-transcript .bot-you-bubble')].map((b) => b.textContent)
 const channelMessage = (messageId: string, sequence: string, text: string, memberId = 'mina') => ({ messageId, memberId, sequence, text })
 
-it('shows a message at once, with nothing pending about it, while its delivery takes long', async () => {
+const clocks = () => [...host.querySelectorAll('.bot-you')].map((row) => !!row.querySelector('[role="img"][aria-label="Sending"]'))
+
+it('shows a message at once, with only a clock on it until its delivery is confirmed', async () => {
   const { send, open } = profileClient()
   const answers: (() => void)[] = []
   send.mockImplementation((input) => {
@@ -916,14 +918,23 @@ it('shows a message at once, with nothing pending about it, while its delivery t
     expect(document.body.querySelector('textarea')?.value).toBe('')
     expect(document.body.querySelector('textarea')?.disabled).toBe(false)
   }
-  // A message on its way looks like a delivered one: the row is the same before and after its confirmation.
-  const looks = () => [...host.querySelectorAll('.bot-you')].map((row) => row.innerHTML)
+  // Apart from the clock the row is the same before and after its confirmation.
+  const looks = () =>
+    [...host.querySelectorAll('.bot-you')].map((row) => {
+      const copy = row.cloneNode(true) as HTMLElement
+      copy.querySelector('.bot-bubble-sending')?.remove()
+      return copy.innerHTML
+    })
+  expect(clocks()).toEqual([true, true, true])
   const waiting = looks()
   expect(host.querySelector('.group-history-actions, .composer-notice, .bot-not-sent, [aria-busy="true"]')).toBeNull()
   // One at a time, in order.
   expect(send).toHaveBeenCalledTimes(1)
   const rows = [...host.querySelectorAll('.bot-you')]
-  for (const answer of [0, 1, 2]) await act(async () => answers[answer]!())
+  for (const answer of [0, 1, 2]) {
+    await act(async () => answers[answer]!())
+    expect(clocks()).toEqual([0, 1, 2].map((row) => row > answer))
+  }
   expect(send.mock.calls.map(([input]) => input.text)).toEqual(texts)
   expect(new Set(send.mock.calls.map(([input]) => input.clientMessageId)).size).toBe(3)
   open.mockImplementation(async (input) => ({
@@ -1008,9 +1019,21 @@ it('says a refused message was not sent, and sends it again only when asked', as
   expect(failed).toHaveLength(1)
   expect(failed[0]!.closest('article')!.textContent).toContain('Refused')
   expect(send).toHaveBeenCalledTimes(2)
+  expect(clocks()).toEqual([false, false])
+  let answer!: () => void
+  const reply = send.getMockImplementation()!
+  send.mockImplementationOnce(async (input) => {
+    await new Promise<void>((resolve) => (answer = resolve))
+    return { ...(await reply(input)), messageId: 'retried', sequence: '3' }
+  })
   await click('Retry')
   expect(send.mock.calls[2]).toEqual(send.mock.calls[0])
   expect(host.querySelector('.bot-not-sent')).toBeNull()
+  // On its way again, as the newest message, until it is confirmed.
+  expect(bubbles()).toEqual(['Accepted', 'Refused'])
+  expect(clocks()).toEqual([false, true])
+  await act(async () => answer())
+  expect(clocks()).toEqual([false, false])
   send.mockRejectedValueOnce({ code: 'invalid_request' })
   await composeMessage('Unwanted')
   await click('Remove')

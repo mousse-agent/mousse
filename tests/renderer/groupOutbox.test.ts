@@ -174,11 +174,12 @@ it('keeps the row of a message through its echo and its confirmation, in either 
   // The channel shows the first before its answer came. The second, not sent yet, stays its own row.
   const echo = [history(11, 'Same', 'server-id-1')]
   expect(shown(echo).map((r) => r.key)).toEqual(keys)
-  expect(shown(echo).map((r) => !!r.outgoing)).toEqual([false, true])
+  expect(shown(echo).map((r) => !!r.outgoing)).toEqual([true, true])
   deliver = async (sent) => accept(sent)
   answer.resolve(accept(input(1)))
   await pass(0)
   expect(shown(echo).map((r) => r.key)).toEqual(keys)
+  expect(shown(echo)[0]!.outgoing).toBeUndefined()
   const both = [...echo, history(12, 'Same', 'server-id-2')]
   expect(shown(both).map((r) => r.key)).toEqual(keys)
   outbox.settle('c', '12')

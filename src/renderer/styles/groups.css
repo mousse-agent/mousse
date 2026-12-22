@@ -477,6 +477,14 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+/* In the bubble's own padding, so nothing moves when the message is confirmed and the clock goes. */
+.group-transcript .bot-you-bubble > .bot-bubble-sending {
+  position: absolute;
+  right: 3px;
+  bottom: 4px;
+  margin: 0;
+  color: var(--text-secondary);
+}
 .group-transcript .group-message-text {
   white-space: pre-wrap;
   user-select: text;

@@ -5,7 +5,7 @@ type Message = GroupPage['messages'][number]
 
 /**
  * A message written in this window, from the moment it is sent until the channel's own history shows it.
- * `queued` covers waiting, being sent and being tried again: the person sees an ordinary message meanwhile.
+ * `queued` covers waiting, being sent and being tried again: the person sees the message with a small clock.
  */
 export type Outgoing = {
   input: GroupSend
@@ -308,6 +308,7 @@ export function groupTimeline<M extends Message>(
     if (copy) {
       echoed.add(copy)
       copy.key = key
+      copy.outgoing = m
       copy.mentions ??= mentions
       continue
     }

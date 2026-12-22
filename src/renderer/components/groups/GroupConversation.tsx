@@ -9,7 +9,7 @@ import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
 import type { ProfileChat } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
-import { BubbleTime, clampBotTools, ReplyButton, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
+import { BubbleTime, clampBotTools, ReplyButton, SendingIcon, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
 import { BotFace } from '../bots/face/BotFace'
@@ -94,7 +94,7 @@ function MentionChips({
   )
 }
 
-/** Under a message that could not be delivered. Until then it looks like any other: nothing says it arrived. */
+/** Under a message that could not be delivered. Until then only the clock in its bubble says it is on its way. */
 function NotSentLine({ maybe, onRetry, onRemove }: { maybe?: boolean; onRetry(): void; onRemove(): void }) {
   return (
     <p className="bot-not-sent" role="alert">
@@ -176,6 +176,7 @@ function GroupMessageRow({
               </div>
               {!!mentions?.length && <MentionChips mentions={mentions} group={group} botLooks={botLooks} />}
               {message.at && <BubbleTime at={message.at} />}
+              {outgoing?.state === 'queued' && <SendingIcon />}
             </div>
           </div>
         </div>
