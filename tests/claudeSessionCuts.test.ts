@@ -5,11 +5,12 @@
  */
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { cutBefore, sessionEnd } from '../src/mms/harness/vendors/claude/sessionCuts'
+import { savedClaudeSession } from './support/claudeSessions'
 import { FakeClaudeCli, type FakeClaudeProcess, resultFrame, SESSION, textDelta } from './run/fakeClaudeCli'
 
 const dirs: string[] = []
@@ -89,7 +90,7 @@ function fixture(extra: Partial<ConstructorParameters<typeof ClaudeSubscriptionP
     return text
   }
   const saved = (threadId = 'thread') =>
-    (JSON.parse(readFileSync(settingsPath, 'utf8')) as { sessions: Record<string, { sessionId: string; turns?: Array<{ prompt?: string; headEntryId?: string | null }>; fork?: { from: string; at: string } }> }).sessions[threadId]
+    savedClaudeSession(dirname(settingsPath), threadId) as { sessionId: string; turns?: Array<{ prompt?: string; headEntryId?: string | null }>; fork?: { from: string; at: string } } | undefined
   return { home, cli, service, chat, turn, prompts, saved }
 }
 
