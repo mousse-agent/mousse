@@ -32,8 +32,8 @@ const ATTRIBUTE = /([^\s"'/=][^\s/=]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']\
 const PICTURE_ATTRIBUTES = new Set(['img src', 'img srcset', 'source srcset', 'image href', 'image xlink:href', 'video poster', 'input src'])
 /** Tags whose content is no markup. */
 const TEXT_TAGS = new Set(['style', 'script', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'])
-/** A comment, a `url(…)`, the start of a rule whose address is no picture (a style sheet's, a font's), or the end of any. */
-const STYLE = /\/\*[\s\S]*?(?:\*\/|$)|url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]*))|(@import\b|(?<![\w-])src\s*:)|[;{}]/gi
+/** A comment, a `url(…)`, a string, the start of a rule whose address is no picture (a style sheet's, a font's), or the end of any. */
+const STYLE = /\/\*[\s\S]*?(?:\*\/|$)|url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]*))|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?|(@import\b|(?<![\w-])src\s*:)|[;{}]/gi
 
 /** The address `written` names, when it is written out whole. */
 function wholeAddress(written: string): string | null {
@@ -47,12 +47,13 @@ function inStyles(text: string, at: number): Found[] {
   for (const match of text.matchAll(STYLE)) {
     const written = match[1] ?? match[2] ?? match[3]
     if (match[4]) other = true
-    else if (written === undefined) other = match[0].startsWith('/*') && other
+    else if (written === undefined) other = other && !/^[;{}]/.test(match[0])
     else if (!other) {
       const end = match.index + match[0].length - (match[3] === undefined ? 1 : 0)
+      const start = end - written.trimStart().length
       // An address that runs to the end of the text goes on in whatever is put after it.
       const address = end < text.length ? wholeAddress(written) : null
-      if (address) found.push({ start: at + end - written.length, end: at + end, address })
+      if (address) found.push({ start: at + start, end: at + start + written.trim().length, address })
     }
   }
   return found
@@ -91,6 +92,8 @@ function inMarkup(text: string, at: number): Found[] {
 
 /** One piece of JavaScript or JSON: a comment, a string, a template's start, a regular expression, a name, or a mark that shapes it. */
 const TOKEN = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?|`|\/(?<=[(,=:[!&|?{;]\s*\/)(?:\\.|\[(?:\\.|[^\]\\\n])*\]?|[^/\\\n[])+\/?|[A-Za-z_$][\w$]*|[[\](){}:=,;]/g
+/** What makes the string before it a part of something longer. */
+const JOINED = /\s*\+/y
 /** A template's text up to its end or to code inside it. */
 const TEMPLATE = /(?:\\[\s\S]?|\$(?!\{)|[^`\\$])*(?:`|\$\{|$)/y
 
@@ -111,21 +114,26 @@ function isPicture(address: string, own: string | undefined, among: boolean): bo
 /** Picture addresses in JavaScript or JSON: strings that are one, by the names they are kept under, and markup or styles in a string. */
 function inCode(text: string): Found[] {
   const found: Found[] = []
-  /** The brackets open here: whether they are in something named for pictures, and whether they are a template's `${`. */
-  const open: Array<{ among: boolean; template?: true }> = []
+  /** The brackets open here: the name they are kept under, whether they are in something named for pictures, and whether they are a template's `${`. */
+  const open: Array<{ name?: string; among: boolean; template?: true }> = []
   let last: string | undefined
   let name: string | undefined
   /** Where the outermost template open here starts, and how many are. */
   let outer = 0
   let templates = 0
-  /** Reads what a string between `start` and `end` holds: one address, or markup or styles (`within`). */
-  const string = (start: number, end: number, within: boolean): void => {
+  /** The last character read, blanks and comments left out, and whether a line ended since. */
+  let before = ''
+  let line = false
+  /** Reads what a string between `start` and `end` holds: one address, or markup or styles. */
+  const string = (start: number, end: number): void => {
     const held = text.slice(start, end)
     last = held
     if (!/https:\/\//i.test(held)) return
     const address = wholeAddress(held)
-    if (address && isPicture(address, name, open.at(-1)?.among ?? false)) found.push({ start, end, address })
-    if (address || !within) return
+    // One that is added to, or added to another, is no whole address.
+    JOINED.lastIndex = end + 1
+    if (address && before !== '+' && !JOINED.test(text) && isPicture(address, name, open.at(-1)?.among ?? false)) found.push({ start, end, address })
+    if (address) return
     // An escaped quote or line break as it reads once run, in as many characters.
     const read = held.replace(/\\["'`nrt\n]/g, (escape) => (/["'`]/.test(escape) ? ` ${escape[1]}` : '  '))
     found.push(...(/<[a-z!]/i.test(read) ? inMarkup(read, start) : inStyles(read, start)))
@@ -138,31 +146,50 @@ function inCode(text: string): Found[] {
     const end = tokens.lastIndex = from + part.length
     if (part.endsWith('${')) {
       open.push({ among: open.at(-1)?.among ?? false, template: true })
-      last = name = undefined
+      last = undefined
+      // The attribute it fills in, when it does.
+      name = /([\w:-]{1,64})=\s?["']?\$\{$/.exec(part.slice(-80))?.[1]
       return
     }
     templates--
     const closed = part.endsWith('`') ? end - 1 : end
-    if (templates === 0) string(outer, closed, true)
+    if (templates === 0) string(outer, closed)
   }
+  let read = 0
   for (let match = tokens.exec(text); match; match = tokens.exec(text)) {
     const token = match[0]
     const first = token[0]!
-    if (first === '/') continue
-    if (first === '"' || first === "'") string(match.index + 1, match.index + token.length - (token.length > 1 && token.endsWith(first) ? 1 : 0), templates === 0)
+    const between = text.slice(read, match.index)
+    const kept = between.trimEnd()
+    if (kept) before = kept.at(-1)!
+    line = (line && !kept) || between.slice(kept.length).includes('\n')
+    read = tokens.lastIndex
+    if (/^\/[/*]/.test(token)) continue
+    // A line's end ends a statement written without its semicolon.
+    if (line && /[\w$]/.test(first) && /[\w$"'`\])}]/.test(before)) last = name = undefined
+    if (first === '"' || first === "'") string(match.index + 1, match.index + token.length - (token.length > 1 && token.endsWith(first) ? 1 : 0))
     else if (first === '`') {
       if (templates++ === 0) outer = match.index + 1
       template(match.index + 1)
     } else if (/[\w$]/.test(first)) last = token
-    else if (first === ':' || first === '=') name = last
+    else if (first === '=') name = last
+    // The second half of `a ? b : c` is kept under the name the whole is.
+    else if (first === ':') name ??= last
     else if (first === ',' || first === ';') last = name = undefined
     else if (first === '[' || first === '{' || first === '(') {
-      open.push({ among: (open.at(-1)?.among ?? false) || names(name ?? (first === '(' ? last : undefined), PICTURE_WORDS) })
+      // A function's body is no list, whatever the function is named.
+      const body = first === '{' && /[>)]/.test(before)
+      open.push({ name, among: !body && ((open.at(-1)?.among ?? false) || names(name ?? (first === '(' ? last : undefined), PICTURE_WORDS)) })
       last = name = undefined
-    } else {
-      last = name = undefined
-      if (open.pop()?.template) template(match.index + 1)
+    } else if (first !== '/') {
+      const closed = open.pop()
+      last = undefined
+      name = closed?.name
+      if (closed?.template) template(match.index + 1)
     }
+    read = tokens.lastIndex
+    before = text[read - 1]!
+    line = false
   }
   return found
 }

@@ -27,6 +27,7 @@ it.each<[string, Parameters<typeof source>[0], string[]]>([
   ['a CSS url()', { css: `.a{background:url(${A})}.b{background-image:url( "${B}" )}` }, [A, B]],
   ['two pictures in one background', { css: `.a{background:url(${A}),url(${B})}` }, [A, B]],
   ['one in a comment of the styles', { css: `/* .a{background:url(${A})} */.b{background:url(${B})}` }, [B]],
+  ['one after a comment mark in a string', { css: `.a::before{content:"/*"}.b{background:url(${A})}` }, [A]],
   ['a style sheet and a font', { css: `@import url(${A});@font-face{font-family:x;src:url("${B}")}` }, []],
   // JavaScript and data
   ['a string a script gives to src', { js: `img.src="${A}"` }, [A]],
@@ -36,13 +37,16 @@ it.each<[string, Parameters<typeof source>[0], string[]]>([
   ['a plain address', { js: `const site='${A}';fetch('${B}')` }, []],
   ['a link that ends as a picture does', { js: `a.href='https://a.example/x.png'` }, []],
   ['markup and a style in a string', { js: `el.innerHTML='<img src="${A}">';el.style.background='url(${B})'` }, [A, B]],
-  ['an address put together', { js: 'img.src=`https://a.example/${id}.png`;img.src="https://a.example/x.png?q="+typed' }, ['https://a.example/x.png?q=']],
+  ['an address put together', { js: 'img.src=`https://a.example/${id}.png`;img.src="https://a.example/x.png?q="+typed;img.src=base+"https://a.example/x.png"' }, []],
   ['one in a comment', { js: `// const photo='${A}'\n/* photo="${B}" */` }, []],
   ['one after a regular expression with a quote in it', { js: `const r=/['"]/g; // it's\nconst cover='${A}'` }, [A]],
   ['markup in a comment of the script', { js: `// <img src="${A}">\nel.innerHTML="<img src=\\"${B}\\">"` }, [B]],
   ['markup put together', { js: `a.innerHTML='<img src="https://a.example/'+id+'">';b.innerHTML='<img src=https://a.example/'+id+'>';c.style.background='url(https://a.example/'+id+')'` }, []],
   ['markup in a template, with code and a template inside it', { js: `el.innerHTML=\`<img alt="\${t}" src="${A}">\${rows.map((r)=>\`<b style="background:url(${B})">\${r}</b>\`)}\`;const cover='${A}3'` }, [A, B, `${A}3`]],
   ['an address in the code of a template', { js: `el.innerHTML=\`<img src="\${big?'https://a.example/big.png':'https://a.example/small.png'}">\`` }, ['https://a.example/big.png', 'https://a.example/small.png']],
+  ['a link and a style in the code of a template', { js: `el.innerHTML=\`<a href="\${old?'https://a.example/1.png':'https://a.example/2.png'}"></a><p style="\${on?"background:url(${A})":''}"></p><img src="\${old?'${A}':'${B}'}">\`` }, [A, B]],
+  ['statements that end with their line', { js: `const cover='${A}' // the cover\nfetch('${B}')\nconst photos=[1]\nopen('${B}')` }, [A]],
+  ['a link in a function named for pictures', { js: `const showPhoto=(p)=>{note.textContent='${B}';img.src='${A}'}` }, [A]],
   ['data, by its field', { data: { posters: [{ year: 1, u: A }], site: B } }, [A]]
 ])('%s', (_label, part, addresses) => {
   expect(appletWebPictures(source(part))).toEqual(addresses)
@@ -75,11 +79,11 @@ it('lists each address once and no more than the cap', () => {
 
 it('writes pictures into the source of a file that opens without Mousse, and nothing else', () => {
   const picture = 'data:image/png;base64,AA'
-  expect(withPicturesInside(source({ html: `<img src="${A}"><a href="${A}">`, css: `.a{background:url(${B})}`, js: `img.src='${A}'`, data: { photo: A, note: 'say "hi"' } }), (address) => (address === A ? picture : undefined))).toEqual({
+  expect(withPicturesInside(source({ html: `<img src="${A}"><a href="${A}">`, css: `.a{background:url(${B})}`, js: `img.src='${A}';el.style.background="url(\\"${A}\\")";el.innerHTML="<img src=\\"${A}\\">"`, data: { photo: A, note: 'say "hi"' } }), (address) => (address === A ? picture : undefined))).toEqual({
     html: `<img src="${picture}"><a href="${A}">`,
     // One Mousse has no bytes for stays as it is.
     css: `.a{background:url(${B})}`,
-    js: `img.src='${picture}'`,
+    js: `img.src='${picture}';el.style.background="url(\\"${picture}\\")";el.innerHTML="<img src=\\"${picture}\\">"`,
     data: { photo: picture, note: 'say "hi"' }
   })
 })
