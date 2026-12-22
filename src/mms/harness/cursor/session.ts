@@ -786,12 +786,20 @@ export class CursorSessions {
       const entry: DrainedSteer = { text: batch.text, token: batch.token, person: batch.person, ...(batch.images.length ? { images: [...batch.images] } : {}) }
       // Between runs (the boundary): the next run carries it.
       if (trigger === 'boundary' || !running) {
+        // An interrupt for what the provider already holds brings no text: that goes in anyway.
+        if (!batch.messages.length) return delivery.consumed(batch.token)
         pendingSteers.push(entry)
         return delivery.providerOwned(batch.token)
       }
       if (trigger === 'interrupt') {
         // Checked right before the cancel: a question or a compaction since the click keeps the run going.
         if (!batch.canProceed()) return delivery.rejected(batch.token)
+        // Only a person's click stops a run whose calls Mousse does not see: one may be running.
+        if (unseen && batch.automatic) {
+          if (!batch.messages.length) return delivery.rejected(batch.token)
+          delivery.providerOwned(batch.token)
+          return steerUnseen(entry)
+        }
         // Send now for what Cursor already holds carries nothing of its own.
         if (!batch.messages.length) delivery.consumed(batch.token)
         else {
@@ -841,17 +849,30 @@ export class CursorSessions {
      * Into a follow-up run whose calls the host does not report: by `Run.steer`, at its next safe step. Never a cancel,
      * which could end a call Mousse does not see. What it does not take waits for its end, as the next run.
      */
-    const steerUnseen = async (entry: DrainedSteer): Promise<void> => {
+    const steerUnseen = (entry: DrainedSteer): Promise<void> => {
+      const sent = sendUnseen(entry).finally(() => unseenSteers.delete(sent))
+      unseenSteers.add(sent)
+      return sent
+    }
+    // Those Cursor has not answered yet: the turn goes on after the run only once it did.
+    const unseenSteers = new Set<Promise<void>>()
+    const sendUnseen = async (entry: DrainedSteer): Promise<void> => {
       const runId = currentRun
       const ack = entry.images?.length || !runId ? undefined : await host.request('steer', { runId, text: entry.text }).catch(() => undefined)
       if (ack?.outcome === 'complete_delivered' || (ack?.outcome === 'queued' && !ack.runId)) {
         input.onSteerRead?.()
         input.delivery?.consumed(entry.token)
-      } else if (ack?.outcome === 'queued' && ack.runId && !loopDone) followUps.push({ runId: ack.runId, token: entry.token })
-      else if (ack?.outcome === 'queued') input.delivery?.uncertain(entry.token)
+      } else if (ack?.outcome === 'queued' && ack.runId && !loopDone) {
+        followUps.push({ runId: ack.runId, token: entry.token })
+        input.delivery?.providerOwned(entry.token, { until: 'turn_end' })
+      } else if (ack?.outcome === 'queued') input.delivery?.uncertain(entry.token)
       else if (stop.aborted) input.delivery?.held(entry.token)
       else if (loopDone) input.delivery?.rejected(entry.token)
-      else pendingSteers.push(entry)
+      else {
+        // It waits for the run's end, and Send now is offered meanwhile.
+        pendingSteers.push(entry)
+        input.delivery?.providerOwned(entry.token, { until: 'turn_end' })
+      }
     }
     const unregister = input.delivery?.register({ offer })
     let adopt: { runId: string; token: string } | undefined
@@ -1030,6 +1051,7 @@ export class CursorSessions {
       }
       if (stop.aborted) throw new TurnStopped()
       if (steerFailure) throw steerFailure
+      if (unseenSteers.size) await stoppable(Promise.all(unseenSteers), stop)
       // A follow-up the server queued for a steered batch runs next: the turn goes on with it.
       adopt = followUps.shift()
       if (adopt) continue

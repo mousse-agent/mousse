@@ -802,6 +802,8 @@ export class OpencodeSessions {
       if (loopDone) return delivery.rejected(batch.token, { until: 'turn_end' })
       // Between prompts (the run's end): the next prompt carries it.
       if (trigger === 'boundary' || !running || (cutting && batch.messages.length)) {
+        // An interrupt for what the provider already holds brings no text: that goes in anyway.
+        if (!batch.messages.length) return delivery.consumed(batch.token)
         nextPrompt.push({ token: batch.token, text: batch.text, images: batch.images, person: batch.person })
         return delivery.providerOwned(batch.token)
       }
@@ -983,7 +985,10 @@ export class OpencodeSessions {
           }
           const cut = interruptAsked && end.kind === 'interrupted' && !input.signal?.aborted
           // An interrupt that may still come would stop the next prompt: what waits goes back to the queue instead.
-          const unsafe = interruptLost && end.kind !== 'interrupted'
+          // The next turn starts a new session for the same reason. One that did come is over.
+          if (end.kind === 'interrupted') interruptLost = false
+          const unsafe = interruptLost
+          if (unsafe) this.forgetConversation(input.threadId)
           interrupting = false
           cutting = false
           // The run is over: what waits for its end goes in as the next prompt (a Send now's batch already does).

@@ -421,6 +421,57 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     w.control.close()
   })
 
+  it('an automatic interrupt never cancels a follow-up run whose calls are not reported; Send now does', async () => {
+    const w = world((params) => (params.text === 'A note' ? { outcome: 'queued', runId: 'run-follow' } : { outcome: 'revert_to_followup' }))
+    const handle = await w.turn()
+    await w.running(1)
+    w.writes('run-1', 'working')
+    w.control.steer('A note', { person: false })
+    await vi.waitFor(() => expect(w.control.state('A note')).toBe('provider_owned'))
+    // Refused during a call: from here the hold interrupts by itself once nothing it sees runs.
+    w.toolStart('run-1', 'call-1')
+    w.control.steer(STEER)
+    await vi.waitFor(() => expect(w.control.log.map(([event]) => event)).toContain('rejected'))
+    w.toolEnd('run-1', 'call-1')
+    await vi.waitFor(() => expect(w.control.read).toEqual(['A note']))
+    w.control.steer('And skip the docs')
+    await vi.waitFor(() => expect(w.host.calls('steer').at(-1)).toEqual({ runId: 'run-follow', text: 'And skip the docs' }))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }])
+    expect(w.control.wait()?.reason.interruptible).toBe(true)
+    w.control.interrupt()
+    await w.running(2)
+    expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }, { runId: 'run-follow' }])
+    w.end('run-2')
+    await handle.result
+    expect(w.control.read).toEqual(['A note', STEER, 'And skip the docs'])
+    w.control.close()
+  })
+
+  it('a follow-up run that ends before Cursor answers a steer into it: the turn waits for the answer, and the steer is the next run', async () => {
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => { answer = resolve })
+    const w = world((params) => (params.text === 'A note' ? { outcome: 'queued', runId: 'run-follow' } : answered.then(() => ({ outcome: 'revert_to_followup' }))))
+    const handle = await w.turn()
+    await w.running(1)
+    w.writes('run-1', 'working')
+    w.control.steer('A note', { person: false })
+    await vi.waitFor(() => expect(w.control.state('A note')).toBe('provider_owned'))
+    w.end('run-1')
+    await vi.waitFor(() => expect(w.control.read).toEqual(['A note']))
+    w.control.steer(STEER)
+    await vi.waitFor(() => expect(w.host.calls('steer')).toHaveLength(2))
+    w.end('run-follow')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    answer()
+    await w.running(2)
+    w.end('run-2')
+    await handle.result
+    expect(w.control.read).toEqual(['A note', STEER])
+    expect(w.control.log.filter(([event]) => event === 'uncertain')).toEqual([])
+    w.control.close()
+  })
+
   it("an agent's note never cancels the run: it goes in by `Run.steer`", async () => {
     const w = world()
     const handle = await w.turn()

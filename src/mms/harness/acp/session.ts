@@ -2412,6 +2412,8 @@ export class AcpSessions {
         try {
           // Between prompts, at the boundary, or behind a cancel already sent: the next prompt carries it.
           if (trigger === 'boundary' || !prompting || cancelSent) {
+            // An interrupt for what the provider already holds brings no text: that goes in anyway.
+            if (!batch.messages.length) return input.delivery?.consumed(batch.token)
             pendingSteers.push(entry)
             input.delivery?.providerOwned(batch.token)
             return

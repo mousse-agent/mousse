@@ -5,7 +5,7 @@
  * authority and never a person, and resumes the thread's session on the next turn. What the real OpenCode does with a
  * bot's session is checked in `tests/live/opencodeServer.test.ts`.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -164,7 +164,9 @@ describe('a bot’s turn on OpenCode', () => {
       saveLaunch: async () => {}
     })
     cleanups.push(async () => { await runtime.stop(); await fake.close() })
-    return { fake, runtime, files }
+    /** What the driver saved, as text. */
+    const stateText = () => readdirSync(stateDir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.json')).map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8')).join('\n')
+    return { fake, runtime, files, stateText }
   }
 
   /** One turn through the adapter as the gateway runs a bot's: the bot's authority on the host, and a person who must never be asked. */
@@ -227,7 +229,7 @@ describe('a bot’s turn on OpenCode', () => {
    * posted (each with its inbox id), `session` the turn's session once it runs.
    */
   async function steeredTurn({ stop = new AbortController(), runs = true, before }: { stop?: AbortController; runs?: boolean; before?: string } = {}) {
-    const { fake, runtime, files } = await setup()
+    const { fake, runtime, files, stateText } = await setup()
     const { bot } = botFor(files)
     const delivery = fakeDelivery()
     // A message queued before the turn began is offered as soon as the turn takes any.
@@ -258,7 +260,7 @@ describe('a bot’s turn on OpenCode', () => {
     await vi.waitFor(() => expect(session).toBeDefined())
     await vi.waitFor(() => expect(delivery.registered()).toBe(true))
     const steerPrompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt') && call.body?.delivery === 'steer').map((call) => call.body!)
-    return { fake, delivery, turn, stop, session: () => session!, steerPrompts }
+    return { fake, delivery, turn, stop, session: () => session!, steerPrompts, stateText }
   }
 
   it('a queued message goes into the running run with `delivery: steer` under its own inbox id, and is read only when OpenCode delivers that id', async () => {
@@ -397,16 +399,19 @@ describe('a bot’s turn on OpenCode', () => {
   })
 
   it('an interrupt that never got an answer may still come: the run ends the turn, and the steer is queued again, not sent into it', async () => {
-    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    const { fake, delivery, turn, session, stateText } = await steeredTurn({ runs: false })
     let release!: () => void
     fake.interruptGate = new Promise<void>((resolve) => { release = resolve })
     fake.onInterrupt = () => {}
+    expect(stateText()).toContain(session().id)
     const token = delivery.offer('use pnpm', 'mid_turn')
     await vi.waitFor(() => expect(fake.calls.some((call) => call.path.endsWith('/interrupt'))).toBe(true))
     fake.reply(session().id, 'Read them.')
     await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Read them.') })
     expect(fake.calls.filter((call) => call.path.endsWith('/prompt'))).toHaveLength(1)
     expect(delivery.reports.at(-1)).toEqual(['rejected', token])
+    // Nor into the session the next turn would resume.
+    expect(stateText()).not.toContain(session().id)
     release()
   })
 
