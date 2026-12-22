@@ -845,6 +845,12 @@ html.platform-darwin .titlebar-left {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
 }
 
+.surface-menu-separator {
+  height: 1px;
+  margin: 4px 10px;
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+
 .surface-menu-popover .surface-menu-list {
   width: 100%;
   padding: 0;
