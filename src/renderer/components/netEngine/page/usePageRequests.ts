@@ -27,7 +27,8 @@ export function usePageRequests(
     async (method: PlatformRequestMethod, params: Record<string, unknown>): Promise<unknown> => {
       setBusy(true)
       setError('')
-      const send = (sent: Record<string, unknown>) => window.mousse.platformRequest.request(method, sent)
+      const send = (sent: Record<string, unknown>) =>
+        window.mousse.platformRequest.request(method, sent)
       try {
         if (method !== 'bridge.policy') return (await send(params)) ?? true
         try {
@@ -36,7 +37,12 @@ export function usePageRequests(
           const work = runningWorkOf(cause)
           if (!work) throw cause
           const running = await new Promise<Parameters<RunningAsk['onChoose']>[0]>((onChoose) =>
-            setAsking({ name: names.current(String(params.node)), work, off: params.blocked === true, onChoose })
+            setAsking({
+              name: names.current(String(params.node)),
+              work,
+              off: params.blocked === true,
+              onChoose
+            })
           )
           setAsking(undefined)
           return running && ((await send({ ...params, running })) ?? true)
@@ -59,7 +65,9 @@ export function usePageRequests(
       showToast({
         key: 'devices-change',
         message,
-        ...(undo ? { action: { label: 'Undo', run: () => void act(undo.method, undo.params) } } : {})
+        ...(undo
+          ? { action: { label: 'Undo', run: () => void act(undo.method, undo.params) } }
+          : {})
       })
       return true
     },
@@ -78,5 +86,8 @@ export function usePageRequests(
     },
     [reload]
   )
-  return useMemo(() => ({ busy, error, asking, act, change, attempt }), [busy, error, asking, act, change, attempt])
+  return useMemo(
+    () => ({ busy, error, asking, act, change, attempt }),
+    [busy, error, asking, act, change, attempt]
+  )
 }

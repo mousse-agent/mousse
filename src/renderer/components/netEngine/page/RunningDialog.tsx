@@ -32,18 +32,32 @@ export function RunningDialog({ ask: { name, work, off, place, onChoose } }: { a
             Cancel
           </button>
           {!off && (
-            <button type="button" className={button} data-action="finish" onClick={() => onChoose('finish')}>
+            <button
+              type="button"
+              className={button}
+              data-action="finish"
+              onClick={() => onChoose('finish')}
+            >
               Let {it} finish
             </button>
           )}
-          <button type="button" className={`${button} danger-fill`} data-action="stop" onClick={() => onChoose('stop')}>
+          <button
+            type="button"
+            className={`${button} danger-fill`}
+            data-action="stop"
+            onClick={() => onChoose('stop')}
+          >
             {off ? `Stop ${it} and turn off` : `Stop ${it}`}
           </button>
         </>
       }
     >
       <div className="devices-dialog" data-mousse-decision="">
-        <p>{off ? `${runs}. Turning ${name} off stops ${it}.` : `${runs} with the access it had. Stop ${it}, or let ${it} finish like that?`}</p>
+        <p>
+          {off
+            ? `${runs}. Turning ${name} off stops ${it}.`
+            : `${runs} with the access it had. Stop ${it}, or let ${it} finish like that?`}
+        </p>
       </div>
     </Modal>
   )

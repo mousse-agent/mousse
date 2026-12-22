@@ -6,7 +6,8 @@
  * saved and only a block stops anything.
  */
 export type RunningChoice = 'ask' | 'finish' | 'stop'
-export const isRunningChoice = (value: unknown): value is RunningChoice => value === 'ask' || value === 'finish' || value === 'stop'
+export const isRunningChoice = (value: unknown): value is RunningChoice =>
+  value === 'ask' || value === 'finish' || value === 'stop'
 
 export const WORK_RUNNING = 'work_running'
 
@@ -18,7 +19,13 @@ export interface RunningWork {
 
 /** The turns a refused change would leave running, or undefined for any other failure. */
 export function runningWorkOf(error: unknown): RunningWork | undefined {
-  const { code, details } = (error ?? {}) as { code?: unknown; details?: { count?: unknown; name?: unknown } }
+  const { code, details } = (error ?? {}) as {
+    code?: unknown
+    details?: { count?: unknown; name?: unknown }
+  }
   if (code !== WORK_RUNNING || typeof details?.count !== 'number') return undefined
-  return { count: details.count, ...(typeof details.name === 'string' && details.name ? { name: details.name } : {}) }
+  return {
+    count: details.count,
+    ...(typeof details.name === 'string' && details.name ? { name: details.name } : {})
+  }
 }

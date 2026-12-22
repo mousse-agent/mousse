@@ -13,7 +13,10 @@ export interface DeviceRun {
 }
 
 /** The turns working now that `node` started or wrote into, as each run's own log says (`run.sent_from`). */
-export function runsOfDevice(services: Pick<MmsProfileServices, 'runEngine'>, node: string): DeviceRun[] {
+export function runsOfDevice(
+  services: Pick<MmsProfileServices, 'runEngine'>,
+  node: string
+): DeviceRun[] {
   return services.runEngine.store.db
     .statement(
       `SELECT thread_id AS threadId, run_id AS runId FROM runs WHERE status IN ('starting','running','finalizing')
@@ -25,7 +28,10 @@ export function runsOfDevice(services: Pick<MmsProfileServices, 'runEngine'>, no
 }
 
 /** Stops those turns and nothing after them: a turn that began since is not the one named here. */
-export async function stopDeviceRun(services: Pick<MmsProfileServices, 'orchestrator'>, { threadId, runId }: DeviceRun): Promise<void> {
+export async function stopDeviceRun(
+  services: Pick<MmsProfileServices, 'orchestrator'>,
+  { threadId, runId }: DeviceRun
+): Promise<void> {
   await services.orchestrator.stopThread(threadId, 'remote', { runId })
 }
 
@@ -34,12 +40,21 @@ export async function stopDeviceRun(services: Pick<MmsProfileServices, 'orchestr
  * one already beyond (it was let finish) is not counted twice, and a bot's turn never is: it asks for the device's
  * level again at every step (`BotEngine.deviceLimitNow`).
  */
-export function runsBeyond(services: MmsProfileServices, node: string, before: NodePolicy, after: NodePolicy): DeviceRun[] {
+export function runsBeyond(
+  services: MmsProfileServices,
+  node: string,
+  before: NodePolicy,
+  after: NodePolicy
+): DeviceRun[] {
   if (after.blocked) return before.blocked ? [] : runsOfDevice(services, node)
   const beyond = (run: DeviceRun, policy: NodePolicy): boolean =>
-    !policy.work || isStricter(policy.maxPermissionMode, services.orchestrator.runPermissionMode(run.runId))
+    !policy.work ||
+    isStricter(policy.maxPermissionMode, services.orchestrator.runPermissionMode(run.runId))
   return runsOfDevice(services, node).filter(
-    (run) => beyond(run, after) && !beyond(run, before) && !services.personalBots?.liveBotOfThread(run.threadId)
+    (run) =>
+      beyond(run, after) &&
+      !beyond(run, before) &&
+      !services.personalBots?.liveBotOfThread(run.threadId)
   )
 }
 
@@ -67,13 +82,20 @@ export async function setDevicePolicy(
     const before = services.net.runtime().policy.saved(node)
     runs = runsBeyond(services, node, before, { ...before, ...change })
     if (running !== 'ask' || !runs.length) return
-    const name = !fromComputer && runs.length === 1 ? services.threads.getThread(runs[0].threadId)?.name : undefined
-    throw new DomainRpcError(WORK_RUNNING, 'Threads this device started are still running here.', { count: runs.length, ...(name ? { name } : {}) })
+    const name =
+      !fromComputer && runs.length === 1
+        ? services.threads.getThread(runs[0].threadId)?.name
+        : undefined
+    throw new DomainRpcError(WORK_RUNNING, 'Threads this device started are still running here.', {
+      count: runs.length,
+      ...(name ? { name } : {})
+    })
   }
   const saved = services.netEngine.isEngine(node)
     ? await services.netEngine.setPolicy(node, change, { check, fromComputer: !!fromComputer })
     : await services.net.policyChecked(node, { ...change }, check)
   // A block stops them itself (`cleanUpBlockedDevice`).
-  if (running === 'stop' && !change.blocked) await Promise.all(runs.map((run) => stopDeviceRun(services, run)))
+  if (running === 'stop' && !change.blocked)
+    await Promise.all(runs.map((run) => stopDeviceRun(services, run)))
   return saved
 }
