@@ -240,7 +240,7 @@ describe('lists', () => {
   it('each device\'s lists carry the bots it reaches, and no others', async () => {
     const everyone = (await createBot(f, { name: 'Penny', reply: 'Hello.' })).botId
     const laptopOnly = (await createBot(f, { name: 'Server keeper', reply: 'Ready.' })).botId
-    const here = (await createBot(f, { name: 'Diary', reply: 'Hi.' })).botId
+    await createBot(f, { name: 'Diary', reply: 'Hi.' })
     onBoth(everyone)
     store.set(laptopOnly, { mode: 'chosen', nodes: [LAPTOP] })
     const { reach } = reachOver(store)

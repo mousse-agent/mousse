@@ -184,7 +184,6 @@ export async function linked({ startDaemons = false } = {}) {
     thread,
     qualified,
     insideOwner,
-    ownerThreads: () => insideOwner.threads,
     /** Resolves with the error a call is refused with. */
     refused: async (run: Promise<unknown>): Promise<{ code: string; message: string; details?: unknown }> => {
       try {

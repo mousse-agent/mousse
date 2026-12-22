@@ -86,8 +86,7 @@ export const SESSION_MAX_BLOB_TRANSFERS = 8
 export const SESSION_MAX_SPACE_PROOFS = 8
 /**
  * Live records one session may hold queued for a single stream before it resyncs the subscriber.
- * A refreshed display snapshot enqueues all its chunks at once, so the caps sit above one largest
- * snapshot: 32 MiB of source is 1026 records and about 45 MiB encoded.
+ * A writer may append many records at once, so the caps sit well above one burst.
  */
 export const SESSION_MAX_LIVE_QUEUE_RECORDS = 1280
 export const SESSION_MAX_LIVE_QUEUE_BYTES = 64 * 1024 * 1024

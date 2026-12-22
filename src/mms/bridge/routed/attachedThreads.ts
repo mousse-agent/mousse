@@ -368,7 +368,7 @@ export class AttachedThreads {
       case 'workspace.updated':
       case 'git.selectionChanged':
       case 'thread.title-generation-failed':
-      // The whole picture; one too large to send says only that it changed (`omitted`), and the window reads it again.
+      // The whole picture, each time.
       case 'thread.backgroundWork':
         return [event(type, { threadId: owner, ...data })]
       // `thread.metadata`: the thread's row is a row of the merged lists, which follow it on their own.

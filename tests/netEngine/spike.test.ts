@@ -88,7 +88,7 @@ describe('Bridge over an engine session, v1 off', () => {
   let shells: Spawned[]
   let listedId: string
   let ownerHome: string
-  /** The private stream of a large answer to the caller. */
+  /** What a large answer to the caller is fetched by. */
   let answerStream: StreamDescriptor['id'], answerBlob: BlobId
 
   async function connect(): Promise<void> {

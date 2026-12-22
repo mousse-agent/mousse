@@ -14,12 +14,10 @@ import { UPDATE_NET_METHODS } from '../../src/shared/remoteUpdates'
 import { PHONE_SPEECH_METHODS } from '../../src/shared/speechRelay'
 
 describe('the engine allow-lists', () => {
-  it('lets a paired computer call the routed rows, three transport calls, staging, net.info, its access, dispatch, updates and its bots, and nothing else', () => {
+  it('lets a paired computer call the routed rows, the transport calls, net.info, its access, dispatch, updates and its bots, and nothing else', () => {
     const expected = new Set([
       // The editor rows included (Phase 1b §9.1).
       ...Object.keys(ROUTED_METHODS).map(routedNetMethod),
-      routedNetMethod('stream.open'),
-      routedNetMethod('stream.close'),
       routedNetMethod('page'),
       routedNetMethod('stage.open'),
       routedNetMethod('stage.part'),
@@ -37,7 +35,7 @@ describe('the engine allow-lists', () => {
     ])
     expect([...ENGINE_OWNER_METHODS].sort()).toEqual([...expected].sort())
     // The transport calls it takes are routed ones; the local tunnel methods and Spaces are not on it.
-    for (const method of ['stream.open', 'stream.close', 'page'])
+    for (const method of ['page', 'stage.open', 'stage.part', 'send.open'])
       expect(Object.keys(ROUTED_TRANSPORT_METHODS)).toContain(method)
     expect(ENGINE_OWNER_METHODS.has(routedNetMethod('editor.folder'))).toBe(true)
     for (const method of ENGINE_OWNER_METHODS)

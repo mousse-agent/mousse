@@ -35,7 +35,7 @@ export type LiveBatch =
 
 /** Bytes of JSON in one message; a message holds at most 64 KiB with its header. */
 export const LIVE_PART_BYTES = 48 * 1024
-/** Bytes of JSON one batch may take, as one display snapshot may. */
+/** Bytes of JSON one batch may take: the whole state of the largest thread shown. */
 export const LIVE_BATCH_BYTES = 32 * 1024 * 1024
 
 const ID = /^[^\u0000-\u001f]{1,512}$/

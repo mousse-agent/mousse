@@ -239,7 +239,7 @@ export const ROUTED_OTHER_RESULT_REFS = Object.freeze({
 } satisfies Record<string, MethodRefs>)
 
 /**
- * The events a thread's stream, a computer's private stream or a bot's stream carries, and those a window here is
+ * The changes and notices the live views of threads, terminals and bots carry, and the events a window here is
  * given for them (`attachedThreads.ts`, `mergedLists.ts`).
  */
 const STREAM_EVENTS = [

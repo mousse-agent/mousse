@@ -421,8 +421,7 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     expect(connection.b.state()).toBe('open')
   })
   it('delivers a burst of large live records in order without dropping any', async () => {
-    // A refreshed thread display snapshot appends one ~44 KiB chunk record after another and
-    // publishes each as it commits; together they exceed the 256 KiB control-lane queue.
+    // Records of ~44 KiB, each published as it commits; together they exceed the 256 KiB control-lane queue.
     const p = await profiles(),
       connection = await sessions(p)
     await Promise.all([connection.a.opened, connection.b.opened])
@@ -474,7 +473,7 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     const send = vi
       .spyOn(connection.a as unknown as { sendRecords: () => Promise<void> }, 'sendRecords')
       .mockImplementation(() => stalled)
-    // One refreshed display snapshot is enqueued all at once: 20 x 500 KiB passes the former cap.
+    // Enqueued all at once: 20 x 500 KiB passes the former cap.
     const queued = Array.from({ length: 20 }, (_, i) =>
       connection.a.publishRecord(p.stream.id, oversizedRecord(i + 1, 500 * 1024))
     )

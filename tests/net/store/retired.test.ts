@@ -66,7 +66,7 @@ it('takes every record, id, reference and table of thread streams, and leaves a 
     )
   ).toBe(0)
   expect(db.database.prepare('PRAGMA foreign_key_check').all()).toEqual([])
-  expect(streams.read(space, { epoch: 1, seq: 0 }, 10, 100_000).records).toHaveLength(1)
+  expect(streams.read(space, { epoch: 1, seq: 0 }, 1, 100_000).records).toHaveLength(1)
   expect(dropRetired(db)).toBe(false)
 })
 

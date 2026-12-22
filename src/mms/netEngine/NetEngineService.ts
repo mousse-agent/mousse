@@ -745,7 +745,7 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * Turning off "Work on threads" ends open editor tunnels and private streams with `setting_off`.
+   * Turning off "Work on threads" ends open editor tunnels and live views with `setting_off`.
    */
   setWorkOnThreads(enabled: boolean): void {
     this.options.net.setWorkOnThreads(enabled)
@@ -3589,7 +3589,7 @@ export class NetEngineService implements EngineDirectoryPort {
 
   /**
    * Before its grant narrows (§8.3): what this computer runs for the device ends (its calls, subscriptions,
-   * private streams and terminals), as at a revocation. Its connections stay: the helper's role edit closes them,
+   * live views and terminals), as at a revocation. Its connections stay: the helper's role edit closes them,
    * and the device connects again under the new role.
    */
   private stopServing(node: NodeId): void {

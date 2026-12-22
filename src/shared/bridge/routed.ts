@@ -527,7 +527,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // their own (`THREAD_VIEW_STREAM_METHOD`), held to this row.
   'browser.view.get': read('thread', ['threadId', 'viewId'], KEYS, { via: 'domain' }),
   // Terminals: all of them are also behind the device's terminal switch on the owner. Output is not here: it travels
-  // on the terminal's own stream (`routed.stream.open { kind: 'terminal' }`), one record per chunk.
+  // on the terminal's own live view (`docs/plans/live-views.md`).
   'pty.list': read('thread', ['threadId'], KEYS, { terminal: true }),
   'pty.lookup': read('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,

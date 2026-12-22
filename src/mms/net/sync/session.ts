@@ -802,7 +802,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   /** After a local authority transaction commits; all serving sessions recheck ACLs. */
   publishRecord(stream: StreamId, record: StoredRecord): Promise<void> {
     // Only a live stream sends records. While a snapshot is pulled the subscriber reads the store
-    // instead (opening it refreshes the display snapshot, a burst that must not queue here).
+    // instead.
     const attempt = this.serving.get(stream)
     if (!attempt?.live || this.currentState !== 'open') return Promise.resolve()
     const size = record.envelope.length + record.sig.length
@@ -824,8 +824,8 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       return this.resyncLagging(stream).catch((error) => this.failCarrier(error))
     }
     const controller = new AbortController()
-    // One live record per stream at a time: a burst (a refreshed display snapshot is dozens of
-    // ~44 KiB records) would otherwise overflow the mux waiting queue and drop records.
+    // One live record per stream at a time: a burst of
+    // large records would otherwise overflow the mux waiting queue and drop records.
     const current: LiveQueue = (queue ??= {
       tail: Promise.resolve(),
       records: 0,
@@ -1877,9 +1877,8 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         this.authorizedRead(stream)
         const page = this.replayPage(stream, cursor, head.seq)
         if (!page) {
-          // The history this replay reads was trimmed or replaced after it started (a display
-          // snapshot refresh, a new thread generation). The subscriber resyncs from a snapshot,
-          // as a lagging one does, and the connection stays up for everything else it carries.
+          // The history this replay reads was trimmed or replaced after it started. The subscriber
+          // resyncs from a snapshot, as a lagging one does, and the connection stays up for everything else it carries.
           attempt.live = false
           attempt.cancelled = true
           await this.requireSnapshot(
@@ -1925,7 +1924,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   }
   /**
    * Whether `error` says the peer may no longer read a stream this session was serving it: its reader
-   * closed it (a private stream let go of while its records were on their way), or the right to read it
+   * closed it (a stream let go of while its records were on their way), or the right to read it
    * was taken away. That stream ends with `forbidden` and the connection stays up for everything else
    * the peer does here.
    */
