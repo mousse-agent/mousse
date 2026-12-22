@@ -1,6 +1,5 @@
-import { redactSecrets } from '../../../../shared/errors'
 import { ImageRequestError, type GeneratedImage, type ImageModelFacts, type ImageRequestSpec } from '../../driver'
-import { failureKind } from '../../imageFailure'
+import { failureKind, withoutKey } from '../../imageFailure'
 
 /** The picture model Codex's own `image_gen` tool asks for (seen on codex-cli 0.179.0). */
 export const CODEX_IMAGE_MODEL = 'gpt-image-2'
@@ -52,7 +51,7 @@ export async function runCodexImage(
   send: typeof fetch = fetch
 ): Promise<GeneratedImage> {
   signal.throwIfAborted()
-  const failed = (kind: ImageRequestError['kind'], text: string) => new ImageRequestError(kind, redactSecrets(text, [request.token]))
+  const failed = (kind: ImageRequestError['kind'], text: string) => new ImageRequestError(kind, withoutKey(text, request.token))
   const limit = AbortSignal.timeout(CODEX_IMAGE_TIMEOUT_MS)
   let status: number
   let body: string
@@ -71,9 +70,9 @@ export async function runCodexImage(
     // Node's fetch keeps what went wrong in `cause`: an address never reached was sent nothing, anything else may have been.
     const cause = error instanceof Error ? (error.cause as { code?: unknown } | undefined)?.code : undefined
     const text = [error instanceof Error ? error.message : String(error), ...(typeof cause === 'string' ? [cause] : [])].join(' ')
-    throw failed(failureKind(text) === 'unreachable' ? 'unreachable' : 'no_answer', text)
+    throw failed(failureKind(undefined, text), text)
   }
-  if (status !== 200) throw failed(failureKind(`${status}: ${body}`), `${status}: ${body}`)
+  if (status !== 200) throw failed(failureKind(status, body), `${status}: ${body}`)
   let data: unknown
   try {
     data = (JSON.parse(body) as { data?: Array<{ b64_json?: unknown }> }).data?.[0]?.b64_json

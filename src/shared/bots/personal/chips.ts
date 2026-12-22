@@ -512,8 +512,7 @@ function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified
     case 'picture': {
       const made = all.filter((call) => succeeded(call.result))
       const by = listed(made.flatMap((call) => { const name = str(record(call.result).madeWith); return name ? [shortChipText(name, 60)] : [] }))
-      const text = made.length === 1 ? 'made a picture' : `made ${made.length} pictures`
-      return made.length ? chip(by ? `${text} with` : text, by) : null
+      return made.length ? chip(made.length === 1 ? 'made a picture' : `made ${made.length} pictures`, by) : null
     }
     case 'unschedule': {
       const done = all.filter((call) => succeeded(call.result)).length

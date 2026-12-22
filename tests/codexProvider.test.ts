@@ -915,6 +915,22 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(server.processes.every((process) => process.signalCode === 'SIGTERM')).toBe(true)
   })
 
+  it("gives a picture its sign-in while its own turn still runs on a server that takes only one turn", async () => {
+    writeFileSync(join(process.env.CODEX_HOME!, 'config.toml'), 'cli_auth_credentials_store = "keyring"')
+    const server = turnServer({ authStore: 'keyring', turn: () => null, authStatus: () => ({ result: { authMethod: 'chatgpt', authToken: 'e30.e30.sig' } }) })
+    const sent: string[] = []
+    const fake = (async (url: string) => { sent.push(url); return Response.json({ data: [{ b64_json: 'cGljdHVyZQ==' }] }) }) as unknown as typeof fetch
+    const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X' }] }, {}, { fetch: fake })
+    const stop = new AbortController()
+    const turn = chat(service, { signal: stop.signal }).catch(() => undefined)
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    expect(await service.generateImage({ model: 'gpt-image-2', prompt: 'A red kite' }, new AbortController().signal)).toMatchObject({ data: 'cGljdHVyZQ==' })
+    expect(sent).toHaveLength(1)
+    expect(server.launches).toHaveLength(1)
+    stop.abort()
+    await turn
+  })
+
   it('reads the store selected by system config before trusting a leftover terminal auth file', async () => {
     const server = turnServer({ authStore: (launch) => launch === 0 ? 'file' : 'keyring' })
     const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X' }] })
@@ -1843,10 +1859,25 @@ describe('CodexProviderService options (managed Codex)', () => {
           expect(ids((await entry({ models: 'not a list' })).service)).toEqual([])
         })
 
+        it('is asked for only on what the account lists now: a replaced key or an ended plan gets no request', async () => {
+          const models = { data: [{ id: 'gpt-image-2' }] }
+          const route = await entry({ models })
+          writeFileSync(join(routeHome, 'config.toml'), readFileSync(join(routeHome, 'config.toml'), 'utf8').replace(KEY, 'sk-other-test-key'))
+          models.data = [{ id: 'gpt-6.2-sol' }]
+          await expect(route.make()).rejects.toMatchObject({ kind: 'unsupported' })
+          expect(route.sent).toEqual([])
+          const on = { plan: 'plus' }
+          const plan = await entry(on)
+          on.plan = 'free'
+          await expect(plan.make()).rejects.toMatchObject({ kind: 'unsupported' })
+          expect(plan.sent).toEqual([])
+        })
+
         it.each([
           ['a lost connection', async () => { throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }) }, 'no_answer'],
           ['an address never reached', async () => { throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }) }, 'unreachable'],
           ['an error that repeats the key', async () => new Response(`bad key ${KEY}`, { status: 401 }), 'signed_out'],
+          ['an error of its own that quotes a quota', async () => new Response('quota: connect ECONNREFUSED', { status: 500 }), 'failed'],
           ['an answer with no picture', async () => Response.json({ data: [] }), 'no_image']
         ])('is asked for once, whatever comes back: %s', async (_name, answer, kind) => {
           const { make, sent } = await entry({ models: { data: [{ id: 'gpt-image-2' }] } }, answer)

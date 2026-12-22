@@ -2059,9 +2059,13 @@ export class CodexProviderService {
     return this.app!.threadOwner
   }
 
-  /** Verify the server that will receive input, including a replacement after an observed account switch. */
+  /**
+   * Verify the server that will receive input, including a replacement after an observed account switch. `tokenOnly`: it
+   * is only asked for its token, which opens no thread, so it never waits for a turn to end (that turn may be the one
+   * asking); a server whose sign-in changed under its turns would give the old account's, and is refused.
+   */
   private async verifiedConnection(
-    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string; timing?: CodexTurnTiming } = {}
+    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string; timing?: CodexTurnTiming; tokenOnly?: boolean } = {}
   ) {
     let replacements = 0
     for (;;) {
@@ -2086,13 +2090,15 @@ export class CodexProviderService {
           const loaded = savedId && !app.unloading.has(savedId) ? this.loaded.get(savedId) : undefined
           const reuse = Boolean(loaded && (prepared ? this.canReuseThread(prepared, loaded, owner) : true))
           // No await between checking admission and pinning a loaded thread or reserving a new slot.
-          if (this.canAdmitThread(app)) {
+          if (options.tokenOnly ? !this.credentialsChanged(app) : this.canAdmitThread(app)) {
             if (savedId && loaded) reserved.add(savedId)
-            const release = this.holdThreads(app, reserved, !reuse)
+            const opens = !reuse && !options.tokenOnly
+            const release = this.holdThreads(app, reserved, opens)
             // The cap never holds a turn back: idle threads over it are unloaded alongside.
-            if (!reuse) this.unloadIdleOverCap(app)
+            if (opens) this.unloadIdleOverCap(app)
             return { conn, prepared, reuse, release }
           }
+          if (options.tokenOnly) throw new ImageRequestError('busy', 'The Codex sign-in changed, and turns still run on the one before.')
           await this.awaitRecycle(app, signal)
           continue
         }
@@ -2699,27 +2705,10 @@ export class CodexProviderService {
     const controller = new AbortController()
     this.controllers.add(controller)
     const ends = AbortSignal.any([signal, controller.signal])
-    // Held for the whole request, so the idle close never ends the process that gives the token.
-    const key = `image:${randomUUID()}`
-    this.activeThreads.add(key)
-    let release: (() => Promise<void> | undefined) | undefined
     let sent = false
     try {
       ends.throwIfAborted()
-      let access: { token: string; baseUrl: string; headers?: Record<string, string> }
-      if (this.customRoute()) {
-        const table = this.routeTableNow()
-        access = { token: table.key, baseUrl: table.baseUrl }
-      } else {
-        if (!this.signedInAsChecked()) throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
-        const admission = await this.verifiedConnection(ends, new Set())
-        release = admission.release
-        const token = await abortable(this.chatGptToken(admission.conn, ends), ends)
-        if (!token) throw harnessAppError({ code: 'signed_out', message: 'Codex did not give its ChatGPT sign-in for this request. Sign in to Codex again in Settings → Providers.' })
-        this.assertAccount(admission.conn)
-        const account = chatGptTokenWorkspace(token)
-        access = { token, baseUrl: `${this.dependencies.directBaseUrl ?? CHATGPT_CODEX_BASE_URL}/codex`, headers: { originator: 'mousse', ...(account ? { 'chatgpt-account-id': account } : {}) } }
-      }
+      const access = this.customRoute() ? await this.routeImageAccess(spec.model, ends) : await this.chatGptImageAccess(spec.model, ends)
       sent = true
       return await runCodexImage({ ...spec, ...access }, ends, this.dependencies.fetch)
     } catch (error) {
@@ -2729,8 +2718,41 @@ export class CodexProviderService {
       throw new ImageRequestError(sent ? 'no_answer' : 'unreachable', this.redact(error instanceof Error ? error.message : String(error)))
     } finally {
       this.controllers.delete(controller)
+    }
+  }
+
+  /** The account just read may differ from the one a picture was offered on (a replaced key, an ended plan). */
+  private assertImageModel(id: string): void {
+    if (!this.imageModels().some((model) => model.id === id)) throw new ImageRequestError('unsupported', `This account does not list ${id} now.`)
+  }
+
+  private async routeImageAccess(model: string, signal: AbortSignal): Promise<{ token: string; baseUrl: string }> {
+    // A key replaced since the last check gets its own, so the models listed are this key's.
+    await abortable(this.routeAccount(this.agreedRoute()!, signal), signal)
+    const table = this.routeTableNow()
+    this.assertImageModel(model)
+    return { token: table.key, baseUrl: table.baseUrl }
+  }
+
+  /** Codex's ChatGPT sign-in for one picture. Its process is let go once it gave the token: the request needs only that. */
+  private async chatGptImageAccess(model: string, signal: AbortSignal): Promise<{ token: string; baseUrl: string; headers: Record<string, string> }> {
+    if (!this.signedInAsChecked()) throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
+    // Held so the idle close doesn't end the process while it is asked.
+    const key = `image:${randomUUID()}`
+    this.activeThreads.add(key)
+    let release: (() => Promise<void> | undefined) | undefined
+    try {
+      const admission = await this.verifiedConnection(signal, new Set(), { tokenOnly: true })
+      release = admission.release
+      const token = await abortable(this.chatGptToken(admission.conn, signal), signal)
+      if (!token) throw harnessAppError({ code: 'signed_out', message: 'Codex did not give its ChatGPT sign-in for this request. Sign in to Codex again in Settings → Providers.' })
+      this.assertAccount(admission.conn)
+      this.assertImageModel(model)
+      const account = chatGptTokenWorkspace(token)
+      return { token, baseUrl: `${this.dependencies.directBaseUrl ?? CHATGPT_CODEX_BASE_URL}/codex`, headers: { originator: 'mousse', ...(account ? { 'chatgpt-account-id': account } : {}) } }
+    } finally {
       this.activeThreads.delete(key)
-      await release?.()
+      void release?.()?.catch(() => undefined)
       this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
     }
   }

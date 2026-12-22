@@ -189,7 +189,7 @@ describe('a bot\'s pictures', () => {
 
   it("the owner's chat says which model and account made the pictures, and shows none for one that failed", () => {
     const call = (result: Record<string, unknown>) => ({ tool: 'make_image', input: { description: 'A fox' }, result })
-    expect(rollUpChips([call({ ok: true, madeWith: 'GPT Image 2 on Codex' }), call({ ok: false })])).toEqual([expect.objectContaining({ text: 'made a picture with', highlight: 'GPT Image 2 on Codex' })])
+    expect(rollUpChips([call({ ok: true, madeWith: 'GPT Image 2 on Codex' }), call({ ok: false })])).toEqual([expect.objectContaining({ text: 'made a picture', highlight: 'GPT Image 2 on Codex' })])
   })
 
   it('says plainly that no connected account can make pictures when none can', async () => {
@@ -266,32 +266,52 @@ describe('the image call on Pi', () => {
   })
 
   it('sends the description and the shape, and returns the first picture', async () => {
-    let payload: unknown
+    let sent: unknown
     const models = {
       getModelOfType: (_type: string, _provider: string, id: string) => model(id),
-      getAuth: async () => ({ apiKey: 'k' }),
-      generateImages: async (_model: unknown, context: { input: unknown[] }, options: { onPayload?: (p: unknown) => unknown }) => {
-        payload = options.onPayload?.({ model: 'm', messages: context.input })
+      getAuth: async () => ({ auth: { apiKey: 'sk-test' } }),
+      generateImages: async (_model: unknown, context: { input: unknown[] }, options: { aspectRatio?: string; maxRetries?: number }) => {
+        sent = { input: context.input, aspectRatio: options.aspectRatio, maxRetries: options.maxRetries }
         return { stopReason: 'stop', output: [{ type: 'text', text: 'Here.' }, { type: 'image', mimeType: 'image/png', data: PNG }], usage: { input: 5, output: 1290, cacheRead: 0, cacheWrite: 0, cost: { total: 0.01 } } }
       }
     } as unknown as PiImageModels
     const image = await runPiImage(models, 'openrouter', { model: 'google/gemini-3.1-flash-image', prompt: 'A fox', shape: 'portrait' }, new AbortController().signal)
     expect(image).toEqual({ mimeType: 'image/png', data: PNG, text: 'Here.', usage: { input: 5, output: 1290, usd: 0.01 } })
-    expect(payload).toMatchObject({ image_config: { aspect_ratio: '9:16' }, messages: [{ type: 'text', text: 'A fox' }] })
+    expect(sent).toEqual({ input: [{ type: 'text', text: 'A fox' }], aspectRatio: '9:16', maxRetries: 0 })
   })
 
   it.each([
-    ['400: {"error":{"message":"Request blocked by safety filter"}}', 'refused'],
-    ['401 Incorrect API key provided', 'signed_out'],
-    ['402: {"error":{"message":"Insufficient credits"}}', 'no_credit'],
-    ['429 Rate limit exceeded', 'busy'],
-    ['404: {"error":{"message":"No endpoints found that support image output"}}', 'unsupported'],
-    ['400: {"error":{"message":"The model gpt-image-2 is not supported with this account"}}', 'unsupported'],
-    ['connect ECONNREFUSED 127.0.0.1:8317', 'unreachable'],
-    ['Connection error.', 'no_answer'],
-    ['Request timed out.', 'no_answer'],
-    ['500: internal error', 'failed']
-  ])('names a failure by its kind: %s', (text, kind) => {
-    expect(failureKind(text)).toBe(kind)
+    [400, 'Request blocked by safety filter', 'refused'],
+    [401, 'Incorrect API key provided', 'signed_out'],
+    [402, 'Insufficient credits', 'no_credit'],
+    [403, 'This API key is not allowed to use this endpoint', 'signed_out'],
+    [429, 'Rate limit exceeded', 'busy'],
+    [429, 'You exceeded your current quota', 'no_credit'],
+    [404, 'No endpoints found that support image output', 'unsupported'],
+    [400, 'The model gpt-image-2 is not supported with this account', 'unsupported'],
+    [undefined, 'fetch failed: connect ECONNREFUSED 127.0.0.1:8317', 'unreachable'],
+    [undefined, 'fetch failed: read ECONNRESET', 'no_answer'],
+    [undefined, 'Request timed out after 180000ms', 'no_answer'],
+    // Answers that may follow a picture that was made, whatever they quote.
+    [200, 'terminated', 'no_answer'],
+    [200, 'insufficient quota', 'failed'],
+    [500, 'quota: connect ECONNREFUSED 10.0.0.1:443', 'failed'],
+    [503, 'upstream connect error or disconnect', 'failed']
+  ] as const)('names a failure by the answer it got: %s %s', (status, text, kind) => {
+    expect(failureKind(status, text)).toBe(kind)
+  })
+
+  it("reads a failure from the answer's status, and keeps the key out of what the provider said", async () => {
+    const asked = (answer: { status?: number; result: Record<string, unknown> }) => runPiImage({
+      getModelOfType: (_type: string, _provider: string, id: string) => model(id),
+      getAuth: async () => ({ auth: { apiKey: 'k3y' } }),
+      generateImages: async (_model: unknown, _context: unknown, options: { onResponse?: (response: { status: number }) => void }) => {
+        if (answer.status) options.onResponse?.({ status: answer.status })
+        return answer.result
+      }
+    } as unknown as PiImageModels, 'openrouter', { model: 'google/gemini-nano-banana-3', prompt: 'A fox' }, new AbortController().signal)
+    await expect(asked({ status: 500, result: { stopReason: 'error', output: [], errorMessage: '402 quota of k3y' } })).rejects.toMatchObject({ kind: 'failed', detail: '402 quota of [redacted]' })
+    await expect(asked({ result: { stopReason: 'error', output: [], errorMessage: 'fetch failed: connect ECONNREFUSED 1.2.3.4:443' } })).rejects.toMatchObject({ kind: 'unreachable' })
+    expect(await asked({ status: 200, result: { stopReason: 'stop', output: [{ type: 'text', text: 'Made with k3y' }, { type: 'image', mimeType: 'image/png', data: PNG }] } })).toMatchObject({ text: 'Made with [redacted]' })
   })
 })
