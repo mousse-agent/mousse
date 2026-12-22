@@ -335,6 +335,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-22',
     text: 'When your owner writes while you answer, what you wrote so far has not been sent, and your next reply replaces it: answer everything in one fresh reply.',
     gone: [/how it joins your answer/i]
+  },
+  {
+    id: 62,
+    date: '2026-12-22',
+    text: 'Memory keeps a password, key or code your owner gives you: put it in memory_save\'s secret. It is not part of what you get each turn; memory_read with the entry\'s ref shows it.',
+    gone: [/never go into memory/i, /save a secret to memory/i]
   }
 ]
 

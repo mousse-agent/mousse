@@ -66,7 +66,7 @@ Replay of the same two weeks with these following rules, before counting rule 4:
 
 ### Short replies
 
-The bot is already asked for one to three short lines, in replies and in reports, and often writes far more. Asking again won't fix that, so Mousse does it: a long reply or report shows its first lines, with the rest behind **More**. No model turn and no text lost. The first line already has to make sense on its own.
+The bot is asked for one to three short lines, in replies and in reports, and the first line has to make sense on its own. A long reply that arrives while the chat is open stays open, with **Show less** to fold it, and folds when the owner comes back to the chat later (#3390). The owner chose to keep it this way (22 December), so nothing changes here: Mousse does not fold new replies or reports by itself.
 
 ### Keeping the chat short
 

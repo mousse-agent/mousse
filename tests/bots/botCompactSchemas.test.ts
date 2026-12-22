@@ -106,6 +106,11 @@ function bare(node: unknown): unknown {
   return Object.fromEntries(Object.entries(node).filter(([key, value]) => key !== 'description' && !(key === 'additionalProperties' && value === false)).map(([key, value]) => [key, key === 'properties' ? Object.fromEntries(Object.entries(value as object).map(([k, v]) => [k, bare(v)])) : bare(value)]))
 }
 
+it('a small model\'s memory_save names where a password goes', async () => {
+  const slim = (await world({ wide: true, compact: true })).declared().find((tool) => tool.name === 'memory_save')!
+  expect(Object.keys((slim.inputSchema as { properties: object }).properties)).toContain('secret')
+})
+
 describe('advanced forms on a compact turn', () => {
   const ADVANCED: Array<[string, Record<string, unknown>]> = [
     ['question_ask', { questions: [{ question: 'Which colour?', choices: ['Red', 'Blue'] }] }],
@@ -118,7 +123,8 @@ describe('advanced forms on a compact turn', () => {
     ['thread_create', { kind: 'subagent', title: 'Compare', brief: 'Compare vacuums.', model: { instanceId: 'pi-local:x', model: 'qwen' } }],
     ['thread_create', { kind: 'subagent', title: 'Compare', brief: 'Compare vacuums.', slot: 'research' }],
     ['thread_send', { threadId: 't1', content: 'Use the open tab.', queue: true, attention: 'none' }],
-    ['memory_save', { text: 'Likes tea', kind: 'owner', merges: ['m1'], validFrom: '2026-12-01' }]
+    ['memory_save', { text: 'Likes tea', kind: 'owner', merges: ['m1'], validFrom: '2026-12-01' }],
+    ['memory_save', { text: 'Wi-Fi password', kind: 'owner', secret: 'cedar-lantern 41' }]
   ]
 
   it.each(ADVANCED)('%s %j passes Pi\'s check of the slim declaration and the full check through use_tool', async (name, args) => {
