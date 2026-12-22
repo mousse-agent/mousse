@@ -182,6 +182,9 @@ const LINK_TEXT: Record<string, string> = {
   forgotten: 'Removed while joining.'
 }
 
+/** The first wait before a joiner's last step is tried again (`advance`); each one after it doubles. */
+const CUT_OFF_RETRY_MS = 250
+
 /** A row added over SSH runs its own steps (1b §3.6): 1a's ceremony, pairback and recovery skip it. */
 const skipsCeremony = (row: EnginePeerRow): boolean => row.source === 'ssh'
 
@@ -245,6 +248,8 @@ export class EnginePairing {
   private readonly removals = new Map<NodeId, Promise<void>>()
   private readonly waiters = new Set<() => void>()
   private readonly retries = new Map<NodeId, ReturnType<typeof setTimeout>>()
+  /** How many times in a row the last step of a joiner's pairing failed (`advance`). */
+  private readonly cutOff = new Map<NodeId, number>()
   /** Removals and stopped directions the helper has not finished, each tried again at its time. */
   private readonly endRetries = new Map<NodeId, ReturnType<typeof setTimeout>>()
   /** Unfinished joins, each ended at the time its invitation ends. */
@@ -1103,10 +1108,19 @@ export class EnginePairing {
     const held = this.running.get(node)
     if (held) return held
     const run = this.steps(node)
+      .then(() => void this.cutOff.delete(node))
       .catch((error) => {
         if (this.crashed || this.stopped) return
-        if (isRefusal(error)) this.refused(node)
-        this.retryLater(node)
+        if (isRefusal(error)) {
+          this.refused(node)
+          return this.retryLater(node)
+        }
+        // Both computers dial and settle their access right after the pairing, which can cut off its last step: that one
+        // is asked again soon, then less often.
+        const cuts = this.port.peers.get(node)?.state === 'granted' ? (this.cutOff.get(node) ?? 0) : undefined
+        if (cuts === undefined) return this.retryLater(node)
+        this.cutOff.set(node, cuts + 1)
+        this.retryLater(node, CUT_OFF_RETRY_MS * 2 ** Math.min(cuts, 10))
       })
       .finally(() => this.running.delete(node))
     this.running.set(node, run)
@@ -2577,14 +2591,14 @@ export class EnginePairing {
     this.port.changed()
   }
 
-  /** A pairing step failed: it is tried again after `pairingRetryMs`, while this run lasts. */
-  private retryLater(node: NodeId): void {
+  /** A pairing step failed: it is tried again after `ms`, at most `pairingRetryMs`, while this run lasts. */
+  private retryLater(node: NodeId, ms = Infinity): void {
     if (this.retries.has(node) || this.stopped || this.crashed) return
     const timer = setTimeout(() => {
       this.retries.delete(node)
       // A parked SSH login waits for the owner's Retry: a step that would dial it again does not run.
       if (!this.stopped && !this.crashed && !this.parked.has(node)) void this.advance(node)
-    }, engineLimits().pairingRetryMs)
+    }, Math.min(ms, engineLimits().pairingRetryMs))
     timer.unref?.()
     this.retries.set(node, timer)
   }

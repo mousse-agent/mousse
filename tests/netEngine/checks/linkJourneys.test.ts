@@ -13,7 +13,6 @@ import { computer, fabricOf, sleep } from '../linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
-    MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '200',
     MOUSSE_NET_ENGINE_ROW_STUCK_MS: '2000',
     MOUSSE_NET_ENGINE_TELL_REMOVED_MS: '500'
   })
@@ -79,6 +78,21 @@ describe('journeys of two computers', () => {
   }
   const remove = (on: Computer, node: NodeId, direction?: 'in' | 'out') =>
     on.dispatch('netEngine.remove', { node, ...(direction ? { direction } : {}) }, true)
+
+  it('is connected both ways on both computers within moments of Allow', async () => {
+    const [a, b] = await Promise.all([computer(fabric, 'allow-a'), computer(fabric, 'allow-b')])
+    const invite = await a!.dispatch('netEngine.invite', { way: inviteWay() }, true)
+    const joining = b!.dispatch('netEngine.join', { ticket: invite.uri }, true)
+    await eventually(() => expect(a!.mms.netEngine.status().approvals).toHaveLength(1))
+    await a!.dispatch('netEngine.approve', { request: a!.mms.netEngine.status().approvals[0]!.request, yes: true }, true)
+    const allowed = Date.now()
+    await joining
+    const states = () => [a!, b!].map((on) => on.mms.netEngine.status().devices.map((row) => `${linkState(row).kind} ${row.direction ?? 'both'}`))
+    await eventually(() => expect(states()).toEqual([['connected both'], ['connected both']]))
+    // Under one `pairingRetryMs` (5 s): a last step that was cut off does not leave it half paired for that long.
+    expect(Date.now() - allowed).toBeLessThan(3_000)
+    await bothWork(a!, b!)
+  }, 60_000)
 
   it.each(['the one that invited', 'the one that joined'])(
     'removes on one side, and pairs again at once (removed at %s)',
