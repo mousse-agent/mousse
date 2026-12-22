@@ -130,7 +130,7 @@ describe('calls about a request name the thread for the router', () => {
     await invoke('orchestrator:dismissQuestions', 'req-3', REMOTE)
     await invoke('git:cancelOperation', 'op-1', REMOTE)
     await invoke('pty:isAlive', 'pty-1', REMOTE)
-    await invoke('pty:lookup', 'pty-2', REMOTE)
+    await invoke('pty:outputSince', 'pty-2', 0, REMOTE)
     await invoke('pty:detach', 'pty-3', REMOTE)
     // The sidebar reads which threads of another computer wait on an approval there, one thread at a time.
     await invoke('orchestrator:pendingQuestions', REMOTE)
@@ -144,7 +144,7 @@ describe('calls about a request name the thread for the router', () => {
       { method: 'orchestrator.dismissQuestions', params: { requestId: 'req-3', threadId: REMOTE } },
       { method: 'git.cancelOperation', params: { operationId: 'op-1', threadId: REMOTE } },
       { method: 'pty.isAlive', params: { ptyId: 'pty-1', threadId: REMOTE } },
-      { method: 'pty.lookup', params: { ptyId: 'pty-2', threadId: REMOTE } },
+      { method: 'pty.outputSince', params: { ptyId: 'pty-2', afterSequence: 0, threadId: REMOTE } },
       { method: 'pty.detach', params: { ptyId: 'pty-3', threadId: REMOTE } },
       { method: 'orchestrator.pendingQuestions', params: { threadId: REMOTE } }
     ])
@@ -185,10 +185,10 @@ describe('calls about a request name the thread for the router', () => {
     await invoke('orchestrator:dismissQuestions', 'req-3', '')
     await invoke('git:cancelOperation', 'op-1')
     await invoke('pty:isAlive', 'pty-1')
-    await invoke('pty:lookup', 'pty-2', undefined)
+    await invoke('pty:outputSince', 'pty-2', 0, undefined)
     await invoke('orchestrator:pendingQuestions')
     for (const call of calls) expect(Object.keys(call.params as object)).not.toContain('threadId')
-    expect(calls.map((call) => call.method)).toEqual(['orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'orchestrator.pendingQuestions'])
+    expect(calls.map((call) => call.method)).toEqual(['orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'git.cancelOperation', 'pty.isAlive', 'pty.outputSince', 'orchestrator.pendingQuestions'])
   })
 
   it("names the project when a Git action of a project's folder is cancelled, and only when one is given", async () => {
@@ -222,16 +222,12 @@ describe('a terminal on another computer', () => {
     ])
   })
 
-  it('opens it with the folder, command, arguments and environment the window names, and sends only what is set', async () => {
+  it('opens it in the folder and at the size the window names', async () => {
     presentation.setActiveThreadId(REMOTE)
-    const request = { agentId: '__project-shell__:tab', cwd: 'C:\\here', command: 'x', env: { A: 'b' }, shellArgs: ['-c'] }
+    const request = { agentId: '__project-shell__:tab', cwd: 'C:\\here', cols: 100, rows: 30 }
     await invoke('pty:create', request)
     expect(sent('pty.create')[0].params).toEqual({ threadId: REMOTE, ...request })
-    // Nothing named, nothing sent: a computer from before opens it as it always did.
-    calls.length = 0
-    await invoke('pty:create', { agentId: '__project-shell__:tab' })
-    expect(Object.keys(sent('pty.create')[0].params as object).sort()).toEqual(['agentId', 'threadId'])
-    // A terminal of this computer is opened as it always was.
+    // A terminal of this computer is opened the same way.
     calls.length = 0
     presentation.setActiveThreadId('local-thread')
     await invoke('pty:create', request)

@@ -338,8 +338,8 @@ export const CHECKS = [
       const marker = `xdev-${randomBytes(4).toString('hex')}`
       expectOk('pty.write', await sessions.laptop.call('pty.write', { threadId: world.thread, ptyId, data: `echo ${marker}-$((6*7))\n` }))
       const echoed = await until(async () => {
-        const answer = await sessions.laptop.call('pty.scrollback', { threadId: world.thread, ptyId })
-        return answer.ok && JSON.stringify(answer.result).includes(`${marker}-42`)
+        const answer = await sessions.laptop.call('pty.outputSince', { threadId: world.thread, ptyId, afterSequence: 0 })
+        return answer.ok && answer.result.chunks.map((chunk) => chunk.data).join('').includes(`${marker}-42`)
       }, 15_000, 200)
       if (echoed.timedOut) fail('the terminal never printed the command\'s output')
       const killed = await sessions.laptop.call('pty.kill', { threadId: world.thread, ptyId })

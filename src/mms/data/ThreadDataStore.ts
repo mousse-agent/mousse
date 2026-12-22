@@ -1185,7 +1185,6 @@ export class ThreadDataStore extends EventEmitter {
         this.ensureThreadDir(threadDir)
         this.threadDb().client.callSync('create', threadDir)
         if (opts?.forkMessages) this.threadDb().save(threadDir, { messages: opts.forkMessages })
-        mkdirSync(join(threadDir, 'terminals'), { recursive: true })
       }
 
       if (projectId) {
@@ -2369,14 +2368,10 @@ export class ThreadDataStore extends EventEmitter {
    * Callers must pass a complete ThreadData snapshot built under this lock or from live
    * registries at write time — never loadThreadData() outside the lock then save here.
    */
-  saveThreadData(
-    id: string,
-    data: ThreadData,
-    terminalScrollbacks?: Record<string, string>
-  ): void {
+  saveThreadData(id: string, data: ThreadData): void {
     const threadDir = this.getThreadDir(id)
     withThreadDataMutationLock(threadDir, () => {
-      this.saveThreadDataUnlocked(id, data, terminalScrollbacks)
+      this.saveThreadDataUnlocked(id, data)
     })
   }
 
@@ -2384,11 +2379,7 @@ export class ThreadDataStore extends EventEmitter {
    * Write thread data files without acquiring the mutation lock.
    * Caller must hold withThreadDataMutationLock (or be the sole writer).
    */
-  private saveThreadDataUnlocked(
-    id: string,
-    data: ThreadData,
-    terminalScrollbacks?: Record<string, string>
-  ): void {
+  private saveThreadDataUnlocked(id: string, data: ThreadData): void {
     const threadDir = this.getThreadDir(id)
     this.ensureThreadDir(threadDir)
     this.threadDb().save(threadDir, {
@@ -2399,17 +2390,7 @@ export class ThreadDataStore extends EventEmitter {
       mousseAgentSessions: data.mousseAgentSessions ?? null
     })
     this.noteIndexChange(id, threadDir)
-    this.writeTerminalScrollbacks(threadDir, terminalScrollbacks)
     this.touchAfterSave(threadDir, data.messages.length > 0)
-  }
-
-  private writeTerminalScrollbacks(threadDir: string, terminalScrollbacks?: Record<string, string>): void {
-    if (!terminalScrollbacks) return
-    const terminalsDir = join(threadDir, 'terminals')
-    mkdirSync(terminalsDir, { recursive: true })
-    for (const [ptyId, scrollback] of Object.entries(terminalScrollbacks)) {
-      writeFileSync(join(terminalsDir, `${ptyId}.txt`), scrollback, 'utf-8')
-    }
   }
 
   /**
@@ -2671,19 +2652,6 @@ export class ThreadDataStore extends EventEmitter {
     return true
   }
 
-  loadTerminalScrollbacks(id: string): Record<string, string> {
-    const terminalsDir = join(this.getThreadDir(id), 'terminals')
-    if (!existsSync(terminalsDir)) return {}
-
-    const scrollbacks: Record<string, string> = {}
-    for (const file of readdirSync(terminalsDir)) {
-      if (!file.endsWith('.txt')) continue
-      const ptyId = file.slice(0, -4)
-      scrollbacks[ptyId] = readFileSync(join(terminalsDir, file), 'utf-8')
-    }
-    return scrollbacks
-  }
-
   getActiveThreadId(): string | null {
     try {
       if (!existsSync(join(this.homeDir, 'active-thread.json'))) return null
@@ -2736,7 +2704,6 @@ export class ThreadDataStore extends EventEmitter {
   private ensureThreadDir(threadDir: string): void {
     withThreadLifecyclePath(threadDir, 'write', () => {
       mkdirSync(threadDir, { recursive: true })
-      mkdirSync(join(threadDir, 'terminals'), { recursive: true })
     })
   }
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PROJECT_SHELL_AGENT_ID, isProjectShellAgentId } from '../../shared/types'
 import { isQualifiedId } from '../../shared/threadRef'
 import { useFilesRoot } from '../hooks/useActiveProjectPath'
-import { createTerminalView, offScreen, routePty, type TerminalView } from '../lib/terminalView'
+import { createTerminalView, offScreen, type TerminalSize, type TerminalView } from '../lib/terminalView'
 import { threadForSend } from '../lib/executeQuickAction'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
@@ -30,11 +30,7 @@ function opensWithComposerPick(threadId: string): boolean {
 }
 
 interface TerminalInstance {
-  tabId: string
-  ptyId: string
   view: TerminalView
-  /** Stops this terminal's output and end reaching it. */
-  unroute(): void
   /** The terminal's thread, which a terminal on another computer is reached by; none for a shell on this computer. */
   threadId?: string
   /** Found running on the thread's computer (`ProjectTerminalTab.attached`): its tab closing does not stop it. */
@@ -197,7 +193,6 @@ export function ProjectTerminalPanel() {
     const inst = instancesRef.current.get(ptyId)
     if (!inst) return
 
-    inst.unroute()
     inst.view.dispose()
     instancesRef.current.delete(ptyId)
   }, [])
@@ -226,50 +221,48 @@ export function ProjectTerminalPanel() {
     fitTerminal(ptyId, true)
   }, [fitTerminal])
 
-  const mountTerminal = useCallback(
-    (tabId: string, ptyId: string) => {
-      if (!containerRef.current || instancesRef.current.has(ptyId)) return
+  /** The view of a tab's terminal, before it has a shell: shown when its tab is. */
+  const openView = useCallback((tabId: string, shown: boolean): TerminalView | undefined => {
+    if (!containerRef.current) return undefined
+    const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
+    const view = createTerminalView({
+      // Only the shown terminal refits; a hidden one has no size and refits when it is shown.
+      refitOnAppearance: () => view.wrapper.style.display !== 'none',
+      takesFiles: () => !tab || !terminalRunsElsewhere(tab)
+    })
+    view.wrapper.style.display = shown ? 'block' : 'none'
+    view.wrapper.dataset.tabId = tabId
+    view.mount(containerRef.current)
+    return view
+  }, [])
 
-      const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
-      const threadId = tab ? terminalRoute(tab) : undefined
-      const view = createTerminalView({
-        // Typing into a terminal that has exited fails on every key; that is expected, not an error.
-        onInput: (data) => void window.mousse.pty.write(ptyId, data, threadId).catch(() => {}),
-        // The terminal may already have exited; a failed resize needs no report.
-        onResize: (cols, rows) => void window.mousse.pty.resize(ptyId, cols, rows, threadId).catch(() => {}),
-        // Only the shown terminal refits; a hidden one has no size and refits when it is shown.
-        refitOnAppearance: () => view.wrapper.style.display !== 'none'
-      })
+  /** Shows shell `ptyId` in the tab: in `started`, the view it was just started for, else in a new one. */
+  const mountTerminal = useCallback(
+    (tabId: string, ptyId: string, started?: { view: TerminalView; size: TerminalSize }) => {
       // A terminal reattached after the panel remounts (a reload, a profile switch) may already be the active one:
       // the effect that shows the active terminal has run by then, so it is shown here or it stays blank.
       const shown = activePtyRef.current === ptyId
-      view.wrapper.style.display = shown ? 'block' : 'none'
-      view.wrapper.dataset.ptyId = ptyId
-      view.wrapper.dataset.tabId = tabId
-      // Sized only once shown (`fitTerminal` below, or when its tab is picked or its pane revealed): a hidden one has
-      // no size to give its shell.
-      view.mount(containerRef.current)
+      const view = instancesRef.current.has(ptyId) || !containerRef.current ? undefined : started?.view ?? openView(tabId, shown)
+      if (!view) return started?.view.dispose()
 
-      const unroute = routePty(ptyId, {
-        data: (data) => view.write(data),
-        exit: (agentId) => {
-          if (!agentId.startsWith(PROJECT_SHELL_AGENT_ID)) return
+      const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
+      const threadId = tab ? terminalRoute(tab) : undefined
+      view.wrapper.dataset.ptyId = ptyId
+      instancesRef.current.set(ptyId, { view, threadId, attached: tab?.attached === true })
+      view.connect({
+        ptyId,
+        ...(started ? { size: started.size } : {}),
+        write: (data) => window.mousse.pty.write(ptyId, data, threadId),
+        resize: (cols, rows) => window.mousse.pty.resize(ptyId, cols, rows, threadId),
+        outputSince: (afterSequence) => window.mousse.pty.outputSince(ptyId, afterSequence, threadId),
+        onExit: () => {
           useAppStore.getState().updateProjectTerminalTab(tabId, { ptyId: null, exited: true })
           unmountRef.current(ptyId)
         }
       })
-
-      instancesRef.current.set(ptyId, {
-        tabId,
-        ptyId,
-        view,
-        unroute,
-        threadId,
-        attached: tab?.attached === true
-      })
       if (shown) fitTerminal(ptyId, false)
     },
-    [fitTerminal]
+    [fitTerminal, openView]
   )
   mountRef.current = mountTerminal
 
@@ -285,6 +278,7 @@ export function ProjectTerminalPanel() {
         : localInRemote ? tab!.cwd || localShellFolder(tab!.ownerThreadId) : tab?.cwd || terminalCwd || undefined
       if (!tab || (!cwd && !remoteTab && !localInRemote)) return
       spawningRef.current.add(tabId)
+      let view: TerminalView | undefined
 
       try {
         if (tab.ptyId) {
@@ -315,8 +309,14 @@ export function ProjectTerminalPanel() {
           cwd = undefined
         }
 
+        // Laid out before its shell starts, so the shell and what runs in it start at the size they are shown at.
+        const owner = useAppStore.getState().activeProjectTerminalTabByThread[useAppStore.getState().activeThreadId ?? '__standalone__']
+        view = openView(tabId, owner === tabId)
+        if (!view) return
+        const size = view.size()
         const { ptyId } = await window.mousse.pty.create({
           agentId: `${PROJECT_SHELL_AGENT_ID}:${tabId}`,
+          ...size,
           ...(cwd ? { cwd } : {}),
           // The tab's own thread, not whichever thread the window shows now; a tab kept in every thread has none, and
           // neither has a shell on this computer, which is no thread's, here or there.
@@ -326,7 +326,8 @@ export function ProjectTerminalPanel() {
         })
         setTabNotice(tabId, null)
         updateProjectTerminalTab(tabId, { ptyId, ...(cwd ? { cwd } : {}), exited: false, ...(tab.attached ? { attached: undefined } : {}) })
-        mountTerminal(tabId, ptyId)
+        mountTerminal(tabId, ptyId, { view, size })
+        view = undefined
         const state = useAppStore.getState()
         const key = state.activeThreadId ?? '__standalone__'
         if (state.activeProjectTerminalTabByThread[key] === tabId) {
@@ -336,10 +337,11 @@ export function ProjectTerminalPanel() {
         // The tab says why it has no shell (the thread is busy, the computer is offline) and waits for Retry.
         setTabNotice(tabId, terminalNoticeFor(error))
       } finally {
+        view?.dispose()
         spawningRef.current.delete(tabId)
       }
     },
-    [terminalCwd, unmountTerminal, updateProjectTerminalTab, mountTerminal, focusTerminal, setTabNotice]
+    [terminalCwd, unmountTerminal, updateProjectTerminalTab, openView, mountTerminal, focusTerminal, setTabNotice]
   )
 
   /**
@@ -513,11 +515,8 @@ export function ProjectTerminalPanel() {
         cancelAnimationFrame(fitFrameRef.current)
       }
       // The panel going away (a profile switch, a reload of the view) ends only what shows the terminals: their shells go
-      // on, and a remount shows them again from their next output.
-      for (const inst of instancesRef.current.values()) {
-        inst.unroute()
-        inst.view.dispose()
-      }
+      // on, and a remount shows them again with their recent output.
+      for (const inst of instancesRef.current.values()) inst.view.dispose()
       instancesRef.current.clear()
     }
   }, [])

@@ -3929,8 +3929,9 @@ button.sent-quote-pill:focus-visible {
   background: var(--terminal-bg);
 }
 
+/* The terminal paints its own background (`xtermTheme`); xterm's stylesheet puts black behind it. */
 .terminal-container .xterm-viewport {
-  background-color: var(--terminal-bg) !important;
+  background-color: transparent !important;
 }
 
 /* Geist Mono's ligatures shrink a run of '-' or '.', and xterm measures each character's cell from such a run: every

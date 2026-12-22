@@ -9,17 +9,17 @@ const XTERM_THEME_BASE = {
   red: '#e07a8a',
   green: '#7ec99a',
   yellow: '#d4b06a',
-  blue: '#a785c7',
+  blue: '#7aa2f7',
   magenta: '#bc9cd4',
-  cyan: '#c5a7d9',
+  cyan: '#73c5cf',
   white: '#f0def1',
   brightBlack: '#8f70b1',
   brightRed: '#f0a0ab',
   brightGreen: '#9eddb5',
   brightYellow: '#e8cc92',
-  brightBlue: '#c5a7d9',
+  brightBlue: '#a4bffb',
   brightMagenta: '#e3cbeb',
-  brightCyan: '#f0def1',
+  brightCyan: '#a5e1e8',
   brightWhite: '#f4e5f4'
 } as const
 

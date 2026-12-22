@@ -157,7 +157,6 @@ describe('failed creation of a subagent', () => {
       f.threads.quiesceThreadStorage(dir)
       rmSync(join(dir, 'meta.json'))
       rmSync(join(dir, 'thread.db'))
-      rmSync(join(dir, 'terminals'), { recursive: true })
       const index = join(f.home, 'threads-index.json')
       writeFileSync(index, JSON.stringify(JSON.parse(readFileSync(index, 'utf8')).filter((entry: { id: string }) => entry.id !== sub.id)))
       expect(f.threads.lifecycleStore.require(sub.id).parentTaskId).toBe(parent.id)

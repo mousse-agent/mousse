@@ -932,9 +932,6 @@ export class MmsProtocolServer {
         emitToSubscribers(this.ring.push('pty.created', payload, payload.threadId))
       }
     )
-    onEmitter(pty, 'focus-intent', () => {
-      emitToSubscribers(this.ring.push('ui.focus-intent', {}, undefined))
-    })
 
     // Activity + agent/task registry fan-out from multi-tenant runtimes
     const runtimes = services.threadRuntimes
@@ -999,16 +996,6 @@ export class MmsProtocolServer {
             : payload
         emitToSubscribers(
           this.ring.push('agent.spawned', { agent, threadId }, threadId)
-        )
-      }
-    )
-    onOrch(
-      'terminal-activated',
-      (payload: { ptyId: string; threadId?: string }) => {
-        const threadId =
-          payload.threadId ?? services.orchestrator.getBoundThreadId() ?? undefined
-        emitToSubscribers(
-          this.ring.push('terminal.activated', payload, threadId)
         )
       }
     )

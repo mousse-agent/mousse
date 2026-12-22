@@ -558,8 +558,6 @@ export class BridgeProfileService {
       streams: routedStreamsPort(this.threads, (stream) => {
         void this.track(this.peers.failStream(stream, PRIVATE_STREAM_END)).catch(() => undefined)
       }),
-      // A device that has been away from this computer for ten minutes has its terminals ended.
-      connected: (node) => this.peers.online(node),
       deviceName: (node) => this.peers.name(node, 'another computer'),
       // The first terminal a device opens: a desktop notification in the windows of this computer (none, for a
       // computer with no window, which has the audit row).
