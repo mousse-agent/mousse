@@ -475,7 +475,7 @@ async function invite(client: NetEngineCliClient, io: NetEngineCliIO, way: NetEn
       uri: created.uri,
       ...(created.expiresAt !== undefined ? { expiresAt: created.expiresAt } : {})
     },
-    [terminalQr(created.uri), 'Scan this with Use another computer on the other computer.'].join('\n')
+    [terminalQr(created.uri), 'Scan this on the other computer: Settings > Devices > Add a device.'].join('\n')
   )
   const answered = new Set<string>()
   let allowed = false
@@ -539,7 +539,7 @@ async function join(
       arrival: 'link'
     })
     if (!check.hostDevice) {
-      io.say("Networking here can't pair from a pasted link. Update it, or scan the QR code with Use another computer in Mousse.")
+      io.say("Networking here can't pair from a pasted link. Update it, or scan the QR code in Mousse: Settings > Devices > Add a device.")
       return 1
     }
     const said = check.name ?? preview.name ?? facts.name

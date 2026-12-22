@@ -43,7 +43,9 @@
   .changes-primary,
   .changes-secondary,
   .changes-chip,
-  .workspace-loading-retry
+  .workspace-loading-retry,
+  .dp-card,
+  .dp-remove
 ) {
   position: relative;
 }
@@ -85,7 +87,9 @@
   .changes-primary,
   .changes-secondary,
   .changes-chip,
-  .workspace-loading-retry
+  .workspace-loading-retry,
+  .dp-card,
+  .dp-remove
 )::after {
   content: '';
   position: absolute;
@@ -137,7 +141,9 @@ html:not([data-theme='high-contrast']) :is(
   .changes-primary,
   .changes-secondary,
   .changes-chip,
-  .workspace-loading-retry
+  .workspace-loading-retry,
+  .dp-card,
+  .dp-remove
 ) {
   border-color: transparent;
 }

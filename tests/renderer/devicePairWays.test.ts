@@ -1,0 +1,181 @@
+/**
+ * What Settings → Devices makes of the facts the daemon gives about a device: which ways it says connect the two and
+ * how each does, what can still be added, which entry is what is left of a device from before, and what a typed
+ * address is. A wrong answer here tells the owner something works that doesn't, or asks them to remove the wrong one.
+ */
+import { describe, expect, it } from 'vitest'
+import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
+import { accessPreset } from '../../src/shared/net/accessPresets'
+import { accessChange } from '../../src/renderer/components/netEngine/page/accessWords'
+import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
+import { engineView, type DeviceView } from '../../src/renderer/components/netEngine/page/deviceView'
+import { pairWays, waysToAdd } from '../../src/renderer/components/netEngine/page/pairWays'
+import { readTyped } from '../../src/renderer/components/netEngine/page/typedAddress'
+import type { Device } from '../../src/renderer/lib/netDevices'
+
+const LAN = 'tcp://192.168.1.20:47100'
+const TAILNET = 'tcp://100.101.7.2:47100'
+const MOUSSE = `mousse-relay:${'ab'.repeat(32)}`
+const OWN = 'relay://r1.example:443'
+
+const device = (fields: Partial<NetEngineDevice> = {}): NetEngineDevice => ({ node: 'n1', name: 'Studio', shortId: 'a1b2c3d4', state: 'connected', online: true, ...fields })
+const status = (fields: Partial<NetEngineStatus> = {}): NetEngineStatus =>
+  ({
+    enabled: true,
+    on: true,
+    helper: { state: 'running' },
+    approvals: [],
+    devices: [],
+    reach: { lan: true, tailnet: true, public: [], tunnels: [], port: 47100 },
+    ...fields
+  }) as NetEngineStatus
+const signedIn = status({ plus: { configured: true, state: 'connected' } })
+const relay = (destination: string, kind: 'mousse' | 'own' | 'other', extra = {}) => ({ allowed: [destination], offered: [], kinds: { [destination]: kind }, ...extra }) as NetEngineDevice['relay']
+const states = (item: NetEngineDevice, on = signedIn) => Object.fromEntries(pairWays(item, on).map((way) => [way.way, way.state]))
+
+describe('the ways between this computer and a device', () => {
+  it.each<[string, Partial<NetEngineDevice>, Record<string, string>]>([
+    [
+      'the connection in use is live; an address nothing checked is not called ready',
+      { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET] },
+      { lan: 'live', tailnet: 'idle' }
+    ],
+    [
+      'a way that answered a check stands by; one that didn’t is failed',
+      { route: 'relay', viaKind: 'mousse', viaDestination: MOUSSE, addresses: [LAN, TAILNET], relay: relay(MOUSSE, 'mousse'), routeChoice: { checks: [{ key: LAN, failed: true }, { key: TAILNET, ms: 12 }] } },
+      { lan: 'failed', tailnet: 'ready', relay: 'live' }
+    ],
+    [
+      'while nothing connects, no way is blamed for it',
+      { state: 'offline', online: false, addresses: [LAN, TAILNET], routeChoice: { checks: [{ key: LAN, failed: true }] } },
+      { lan: 'idle', tailnet: 'idle' }
+    ],
+    [
+      'the same network is one way, whether listed or looked for',
+      { route: 'lan', addresses: [], approvedAddresses: [LAN], routeAddress: LAN },
+      { lan: 'live' }
+    ],
+    [
+      'the direct path a relay set up is that relay, never a way of its own',
+      { route: 'quic', relay: relay(MOUSSE, 'mousse'), addresses: ['quic', LAN] },
+      { lan: 'idle', relay: 'live' }
+    ],
+    [
+      'a direct path that didn’t come up says nothing: the relay still works',
+      { route: 'relay', viaDestination: MOUSSE, relay: relay(MOUSSE, 'mousse'), addresses: ['quic'], directMisses: [{ kind: 'quic', why: 'timeout' }] },
+      { lan: 'idle', relay: 'live' }
+    ],
+    ['a relay past its limit doesn’t work, whatever it answered', { route: 'lan', relay: relay(MOUSSE, 'mousse', { limit: 5 }) }, { lan: 'live', relay: 'failed' }],
+    ['a way turned off is gone from both directions', { route: 'lan', addresses: [LAN, TAILNET], waysOff: ['tailnet'], inbound: { ways: ['tailnet', 'lan'] } }, { lan: 'live' }],
+    [
+      'a phone’s ways count only where this computer has them set up',
+      { direction: 'in', deviceKind: 'phone', inbound: { ways: ['lan', 'tailnet', 'public', 'tunnel', 'relay'], route: 'relay' } },
+      { lan: 'idle', tailnet: 'idle', relay: 'live' }
+    ],
+    ['an SSH sign-in only the owner can fix is failed even with nothing connected', { state: 'offline', online: false, ssh: 'me@box', source: 'ssh', sshParked: 'auth_denied' }, { lan: 'idle', ssh: 'failed' }]
+  ])('%s', (_name, fields, expected) => {
+    expect(states(device(fields as never))).toEqual(expected)
+  })
+
+  it('takes a connection over a second address of the same kind for that one, not for the first', () => {
+    const [first, second] = ['wss://t.example/a/mousse-net/1', 'wss://t.example/b/mousse-net/1']
+    const [way] = pairWays(device({ direction: 'out', route: 'tunnel', routeAddress: second, addresses: [first, second] }), status()).filter(({ way }) => way === 'tunnel')
+    expect(way).toMatchObject({ state: 'live' })
+    expect(way!.address).toBe('https://t.example/b')
+  })
+
+  it('never shows or copies the address of a relay, and says when one isn’t Mousse’s', () => {
+    for (const [destination, kind, own] of [[MOUSSE, 'mousse', undefined], [OWN, 'own', true]] as const) {
+      const way = pairWays(device({ route: 'relay', viaKind: kind, viaDestination: destination, relay: relay(destination, kind) }), signedIn).find(({ way }) => way === 'relay')!
+      expect(way.address).toBeUndefined()
+      expect(way.ownRelay).toBe(own)
+    }
+  })
+})
+
+describe('what can be added', () => {
+  const how = (item: NetEngineDevice, on = signedIn) => Object.fromEntries(waysToAdd(item, on).map((way) => [way.way, way.how]))
+
+  it('a way turned off comes back with one click, and what it needs is asked for only where something is missing', () => {
+    expect(how(device({ route: 'lan', waysOff: ['relay'], offered: [TAILNET] } as never))).toEqual({
+      relay: 'on',
+      tailnet: 'offered',
+      public: 'form',
+      tunnel: 'form',
+      ssh: 'form'
+    })
+  })
+
+  it('without a Mousse ID the own relay is what can be added, and a relay the device named is one click', () => {
+    expect(how(device({ route: 'lan' }), status())).toMatchObject({ relay: 'here' })
+    const offered = device({ route: 'lan', relay: { allowed: [], offered: [OWN], kinds: { [OWN]: 'other' } } as never })
+    expect(waysToAdd(offered, status()).find(({ way }) => way === 'relay')).toMatchObject({ how: 'offered', relay: OWN, ownRelay: true })
+  })
+
+  it('a phone never gets SSH', () => {
+    expect(how(device({ direction: 'in', deviceKind: 'phone' })).ssh).toBe('none')
+  })
+})
+
+describe('the same device twice', () => {
+  const NOW = 1_800_000_000_000
+  const DAY = 86_400_000
+  const view = (node: string, name: string, seen: number | 'now', phone = false): DeviceView => {
+    const online = seen === 'now'
+    return engineView(
+      { device: device({ node, name, online, state: online ? 'connected' : 'offline', ...(phone ? { deviceKind: 'phone', direction: 'in' } : {}) }), others: [] },
+      { node, name, lastSeenAt: online ? NOW : NOW - seen } as unknown as Device,
+      { status: signedIn, now: NOW }
+    )
+  }
+
+  it.each<[string, DeviceView[], string[]]>([
+    ['the one that has been away since the other came is the old one', [view('new', 'Pixel', 'now', true), view('old', 'Pixel', 3 * DAY, true)], ['old']],
+    ['never the one in use, however often the name repeats', [view('a', 'Pixel', 'now', true), view('b', 'Pixel', 'now', true)], []],
+    ['nothing while both are away: neither is known to be the newer', [view('a', 'Pixel', 3 * DAY, true), view('b', 'Pixel', 9 * DAY, true)], []],
+    ['a phone and a computer of one name are two devices', [view('a', 'Pixel', 'now', true), view('b', 'Pixel', 3 * DAY)], []],
+    ['a device that is only away overnight is not old', [view('a', 'Pixel', 'now', true), view('b', 'Pixel', DAY / 2, true)], []]
+  ])('%s', (_name, views, old) => {
+    expect([...oldCopies(views, NOW)]).toEqual(old)
+  })
+
+  it('asks about the old one only that, and nothing about a device that is just offline', () => {
+    const away = view('old', 'Pixel', 100 * DAY, true)
+    expect(deviceIssues(away, { isNew: true, kept: false, oldCopy: true })).toEqual([{ kind: 'old_copy' }])
+    expect(deviceIssues(view('x', 'Pixel', 3 * DAY), { isNew: false, kept: false })).toEqual([])
+  })
+})
+
+describe('what someone types to add a computer', () => {
+  it.each<[string, ReturnType<typeof readTyped>]>([
+    ['  mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA ', { kind: 'link', ticket: 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA', host: 'Studio' }],
+    ['mousse://pair', undefined],
+    ['me@box.example', { kind: 'ssh' }],
+    ['192.168.1.20', { kind: 'address', way: 'lan' }],
+    ['100.101.7.2:47100', { kind: 'address', way: 'tailnet' }],
+    ['8.8.4.4', { kind: 'address', way: 'public' }],
+    // A name could be any of them.
+    ['studio-pc', { kind: 'address' }],
+    ['two words', undefined],
+    ['', undefined]
+  ])('%j', (typed, read) => {
+    expect(readTyped(typed)).toEqual(read)
+  })
+})
+
+describe('what a change of Access sends', () => {
+  const now = { blocked: false, ...accessPreset('full').fields }
+  // Setting bots up is a right of its own: left on after a lower pick, nothing on the card would say so.
+  it.each([
+    ['a computer lowered to threads', 'work', false, 'use'],
+    ['a computer lowered to reading', 'view', false, 'use'],
+    ['a phone lowered to reading', 'view', true, 'use'],
+    ['a phone raised to threads', 'work', true, undefined],
+    ['Full control', 'full', false, undefined]
+  ] as const)('%s', (_name, choice, phone, bots) => {
+    expect(accessChange(choice, phone, now).bots).toBe(bots)
+    // A device that only uses bots keeps the ones picked for it, whatever its access.
+    expect(accessChange(choice, phone, { ...now, bots: 'use' }).bots).toBeUndefined()
+    expect(accessChange(choice, phone, { ...now, bots: 'off' }).bots).toBeUndefined()
+  })
+})

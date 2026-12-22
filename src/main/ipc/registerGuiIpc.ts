@@ -4094,7 +4094,7 @@ export function registerGuiIpc(
     warmStartViewListening = true
     ipcMain.on('app:warmStartView', (event) => answerWarmStartView(event))
   }
-  // A Let a device in dialog shows (or stopped showing) an invitation: its requests are answered there.
+  // Add a device shows (or stopped showing) an invitation: its requests are answered there.
   ipcMain.removeAllListeners(INVITE_ASK_IPC.shown)
   ipcMain.on(INVITE_ASK_IPC.shown, (event, payload: unknown) => {
     const { profileId, invitation, shown } = (payload ?? {}) as { profileId?: unknown; invitation?: unknown; shown?: unknown }

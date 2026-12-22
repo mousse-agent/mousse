@@ -6,7 +6,7 @@ import type { TransportManifest } from '../../mms/net/contracts'
 import { formatAgo } from './formatAgo'
 import { serviceFailureLine } from './errorText'
 import { describePermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { accessPreset, shownPresetOf } from '../../shared/net/accessPresets'
+import { accessPreset } from '../../shared/net/accessPresets'
 import { channelForVersion, type SelfUpdateReport } from '../../shared/updates'
 import { compareVersions, isDevBuild } from '../../shared/net/version'
 import { rolloutTargets, type RolloutRow } from '../../shared/updateRollout'
@@ -94,32 +94,11 @@ export function connectStep(device: Pick<Device, 'connection' | 'routeHeld' | 'n
 export const WORKS_ON_THREADS: NodeCapability = 'settings'
 
 /**
- * What pairing a computer opens, in both directions, said where a person pairs one (Let a device in, Use another computer, an SSH setup).
- * The numbers are the defaults a new computer starts with; they are limits, not promises, and are changed per device.
- */
-export const PAIRING_DISCLOSURE =
-  'Once paired, each computer can run and change threads on the other, up to Auto-accept edits. Terminals stay off. You can limit or block either one in Devices.'
-
-/**
  * What turning on "Works on threads" for a computer, or marking a device as a computer, opens. This computer
  * holds the grant itself when it manages the devices, so the reach is in both directions.
  */
 export function workOnThreadsDisclosure(name: string, mode: PermissionMode = 'accept_edits'): string {
   return `${name} will be able to run and change threads on this computer, up to ${describePermissionMode(mode)}: it can read their transcripts, files and Git state, start turns, answer approvals, and commit and push with this computer's sign-ins. This computer can do the same on ${name}. Terminals stay off. You can limit or block ${name} in Devices.`
-}
-
-const NET_ERROR_WORDS: Record<string, string> = {
-  route_unreachable: 'none of your other devices can be reached right now',
-  peer_offline: 'a device is offline',
-  keystore_locked: 'the network keys are locked',
-  deadline_exceeded: 'a device did not answer in time',
-  // This computer's device pass lapsed; the computer that manages your devices renews it once they meet.
-  bad_delegation: 'waiting for your other computer to reconnect this one'
-}
-
-/** A Net error code in words a person can read; a code this build does not know has its underscores taken out. */
-export function netErrorWords(code: string): string {
-  return NET_ERROR_WORDS[code] ?? code.replaceAll('_', ' ')
 }
 
 /**
@@ -315,11 +294,6 @@ export function passLapsed(status?: Pick<NetStatus, 'error' | 'peers'>): boolean
  * Allow), or not connected. A daemon from before the record sends none.
  */
 export type DeviceConnectionState = 'connected' | 'held' | 'not_connected'
-const CONNECTION_WORDS: Record<DeviceConnectionState, string> = {
-  connected: 'connected here',
-  held: 'waits for Allow',
-  not_connected: 'not connected here'
-}
 export function connectionState(device: Pick<Device, 'connection'>): DeviceConnectionState | undefined {
   if (device.connection === undefined) return undefined
   return device.connection === 'connected' || device.connection === 'held' ? device.connection : 'not_connected'
@@ -339,42 +313,6 @@ export function allowDetail(name: string, _side: 'maker' | 'joiner'): string {
   return `Allow connects ${name} here with ${work.label}: ${work.detail}`
 }
 
-/**
- * The preset name of what a connected computer may do here ("Work on threads", "Custom"), or undefined where the
- * detail shows no preset: a phone, a device not connected here, blocked, without Works on threads, or a daemon that
- * does not report every field.
- */
-export function presetLabel(device: Device): string | undefined {
-  const policy = device.policy
-  if (!policy || policy.blocked || !connectedHere(device) || !isComputer(device) || !worksOnThreads(device)) return undefined
-  const preset = shownPresetOf(policy)
-  if (!preset) return undefined
-  return preset === 'custom' ? 'Custom' : accessPreset(preset).label
-}
-
-/**
- * The short line under a device's name in the device list: online or last seen, the route in use, whether it is
- * connected here and, for a connected computer, its preset, then only what needs attention.
- */
-export function deviceListLine(device: Device, now: number): string {
-  const online = device.state === 'open'
-  const parts = [online ? 'Online' : device.state === 'connecting' ? 'Connecting' : 'Offline']
-  if (!online) {
-    const seen = lastSeenLabel(device.lastSeenAt, now)
-    if (seen) parts.push(seen)
-  }
-  if (online && device.route?.transport) parts.push(`via ${routeLabel(device.route.transport)}`)
-  const connection = connectionState(device)
-  if (connection) parts.push(CONNECTION_WORDS[connection])
-  const preset = presetLabel(device)
-  if (preset) parts.push(preset)
-  if (isIncompatible(device)) parts.push('incompatible version')
-  else if (device.olderThanThis) parts.push('older version')
-  if (device.policy?.blocked) parts.push('blocked on this computer')
-  if (device.sshOffer) parts.push('offers an SSH route')
-  return parts.join(' · ')
-}
-
 /** What one device may do on one computer, in either direction. */
 export type DeviceAccess = Pick<BridgeAccessMine, 'threads' | 'work' | 'terminal' | 'editor' | 'bots'> & {
   maxPermissionMode?: PermissionMode
@@ -385,37 +323,6 @@ export type DeviceAccess = Pick<BridgeAccessMine, 'threads' | 'work' | 'terminal
 const BOT_LEVEL_WORDS: Record<BotLevel, string> = { off: 'off', use: 'use (chat, answers, reading)', full: 'full' }
 /** Which threads a device's agents may change, as Limits names it. */
 const AGENT_REACH_WORDS: Record<AgentReach, string> = { none: 'none', launched: 'only threads they started', all: 'all threads' }
-
-/**
- * What this computer lets `device` do here, from what it knows: connected here, the block, the grant, this computer's
- * own switch ("Let my other devices work here") and the device's switches. A phone keeps the phone API.
- * A string says why it may do nothing; undefined for a daemon that sends no policy.
- */
-export function accessHere(device: Device, switches: { workOnThreads: boolean }): DeviceAccess | 'not_connected' | 'blocked' | undefined {
-  const policy = device.policy
-  if (!policy) return undefined
-  if (!connectedHere(device)) return 'not_connected'
-  if (policy.blocked) return 'blocked'
-  // Each item also needs the signed grant its calls check: reads need read, sends chat, terminals write.
-  const has = (cap: NodeCapability) => device.caps.includes(cap)
-  // As the gate allows: no bot call without read, and Full calls (setting bots up) need write too.
-  const level = policy.bots ?? 'off'
-  const bots: BotLevel = !has('read') ? 'off' : level === 'full' && !has('write') ? 'use' : level
-  if (!isComputer(device)) {
-    const threads = device.caps.includes('read')
-    return { threads, work: threads && device.caps.includes('write') && policy.work !== false, terminal: false, editor: false, bots }
-  }
-  const threads = worksOnThreads(device) && has('read') && switches.workOnThreads
-  return {
-    threads,
-    work: threads && has('chat') && policy.work !== false,
-    terminal: threads && has('write') && policy.terminal,
-    editor: threads && policy.editor,
-    bots,
-    maxPermissionMode: policy.maxPermissionMode,
-    ...(policy.agentReach ? { agentReach: policy.agentReach } : {})
-  }
-}
 
 /**
  * One short line for what a device may do, and every item on or off for its tooltip. A phone keeps the phone API, so
@@ -473,11 +380,6 @@ export interface AddonListing {
 
 const asSettings = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
-
-/** Tailscale settings for Serve, keeping what is saved (a custom binary path). */
-export function serveSettings(saved: unknown, port: number, servePort: number): Record<string, unknown> {
-  return { ...asSettings(saved), mode: 'serve', port, servePort }
-}
 
 /** Tailscale settings without Serve: the saved ones, listening on the tailnet address again. */
 export function bindSettings(saved: unknown): Record<string, unknown> {

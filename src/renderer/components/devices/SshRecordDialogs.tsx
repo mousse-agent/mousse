@@ -1,9 +1,8 @@
-import { useState, type FormEvent } from 'react'
+import { useState } from 'react'
 import { Modal } from '../ui/Modal'
 import { CommandLine, UndoReport } from './SshParts'
-import { HostKeyConfirm } from './HostKeyConfirm'
 import { useDaemonCall } from './useDaemonCall'
-import type { SshCheckResult, SshRecordView, SshTrustResult, SshUndoResult, SshUpdateResult } from '../../../shared/net/local'
+import type { SshRecordView, SshUndoResult, SshUpdateResult } from '../../../shared/net/local'
 
 interface RecordDialogProps {
   record: SshRecordView
@@ -39,58 +38,6 @@ export function UndoSetupDialog({ record, name, onClose, onDone }: RecordDialogP
         )}
         {error && <p role="alert" className="chat-error">{error}</p>}
       </div>
-    </Modal>
-  )
-}
-
-/**
- * Changes the SSH address this computer uses to reach a remote machine. The new address is checked
- * first: its host key must be the machine's own and trusted here before anything is changed.
- */
-export function RenameEndpointDialog({ record, name, onClose, onDone }: RecordDialogProps) {
-  const { busy, error, setError, call } = useDaemonCall()
-  const [endpoint, setEndpoint] = useState(record.endpoint)
-  const [pending, setPending] = useState<SshCheckResult>()
-  const next = endpoint.trim()
-  const rename = async () => {
-    const answer = await call<{ ok: boolean; detail?: string }>('net.ssh.rename', { id: record.id, endpoint: next })
-    if (!answer) return
-    if (!answer.value.ok) { setError(answer.value.detail || 'The address was not changed.'); return }
-    onDone(); onClose()
-  }
-  const check = async () => {
-    setPending(undefined)
-    const answer = await call<SshCheckResult>('net.ssh.check', { host: next })
-    if (!answer) return
-    const result = answer.value
-    if (result.problem) { setError(result.detail || 'Could not check the address.'); return }
-    if (result.hostKey && result.hostKey.state !== 'trusted') { setPending(result); return }
-    await rename()
-  }
-  const trust = async (fingerprint: string, acknowledgeChanged: boolean) => {
-    const answer = await call<SshTrustResult>('net.ssh.trust', { host: next, fingerprint, ...(acknowledgeChanged ? { acknowledgeChanged: true } : {}) })
-    if (!answer) return
-    if (!answer.value.ok) { setError(answer.value.detail || 'The host key was not trusted.'); return }
-    setPending(undefined)
-    await rename()
-  }
-  const hostKey = pending?.hostKey
-  return (
-    <Modal
-      open
-      title={`SSH address for ${name}`}
-      onClose={onClose}
-      footer={hostKey ? undefined : <button type="submit" form={`ssh-rename-${record.id}`} className={`${btn} primary`} disabled={busy || !next || next === record.endpoint}>Save</button>}
-    >
-      <form id={`ssh-rename-${record.id}`} className="devices-dialog" onSubmit={(event) => { event.preventDefault(); if (next && !busy) void check() }}>
-        <p className="settings-muted">What this computer types after ssh to reach {name}: a host or SSH config alias. It must reach the same machine.</p>
-        <label className="devices-field">
-          <span>SSH address</span>
-          <input value={endpoint} maxLength={253} spellCheck={false} onChange={(event) => { setEndpoint(event.target.value); setPending(undefined) }} />
-        </label>
-        {hostKey && <HostKeyConfirm key={`${hostKey.fingerprint}-${hostKey.state}`} hostKey={hostKey} busy={busy} onConfirm={(fingerprint, acknowledgeChanged) => void trust(fingerprint, acknowledgeChanged)} />}
-        {error && <p role="alert" className="chat-error">{error}</p>}
-      </form>
     </Modal>
   )
 }

@@ -1001,7 +1001,7 @@ export interface NetEngineStatus {
   paused?: string
   /** This endpoint's id, once its helper said hello. */
   identity?: string
-  /** This computer as Let a device in shows it: its name and short device id, for a person to compare. */
+  /** This computer as Add a device shows it: its name and short device id, for a person to compare. */
   me?: { name: string; device: string }
   devices: NetEngineDevice[]
   /**

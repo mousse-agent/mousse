@@ -712,7 +712,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(typeof this.helper?.info.identity === 'string'
         ? {
             identity: this.helper.info.identity,
-            // What Let a device in shows as "This computer", for a person to compare on the other screen.
+            // What Add a device shows as "This computer", for a person to compare on the other screen.
             me: { name: this.ownName(), device: shortDeviceId(this.helper.info.identity) }
           }
         : {}),
