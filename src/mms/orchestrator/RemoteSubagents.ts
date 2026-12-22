@@ -5,7 +5,7 @@ import { qualifyId } from '../../shared/threadRef'
 import type { ThreadRunsOn } from '../../shared/types'
 import { notice } from '../../shared/mousseContext'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import type { RemoteComputer, RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingTo, type RemoteComputer, type RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteSubagentOverlay, RemoteSubagentRecord } from '../run/delegation/remoteSubagents'
 import type { RunEngine } from '../run/RunEngine'
 import type { RunTerminalStatus } from '../run/terminal'
@@ -745,8 +745,7 @@ export class RemoteSubagents {
 
   /** The task's computer and this one, which name the threads in what is sent there and read from there. */
   private context(node: string): QualifyContext {
-    const self = this.deps.port()?.self?.()
-    return { node, ...(self ? { self } : {}) }
+    return outgoingTo(this.deps.port(), node)
   }
 
   /** The far run's final message, with where its work is when it had a worktree there. */

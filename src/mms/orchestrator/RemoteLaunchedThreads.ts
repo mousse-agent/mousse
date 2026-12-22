@@ -3,7 +3,7 @@ import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
 import { ensureQualified, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingTo, type RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteLaunchRecord, RemoteLaunchRecords, RemoteLaunchStop } from '../run/delegation/remoteLaunches'
 import type { RunWaitReply } from '../run/runWait'
 import type { ThreadEvent } from '../run/types'
@@ -570,14 +570,13 @@ export class RemoteLaunchedThreads {
    * `chain`, a message past the limit is held there for a person (`held`, issue #2045); without it, it is refused.
    */
   async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
-    const self = this.deps.port()?.self?.()
     // A later message from here is new work: a Stop still on its way there from before must not end it.
     if (target.record?.stop?.state === 'pending') this.deps.records.settleStop(target.record.creationKey, target.record.stop.key, 'expired', 'A later message from this computer superseded it.')
     let result: unknown
     try {
       result = await this.call(target, 'orchestrator.send', {
         threadId: target.remoteThreadId,
-        content: outgoingMessageText(input.content, { node: target.node, ...(self ? { self } : {}) }),
+        content: outgoingMessageText(input.content, outgoingTo(this.deps.port(), target.node)),
         clientRequestId: options.clientRequestId,
         // A personal bot's message: that computer shows its name and face.
         ...(options.bot ? { [ROUTED_AGENT_BOT_KEY]: options.bot } : {}),
@@ -630,12 +629,11 @@ export class RemoteLaunchedThreads {
 
   /** A note (`thread_send` intent note): a marked `orchestrator.steer` there. What the owner refuses is thrown with its code. */
   async steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
-    const self = this.deps.port()?.self?.()
     let result: unknown
     try {
       result = await this.call(target, 'orchestrator.steer', {
         threadId: target.remoteThreadId,
-        text: outgoingMessageText(text, { node: target.node, ...(self ? { self } : {}) }),
+        text: outgoingMessageText(text, outgoingTo(this.deps.port(), target.node)),
         runId,
         clientRequestId: options.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark

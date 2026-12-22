@@ -13,6 +13,7 @@
  */
 import { ensureQualified, parseQualifiedId, qualifyId } from '../threadRef'
 import { BOT_TAG } from '../botLink'
+import { parseRef } from '../ref'
 import { ROUTED_METHODS } from './routed'
 import {
   ROUTED_EVENT_REFS,
@@ -50,6 +51,11 @@ export interface QualifyContext {
   node: string
   /** This computer, whose own project ids stay as they are. */
   self?: string
+  /**
+   * What text sent to `node` calls this computer's thread `threadId`, in a form that opens there (`outgoingThreadId`);
+   * undefined when no thread here has that id. Without it, any plain id is taken for a thread here and named with `self`.
+   */
+  threadHere?(threadId: string): string | undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -63,14 +69,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function incomingReferenceId(id: string, context: QualifyContext): string {
   const parsed = parseQualifiedId(id)
   if (parsed) return parsed.node === context.self ? parsed.id : id
-  return qualifyId(context.node, id)
+  return parseRef(id) ? id : qualifyId(context.node, id)
 }
 
-/** The id a reference carries to the owner: its own ids are plain, and this computer's are qualified with it. */
-function outgoingReferenceId(id: string, context: QualifyContext): string {
+/** The id a reference carries to the owner: its own ids are plain, and this computer's name it. */
+function outgoingReferenceId(id: string, context: QualifyContext, kind: 'thread' | 'project'): string {
   const parsed = parseQualifiedId(id)
   if (parsed) return parsed.node === context.node ? parsed.id : id
-  return context.self ? qualifyId(context.self, id) : id
+  if (parseRef(id)) return id
+  return (kind === 'thread' ? context.threadHere?.(id) : undefined) ?? (context.self ? qualifyId(context.self, id) : id)
+}
+
+/** What text sent to the owner calls this computer's thread `threadId`; undefined when it can't be named there. */
+export function outgoingThreadName(threadId: string, context: QualifyContext): string | undefined {
+  if (context.threadHere) return context.threadHere(threadId)
+  return context.self ? qualifyId(context.self, threadId) : undefined
 }
 
 /**
@@ -85,7 +98,7 @@ function linkId(id: string, writer: string | undefined): string {
 
 function mapReferenceText(
   content: string,
-  map: (id: string) => string
+  map: (id: string, kind: 'thread' | 'project') => string
 ): string {
   if (!content.includes('[Mousse references')) return content
   return content
@@ -96,8 +109,8 @@ function mapReferenceText(
         const rewritten = references.map((reference) => {
           if (!isRecord(reference)) return reference
           const copy: Record<string, unknown> = { ...reference }
-          for (const key of ['threadId', 'projectId'])
-            if (typeof copy[key] === 'string') copy[key] = map(copy[key] as string)
+          for (const [key, kind] of [['threadId', 'thread'], ['projectId', 'project']] as const)
+            if (typeof copy[key] === 'string') copy[key] = map(copy[key] as string, kind)
           return copy
         })
         return `${open}${encodeURIComponent(JSON.stringify(rewritten))}${close}`
@@ -105,7 +118,7 @@ function mapReferenceText(
         return whole
       }
     })
-    .replace(REFERENCE_LINES, (_line, prefix: string, id: string) => `${prefix}${map(id)}`)
+    .replace(REFERENCE_LINES, (_line, prefix: string, id: string) => `${prefix}${map(id, /thread/i.test(prefix) ? 'thread' : 'project')}`)
 }
 
 /** Every thread link in `content`, its id mapped; a link whose id is not a thread's stays as written. */
@@ -149,12 +162,14 @@ export function qualifyThreadLinks(content: string, writer: string): string {
 
 /**
  * A message this computer sends to the owner, with the thread and project references it carries named the way the owner
- * names them, and its plain thread links named with this computer (`linkId`; a link that names a computer keeps it).
+ * names them, and its plain links to threads here named so that they open there (`outgoingThreadName`; a link that names
+ * a computer, or no thread here, stays as written).
  * Without it a reference to a thread of this computer would come back qualified with the owner's node, pointing at a
  * thread that is not there, and the owner's agent would take it for one of its own.
  */
 export function outgoingMessageText(content: string, context: QualifyContext): string {
-  return mapThreadLinks(mapReferenceText(content, (id) => outgoingReferenceId(id, context)), (id) => linkId(id, context.self))
+  return mapThreadLinks(mapReferenceText(content, (id, kind) => outgoingReferenceId(id, context, kind)), (id) =>
+    parseQualifiedId(id) ? id : outgoingThreadName(id, context) ?? id)
 }
 
 /** The value at `path`, rewritten in place of a copy; every other part is shared with `value`. */

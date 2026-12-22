@@ -1,6 +1,6 @@
 import { ROUTED_AGENT_KEY } from '../../shared/bridge/routed'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingTo, type RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteLaunchRecord, RemoteLaunchRecords } from '../run/delegation/remoteLaunches'
 import { REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } from './remoteThreadStart'
 
@@ -163,7 +163,6 @@ export class RemoteThreadLaunches {
       const port = this.deps.port()
       if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
       const mark = { [ROUTED_AGENT_KEY]: record.mark }
-      const self = port.self?.()
       const started = await runRemoteThreadStart({
         key,
         name: record.title,
@@ -182,7 +181,7 @@ export class RemoteThreadLaunches {
         ...(sending && record.firstMessage ? { message: { ...record.firstMessage, clientRequestId: key, ...(record.senderBot ? { bot: record.senderBot } : {}) } } : {})
       }, {
         computerName: name,
-        context: { node: record.node, ...(self ? { self } : {}) },
+        context: outgoingTo(port, record.node),
         call: (method, params, idem) => {
           if (this.deps.mayAdvance?.(record) === false)
             throw new DomainRpcError('owner_work_paused', 'The owner’s current access does not allow this launch.')
