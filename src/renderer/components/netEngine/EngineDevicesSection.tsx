@@ -86,7 +86,7 @@ import {
 } from './legacyRows'
 import { takeOfferedPairLink, useOfferedPairLink } from './PairLinkHost'
 import { useEngineStatus } from './useEngineStatus'
-import { CodeEntry, PhoneBotSetup } from './SendLinkParts'
+import { CodeEntry } from './SendLinkParts'
 import { RoutesPanel } from './RoutesPanel'
 import '../../styles/devices.css'
 import './engine.css'
@@ -633,7 +633,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(asked && !asked.waiting
         ? [{ word: device.other?.asked === 'declined' ? 'Said Not now' : 'No answer', line: asked.line }]
         : []),
-      ...(device.phoneBotsPending ? [{ word: 'Bot access', line: 'Choose whether this phone can use your bots' }] : []),
       ...behindNeed(device.name, node)
     ]
     const how = connected ? engineWhereWithLink(device) : undefined
@@ -690,7 +689,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       menu,
       detail: (
         <>
-          {device.phoneBotsPending && <PhoneBotSetup key={device.node} node={device.node} />}
           {notes.length > 0 && <SettingsGroup className="prov-editor-section">{notes}</SettingsGroup>}
           {retired && (
             <SettingsGroup className="prov-editor-section">

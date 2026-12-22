@@ -16,24 +16,6 @@ export function accountDevices(
   return accountDelegations(identity)?.map((node) => node.subject)
 }
 
-/**
- * The phones among `accountDevices`: only those the authority recorded as phones (`NetService.recordedNodeKind`: its
- * own record on the authority, what the authority last told this computer on the others). A device with no kind known
- * is not taken as a phone, even without "Works on threads": a computer whose grant was taken away looks the same.
- */
-export function accountPhones(
-  identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>,
-  kind: (node: NodeId) => 'computer' | 'phone' | undefined
-): NodeId[] | undefined {
-  try {
-    return accountDelegations(identity)
-      ?.filter((node) => kind(node.subject) === 'phone')
-      .map((node) => node.subject)
-  } catch {
-    return undefined
-  }
-}
-
 function accountDelegations(
   identity: Pick<NetIdentityService, 'self' | 'pinnedRootKey' | 'roster' | 'verifySigned'>
 ): NodeDelegation[] | undefined {
@@ -87,16 +69,27 @@ export function createBotReach(options: {
   choices(): { others: StoredBotDeviceAccess; bots: StoredBotDeviceAccess[] }
   level(node: string): BotLevel
   devices(): readonly string[] | undefined
+  /** Every device of the owner's now, blocked ones too; undefined when that can't be read. Asked for a bot on every device. */
+  owned?(): readonly string[] | undefined
   changes: Array<(listener: () => void) => () => void>
 }): Omit<BotReachPort, 'devices'> & { close(): void } {
   const listeners = new Set<() => void>()
   let devices: readonly string[] | undefined | null = null
+  let owned: ReadonlySet<string> | undefined
   const current = (): readonly string[] | undefined => {
     if (devices === null) devices = options.devices()
     return devices
   }
+  /** Whether `node` is off the owner's account. One not in the list kept is looked for in a new one: it may just have joined. */
+  const gone = (node: string): boolean => {
+    if (owned?.has(node)) return false
+    const all = options.owned?.()
+    owned = all && new Set(all)
+    return !!owned && !owned.has(node)
+  }
   const changed = (): void => {
     devices = null
+    owned = undefined
     for (const listener of [...listeners]) {
       try {
         listener()
@@ -122,7 +115,12 @@ export function createBotReach(options: {
       return { mode: 'this_computer' }
     }
   }
-  const canReach = (botId: string, node: string): boolean => deviceOn(node) && botDeviceAllowed(access(botId), node)
+  const canReach = (botId: string, node: string): boolean => {
+    if (!deviceOn(node)) return false
+    const choice = access(botId)
+    // No list names the device for a bot on every device, so one that left the account is refused here.
+    return botDeviceAllowed(choice, node) && (choice.mode !== 'every_device' || !gone(node))
+  }
   const everyone = (botId: string): boolean => {
     const all = current()
     return all !== undefined && all.every((node) => canReach(botId, node))
@@ -135,7 +133,10 @@ export function createBotReach(options: {
     } catch {
       return false
     }
-    const allows = (choice: StoredBotDeviceAccess): boolean => (node === undefined ? choice.mode === 'all' : botDeviceAllowed(choice, node))
+    const allows = (choice: StoredBotDeviceAccess): boolean => {
+      if (node !== undefined) return botDeviceAllowed(choice, node)
+      return choice.mode === 'all' || (choice.mode === 'every_device' && !choice.except?.length)
+    }
     return allows(choices.others) && choices.bots.every(allows)
   }
   return {
@@ -145,7 +146,7 @@ export function createBotReach(options: {
     hiddenFor: (reader) => {
       if (reader !== undefined) {
         if (!deviceOn(reader)) return () => true
-        return noneHeld(reader) ? undefined : (botId) => !canReach(botId, reader)
+        return noneHeld(reader) && !gone(reader) ? undefined : (botId) => !canReach(botId, reader)
       }
       const all = current()
       if (all === undefined) return () => true

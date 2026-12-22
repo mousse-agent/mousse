@@ -16678,6 +16678,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }).pick
   }
 
+  /** The bot the owner made last, of those still here: New bot's Devices start from its choice. */
+  lastMade(): string | undefined {
+    const bots = this.store.listRegistry().filter((entry) => !entry.deletedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    return bots.find((row) => {
+      try {
+        const entry = this.host.definitions.get(row.botId)
+        const definition = entry?.published ?? entry?.draft
+        return definition !== undefined && !isBuiltInBot(definition)
+      } catch {
+        // A bot whose definition can't be read is skipped.
+        return false
+      }
+    })?.botId
+  }
+
   /**
    * The rows of the owner's newest bot whose every row is a pick (#673): New bot starts from them. Undefined when no bot
    * has picks.

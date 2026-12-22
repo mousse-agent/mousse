@@ -42,7 +42,7 @@ import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { isReaction } from '../../bots/registerMethods'
 import type { BotReachPort } from '../../protocol/botReachPort'
-import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAccessProblem, type BotDeviceAccess, type BotDevicesRefusal, type BotDeviceChoice, type BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
+import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, accessWithDevice, botDeviceAccessProblem, botDeviceAllowed, copyOfAccess, devicesNamed, type BotDeviceAccess, type BotDevicesRefusal, type BotDeviceChoice, type BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
@@ -1439,10 +1439,8 @@ export function remoteBotMethods(options: {
    * A choice a device sends keeps that device: it is never locked out of a bot by its own change, and "this computer
    * alone" from it means this computer and that device.
    */
-  const keepingCaller = (access: BotDeviceAccess, node: string): BotDeviceAccess => ({
-    mode: 'chosen',
-    nodes: access.mode === 'chosen' ? (access.nodes.includes(node) ? [...access.nodes] : [...access.nodes, node]) : [node]
-  })
+  const keepingCaller = (access: BotDeviceAccess, node: string): BotDeviceAccess =>
+    botDeviceAllowed(access, node) ? copyOfAccess(access) : accessWithDevice(access, node, true)
   /**
    * A Devices choice from a device, as it will be saved (`keepingCaller`): within the limit with that device counted,
    * and naming only the account's devices (the device itself always is one, as it is calling). Checked before the call
@@ -1452,7 +1450,7 @@ export function remoteBotMethods(options: {
   const checkChosen = (access: BotDeviceAccess, node: string): void => {
     const refuse = (reason: BotDevicesRefusal) => new NetError('bad_request', BOT_DEVICES_REFUSALS[reason], { details: { reason } })
     const kept = keepingCaller(access, node)
-    const others = (kept.mode === 'chosen' ? kept.nodes : []).filter((id) => id !== node)
+    const others = devicesNamed(kept).filter((id) => id !== node)
     if (others.length + 1 > MAX_BOT_DEVICES) throw refuse('bot_devices_too_many')
     if (!others.length) return
     const known = options.devices?.known?.()
@@ -1475,7 +1473,7 @@ export function remoteBotMethods(options: {
     return {
       ...source,
       devices: async () => {
-        const devices = await source.devices()
+        const devices = await source.devices(node)
         // Not known now: left unknown, as the choice is then saved unchecked.
         if (!devices) return devices
         return devices.some((device) => device.node === node) ? devices : [...devices, { node, name: 'This device', kind: 'unknown' }]

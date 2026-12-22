@@ -22,7 +22,6 @@ import { errorText, useDaemonCall } from '../devices/useDaemonCall'
  */
 export function JoinedLine({ device }: { device: NetEngineDevice }) {
   const { call, busy, error } = useDaemonCall()
-  if (device.phoneBotsPending) return <PhoneBotSetup key={device.node} node={device.node} />
   // Let in one way: done once it is let in.
   if (device.direction === 'in')
     return (
@@ -55,31 +54,6 @@ export function JoinedLine({ device }: { device: NetEngineDevice }) {
       >
         Retry
       </button>
-    </div>
-  )
-}
-
-/**
- * A phone that just paired: whether it may use this computer's bots, asked once and answered with one click. Allow
- * puts it on every bot's Devices list, Don't allow on none; each bot's About → Devices changes it later. Both buttons
- * wait while the answer is saved, and a failed save keeps the question with the error under it.
- */
-export function PhoneBotSetup({ node }: { node: string }) {
-  const { call, busy, error } = useDaemonCall()
-  const answer = (yes: boolean) => void call('netEngine.phoneBots.set', { node, yes })
-  return (
-    <div className="engine-allow" role="group" aria-label="Bot access" data-mousse-decision="">
-      <p className="engine-allow-title">Let this phone use your bots?</p>
-      <p className="settings-muted">You can change it later in each bot’s About, under Devices.</p>
-      <div className="devices-dialog-actions">
-        <button type="button" className="settings-btn" disabled={busy} onClick={() => answer(false)}>
-          Don’t allow
-        </button>
-        <button type="button" className="settings-btn ui-btn-primary" disabled={busy} onClick={() => answer(true)}>
-          Allow
-        </button>
-      </div>
-      {error && <p role="alert" className="chat-error">{error}</p>}
     </div>
   )
 }

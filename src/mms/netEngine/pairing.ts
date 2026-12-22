@@ -1829,7 +1829,7 @@ export class EnginePairing {
     if (peers.holdsGrant(grant, identity)) {
       const current = peers.byEndpoint(identity)
       if (account && current?.grant === grant && !current.source) {
-        peers.update(current.localId, { source: 'account', ...(projection?.phone && !current.phoneBots ? { phoneBots: 'pending' as const } : {}) })
+        peers.update(current.localId, { source: 'account', ...(projection?.phone && !current.deviceKind ? { deviceKind: 'phone' as const } : {}) })
         this.port.changed()
       }
       return
@@ -1837,7 +1837,7 @@ export class EnginePairing {
     const reservedFor = binding ? computerReservation(binding) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
     const access = binding
-      ? { ...accessPreset('work').fields, bots: 'off' as const }
+      ? { ...accessPreset('work').fields }
       : projection && { ...accessPreset(presetOfRole(projection.role)).fields }
     let older: EnginePeerRow | undefined
     // An older pairing with that device (another receipt, already let in): this ceremony replaces it (`replace`). The
@@ -1864,7 +1864,7 @@ export class EnginePairing {
           ? {
               grant,
               ...(account && !existing.source ? { source: 'account' as const } : {}),
-              ...(projection?.phone && !existing.phoneBots ? { phoneBots: 'pending' as const } : {}),
+              ...(projection?.phone && !existing.deviceKind ? { deviceKind: 'phone' as const } : {}),
               // A computer this one only used now uses this one too.
               ...(existing.ways === 'out' ? { ways: null } : {})
             }
@@ -1909,7 +1909,7 @@ export class EnginePairing {
       },
       reservedFor ? { reservedFor } : {}
     )
-    if (projection?.phone && !row.phoneBots) peers.update(row.localId, { phoneBots: 'pending' })
+    if (projection?.phone && !row.deviceKind) peers.update(row.localId, { deviceKind: 'phone' })
     this.helper().claim(identity)
     if (older) {
       this.retired(older, grant)
@@ -2065,7 +2065,7 @@ export class EnginePairing {
     const row = peers.serving(caller.node)
     if (!row) throw new NetError('forbidden')
     if (row.computerBinding) throw new NetError('bad_request', 'Mousse ID manages both directions.')
-    if (row.phoneBots) throw new NetError('bad_request', 'A phone can only use this computer.')
+    if (row.deviceKind) throw new NetError('bad_request', 'A phone can only use this computer.')
     // A row only let in has no client of its own: the pairback is the other computer letting this one in too.
     if (row.state === 'connected' && row.ways !== 'in' && this.port.sessions.online(row.localId)) return
     this.at('pairback')
@@ -2154,8 +2154,8 @@ export class EnginePairing {
   /** The session features the other computer's app said in its last `hello` here (as a caller). */
   heard(node: NodeId, features: readonly string[], deviceKind?: 'phone'): void {
     const row = this.port.peers.serving(node)
-    if (deviceKind === 'phone' && row && !row.computerBinding && !row.phoneBots)
-      this.port.peers.update(node, { phoneBots: 'pending' })
+    if (deviceKind === 'phone' && row && !row.computerBinding && !row.deviceKind)
+      this.port.peers.update(node, { deviceKind: 'phone' })
     this.callerFeatures.set(node, [...features])
     this.port.changed()
   }

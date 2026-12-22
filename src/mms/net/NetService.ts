@@ -4597,22 +4597,6 @@ export class NetService {
       return undefined
     }
   }
-  /** Whether this computer knows what devices are only from the authority's answers (it does not keep the list). */
-  learnsNodeKinds(): boolean {
-    const rt = this.state
-    const self = rt?.identity.self()
-    return !!rt && !!self && this.authorityNodeNow(rt) !== self.node
-  }
-  /** Hears each new answer from the authority (`refreshNodeKinds`) that changed what this computer knows. */
-  onNodeKindsChanged(listener: () => void): () => void {
-    let off: (() => void) | undefined
-    try {
-      off = this.runtime().nodeKinds.onChange(listener)
-    } catch {
-      // Net is not running: nothing is learned until it is.
-    }
-    return () => off?.()
-  }
   /**
    * Asks the account's authority what it recorded each device is and keeps the answer. Nothing to ask on the authority
    * itself or with no session open with it; false when nothing was learned, an authority from before `net.nodeKinds`
@@ -4687,19 +4671,6 @@ export class NetService {
     } catch {
       return undefined
     }
-  }
-  /**
-   * What `node` is, for a choice the owner just made about it (its bot access from Off to Use or Full): what the
-   * authority recorded, asking it first when this computer does not know yet. Only the authority's record counts: no
-   * other evidence a device can show (its link, a missing routes record or `net.info` answer) proves it is a phone, so
-   * with no record (an authority from before kinds, or one out of reach) it is undefined, which callers take as "not a
-   * phone", and the device gets bots through each bot's About.
-   */
-  async deviceKind(node: NodeId): Promise<NodeKind | undefined> {
-    const known = this.recordedNodeKind(node)
-    if (known) return known
-    await this.refreshNodeKinds()
-    return this.recordedNodeKind(node)
   }
   /** True once the device has sent a signed routes record: computers always do, phones never. */
   private publishesRoutes(node: NodeId): boolean {

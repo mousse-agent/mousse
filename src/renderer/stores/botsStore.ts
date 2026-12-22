@@ -128,6 +128,8 @@ export interface NewBotDraft {
    * only to a service that takes it.
    */
   devices: string[]
+  /** The Devices step's "All my devices": null until switched here, which starts it from the owner's last new bot. */
+  everyDevice: boolean | null
   /**
    * Lives on: another computer the bot is made on (one where this computer has Full bot access), or null for this
    * computer, the default. Picking another clears the model rows, the Images row and the devices, which are that
@@ -146,7 +148,7 @@ export interface NewBotDraft {
 }
 /** New bot's steps: the look, what it does (name and sentence), where it runs, its sandbox, and (with other devices) which reach it. */
 export type NewBotStep = 'look' | 'about' | 'runsOn' | 'sandbox' | 'devices'
-const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look' }
+const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', slots: null, image: null, devices: [], everyDevice: null, node: null, ownerName: '', sandbox: BOT_SANDBOX_DRAFT_DEFAULT, step: 'look' }
 
 /**
  * The step that can fix a refused create: a model no longer offered is Runs on's, a name or sentence the service
