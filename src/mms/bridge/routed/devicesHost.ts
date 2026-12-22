@@ -21,12 +21,13 @@ import {
 } from '../../../shared/bridge/remoteDevices'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import type { NodePolicy, NodePolicyChange } from '../../net/store/nodePolicy'
+import type { NodePolicy, NodePolicyChange, SqliteNodePolicy } from '../../net/store/nodePolicy'
 import type { PeerRow } from '../peers'
 import { withRealName } from '../deviceNicknames'
 
 /** What the host reads and changes: the same owner functions this computer's own Devices page calls. */
 export interface DevicesHostPorts {
+  /** Each device's settings as they are kept, a blocked one's too (`SqliteNodePolicy.saved`): the page shows and changes these. */
   policy: { get(node: NodeId): NodePolicy | BridgeNodePolicy; list(): Array<NodePolicy | BridgeNodePolicy> }
   /** "Let my other devices work here" on this computer. */
   workOnThreads(): boolean
@@ -283,7 +284,7 @@ function parseChange(value: unknown): RemoteDevicePolicyChange {
 /** The ports of a profile's own services: the same calls its Devices page makes, for either networking. */
 export function devicesHostPorts(
   services: MmsProfileServices,
-  policy: DevicesHostPorts['policy']
+  saved: Pick<SqliteNodePolicy, 'saved' | 'list'>
 ): DevicesHostPorts {
   const engineOn = () => {
     try {
@@ -295,7 +296,7 @@ export function devicesHostPorts(
   // Another computer reads these: each device under its own name, never a nickname given on this computer.
   const engineDevices = (): NetEngineDevice[] => (engineOn() ? services.netEngine.status().devices.map(withRealName) : [])
   return {
-    policy,
+    policy: { get: (node) => saved.saved(node), list: () => saved.list() },
     workOnThreads: () => services.net.nodePolicyConfig().workOnThreads !== false,
     rows: async () => (await services.peers.nodes()).nodes.map(withRealName),
     engineDevices,

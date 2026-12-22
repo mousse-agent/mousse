@@ -168,7 +168,7 @@ export interface EngineLimits {
   joinDeadlineMs: number
   /** How long the other direction of a pairing may take to come up once the joiner asked for it (`pairback`). */
   pairbackDeadlineMs: number
-  /** How long "Use another computer" waits for its check that the computer answers (`join.probe`). */
+  /** How long adding a computer by its link waits for the check that the computer answers (`join.probe`). */
   joinProbeDeadlineMs: number
   /** The wait before a pairing step that failed (a grant not saved, a pairback not answered) is tried again. */
   pairingRetryMs: number

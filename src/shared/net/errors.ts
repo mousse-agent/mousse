@@ -1,19 +1,20 @@
 import type { ErrorDefinition } from '../errors'
 
 /**
- * Stable Mousse Net error codes. The code is the contract; messages may change.
+ * Stable Mousse Net error codes. The code is the contract; messages may change. Each message can reach a person, so it
+ * says what to do in plain words.
  * `retryable` classifies the failure only: the caller still decides replay safety.
  */
 export const NET_ERRORS = {
   unsupported_version: {
     category: 'unsupported',
     retryable: false,
-    message: 'The peer uses an unsupported protocol version.'
+    message: 'These two devices run versions of Mousse that can’t talk to each other. Update both.'
   },
   incompatible_peer: {
     category: 'unsupported',
     retryable: false,
-    message: 'This device and the peer run incompatible versions.'
+    message: 'These two devices run versions of Mousse that can’t talk to each other. Update both.'
   },
   upgrade_required: {
     category: 'unsupported',
@@ -25,21 +26,21 @@ export const NET_ERRORS = {
     retryable: false,
     message: 'The stored data was written by a newer version.'
   },
-  bad_request: { category: 'invalid', retryable: false, message: 'The request is malformed.' },
+  bad_request: { category: 'invalid', retryable: false, message: 'That didn’t work. Update Mousse on both devices, then try again.' },
   too_large: {
     category: 'invalid',
     retryable: false,
-    message: 'The payload exceeds the size limit.'
+    message: 'That’s too large to send.'
   },
   bad_signature: {
     category: 'denied',
     retryable: false,
-    message: 'The signature does not verify.'
+    message: 'The other device’s identity couldn’t be checked. Pair it again.'
   },
   bad_delegation: {
     category: 'denied',
     retryable: false,
-    message: 'The delegation is invalid or expired.'
+    message: 'This device’s pass has run out. Pair it again.'
   },
   unknown_computer: {
     category: 'invalid',
@@ -50,64 +51,64 @@ export const NET_ERRORS = {
   peer_key_mismatch: {
     category: 'denied',
     retryable: false,
-    message: 'The peer did not present the expected key.'
+    message: 'The device that answered isn’t the one that was paired. Pair it again.'
   },
-  revoked: { category: 'denied', retryable: false, message: 'This device has been revoked.' },
+  revoked: { category: 'denied', retryable: false, message: 'This device was removed. Pair it again to use it.' },
   awaiting_approval: { category: 'denied', retryable: false, message: 'This device is waiting for approval.' },
   policy_denied: { category: 'denied', retryable: false, message: 'This computer’s access settings refused the request.' },
-  stale_generation: { category: 'conflict', retryable: false, message: 'This connection belongs to an earlier pairing.' },
+  stale_generation: { category: 'conflict', retryable: false, message: 'These devices were paired again since. Try again.' },
   update_needed: { category: 'unsupported', retryable: false, message: 'Update Mousse to connect this device.' },
   disabled: {
     category: 'denied',
     retryable: false,
-    message: 'Mousse Net is disabled for this profile. Opt in with net init or bridge join.'
+    message: 'Connecting to other devices is off on this computer. Pair a device in Settings → Devices to turn it on.'
   },
-  not_enrolled: { category: 'denied', retryable: false, message: 'This device is not enrolled.' },
+  not_enrolled: { category: 'denied', retryable: false, message: 'This device isn’t paired yet.' },
   not_member: { category: 'denied', retryable: false, message: 'Not a member of this space.' },
-  forbidden: { category: 'denied', retryable: false, message: 'Not permitted.' },
+  forbidden: { category: 'denied', retryable: false, message: 'That isn’t allowed from this device.' },
   invite_invalid: {
     category: 'denied',
     retryable: false,
-    message: 'The invite is invalid, expired or already used.'
+    message: 'This link has run out or was already used. Make a new one on the other computer.'
   },
   roster_conflict: {
     category: 'conflict',
     retryable: false,
-    message: 'Conflicting identity records were found; choose an authority to continue.'
+    message: 'Two different lists of your devices were found. Choose which computer keeps the list.'
   },
   conflict: {
     category: 'conflict',
     retryable: false,
-    message: 'The same identifier was used with different content.'
+    message: 'Something changed in the meantime. Try again.'
   },
-  stream_unknown: { category: 'invalid', retryable: false, message: 'Unknown stream.' },
+  stream_unknown: { category: 'invalid', retryable: false, message: 'That is no longer open. Try again.' },
   snapshot_required: {
     category: 'conflict',
     retryable: true,
-    message: 'The position is no longer available; a snapshot is needed.'
+    message: 'This is out of date. Load it again.'
   },
   meta_stale: {
     category: 'unavailable',
     retryable: true,
-    message: 'Membership information is not up to date yet.'
+    message: 'The list of devices is still being updated. Try again in a moment.'
   },
   space_frozen: { category: 'unavailable', retryable: false, message: 'This space is frozen.' },
-  rate_limited: { category: 'unavailable', retryable: true, message: 'Too many requests.' },
+  rate_limited: { category: 'unavailable', retryable: true, message: 'That was too many tries at once. Wait a moment and try again.' },
   quota_exceeded: {
     category: 'unavailable',
     retryable: false,
-    message: 'The storage quota is exhausted.'
+    message: 'There’s no room left for this.'
   },
   storage_full: { category: 'unavailable', retryable: false, message: 'The disk is full.' },
   storage_corrupt: {
     category: 'internal',
     retryable: false,
-    message: 'Stored data failed an integrity check.'
+    message: 'Saved data on this computer is damaged.'
   },
   keystore_locked: {
     category: 'unavailable',
     retryable: false,
-    message: 'The key store is locked.'
+    message: 'This computer’s keys are locked. Unlock the system keychain, then try again.'
   },
   identity_unsaved: {
     category: 'unavailable',
@@ -117,26 +118,26 @@ export const NET_ERRORS = {
   keystore_missing: {
     category: 'unavailable',
     retryable: false,
-    message: 'No identity exists on this device yet.'
+    message: 'This computer isn’t set up to connect to other devices yet.'
   },
   clock_skew: {
     category: 'unavailable',
     retryable: true,
-    message: 'The clock differs too much from the peer.'
+    message: 'The clocks on the two devices are too far apart. Set both to the correct time, then try again.'
   },
   route_unreachable: {
     category: 'unavailable',
     retryable: true,
-    message: 'No route to the peer is reachable.'
+    message: 'The other device can’t be reached right now.'
   },
-  peer_offline: { category: 'unavailable', retryable: true, message: 'The peer is offline.' },
+  peer_offline: { category: 'unavailable', retryable: true, message: 'The other device is offline.' },
   authority_offline: {
     category: 'unavailable',
     retryable: true,
     message: 'The computer that adds devices to this account is offline.'
   },
-  deadline_exceeded: { category: 'timeout', retryable: true, message: 'The operation timed out.' },
-  cancelled: { category: 'cancelled', retryable: false, message: 'The operation was cancelled.' },
+  deadline_exceeded: { category: 'timeout', retryable: true, message: 'That took too long. Try again.' },
+  cancelled: { category: 'cancelled', retryable: false, message: 'That was cancelled.' },
   budget_exhausted: {
     category: 'unavailable',
     retryable: false,
@@ -145,7 +146,7 @@ export const NET_ERRORS = {
   profile_unsupported: {
     category: 'unsupported',
     retryable: false,
-    message: 'This runtime cannot enforce the requested bot profile.'
+    message: 'This computer can’t keep the bot to those limits.'
   },
   repo_not_bound: {
     category: 'unavailable',
@@ -155,9 +156,9 @@ export const NET_ERRORS = {
   outcome_uncertain: {
     category: 'conflict',
     retryable: false,
-    message: 'The operation may have partly happened; check before retrying.'
+    message: 'That may have gone through. Check before trying again.'
   },
-  internal: { category: 'internal', retryable: false, message: 'Internal error.' }
+  internal: { category: 'internal', retryable: false, message: 'Something went wrong. Try again.' }
 } as const satisfies Record<string, ErrorDefinition>
 
 export type NetErrorCode = keyof typeof NET_ERRORS

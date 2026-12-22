@@ -165,6 +165,7 @@ import Shield01Icon from '@hugeicons/core-free-icons/Shield01Icon'
 import ShieldCheckIcon from '@hugeicons/core-free-icons/ShieldCheckIcon'
 import ShieldOffIcon from '@hugeicons/core-free-icons/ShieldOffIcon'
 import SidebarRight01Icon from '@hugeicons/core-free-icons/SidebarRight01Icon'
+import SlidersHorizontalIcon from '@hugeicons/core-free-icons/SlidersHorizontalIcon'
 import SmartPhone01Icon from '@hugeicons/core-free-icons/SmartPhone01Icon'
 import SourceCodeIcon from '@hugeicons/core-free-icons/SourceCodeIcon'
 import SparklesIcon from '@hugeicons/core-free-icons/SparklesIcon'
@@ -199,6 +200,7 @@ import FullScreenIcon from '@hugeicons/core-free-icons/FullScreenIcon'
 import MinimizeScreenIcon from '@hugeicons/core-free-icons/MinimizeScreenIcon'
 import FitToScreenIcon from '@hugeicons/core-free-icons/FitToScreenIcon'
 import ArrowHorizontalIcon from '@hugeicons/core-free-icons/ArrowHorizontalIcon'
+import Wifi01Icon from '@hugeicons/core-free-icons/Wifi01Icon'
 
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'stroke'> {
   size?: number | string
@@ -396,6 +398,7 @@ export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
 export const FlaskConical = /* @__PURE__ */ createIcon('FlaskConical', FlaskConicalIcon)
 export const Square = /* @__PURE__ */ createIcon('Square', SquareIcon)
+export const Sliders = /* @__PURE__ */ createIcon('Sliders', SlidersHorizontalIcon)
 export const Smartphone = /* @__PURE__ */ createIcon('Smartphone', SmartPhone01Icon)
 export const SquarePlus =/* @__PURE__ */ createIcon('SquarePlus', AddSquareIcon)
 export const SquareX = /* @__PURE__ */ createIcon('SquareX', CancelSquareIcon)
@@ -447,6 +450,7 @@ export const RowWeb = /* @__PURE__ */ createIcon('RowWeb', GlobalSearchIcon)
 export const RowSubagent = /* @__PURE__ */ createIcon('RowSubagent', BotIcon)
 export const RowTools = /* @__PURE__ */ createIcon('RowTools', ToolsIcon)
 export const RowTodo = /* @__PURE__ */ createIcon('RowTodo', CheckListIcon)
+export const Wifi = /* @__PURE__ */ createIcon('Wifi', Wifi01Icon)
 
 export interface ThinkingIconProps extends IconProps {
   /** While the model thinks: the icon pulses gently (thinking-icon.css). */

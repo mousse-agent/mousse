@@ -30,8 +30,12 @@ const click = async (element: Element | null | undefined) => {
   await flush()
 }
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((entry) => entry.textContent === label)
-const radio = (group: string, label: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)].find((entry) => entry.textContent === label)
+/** The select named `name`, and picking `label` in it. */
+const select = (name: string) => document.querySelector<HTMLElement>(`[role="combobox"][aria-label="${name}"]`)
+const choose = async (name: string, label: string) => {
+  await click(select(name))
+  await click(options().find((entry) => entry.textContent?.startsWith(label)))
+}
 const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
 
 const ONLINE = { kind: 'online', since: 0, revision: 1, links: { out: 'ready', in: true }, facts: { calls: true, accepted: true } }
@@ -101,13 +105,15 @@ const pick = async (name: string) => {
   await flush()
   await openPicker()
   await click(options().find((option) => option.textContent?.startsWith(name)))
-  await click(document.querySelector('[data-device-node="nod_laptop"] button[aria-label="Laptop"]'))
+  await click(document.querySelector('button[data-device-node="nod_laptop"]'))
 }
+
+const BOTS = 'Bots of Mac mini Laptop can use'
 
 describe('Settings → Devices of another computer', () => {
   it('checks a lost answer with the same request, and shows what is stored there now, not the old receipt', async () => {
     await pick('Mac mini')
-    await click(radio('Bots on Mac mini for Laptop', 'Use'))
+    await choose(BOTS, 'Use')
     const first = pendingWrite!
     await act(async () => first.reject(Object.assign(new Error('lost'), { code: 'outcome_uncertain' })))
     await flush()
@@ -120,19 +126,19 @@ describe('Settings → Devices of another computer', () => {
     await act(async () => pendingWrite!.resolve({ applied: true, device: replayed }))
     await flush()
     expect(document.body.textContent).not.toContain('May have happened')
-    expect(radio('Bots on Mac mini for Laptop', 'Off')!.getAttribute('aria-checked')).toBe('true')
+    expect(select(BOTS)?.textContent).toBe('None')
   })
 
   it("asks before lowering this computer's own access there, and sends nothing on Cancel", async () => {
     await pick('Mac mini')
-    await click(document.querySelector('[data-device-node="nod_pc"] button[aria-label="PC"]'))
-    await click(button('Work on threads'))
+    await click(document.querySelector('button[data-device-node="nod_pc"]'))
+    await choose('Access', 'Work on threads')
     expect(document.body.textContent).toContain('PC will lose Full control on Mac mini')
     expect(document.body.textContent).toContain('Only Mac mini itself can give it back.')
     await click(button('Cancel'))
     expect(calls('devices.policy')).toHaveLength(0)
 
-    await click(button('Work on threads'))
+    await choose('Access', 'Work on threads')
     await click(button('Lower access'))
     expect(pendingWrite?.params).toMatchObject({ device: 'nod_pc', confirmed: true, change: accessPreset('work').fields })
   })

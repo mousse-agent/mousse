@@ -6,6 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Settings > Devices is new. It shows this computer and one device side by side: what each may do on the other, and every way they connect, which you add, turn off or test in one place.
+- Each device now shows once in Devices, however many times it was paired, and there is one Remove that ends both sides and says which computers it couldn't reach.
+- Adding a device is one page: the code to scan is already there, and a link, an address or an SSH name from the other computer goes in the same box.
+- What needs you in Devices, such as a device asking to connect or one to pair again, is listed at the top in plain words with its button.
+- When connecting to a device fails, Mousse now says what went wrong and what to do in plain words, never with an internal code.
+- A bot can be on all your devices, also ones you add later: turn it on in New bot or in the bot's About. Pairing a phone no longer asks about bots.
 - When you ask another model for a review in a thread, the main agent now gets its answer with your next message by itself. Remove it above the message box, or use a side chat to keep it separate.
 - The sidebar's Working list opens faster when you point at it, even while the mouse is still moving.
 - Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
@@ -35,7 +41,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A command line command whose output is closed early, for example piped into `head`, now stops quietly instead of showing an error window and staying open.
 - A newly paired phone now asks once whether it may use your bots, answered with Allow or Don't allow, instead of a switch with a separate Save.
 - Cua Driver for computer use now updates along with Mousse, by itself, between agents' turns. Settings shows its version, and a failed update says why, with Retry.
-- A device's Routes card now shows two short lists, one for how this computer reaches it and one for how it may connect here, and you add or remove a route from a menu instead of flipping switches.
 - Group bots whose device was removed or unlinked now appear as Inactive and cannot be mentioned or added to channels.
 - Dragging the side panel or the sidebar wider or narrower is smoother in chats with long replies.
 - A bot holds its updates while you type and sends them after your message, and what it sent while you were away shows in one "While you were away" view.

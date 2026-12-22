@@ -10,7 +10,10 @@ import { newEnrollment } from './computerProof'
 import { DEVICE_WAYS, grantWays, type DeviceWay, type GrantWay, type NetEngineEndedWhy } from '../../shared/netEngine/local'
 
 /** Account reservations survive startup until the helper verifies the same membership again. */
-export const computerReservation = (binding: string): string => `account:computer:${binding}`
+/** What stays of an automatic computer between two of its pairings: by its identity, or by its binding in an earlier build. */
+export const computerReservation = (of: string): string => `account:computer:${of}`
+/** The key the level picked for the phone `identity`, or its block, is kept under until its row exists. */
+export const accountReservation = (identity: string): string => `account:${identity}`
 
 /**
  * Where a pairing is in its life. Only the serving states may call, be served or be read from disk. The `ssh_*`
@@ -93,8 +96,13 @@ export interface EnginePeerRow {
   /** The grant the other computer holds here (its `owner` role on this profile). */
   grant: string
   name: string
-  /** A portal-only device, with its one-time bot access choice pending or saved. */
-  phoneBots?: 'pending' | 'saved'
+  /** A phone: it only uses this computer. Its account or its own hello says so; absent, a computer. */
+  deviceKind?: 'phone'
+  /**
+   * The owner picked this phone's bots here (`bots.forDevice.set`), so they know it for a phone, whatever it says of
+   * itself, and its bot level is theirs: letting it in again keeps it. Blocking it takes this away.
+   */
+  botsPicked?: true
   state: EnginePeerState
   receipt?: string
   pairedAt: number
@@ -241,8 +249,8 @@ export interface EngineWayOff {
 export type EngineWaysOff = Partial<Record<DeviceWay, EngineWayOff>>
 
 /** The one direction a pairing has, if only one: a computer added over SSH and a phone never have both. */
-export function directionOf(row: Pick<EnginePeerRow, 'phoneBots' | 'source' | 'ssh' | 'ways'>): EngineWays | undefined {
-  if (row.phoneBots) return 'in'
+export function directionOf(row: Pick<EnginePeerRow, 'deviceKind' | 'source' | 'ssh' | 'ways'>): EngineWays | undefined {
+  if (row.deviceKind) return 'in'
   if (row.source === 'ssh') return row.ssh?.routeId ? 'out' : 'in'
   return row.ways
 }
@@ -294,7 +302,8 @@ export type EnginePeerChange = Partial<
   forgetting?: true | null
   accountGrant?: string | null
   waysOff?: EngineWaysOff | null
-  phoneBots?: EnginePeerRow['phoneBots']
+  deviceKind?: EnginePeerRow['deviceKind']
+  botsPicked?: true | null
   proofRefused?: ProofRefused | null
   ended?: EngineEnded | null
   telling?: number | null
@@ -333,7 +342,8 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   forgetting: 'forgetting',
   accountGrant: 'account_grant',
   waysOff: 'ways_off',
-  phoneBots: 'phone_bots',
+  deviceKind: 'device_kind',
+  botsPicked: 'bots_picked',
   proofRefused: 'proof_refused',
   ended: 'ended',
   telling: 'telling',
@@ -354,7 +364,8 @@ function columnValue(key: keyof EnginePeerChange, value: unknown): string | null
 
 /** Columns a table from an earlier slice may lack, added when the store opens. */
 const ADDED_COLUMNS = [
-  'phone_bots',
+  'device_kind',
+  'bots_picked',
   'computer_binding',
   'device_key',
   'invitation',
@@ -461,12 +472,22 @@ export class DeviceRegistry {
     return row ? DeviceRegistry.deviceKey(row) : node
   }
 
-  activeNode(key: string, skip?: (node: NodeId) => boolean): NodeId | undefined {
+  /** Whether this profile keeps a pairing `node`, serving or not and with networking off too; a removed one's tombstone is none. */
+  static keeps(db: NetDatabase, node: NodeId): boolean {
+    return !!db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_engine_peers'").get() &&
+      !!db.database.prepare("SELECT 1 FROM net_engine_peers WHERE local_id=? AND state<>'removed'").get(node)
+  }
+
+  /** Every serving pairing with a device, the newest first. */
+  pairings(key: string): NodeId[] {
     const rows = this.db.database
       .prepare(`SELECT local_id FROM net_engine_peers WHERE device_key=? AND state NOT IN (${NOT_SERVING}) ORDER BY paired_at DESC`)
       .all(key) as Array<{ local_id: NodeId }>
-    return rows.find((row) => !skip?.(row.local_id))?.local_id
+    return rows.map((row) => row.local_id)
   }
+
+  /** Called once a policy kept for a device moved to another id (`prune`). */
+  policyMoved?: () => void
 
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
@@ -483,6 +504,11 @@ export class DeviceRegistry {
       for (const column of ADDED_COLUMNS)
         if (!columns.has(column))
           db.database.exec(`ALTER TABLE net_engine_peers ADD COLUMN ${column} TEXT`)
+      // One column said both that a row is a phone and whether the owner had answered about its bots.
+      if (columns.has('phone_bots')) {
+        db.database.exec("UPDATE net_engine_peers SET device_kind='phone',bots_picked=CASE phone_bots WHEN 'saved' THEN 'true' END WHERE phone_bots IN ('pending','saved')")
+        db.database.exec('ALTER TABLE net_engine_peers DROP COLUMN phone_bots')
+      }
       if (!columns.has('device_key')) {
         const write = db.database.prepare('UPDATE net_engine_peers SET device_key=? WHERE local_id=?')
         for (const row of db.database.prepare('SELECT endpoint,local_id FROM net_engine_peers').all()) {
@@ -544,7 +570,8 @@ export class DeviceRegistry {
           ...saved,
           localId: back.localId,
           ...(held && held !== saved.grant ? { revoking: held } : {}),
-          ...(back.phoneBots ? { phoneBots: back.phoneBots } : {})
+          ...(back.deviceKind ? { deviceKind: back.deviceKind } : {}),
+          ...(back.botsPicked ? { botsPicked: true as const } : {})
         }
         this.db.database.prepare('DELETE FROM net_engine_peers WHERE local_id=?').run(back.localId)
       }
@@ -589,7 +616,8 @@ export class DeviceRegistry {
       if (back) {
         // Until it is paired, what ended it stays: a join that ends without pairing gives the row back as it was.
         const change: EnginePeerChange = {
-          ...(back.phoneBots ? { phoneBots: back.phoneBots } : {}),
+          ...(back.deviceKind ? { deviceKind: back.deviceKind } : {}),
+          ...(back.botsPicked ? { botsPicked: true as const } : {}),
           ...(isPairedState(saved.state) ? {} : { ended: back.ended, ...(back.keptOut ? { keptOut: back.keptOut } : {}) })
         }
         // A pairing made now proves its computer itself, which may have started over as a new one.
@@ -680,7 +708,7 @@ export class DeviceRegistry {
       return matches.length === 1 ? matches[0] : undefined
     }
     if (requested) return rows.find(row => row.localId === requested)
-    return rows.find(row => row.state === 'connected' && !row.phoneBots && row.ways !== 'in' &&
+    return rows.find(row => row.state === 'connected' && !row.deviceKind && row.ways !== 'in' &&
       this.computerColumn(row.localId)) ?? rows[0]
   }
 
@@ -784,8 +812,8 @@ export class DeviceRegistry {
       const previous = older ? this.get(older) : undefined
       if (options.journal) this.db.database.prepare('DELETE FROM net_engine_pending_joins WHERE invitation=?').run(options.journal)
       saved = this.add(row, options.reservedFor)
-      if (previous && DeviceRegistry.deviceKey(previous) === DeviceRegistry.deviceKey(saved) && previous.phoneBots) {
-        saved = this.update(saved.localId, { phoneBots: previous.phoneBots })!
+      if (previous && DeviceRegistry.deviceKey(previous) === DeviceRegistry.deviceKey(saved) && previous.deviceKind) {
+        saved = this.update(saved.localId, { deviceKind: previous.deviceKind, ...(previous.botsPicked ? { botsPicked: true as const } : {}) })!
         const policy = this.db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'").get()
         if (policy) {
           this.db.database.prepare(
@@ -904,6 +932,18 @@ export class DeviceRegistry {
   clearPendingAccess(): void {
     if (!this.db.database.prepare('SELECT 1 FROM net_engine_pending_access LIMIT 1').get()) return
     this.db.transaction(() => this.dropPendingAccess((key) => !key.startsWith('account:')))
+  }
+
+  /** What is kept of the device of `localId` for its next automatic pairing (a block, bots Off) goes. */
+  dropKeptAccess(localId: NodeId): void {
+    const row = this.get(localId)
+    if (!row) return
+    const keys = new Set([computerReservation(row.endpoint)])
+    for (const other of this.all())
+      if (other.endpoint === row.endpoint)
+        for (const binding of [other.computerBinding, other.accountGrant, other.keptOut]) if (binding) keys.add(computerReservation(binding))
+    if (![...keys].some((key) => this.reserved(key))) return
+    this.db.transaction(() => this.dropPendingAccess((key) => keys.has(key)))
   }
 
   dropAccountReservation(key: string): void {
@@ -1160,14 +1200,22 @@ export class DeviceRegistry {
   prune(localId: NodeId): void {
     this.db.transaction(() => {
       this.db.charge(16)
-      // Opt-out and loss of a grant retire the link, not the owner's Block. Move only a blocked policy to
-      // a fresh id in this transaction. The next grant resets all access fields but leaves the denial in place.
-      const row = this.get(localId)
-      const binding = row?.computerBinding ?? row?.accountGrant
-      if (binding && this.db.database.prepare('SELECT 1 FROM net_node_policy WHERE node=? AND blocked=1').get(localId)) {
-        const pending = this.pendingAccess(computerReservation(binding))
-        this.db.charge(1)
+      // Opt-out, a changed binding, signing out and loss of a grant retire the link, not the owner's Block, nor a
+      // computer's bots Off. Move only such a policy to a fresh id in this transaction, kept for the device itself: back
+      // through the account it is still blocked, with the settings it had. A computer at bots Off alone starts over in
+      // every other field. A pairing a newer one took the place of keeps nothing: that one has what it is to have.
+      const pruned = this.get(localId)
+      const row = pruned?.state === 'replaced' ? undefined : pruned
+      // A computer's, or a hand-made pairing's the account's grant stands in for; else an account phone's.
+      const computer = !!row && !!(row.computerBinding || row.accountGrant)
+      const key = !row ? undefined : computer ? computerReservation(row.endpoint) : row.source === 'account' ? accountReservation(row.endpoint) : undefined
+      const kept = key && this.db.database.prepare('SELECT blocked,bots FROM net_node_policy WHERE node=?').get(localId)
+      if (key && kept && (Number(kept.blocked) === 1 || (computer && kept.bots === 'off'))) {
+        const pending = this.pendingAccess(key)
+        this.db.charge(2)
+        this.db.database.prepare('DELETE FROM net_node_policy WHERE node=?').run(pending)
         this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
+        this.db.afterCommit(() => this.policyMoved?.())
       }
       this.dropRows(localId)
       this.db.database
@@ -1379,7 +1427,8 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     fingerprint: String(row.fingerprint),
     grant: String(row.grant),
     name: String(row.name),
-    ...(row.phone_bots === 'pending' || row.phone_bots === 'saved' ? { phoneBots: row.phone_bots } : {}),
+    ...(row.device_kind === 'phone' ? { deviceKind: 'phone' as const } : {}),
+    ...(row.bots_picked === 'true' ? { botsPicked: true as const } : {}),
     state: row.state as EnginePeerState,
     ...(receipt === undefined ? {} : { receipt }),
     pairedAt: Number(row.paired_at),

@@ -199,7 +199,7 @@ export class EngineAccess {
 
   /** The other computer opened its exchange here (its caller was checked). */
   opened(node: NodeId, connection: EngineConnection, channel: Channel): void {
-    if (this.stopped || this.port.peers.serving(node)?.phoneBots) return channel.end()
+    if (this.stopped || this.port.peers.serving(node)?.deviceKind) return channel.end()
     const link: AccessLink = { channel, connection, unheard: 0 }
     this.hosts.get(node)?.channel.end()
     this.hosts.set(node, link)
@@ -355,7 +355,7 @@ export class EngineAccess {
   /** It asks to use this computer: the Allow prompt, for this connection's peer only. */
   private requested(node: NodeId, id: string): void {
     const row = this.port.peers.serving(node)
-    if (!row || row.phoneBots || row.state !== 'connected' || row.source || row.revoking || !this.able()) return
+    if (!row || row.deviceKind || row.state !== 'connected' || row.source || row.revoking || !this.able()) return
     // It may use this computer already: it is told so, and nothing is asked.
     if (row.ways !== 'out') {
       const link = this.link(node)
@@ -438,7 +438,7 @@ export class EngineAccess {
   private stated(node: NodeId, state: AccessState, channel?: Channel): void {
     const row = this.port.peers.serving(node)
     const ended = sameState(state, ENDED)
-    if (!row || row.phoneBots || (row.source === 'account' && !(ended && row.computerBinding))) return
+    if (!row || row.deviceKind || (row.source === 'account' && !(ended && row.computerBinding))) return
     if (!this.takes(row, state)) {
       // A removal is of a pairing that was made, never of the one being made now.
       if (ended) return
@@ -512,7 +512,7 @@ export class EngineAccess {
     const row = this.port.peers.serving(node)
     return (
       !!row &&
-      !row.phoneBots &&
+      !row.deviceKind &&
       row.ways === 'in' &&
       row.state === 'connected' &&
       !row.source &&
@@ -534,7 +534,7 @@ export class EngineAccess {
 
   /** What a pairing's row offers for its missing direction, if anything. */
   other(row: EnginePeerRow): NetEngineOtherWay | undefined {
-    if (this.stopped || row.phoneBots || row.source || row.revoking || row.forgetting || row.state !== 'connected' || !row.ways)
+    if (this.stopped || row.deviceKind || row.source || row.revoking || row.forgetting || row.state !== 'connected' || !row.ways)
       return undefined
     if (!this.able()) return undefined
     const node = row.localId

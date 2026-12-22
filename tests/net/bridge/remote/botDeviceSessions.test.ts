@@ -1,9 +1,7 @@
 /**
  * Which devices reach a bot, over real sessions: an owner computer with its real profile services and Bridge, and two
  * phones that joined it. What crosses the wire is checked here: an earlier build's "every device" reaches no phone
- * until the one-time snapshot, which gives it the devices linked then (none on a computer with no networking set up); a
- * phone that joins later with bot access on is put on every bot once, and a bot turned off for it later stays off until
- * its bot access goes Off and on again; a bot left out of a phone's list is not there for that phone, a phone whose
+ * until the one-time snapshot, which gives it the devices linked then (none on a computer with no networking set up); a bot left out of a phone's list is not there for that phone, a phone whose
  * switch is off reaches no bot, and each phone's lists stream is its own.
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'

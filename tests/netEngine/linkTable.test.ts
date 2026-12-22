@@ -60,6 +60,9 @@ describe('every way a link is made and ends', () => {
   function account(...both: [Computer, Computer]): void {
     for (const [host, caller] of [both, [both[1], both[0]] as const]) {
       const grant = (grants += 1)
+      // The helper keeps one grant for a device: the account's takes the place of its own, whose connections close.
+      const own = fabric.network.grantsAt(host.endpoint).find((held) => held.caller === caller.endpoint)
+      if (own) fabric.network.revokeOnly(host.endpoint, own.grant)
       fabric.network.accountGrants.add(String(grant))
       fabric.network.computerBindings.set(String(grant), Buffer.from(caller.name).toString('hex').padEnd(64, 'a').slice(0, 64))
       fabric.network.grant(host.endpoint, caller.endpoint, grant, 'work')
@@ -72,7 +75,7 @@ describe('every way a link is made and ends', () => {
     if (devices.length + (ended?.length ?? 0) > 1) return `${devices.length} devices and ${ended?.length ?? 0} ended`
     return devices.length ? 'device' : (ended?.[0]?.why ?? 'nothing')
   }
-  const policy = (on: Computer, node: NodeId) => on.mms.net.runtime().policy.get(node)
+  const policy = (on: Computer, node: NodeId) => on.mms.net.runtime().policy.saved(node)
 
   for (const { name, made, ended, blocked, reachable } of CASES) it.concurrent(name, async () => {
     const id = `${made.slice(3, 9)}-${ended}-${blocked}-${reachable}`.replace(/ /g, '')
@@ -124,6 +127,18 @@ describe('every way a link is made and ends', () => {
         await fabric.connect(on, rowFor(on, to)!.localId)
       }
     })
+    // The account lets both in again on its own list: still that one entry, and no block of before comes back with it.
+    if (made !== 'by hand') {
+      account(here!, there!)
+      await eventually(async () => {
+        for (const [on, to] of [[here!, there!], [there!, here!]] as const) {
+          expect(listed(on)).toBe('device')
+          expect(rowFor(on, to)?.accountGrant).toBeTruthy()
+          expect(policy(on, rowFor(on, to)!.localId).blocked).toBe(false)
+          await fabric.connect(on, rowFor(on, to)!.localId)
+        }
+      })
+    }
     const again = rowFor(here!, there!)!.localId
     expect(again === node).toBe(want.access === 'kept')
     expect(policy(here!, again).terminal).toBe(want.access === 'kept')

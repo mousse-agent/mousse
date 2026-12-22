@@ -25,7 +25,6 @@ import { KEYS } from '../../shared/bridge/refDeclarations'
 const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.invite.cancel': ['invitation'],
   'netEngine.approve': ['request'],
-  'netEngine.phoneBots.set': ['node'],
   'netEngine.join': ['ticket'],
   'netEngine.join.code': ['invitation', 'code'],
   'netEngine.plus.code': ['code'],
@@ -123,7 +122,7 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     if (typeof fields[field] !== 'string' || !fields[field])
       throw new DomainRpcError('bad_request', `${method} needs ${field}`)
   if (
-    (method === 'netEngine.approve' || method === 'netEngine.removeEverywhere.answer' || method === 'netEngine.phoneBots.set') &&
+    (method === 'netEngine.approve' || method === 'netEngine.removeEverywhere.answer') &&
     typeof fields.yes !== 'boolean'
   )
     throw new DomainRpcError('bad_request', `${method} needs yes`)
@@ -303,9 +302,6 @@ export function registerNetEngineMethods(
             case 'netEngine.approve':
               await engine.tellName()
               await engine.pairing().approve(p.request, p.yes, p.access)
-              return engine.status()
-            case 'netEngine.phoneBots.set':
-              engine.setPhoneBots(p.node, p.yes)
               return engine.status()
             case 'netEngine.join': {
               const row = await engine.join(

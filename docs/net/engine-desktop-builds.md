@@ -121,7 +121,7 @@ v1.4.1 refuses to start with the kill switch set.
 
 ## Native phones
 
-Pair a phone through **Settings → Devices → Let a device in**. The phone sends
+Pair a phone through **Settings → Devices → Add a device**. The phone sends
 `deviceKind: "phone"` in its `mousse.hello` request after the host allows the
 pairing. This is an optional app-session field. Missing or unfamiliar values
 keep the existing computer behavior. Phones use the host's services over

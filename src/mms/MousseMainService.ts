@@ -277,7 +277,7 @@ export class MousseMainService extends MmsProfileServices {
       async profileId => (await profile(profileId)).net,
       async profileId => {
         const services = await profile(profileId)
-        return { peers: services.peers, nicknames: services.deviceNicknames, engine: { isEngine: (node) => services.netEngine.isEngine(node), setPolicy: (node, change) => services.netEngine.setPolicy(node, change), updateThere: (params) => services.netEngine.updateThere(params) } }
+        return { peers: services.peers, nicknames: services.deviceNicknames, engine: { isEngine: (node) => services.netEngine.isEngine(node), setPolicy: (node, change) => services.netEngine.setPolicy(node, change), updateThere: (params) => services.netEngine.updateThere(params), accessThere: (node) => services.netEngine.accessThere(node) } }
       }
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)
@@ -341,14 +341,20 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       const engine = services.personalBots
       if (!engine) return null
+      const shared = {
+        devices: async (prefer?: string) => services.botReach?.devices(prefer),
+        changed: (botId: string) => engine.reachChanged(botId)
+      }
       return {
-        assertBot: (botId) => {
-          if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
+        bot: {
+          ...shared,
+          assertBot: (botId) => {
+            if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
+          },
+          store: services.botDeviceAccess,
+          offers: services.botOfferAccess
         },
-        store: services.botDeviceAccess,
-        offers: services.botOfferAccess,
-        devices: async () => services.botReach?.devices(),
-        changed: (botId) => engine.reachChanged(botId)
+        device: { ...shared, bots: () => engine.service.list().bots, access: services.botDeviceAccess, reach: () => services.botReach }
       }
     })
     // Settings → Computer use: whether Cua Driver is here, and its installer.

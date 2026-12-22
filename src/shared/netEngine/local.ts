@@ -12,7 +12,6 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.invite',
   'netEngine.invite.cancel',
   'netEngine.approve',
-  'netEngine.phoneBots.set',
   'netEngine.join',
   'netEngine.join.code',
   'netEngine.retry',
@@ -328,7 +327,6 @@ export interface NetEngineDevice {
   fromAccount?: true
   /** A two-way link authorized by the current Mousse ID account. */
   automaticComputer?: true
-  phoneBotsPending?: true
   phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
   node: string
@@ -1018,7 +1016,7 @@ export interface NetEngineStatus {
   paused?: string
   /** This endpoint's id, once its helper said hello. */
   identity?: string
-  /** This computer as Let a device in shows it: its name and short device id, for a person to compare. */
+  /** This computer as Add a device shows it: its name and short device id, for a person to compare. */
   me?: { name: string; device: string }
   devices: NetEngineDevice[]
   /**

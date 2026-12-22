@@ -23,11 +23,12 @@ import { grantName } from './access'
 import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
-import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
+import { MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
 import { approvedHints, loopbackClass, offersRelay, ownerRoutes, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
 import type { EngineConnection } from './session/transport'
 import {
+  accountReservation,
   computerReservation,
   directionOf,
   isPairedState,
@@ -92,7 +93,8 @@ export interface PairingPort {
   /** Lifts the owner's block of `node`: its owner pairs with it again. */
   unblock?(node: NodeId): void
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
-  applyAccess?(node: NodeId, access: AccessPresetFields): void
+  /** `returning`: an automatic computer paired here before, which stays blocked with its settings, or at bots Off, if it was. */
+  applyAccess?(node: NodeId, access: AccessPresetFields, returning?: boolean): void
   /** Whether the pairing `row` is this computer's Mousse ID account's (the helper never removes its grant here). */
   fromAccount?(row: EnginePeerRow): boolean
   /** Grants were reconciled and committed: which rows are on the account (`source: 'account'`) may have changed. */
@@ -119,8 +121,9 @@ export interface PairingPort {
    * leaves an open one's grant to its row and removes a removed one's.
    */
   sshRequest?(receipt: string): 'open' | 'done' | 'removed' | undefined
+  /** The owner removed this pairing (Remove alone, never a pairing that ends or is replaced on its own). */
+  ownerRemoved?(row: EnginePeerRow): void
   /** A removal finished (its grants gone, its peer forgotten): the SSH requests of that peer read `removed`. */
-  resetPolicy?(row: EnginePeerRow): void
   removed?(row: EnginePeerRow): Promise<void>
   /** Runs a removal's steps under the lock its SSH prepares take for `endpoint` (§3.6); unset runs them as they are. */
   exclusive?<T>(endpoint: string, work: () => Promise<T>): Promise<T>
@@ -1987,15 +1990,15 @@ export class EnginePairing {
     if (peers.holdsGrant(grant, identity, account)) {
       const current = peers.byEndpoint(identity)
       if (account && current?.grant === grant && !current.source) {
-        peers.update(current.localId, { source: 'account', ...(projection?.phone && !current.phoneBots ? { phoneBots: 'pending' as const } : {}) })
+        peers.update(current.localId, { source: 'account', ...(projection?.phone && !current.deviceKind ? { deviceKind: 'phone' as const } : {}) })
         this.port.changed()
       }
       return
     }
-    const reservedFor = binding ? computerReservation(binding) :
+    const reservedFor = binding ? (peers.reserved(computerReservation(binding)) ? computerReservation(binding) : computerReservation(identity)) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
     const access = binding
-      ? { ...accessPreset('work').fields, bots: 'off' as const }
+      ? { ...accessPreset('work').fields }
       : projection && { ...accessPreset(presetOfRole(projection.role)).fields }
     let older: EnginePeerRow | undefined
     // An older pairing with that device (another receipt, already let in): this ceremony replaces it (`replace`). The
@@ -2022,7 +2025,7 @@ export class EnginePairing {
           ? {
               grant,
               ...(account && !existing.source ? { source: 'account' as const } : {}),
-              ...(projection?.phone && !existing.phoneBots ? { phoneBots: 'pending' as const } : {}),
+              ...(projection?.phone && !existing.deviceKind ? { deviceKind: 'phone' as const } : {}),
               // A computer this one only used now uses this one too.
               ...(existing.ways === 'out' ? { ways: null } : {})
             }
@@ -2043,7 +2046,7 @@ export class EnginePairing {
     if (access && reservedFor && (binding || !(held && this.port.levelSaved?.(held)))) {
       if (!this.port.applyAccess) return
       try {
-        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access)
+        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access, !!held && !!binding)
       } catch {
         return
       }
@@ -2070,7 +2073,8 @@ export class EnginePairing {
       },
       reservedFor ? { reservedFor } : {}
     )
-    if (projection?.phone && !row.phoneBots) peers.update(row.localId, { phoneBots: 'pending' })
+    if (projection?.phone && !row.deviceKind) peers.update(row.localId, { deviceKind: 'phone' })
+    if (!account) this.port.unblock?.(row.localId)
     this.helper().claim(identity)
     if (older) {
       this.retired(older, grant)
@@ -2188,8 +2192,8 @@ export class EnginePairing {
       // Still signed in here, and the account lists that computer no more: it signed out there.
       else if (removedAccount && !unlinked && row.computerBinding) this.endedByOther(row.localId, 'signed_out_there')
       else if (removedAccount || rebound) {
+        // Its bots stay as they were picked: they are the device's, not this row's, and it may be back at once.
         this.port.teardown(row.localId)
-        this.port.resetPolicy?.(row)
         this.port.peers.prune(row.localId)
         this.port.changed()
       }
@@ -2260,16 +2264,16 @@ export class EnginePairing {
   private adopted(identity: string, grant: string, binding: string, listed: Array<Record<string, unknown>>): boolean {
     const { peers } = this.port
     const row = peers.byEndpoint(identity)
-    if (!row || row.computerBinding || row.phoneBots || row.source === 'account' || (!row.grant && !row.regrant)) return false
+    if (!row || row.computerBinding || row.deviceKind || row.source === 'account' || (!row.grant && !row.regrant)) return false
     if (row.grant === grant && row.accountGrant === binding) return true
     if (row.state !== 'connected' && row.state !== 'awaiting_pairback' && row.state !== 'ssh_granted') return false
     if (row.grant !== grant && listed.some((item) => String(item.grant) === row.grant)) return false
     // A block kept for the account's own row of that computer is a block of this one.
-    const reservation = computerReservation(binding)
-    const reserved = peers.reserved(reservation)
+    const reservation = [computerReservation(identity), computerReservation(binding)].find((of) => peers.reserved(of))
+    const reserved = reservation && peers.reserved(reservation)
     if (reserved) this.port.mergeAccess?.([row.localId], row.localId, [reserved])
     if (row.grant !== grant) this.port.endServing?.(row.localId)
-    peers.updateReleasing(row.localId, { grant, accountGrant: binding, regrant: null }, reserved ? reservation : undefined)
+    peers.updateReleasing(row.localId, { grant, accountGrant: binding, regrant: null }, reservation)
     this.helper().claim(identity)
     void this.port.followRole?.(row.localId)
     this.port.changed()
@@ -2299,7 +2303,7 @@ export class EnginePairing {
     const row = peers.serving(caller.node)
     if (!row) throw new NetError('forbidden')
     if (row.computerBinding) throw new NetError('bad_request', 'Mousse ID manages both directions.')
-    if (row.phoneBots) throw new NetError('bad_request', 'A phone can only use this computer.')
+    if (row.deviceKind) throw new NetError('bad_request', 'A phone can only use this computer.')
     // A row only let in has no client of its own: the pairback is the other computer letting this one in too.
     if (row.state === 'connected' && row.ways !== 'in' && this.port.sessions.online(row.localId)) return
     this.at('pairback')
@@ -2388,8 +2392,8 @@ export class EnginePairing {
   /** The session features the other computer's app said in its last `hello` here (as a caller). */
   heard(node: NodeId, features: readonly string[], deviceKind?: 'phone'): void {
     const row = this.port.peers.serving(node)
-    if (deviceKind === 'phone' && row && !row.computerBinding && !row.phoneBots)
-      this.port.peers.update(node, { phoneBots: 'pending' })
+    if (deviceKind === 'phone' && row && !row.computerBinding && !row.deviceKind)
+      this.port.peers.update(node, { deviceKind: 'phone' })
     this.clearOld(node)
     this.callerFeatures.set(node, [...features])
     this.port.changed()
@@ -2557,7 +2561,7 @@ export class EnginePairing {
         keep.localId,
         {
           grant: (holder ?? letIn[0])?.grant ?? '',
-          ...(keep.phoneBots ? {} : { ways: keep.source === 'ssh' && !plain ? null : ways }),
+          ...(keep.deviceKind ? {} : { ways: keep.source === 'ssh' && !plain ? null : ways }),
           ...(plain ? { source: null } : {}),
           ...(keep.source !== 'ssh' || plain || rows.some((row) => row.source !== 'ssh') ? { state: 'connected' as const } : {}),
           ...(binding ? { accountGrant: binding } : {}),
@@ -2870,7 +2874,7 @@ export class EnginePairing {
     if (row.state === 'removed') return
     // The other side ended it: only what was kept for the next pairing with that device is left.
     if (row.state === 'ended') {
-      this.port.resetPolicy?.(row)
+      this.port.ownerRemoved?.(row)
       peers.prune(node)
       this.port.changed()
       return
@@ -2878,7 +2882,11 @@ export class EnginePairing {
     // Made with this computer's old key: the new key's helper holds nothing of it (a grant or peer of the same
     // computer it holds now is a new pairing's), so only the rows made with the old key go here.
     if (row.state === 'key_replaced') {
-      for (const old of peers.rowsOfDevice(row)) if (old.state === 'key_replaced') peers.prune(old.localId)
+      for (const old of peers.rowsOfDevice(row)) {
+        if (old.state !== 'key_replaced') continue
+        this.port.ownerRemoved?.(old)
+        peers.prune(old.localId)
+      }
       this.port.changed()
       return
     }
@@ -3328,7 +3336,7 @@ export class EnginePairing {
     // Read again: a Remove here since then keeps nothing of it.
     if (peers.get(row.localId)?.ended) peers.endRow(row.localId)
     else {
-      this.port.resetPolicy?.(row)
+      this.port.ownerRemoved?.(row)
       peers.prune(row.localId)
     }
     this.port.changed()

@@ -33,9 +33,10 @@ export const DEFAULT_LEVEL: EngineLevel = Object.freeze({
   agentReach: DEFAULT_AGENT_REACH
 })
 
-/** `owner` only for exactly Full control, not blocked; `view` when it may not work on threads, else `work`. */
+/** `view` while blocked, whatever its settings; `owner` only for exactly Full control; `view` when it may not work on threads, else `work`. */
 export function roleForLevel(level: EngineLevel): EngineGrantRole {
-  if (!level.blocked && accessPresetOf(level) === 'full') return OWNER_ROLE
+  if (level.blocked) return 'view'
+  if (accessPresetOf(level) === 'full') return OWNER_ROLE
   return level.work ? 'work' : 'view'
 }
 
@@ -63,7 +64,7 @@ export interface EngineRolesPort {
  * Keeps each grant's role following its device's level (rows added over SSH too). The level is the truth for every
  * right here; the role is never wider than it. A change of level is ordered so a stop between its two writes can
  * only leave the role narrower: a narrowing stops serving the device (§8.3) and moves the role before the level is
- * saved; any other change saves the level first. What is left over (a role an older build made, a write that
+ * saved; a block, and any other change, saves the level first. What is left over (a role an older build made, a write that
  * failed) is moved by `followAll` straight after each helper's hello. A role not applied (no helper, a helper
  * without roles, an edit that failed) is never reported as applied: the row shows it (`pending`) and it is tried
  * again every `roleRetryMs`. One change at a time per device, each reading the level when it runs.
@@ -97,7 +98,8 @@ export class EngineRoles {
   /**
    * A change of `node`'s level to `next`, which `save` writes. A narrowing of the role stops serving the device and
    * moves the role first, then saves the level (whether or not the role moved: a narrower level is always safe);
-   * anything else saves the level first, then moves the role. True once the role follows the saved level.
+   * anything else saves the level first, then moves the role. True once the role follows the saved level. A block is
+   * saved before the helper is asked anything: it refuses every call from then on, whatever the helper does.
    *
    * `check`, for a change another computer asked for (`DevicesHost`), runs when this change's turn comes and again at
    * the save itself, after every wait for the helper: throwing refuses the change there, before anything of it is
@@ -125,14 +127,15 @@ export class EngineRoles {
         guarded()
         return true
       }
+      if (next.blocked) guarded()
       const narrowing = await this.narrowing(node, roleForLevel(next))
       if (narrowing && afterReply) {
-        guarded()
+        if (!next.blocked) guarded()
         setTimeout(() => void this.follow(node), 0)
         return false
       }
-      if (!narrowing) {
-        guarded()
+      if (!narrowing || next.blocked) {
+        if (!next.blocked) guarded()
         return this.apply(node)
       }
       const moved = await this.move(node, narrowing.grant, roleForLevel(next))
