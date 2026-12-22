@@ -279,6 +279,32 @@ describe('Files panel without an open file', () => {
     expect(disk).toBe('the agent’s')
   })
 
+  it('never saves a discarded edit, though a save of it was on its way and failed', async () => {
+    const threadId = 'discarded-edit'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
+    const saved: string[] = []
+    let answer: ((error: Error) => void) | undefined, hold = false
+    window.mousse.fs.readFile = async () => text('opened')
+    window.mousse.fs.saveFile = (_path, content) => {
+      saved.push(content)
+      if (hold) return new Promise((_done, fail) => { answer = fail })
+      return Promise.reject(new Error('The other computer is offline'))
+    }
+    await mountFiles()
+    await act(async () => tree().click())
+    await editText('one')
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('unsaved') })
+    hold = true
+    await editText('two')
+    for (let i = 0; i < 40 && !answer; i++) await act(async () => { await new Promise((done) => setTimeout(done, 50)) })
+    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Discard edit')!.click())
+    await act(async () => answer!(new Error('The other computer is offline')))
+    expect(editor()?.value).toBe('opened')
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('reloaded') })
+    expect(saved).toEqual(['one', 'two'])
+  })
+
   it('offers to give up the edit when the thread moved to another folder', async () => {
     const threadId = 'moved-with-an-edit'
     threadFolders[threadId] = '/repo'

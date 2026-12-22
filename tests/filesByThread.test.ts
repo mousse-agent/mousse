@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { folderAccess } from '../src/mms/files/folderAccess'
@@ -53,7 +53,7 @@ describe('files and Git reads by thread, through the daemon', () => {
       const t = await threadWorktree(project().id)
       const params = { threadId: t.threadId, path: 'value.txt' }
       const { content, folder, revision } = await window.request<Opened>('files.read', params)
-      const save = (text: string, as = revision) => window.request<{ revision: string }>('files.save', { ...params, folder, revision: as, content: text })
+      const save = (text: string, as = revision, path = params.path) => window.request<{ revision: string }>('files.save', { ...params, path, folder, revision: as, content: text })
       return { t, file: join(t.path, 'value.txt'), content, save }
     }
 
@@ -66,11 +66,12 @@ describe('files and Git reads by thread, through the daemon', () => {
       expect(readFileSync(o.file, 'utf8')).toBe('')
     })
 
-    it('takes one of two saves sent together for the same revision', async () => {
+    it.each(['value.txt', 'linked/value.txt'])('takes one of two saves sent together for the same revision (the other as %s)', async (path) => {
       const o = await opened()
-      const answers = await Promise.allSettled([o.save('one\n'), o.save('two\n')])
-      expect(answers.map((answer) => answer.status)).toEqual(['fulfilled', 'rejected'])
-      expect(readFileSync(o.file, 'utf8')).toBe('one\n')
+      symlinkSync(o.t.path, join(o.t.path, 'linked'), 'junction')
+      const answers = await Promise.allSettled([o.save('one\n'), o.save('two\n', undefined, path)])
+      expect(answers.map((answer) => answer.status).sort()).toEqual(['fulfilled', 'rejected'])
+      expect(readFileSync(o.file, 'utf8')).toBe(answers[0].status === 'fulfilled' ? 'one\n' : 'two\n')
     })
 
     it('writes nothing over a file that changed or went away since it was opened', async () => {

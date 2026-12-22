@@ -155,10 +155,12 @@ export class FileService {
    */
   async saveFile(root: string, filePath: string, content: string, revision: string, guard: PathGuard = lexicalGuard): Promise<{ revision: string; lineEdits: number }> {
     const { absolute } = guard.resolve(root, filePath, 'write')
-    const saved = (saves.get(absolute) ?? Promise.resolve()).then(() => this.saveNow(absolute, content, revision, guard))
+    // One file reached by two paths (a linked folder) is one turn.
+    const file = await nativeRealpath(absolute).catch(() => absolute)
+    const saved = (saves.get(file) ?? Promise.resolve()).then(() => this.saveNow(absolute, content, revision, guard))
     const settled = saved.then(() => undefined, () => undefined)
-    saves.set(absolute, settled)
-    void settled.then(() => { if (saves.get(absolute) === settled) saves.delete(absolute) })
+    saves.set(file, settled)
+    void settled.then(() => { if (saves.get(file) === settled) saves.delete(file) })
     return saved
   }
 

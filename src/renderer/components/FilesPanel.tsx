@@ -1150,7 +1150,9 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
             <button className="btn btn-sm" type="button" onClick={() => void flushPath(selectedKey)}>Retry save</button>
             <button className="btn btn-sm" type="button" onClick={() => {
               saveBlockers.current.delete(selectedKey)
-              queues.current.get(selectedKey)?.cancel()
+              // A save already on its way would queue the edit again when it fails.
+              queues.current.get(selectedKey)?.dispose()
+              queues.current.delete(selectedKey)
               patchFile(selectedKey, { content: selected.savedContent, saveState: 'saved', error: null })
             }}>Discard edit</button>
           </div>}
