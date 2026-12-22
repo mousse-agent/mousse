@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DriverRuntime } from '../../src/mms/harness/driver'
 import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { instanceEnv } from '../../src/mms/harness/env'
@@ -21,6 +21,8 @@ let fake: FakeOpencode
 let runtime: DriverRuntime
 /** Servers up now. */
 let up: number
+/** Asked at each server's start: what it waits for. */
+let hold: (() => Promise<void> | undefined) | undefined
 /** Holds a server's start until it resolves. */
 let starting: Promise<void> | undefined
 const signIn = (n: number, expires = Date.now() + 3_600_000) => ({ type: 'oauth', methodID: 'm', access: `access-${n}`, refresh: `refresh-${n}`, expires })
@@ -38,10 +40,11 @@ beforeEach(async () => {
   writeFileSync(binary, '', { mode: 0o755 })
   fake = await fakeOpencodeServer()
   up = 0
-  starting = undefined
+  starting = hold = undefined
   const driver = opencodeDriver({
     startServer: async (launch, signal) => {
       await starting
+      await hold?.()
       const started = await fake.start(launch, signal)
       up += 1
       // The stand-in is one server for all: closing one must not end the others.
@@ -59,8 +62,8 @@ beforeEach(async () => {
 })
 afterEach(async () => { await runtime.stop(); await fake.close(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) })
 
-const turn = (threadId = 'groups') => runtime.adapter.startTurn(
-  { runId: 'r', attemptId: 'a', threadId, instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'hi', unwritten: true, messages: [], cwd: join(root, 'files'), headEntryId: null, signal: new AbortController().signal } as never,
+const turn = (threadId = 'groups', signal = new AbortController().signal) => runtime.adapter.startTurn(
+  { runId: 'r', attemptId: 'a', threadId, instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'hi', unwritten: true, messages: [], cwd: join(root, 'files'), headEntryId: null, signal } as never,
   { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
   { delivery: noDelivery(), heartbeat: () => {} } as never,
   { tools: {}, bot: { check: () => ({ ok: true }) }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
@@ -113,6 +116,25 @@ it('lets their own server renew a sign-in that is about to end, once for turns a
   expect(fake.launches.filter((launch) => launch.env?.OPENCODE_DB !== ':memory:')).toHaveLength(1)
   // Only their own server is still up.
   expect(up).toBe(1)
+})
+
+it.each(['the turn is stopped', 'Mousse stops'] as const)('asks their own server for nothing any more once %s, though that was still starting', async (how) => {
+  sign(signIn(1, Date.now() + 30_000))
+  await runtime.stop()
+  let go!: () => void
+  // The first server is the turn's own; theirs is held.
+  let servers = 0
+  hold = () => (++servers === 2 ? new Promise<void>((resolve) => { go = resolve }) : undefined)
+  const stop = new AbortController()
+  const running = later(turn('groups', stop.signal))
+  await vi.waitFor(() => expect(go).toBeTruthy())
+  if (how === 'Mousse stops') await runtime.stop()
+  else stop.abort()
+  await running.catch(() => undefined)
+  go()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(fake.calls.filter((call) => call.path === '/api/session' || call.path.endsWith('/generate'))).toEqual([])
+  if (how === 'Mousse stops') expect(up).toBe(0)
 })
 
 it('is an error, not an empty answer, when its server is stopped while the bot answers', async () => {

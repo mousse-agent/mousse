@@ -387,6 +387,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   const botServer = makeServer(true)
   /** Both servers end (a launch, sign-in or install change, a sign-out). */
   const stopServers = () => {
+    stopRenewals()
     server.stop()
     botServer.stop()
     for (const turn of unwritten) void turn.end()
@@ -395,6 +396,8 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   /** The server's client, after the managed copy's files were checked. */
   const startedOn = async (on: OpencodeServer, signal?: AbortSignal) => {
     if (!on.running()) await checkManaged(signal, true)
+    // Stopped while the files were checked: nothing is started for it.
+    signal?.throwIfAborted()
     return on.client(signal)
   }
   const started = (signal?: AbortSignal) => startedOn(server, signal)
@@ -454,7 +457,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     const provider = input.model.split('/')[0]!
     let newer: ReturnType<typeof setTimeout> | undefined
     const hand = async (client: OpencodeClient, before?: HandedSignIn): Promise<void> => {
-      const handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), provider, () => raceAbort(renewed(input.model), signal), signal, before)
+      const handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), provider, () => renewed(input.model, signal), signal, before)
       // One that could not be renewed is not asked for again and again: the turn goes on while the provider lets it.
       if (handed?.until === undefined || handed.until <= Date.now() || signal.aborted) return
       // A long turn gets a newer one before this one ends.
@@ -469,7 +472,8 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     try {
       const client = await startedOn(server, signal)
       signal.throwIfAborted()
-      await hand(client)
+      // No sign-in is renewed for a turn that OpenCode's plugins keep from running (`chat` says so).
+      if (!await own.pluginsBlocking(client, input.cwd, signal)) await hand(client)
       signal.throwIfAborted()
       const text = await own.chat({ ...input, signal })
       // Ended under it, not by its own Stop: what it has is no answer.
@@ -483,24 +487,46 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     }
   }
 
-  /** The user's own OpenCode renewing its sign-in to a provider now, by provider: turns that need it wait for the same one. */
-  const renewing = new Map<string, Promise<void>>()
-  const renewed = (model: string): Promise<void> => {
+  /**
+   * The user's own OpenCode renewing its sign-in to a provider now, by provider. Turns that need it wait for the same one;
+   * once none waits any more, or the servers end, it is given up.
+   */
+  const renewing = new Map<string, { done: Promise<void>; waiting: number; stop: AbortController }>()
+  const renewed = async (model: string, signal: AbortSignal): Promise<void> => {
+    signal.throwIfAborted()
     const provider = model.split('/')[0]!
-    const running = renewing.get(provider) ?? (async () => {
-      const release = server.hold()
-      try {
-        const signal = AbortSignal.timeout(RENEWAL_WAIT_MS)
-        await askForRenewal(await started(signal), model, standaloneWorkspace('sign-in'), signal)
-      } catch (error) {
-        console.warn(`[opencode] ${label} was asked to renew its sign-in to ${provider}, and the request failed.`, { instanceId: context.instanceId, error: error instanceof Error ? error.message : String(error) })
-      } finally {
-        release()
-        renewing.delete(provider)
+    let renewal = renewing.get(provider)
+    if (!renewal) {
+      const stop = new AbortController()
+      const work = async (): Promise<void> => {
+        const until = AbortSignal.any([stop.signal, AbortSignal.timeout(RENEWAL_WAIT_MS)])
+        const release = server.hold()
+        try {
+          await askForRenewal(await started(until), model, standaloneWorkspace('sign-in'), until)
+        } catch (error) {
+          if (!stop.signal.aborted) console.warn(`[opencode] ${label} was asked to renew its sign-in to ${provider}, and the request failed.`, { instanceId: context.instanceId, error: error instanceof Error ? error.message : String(error) })
+        } finally {
+          release()
+        }
       }
-    })()
-    renewing.set(provider, running)
-    return running
+      const made = { done: work().finally(() => { if (renewing.get(provider) === made) renewing.delete(provider) }), waiting: 0, stop }
+      renewing.set(provider, made)
+      renewal = made
+    }
+    renewal.waiting += 1
+    try {
+      await raceAbort(renewal.done, signal)
+    } finally {
+      renewal.waiting -= 1
+      if (!renewal.waiting) {
+        renewal.stop.abort(new Error('Nobody waits for it any more.'))
+        if (renewing.get(provider) === renewal) renewing.delete(provider)
+      }
+    }
+  }
+  const stopRenewals = (): void => {
+    for (const { stop } of renewing.values()) stop.abort(new Error(`${label}'s servers end.`))
+    renewing.clear()
   }
 
   /** Which of OpenCode's providers have a connection (a sign-in or a key), read from the server. */
@@ -646,6 +672,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
       for (const turn of unwritten) void turn.sessions.interrupt(ref.sessionId).catch(() => undefined)
     },
     stop: async () => {
+      stopRenewals()
       await Promise.all([server.stopped(), botServer.stopped(), ...[...unwritten].map((turn) => turn.end())])
     },
     ...(agents && registry ? {
