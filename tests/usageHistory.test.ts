@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { priceFor } from '../src/mms/usageHistory/pricing'
 import { UsageHistoryScanner } from '../src/mms/usageHistory/UsageHistoryScanner'
 import type { UsageHistoryResponse } from '../src/shared/usageHistory'
 
@@ -254,6 +255,8 @@ describe('usage history from the agents\' own logs', () => {
     expect(history.models.find((m) => m.model === 'claude-opus-5-5')).toMatchObject({ agent: 'antigravity', tokens: 12500, priced: true, costUsd: 0.02 })
     expect(history.models.find((m) => m.model === 'claude-opus-5-6')).toMatchObject({ agent: 'antigravity', tokens: 4100, priced: true, costUsd: 0.0066 })
     expect(history.models.find((m) => m.model === 'claude-sonnet-5-6')).toMatchObject({ agent: 'antigravity', tokens: 7200, priced: true, costUsd: 0.0065 })
+    // Google routes the retired Argon id to Carbon, at Carbon's rates.
+    expect(priceFor('gemini-4-argon-high')).toEqual(priceFor('gemini-4-carbon-high'))
     expect(history.projects.find((p) => p.name === workspace)).toMatchObject({ tokens: 23800, sessions: 1 })
     expect(history.topSessions[0]).toMatchObject({ agent: 'antigravity', session: 'agy-acp-1', project: workspace, tokens: 23800 })
     expect(history.localProjectSessions).toContainEqual({ agent: 'antigravity', session: 'agy-acp-1', cwd: workspace, tokens: 23800, costUsd: 0.0331 })

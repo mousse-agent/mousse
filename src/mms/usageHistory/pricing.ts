@@ -34,7 +34,7 @@ const PRICES: ReadonlyArray<readonly [RegExp, ModelPrice]> = [
   [/gpt-[56][.\d]*-?(codex-)?mini/, openai(0.25, 2)],
   [/gpt-[56]|codex/, openai(1.25, 10)],
   [/grok/, openai(3, 15, 0.75)],
-  [/gemini-4-carbon/, google(4, 20, 0.2)],
+  [/gemini-4-(carbon|argon)/, google(4, 20, 0.2)],
   [/gemini-4-neon/, google(3, 15, 0.15)],
   [/gemini-(4-hydrogen|helium)/, google(1.5, 7.5, 0.075)]
 ]

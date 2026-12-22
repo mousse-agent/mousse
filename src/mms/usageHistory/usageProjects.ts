@@ -31,8 +31,8 @@ export async function projectRepositoryKeys(projects: readonly Project[]): Promi
 }
 
 /**
- * The project a folder belongs to: a Mousse worktree's own project, else the project whose folder holds it, else Bots
- * for a bot's folder, else the folder's own name. A worktree is under `repositories/<repository key>/` in Mousse's own
+ * The project a folder belongs to: a Mousse worktree's own project, else No project for a standalone thread's
+ * folder, else the project whose folder holds it, else Bots for a bot's folder, else the folder's own name. A worktree is under `repositories/<repository key>/` in Mousse's own
  * folder, and under `<name>-<start of the key>/` in a chosen one.
  */
 export function usageProjectNamer(projects: readonly Project[], repositoryKeys: ReadonlyMap<string, string> = new Map()): (cwd: string) => string {
@@ -43,6 +43,8 @@ export function usageProjectNamer(projects: readonly Project[], repositoryKeys: 
     const path = norm(cwd)
     const own = worktrees.find((entry) => entry.pattern.test(`${path}/`))
     if (own) return own.name
+    // A thread with no project runs in a folder named by a hash of its id (`threadWorkspaceFolder`).
+    if (/\/(providers|harness)\/[^/]+\/workspaces\/[0-9a-f]{64}\//.test(`${path}/`)) return 'No project'
     const holder = byPath.find((entry) => path === entry.path || path.startsWith(`${entry.path}/`))
     if (holder) return holder.name
     // A bot works in its own folder under the profile: all of them count as one.

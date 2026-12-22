@@ -28,7 +28,9 @@ const history = {
     folderRow('b1', '/home/me/.mousse/profiles/prf_1/bots/files/bot-1', 2),
     folderRow('b2', '/home/me/.mousse/profiles/prf_1/bots/files/bot-2', 2),
     folderRow('s2', '/tmp/scratch', 0.5),
-    folderRow('t3', '', 0.25)
+    folderRow('t3', '', 0.25),
+    // A thread with no project.
+    folderRow('n1', `/home/me/.mousse/profiles/prf_1/providers/codex/workspaces/${'cd'.repeat(32)}`, 0.1)
   ],
   topSessions: [session('s1', '/code/api/src'), session('s2', '/tmp/scratch'), session('s3', '/code/web')]
 } as unknown as UsageHistoryResponse
@@ -37,7 +39,7 @@ describe('usage by project', () => {
   it('adds a project\'s folders and worktrees under its name, and bot folders under Bots', () => {
     const named = nameUsageProjects(history, projects, keys, () => new Map(), () => undefined)
     expect(named.projects.map((entry) => [entry.name, entry.costUsd, entry.sessions])).toEqual([
-      ['Web', 9, 3], ['Bots', 4, 2], ['scratch', 0.5, 1], ['Unknown folder', 0.25, 1]
+      ['Web', 9, 3], ['Bots', 4, 2], ['scratch', 0.5, 1], ['Unknown folder', 0.25, 1], ['No project', 0.1, 1]
     ])
     expect(named.localProjectSessions).toBeUndefined()
   })
