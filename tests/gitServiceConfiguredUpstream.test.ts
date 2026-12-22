@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GitService } from '../src/mms/git/GitService'
 import { userAction } from '../src/mms/git/gitPolicy'
 
@@ -77,6 +77,66 @@ describe('GitService configured upstream and push behavior', () => {
     expect(git(fixture.upstream, 'rev-parse', 'refs/heads/release')).toBe(fixture.base)
     expect(git(fixture.cwd, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('team/release')
   })
+
+  it.each([
+    ['its upstream', {}, 'upstream', 'refs/heads/release'],
+    ["a pull request's branch", { toRemote: 'origin', toBranch: 'pr-branch' }, 'origin', 'refs/heads/pr-branch']
+  ] as const)('sends the branch it was asked to send to %s when the folder switches to another one meanwhile', async (_name, target, remote, ref) => {
+    const fixture = repo()
+    // A tag of the same name must not be what is sent either.
+    git(fixture.cwd, 'tag', 'feature', fixture.base)
+    git(fixture.cwd, 'branch', 'elsewhere', fixture.base)
+    const service = new GitService()
+    const read = service.currentBranch.bind(service)
+    vi.spyOn(service, 'currentBranch').mockImplementation(async (cwd) => {
+      const branch = await read(cwd)
+      git(cwd, 'checkout', '-q', 'elsewhere')
+      return branch
+    })
+    await service.push(fixture.cwd, USER, { expectedBranch: 'feature', ...target })
+    expect(git(fixture.cwd, 'branch', '--show-current')).toBe('elsewhere')
+    expect(git(fixture[remote], 'rev-parse', ref)).toBe(fixture.local)
+  })
+
+  it('publishes an unpublished branch the folder has already left', async () => {
+    const fixture = repo()
+    git(fixture.cwd, 'branch', '--unset-upstream', 'feature')
+    // What the folder is on now tracks a local branch, which says nothing about the branch that is sent.
+    git(fixture.cwd, 'checkout', '-q', '-b', 'elsewhere', '--track', 'main')
+    await new GitService().push(fixture.cwd, USER, { expectedBranch: 'feature' })
+    expect(git(fixture.origin, 'rev-parse', 'refs/heads/feature')).toBe(fixture.local)
+    expect(git(fixture.cwd, 'rev-parse', '--abbrev-ref', 'feature@{upstream}')).toBe('origin/feature')
+  })
+
+  it.each([
+    ['of one branch take turns', 'feature', 1],
+    ['of two branches run side by side', 'main', 2]
+  ])('two pushes at once from two profiles, %s', async (_name, second, together) => {
+    const fixture = repo()
+    const hooks = join(fixture.cwd, '..', 'hooks')
+    mkdirSync(hooks)
+    writeFileSync(join(hooks, 'pre-push'), `#!/bin/sh\n: > "started-$$"\nwhile [ ! -f go ]; do sleep 0.05; done\n`, { mode: 0o755 })
+    git(fixture.cwd, 'config', 'core.hooksPath', hooks)
+    const running = () => readdirSync(fixture.cwd).filter((name) => name.startsWith('started-')).length
+    // Each profile has a service of its own.
+    const pushes = ['feature', second].map((expectedBranch) => new GitService().push(fixture.cwd, USER, { expectedBranch }))
+    const ended = Promise.allSettled(pushes)
+    try {
+      await vi.waitFor(() => expect(running()).toBe(together), 10_000)
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      expect(running()).toBe(together)
+    } finally { writeFileSync(join(fixture.cwd, 'go'), '') }
+    expect((await ended).map((result) => result.status)).toEqual(['fulfilled', 'fulfilled'])
+    expect(running()).toBe(2)
+    expect(git(fixture.upstream, 'rev-parse', 'refs/heads/release')).toBe(fixture.local)
+  })
+
+  it('refuses a detached HEAD, which has no branch to send', async () => {
+    const fixture = repo()
+    git(fixture.cwd, 'checkout', '-q', '--detach')
+    await expect(new GitService().push(fixture.cwd, USER, { expectedBranch: 'feature' })).rejects.toMatchObject({ code: 'git_detached_head' })
+    expect(git(fixture.upstream, 'rev-parse', 'refs/heads/release')).toBe(fixture.base)
+  })
 })
 
 describe('GitService push to a named remote and branch', () => {
@@ -99,8 +159,10 @@ describe('GitService push to a named remote and branch', () => {
     expect(git(fixture.origin, 'rev-parse', 'refs/heads/pr-branch')).toBe(git(fixture.cwd, 'rev-parse', 'HEAD'))
   })
 
-  it('refuses a stale expectedBranch before any push', async () => {
+  it('refuses a branch that is gone, or that is not checked out, before any push to a pull request\'s branch', async () => {
     const fixture = repo()
+    git(fixture.cwd, 'branch', 'left')
+    await expect(new GitService().push(fixture.cwd, USER, { expectedBranch: 'left', toRemote: 'origin', toBranch: 'pr-branch' })).rejects.toMatchObject({ code: 'git_branch_changed' })
     await expect(new GitService().push(fixture.cwd, USER, { expectedBranch: 'other', toRemote: 'origin', toBranch: 'pr-branch' })).rejects.toMatchObject({ code: 'git_branch_changed' })
     expect(() => git(fixture.origin, 'rev-parse', '--verify', 'refs/heads/pr-branch')).toThrow()
     // The branch the caller expects is accepted.

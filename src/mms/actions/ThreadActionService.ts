@@ -26,6 +26,8 @@ export interface RunThreadActionOptions {
   actor?: WorkspaceActor
   runId?: string
   externalEffects?: ExternalEffect[]
+  /** A person's own Git change: refused while an agent works in the folder (`changeFolder`). */
+  changesFolder?: boolean
   heldThreadLease?: ThreadLeaseHandle
   turnId: string
   conversationBranchId: ConversationBranchId
@@ -335,7 +337,7 @@ export class ThreadActionService {
     return withGitMutationLocks(
       this.threadDirectory,
       options.workspacePath,
-      'thread-action',
+      options.changesFolder ? { change: 'thread-action' } : 'thread-action',
       async () => {
         new ChangeReceiptService(this.threadDirectory).assertNoPendingOperation()
         const metadata = new ThreadWorkspaceManager(this.threadDirectory).load()

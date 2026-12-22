@@ -35,6 +35,8 @@ import { acquireRepositoryLease, RepositoryLeaseAbortedError } from './Repositor
 import { checkRepoPrograms, guardedGit, NO_DIFF_PROGRAMS, repoProgramEnv, SAFE_LOOKUP_ENV, withoutRepoProgramsAsync } from './repoPrograms'
 import { parseRawDiff, readWorkingTreeStatus, unchangedWorktreePaths, type StatusEntry } from './workingTreeStatus'
 import { waitForFolderAccess } from '../files/folderAccess'
+import { changeFolder, refuseWhileAgentWorks } from './agentFolders'
+import { branchOfHeadRef } from './repositoryFacts'
 import { GitPolicyError, withUserRequest, type UserAction } from './gitPolicy'
 import { cancelQueuedGit, gitChildSpawned, spawnGit } from './gitSpawn'
 import type {
@@ -585,12 +587,14 @@ export type DiscardedCopy = KeptCopy & {
  */
 const addedAll = (run: GitRun, excluded: string[]): boolean => run.ok || (run.code === 1 && onlyExcludedIgnored(run.output, excluded))
 
+/** The last of what waits or runs for each key of `inTurn`, for every profile this process runs. */
+const turns = new Map<string, Promise<void>>()
+
 export class GitService {
   /** Profile-scoped GitHub CLI integration alongside the existing Git operations. */
   readonly github = new GitHubService()
   /** Pull request reads and creation; callers depend on the interface, not on GitHub. */
   readonly codeHost: CodeHost = new GitHubCodeHost()
-  private readonly mutations = new Map<string, Promise<void>>()
   /** Actions that can be followed and cancelled, by the id their client chose. */
   private readonly operations = new Map<string, { controller: AbortController; owner?: string; cancellable: boolean }>()
   /** The status read running for each folder, which every caller asking within `STATUS_SHARE_MS` of its start shares. */
@@ -831,8 +835,7 @@ export class GitService {
     // milliseconds to start, and the side card waits for this answer. The count fails, and is not used, without an upstream.
     const [entries, branch, hasHead, foundUpstream, hasRemote, counts, inProgress, prefix] = await Promise.all([
       this.statusEntries(cwd),
-      // A detached HEAD answers nothing (no error); a failure to read HEAD is not a detached HEAD.
-      git.raw(['symbolic-ref', '--quiet', '--short', 'HEAD']).then((value) => value.trim() || null),
+      this.currentBranch(cwd),
       git.raw(['rev-parse', '--verify', 'HEAD']).then(() => true).catch(() => false),
       this.upstream(git),
       git.raw(['remote']).then((value) => Boolean(value.trim())).catch(() => false),
@@ -869,8 +872,8 @@ export class GitService {
     return IN_PROGRESS_ORDER.find((kind) => found.has(kind)) ?? null
   }
 
-  private async upstream(git: RepositoryGit): Promise<string | null> {
-    return git.raw(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']).then((value) => value.trim() || null).catch(() => null)
+  private async upstream(git: RepositoryGit, branch?: string): Promise<string | null> {
+    return git.raw(['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${branch ?? ''}@{upstream}`]).then((value) => value.trim() || null).catch(() => null)
   }
 
   /**
@@ -1005,27 +1008,51 @@ export class GitService {
   }
 
   /**
-   * Runs the changes this app makes to a folder (checkout, commit, push) one at a
-   * time, so a push cannot land between the amend check and the amend itself. The
-   * desktop app and the background service each run this service, so the queue also
-   * holds the repository mutation lease, which every worktree of the repository and
-   * every other Git mutation in the app share.
+   * Runs the changes this app makes to a folder (checkout, commit, pull) one at a
+   * time, and none while an agent works there. The queue also holds the repository
+   * mutation lease, which every worktree of the repository and every other Git
+   * mutation in the app share. Push and Fetch change none of it and never wait here.
    */
   private serialized<T>(cwd: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const key = resolve(cwd)
-    const previous = this.mutations.get(key) ?? Promise.resolve()
+    const leased = () => this.withLease(cwd, operation, signal)
+    // A step of an action that holds the repository goes ahead: the changes in line here wait for that same lease.
+    return changeFolder(cwd, () => holdsRepositoryMutation() ? leased() : this.inTurn(resolve(cwd), leased, signal))
+  }
+
+  /**
+   * Push takes turns with what rewrites its branch's last commit (amend, undo), so no commit is rewritten while it is on
+   * its way to the remote. No lease is held while it waits.
+   */
+  private async onBranch<T>(cwd: string, branch: string | null, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const { key } = await resolveRepositoryIdentityAsync(cwd)
+    return this.inTurn(`${key}\n${branch ?? ''}`, operation, signal)
+  }
+
+  /** A change that rewrites the last commit of the branch checked out, which must still be that one when its turn comes. */
+  private async rewriteCommit<T>(cwd: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    await refuseWhileAgentWorks(cwd)
+    const branch = await this.currentBranch(cwd)
+    return this.onBranch(cwd, branch, () => this.serialized(cwd, async () => {
+      if (await this.currentBranch(cwd) !== branch) throw gitErrors.create('git_branch_changed')
+      return operation()
+    }, signal), signal)
+  }
+
+  /** Runs what shares a `key` one after another. */
+  private inTurn<T>(key: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const previous = turns.get(key) ?? Promise.resolve()
     let turn = false
-    const leased = () => {
+    const start = () => {
       turn = true
       // A cancel that came while it waited: its turn passes without running anything.
       if (signal?.aborted) throw cancelledError()
-      return this.withLease(cwd, operation, signal)
+      return operation()
     }
-    const run = previous.then(leased, leased)
+    const run = previous.then(start, start)
     const settled = run.then(() => undefined, () => undefined)
-    this.mutations.set(key, settled)
+    turns.set(key, settled)
     void settled.then(() => {
-      if (this.mutations.get(key) === settled) this.mutations.delete(key)
+      if (turns.get(key) === settled) turns.delete(key)
     })
     if (!signal) return run
     // While it waits behind another action, a cancel answers at once instead of when that action ends.
@@ -1304,7 +1331,8 @@ export class GitService {
   }
 
   private async fetchNow(cwd: string, options: GitOperationRequest = {}): Promise<GitFetchResult> {
-    return this.runOperation(cwd, 'fetch', options, true, (live) => this.serialized(cwd, async () => {
+    return this.runOperation(cwd, 'fetch', options, true, async (live) => {
+      await waitForFolderAccess([resolve(cwd)])
       assertNotCancelled(live)
       const git = this.gitFor(cwd)
       const remotes = await this.read(cwd, ['remote'])
@@ -1319,7 +1347,7 @@ export class GitService {
         throw code ? classified(code, run) : failure('git_fetch_failed', run)
       }
       return { behindBefore, behindAfter: await this.behindCount(git) }
-    }, live.signal))
+    })
   }
 
   /**
@@ -1625,9 +1653,9 @@ export class GitService {
     }, live.signal))
   }
 
-  /** The checked-out branch, or null for a detached HEAD. */
+  /** The checked-out branch, or null for a detached HEAD. A failure to read HEAD is not a detached HEAD: it throws. */
   async currentBranch(cwd: string): Promise<string | null> {
-    return (await this.read(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD'])) || null
+    return branchOfHeadRef(await this.gitFor(cwd).raw(['symbolic-ref', '--quiet', 'HEAD'])) ?? null
   }
 
   /**
@@ -1757,7 +1785,7 @@ export class GitService {
    * a file, so on Windows and macOS it is found whatever the case, while the guards compare names exactly.
    */
   private async branchExists(cwd: string, name: string): Promise<boolean> {
-    const listed = await this.read(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/'])
+    const listed = await this.read(cwd, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'])
     return (listed ?? '').split('\n').includes(name)
   }
 
@@ -1791,6 +1819,9 @@ export class GitService {
       await this.assertBranchName(cwd, newName)
       if (!await this.branchExists(cwd, name)) throw gitErrors.create('git_ref_not_found')
       if (name !== newName && await this.branchExists(cwd, newName)) throw gitErrors.create('git_branch_exists')
+      // Git would move the HEAD of every worktree that has the branch checked out, and an agent may work there.
+      const holders = (await this.gitFor(cwd).raw(['worktree', 'list', '--porcelain', '-z'])).split('\0').filter((line) => line === `branch refs/heads/${name}`)
+      if (holders.length > (await this.currentBranch(cwd) === name ? 1 : 0)) throw gitErrors.create('git_branch_in_worktree')
       const run = await this.runGit(cwd, ['branch', '-m', '--', name, newName])
       if (!run.ok) throw failure('git_branch_failed', run)
     })
@@ -1925,7 +1956,9 @@ export class GitService {
   }
 
   private async commitNow(cwd: string, message: string, options: GitCommitOptions & GitOperationRequest & { place?: SelectionPlace } = {}): Promise<void> {
-    await this.runOperation(cwd, 'commit', options, true, (live) => this.serialized(cwd, async () => {
+    // An amend rewrites a commit a push may be sending.
+    const inFolder = options.amend ? this.rewriteCommit : this.serialized
+    await this.runOperation(cwd, 'commit', options, true, (live) => inFolder.call(this, cwd, async () => {
       assertNotCancelled(live)
       const git = this.gitFor(cwd)
       await this.assertBranch(cwd, options.expectedBranch)
@@ -1937,7 +1970,6 @@ export class GitService {
       const headBefore = await this.read(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD'])
       if (selection?.mode === 'chosen') {
         if (!place) throw gitErrors.create('git_failed', "A chosen commit needs its folder's selection.")
-        place.assertIdle?.()
         // Checked against the whole selection, so a change made since it was shown (a terminal `git add -A`, an agent's commit) refuses.
         const view = await this.readView(top, place, place.kind === 'thread' ? {} : { paths: [] })
         if (view.selection.token !== selection.token) throw selectionErrors.create('stale')
@@ -2157,7 +2189,6 @@ ${run.output}`))
    */
   include(cwd: string, userRequested: UserAction, place: SelectionPlace, request: GitIncludeRequest): Promise<GitIncludeResult> {
     return this.asUser(userRequested, () => this.serialized(cwd, async () => {
-      place.assertIdle?.()
       const top = await this.toplevel(cwd)
       const git = this.selectionGit(top)
       const read = () => this.readView(top, place, { paths: [request.path] })
@@ -2188,7 +2219,6 @@ ${run.output}`))
   /** Includes or leaves out everything (`git.include({ all: true })`). */
   includeAll(cwd: string, userRequested: UserAction, place: SelectionPlace, include: boolean): Promise<{ selection: GitSelectionState }> {
     return this.asUser(userRequested, () => this.serialized(cwd, async () => {
-      place.assertIdle?.()
       const top = await this.toplevel(cwd)
       const view = await this.readView(top, place, {})
       if (view.collected.unmerged) throw gitErrors.create('git_merge_unresolved')
@@ -2330,8 +2360,7 @@ ${run.output}`))
    * commit the person saw (`expectedHead`).
    */
   undoLastCommit(cwd: string, userRequested: UserAction, expectedHead: string, place?: SelectionPlace): Promise<void> {
-    return this.asUser(userRequested, () => this.serialized(cwd, async () => {
-      place?.assertIdle?.()
+    return this.asUser(userRequested, () => this.rewriteCommit(cwd, async () => {
       const top = await this.toplevel(cwd)
       const head = await this.read(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
       if (!head) throw gitErrors.create('git_amend_no_commit')
@@ -2386,7 +2415,6 @@ ${run.output}`))
    */
   revert(cwd: string, userRequested: UserAction, place: SelectionPlace, request: GitRevertRequest, keep: { owner: string }): Promise<GitRevertResult> {
     return this.asUser(userRequested, () => this.serialized(cwd, async () => {
-      place.assertIdle?.()
       const top = await this.toplevel(cwd)
       const git = this.selectionGit(top)
       const view = await this.readView(top, place, { paths: [request.path] })
@@ -2658,7 +2686,6 @@ ${run.output}`))
    */
   restoreReverted(cwd: string, userRequested: UserAction, place: SelectionPlace, revertId: string, keep: { owner: string; also?: readonly string[] }, options: { check?: boolean } = {}): Promise<GitRestoreRevertedResult | { pending: true }> {
     return this.asUser(userRequested, () => this.serialized(cwd, async () => {
-      place.assertIdle?.()
       const top = await this.toplevel(cwd)
       let owner = keep.owner
       let found = findRevert(owner, revertId)
@@ -2852,19 +2879,23 @@ ${run.output}`))
   }
 
   push(cwd: string, userRequested: UserAction, options: GitPushOptions & GitPushTarget & GitOperationRequest = {}): Promise<void> {
-    return this.asUser(userRequested, () => this.pushQueued(cwd, options))
-  }
-
-  private async pushQueued(cwd: string, options: GitPushOptions & GitPushTarget & GitOperationRequest = {}): Promise<void> {
-    await this.runOperation(cwd, 'push', options, true, (live) => this.serialized(cwd, () => this.pushNow(cwd, options, live), live.signal))
+    return this.asUser(userRequested, () => this.runOperation(cwd, 'push', options, true, (live) => this.pushNow(cwd, options, live)))
   }
 
   private async pushNow(cwd: string, options: GitPushOptions & GitPushTarget, live: Live): Promise<void> {
+    const current = await this.currentBranch(cwd)
     assertNotCancelled(live)
-    await this.assertBranch(cwd, options.expectedBranch)
+    if (!current) throw gitErrors.create('git_detached_head')
+    // The branch the person saw, by name and never HEAD: an agent or a terminal can switch branches before or during the push.
+    const branch = options.expectedBranch ?? current
+    // A pull request's branch only takes the one checked out: it belongs to the thread, not to a branch the agent left.
+    if (branch !== current && (options.toBranch !== undefined || !await this.read(cwd, ['show-ref', '--verify', `refs/heads/${branch}`]))) throw gitErrors.create('git_branch_changed')
+    await this.onBranch(cwd, branch, () => this.pushBranch(cwd, branch, options, live), live.signal)
+  }
+
+  private async pushBranch(cwd: string, branch: string, options: GitPushTarget, live: Live): Promise<void> {
     const git = this.gitFor(cwd)
-    const branch = await this.currentBranch(cwd)
-    if (!branch) throw gitErrors.create('git_detached_head')
+    const source = `refs/heads/${branch}`
     if (options.toRemote !== undefined || options.toBranch !== undefined) {
       const { toRemote, toBranch } = options
       if (!toRemote || !toBranch) throw gitErrors.create('git_branch_invalid')
@@ -2874,18 +2905,18 @@ ${run.output}`))
       if (toBranch.startsWith('-') || await this.read(cwd, ['check-ref-format', '--branch', toBranch]) !== toBranch) throw gitErrors.create('git_branch_invalid')
       // The thread's own branch is published under the name the pull request's head branch has there. No `-u`: the
       // branch keeps no upstream, so a push after the link is gone cannot follow it to the pull request's branch.
-      const run = await this.runLive(cwd, [...PUSH, toRemote, `HEAD:refs/heads/${toBranch}`], live, { env: explicitActionGitEnv(), silenceMs: PUSH_SILENCE_MS, hooks: true })
+      const run = await this.runLive(cwd, [...PUSH, toRemote, `${source}:refs/heads/${toBranch}`], live, { env: explicitActionGitEnv(), silenceMs: PUSH_SILENCE_MS, hooks: true })
       if (run.ok) return
       if (run.cancelled) throw cancelledError()
       if (run.stalled) throw gitErrors.create('git_silence_timeout')
       throw this.pushFailure(run)
     }
     const target = await this.pushTarget(cwd, git, branch)
-    // The destination is always named in full (`HEAD:refs/heads/<branch>`), so `push.default`, a remote's
+    // Both sides are always named in full (`refs/heads/<branch>:refs/heads/<branch>`), so `push.default`, a remote's
     // push refspecs or `--mirror` config cannot widen the push to other branches. Progress output keeps a
     // slow but healthy upload from looking silent; a push that does go silent is waiting on a prompt nobody
-    // can answer and is stopped before it holds the folder's lease.
-    const run = await this.runLive(cwd, [...PUSH, ...(target.publish ? ['-u'] : []), target.remote, `HEAD:refs/heads/${target.branch}`], live, { env: explicitActionGitEnv(), silenceMs: PUSH_SILENCE_MS, hooks: true })
+    // can answer and is stopped.
+    const run = await this.runLive(cwd, [...PUSH, ...(target.publish ? ['-u'] : []), target.remote, `${source}:refs/heads/${target.branch}`], live, { env: explicitActionGitEnv(), silenceMs: PUSH_SILENCE_MS, hooks: true })
     if (run.ok) return
     if (run.cancelled) throw cancelledError()
     if (run.stalled) throw gitErrors.create('git_silence_timeout')
@@ -2935,7 +2966,7 @@ ${run.output}`))
       return { remote, branch, publish: false }
     }
     // Tracking a local branch: there is nothing on a remote to push to, and publishing would replace that choice.
-    if (await this.upstream(git)) throw gitErrors.create('git_upstream_local')
+    if (await this.upstream(git, branch)) throw gitErrors.create('git_upstream_local')
     const remote = named(choosePushRemote({ pushRemote, pushDefault, remotes }))
     if (!remote) throw gitErrors.create('git_no_remote')
     return { remote, branch, publish: true }

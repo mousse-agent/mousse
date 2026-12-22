@@ -160,7 +160,7 @@ export class ConversationBranchService {
     saveContext?: (leaving: ConversationBranchId) => void | Promise<void>,
     assertIdle?: () => void
   ): Promise<ConversationBranchActivation> {
-    return withGitMutationLocks(this.threadDirectory, workspacePath, 'conversation-activate', async () => {
+    return withGitMutationLocks(this.threadDirectory, workspacePath, { change: 'conversation-activate' }, async () => {
       // Under the thread's locks, which a turn holds while it runs: no turn can start between this check and the switch.
       assertIdle?.()
       this.actions.assertExpectedRevision(expectedJournalRevision)

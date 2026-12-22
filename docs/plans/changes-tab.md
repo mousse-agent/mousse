@@ -90,7 +90,7 @@ Three PRs, stacked: **A1** (changes, include, selection commit, undo last commit
 - Paths are repository-relative with `/`. `path` and `oldPath` go through `gitPaths`, including Bridge's `realpathNative` + `containedPath` check.
 - Access: `git.changes`, `git.revertedList` are `owned` (like `git.status`); `git.include`, `git.revert`, `git.restoreReverted`, `git.undoLastCommit` are `userRequested`.
 - All Git runs follow #312 (`repoPrograms.ts`); reads use `--no-ext-diff --no-textconv`; untracked paths are read with `-z` and literal pathspecs.
-- Every write runs inside `serialized(cwd)`, checks `version` there, and refuses with `thread_busy` while a turn is active on the thread, or, for a project folder, on any thread working in that folder.
+- Every write runs inside `serialized(cwd)`, checks `version` there, and refuses with `thread_busy` while an agent works in the folder, whichever thread or profile it belongs to.
 - Hunks are always computed without `-w`. While the tab ignores whitespace, Include and Revert are off.
 
 ### Reading: `git.changes`
