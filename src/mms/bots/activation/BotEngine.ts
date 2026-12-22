@@ -174,7 +174,7 @@ import { askFingerprintOf, BotChatProjection, clockTime, starterManifest } from 
 import { BotDefinitionError, type BotDefinitionEntry, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import { isBuiltInBot } from '../builtIn'
 import { chipCallOf } from '../activity/BotActivitySink'
-import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, type BotPermissions, type CompileInput } from '../grants/compile'
+import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, webOnlyManifest, type BotPermissions, type CompileInput } from '../grants/compile'
 import { shortModelName } from '../../../shared/modelNames'
 import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
 import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
@@ -610,7 +610,7 @@ export interface BotEngineHost {
    * instructions and what its owner allows now (`allowed`). Built at each dispatch, never stored, so
    * a rename or a changed permission applies at the next turn. `identity`: its look and face picture in one line.
    */
-  instructions?(bot: { name: string; description: string; filesFolder: string; fileAccess?: string; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string; systemText?: BotSystemText }): string
+  instructions?(bot: { name: string; description: string; filesFolder?: string; fileAccess?: string; inGroup?: true; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string; systemText?: BotSystemText }): string
   /** The provider family of an instance in plain words ("Claude"), never a model. */
   providerLabel?(instanceId: string): string
   /** The models the owner may pick by hand in About and on the create row (#673): each entry's models, with their reasoning levels. */
@@ -3932,7 +3932,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!selection) return refuse('bot_model_missing', 'No model was chosen for this activation.')
     // What runs: the revision's own permissions held inside the grant, so a narrower revision
     // narrows, plus what the owner allowed for this activation only, less what the owner switched off for the bot.
-    const effective = this.effectiveManifest(row, definition.permissions, grant.manifest)
+    // In a chat Group it is told only of the web, which is all it holds there (`webOnly` below).
+    const inGroup = isGroupTurnKey(row.idempotencyKey)
+    const held = this.effectiveManifest(row, definition.permissions, grant.manifest)
+    const effective = inGroup ? webOnlyManifest(held) : held
     const problem = manifestProblem(effective)
     if (problem) return this.block(row, 'bot_permissions_invalid', problem)
     // Work time has no limit: each turn gets the same window, and one that reaches it goes on in a fresh turn.
@@ -3955,7 +3958,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       remaining: { ...limitsOf(manifest), deadlineMs: remainingMs },
       filesFolder: this.filesFolder(row.botId),
       allSkills: !this.defaultsOff(row.botId).skills,
-      ...(isGroupTurnKey(row.idempotencyKey) ? { webOnly: true as const } : {}),
+      ...(inGroup ? { webOnly: true as const } : {}),
       // A chat turn is the bot's front desk: it hands what takes long to work (docs/plans/bot-always-free.md).
       // Every chat turn is offered the same tools, whatever started it (#1360): a tool list that changed with the turn's
       // start would change the start of the runtime's prompt, so neither its cache nor a resumed conversation would hold.
@@ -4072,6 +4075,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // What the owner allows now, from the permissions this dispatch runs with: a chat turn is told what its work
     // holds (it hands those jobs off), a run what it holds itself.
     const told = this.instructionsOf(definition, definition.main, row.lane, {
+      ...(inGroup ? { inGroup: true as const } : {}),
       // MCP servers set up later reach the bot without asking, unless its owner switched MCP off for it.
       canAskMcp: effective.appTools.some((tool) => canonicalGrantName(tool) === 'permission_ask') && !this.defaultsOff(row.botId).mcp, scheduled: row.trigger.kind === 'schedule',
       // Guidance follows the actual local service-read authority; hand-started runs have none.
@@ -4430,7 +4434,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * prompt edit applies at the next turn, while a turn already running keeps the text it was given.
    */
 
-  private instructionsOf(definition: BotDefinition, thread: BotThreadSpec, lane?: BotLane, permissions?: { allowed: BotAllowed; canAskMcp?: boolean; scheduled?: boolean; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[] }, profile: BotPromptProfile = 'full'): { instructions?: string } {
+  private instructionsOf(definition: BotDefinition, thread: BotThreadSpec, lane?: BotLane, permissions?: { allowed: BotAllowed; canAskMcp?: boolean; scheduled?: boolean; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; inGroup?: true }, profile: BotPromptProfile = 'full'): { instructions?: string } {
     // Only a main turn is compact: a consult and a subagent keep the full text.
     if (!lane || permissions?.subagent) profile = 'full'
     if (permissions) {
@@ -4454,7 +4458,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     let system: string | undefined
     try {
-      system = this.host.instructions?.({ name: words.name, description: words.description, filesFolder: this.filesFolder(definition.id), fileAccess: this.fileGuidance(definition.id, profile), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}), ...(words.systemText ? { systemText: words.systemText } : {}), ...(profile === 'compact' ? { profile } : {}) })
+      system = this.host.instructions?.({ name: words.name, description: words.description, ...(permissions?.inGroup ? {} : { filesFolder: this.filesFolder(definition.id), fileAccess: this.fileGuidance(definition.id, profile) }), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}), ...(words.systemText ? { systemText: words.systemText } : {}), ...(profile === 'compact' ? { profile } : {}) })
     } catch {
       system = undefined
     }

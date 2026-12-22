@@ -233,10 +233,10 @@ export function systemTempDirs(): string[] {
 
 const WEB_TOOLS: ReadonlySet<string> = new Set(['web_search', 'web_fetch'])
 
-/** What a Group turn keeps of a grant (`CompileInput.webOnly`). */
-function webOnlyManifest(manifest: BotManifest): BotManifest {
-  const { extensions: _extensions, ...rest } = manifest
-  return { ...rest, tools: manifest.tools.filter((tool) => WEB_TOOLS.has(tool)), appTools: manifest.appTools.filter((tool) => WEB_TOOLS.has(tool)), mcp: [], skills: [] }
+/** What a Group turn keeps of a grant (`CompileInput.webOnly`): the web, as Mousse's own tools, which every runtime has. */
+export function webOnlyManifest(manifest: BotManifest): BotManifest {
+  const { extensions: _extensions, ...rest } = frontDeskManifest(manifest)
+  return { ...rest, tools: [], appTools: rest.appTools.filter((tool) => WEB_TOOLS.has(tool)), mcp: [], skills: [] }
 }
 
 export function compileBotThread(input: CompileInput): CompileResult {

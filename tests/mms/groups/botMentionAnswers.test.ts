@@ -49,6 +49,7 @@ beforeEach(async () => {
       const mentions = feed.filter((m) => Number(m.cursor) > Number(input.after ?? 0))
       return { groupId, botId, start: '0', head: String(feed.length), mentions }
     }
+    if (method === 'groups.channels.info') return { channelId: input.channelId, isGeneral: input.channelId === general, adminsOnly: false, botIds: [botId] }
     if (method === 'groups.history') {
       if (historyDenied) throw Object.assign(new Error('denied'), { code: 'access_denied' })
       return { groupId, channelId: input.channelId, head: '9', messages: [{ messageId: id('9'), sequence: '1', memberId: stranger, text: `earlier in ${input.channelId === general ? 'general' : 'design'}` }] }
@@ -60,7 +61,7 @@ beforeEach(async () => {
     throw new Error(`unexpected ${method}`)
   }
   bridge = new GroupBotBridge(
-    { call: call as never, capabilities: async () => [...GROUP_BOT_METHODS] },
+    { call: call as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] },
     engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }),
     memoryBridgeStore()
   )
@@ -144,16 +145,21 @@ describe('a Group mention', () => {
   })
 
   it('holds the web and nothing of the owner: no files, commands, apps, threads, jobs, secrets or asks', async () => {
+    f.host.instructions = (bot) => `shell:${bot.allowed?.shell} files:${'fileAccess' in bot}`
     feed.push(mentionOf(1))
     const poll = bridge.poll(binding)
     const turn = await groupTurn()
     expect([...turn.prepared.policy.tools!.allow].sort()).toEqual(['web_fetch', 'web_search'])
+    // Nor is it told of the rest.
+    expect(turn.prepared.instructions).toContain('shell:false files:false')
     await finish(f, turn.payload, 'completed', { text: 'Done.' })
     await poll
     // The same bot's own chat keeps what its owner gave it.
     await f.bots.service.chatSend({ botId: binding.mousseBotId, text: 'Hi', clientRequestId: 'own' })
     const own = f.store.laneActivations(binding.mousseBotId, 'chat', ['running']).find((a) => a.idempotencyKey === 'chat:own')!
-    expect((await start(f, own.id)).prepared.policy.tools!.allow).toContain('permission_ask')
+    const { prepared } = await start(f, own.id)
+    expect(prepared.policy.tools!.allow).toContain('permission_ask')
+    expect(prepared.instructions).toContain('shell:true files:true')
   })
 
   it('takes in no other message while it runs, and joins no other turn', async () => {

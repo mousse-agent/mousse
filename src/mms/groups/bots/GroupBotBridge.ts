@@ -207,6 +207,21 @@ export class GroupBotBridge {
     private readonly current?: (binding: GroupBotBinding) => GroupBotBinding | undefined
   ) {}
 
+  /**
+   * Notes how far the channels of a bot about to be bound have come, so that any mention made once it is bound is
+   * answered. When they can't be read now, its first poll notes them.
+   */
+  async note(binding: GroupBotBinding): Promise<void> {
+    try {
+      const state = this.store.load(binding)
+      if (state.since || state.caughtUp || state.cursor !== undefined || state.revoked) return
+      const offered = await this.groups.capabilities()
+      if (CATCH_UP.every((op) => offered.includes(op))) this.store.save(binding, { ...state, since: await this.heads(binding) })
+    } catch {
+      // Its first poll notes them.
+    }
+  }
+
   /** Read one bound bot's new mentions and answer them. */
   poll(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
     const id = key(binding)
@@ -398,7 +413,8 @@ export class GroupBotBridge {
         const seen = state.handled.includes(mention.messageId)
         // The page may be minutes old, as each turn takes its time. A failure here leaves the mention for the next read.
         const checks = offered.includes('groups.channels.info')
-        const reads = seen || !checks || (await this.inChannel(binding, mention.channelId))
+        const wanted = (this.current ? this.current(binding) : binding)?.allowed.includes(mention.memberId)
+        const reads = seen || !checks || !wanted || (await this.inChannel(binding, mention.channelId))
         // Marked handled before the bot is asked: a stop now loses this mention rather than running it twice.
         state = {
           ...state,
@@ -413,7 +429,7 @@ export class GroupBotBridge {
         if (!reads || !now.allowed.includes(mention.memberId)) continue
         // The channel's recent messages, read without moving the read position: the turn's only context besides the mention.
         // Read as the owner: used only if the bot is still in the channel after it was read.
-        const recent = await this.groups
+        let recent = !checks ? [] : await this.groups
           .call('groups.history', {
             groupId: binding.groupId,
             channelId: mention.channelId,
@@ -421,7 +437,10 @@ export class GroupBotBridge {
           })
           .then((page) => page.messages.map((m) => ({ memberId: m.memberId, text: m.text })))
           .catch(() => [])
-        if (checks && recent.length && !(await this.inChannel(binding, mention.channelId).catch(() => false))) continue
+        // The mention is taken already: when that can't be told now, it is asked without them, never dropped.
+        const still = recent.length ? await this.inChannel(binding, mention.channelId).catch(() => undefined) : true
+        if (still === false) continue
+        if (!still) recent = []
         const { reply } = await this.turns.mention({
           mousseBotId: binding.mousseBotId,
           groupBotId: binding.botId,

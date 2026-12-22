@@ -301,6 +301,8 @@ export function registerGroupBotBindings(
     bindings: import('./bots/bindings').BotBindings
     groups: Pick<GroupService, 'call'>
     localBot: (mousseBotId: string) => boolean
+    /** Called before a binding is saved (`GroupBotBridge.note`). */
+    note?: (binding: GroupBotBindingRecord) => Promise<void>
   }>
 ) {
   const local = async (context: Parameters<Parameters<typeof domains.register>[0]['handle']>[0], profileId?: string) => {
@@ -332,11 +334,12 @@ export function registerGroupBotBindings(
     method: 'groups.bots.bindings.set',
     validate: bindingInput,
     async handle(context, params, binding) {
-      const { bindings, groups, localBot } = await local(context, binding?.profileId)
+      const { bindings, groups, localBot, note } = await local(context, binding?.profileId)
       if (!localBot(params.mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
       const runs = await groups.call('groups.bots.list', { groupId: params.groupId })
       if (!runs.bots.some((b) => b.botId === params.botId))
         throw new DomainRpcError('access_denied', 'Only a Group bot this profile runs')
+      await note?.(params)
       bindings.set(params)
       return { binding: params }
     }

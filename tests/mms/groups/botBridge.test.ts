@@ -411,6 +411,16 @@ describe('GroupBotBridge: mentions before the first read', () => {
     expect(g.read).not.toContain(secret)
   })
 
+  it('answers a mention made between binding the bot and its first poll', async () => {
+    const g = group()
+    const bridge = new GroupBotBridge(g.groups, turns(), memoryBridgeStore())
+    g.say('before it was bound', at)
+    await bridge.note(binding)
+    g.say('right after', at)
+    await bridge.poll(binding)
+    expect(g.replies.map((r) => r.text)).toEqual(['answer to right after'])
+  })
+
   it('asks nobody again when the first catch-up is cut short', async () => {
     const g = group()
     const store = memoryBridgeStore()
@@ -596,5 +606,27 @@ describe('GroupBotBridge: refused, and permissions that change', () => {
     expect(g.calls('groups.bots.reply')).toHaveLength(1)
     expect(store.load(binding)).toMatchObject({ pending: [] })
     expect(store.load(binding).uncertain).toBeUndefined()
+  })
+
+  it('still asks, without the history, when the channel cannot be checked again after it was read', async () => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.post(mention(1))
+    const real = g.call.getMockImplementation()!
+    let read = false
+    g.call.mockImplementation(async (method, input) => {
+      if (method === 'groups.history') {
+        read = true
+        return { messages: [{ memberId: owner, text: 'earlier' }] } as never
+      }
+      if (method === 'groups.channels.info' && read) throw Object.assign(new Error('full'), { code: 'busy' })
+      return real(method, input)
+    })
+    await g.bridge(bot, store).poll(binding)
+    expect(bot.mention).toHaveBeenCalledTimes(1)
+    expect(bot.mention.mock.calls[0][0]).not.toHaveProperty('recent')
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
   })
 })
