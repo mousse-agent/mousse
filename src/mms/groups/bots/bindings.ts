@@ -27,6 +27,14 @@ export class BotBindings {
     return file.bindings
   }
 
+  /** What the bot may use now when that person mentions it in that Group; nothing once either is taken off. */
+  toolsFor(turn: { groupId: string; groupBotId: string; memberId: string; mousseBotId: string }): readonly string[] {
+    const binding = this.list().find((b) => b.groupId === turn.groupId && b.botId === turn.groupBotId)
+    // The file is only as good as what wrote it: anything but lists gives nothing.
+    if (binding?.mousseBotId !== turn.mousseBotId || !Array.isArray(binding.allowed) || !Array.isArray(binding.tools)) return []
+    return binding.allowed.includes(turn.memberId) ? binding.tools.filter((id) => typeof id === 'string') : []
+  }
+
   /** Bind (or rebind) one Group bot. */
   set(binding: GroupBotBindingRecord): void {
     const others = this.list().filter((b) => !(b.groupId === binding.groupId && b.botId === binding.botId))

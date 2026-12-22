@@ -316,7 +316,7 @@ export class MousseMainService extends MmsProfileServices {
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
     registerGroupBotBindings(this.domains, async (profileId) => {
       const services = await profile(profileId)
-      return { bindings: services.groupBotBindings, groups: services.groups, localBot: (id) => services.isLocalBot(id) }
+      return { bindings: services.groupBotBindings, groups: services.groups, localBot: (id) => services.isLocalBot(id), note: (binding) => services.noteGroupBot(binding), tools: async (id) => (await services.personalBots?.groupToolOptions(id)) ?? [] }
     })
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.
