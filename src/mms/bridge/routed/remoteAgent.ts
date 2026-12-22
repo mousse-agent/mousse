@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { NetError, type NodeId } from '../../../shared/net'
+import { accessPresetOf } from '../../../shared/net/accessPresets'
 import { isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import {
   ROUTED_AGENT_BODY_MAX,
@@ -21,7 +22,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { CommandRejection } from '../../run/db/RunStoreError'
 import { cleanRemoteSenderTitle } from '../../run/mcp/appTools/agentMessage'
 import type { AgentActor } from '../../run/types'
-import type { AgentReach, SqliteNodePolicy } from '../../net/store/nodePolicy'
+import type { AgentReach, NodePolicy, SqliteNodePolicy } from '../../net/store/nodePolicy'
 import { jobSharedWithComputers, privateThreadOf } from '../../automations/sharedAutomations'
 import { refuseAboveDeviceLimit } from '../../scheduled/deviceLimit'
 
@@ -148,6 +149,9 @@ export interface RemoteAgentCall {
   createThread: (params: Record<string, unknown>, started: { agent: NonNullable<NonNullable<Thread['startedFrom']>['agent']>; permissionMode: PermissionMode; readOnly?: true }) => Promise<unknown>
 }
 
+/** What a refusal by reach tells the sender: the reach, and the access level this computer's person sees on its row. */
+const reachDetails = (policy: NodePolicy) => ({ reach: policy.agentReach, level: accessPresetOf(policy) })
+
 export class RemoteAgentCalls {
   constructor(private readonly deps: RemoteAgentDeps) {}
 
@@ -162,15 +166,15 @@ export class RemoteAgentCalls {
     const policy = this.deps.policy.get(call.node)
     // The most the sender may do here: what it runs in, never more than this computer allows its device.
     const mode = narrowPermissionMode(call.mark.mode, policy.maxPermissionMode)
-    if (method === 'threads.create') return this.create(params, call, mode, policy.agentReach)
-    if (method === 'thread.fork') return this.fork(params, call, mode, policy.agentReach)
+    if (method === 'threads.create') return this.create(params, call, mode, policy)
+    if (method === 'thread.fork') return this.fork(params, call, mode, policy)
     const threadId = String(params.threadId)
     const thread = services.threads.getThread(threadId)
     if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const launchedBySender = launchedBy(thread, call.node, call.mark.thread)
     // A Stop weighs the reach itself (below): an agent may always stop its own work, and learn what became of its own
     // message.
-    if (method !== 'orchestrator.abort' && method !== ROUTED_HELD_SEND_METHOD) this.assertReach(thread, call.node, policy.agentReach)
+    if (method !== 'orchestrator.abort' && method !== ROUTED_HELD_SEND_METHOD) this.assertReach(thread, call.node, policy)
     switch (method) {
       case 'threads.setModel':
         return call.asPerson(method, params)
@@ -300,9 +304,8 @@ export class RemoteAgentCalls {
    * `subagent: true` the thread is recorded as the sender's subagent (`ThreadStartedFrom.agent.subagent`); with
    * `readOnly: true` too, that subagent is held read-only here (`MmsRemoteBackend.createThread`).
    */
-  private async create(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode, reach: AgentReach): Promise<unknown> {
-    if (reach === 'none')
-      throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { reach })
+  private async create(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode, policy: NodePolicy): Promise<unknown> {
+    this.assertWorksHere(policy)
     if (params.subagent !== undefined && typeof params.subagent !== 'boolean') throw new DomainRpcError('invalid_params', 'subagent must be true or false.')
     if (params.inheritDefault !== undefined && typeof params.inheritDefault !== 'boolean') throw new DomainRpcError('invalid_params', 'inheritDefault must be true or false.')
     if (params.readOnly !== undefined && typeof params.readOnly !== 'boolean') throw new DomainRpcError('invalid_params', 'readOnly must be true or false.')
@@ -325,11 +328,10 @@ export class RemoteAgentCalls {
    * is (`create`): refused when agents of that device may not work here, recorded as started by that agent, and held to
    * the sender's mode narrowed to the device limit and to the source thread's own mode. The source is only read: any
    * thread here this computer shares with the device may be forked, as any thread may be read. A retry with the same
-   * request answers the same fork.
+   * request answers the same fork. The answer names the device limit, so the sender can tell it from the source's mode.
    */
-  private async fork(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode, reach: AgentReach): Promise<unknown> {
-    if (reach === 'none')
-      throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { reach })
+  private async fork(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode, policy: NodePolicy): Promise<unknown> {
+    this.assertWorksHere(policy)
     const { services } = this.deps
     const sourceThreadId = String(params.sourceThreadId)
     if (!services.threads.getThread(sourceThreadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId: sourceThreadId })
@@ -352,7 +354,7 @@ export class RemoteAgentCalls {
       if (error instanceof CommandRejection) throw new DomainRpcError(error.reason, error.message)
       throw error
     }
-    return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed, permissionMode: services.orchestrator.threadPermissionMode(forked.threadId) }
+    return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed, permissionMode: services.orchestrator.threadPermissionMode(forked.threadId), limit: policy.maxPermissionMode }
   }
 
   /** Whether agents of `node` may change `thread` here, by the reach this computer's person gave that computer. */
@@ -360,15 +362,15 @@ export class RemoteAgentCalls {
     return reach === 'all' || (reach === 'launched' && thread.startedFrom?.node === node && Boolean(thread.startedFrom.agent))
   }
 
-  private assertReach(thread: Thread, node: NodeId, reach: AgentReach): void {
-    if (this.reaches(thread, node, reach)) return
-    throw new DomainRpcError(
-      'agent_reach',
-      reach === 'none'
-        ? 'This computer does not let agents on that computer work here.'
-        : 'Agents on that computer may change only the threads they started here.',
-      { reach, threadId: thread.id }
-    )
+  private assertReach(thread: Thread, node: NodeId, policy: NodePolicy): void {
+    if (this.reaches(thread, node, policy.agentReach)) return
+    this.assertWorksHere(policy, thread.id)
+    throw new DomainRpcError('agent_reach', 'Agents on that computer may change only the threads they started here.', { ...reachDetails(policy), threadId: thread.id })
+  }
+
+  private assertWorksHere(policy: NodePolicy, threadId?: string): void {
+    if (policy.agentReach === 'none')
+      throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { ...reachDetails(policy), ...(threadId ? { threadId } : {}) })
   }
 
   /**
@@ -385,9 +387,7 @@ export class RemoteAgentCalls {
     const policy = this.deps.policy.get(call.node)
     // The most the sender may do here: what it runs in, never more than this computer allows its device.
     const mode = narrowPermissionMode(call.mark.mode, policy.maxPermissionMode)
-    const reach = policy.agentReach
-    if (method !== 'scheduled.list' && reach === 'none')
-      throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { reach })
+    if (method !== 'scheduled.list') this.assertWorksHere(policy)
     if (method === 'scheduled.create' && !isPlainRecord(params.input)) throw new DomainRpcError('invalid_params', 'input carries the job.')
     if (method === 'scheduled.update' && !isPlainRecord(params.patch)) throw new DomainRpcError('invalid_params', 'patch carries the change.')
     if (params.reason !== undefined && typeof params.reason !== 'string') throw new DomainRpcError('invalid_params', 'reason must be a string.')
@@ -408,7 +408,7 @@ export class RemoteAgentCalls {
       actor: this.actor(call, mode, 1),
       checkThread: (threadId) => {
         const thread = services.threads.getThread(threadId)
-        if (thread) this.assertReach(thread, call.node, reach)
+        if (thread) this.assertReach(thread, call.node, policy)
       },
       // What another computer sees of the jobs here, as a person's routed list does.
       shares: (job) => jobSharedWithComputers(job, isPrivate),

@@ -17,6 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A save can no longer leave a file half written, and a file that is not UTF-8 text now opens read-only instead of being damaged by an edit.
 - Bots can now make pictures without you picking an image model first, with an account you already have such as Codex or OpenRouter. The limit of 20 a day is gone, and the chat shows which account made each picture.
 - Bots can now lay out a card their own way, with pictures, tables and charts.
+- When another computer's limit makes a subagent or thread you start there run in a stricter mode, the chat that started it now says so, and where to change it. A message that computer refuses now names the access it gives this one.
 - Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
 - A bot's cards and any applet can now show pictures from the web.
 - Messages you send in a row now sit close together, and the end of a chat no longer slides under the "Working" pill above the message box.

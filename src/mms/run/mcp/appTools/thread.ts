@@ -29,6 +29,7 @@ import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/pe
 import { RESTART_CHOICE_MESSAGE } from '../../../../shared/bots/personal/questions'
 import { isDirectForkDelegation, isDirectReviewWork } from '../../delegation/forkedSubagent'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
+import { deviceModeLimitResult, deviceModeLimitToolNote } from '../../../../shared/bridge/deviceLimit'
 import { isQualifiedId, parseQualifiedId } from '../../../../shared/threadRef'
 import { RemoteThreadRefusal, SEARCH_MS, type RemoteComputerReach, type RemoteTarget, type RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import {
@@ -1108,10 +1109,11 @@ function localTarget(args: Record<string, unknown>, caller: McpCaller): { thread
 function remoteRefusal(error: unknown): ToolOutcome | undefined {
   if (!(error instanceof RemoteThreadRefusal)) return undefined
   // What else the refusal names: the reach that computer gave this one (outside_agent_reach), the computers a name could be.
-  const details = (error.details ?? {}) as { reach?: unknown; computers?: unknown }
+  const details = (error.details ?? {}) as { reach?: unknown; level?: unknown; computers?: unknown }
   return remoteRefused(error.code, error.message, {
     ...(error.computer ? { computer: error.computer } : {}),
     ...(details.reach !== undefined ? { reach: details.reach } : {}),
+    ...(details.level !== undefined ? { level: details.level } : {}),
     ...(details.computers !== undefined ? { computers: details.computers } : {})
   })
 }
@@ -1990,7 +1992,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { uncertain: true })
       return json({ ok: false, status: 'uncertain', computer: result.computer, message: result.message, ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}) })
     }
-    const { status: _status, ...launched } = result
+    const { status: _status, modeLimit, ...launched } = result
     const savedJob = saved?.policy.settle(saved.botId, saved.activationId, saved.launch, {
       threadId: launched.threadId, title: launched.title, sent: saved.launch.payload.firstMessage, runId: launched.runId,
       ...(launched.firstMessage === 'failed' ? { failure: 'failed' } : launched.firstMessage === 'sent' ? {} : { uncertain: true })
@@ -2006,17 +2008,18 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       : watchSent(there.id, requestKey, actor, launched.runId!, ctx, { node: there.node })
     return json({
       ...launched,
+      ...(modeLimit ? deviceModeLimitResult(modeLimit, launched.computer) : {}),
       ...watched,
       ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}),
       ...(savedJob ? { job: { ...savedJob, next: BOT_JOB_NEXT } } : {}),
       link: linkOf(launched.threadId),
-      note: launched.firstMessage === 'failed'
+      note: (launched.firstMessage === 'failed'
         ? `The thread exists on ${launched.computer}, but its first message was not delivered: ${launched.firstMessageReason ?? 'refused'}.`
         : launched.firstMessage === 'uncertain'
           ? `The thread exists on ${launched.computer}; ${launched.computer} has not confirmed the first message yet. Mousse keeps trying under the same key, so do not send it again: call thread_create again with the same clientRequestId to learn what became of it.`
           : `Started on ${launched.computer}. Its questions and approvals wait on that computer.${bot
             ? ' Your chat lists it.'
-            : ` It shows in that computer's sidebar.`}`
+            : ` It shows in that computer's sidebar.`}`) + (modeLimit ? ` ${deviceModeLimitToolNote(modeLimit, launched.computer)}` : '')
     })
   }
   /**
@@ -2060,7 +2063,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       computer: forked.computer,
       ...(forked.transferId ? { transferId: forked.transferId } : {}),
       ...(forked.permissionMode ? { permissionMode: forked.permissionMode } : {}),
-      note: `The fork is on ${forked.computer}, started by you, and shows in its sidebar. It starts when it gets its first message: send it one with thread_send.`
+      ...(forked.modeLimit ? deviceModeLimitResult(forked.modeLimit, forked.computer) : {}),
+      note: `The fork is on ${forked.computer}, started by you, and shows in its sidebar. It starts when it gets its first message: send it one with thread_send.${forked.modeLimit ? ` ${deviceModeLimitToolNote(forked.modeLimit, forked.computer)}` : ''}`
     })
   })
   const archiveOnComputer = (threadId: string, archived: boolean, requestId: string, ctx: ToolCallContext): Promise<ToolOutcome> => onComputer(async () => {

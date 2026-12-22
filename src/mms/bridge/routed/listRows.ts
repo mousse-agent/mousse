@@ -1,6 +1,6 @@
 import { checkoutGroupId, checkoutIconPath, repositoryNames } from '../../../shared/projectCheckoutLink'
 import { readProjectThreadDefaults } from '../../../shared/projectThreadDefaults'
-import { normalizePermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, normalizePermissionMode } from '../../../shared/permissionMode'
 import type { Project, Thread, ThreadActivityState } from '../../../shared/types'
 import type { ListsStatus } from '../remote/MmsListsSource'
 import { parseQualifiedId } from '../../../shared/threadRef'
@@ -142,10 +142,12 @@ function runsOnRow(raw: unknown, self: string | undefined): Thread['runsOn'] | u
   if (!isRecord(raw) || typeof raw.node !== 'string' || typeof raw.computerName !== 'string') return undefined
   const ref = typeof raw.ref === 'string' ? raw.ref : undefined
   const here = ref ? parseQualifiedId(ref) : undefined
+  const limit = raw.modeLimit
   return {
     node: raw.node,
     computerName: raw.computerName,
-    ...(ref ? { ref: here && here.node === self ? here.id : ref } : {})
+    ...(ref ? { ref: here && here.node === self ? here.id : ref } : {}),
+    ...(isRecord(limit) && isPermissionMode(limit.asked) && isPermissionMode(limit.mode) ? { modeLimit: { asked: limit.asked, mode: limit.mode } } : {})
   }
 }
 

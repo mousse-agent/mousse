@@ -3,6 +3,7 @@ import type { AppletReference } from './applets'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
 import type { PermissionMode } from './permissionMode'
+import type { DeviceModeLimit } from './bridge/deviceLimit'
 import type { BotLook } from './bots/personal/look'
 import type { ProviderRetryState } from './providerRetry'
 export type { PermissionMode } from './permissionMode'
@@ -1735,6 +1736,8 @@ export interface ThreadRunsOn {
   computerName: string
   /** The thread on that computer, qualified; absent until that computer has created it. */
   ref?: string
+  /** That computer's limit for this one made its latest task run in a stricter mode than was asked. */
+  modeLimit?: DeviceModeLimit
 }
 
 /**
