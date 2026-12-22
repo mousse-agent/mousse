@@ -344,16 +344,10 @@ export const ROUTED_FORBIDDEN_KEYS = [
   'root'
 ] as const
 
-/**
- * The forbidden keys a terminal row may take: what a shell starts with. Only a row that needs the device's terminal
- * switch (`terminal`) and lists them takes them; that device has a shell on the owner as the owner already.
- */
-export const ROUTED_TERMINAL_LAUNCH_KEYS: readonly string[] = ['cwd', 'command', 'shellArgs', 'env']
-
-/** Whether `row` may never carry `key`: a forbidden key, unless it is a terminal row's launch key. */
+/** Whether `row` may never carry `key`: a forbidden key, unless it is the folder a terminal starts in (`pty.create`). */
 export function routedKeyForbidden(row: Pick<RoutedRow, 'terminal' | 'keys'>, key: string): boolean {
   if (!(ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key)) return false
-  return !(row.terminal && ROUTED_TERMINAL_LAUNCH_KEYS.includes(key) && row.keys.includes(key))
+  return !(row.terminal && key === 'cwd' && row.keys.includes(key))
 }
 
 export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze({
@@ -463,11 +457,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'git.diffStats': read('folder', [...FOLDER, ...GIT_READ], KEYS, gitReadV2),
   'git.lastCommitMessage': read('folder', [...FOLDER], KEYS),
   'files.list': read('folder', [...FOLDER, 'path'], KEYS),
-  'files.read': read('folder', [...FOLDER, 'path'], KEYS, { required: ['path'] }),
+  // `folder`: the one an open file was read in; the read is refused once the thread works in another.
+  'files.read': read('folder', [...FOLDER, 'path', 'folder'], KEYS, { required: ['path'], version: 2, since: { folder: 2 } }),
   'files.readAsset': read('folder', [...FOLDER, 'path', 'offset', 'length'], KEYS, {
     required: ['path']
   }),
-  'files.stat': read('folder', [...FOLDER, 'path'], KEYS, { required: ['path'] }),
   'files.search': read('folder', [...FOLDER, 'query', 'limit', 'kinds'], KEYS),
   'files.grep': read(
     'folder',
@@ -495,6 +489,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   'applets.export': read('thread', ['threadId', 'appletId', 'revisionId', 'format', 'appearance'], KEYS, {
     required: ['appletId', 'revisionId', 'format']
+  }),
+  // A picture from the web an applet of the thread shows, in pieces: only an address that applet's own source writes out
+  // as a picture (`appletWebPictures`), fetched and kept by the thread's computer as a reply's is.
+  'applets.picture': read('thread', ['threadId', 'appletId', 'revisionId', 'src', 'offset', 'length'], KEYS, {
+    required: ['appletId', 'revisionId', 'src']
   }),
   // `/secform` on a thread this computer runs, filled in at a window of another of the user's computers: the values go
   // to this computer's secret store and stay here; the reply and the chips name the secrets only.
@@ -532,10 +531,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pty.lookup': read('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
     required: ['ptyId'],
-    owned: { ptyId: 'pty' }
-  }),
-  'pty.scrollback': read('thread', ['threadId', 'ptyId'], KEYS, {
-    terminal: true,
     owned: { ptyId: 'pty' }
   }),
   'pty.isAlive': read('thread', ['threadId', 'ptyId'], KEYS, {
@@ -822,16 +817,13 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['operationId']
   }),
   'operations.recover': write('thread', ['threadId', GEN], KEYS),
-  // A save from another computer is an action the owner can Undo; it names the thread, never a folder.
-  'files.write': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], KEYS, {
-    required: ['path', 'content'],
-    ...staging(['content'])
-  }),
-  // The Files panel's save from another computer, the counterpart of a window's `files.writeDirect` there: the file as
-  // typed, into the folder `files.read` reads the thread's files from. It records no action and waits for no turn.
-  'files.save': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], KEYS, {
-    required: ['path', 'content'],
-    ...staging(['content'])
+  // The save of an opened file: the file as typed, with the folder and revision `files.read` answered, which the owner
+  // checks. It records no action and waits for no turn.
+  'files.save': write('thread', ['threadId', 'path', 'content', 'folder', 'revision', ROUTED_STAGED_KEY], KEYS, {
+    required: ['path', 'content', 'folder', 'revision'],
+    ...staging(['content']),
+    version: 3,
+    since: { [ROUTED_STAGED_KEY]: 2, folder: 3, revision: 3 }
   }),
   'publish.start': write(
     'thread',
@@ -894,17 +886,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.watch': write('thread', ['threadId', 'watch', 'number'], KEYS),
 
   // ---------------------------------------------------------------- terminals
-  // A terminal starts in the thread's own folder (or the thread's terminal workspace when it has none), in the
-  // owner's default shell and environment, unless the caller names a folder of the thread's, a command, shell arguments
-  // or variables (`ROUTED_TERMINAL_LAUNCH_KEYS`), as a window on the owner may: the row needs the device's terminal
-  // switch, which already gives it a shell there as the owner.
-  // Version 3 (version 2 is `label`'s, #2202): `cwd`, `command`, `shellArgs` and `env`. An owner from before it opens
-  // the terminal in the thread's folder. Starting elsewhere requires `cwd`.
-  'pty.create': write('thread', ['threadId', 'agentId', 'cwd', 'command', 'shellArgs', 'env'], KEYS, {
+  // A terminal starts in the thread's own folder (or the thread's terminal workspace when it has none), in the owner's
+  // own shell and environment, unless the caller names a folder of the thread's (`cwd`), as a window on the owner may.
+  // Version 3: `cwd`. Version 4: `cols` and `rows`, the size of the view that shows it.
+  'pty.create': write('thread', ['threadId', 'agentId', 'cwd', 'cols', 'rows'], KEYS, {
     terminal: true,
     required: ['agentId'],
-    version: 3,
-    since: { cwd: 3, command: 3, shellArgs: 3, env: 3 }
+    version: 4,
+    since: { cwd: 3, cols: 4, rows: 4 }
   }),
   'pty.kill': write('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
@@ -940,7 +929,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
   // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a
   // thread's (`owned` checks the terminal is that bot's), behind the same terminal switch.
-  'pty.bot.create': write('bot', ['botId', 'agentId'], KEYS, { terminal: true, required: ['botId', 'agentId'] }),
+  // Version 2: `cols` and `rows`, as `pty.create`.
+  'pty.bot.create': write('bot', ['botId', 'agentId', 'cols', 'rows'], KEYS, { terminal: true, required: ['botId', 'agentId'], version: 2, since: { cols: 2, rows: 2 } }),
   'pty.bot.kill': write('bot', ['botId', 'ptyId'], KEYS, { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
   'pty.bot.write': write('bot', ['botId', 'ptyId', 'seq', 'data'], KEYS, {
     terminal: true,
@@ -1277,6 +1267,7 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'thread.messages',
   'thread.messageImage',
   'thread.replyImage',
+  'applets.picture',
   'thread.handedFile',
   'files.read',
   'files.readAsset',
@@ -1584,9 +1575,9 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A theme wallpaper is an image kept in the profile of the computer itself; a window of another computer shows the theme without it.'
   },
   {
-    methods: ['files.root', 'files.writeDirect'],
+    methods: ['files.root'],
     reason:
-      'They are the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and the save held inside the thread’s folder (files.save) instead.'
+      'It is the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and save held inside the thread’s folder instead.'
   },
   {
     methods: ['files.drives'],
@@ -1678,12 +1669,12 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A meeting record and its transcript belong to the window on the computer that recorded them.'
   },
   {
-    prefixes: ['browser.', 'chatResources.', 'integrations.'],
+    prefixes: ['browser.', 'integrations.'],
     reason: 'They need the window of the computer that hosts them.'
   },
   {
-    prefixes: ['chats.', 'spaces.', 'bots.'],
-    reason: 'Shared chats, spaces and bots are their own Net features with their own routing.'
+    prefixes: ['bots.'],
+    reason: 'Bots are their own Net feature with their own routing.'
   },
   {
     methods: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send'],

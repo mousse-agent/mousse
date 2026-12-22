@@ -90,7 +90,7 @@ describe('Git foundation through daemon protocol', () => {
     expect(await client.request('orchestrator.send', { threadId: thread.id, content: 'Continue after the conflict', mode: 'agent' })).toMatchObject({ message: 'Continued after the conflict.' })
   }, 45_000)
 
-  it('a queued workflow writer is admitted after HEAD moved while it waited, and records the dirty input as outside changes', async () => {
+  it('a queued workflow writer is admitted after HEAD moved while it waited, and starts from the files it found', async () => {
     const project = mms.projects.openProject(f.repo)
     const thread = mms.threads.createThread('Queued writer', project.id)
     const context = { profileId: mms.profileId, projectId: project.id, threadId: thread.id }
@@ -101,17 +101,17 @@ describe('Git foundation through daemon protocol', () => {
     try {
       pending = acquireWorkspaceMutationLease(owner, context, workspace, new AbortController().signal)
       f.commit(workspace.workspacePath, 'unmanaged while queued\n')
-      writeFileSync(join(workspace.workspacePath, 'pending.txt'), 'recorded as outside changes')
+      writeFileSync(join(workspace.workspacePath, 'pending.txt'), 'written while queued')
     } finally { releaseExecutionLeaseHandle(lease) }
     const head = git(workspace.workspacePath, 'rev-parse', 'HEAD')
     const writer = await pending!
     writer.release()
-    // Nothing is rejected, moved or committed: the files the writer found are recorded as the user's first.
+    // Nothing is rejected, moved or committed: the files the writer found are its start, never its own work.
     expect(git(workspace.workspacePath, 'rev-parse', 'HEAD')).toBe(head)
-    expect(f.read(workspace.workspacePath, 'pending.txt')).toBe('recorded as outside changes')
-    const outside = new ThreadActionService(workspace.threadDirectory).list().find((action) => action.turnId.startsWith('user-changes:'))!
-    expect(outside).toMatchObject({ actor: { kind: 'user' }, state: 'completed' })
-    expect(outside.changedPaths.map((item) => item.path).sort()).toEqual(['pending.txt', 'value.txt'])
+    expect(f.read(workspace.workspacePath, 'pending.txt')).toBe('written while queued')
+    const [action] = new ThreadActionService(workspace.threadDirectory).list()
+    expect(action).toMatchObject({ actor: { kind: 'workflow' }, changedPaths: [] })
+    expect(git(workspace.workspacePath, 'show', `${action!.startSha}:pending.txt`)).toBe('written while queued')
   }, 30_000)
 
   it('public recovery finishes conversation restoration after a process exits with only the undo receipt persisted', async () => {

@@ -18,13 +18,13 @@ const local = (clientType = 'gui') => ({
   connection: { id: 'w', clientType, capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 } }
 })
 
-function setup() {
+function setup(note?: () => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), 'bot-bindings-'))
   const bindings = new BotBindings(join(dir, 'bot-bindings.json'))
   const groups = { call: vi.fn(async () => ({ groupId, bots: [{ botId, name: 'Helper' }] })) }
   const localBots = vi.fn((id: string) => id === 'bot-1')
   const domains = new DomainHandlerRegistry()
-  registerGroupBotBindings(domains, async () => ({ bindings, groups: groups as never, localBot: localBots }))
+  registerGroupBotBindings(domains, async () => ({ bindings, groups: groups as never, localBot: localBots, ...(note ? { note } : {}) }))
   return { dir, bindings, groups, domains, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
@@ -41,6 +41,26 @@ describe('Group bot bindings', () => {
       await t.domains.dispatch(local() as never, 'groups.bots.bindings.remove', { groupId, botId })
       expect(t.bindings.list()).toEqual([])
       expect(JSON.parse(readFileSync(join(t.dir, 'bot-bindings.json'), 'utf8'))).toEqual({ v: 1, bindings: [] })
+    } finally {
+      t.cleanup()
+    }
+  })
+
+  it('binds a new bot only once its channels are noted, and changes who may mention it without waiting for that', async () => {
+    let readable = false
+    const t = setup(async () => {
+      if (!readable) throw Object.assign(new Error('full'), { code: 'busy' })
+    })
+    try {
+      const set = (allowed: string[]) => t.domains.dispatch(local() as never, 'groups.bots.bindings.set', { ...binding, allowed })
+      // The window offers Check again for this code; nothing is bound meanwhile.
+      await expect(set([memberId])).rejects.toMatchObject({ code: 'unavailable' })
+      expect(t.bindings.list()).toEqual([])
+      readable = true
+      await set([memberId])
+      readable = false
+      await set([])
+      expect(t.bindings.list()).toEqual([{ ...binding, allowed: [] }])
     } finally {
       t.cleanup()
     }

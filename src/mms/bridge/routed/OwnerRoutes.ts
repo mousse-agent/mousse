@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { accessPresetOf } from '../../../shared/net/accessPresets'
+import { isRestoreReview } from '../../../shared/promptHistory'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { otherComputersSee } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
@@ -145,8 +146,6 @@ export interface OwnerRoutesOptions {
   staging?: RoutedStaging
   /** Private streams. Without them `routed.stream.open` is not offered. */
   streams?: RoutedStreamsPort
-  /** Whether a session with `node` is open now: a device that has been away too long has its terminals ended. */
-  connected?: (node: NodeId) => boolean
   /** The name this computer knows a device by. */
   deviceName?: (node: NodeId) => string
   /**
@@ -171,9 +170,6 @@ export interface OwnerRoutesOptions {
   onFirstProject?: (info: { node: NodeId; name: string; projectName?: string }) => void
   /** Settings → Devices of this computer for another one (`devices.*`); made from `services` and `policy` without it. */
   devices?: DevicesHost
-  /** How long a device may be away before its terminals end, and how often that is looked at (tests shorten them). */
-  terminalAwayMs?: number
-  terminalSweepMs?: number
   /** The threads' browsers as other computers and phones watch and use them (`browser.view.*`); without it those rows are refused. */
   threadBrowsers?: Pick<LegacyThreadBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
 }
@@ -373,18 +369,15 @@ export function validateRoutedParams(
       (typeof value.data !== 'string' || value.data.length > ROUTED_PTY_INPUT_MAX_CHARS)
     )
       throw new NetError('bad_request', `data is a text of at most ${ROUTED_PTY_INPUT_MAX_CHARS} characters.`)
-    for (const [key, max] of [
-      ['cols', ROUTED_PTY_MAX_COLS],
-      ['rows', ROUTED_PTY_MAX_ROWS]
-    ] as const)
-      if (
-        value[key] !== undefined &&
-        (!Number.isSafeInteger(value[key]) || (value[key] as number) < 1 || (value[key] as number) > max)
-      )
-        throw new NetError('bad_request', `${key} is a whole number from 1 to ${max}.`)
     if (method === 'pty.resize' && (value.cols === undefined || value.rows === undefined))
       throw new NetError('bad_request', 'pty.resize needs cols and rows.')
   }
+  for (const [key, max] of [
+    ['cols', ROUTED_PTY_MAX_COLS],
+    ['rows', ROUTED_PTY_MAX_ROWS]
+  ] as const)
+    if (value[key] !== undefined && (!Number.isSafeInteger(value[key]) || (value[key] as number) < 1 || (value[key] as number) > max))
+      throw new NetError('bad_request', `${key} is a whole number from 1 to ${max}.`)
   // A terminal opened from another computer is a project shell, like the ones its own panel opens.
   if ((method === 'pty.create' || method === 'pty.bot.create') && !isProjectShellAgentId(String(value.agentId)))
     throw new NetError('bad_request', 'A terminal from another computer is a project shell.')
@@ -427,10 +420,7 @@ export class OwnerRoutes {
       services: options.services,
       audit: options.audit,
       clock: this.clock,
-      connected: options.connected,
-      name: options.deviceName,
-      awayMs: options.terminalAwayMs,
-      sweepMs: options.terminalSweepMs
+      name: options.deviceName
     })
     options.services.routedTerminals = this.terminals
     // A held message from an agent of a device runs at Continue in what the device may do then (issue #2045).
@@ -773,7 +763,7 @@ export class OwnerRoutes {
       // A save sent staged is a large one (up to 25 MiB): its text, its bytes and the file it replaces are all in memory
       // together, so a computer saves one at a time. A refusal, not a wait: the caller tries again when the first is done.
       if (
-        (method === 'files.write' || method === 'files.save') &&
+        method === 'files.save' &&
         isPlainObject(params[ROUTED_STAGED_KEY]) &&
         Object.hasOwn(params[ROUTED_STAGED_KEY] as object, 'content')
       ) {
@@ -923,7 +913,8 @@ export class OwnerRoutes {
       // A numbered change is not audited call by call (that would be a row per key press): the terminal's
       // opening, its end and the bytes it carried are.
       if (row.sequenced) return reply
-      if (row.durable)
+      // An answer that only asks what to confirm changed nothing.
+      if (row.durable && !isRestoreReview(result))
         audit.record({ node, method, thread, project, outcome: 'ok', kind: 'change', ...(marked ? { actor: 'agent' as const } : {}) })
       else audit.countRead(node, bytes)
       if (firstUse) {
@@ -1277,7 +1268,7 @@ export class OwnerRoutes {
     // A folder call on a thread without a folder has nothing to read or change; say so instead of failing inside Git.
     // A save names its thread only, but it needs the thread's folder just the same.
     if (
-      (row.target === 'folder' || method === 'files.write' || method === 'files.save') &&
+      (row.target === 'folder' || method === 'files.save') &&
       typeof threadId === 'string' &&
       !resolveThreadProjectPath(services.projects, services.threads, threadId)
     )

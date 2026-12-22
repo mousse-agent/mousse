@@ -78,8 +78,6 @@ export function changesErrorCode(error: unknown): string | null {
 /** The tab's own words for the new errors; Git's other errors keep their message. */
 export function changesErrorText(error: unknown, fallback: (error: unknown) => string): string {
   switch (changesErrorCode(error)) {
-    case 'thread_busy':
-      return 'Wait for the turn to end'
     case 'whole_file_only':
       return 'Only the whole file can be chosen here'
     case 'nothing_selected':

@@ -26,13 +26,11 @@ import type {
   NodeCapability,
   NodeDelegation,
   NodeId,
-  PresenceMessage,
   Roster,
   Route,
   RoutesRecord,
   Signed,
   StoredRecord,
-  SpaceId,
   StreamId,
   UserId
 } from '../../shared/net'
@@ -91,14 +89,11 @@ import type {
 } from './contracts'
 import { isEngineCaller, v1Caller, type RpcCaller } from './contracts'
 import { checkNodePolicy } from './checkNodePolicy'
-import type { SpaceJoinAdmissionPort } from './enrollment/quarantine'
 import { systemClock } from './clock'
 import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
 import { SqliteExecutionLedger } from './store/executions'
-import { SqliteBudgetLedger } from './store/budgets'
 import { SqliteOutbox } from './store/outbox'
-import { SqliteQuotaRateLedger } from './store/limits'
 import { SqliteNodePolicy } from './store/nodePolicy'
 import {
   SqliteConnections,
@@ -172,7 +167,7 @@ import { NetSyncSession, type SyncSessionOptions } from './sync/session'
 import { NodeStreamAuthority } from './sync/nodeAuthority'
 import { SyncSupervisor } from './sync/supervisor'
 import { DurableRpcDispatcher } from './sync/rpcDispatcher'
-import { canonicalJson, encodeMessage, parseProtocolJson } from './sync/codec'
+import { canonicalJson, parseProtocolJson } from './sync/codec'
 import { compileProtocolValidators } from '../../shared/net/schemas'
 import {
   EnrollmentService,
@@ -325,9 +320,7 @@ export interface NetRuntime {
   identity: NetIdentityService
   streams: SqliteStreamStore
   executions: SqliteExecutionLedger
-  budgets: SqliteBudgetLedger
   outbox: SqliteOutbox
-  limits: SqliteQuotaRateLedger
   blobs: FileBlobStore
   /** What this computer lets each other device do here (`net_node_policy`). */
   policy: SqliteNodePolicy
@@ -368,19 +361,7 @@ export interface NetDomainComposition {
   privateStreams?: PrivateStreamsControl
   /** The latest delta of each reply in progress on a stream, sent to a reader once it caught up. */
   latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
-  session?: Pick<
-    SyncSessionOptions,
-    | 'canReceive'
-    | 'verifyRecord'
-    | 'retainRosterEvidence'
-    | 'verifyPresence'
-    | 'capabilities'
-    | 'discovery'
-    | 'spaceIdentity'
-  >
-  spaceJoin?: SpaceJoinAdmissionPort
-  /** The Spaces this computer hosts or belongs to, which Start over refuses or names. */
-  spaces?(): Array<{ name: string; host: boolean }>
+  session?: Pick<SyncSessionOptions, 'canReceive' | 'verifyRecord' | 'capabilities'>
   onSessionOpened?(session: SyncSession): void
   /** A session ended (it may never have opened); the peer's other sessions, if any, are still in `session()`. */
   onSessionClosed?(session: SyncSession): void
@@ -410,7 +391,6 @@ export class NetService {
   private localSignedRoutes?: Signed
   private readonly sessions = new Set<NetSyncSession>()
   private readonly drainingSessions = new Set<NetSyncSession>()
-  private readonly archiveFences = new Map<SpaceId, Set<StreamId>>()
   private readonly supervisors = new Map<NodeId, SyncSupervisor>()
   private readonly gateways = new Set<EnrollmentGateway | EnrollmentQuarantine>()
   private readonly tasks = new Set<Promise<unknown>>()
@@ -816,9 +796,7 @@ export class NetService {
         enrollment,
         links,
         transfer,
-        budgets: new SqliteBudgetLedger(db),
         outbox: new SqliteOutbox(db),
-        limits: new SqliteQuotaRateLedger(db),
         policy,
         connections,
         audit: new SqliteBridgeAudit(db, this.clock),
@@ -1682,7 +1660,6 @@ export class NetService {
     ).catch(() => {})
     this.sessions.clear()
     this.drainingSessions.clear()
-    this.archiveFences.clear()
     this.state?.streams.close()
     this.state?.blobs.close()
     this.state?.db.close()
@@ -2033,7 +2010,6 @@ export class NetService {
           service: rt.enrollment,
           clock: this.clock,
           preauthDeadlineMs: remaining(),
-          spaceJoin: this.domain?.spaceJoin,
           link: { claim: (request, secure) => this.answerLinkClaim(request, secure) },
           onEnrolled: () => this.markAuthenticated(raw),
           normalSession: (secure, mux, context) =>
@@ -2122,9 +2098,7 @@ export class NetService {
           }
         : {}),
       clock: this.clock,
-      isStreamQuiesced: (stream) => this.streamQuiesced(stream),
       latestDeltas: (stream) => this.domain?.latestDeltas?.(stream) ?? [],
-      isSpaceQuiesced: (space) => this.archiveFences.has(space),
       // A request for a stream the device may not have is answered on that stream with `forbidden` and the
       // connection stays up: the same connection carries everything else the device does here.
       isStreamBlocked: (stream, peer) =>
@@ -2899,93 +2873,17 @@ export class NetService {
         return true
     return false
   }
-  private streamQuiesced(stream: StreamId): boolean {
-    const space = (this.domain?.store ?? this.state?.streams)?.getStream(stream)?.space
-    return (
-      !!(space && this.archiveFences.has(space)) ||
-      [...this.archiveFences.values()].some((streams) => streams.has(stream))
-    )
-  }
-  /** Trusted local deny-only fence, restored from the archive journal before listeners. */
-  fenceSpaceArchive(space: SpaceId, streams: readonly StreamId[]): void {
-    if (
-      !isId('space', space) ||
-      !Array.isArray(streams) ||
-      !streams.length ||
-      streams.length > 128 ||
-      new Set(streams).size !== streams.length ||
-      streams.some((stream) => !isId('stream', stream))
-    )
-      throw new NetError('bad_request')
-    if (!this.archiveFences.has(space) && this.archiveFences.size >= 128)
-      throw new NetError('too_large')
-    const store = this.domain?.store ?? this.state?.streams
-    // A hidden staged ID may only cancel work; it conveys no descriptor or ACL.
-    for (const stream of streams) {
-      const descriptor = store?.getStream(stream)
-      if (descriptor && descriptor.space !== space) throw new NetError('forbidden')
-    }
-    const selected = new Set([...(this.archiveFences.get(space) ?? []), ...streams])
-    if (selected.size > 128) throw new NetError('too_large')
-    this.archiveFences.set(space, selected)
-    for (const session of [...this.sessions, ...this.drainingSessions])
-      session.fenceSpaceArchive(space, [...selected])
-  }
-  resumeSpaceStreams(space: SpaceId): void {
-    if (!isId('space', space)) throw new NetError('bad_request')
-    this.archiveFences.delete(space)
-    for (const session of [...this.sessions, ...this.drainingSessions])
-      session.resumeSpaceStreams(space)
-  }
-  async quiesceSpaceStreams(
-    space: SpaceId,
-    streams: readonly StreamId[],
-    signal: AbortSignal
-  ): Promise<void> {
-    this.fenceSpaceArchive(space, streams)
-    const selected = [...this.archiveFences.get(space)!],
-      sessions = [...new Set([...this.sessions, ...this.drainingSessions])]
-    // Domain RPC DTOs have no trusted Space scope. Never infer it from params.
-    if (sessions.some((session) => session.hasUnscopedArchiveWork()))
-      throw new NetError('outcome_uncertain')
-    const uncertainMutation = sessions.some((session) =>
-      session.hasPendingSpaceMutation(space, selected)
-    )
-    for (const session of sessions) session.cancelSpaceStreams(space, selected)
-    await this.drainTasks(
-      sessions.flatMap((session) => session.archiveTasks(space, selected)),
-      signal
-    )
-    if (
-      uncertainMutation ||
-      [...this.sessions, ...this.drainingSessions].some(
-        (session) =>
-          session.hasUnscopedArchiveWork() || session.archiveTasks(space, selected).length
-      )
-    )
-      throw new NetError('outcome_uncertain')
-    // Local BlobUpload has no Space binding. A remaining durable upload cannot
-    // safely be attributed to this archive, or cancelled on behalf of another.
-    if (this.state?.db.database.prepare('SELECT 1 FROM net_uploads LIMIT 1').get())
-      throw new NetError('outcome_uncertain')
-  }
-  private async drainTasks(
-    tasks: readonly Promise<unknown>[],
-    signal?: AbortSignal
-  ): Promise<void> {
-    if (signal?.aborted) throw new NetError('outcome_uncertain')
+  private async drainTasks(tasks: readonly Promise<unknown>[]): Promise<void> {
     let rejectDrain!: (error: unknown) => void
     const interrupted = new Promise<never>((_, reject) => {
       rejectDrain = reject
     })
     const abort = (): void => rejectDrain(new NetError('outcome_uncertain'))
     const timer = this.clock.setTimeout(abort, 5000)
-    signal?.addEventListener('abort', abort, { once: true })
     try {
       await Promise.race([Promise.allSettled(tasks), interrupted])
     } finally {
       timer.cancel()
-      signal?.removeEventListener('abort', abort)
     }
   }
   async publish(stream: StreamId, record: StoredRecord): Promise<void> {
@@ -3028,34 +2926,6 @@ export class NetService {
         session.discardDeltas(stream, matches)
       } catch {
         // A closing session has nothing left to send.
-      }
-    }
-  }
-  /** Trusted local composition only. Presence has no durable delivery receipt. */
-  async publishPresence(message: PresenceMessage, exclude?: NodeId): Promise<void> {
-    if (message.t !== 'presence') throw new NetError('bad_request')
-    encodeMessage(message)
-    if (this.stopped || this.disabled || !this.config.enabled) return
-    for (const session of this.sessions) {
-      if (session.state() !== 'open' || session.peer.node === exclude) continue
-      try {
-        session.sendEphemeral(message)
-      } catch (error) {
-        // Negotiated capability, current identity and stream ACL guards remain
-        // the session's responsibility; one denied recipient stops no others.
-        if (
-          error instanceof NetError &&
-          (NET_ERRORS[error.code].category === 'denied' ||
-            [
-              'peer_offline',
-              'cancelled',
-              'stream_unknown',
-              'meta_stale',
-              'roster_conflict'
-            ].includes(error.code))
-        )
-          continue
-        throw error
       }
     }
   }
@@ -3289,25 +3159,16 @@ export class NetService {
     return this.status()
   }
   /**
-   * Whether Start over may run here, and what it would leave behind. Refused while this computer
-   * hosts a Space, or other devices still hold a pass in its list.
+   * Whether Start over may run here. Refused while other devices still hold a pass in this computer's list.
    */
   private startOverCheck(): NetStartOverCheck {
     const standing = this.hasIdentity() ? this.runtime().identity.startOver() : undefined
     if (!standing) throw new NetError('not_enrolled')
-    const spaces = this.domain?.spaces?.() ?? [],
-      hosted = spaces.filter((space) => space.host).map((space) => space.name)
-    const refused = hosted.length
-      ? 'space_host'
-      : standing.allowed
-        ? undefined
-        : 'live_devices'
     return {
-      ...(refused ? { refused } : { allowed: standing.allowed }),
-      keeper: standing.keeper,
-      ...(hosted.length ? { hosted } : {}),
-      ...(standing.allowed ? {} : { live: standing.live }),
-      spaces: spaces.filter((space) => !space.host).map((space) => space.name)
+      ...(standing.allowed
+        ? { allowed: standing.allowed }
+        : { refused: 'live_devices' as const, live: standing.live }),
+      keeper: standing.keeper
     }
   }
   /**

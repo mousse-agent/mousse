@@ -582,19 +582,6 @@ export class MmsProtocolServer {
       threadListPending = undefined
       threadListTimer = undefined
     })
-    // A chat was created, sent to, answered or settled. Windows read the chats again when told, instead of
-    // listing them every second; several changes in one turn of the event loop are one event.
-    const chats = services.platform?.chats
-    if (chats) {
-      let chatsTimer: ReturnType<typeof setImmediate> | undefined
-      disposers.push(chats.onChange(() => {
-        chatsTimer ??= setImmediate(() => {
-          chatsTimer = undefined
-          emitToSubscribers(this.ring.push('chats.changed', {}, undefined))
-        })
-      }))
-      disposers.push(() => { if (chatsTimer) clearImmediate(chatsTimer) })
-    }
     onEmitter(services.events, 'net:updated', (status: import('../../shared/net').NetStatus) => {
       emitToSubscribers(this.ring.push('net.updated', status))
     })
@@ -748,6 +735,13 @@ export class MmsProtocolServer {
       }
       emitToSubscribers(this.ring.push('turn.aborted', payload, payload.threadId))
     })
+
+    // A window shows the turn finished when its answer is complete, before the turn's files are recorded, and is told then
+    // that the history is busy. The turn has settled now: its prompts read their Undo and Edit state again.
+    for (const event of ['turn-completed', 'turn-interrupted', 'turn-failed', 'turn-paused'])
+      onOrch(event, (payload: { threadId?: string }) => {
+        if (payload.threadId) emitToSubscribers(this.ring.push('actions.updated', { threadId: payload.threadId }, payload.threadId))
+      })
 
     onOrch('turn-state', (state: TurnState) => {
       emitToSubscribers(this.ring.push('turn.state', state, state.threadId))
@@ -933,9 +927,6 @@ export class MmsProtocolServer {
         emitToSubscribers(this.ring.push('pty.created', payload, payload.threadId))
       }
     )
-    onEmitter(pty, 'focus-intent', () => {
-      emitToSubscribers(this.ring.push('ui.focus-intent', {}, undefined))
-    })
 
     // Activity + agent/task registry fan-out from multi-tenant runtimes
     const runtimes = services.threadRuntimes
@@ -1000,16 +991,6 @@ export class MmsProtocolServer {
             : payload
         emitToSubscribers(
           this.ring.push('agent.spawned', { agent, threadId }, threadId)
-        )
-      }
-    )
-    onOrch(
-      'terminal-activated',
-      (payload: { ptyId: string; threadId?: string }) => {
-        const threadId =
-          payload.threadId ?? services.orchestrator.getBoundThreadId() ?? undefined
-        emitToSubscribers(
-          this.ring.push('terminal.activated', payload, threadId)
         )
       }
     )

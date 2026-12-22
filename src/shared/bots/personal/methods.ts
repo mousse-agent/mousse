@@ -144,8 +144,7 @@ export const BOTS_PERSONAL_EVENTS = ['bots.changed', 'bots.escalation'] as const
  * The Bot UI methods (Bot Phase 1 §5.11). No payload carries a model or an instance id, apart from
  * `BotError.action.instanceId` (a Sign in button) and the Runs on methods (`bots.model.*`, #673). `bots.activate` stays internal, and
  * `bots.memory.reindex` is an engine function (`BotMemoryAdmin.reindex`) until Phase 2. The list,
- * pause and resume methods are `bots.personal.*`: `bots.list` and `bots.resume` already name the
- * Space-bot methods (`BOTS_LOCAL_METHODS`), and a method has one handler.
+ * pause and resume methods are `bots.personal.*`.
  */
 export const BOTS_PERSONAL_V2_METHODS = [
   'bots.personal.list',

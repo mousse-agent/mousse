@@ -25,9 +25,8 @@ export const EXTENSION_PANEL_MAX_SLOTS = 4
 /** How long a click or key press in a panel counts as the person asking for what the panel then does. */
 export const EXTENSION_PANEL_GESTURE_MS = 5000
 /**
- * The guest's WebRTC IP-handling policy. It only narrows ICE; the guest preload (`disableGuestWebRtc`) removes the
- * peer-connection, data-channel and capture APIs from the page's main world before its scripts run, so no WebRTC
- * transport can carry traffic past the HTTPS request allowlist.
+ * The guest's WebRTC IP-handling policy. It only narrows ICE; the page's `Connection-Allowlist` refuses every peer
+ * connection, and the guest preload (`disableGuestWebRtc`) removes their APIs from the page.
  */
 export const EXTENSION_PANEL_WEBRTC_IP_POLICY = 'disable_non_proxied_udp' as const
 /** Guest calls per second a mount may make; the rest are refused. */
@@ -80,6 +79,15 @@ export function buildExtensionPanelCsp(capabilities: ExtensionPanelCspCapabiliti
   // Never framed by anything, never a form target, never a base-URL rewrite.
   directives.push("frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'")
   return `${directives.join('; ')};`
+}
+
+/**
+ * The page's `Connection-Allowlist`: the declared hosts, and no other connection of any kind, in the page and in every
+ * frame it makes. It also covers what is no request, and so passes no `isExtensionRequestAllowed`: a name looked up
+ * ahead, a call. Each hop of a redirect is a request of its own and is checked there.
+ */
+export function buildExtensionPanelConnections(connectHosts: readonly string[]): string {
+  return `(${[...new Set(connectHosts.map(assertConnectHost))].map((host) => `"https://${host}/*"`).join(' ')}); redirects=allow`
 }
 
 /**
@@ -670,7 +678,7 @@ export class ExtensionPanelRuntimeManager {
           'Cross-Origin-Resource-Policy': 'same-origin',
           'Cross-Origin-Opener-Policy': 'same-origin',
           'Referrer-Policy': 'no-referrer',
-          'X-DNS-Prefetch-Control': 'off',
+          'Connection-Allowlist': buildExtensionPanelConnections(mount.capabilities.connectHosts),
           'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), usb=(), serial=(), hid=(), bluetooth=(), payment=(), display-capture=()'
         }
       })

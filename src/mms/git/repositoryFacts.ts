@@ -140,7 +140,7 @@ async function probe(cwd: string): Promise<RepositoryFacts | null> {
   }
 }
 
-/** The branch name `git branch --show-current` prints for `headRef`: none when detached or not on a local branch. */
+/** The branch `git symbolic-ref HEAD` names, none when detached. `--short` would add `heads/` when a tag has the same name. */
 export function branchOfHeadRef(headRef: string | undefined): string | undefined {
-  return headRef?.startsWith('refs/heads/') ? headRef.slice('refs/heads/'.length) : undefined
+  return headRef?.startsWith('refs/heads/') ? headRef.slice('refs/heads/'.length).trim() : undefined
 }

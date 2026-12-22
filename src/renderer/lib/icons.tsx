@@ -27,7 +27,6 @@ import ArrowUp02Icon from '@hugeicons/core-free-icons/ArrowUp02Icon'
 import ArrowUpDoubleIcon from '@hugeicons/core-free-icons/ArrowUpDoubleIcon'
 import ArrowUpRight01Icon from '@hugeicons/core-free-icons/ArrowUpRight01Icon'
 import CircleArrowUp02Icon from '@hugeicons/core-free-icons/CircleArrowUp02Icon'
-import AtIcon from '@hugeicons/core-free-icons/AtIcon'
 import Key01Icon from '@hugeicons/core-free-icons/Key01Icon'
 import Attachment01Icon from '@hugeicons/core-free-icons/Attachment01Icon'
 import BookOpen01Icon from '@hugeicons/core-free-icons/BookOpen01Icon'
@@ -244,7 +243,6 @@ export const ArrowTurnForward = /* @__PURE__ */ createIcon('ArrowTurnForward', A
 export const ArrowUp = /* @__PURE__ */ createIcon('ArrowUp', ArrowUp02Icon)
 export const ArrowUpRight = /* @__PURE__ */ createIcon('ArrowUpRight', ArrowUpRight01Icon)
 export const CircleArrowUp = /* @__PURE__ */ createIcon('CircleArrowUp', CircleArrowUp02Icon)
-export const AtSign = /* @__PURE__ */ createIcon('AtSign', AtIcon)
 export const Bell = /* @__PURE__ */ createIcon('Bell', Notification02Icon)
 export const BellOff = /* @__PURE__ */ createIcon('BellOff', NotificationOff02Icon)
 export const Mail = /* @__PURE__ */ createIcon('Mail', Mail01Icon)

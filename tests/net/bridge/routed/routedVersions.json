@@ -79,6 +79,11 @@
     "digest": "0e698fe2a6c79b61",
     "security": "04f7c680ffd36337"
   },
+  "applets.picture": {
+    "version": 1,
+    "digest": "1b98c31320134f8d",
+    "security": "04f7c680ffd36337"
+  },
   "applets.state.get": {
     "version": 1,
     "digest": "0e698fe2a6c79b61",
@@ -215,8 +220,8 @@
     "security": "23c8269058d1b9db"
   },
   "files.read": {
-    "version": 1,
-    "digest": "1ccca53cbbe58375",
+    "version": 2,
+    "digest": "8bd11b0aae9ab814",
     "security": "23c8269058d1b9db"
   },
   "files.readAsset": {
@@ -225,24 +230,14 @@
     "security": "23c8269058d1b9db"
   },
   "files.save": {
-    "version": 2,
-    "digest": "deeb1b534049ea69",
+    "version": 3,
+    "digest": "fbc61ce1872d513b",
     "security": "4ad9001de2441ed0"
   },
   "files.search": {
     "version": 1,
     "digest": "1b098c3cb6018928",
     "security": "23c8269058d1b9db"
-  },
-  "files.stat": {
-    "version": 1,
-    "digest": "1ccca53cbbe58375",
-    "security": "23c8269058d1b9db"
-  },
-  "files.write": {
-    "version": 2,
-    "digest": "deeb1b534049ea69",
-    "security": "4ad9001de2441ed0"
   },
   "folders.browse": {
     "version": 1,
@@ -269,15 +264,15 @@
     "digest": "a2dd348075261274",
     "security": "23c8269058d1b9db"
   },
-  "git.checkUpstream": {
-    "version": 1,
-    "digest": "be5c180f1cc0b52d",
-    "security": "23c8269058d1b9db"
-  },
   "git.checkout": {
     "version": 1,
     "digest": "f53d0aa6063bfdc2",
     "security": "6f012c3ca58ce7c5"
+  },
+  "git.checkUpstream": {
+    "version": 1,
+    "digest": "be5c180f1cc0b52d",
+    "security": "23c8269058d1b9db"
   },
   "git.commit": {
     "version": 2,
@@ -685,8 +680,8 @@
     "security": "93fe361153e38aaa"
   },
   "pty.bot.create": {
-    "version": 1,
-    "digest": "4a26906803c54cef",
+    "version": 2,
+    "digest": "805366efc3cc95b8",
     "security": "143fc049335346bd"
   },
   "pty.bot.isAlive": {
@@ -715,8 +710,8 @@
     "security": "dc475c20d8902270"
   },
   "pty.create": {
-    "version": 3,
-    "digest": "9f94ef2e8884c0a8",
+    "version": 4,
+    "digest": "27e8de01717d0ee5",
     "security": "a45a3a455870a3f6"
   },
   "pty.isAlive": {
@@ -748,11 +743,6 @@
     "version": 1,
     "digest": "a6c60ee2107860ec",
     "security": "617419c11aa4eab0"
-  },
-  "pty.scrollback": {
-    "version": 1,
-    "digest": "aceac561b42d6004",
-    "security": "bc60125b4460c3cf"
   },
   "pty.write": {
     "version": 1,

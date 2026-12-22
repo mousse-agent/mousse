@@ -60,7 +60,7 @@ describe('routed.send.open', () => {
       { send: 'snd_short', method: 'orchestrator.send', items: [item] },
       { send: sendId(), method: 'threads.rename', items: [item] },
       { send: sendId(), method: 'orchestrator.send', items: [] },
-      { send: sendId(), method: 'files.write', items: [item, item, item, item, item] },
+      { send: sendId(), method: 'files.save', items: [item, item, item, item, item] },
       // A message's own four values and ten files sent raw with it (`sentFiles`), and no more.
       { send: sendId(), method: 'orchestrator.send', items: Array.from({ length: 15 }, () => item) },
       { send: sendId(), method: 'orchestrator.send', items: [{ size: 0, blob: item.blob }] },

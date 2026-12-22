@@ -24,7 +24,6 @@ export type EventId = Prefixed<'event'>
 export type ExecutionId = Prefixed<'execution'>
 export type RpcId = Prefixed<'rpc'>
 export type InviteId = Prefixed<'invite'>
-export type DispatchId = Prefixed<'dispatch'>
 /** A connect link's offer, kept on the computer that made the link. */
 export type OfferId = Prefixed<'offer'>
 /** `blb_` + lowercase hex SHA-256 of the stored (possibly encrypted) bytes. */

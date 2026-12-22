@@ -1,6 +1,6 @@
 /**
- * How long a device's terminal lives on the owner, and who can see it: Net or Bridge turned off, a device that
- * stays away, a block that lands while a shell is starting, and what the owner's own windows are told.
+ * How long a device's terminal lives on the owner, and who can see it: Net or Bridge turned off, a block that lands
+ * while a shell is starting, and what the owner's own windows are told.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
@@ -52,7 +52,7 @@ const window = (o: Owner, method: string, params: Record<string, unknown>) =>
   )
 
 describe('turning Net or Bridge off', () => {
-  it('ends every device shell, writes its close row, frees the thread, and leaves a true count behind', async () => {
+  it('ends every device shell, writes its close row, and leaves a true count behind', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources)
     o.policy.set(o.f.callerNode, { terminal: true })
@@ -63,7 +63,7 @@ describe('turning Net or Bridge off', () => {
     await o.routes.close()
     expect(spawned.every((shell) => shell.pty.killed)).toBe(true)
     expect(closes(o).map((row) => row.outcome.split(';')[0])).toEqual(['net_off', 'net_off'])
-    // The port is gone with the routes, and the thread's writer lease with the shell: its owner can open a terminal there.
+    // The port is gone with the routes; the owner can still open a terminal there.
     expect(o.f.mms.routedTerminals).toBeUndefined()
     const own = (await window(o, 'pty.create', { threadId: first.t.id, agentId })) as { ptyId: string }
     expect(own.ptyId).toBeTruthy()

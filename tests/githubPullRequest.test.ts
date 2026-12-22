@@ -82,7 +82,7 @@ const runner = (overrides: Overrides = {}) =>
     if (executable === 'git') {
       if (args[0] === 'symbolic-ref') {
         if (overrides.branch === '') throw failure('fatal')
-        return ok(`${overrides.branch ?? 'feature'}\n`)
+        return ok(`refs/heads/${overrides.branch ?? 'feature'}\n`)
       }
       if (args[0] === 'remote') {
         return ok(overrides.remotes ?? 'origin\thttps://github.com/acme/app.git (fetch)\norigin\thttps://github.com/acme/app.git (push)\n')
@@ -111,7 +111,7 @@ describe('GitHubCodeHost.lookupPullRequest', () => {
       JSON.stringify({ number, title: `PR ${number}`, url: `https://github.com/a/b/pull/${number}`, state, isDraft: false, statusCheckRollup: [] })
     const full = Array.from({ length: 10 }, (_, index) => item(30 - index, 'CLOSED'))
     const run = vi.fn<ExecutableRunner>(async (executable, args) => {
-      if (executable === 'git') return ok('feature\n')
+      if (executable === 'git') return ok('refs/heads/feature\n')
       if (args[0] === 'repo') return ok(identityJson())
       if (args[0] === 'pr') return ok(args.includes('open') ? `[${item(4, 'OPEN')}]` : `[${full.join(',')}]`)
       return ok()

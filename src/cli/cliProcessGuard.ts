@@ -4,7 +4,7 @@
  *
  * - Output that closes ends the command quietly. A write to a closed stdout or stderr (EPIPE, or EOF on Windows: the
  *   reader went away, as `| head` does) fails as an `error` event on the stream, and nothing else listens for it.
- *   A command that prints until it is stopped (`bridge attach`, `spaces tail --follow`, `workflow watch`) says so
+ *   A command that prints until it is stopped (`bridge attach`, `workflow watch`) says so
  *   with `readerMayLeave`: its reader leaving is how it normally ends, so it ends with its own exit code (0), after
  *   its `stop` winds it down when it gives one. Any other command's output was cut short: it exits at once with
  *   `OUTPUT_CLOSED_EXIT_CODE`, the code a program stopped by SIGPIPE reports.

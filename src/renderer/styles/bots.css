@@ -131,7 +131,6 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 /* Messages are the thread's own Markdown (.an-markdown sets a reply's rhythm); the owner's bubble keeps a prompt's. */
 .bot-conversation .bot-markdown { font-size: var(--bot-text); }
 .bot-conversation .bot-you-bubble.bot-markdown { line-height: 1.5; }
-.bot-conversation .chat-message-meta { font-size: var(--bot-meta); line-height: 18px; margin-bottom: 4px; }
 /* Its scroll controller (useBotTranscriptScroll.ts) keeps the reader's place; the browser's own anchoring would move it twice. */
 .bot-conversation .chat-transcript { padding: 12px 0 14px; scrollbar-gutter: stable both-edges; overflow-anchor: none; }
 /* The transcript fades in over its first 12px and out over its last 12px. Over the solid workspace the fades are two
@@ -599,6 +598,8 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-picture.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; cursor: default; }
 .bot-picture.is-failed > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-picture-why { opacity: .75; }
+/* A gallery card's picture from the web that can't be shown: its link and why (BotReplyMedia.tsx, WebPicture). */
+.bot-picture.is-failed.is-linked > .an-md-image-web { flex-wrap: wrap; justify-content: center; max-width: 100%; }
 /* Retry in the box of a picture of another computer that could not be read. */
 .bot-picture-retry { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .bot-picture-retry:hover { background: var(--ui-hover); color: var(--text-primary); }
@@ -1251,8 +1252,7 @@ html[data-theme='blacksphere-plus'] :is(.bot-conversation, .group-conversation) 
 }
 html[data-theme='blacksphere-plus'] .bot-row:not([aria-current='true']):hover,
 html[data-theme='blacksphere-plus'] .bot-hover-anchor[data-open] > .bot-row:not([aria-current='true']),
-html[data-theme='blacksphere-plus'] .bot-menu button:is(:hover, :focus-visible),
-html[data-theme='blacksphere-plus'] .chat-list-row:not(.active):hover { background: color-mix(in srgb, var(--ui-lift) 7.5%, transparent); }
+html[data-theme='blacksphere-plus'] .bot-menu button:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--ui-lift) 7.5%, transparent); }
 
 /* Pictures sit in a thin frame of their message's bubble colour, as in a messaging app, so they never melt into the
    dark pane: the owner's in the accent tint of their bubbles, a bot's in its bubble's. 3px of bubble shows around them. */

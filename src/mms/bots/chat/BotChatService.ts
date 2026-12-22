@@ -32,7 +32,7 @@ import type { BotImageOption } from '../images/BotImageMaker'
 import { openInside, sniffImage } from '../../bridge/remote/botFiles'
 import { readOpened } from '../../pictures/readOpened'
 import { thumbnail } from '../../pictures/pictureCodec'
-import { isImageFile } from '../../../shared/replyImages'
+import { isImageFile, webImageAddress } from '../../../shared/replyImages'
 import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
@@ -57,6 +57,7 @@ import { grantedPermissions, permissionId, starterManifest, withoutPermission } 
 import { replyWebImage } from '../../webPictures/replyWebImage'
 import { WebPictureError } from '../../net-public/publicImageFetch'
 import type { WebPictures } from '../../webPictures/WebPictures'
+import type { AppletStore } from '../../applets/AppletStore'
 import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { describedInOrder, localPictureFiles, shownInOwnWords, withMessagePictures, type PictureFiles } from './messagePictures'
@@ -383,6 +384,8 @@ export class BotChatService {
     devices?(): Promise<BotDeviceChoice[] | undefined>
     /** The pictures from the web its chats show (`bots.chat.webPicture`), kept by the profile's service. */
     webPictures?(): WebPictures
+    /** Which pictures from the web an applet of its chats shows. */
+    applets?(): Pick<AppletStore, 'webPictures'>
     /** Describes the pictures its chats show (`BotChatMessage.pictures`). Default the process's one cache. */
     pictureInfos?: PictureInfos
     /** Draws them as wide as their boxes. Default the process's one. */
@@ -1734,10 +1737,11 @@ export class BotChatService {
   }
 
   /**
-   * `bots.chat.webPicture`: a piece of a picture from the web that a message of the bot shows (`![…](https://…)`),
-   * fetched and kept by this computer's service, for this computer's window and the owner's other devices alike. Only an
-   * address the named message of this bot shows as a picture is ever fetched: one of its own replies or reports, never
-   * the owner's words, nor another bot's message posted here (its text comes from that bot's computer). A window or
+   * `bots.chat.webPicture`: a piece of a picture from the web that a message of the bot shows (`![…](https://…)`, a
+   * gallery card, or an applet), fetched and kept by this computer's service, for this computer's window and the owner's
+   * other devices alike. Only an address the named message of this bot shows as a picture is ever fetched: in the words
+   * of one of its own replies or reports, or in a card or an applet it made, never the owner's words, nor another bot's
+   * message posted here (its text comes from that bot's computer). A window or
    * another device names a picture of the chat, never an address of its own. The message is looked up again once the
    * piece is read, so a chat cleared meanwhile hands nothing over.
    */
@@ -1745,8 +1749,9 @@ export class BotChatService {
     const shownBy = () => {
       this.engine.definitionOf(botId)
       const row = this.store.message(messageId)
-      const own = row && row.botId === botId && row.author === 'bot' && (row.kind === 'text' || row.kind === 'run_report')
-      const address = own ? replyWebImage(row.text, src) : null
+      const address = row && row.botId === botId && row.author === 'bot'
+        ? (row.kind === 'text' || row.kind === 'run_report' ? replyWebImage(row.text, src) : null) ?? this.madeWebImage(row, src)
+        : null
       if (!address) throw new BotEngineError('image_not_found', 'That message shows no such picture.')
       return address
     }
@@ -1775,6 +1780,23 @@ export class BotChatService {
     const piece = await pictures.readPiece(kept, offset, length)
     shownBy()
     return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64'), ...(info ? { info } : {}) }
+  }
+
+  /** The web address `src` names when a gallery card or an applet on `row` shows it as a picture; null otherwise. */
+  private madeWebImage(row: BotMessageRow, src: string): string | null {
+    const address = webImageAddress(src)
+    if (!address) return null
+    if (row.cards?.some((card) => card.type === 'gallery' && card.files.some((file) => webImageAddress(file.path) === address))) return address
+    const shows = (row.attachments ?? []).some(({ applet }) => {
+      if (!applet?.threadId) return false
+      try {
+        return this.options.applets?.().webPictures(applet.threadId, applet.reference.appletId, applet.reference.revisionId).includes(address) ?? false
+      } catch {
+        // Its source is gone or damaged: it shows nothing.
+        return false
+      }
+    })
+    return shows ? address : null
   }
 
   /**

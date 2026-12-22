@@ -685,7 +685,6 @@ const LINK_REASONS: Record<string, string> = {
     'This computer is in another list. Two lists can’t be merged; start over on one of them first.',
   live_devices:
     'This computer keeps other devices connected. Make the link here and paste it on the other computer.',
-  space_host: 'This computer hosts a Space, so it can’t start over.',
   stale: 'This link was used or replaced. Make a new link.',
   link_unreachable:
     'The computer that made the link didn’t answer. Allow Mousse through its firewall, or connect both computers with Tailscale or SSH.',

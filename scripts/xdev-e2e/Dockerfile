@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# The image `node scripts/xdev-e2e.mjs` runs as each computer (`pc`, `laptop`, `third`) and as the relay. Based on
-# scripts/net-qa/packaging/linux/Dockerfile's Node 24 on Debian, without the window libraries: nothing here opens a
-# window. Build context: this checkout.
+# The image `node scripts/xdev-e2e.mjs` runs as each computer (`pc`, `laptop`, `third`) and as the relay. Node 24
+# on Debian, without the window libraries: nothing here opens a window. Build context: this checkout.
 
 # The mousse-net source: the commit the checkout pins (native/net-helper/ENGINE_COMMIT), or a local checkout's files
 # given as the `engine` build context (`--engine <dir>`), which replaces this stage.

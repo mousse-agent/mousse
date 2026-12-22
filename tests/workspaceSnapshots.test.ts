@@ -1,10 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
 import { CodeRevertService } from '../src/mms/actions/CodeRevertService'
 import { PublishService } from '../src/mms/actions/PublishService'
-import { RedoService } from '../src/mms/actions/RedoService'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
 import { publishedRef, restoreChangeAsync, takeSnapshotAsync, worktreeTreeAsync } from '../src/mms/actions/snapshots'
@@ -28,7 +27,7 @@ beforeEach(async () => {
   cwd = made.worktreePath; own = made.branch
   actions = new ThreadActionService(f.thread)
 })
-afterEach(() => f.settle(), SETTLE_MS)
+afterEach(() => { vi.restoreAllMocks(); return f.settle() }, SETTLE_MS)
 
 const write = (path: string, value: string) => writeFileSync(join(cwd, path), value)
 const turn = (id: string, mutate: () => void, start = 0) =>
@@ -233,28 +232,24 @@ describe('an agent that does its own Git work', () => {
 })
 
 describe('changes made outside Mousse', () => {
-  it('between turns become a user receipt and snapshot, and the next turn starts from it', async () => {
+  it('between turns are part of the next turn’s start: Undo of that turn leaves them', async () => {
     await turn('first', () => write('agent.txt', 'agent\n'))
     write('notes.md', 'mine\n'); write('value.txt', 'my edit\n')
     const head = git(cwd, 'rev-parse', 'HEAD')
-
-    const { startSha, action } = await actions.recordOutsideChanges({ threadId: 'task', conversationBranchId: 'main', workspacePath: cwd })
-    expect(action).toMatchObject({ actor: { kind: 'user' }, state: 'completed', endSha: startSha })
-    expect(action!.changedPaths.map((item) => item.path).sort()).toEqual(['notes.md', 'value.txt'])
-    const receipt = new ChangeReceiptService(f.thread).list().find((item) => item.id === action!.receiptId)!
-    expect(receipt).toMatchObject({ kind: 'checkpoint', actor: { kind: 'user' }, afterSha: startSha })
-    expect(new ThreadWorkspaceManager(f.thread).load()!.snapshotSha).toBe(startSha)
-    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
-
     const second = await turn('second', () => write('agent2.txt', 'agent\n'), 2)
-    expect(second.action.startSha).toBe(startSha)
+    expect(actions.list().map((item) => item.turnId)).toEqual(['first', 'second'])
+    expect(git(cwd, 'show', `${second.action.startSha}:value.txt`)).toBe('my edit')
     expect(second.action.changedPaths.map((item) => item.path)).toEqual(['agent2.txt'])
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
+    await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))
+    expect(existsSync(join(cwd, 'agent2.txt'))).toBe(false)
+    expect([f.read(cwd, 'notes.md'), f.read(cwd)]).toEqual(['mine\n', 'my edit\n'])
   })
 
   it('switching branches or moving HEAD between turns is not a change of files and locks nothing', async () => {
-    await turn('first', () => write('agent.txt', 'agent\n'))
+    const { action } = await turn('first', () => write('agent.txt', 'agent\n'))
     git(cwd, 'switch', '-q', '-c', 'elsewhere')
-    expect((await actions.recordOutsideChanges({ threadId: 'task', conversationBranchId: 'main', workspacePath: cwd })).action).toBeUndefined()
+    expect(await actions.snapshotStart({ threadId: 'task', workspacePath: cwd })).toEqual({ workspacePath: cwd, startSha: action.endSha })
     expect((await new ThreadWorkspaceManager(f.thread).verify()).lifecycle).toBe('ready')
   })
 })
@@ -267,7 +262,7 @@ describe('Undo, Redo and revert by three-way merge', () => {
     expect(existsSync(join(cwd, 'later.txt'))).toBe(true)
     expect(existsSync(join(cwd, 'agent.txt'))).toBe(false)
     expect(actions.get(action.id)?.state).toBe('undone')
-    await pressed('Redo', () => new RedoService(f.thread).redoLatest('main', cwd))
+    await pressed('Redo', () => new UndoService(f.thread).undoLatest('main', cwd, undefined, undefined, undefined, 'redo'))
 
     // An edit inside the same file as the turn's change overlaps with it.
     write('value.txt', 'agent edit then mine\n')
@@ -275,6 +270,31 @@ describe('Undo, Redo and revert by three-way merge', () => {
     await expect(pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))).rejects.toMatchObject({ code: 'restore_conflict', details: { files: ['value.txt'] } })
     expect(git(cwd, 'status', '--porcelain', '--untracked-files=all')).toBe(before)
     expect(f.read(cwd)).toBe('agent edit then mine\n')
+    noPending()
+  })
+
+  it.each(['finished', 'was finished by recovery'])('a file saved while Undo restored is not part of it: once Undo %s, Redo brings back the turn and leaves the file', async (how) => {
+    await turn('turn', () => { write('agent.txt', 'agent\n'); write('value.txt', 'agent edit\n') })
+    // Saved after Undo read the files and before it recorded its result.
+    const append = ThreadJournal.prototype.append
+    vi.spyOn(ThreadJournal.prototype, 'append').mockImplementation(function (this: ThreadJournal, record) {
+      if (record.operationType === 'undo' && record.state === 'prepared') write('mine.txt', 'saved meanwhile\n')
+      return append.call(this, record) as never
+    })
+    if (how !== 'finished') vi.spyOn(ChangeReceiptService.prototype, 'record').mockRejectedValueOnce(new Error('the process ended'))
+    const undo = pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))
+    if (how === 'finished') await undo
+    else {
+      await expect(undo).rejects.toThrow('the process ended')
+      await new UndoService(f.thread).recoverPending(cwd, () => undefined)
+    }
+    vi.restoreAllMocks()
+    expect(existsSync(join(cwd, 'agent.txt'))).toBe(false)
+    expect(actions.latest('main')!.changedPaths.map((item) => item.path)).toEqual(['agent.txt', 'value.txt'])
+
+    await pressed('Redo', () => new UndoService(f.thread).undoLatest('main', cwd, undefined, undefined, undefined, 'redo'))
+    expect([f.read(cwd, 'agent.txt'), f.read(cwd)]).toEqual(['agent\n', 'agent edit\n'])
+    expect(f.read(cwd, 'mine.txt')).toBe('saved meanwhile\n')
     noPending()
   })
 
@@ -408,21 +428,24 @@ describe('recovery', () => {
     expect(undone.notice).toMatch(/start of turn not captured/)
     expect(f.read(cwd, 'outside.txt')).toBe('written before the turn\n')
     expect(f.read(cwd, 'agent.txt')).toBe('agent\n')
-    expect(existsSync(join(f.thread, 'uncaptured-start.json'))).toBe(false)
+    // The next turn's start is captured again.
+    expect((await turn('next', () => write('next.txt', 'next\n'), 4)).action.uncapturedStart).toBeUndefined()
   })
 
-  it('when a turn cannot record its end, the next record of outside changes says it holds that turn’s changes', async () => {
+  it('a turn that cannot record its end is not offered for Undo, and its changes are never the next turn’s', async () => {
     const blocker = join(git(cwd, 'rev-parse', '--absolute-git-dir'), 'mousse')
     const { action } = await turn('unrecorded', () => {
       write('agent.txt', 'agent\n')
       rmSync(blocker, { recursive: true, force: true }); writeFileSync(blocker, 'in the way\n')
     })
     expect(action.git?.coverageGaps?.[0]?.reason).toMatch(/no snapshot could be taken/)
+    expect(action.reversible).toBe(false)
     rmSync(blocker)
-    await turn('next', () => write('next.txt', 'next\n'), 2)
-    const outside = actions.list().find((item) => item.turnId.startsWith('user-changes:'))!
-    expect(outside.changedPaths.map((item) => item.path)).toEqual(['agent.txt'])
-    expect(outside.notice).toBe('These changes include those of turn unrecorded, whose end could not be recorded.')
+    const next = await turn('next', () => write('next.txt', 'next\n'), 2)
+    expect(next.action.changedPaths.map((item) => item.path)).toEqual(['next.txt'])
+    await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', cwd))
+    expect(existsSync(join(cwd, 'next.txt'))).toBe(false)
+    expect(f.read(cwd, 'agent.txt')).toBe('agent\n')
   })
 
   it('a nested repository with a commit is recorded by its commit, and changes inside it are reported as not covered', async () => {
@@ -786,8 +809,9 @@ describe('rebuilding a worktree from its snapshot', () => {
     expect(git(cwd, 'branch', '--show-current')).toBe('issue-7-work')
     expect(git(cwd, 'status', '--porcelain', '--untracked-files=all')).toBe(status)
     expect(f.read(cwd)).toBe('uncommitted edit\n'); expect(f.read(cwd, 'draft.txt')).toBe('draft\n')
-    // Nothing of this is outside changes: the next turn starts from the snapshot it was rebuilt from.
-    expect((await actions.recordOutsideChanges({ threadId: 'task', conversationBranchId: 'main', workspacePath: cwd })).action).toBeUndefined()
+    // The next turn starts from the files it was rebuilt from.
+    const { startSha } = await actions.snapshotStart({ threadId: 'task', workspacePath: cwd })
+    expect(git(cwd, 'rev-parse', `${startSha}^{tree}`)).toBe(git(cwd, 'rev-parse', `${actions.latest('main')!.endSha}^{tree}`))
   })
 
   it('is detached at that HEAD when the branch has moved since', async () => {

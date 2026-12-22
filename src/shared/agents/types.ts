@@ -281,6 +281,8 @@ export interface AgentDefinitionSummary {
   semanticHash: string
   visualHash: string
   publishedRevision?: string
+  /** The name in the published revision; `name` is the draft's. Only in `agentDefinitions.list`, and absent when that revision cannot be read. */
+  publishedName?: string
   updatedAt: string
 }
 

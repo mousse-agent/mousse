@@ -19,6 +19,7 @@ import { admittedSelection, modelChangeNote, previousTurnModel, turnMarker, turn
 import { GOAL_SOURCE, ThreadGoals, type GoalTurn } from './threadGoals'
 import { goalNote, type GoalTurnOutcome } from '../../shared/threadGoal'
 import { AppletStore } from '../applets/AppletStore'
+import type { WebPictures } from '../webPictures/WebPictures'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
 import { checkHandedFiles } from '../handedFiles/attach'
 import type { HandedFile } from '../../shared/handedFiles'
@@ -280,6 +281,7 @@ import {
   isTurnStoppable,
   isTurnActivePhase
 } from '../../shared/types'
+import { enterFolder } from '../git/agentFolders'
 import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
@@ -363,7 +365,7 @@ import { CodeRevertService } from '../actions/CodeRevertService'
 import { PublishService } from '../actions/PublishService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
 import { ConversationBranchService } from '../actions/ConversationBranchService'
-import { ThreadActionService, UNCAPTURED_START_FILE, UNRECORDED_END_FILE, type TurnStartCheck } from '../actions/ThreadActionService'
+import { ThreadActionService, type TurnStart } from '../actions/ThreadActionService'
 import { cancelledIntegrationsNotice, cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationResultRefPrefix, formatSubagentResultReport, readSubagentResults, recordedFilesAt, remoteSubagentResultText, SUBAGENT_RESULTS_FILE, writeSubagentResults, type SubagentResultReport } from '../agents/subagentResultReport'
 import { conversationBoundaryOf, type ConversationBoundary, type ThreadAction } from '../../shared/threadActions'
@@ -409,7 +411,6 @@ import {
   isLeaseHeldByLivePeer,
   LeaseBusyError,
   onExecutionLeaseReleased,
-  readLeaseOwner,
   releaseExecutionLeaseHandle,
   tryAcquireExecutionLease,
   tryReclaimStaleLease,
@@ -1478,6 +1479,9 @@ function restartTurnEnd(cause: RestartCause | undefined, crashed: () => boolean)
 export class OrchestratorService extends EventEmitter {
   private appletStore?: AppletStore
   setAppletStore(store: AppletStore): void { this.appletStore = store }
+  private webPictures?: () => WebPictures
+  /** The profile's pictures from the web, for the previews of applets that show some. */
+  setWebPictures(pictures: () => WebPictures): void { this.webPictures = pictures }
   private readonly lifecycle = new OwnedWorkBarrier()
   private stoppingEffectWorker?: Promise<void>
 
@@ -1911,17 +1915,19 @@ export class OrchestratorService extends EventEmitter {
         checkDefinitionTurn: (check) => this.checkDefinitionTurn(check),
         executeDefinitionTurn: (turn) => this.executeDefinitionTurn(turn, { ...(host ? { host } : {}), stop })
       })
-      const signals = [this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])]
-      return new AgentExecutionService({ runtime }).run({ ...request, runId, signal: AbortSignal.any(signals) }).finally(() => {
+      const signal = AbortSignal.any([this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])])
+      const folder = request.projectPath?.trim()
+      // A Stop while it waits for its folder is answered by the run itself; anything else ends the start.
+      const entered = folder ? enterFolder(folder, signal).catch((error: unknown) => { if (!signal.aborted) throw error }) : Promise.resolve()
+      return entered.then((leave) => new AgentExecutionService({ runtime }).run({ ...request, runId, signal }).finally(() => leave?.())).finally(() => {
         stops.delete(stop)
         if (!stops.size && this.definitionStops.get(request.threadId) === stops) this.definitionStops.delete(request.threadId)
         if (fenced) {
           session.turnAdmitted = false
           session.abortRequested = false
         }
-        // What queued behind the run runs once, now that the whole run settled; an agent chat that
-        // lent its lease does this after it releases the lease.
-        if (host?.lease?.kind !== 'borrowed') this.resumeThreadQueue(request.threadId)
+        // What queued behind the run runs once, now that the whole run settled.
+        this.resumeThreadQueue(request.threadId)
       })
     }, threadScope(request.threadId))
   }
@@ -1943,9 +1949,9 @@ export class OrchestratorService extends EventEmitter {
   /**
    * The thread's queue runs again after a definition run released the thread: a message that queued
    * behind it (a composer send, a remote or MCP enqueue) is drained once, now that nothing holds the
-   * thread. An agent chat calls this after it releases the lease its replies borrowed.
+   * thread.
    */
-  resumeThreadQueue(threadId: string): void {
+  private resumeThreadQueue(threadId: string): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     if (!session || session.deleted || session.turnAdmitted || session.isTurnRunning()) return
     this.effectWorker?.notify()
@@ -1999,9 +2005,8 @@ export class OrchestratorService extends EventEmitter {
    * registration, turn bridge and run marks, without what the host owns (the queue, the thread's
    * messages, workspace resolution, checkpoints, titles and context state).
    *
-   * - Lease: `borrowed` (agent chats) is checked live and never taken, stored or released; `own`
-   *   (Try Run, workflow nodes, bridge dispatch) is taken here or the turn fails `operation_busy`,
-   *   never queued, and released once. Either way a composer send to the thread queues meanwhile.
+   * - Lease: the thread's, taken here or the turn fails `operation_busy`, never queued, and
+   *   released once. A composer send to the thread queues meanwhile.
    * - Writer: the host's (`DefinitionHostBindings.writer`), else the lease's own.
    * - Run record: `definition:<runId>:<attempt>`, with no `turn.start` effect, so the run engine
    *   never retries or recovers it; retries and fallbacks are `definitionRuntime`'s, each a new record.
@@ -2017,19 +2022,8 @@ export class OrchestratorService extends EventEmitter {
     if (session.deleted) throw new Error('Agent execution thread was deleted')
     const threadDir = this.resolveThreadDir(turn.threadId)
     if (!threadDir) throw new Error('Agent execution thread directory is unavailable')
-    const mode = extras.host?.lease ?? { kind: 'own' as const }
-    let owned: ThreadLeaseHandle | null = null
-    let lease: ThreadLeaseHandle
-    if (mode.kind === 'borrowed') {
-      // The host holds the thread's lease for the run: it must be live and this thread's.
-      const live = resolve(mode.handle.threadDir) === resolve(threadDir) && readLeaseOwner(mode.handle.lockPath)?.token === mode.handle.owner.token
-      if (!live) throw harnessAppError({ code: 'operation_busy', message: "The agent's thread is not held for this run." })
-      lease = mode.handle
-    } else {
-      owned = tryAcquireExecutionLease(threadDir, { source: 'definition' })
-      if (!owned) throw harnessAppError({ code: 'operation_busy', message: "The agent's thread is running other work." })
-      lease = owned
-    }
+    const lease = tryAcquireExecutionLease(threadDir, { source: 'definition' })
+    if (!lease) throw harnessAppError({ code: 'operation_busy', message: "The agent's thread is running other work." })
     try {
       // The run's own admission (held across its records) is not another turn's.
       const fenced = extras.stop?.admitted === true
@@ -2044,7 +2038,7 @@ export class OrchestratorService extends EventEmitter {
         }
       }
     } finally {
-      if (owned) releaseExecutionLeaseHandle(owned)
+      releaseExecutionLeaseHandle(lease)
     }
   }
 
@@ -6084,6 +6078,7 @@ export class OrchestratorService extends EventEmitter {
       web: new WebTools(this.providerAuth.credentials),
       devGui: new DevGuiTools(),
       appletPreview: () => appletPreviewService(),
+      webPictures: () => this.webPictures?.(),
       // The git app tools read the project through their own scoped Git read (`git/scopedRead`).
       projectGit: true,
       gitFolderOf: (target) => {
@@ -17259,8 +17254,7 @@ export class OrchestratorService extends EventEmitter {
    * - HEAD is where the baseline left it: the same commit, on the same branch or detached as it was;
    * - no file changed since (`filesAreAtSnapshot`): what the person edited before Send is theirs, and Undo leaves it.
    * A thread working in the person's own checkout (the project folder) never starts this way, nor does a record that is
-   * not ready, is on another conversation branch, or whose start or end could not be recorded; any mismatch reads the
-   * files as before.
+   * not ready or is on another conversation branch; any mismatch reads the files as before.
    */
   private async ownWorktreeStart(session: ThreadSession, conversationBranchId: string): Promise<string | undefined> {
     const workspace = session.workspace
@@ -17270,7 +17264,6 @@ export class OrchestratorService extends EventEmitter {
     const record = new ThreadWorkspaceManager(threadDir).load()
     if (!record || record.lifecycle !== 'ready' || isProjectFolderWorkspace(record) || record.snapshotOnly || record.worktreePath !== workspace.workspacePath || !record.retainedRef) return undefined
     if ((record.conversationBranchId ?? 'main') !== conversationBranchId) return undefined
-    if (existsSync(join(threadDir, UNRECORDED_END_FILE)) || existsSync(join(threadDir, UNCAPTURED_START_FILE))) return undefined
     // Where HEAD was at the baseline: as the action that recorded it found it, or, before any action, as the worktree was made.
     const latest = new ThreadActionService(threadDir).latest(conversationBranchId)
     const baseline = record.snapshotSha
@@ -17380,7 +17373,10 @@ export class OrchestratorService extends EventEmitter {
     turn.abort.abort()
   }
 
+  /** The turn has settled: its agent leaves the folder, then the thread's lease goes. */
   private releaseSessionExecutionLease(session: ThreadSession): void {
+    session.leaveFolder?.()
+    session.leaveFolder = undefined
     if (!session.executionLease) return
     releaseExecutionLeaseHandle(session.executionLease)
     session.executionLease = null
@@ -17873,6 +17869,8 @@ export class OrchestratorService extends EventEmitter {
 
     const engineRunId = opts?.runId
     if (!engineRunId) throw new Error('A provider turn requires an admitted run.')
+    // From here on the folder is the agent's: a Git change that runs there ends first, and no other starts.
+    if (session.projectCwd) session.leaveFolder = await enterFolder(session.projectCwd, setupSignal)
 
     let checkpointEnabled = Boolean(session.workspace?.capability.checkpointable) || snapshotFolder !== undefined
     // The folder the turn's snapshots are taken in: the worktree, or the folder that has none.
@@ -17893,17 +17891,17 @@ export class OrchestratorService extends EventEmitter {
     const turnPresentationStart = session.messages.length
     const turnStartBoundary = conversationBoundaryOf(session.messages, turnPresentationStart)
     let turnStartSha: string | undefined
-    /** The snapshot just made or found the start's commit there: it is not checked again (`OutsideChangesResult`). */
-    let recordedStartCheck: TurnStartCheck | undefined
+    /** What found the start: `beginTurn` checks nothing again, and its action says when the files could not be captured. */
+    let turnStart: TurnStart | undefined
     let ownStart: string | undefined
     if (checkpointEnabled && checkpointCwd && !snapshotFolder && (ownStart = await this.ownWorktreeStart(session, conversationBranchId)) !== undefined) {
       // The thread's own worktree, still as Mousse last recorded it: the turn starts from that record.
       turnStartSha = ownStart
-      recordedStartCheck = { workspacePath: checkpointCwd, startSha: ownStart }
+      turnStart = { workspacePath: checkpointCwd, startSha: ownStart }
       turnBoundaryMark(session.threadId, 'ownWorktree')
     } else if (checkpointEnabled && checkpointCwd) {
       setupStep('snapshot')
-      // Edits made outside Mousse since the last action become an action of their own, so Undo of this turn leaves them.
+      // The files as they are now, edits made outside Mousse included, so Undo of this turn leaves those.
       const directory = session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
       if (snapshotFolder) {
         // A folder with no worktree: a folder Mousse cannot snapshot (too large, a home folder) never fails the turn;
@@ -17911,13 +17909,10 @@ export class OrchestratorService extends EventEmitter {
         try {
           const prepared = await ensureSnapshotWorkspaceAsync({ threadDirectory: snapshotFolder.directory, threadId: snapshotFolder.threadId, workTree: snapshotFolder.workTree, projectId: snapshotFolder.projectId })
           checkpointCwd = prepared.record.workTree
-          const recorded = await new ThreadActionService(snapshotFolder.directory).recordOutsideChanges({
-            threadId: session.threadId, conversationBranchId, workspacePath: checkpointCwd,
-            heldThreadLease: session.executionLease ?? undefined, signal: setupSignal,
-            presentationMessageStart: turnPresentationStart, conversationBoundary: turnStartBoundary
+          turnStart = await new ThreadActionService(snapshotFolder.directory).snapshotStart({
+            threadId: session.threadId, workspacePath: checkpointCwd, heldThreadLease: session.executionLease ?? undefined, signal: setupSignal
           })
-          turnStartSha = recorded.startSha
-          recordedStartCheck = recorded.startCheck
+          turnStartSha = turnStart.startSha
           setSnapshotsOff(snapshotFolder.directory, undefined)
         } catch (error) {
           // A Stop that ended the wait for the folder's store ends the turn; it says nothing about the folder's snapshots.
@@ -17931,16 +17926,13 @@ export class OrchestratorService extends EventEmitter {
         }
       } else if (directory) {
         try {
-          const recorded = await new ThreadActionService(directory).recordOutsideChanges({
-            threadId: session.threadId, conversationBranchId, workspacePath: checkpointCwd,
-            heldThreadLease: session.executionLease ?? undefined, signal: setupSignal,
-            presentationMessageStart: turnPresentationStart, conversationBoundary: turnStartBoundary
+          turnStart = await new ThreadActionService(directory).snapshotStart({
+            threadId: session.threadId, workspacePath: checkpointCwd, heldThreadLease: session.executionLease ?? undefined, signal: setupSignal
           })
-          turnStartSha = recorded.startSha
-          recordedStartCheck = recorded.startCheck
+          turnStartSha = turnStart.startSha
           // The files were read with Git in this checkout: it is the one the next start compares against (`ownWorktreeStart`).
           const ready = session.workspace
-          if (recorded.startCheck && ready?.lifecycle === 'ready' && ready.placement !== 'project-folder' && ready.workspacePath) await recordCheckoutIdentity(directory, ready.workspacePath)
+          if (!turnStart.uncaptured && ready?.lifecycle === 'ready' && ready.placement !== 'project-folder' && ready.workspacePath) await recordCheckoutIdentity(directory, ready.workspacePath)
         } catch (error) {
           // A worktree folder given a new repository (Initialize Git) has no commit to snapshot yet: the turn runs with
           // its conversation recorded alone, and Undo says why. Anything else still fails the turn.
@@ -17956,8 +17948,8 @@ export class OrchestratorService extends EventEmitter {
     // What `beginTurn` checks of the start, read here without blocking, where the turn already waited for its snapshot:
     // `beginTurn` itself runs with nothing awaited before the turn is registered, and reports the result as it always has.
     const turnStartCheck = checkpointEnabled && turnStartSha && checkpointCwd
-      ? recordedStartCheck?.startSha === turnStartSha && recordedStartCheck.workspacePath === checkpointCwd
-        ? recordedStartCheck
+      ? turnStart?.startSha === turnStartSha && turnStart.workspacePath === checkpointCwd
+        ? turnStart
         : await new ThreadActionService(this.resolveThreadDir(session.threadId)!).checkTurnStart(checkpointCwd, turnStartSha)
       : undefined
     turnBoundaryMark(session.threadId, 'startCheck')
