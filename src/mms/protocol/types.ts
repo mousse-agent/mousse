@@ -423,7 +423,6 @@ export const PROTOCOL_METHODS = [
   'pty.detach',
   'pty.isAlive',
   'pty.lookup',
-  'pty.scrollback',
   'pty.agentRead',
   'pty.outputSince',
   'pty.bot.create',
@@ -693,7 +692,6 @@ export type ProtocolEventType =
   | 'agents.updated'
   | 'tasks.updated'
   | 'agent.spawned'
-  | 'terminal.activated'
   | 'questions.pending'
   | 'questions.cleared'
   | 'secrets.requests.changed'
@@ -717,7 +715,6 @@ export type ProtocolEventType =
   | 'providers.usage'
   | 'mcp.changed'
   | 'extensions.changed'
-  | 'ui.focus-intent'
   | 'quickActions.updated'
   | 'ui.open-path'
   | 'ui.notify'

@@ -191,7 +191,6 @@ const DECLARED = {
   'pty.detach': KEYS,
   'pty.isAlive': AS_ROUTED,
   'pty.lookup': AS_ROUTED,
-  'pty.scrollback': AS_ROUTED,
   'pty.agentRead': AS_ROUTED,
   'pty.outputSince': AS_ROUTED,
   'pty.bot.create': AS_ROUTED,

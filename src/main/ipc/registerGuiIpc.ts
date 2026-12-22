@@ -1,5 +1,6 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { BotTerminalCreated, BotTerminalRef } from '../../shared/bots/personal/terminal'
+import type { PtyCreateRequest, PtyOutput } from '../../shared/types'
 import type { PillWindow } from '../pill/PillWindow'
 import type { AppRestart } from '../appRestart'
 import { pasteText, undoPaste } from '../pill/textDelivery'
@@ -1519,14 +1520,6 @@ export function registerGuiIpc(
       if (info?.kind === 'remote-work') notifyRemoteWork(device, threadName)
       if (info?.kind === 'remote-project') notifyRemoteProject(device, typeof info.projectName === 'string' ? info.projectName : '')
     }
-    if (event.type === 'ui.focus-intent') {
-      const win = getMainWindow()
-      if (win && !win.isDestroyed()) {
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
-      }
-    }
     if (event.type === 'turn.started' && event.threadId) {
       // Activity is derived and published by the daemon before this lifecycle event.
       activityTrackerFor().setBusyThreadId(event.threadId)
@@ -1750,11 +1743,6 @@ export function registerGuiIpc(
         }
         applyWindowAccentBackground(win, next)
       }
-    }
-    if (isMain && event.type === 'ui.focus-intent') {
-      if (win.isMinimized()) win.restore()
-      win.show()
-      win.focus()
     }
   })
 
@@ -3730,68 +3718,43 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ alive: boolean }>('pty.isAlive', withThreadId({ ptyId }, threadId))
     return res.alive
   })
-  registerHandler('pty:lookup', async (_e, ptyId: string, threadId?: unknown) => {
-    return guiMms.request('pty.lookup', withThreadId({ ptyId }, threadId))
+  // What the terminal printed after chunk `afterSequence`, for a view that shows it again.
+  registerHandler('pty:outputSince', async (_e, ptyId: string, afterSequence: number, threadId?: unknown) => {
+    return guiMms.request<PtyOutput>('pty.outputSince', withThreadId({ ptyId, afterSequence }, threadId))
   })
-  registerHandler(
-    'pty:create',
-    async (
-      _e,
-      request: {
-        agentId: string
-        cwd?: string
-        threadId?: unknown
-        command?: string
-        env?: Record<string, string>
-        shellArgs?: string[]
-        label?: string
-      }
-    ) => {
-      // The terminal belongs to the thread its tab names, not to whichever thread the window shows when it starts.
-      // Project terminals also exist with no thread (null, or no thread selected). Keep those sessions explicitly
-      // unbound instead of making the terminal silently fail.
-      const named = request.threadId
-      if (named !== undefined && named !== null && (typeof named !== 'string' || !named || named.length > 256))
-        throw new Error('Invalid terminal thread')
-      const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
-      // A terminal of no thread that names no folder (a shell on this computer in a thread of another computer, with no
-      // checkout of its repository here) starts in the home folder: the service picks it (`pty.create`).
-      const cwd = request.cwd
-      // On another computer the terminal takes the folder, command, shell arguments and variables a window names, as here
-      // (that computer holds the folder to the thread's); only what is set is sent, so an older computer opens it as before.
-      const remote = isQualifiedId(threadId)
-      const res = await guiMms.request<{ ptyId: string }>(
-        'pty.create',
-        remote
-          ? {
-              threadId,
-              agentId: request.agentId,
-              ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
-              ...(request.command !== undefined ? { command: request.command } : {}),
-              ...(request.env !== undefined ? { env: request.env } : {}),
-              ...(request.shellArgs !== undefined ? { shellArgs: request.shellArgs } : {})
-            }
-          : {
-              threadId,
-              agentId: request.agentId,
-              cwd,
-              command: request.command,
-              env: request.env,
-              shellArgs: request.shellArgs,
-              ...(typeof request.label === 'string' && request.label.trim() ? { label: request.label.trim().slice(0, 60) } : {})
-            }
-      )
-      return { ptyId: res.ptyId }
-    }
-  )
+  registerHandler('pty:create', async (_e, request: PtyCreateRequest) => {
+    // The terminal belongs to the thread its tab names, not to whichever thread the window shows when it starts.
+    // Project terminals also exist with no thread (null, or no thread selected). Keep those sessions explicitly
+    // unbound instead of making the terminal silently fail.
+    const named: unknown = request.threadId
+    if (named !== undefined && named !== null && (typeof named !== 'string' || !named || named.length > 256))
+      throw new Error('Invalid terminal thread')
+    const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
+    // A terminal of no thread that names no folder (a shell on this computer in a thread of another computer, with no
+    // checkout of its repository here) starts in the home folder: the service picks it (`pty.create`). On another
+    // computer a folder is held to the thread's by that computer, and a quick action's name stays here.
+    const label = !isQualifiedId(threadId) && typeof request.label === 'string' ? request.label.trim().slice(0, 60) : ''
+    const res = await guiMms.request<{ ptyId: string }>('pty.create', {
+      threadId,
+      agentId: request.agentId,
+      cols: request.cols,
+      rows: request.rows,
+      ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+      ...(label ? { label } : {})
+    })
+    return { ptyId: res.ptyId }
+  })
   registerHandler('pty:kill', async (_e, ptyId: string, threadId?: unknown) => {
     await guiMms.request('pty.kill', withThreadId({ ptyId }, threadId))
   })
   // A bot's terminals: the daemon opens one in the bot's files folder here, or routes the call to the computer `node`
   // names, which picks its own folder. The window never names a folder.
-  registerHandler('pty:bot:create', async (_e, ref: unknown, agentId: unknown) => {
+  registerHandler('pty:bot:create', async (_e, ref: unknown, agentId: unknown, size: { cols: number; rows: number }) => {
     if (typeof agentId !== 'string' || !agentId || agentId.length > 256) throw new Error('Invalid terminal agent')
-    return guiMms.request<BotTerminalCreated>('pty.bot.create', { ...botTerminalRef(ref), agentId })
+    return guiMms.request<BotTerminalCreated>('pty.bot.create', { ...botTerminalRef(ref), agentId, cols: size.cols, rows: size.rows })
+  })
+  registerHandler('pty:bot:outputSince', async (_e, ref: unknown, ptyId: string, afterSequence: number) => {
+    return guiMms.request<PtyOutput>('pty.bot.outputSince', { ...botTerminalRef(ref), ptyId, afterSequence })
   })
   registerHandler('pty:bot:write', async (_e, ref: unknown, ptyId: string, data: string) => {
     await guiMms.request('pty.bot.write', { ...botTerminalRef(ref), ptyId, data })
@@ -3801,10 +3764,6 @@ export function registerGuiIpc(
   })
   registerHandler('pty:bot:kill', async (_e, ref: unknown, ptyId: string) => {
     await guiMms.request('pty.bot.kill', { ...botTerminalRef(ref), ptyId })
-  })
-  registerHandler('pty:bot:isAlive', async (_e, ref: unknown, ptyId: string) => {
-    const res = await guiMms.request<{ alive: boolean }>('pty.bot.isAlive', { ...botTerminalRef(ref), ptyId })
-    return res.alive
   })
 
   // ── Scheduler / mcp / skills (daemon protocol) ─────────────────────────

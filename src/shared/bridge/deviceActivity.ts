@@ -412,7 +412,6 @@ const TERMINAL_ENDS: Record<string, string> = {
   setting_off: 'other computers were switched off',
   access_lost: 'the device lost access',
   net_off: 'networking was turned off',
-  device_away: 'the device was away',
   create_failed: 'it could not finish starting'
 }
 

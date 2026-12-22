@@ -232,10 +232,6 @@ export function bridgeProtocolEvent(
       }
       return true
     }
-    case 'terminal.activated': {
-      if (isSelected) broadcast('pty:activated', event.data)
-      return true
-    }
     case 'pty.data': {
       broadcast('pty:data', event.data)
       return true
@@ -251,10 +247,6 @@ export function bridgeProtocolEvent(
     // The profile's quick actions for every project changed: every window reads them again.
     case 'quickActions.updated': {
       broadcast('quickActions:updated', event.data)
-      return true
-    }
-    case 'ui.focus-intent': {
-      // Electron main decides whether to focus a window
       return true
     }
     case 'ui.notify': {

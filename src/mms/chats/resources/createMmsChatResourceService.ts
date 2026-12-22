@@ -59,7 +59,7 @@ export function createMmsChatResourceService(services: MmsProfileServices, resol
       async create(binding, columns, rows) {
         await assertBinding(binding)
         if (services.worktreeList.leaving(binding.workspaceRoot)) throw new ChatResourceError('resource_binding_changed', 'The group workspace is being put away')
-        const id = services.ptyManager.create(`chat:${binding.groupId}`, binding.workspaceRoot, undefined, { threadId: binding.threadId })
+        const id = services.ptyManager.create(`chat:${binding.groupId}`, binding.workspaceRoot, { threadId: binding.threadId })
         services.threadRuntimes.registerPty(binding.threadId, id)
         dimensions.set(id, { columns, rows })
         services.ptyManager.resize(id, columns, rows)
