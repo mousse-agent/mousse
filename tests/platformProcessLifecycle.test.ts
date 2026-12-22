@@ -442,6 +442,22 @@ it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets what a c
   }
 }, 20_000)
 
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('asks a shell that missed the first request to close again, long before it is forced', async () => {
+  const root = trackRoot(makeLifecycleTempRoot())
+  const manager = terminalsRunning("trap '' TERM; trap 'if [ $asked ]; then exit 0; fi; asked=1' HUP; echo ready; while :; do read -r; done")
+  const ready = once(manager, 'data')
+  const exit = once(manager, 'exit')
+  vi.stubEnv('SHELL', '/bin/bash')
+  try {
+    const id = manager.create('command', root)
+    await ready
+    await manager.killAndWait(id)
+    expect((await exit)[0].signal).not.toBe(String(constants.signals.SIGKILL))
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 20_000)
+
 describe.runIf(process.platform === 'win32')('Windows terminal close', () => {
   it('closes an idle PowerShell terminal well before the forced-stop point of a 15 s stop', async () => {
     const root = trackRoot(makeLifecycleTempRoot())

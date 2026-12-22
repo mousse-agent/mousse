@@ -126,6 +126,12 @@ const CUT_CHARACTER = /[\ud800-\udbff]$/u
 /** The longest sequence kept whole; an endless one is cut. */
 const MAX_WHOLE_SEQUENCE = 64_000
 
+/**
+ * A shell still open this long after it was hung up is hung up once more: Bash can miss a hangup that arrives while it
+ * draws its prompt, and then waits for a key.
+ */
+const SECOND_HANGUP_MS = 500
+
 export class PtyManager extends EventEmitter {
   private sessions = new Map<string, PtySession>()
   /** Threads a terminal is being opened for, before it has a shell ({@link opening}). */
@@ -207,14 +213,18 @@ export class PtyManager extends EventEmitter {
         // before taskkill /T captures descendants. The owned tree signal is the
         // authoritative Windows termination operation.
         if (process.platform === 'win32' && isRecordablePid(instance.pid)) return
-        if (isRecordablePid(instance.pid) && !isOwnedPidAlive(instance.pid)) return
-        try {
-          if (process.platform === 'win32') instance.kill()
-          // A terminal that closes hangs up its shell, which passes that on to what it runs.
-          else instance.kill(force ? 'SIGKILL' : 'SIGHUP')
-        } catch {
-          /* already exited */
+        const send = (signal?: string): void => {
+          if (isRecordablePid(instance.pid) && !isOwnedPidAlive(instance.pid)) return
+          try {
+            instance.kill(signal)
+          } catch {
+            /* already exited */
+          }
         }
+        if (process.platform === 'win32') return send()
+        // A terminal that closes hangs up its shell, which passes that on to what it runs.
+        send(force ? 'SIGKILL' : 'SIGHUP')
+        if (!force) setTimeout(() => { if (this.sessions.get(ptyId) === session) send('SIGHUP') }, SECOND_HANGUP_MS).unref()
       }
     })
 
