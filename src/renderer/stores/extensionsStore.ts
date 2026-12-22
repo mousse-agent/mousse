@@ -9,6 +9,7 @@ import type {
   ExtensionMediaResponse,
   ExtensionMutationResponse,
   ExtensionPanelCommand,
+  ExtensionPanelOpenRequest,
   ExtensionPanelOwnerKind,
   ExtensionPanelSessionSnapshot,
   ExtensionPlatformTarget,
@@ -69,14 +70,6 @@ export function catalogSyncFailures(result: unknown): ExtensionCatalogSyncError[
     row && typeof row.registryId === 'string'
       ? [{ registryId: row.registryId, message: typeof row.message === 'string' && row.message ? row.message : 'The registry could not be synced.' }]
       : [])
-}
-
-export interface ExtensionPanelOpenRequest {
-  extensionId: string
-  panelId: string
-  ownerKind: ExtensionPanelOwnerKind
-  ownerId: string
-  payload?: unknown
 }
 
 /** The key of one panel owner in `activePanelSessionByOwner`: `thread:<id>` or `bot:<id>`. */
@@ -332,7 +325,7 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
     refreshPanelSessions: async () => {
       const seq = ++sessionsSeq
       try {
-        const sessions: ExtensionPanelSessionSnapshot[] = await api().panel.listSessions({})
+        const { sessions } = await api().panel.listSessions({})
         if (seq !== sessionsSeq) return
         const open = sessions.filter((session) => session.open)
         const live = new Set(open.map((session) => session.sessionKey))
@@ -346,15 +339,13 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
     },
 
     openPanel: async (request) => {
-      const result = await api().panel.open(request) as { sessionKey?: string } | undefined
-      if (result?.sessionKey) get().setActivePanelSession(panelOwnerKey(request.ownerKind, request.ownerId), result.sessionKey)
+      const { sessionKey } = await api().panel.open(request)
+      get().setActivePanelSession(panelOwnerKey(request.ownerKind, request.ownerId), sessionKey)
       await get().refreshPanelSessions()
     },
 
     closePanel: async (sessionKey) => {
-      const session = get().openSessions.find((candidate) => candidate.sessionKey === sessionKey)
-      if (!session) return
-      await api().panel.close({ extensionId: session.key.extensionId, panelId: session.key.panelId, sessionKey })
+      await api().panel.close({ sessionKey })
       set((state) => ({
         openSessions: state.openSessions.filter((candidate) => candidate.sessionKey !== sessionKey),
         activePanelSessionByOwner: withoutOwnersOf(state.activePanelSessionByOwner, new Set([sessionKey]))
