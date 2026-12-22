@@ -482,7 +482,7 @@ function useChannelMessages(chat: ProfileChat, view: GroupView) {
       clearTimeout(timer)
       timer = setTimeout(() => {
         if (document.visibilityState === 'hidden') due = true
-        else if (failures || chat.store.getState().live === 'off') read()
+        else if (failures || chat.store.getState().live !== 'on') read()
       }, ms)
     }
     const read = () => {
@@ -513,7 +513,7 @@ function useChannelMessages(chat: ProfileChat, view: GroupView) {
                 : previous
           )
           setStatus('ready')
-          if (chat.store.getState().live === 'off') later(POLL_MS)
+          if (chat.store.getState().live !== 'on') later(POLL_MS)
         },
         (error) => {
           if (!live || useGroupsStore.getState().view !== view) return
@@ -554,7 +554,7 @@ function useChannelMessages(chat: ProfileChat, view: GroupView) {
     document.addEventListener('visibilitychange', shown)
     const stop = chat.store.subscribe((now, before) => {
       if (now.revision !== before.revision) read()
-      else if (now.live === 'off' && before.live !== 'off') later(POLL_MS)
+      else if (now.live !== 'on' && before.live === 'on') later(POLL_MS)
     })
     return () => {
       live = false
@@ -580,7 +580,7 @@ function useReadingPlace(rows: readonly { key: string; outgoing?: Outgoing }[]) 
     const view = log.current
     if (!view) return
     if (written && written !== followed.current) place.current = undefined
-    if (written) followed.current = written
+    followed.current = written
     const reading = place.current
     if (!reading) {
       view.scrollTop = view.scrollHeight

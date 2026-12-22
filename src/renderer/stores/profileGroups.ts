@@ -22,7 +22,8 @@ import type {
   TransferStatusInput
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
-import { createGroupOutbox } from './groupOutbox'
+import { showToast } from '../components/ui/Toast'
+import { createGroupOutbox, unsent, type ParkedMessages } from './groupOutbox'
 import { offersServers, serverCreation } from './serverGroupCreation'
 import { hostedCreation } from './hostedGroupCreation'
 import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
@@ -39,7 +40,8 @@ const offline = () => Object.assign(new Error(), { code: 'offline' })
 function conversation(
   call: <M extends GroupMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>,
   includeMeta: () => boolean = () => false,
-  online: () => boolean = () => true
+  online: () => boolean = () => true,
+  parked?: ParkedMessages
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
@@ -69,7 +71,7 @@ function conversation(
       const { view } = state()
       if (view && current(view) && key(view) === id) void state().refresh()
     }
-  })
+  }, parked)
   return {
     store,
     outbox,
@@ -252,6 +254,16 @@ export type ChatPort = Pick<
     botLook?: boolean
   }
 
+/** What each profile left behind still held when this window left it, for when it comes back. */
+const parked = new Map<string, ParkedMessages>()
+function park(profile: string, messages: ParkedMessages) {
+  parked.delete(profile)
+  if (!messages.size) return
+  parked.set(profile, messages)
+  if (unsent(messages))
+    showToast({ key: 'groups.unsent', tone: 'attention', message: 'A Group message is not sent yet. Go back to that profile to send it.' })
+}
+
 // One attachment per window binding. Discovery is lazy, and a failed probe
 // leaves local Chats (and older services without these calls) alone.
 export function profileGroups(profile: string) {
@@ -287,7 +299,18 @@ export function profileGroups(profile: string) {
   }
   let botLook = false
   let messageMeta = false
-  const chat = conversation(call, () => messageMeta, () => current() && ready)
+  const chat = conversation(call, () => messageMeta, () => current() && ready, parked.get(profile))
+  parked.delete(profile)
+  // Closing would lose a message on its way: say so once, then let the person close anyway.
+  let warnedAt = 0
+  const onUnload = (event: BeforeUnloadEvent) => {
+    if (!chat.outbox.sending() && ![...parked.values()].some(unsent)) return
+    if (Date.now() - warnedAt < 10_000) return
+    warnedAt = Date.now()
+    event.preventDefault()
+    event.returnValue = ''
+    showToast({ key: 'groups.unsent', tone: 'attention', message: 'A Group message is not sent yet. Close again to close anyway.' })
+  }
   const WATCH_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000]
   const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   // Live updates (`groups.watch`), only when this profile's client advertised them. Without that, nothing changes.
@@ -633,11 +656,17 @@ export function profileGroups(profile: string) {
   }
   const { app, chats, netEngine } = window.mousse
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
-  if (typeof window !== 'undefined') window.addEventListener('focus', onFocusSync)
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', onFocusSync)
+    window.addEventListener('beforeunload', onUnload)
+  }
   const off = [
     () => {
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
-      if (typeof window !== 'undefined') window.removeEventListener('focus', onFocusSync)
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onFocusSync)
+        window.removeEventListener('beforeunload', onUnload)
+      }
     },
     netEngine?.onChanged?.((change) => {
       if (!change.profileId || change.profileId === profile) void rehost()
@@ -672,7 +701,7 @@ export function profileGroups(profile: string) {
     dispose() {
       off.forEach((stop) => stop?.())
       unwatch()
-      chat.outbox.dispose()
+      park(profile, chat.outbox.park())
       live = false
       if (state().chat === chat) void state().connect(profile, null)
     }

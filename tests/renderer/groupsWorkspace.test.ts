@@ -50,9 +50,8 @@ function ProfileLink({ id }: { id: string }) {
   useProfileGroups(id, true)
   return null
 }
-async function mount(enabled: boolean | 'profile' = true) {
+async function mount(enabled: boolean | 'profile' = true, id = 'profile-' + ++profile) {
   await act(async () => {
-    const id = 'profile-' + ++profile
     useAppStore.setState({ profileId: id, profileReady: true })
     useChatsStore.getState().activate(id)
     if (enabled === true) await useGroupsStore.getState().connect(id, api)
@@ -1016,6 +1015,34 @@ it('says a refused message was not sent, and sends it again only when asked', as
   await composeMessage('Unwanted')
   await click('Remove')
   expect(bubbles()).not.toContain('Unwanted')
+})
+
+it('keeps an undelivered message for its own profile, and warns once before the window closes', async () => {
+  const { send } = profileClient()
+  const reply = send.getMockImplementation()!
+  send.mockImplementation(() => new Promise(() => {}))
+  const close = () => {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  await mount('profile')
+  const mine = useGroupsStore.getState().profile!
+  await click('Expand Atlas')
+  await click('Open #design')
+  expect(close()).toBe(false)
+  await composeMessage('Do not lose me')
+  await mount('profile')
+  expect(host.textContent).not.toContain('Do not lose me')
+  expect([close(), close()]).toEqual([true, false])
+  send.mockImplementation(reply)
+  await mount('profile', mine)
+  if (find('Expand Atlas')) await click('Expand Atlas')
+  await click('Open #design')
+  expect(bubbles()).toEqual(['Do not lose me'])
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+  expect(close()).toBe(false)
 })
 
 it('reports no delivery failure to another profile, and sends nothing after the switch', async () => {

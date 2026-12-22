@@ -40,13 +40,18 @@ this adapter.
   same message again. **Remove** takes it off the screen and cannot retract one that
   arrived.
 - After a disconnect, a restart of the Group's client or an account change, nothing is
-  sent until the Groups were listed again. Messages for a channel or membership that is
-  gone are dropped.
+  sent until the Groups were listed again. Messages for a channel that list leaves out
+  wait, and go out only if it is listed again.
 - The server's copy replaces the message by its ID from the receipt. Read back before
   the receipt, it is matched by its text, sender and a later sequence than when it was
-  written, for display only: the message still counts as unconfirmed.
+  written, for display only: the message still counts as unconfirmed, and one that failed
+  is always shown.
 - The outbox is held in memory for this window and profile and is never written to
-  disk. A profile switch or window close ends it, with any message not delivered yet.
+  disk. Closing the window with a message still on its way asks once to close again;
+  closing then loses it. After a switch to another profile its messages wait in memory
+  until this window is back in the profile. After 30 seconds they need **Retry**.
+- The Group's client (mousse-spaces) keeps its own copy of each message it is given, so
+  that a repeated ID gets the first receipt. This copy is on disk in the profile.
 
 ## Checking the integration
 

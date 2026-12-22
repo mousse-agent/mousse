@@ -42,7 +42,7 @@ beforeEach(() => {
   outbox.read('c', '10')
 })
 afterEach(() => {
-  outbox.dispose()
+  outbox.park()
   vi.useRealTimers()
 })
 
@@ -100,7 +100,7 @@ it('holds messages while offline, and fails them visibly when it stays offline',
   expect(queue()[0]!.maybe).toBeFalsy()
 })
 
-it('sends nothing between an interruption and the next list, and drops messages of a lost membership', async () => {
+it('sends nothing between an interruption and the next list, and holds those of a channel it leaves out', async () => {
   const held = Promise.withResolvers<GroupReceipt>()
   deliver = () => held.promise
   outbox.add('c', input(1))
@@ -116,7 +116,34 @@ it('sends nothing between an interruption and the next list, and drops messages 
   outbox.listed(new Set(['c']))
   await pass(0)
   expect(states()).toEqual(['sent'])
+  await pass(5000)
   expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-1', 'id-2', 'id-1'])
+  // Left out of one list only: it goes out once the channel is listed again.
+  outbox.listed(new Set(['c', 'gone']))
+  await pass(8000)
+  expect(send.mock.calls.at(-1)![0].clientMessageId).toBe('id-2')
+  expect(outbox.store.getState().channels.get('gone')![0]!.state).toBe('sent')
+})
+
+it.each([
+  ['soon', 5000, 'sent', 2],
+  ['long after', GIVE_UP_MS, 'failed', 1]
+])('hands over what was not delivered, and goes on with it when taken up %s', async (_when, away, state, attempts) => {
+  deliver = () => new Promise(() => {})
+  outbox.add('c', input(1))
+  expect(outbox.sending()).toBe(true)
+  const parked = outbox.park()
+  await pass(away)
+  expect(send).toHaveBeenCalledTimes(1)
+  deliver = async (sent) => accept(sent)
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied }, parked)
+  await pass(1000)
+  // Nothing goes out before this profile's Groups are listed.
+  expect(send).toHaveBeenCalledTimes(1)
+  outbox.listed(new Set(['c']))
+  await pass(0)
+  expect(queue()[0]).toMatchObject({ state, input: { clientMessageId: 'id-1' }, maybe: true })
+  expect(send).toHaveBeenCalledTimes(attempts)
 })
 
 it('shows a refusal at once and goes on with the next message', async () => {
@@ -166,6 +193,9 @@ it('does not take an older or someone else’s message with the same text for th
   expect(rows(history(11, 'ok', 'x', 'jo'))).toHaveLength(2)
   expect(rows({ ...history(11, 'ok'), botId: 'bot' })).toHaveLength(2)
   expect(rows(history(11, 'ok'))).toHaveLength(1)
+  // The same text from another device never hides that this message failed.
+  const failed = groupTimeline([history(11, 'ok')], [{ ...waiting, state: 'failed' }], new Map(), 'me')
+  expect(failed.map((r) => r.outgoing?.state)).toEqual([undefined, 'failed'])
 })
 
 it('puts a confirmed message where the server put it', async () => {

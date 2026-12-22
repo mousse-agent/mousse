@@ -50,14 +50,24 @@ const NOT_TAKEN = new Set<string | undefined>(['busy', 'rate_limited'])
  * to disk, and it ends with the window or the profile. A message keeps its `clientMessageId` for every attempt, and
  * the Group's client answers a repeated one with the first receipt, so trying again never sends it twice.
  */
-export function createGroupOutbox(port: {
-  online(): boolean
-  send(input: GroupSend): Promise<GroupReceipt>
-  sent(channel: string): void
-  denied(channel: string): void
-}) {
+export function createGroupOutbox(
+  port: {
+    online(): boolean
+    send(input: GroupSend): Promise<GroupReceipt>
+    sent(channel: string): void
+    denied(channel: string): void
+  },
+  /** What an earlier outbox of this profile still held (`park`). It waits for the Groups to be listed. */
+  parked: ParkedMessages = new Map()
+) {
   const store = createStore(() => ({
-    channels: new Map<string, readonly Outgoing[]>(),
+    channels: new Map(
+      [...parked].map(([channel, messages]): [string, readonly Outgoing[]] => [
+        channel,
+        // Long after it was written a message goes out only when the person asks again.
+        messages.map((m) => (Date.now() - m.since < GIVE_UP_MS ? m : { ...m, state: 'failed' as const }))
+      ])
+    ),
     /** The messages this window sent, by the server's ID: their rows and mentions stay the same once read back. */
     written: new Map<string, GroupSend>()
   }))
@@ -66,7 +76,9 @@ export function createGroupOutbox(port: {
   /** Ends what each channel waits for now: an answer, or the pause before the next attempt. */
   const wakes = new Set<() => void>()
   // After an interruption nothing goes out until the Groups were listed again: access or the account may have changed.
-  let held = false
+  let held = parked.size > 0
+  // Channels the last complete list left out. Their messages wait: a Group can be missing from one list and be back.
+  let missing = new Set<string>()
   let stopped = false
 
   const list = (channel: string) => store.getState().channels.get(channel) ?? []
@@ -135,7 +147,7 @@ export function createGroupOutbox(port: {
         const { input, maybe } = message
         const id = input.clientMessageId
         let code: string | undefined = 'offline'
-        if (!held && port.online()) {
+        if (!held && !missing.has(channel) && port.online()) {
           change(channel, id, { maybe: true })
           try {
             const receipt = await attempt(input)
@@ -207,23 +219,35 @@ export function createGroupOutbox(port: {
       held = true
       wake()
     },
-    /** The channels this member still has, from a complete list. Messages for any other are dropped. */
+    /** The channels this member still has, from a complete list. Nothing goes out to any other. */
     listed(allowed: ReadonlySet<string>) {
       const { channels } = store.getState()
-      if ([...channels.keys()].some((id) => !allowed.has(id)))
-        store.setState({ channels: new Map([...channels].filter(([id]) => allowed.has(id))) })
+      missing = new Set([...channels.keys()].filter((id) => !allowed.has(id)))
       for (const id of heads.keys()) if (!allowed.has(id)) heads.delete(id)
       if (!held) return
       held = false
       wake()
+      for (const id of channels.keys()) void run(id)
     },
-    dispose() {
+    /** Whether a message is still on its way: leaving now would lose it. */
+    sending: () => unsent(store.getState().channels),
+    /** Ends this outbox and hands over what was not delivered. An attempt still running counts as unconfirmed. */
+    park(): ParkedMessages {
+      const left = new Map(
+        [...store.getState().channels]
+          .map(([id, messages]): [string, readonly Outgoing[]] => [id, messages.filter((m) => m.state !== 'sent')])
+          .filter(([, messages]) => messages.length)
+      )
       stopped = true
       store.setState({ channels: new Map(), written: new Map() })
       wake()
+      return left
     }
   }
 }
+/** Messages not delivered when their profile was left, by channel. In memory only. */
+export type ParkedMessages = ReadonlyMap<string, readonly Outgoing[]>
+export const unsent = (messages: ParkedMessages) => [...messages.values()].flat().some((m) => m.state === 'queued')
 export type GroupOutbox = ReturnType<typeof createGroupOutbox>
 
 export type TimelineRow<M extends Message = Message> = {
@@ -252,10 +276,11 @@ export function groupTimeline<M extends Message>(
   })
   const shown = new Set(history.map((m) => m.messageId))
   // A message read back before its answer came: the same text from this member, newer than when it was written, that
-  // no confirmed message accounts for. Only its answer confirms it; until then it is one row instead of two.
+  // no confirmed message accounts for. Only its answer confirms it; until then it is one row instead of two. A failed
+  // one is never matched: the same text may have come from another device, and would hide that this one was not sent.
   const echoed = new Set<TimelineRow>()
   const echo = (m: Outgoing) =>
-    m.maybe && m.after !== undefined
+    m.state === 'queued' && m.maybe && m.after !== undefined
       ? rows.find(
           (r) =>
             !echoed.has(r) &&
