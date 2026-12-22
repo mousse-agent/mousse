@@ -71,10 +71,21 @@ describe('GitService mutations', () => {
     })
     // Every commit after the first finds nothing left to stage, so only the first may succeed;
     // none may fail on Git's index lock, which concurrent `git add` runs would hit.
-    const results = await Promise.allSettled([...writes, service.push(cwd, USER)])
+    const results = await Promise.allSettled(writes)
     const lockErrors = results.filter((result) => result.status === 'rejected' && /index\.lock/.test(String(result.reason)))
     expect(lockErrors).toEqual([])
     expect(git(cwd, 'status', '--porcelain')).toBe('')
+  })
+
+  it('pushes and fetches while another change holds the repository', async () => {
+    const { cwd, origin } = fixture(); git(cwd, 'remote', 'add', 'origin', origin)
+    commitFile(cwd, 'a.txt', 'first'); git(cwd, 'push', '-u', 'origin', 'main')
+    commitFile(cwd, 'b.txt', 'second')
+    const held = await acquireRepositoryLease(resolveRepositoryIdentity(cwd))
+    try {
+      await new GitService().push(cwd, USER)
+      await new GitService().fetch(cwd, USER)
+    } finally { held.release() }
     expect(git(origin, 'rev-parse', 'refs/heads/main')).toBe(git(cwd, 'rev-parse', 'HEAD'))
   })
 })

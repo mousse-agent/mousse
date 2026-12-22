@@ -1,7 +1,7 @@
 import { useRef, useState, type MouseEvent } from 'react'
 import { FloatingPortal } from '../../lib/floatingLayer'
 import { AlertTriangle, ArrowDown, ArrowUp, ChevronDown, GitPullRequest, Loader2, Play } from '../../lib/icons'
-import type { GitInProgress, GitPullStrategy } from '../../../shared/types'
+import { AGENT_WORKING_MESSAGE, type GitInProgress, type GitPullStrategy } from '../../../shared/types'
 import { PULL_STRATEGY_LABELS, type AbortableKind, type NextStep } from './gitSectionLogic'
 import { useSideCardMenu } from './useSideCardMenu'
 
@@ -20,6 +20,8 @@ interface NextStepButtonProps {
   busy: { label: string; onCancel: (() => void) | null } | null
   /** Another Git action runs, so this one waits; the reason is the tooltip. */
   blockedReason: string | null
+  /** An agent works in the folder: what would change it is off, while Push and opening a tab stay on. */
+  agentWorking: boolean
   onChoose: (choice: NextStepChoice) => void
 }
 
@@ -69,7 +71,7 @@ function mainChoice(step: NextStep): NextStepChoice | null {
  * pull request, or a warning-toned Resolve or Finish while Git is stopped part way. The ▾ beside it holds the
  * other ways the step can go. While its action runs it shows progress, and Cancel while that can still stop it.
  */
-export function NextStepButton({ step, busy, blockedReason, onChoose }: NextStepButtonProps) {
+export function NextStepButton({ step, busy, blockedReason, agentWorking, onChoose }: NextStepButtonProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const groupRef = useRef<HTMLDivElement>(null)
   // The button that opened the menu gets focus back when it closes: the step itself, or ▾.
@@ -78,7 +80,11 @@ export function NextStepButton({ step, busy, blockedReason, onChoose }: NextStep
   const main = mainChoice(step)
   const Icon = ICONS[step.kind]
   const tone = step.kind === 'resolve' ? 'warn' : 'accent'
-  const blocked = blockedReason !== null
+  const offReason = (choice: NextStepChoice) =>
+    blockedReason ?? (agentWorking && (choice.kind === 'pull' || choice.kind === 'continue' || choice.kind === 'abort') ? AGENT_WORKING_MESSAGE : null)
+  // The menu still opens while one of its items can be used.
+  const menuOff = items.length > 0 && items.every((item) => offReason(item.choice) !== null) ? offReason(items[0]!.choice) : null
+  const mainOff = main ? offReason(main) : menuOff
   const open = menuOpen && items.length > 0 && !busy
   const { menuRef, menuId, menuStyle, closeAndFocus, menuKeyDown, triggerKeyDown } = useSideCardMenu({
     open,
@@ -113,7 +119,7 @@ export function NextStepButton({ step, busy, blockedReason, onChoose }: NextStep
     onChoose(choice)
   }
   const menuTriggerKeys = (event: Parameters<typeof triggerKeyDown>[0]) => {
-    if (blocked) return
+    if (menuOff !== null) return
     invokerRef.current = event.currentTarget as HTMLButtonElement
     triggerKeyDown(event)
   }
@@ -124,13 +130,13 @@ export function NextStepButton({ step, busy, blockedReason, onChoose }: NextStep
         <button
           type="button"
           className="side-card-git-next-main"
-          title={blockedReason ?? step.title}
-          aria-disabled={blocked || undefined}
+          title={mainOff ?? step.title}
+          aria-disabled={mainOff !== null || undefined}
           aria-haspopup={main ? undefined : 'menu'}
           aria-expanded={main ? undefined : open}
           aria-controls={!main && open ? menuId : undefined}
           onClick={(event) => {
-            if (blocked) return
+            if (mainOff !== null) return
             if (main) onChoose(main)
             else toggleFrom(event)
           }}
@@ -143,13 +149,13 @@ export function NextStepButton({ step, busy, blockedReason, onChoose }: NextStep
           <button
             type="button"
             className="side-card-git-next-split"
-            title={blockedReason ?? 'More ways'}
+            title={menuOff ?? 'More ways'}
             aria-label={`More ways to ${step.label.toLowerCase()}`}
             aria-haspopup="menu"
             aria-expanded={open}
             aria-controls={open ? menuId : undefined}
-            aria-disabled={blocked || undefined}
-            onClick={(event) => { if (!blocked) toggleFrom(event) }}
+            aria-disabled={menuOff !== null || undefined}
+            onClick={(event) => { if (menuOff === null) toggleFrom(event) }}
             onKeyDown={menuTriggerKeys}
           >
             <ChevronDown size={12} aria-hidden="true" />
@@ -159,11 +165,23 @@ export function NextStepButton({ step, busy, blockedReason, onChoose }: NextStep
       {open && (
         <FloatingPortal>
           <div ref={menuRef} id={menuId} className="side-card-device-menu" role="menu" aria-label={step.label} style={menuStyle} onKeyDown={menuKeyDown}>
-            {items.map((item) => (
-              <button key={item.label} type="button" role="menuitem" tabIndex={-1} className="side-card-device-item" onClick={() => choose(item.choice)}>
-                <span className="side-card-device-item-label">{item.label}</span>
-              </button>
-            ))}
+            {items.map((item) => {
+              const off = offReason(item.choice)
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="side-card-device-item"
+                  title={off ?? undefined}
+                  aria-disabled={off !== null || undefined}
+                  onClick={() => { if (off === null) choose(item.choice) }}
+                >
+                  <span className="side-card-device-item-label">{item.label}</span>
+                </button>
+              )
+            })}
           </div>
         </FloatingPortal>
       )}

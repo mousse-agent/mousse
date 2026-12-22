@@ -14,6 +14,7 @@ import { BugReportService } from './bugReports/BugReportService'
 import { WebPictures } from './webPictures/WebPictures'
 import { gitHubRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
+import { addAgentFolders } from './git/agentFolders'
 import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
@@ -615,6 +616,7 @@ export class MmsProfileServices {
   readonly worktreeList: WorktreeList
   /** Takes this profile's in-use check off the worktree list when the profile stops. */
   private dropWorktreeUseCheck?: () => void
+  private dropAgentFolders?: () => void
   readonly ptyManager: PtyManager
   readonly mcpRegistry: McpRegistry
   readonly mcpManager: McpManager
@@ -854,6 +856,7 @@ export class MmsProfileServices {
     this.worktreeList = worktreeListFor(shared.installationHome)
     // The list is the installation's: a worktree is in use when any live profile uses it.
     this.dropWorktreeUseCheck = this.worktreeList.addUseCheck(this.profileId, (record) => this.worktreeInUse(record))
+    this.dropAgentFolders = addAgentFolders(() => this.orchestrator.workingFolders())
     this.agents = new AgentRegistry()
     this.tasks = new TaskQueue()
     this.ptyManager = new PtyManager()
@@ -3334,6 +3337,7 @@ export class MmsProfileServices {
     this.stopProjectFolderWatch?.()
     void this.storageCleanup.stop()
     this.dropWorktreeUseCheck?.()
+    this.dropAgentFolders?.()
     void this.storageUsage.stop()
     void this.threadDeletes.stop()
     this.requests.beginShutdown()

@@ -161,7 +161,7 @@ export function BranchPicker({ path, scope, status, branches, fileCount, busyLab
     if (open) optionRefs.current[active]?.scrollIntoView({ block: 'nearest' })
   }, [open, active])
 
-  // A thread's own branch cannot be switched; the picker opens on the full name and the reason instead of a list.
+  // Where the branch cannot be switched, the picker opens on the full name and the reason instead of a list.
   if (disabledReason !== null) {
     return (
       <>

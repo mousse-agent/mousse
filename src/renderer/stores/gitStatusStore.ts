@@ -21,7 +21,7 @@ import type {
 import { WORKSPACE_CHANGED_MESSAGE } from '../../shared/types'
 import type { PullRequestScope } from '../../shared/pullRequests'
 import { errorText } from '../lib/errorText'
-import { anyTurnEnded } from '../lib/turnEnded'
+import { anyAgentWorkChanged, anyTurnEnded } from '../lib/turnEnded'
 import { useAppStore } from './appStore'
 import { gitOperationOwner, trackGitOperation } from './gitOperationStore'
 import { forgetUpstreamCheck } from './upstreamCheckStore'
@@ -457,13 +457,14 @@ function refreshRetained(force: boolean) {
 }
 
 // One window listener and one store subscription serve every reader, however many
-// there are: the window regaining focus, and a run finishing (it has been editing files).
+// there are: the window regaining focus, and an agent starting or ending its work (its folder's Git buttons turn off
+// or on, and it has been editing files).
 function attach() {
   if (typeof window === 'undefined' || detach) return
   const onFocus = () => refreshRetained(false)
   window.addEventListener('focus', onFocus)
   const unsubscribe = useAppStore.subscribe((state, previous) => {
-    if (anyTurnEnded(previous.turnStates, state.turnStates)) refreshRetained(true)
+    if (anyTurnEnded(previous.turnStates, state.turnStates) || anyAgentWorkChanged(previous.turnStates, state.turnStates)) refreshRetained(true)
   })
   detach = () => {
     window.removeEventListener('focus', onFocus)

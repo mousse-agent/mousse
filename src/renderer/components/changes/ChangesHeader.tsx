@@ -1,5 +1,5 @@
 import { ArrowDown, Download, MoreHorizontal, Server } from '../../lib/icons'
-import type { GitPullStrategy, GitScope } from '../../../shared/types'
+import { AGENT_WORKING_MESSAGE, type GitPullStrategy, type GitScope } from '../../../shared/types'
 import type { GitStatusView } from '../../stores/gitStatusStore'
 import { BranchPicker } from '../sideCard/BranchPicker'
 import { GIT_BUSY_REASON, gitActionLock, THREAD_BRANCH_SWITCH_REASON, type GitAction } from '../sideCard/gitSectionLogic'
@@ -48,6 +48,7 @@ function SyncActions({ view, scope, activity, running, onSync }: { view: GitStat
   const state = syncState(view.status)
   if (!state) return null
   const controls = syncControls(view.status, scope)
+  const { abort } = controls
   const line = syncActivityLine(activity)
   const active = activity.phase === 'running' ? activity.action : null
   const locked = running !== null || active !== null
@@ -73,9 +74,9 @@ function SyncActions({ view, scope, activity, running, onSync }: { view: GitStat
             {active === 'pull' ? 'Pulling…' : strategy === 'ff-only' ? 'Pull' : strategy === 'merge' ? 'Pull: Merge' : 'Pull: Rebase'}
           </button>
         ))}
-        {controls.abort && (
-          <button type="button" className="changes-secondary" title={idle} disabled={locked} onClick={() => onSync({ action: 'abort', kind: controls.abort as 'merge' | 'rebase' })}>
-            {active === 'abort' ? 'Aborting…' : abortLabel(controls.abort)}
+        {abort && (
+          <button type="button" className="changes-secondary" title={abort.reason ?? idle} disabled={locked || !abort.enabled} onClick={() => onSync({ action: 'abort', kind: abort.kind })}>
+            {active === 'abort' ? 'Aborting…' : abortLabel(abort.kind)}
           </button>
         )}
       </div>
@@ -136,7 +137,7 @@ export function ChangesHeader(props: ChangesHeaderProps) {
           fileCount={git.fileCount}
           busyLabel={props.running === 'checkout' ? 'Switching…' : props.running === 'branch' ? 'Updating branches…' : null}
           lock={gitActionLock(props.running, props.running === 'branch' ? 'branch' : 'checkout')}
-          disabledReason={git.scope.workspaceThreadId !== null ? THREAD_BRANCH_SWITCH_REASON : null}
+          disabledReason={git.scope.workspaceThreadId !== null ? THREAD_BRANCH_SWITCH_REASON : git.view.status?.agentWorking ? AGENT_WORKING_MESSAGE : null}
           onBegin={props.begin}
           onEnd={props.end}
           onActionError={props.onError}

@@ -2137,6 +2137,11 @@ export function isTurnActivePhase(phase: TurnPhase): boolean {
   return phase === 'queued' || phase === 'thinking' || phase === 'streaming' || phase === 'tool_running' || phase === 'finalizing'
 }
 
+/** Whether an agent is at work in the turn: from its start (after any setup) until its end shows, a question to the person included. */
+export function isAgentWorkingPhase(phase: TurnPhase | undefined): boolean {
+  return phase !== undefined && phase !== 'queued' && (isTurnActivePhase(phase) || phase === 'awaiting_input')
+}
+
 /** Whether Stop can end the turn: one that runs, or one that waits on an approval or an answer. */
 export function isTurnStoppable(state: Pick<TurnState, 'phase' | 'turnId'> | undefined): boolean {
   if (!state) return false
@@ -2407,6 +2412,8 @@ export interface GitStatusSnapshot {
   hasRemote?: boolean
   /** The folder itself does not exist, for example a removed worktree. */
   missing?: boolean
+  /** An agent works in this folder now, so Mousse refuses every Git change there but Push and Fetch (`thread_busy`). */
+  agentWorking?: true
   /** How long a Discard here keeps a copy of what it removes: its owner's Undo window. Set by the daemon. */
   discardKeptForMs?: number
   /**
@@ -2655,6 +2662,9 @@ export interface GitScope {
   /** A Retry's own number, on a read: a new one is never answered by a read already in flight, here or in the service. */
   attempt?: number
 }
+
+/** Why a Git change is refused (`thread_busy`), and its button's hint, while an agent works in the folder. */
+export const AGENT_WORKING_MESSAGE = 'An agent is working in this folder. Try again when it finishes.'
 
 /** What the service says (`workspace_changed`) to a read whose thread worktree was rebuilt since the window looked it up. */
 export const WORKSPACE_CHANGED_MESSAGE = "This thread's worktree was rebuilt since it was looked up. Look it up again."

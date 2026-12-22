@@ -277,6 +277,7 @@ import {
   type ThreadNativeHelper,
   DEFAULT_CHAT_MODE,
   TURN_STOPPED_TEXT,
+  isAgentWorkingPhase,
   isTurnStoppable,
   isTurnActivePhase
 } from '../../shared/types'
@@ -10915,6 +10916,14 @@ export class OrchestratorService extends EventEmitter {
       if (path) claims.push({ threadId: session.threadId, path, kind: 'live_cwd' })
     }
     return claims
+  }
+
+  /**
+   * The folders agents work in now, as the turns' shown phases say, so a window knows when to ask again. Once a turn's
+   * end shows, its checkpoint holds the repository's lease, which Git changes wait for.
+   */
+  workingFolders(): string[] {
+    return this.liveWorkspaceClaims().filter((claim) => isAgentWorkingPhase(this.turnStates.get(claim.threadId)?.phase)).map((claim) => claim.path)
   }
 
   /** SPEC §16.2: queueing on a thread waiting for a merge-back is refused until its next turn consumes it. */
