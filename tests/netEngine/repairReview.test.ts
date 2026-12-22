@@ -43,7 +43,10 @@ describe('the review of #3232', () => {
   /** The owner removed the caller, and the caller has not heard: its row still serves, and a new join is a ceremony. */
   async function ownerForgets(owner: Computer, caller: Computer): Promise<NodeId> {
     const onCaller = rowFor(caller, owner)!.localId
+    // What the owner says of it is lost.
+    fabric.decide = (row) => (row.from === owner.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
     await owner.dispatch('netEngine.remove', { node: rowFor(owner, caller)!.localId }, true)
+    fabric.decide = undefined
     expect(rowFor(caller, owner)?.localId).toBe(onCaller)
     return onCaller
   }

@@ -186,7 +186,7 @@ const feedIds = (feed: { read(): { snapshot: any } }): string[] => feed.read().s
 
 /** Each way a phone stops reaching the bot, what its chat ends with, and whether its whole feed goes with it. */
 const causes: Array<{ name: string; code: string; feedEnds: boolean; lose(o: Awaited<ReturnType<typeof owner>>, phone: NodeId): Promise<void> | void }> = [
-  { name: 'its bot level set to Off', code: 'forbidden', feedEnds: true, lose: (o, phone) => o.net.request('bridge.policy', { node: phone, bots: 'off' }).then(() => undefined) },
+  { name: 'blocked here', code: 'forbidden', feedEnds: true, lose: (o, phone) => o.net.request('bridge.policy', { node: phone, blocked: true }).then(() => undefined) },
   { name: 'left out of the bot\'s Devices', code: 'forbidden', feedEnds: false, lose: (o) => o.choose(KEEPER, []) },
   { name: 'the bot kept to this computer', code: 'forbidden', feedEnds: false, lose: (o) => o.services.botDeviceAccess.set(KEEPER, { mode: 'this_computer' }) },
   {
@@ -215,7 +215,7 @@ for (const cause of causes)
     await vi.waitFor(() => expect(chat.seen.error).toBe(cause.code), { timeout: 15_000 })
     if (cause.feedEnds) {
       await vi.waitFor(() => expect(feed.seen.error).toBe('forbidden'), { timeout: 15_000 })
-      expect(await pocket.answer('bridge.bots.open', {})).toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })
+      expect(await pocket.answer('bridge.bots.open', {})).toMatchObject({ code: 'forbidden' })
     } else {
       await vi.waitFor(() => expect(feedIds(feed)).toEqual([WRITER]), { timeout: 15_000 })
       expect(feed.seen.error).toBeUndefined()

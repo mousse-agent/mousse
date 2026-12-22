@@ -1,4 +1,4 @@
-import type { BridgeNodePolicy } from '../net/local'
+import { botLevelOf, type BridgeNodePolicy } from '../net/local'
 import { narrowPermissionMode } from '../permissionMode'
 import type { NetEngineDevice, NetEngineStatus } from './local'
 
@@ -39,13 +39,13 @@ export function verifiedRoutes<T extends { node: string; deviceId?: string }>(
 
 /** A read-only summary. Each grant still enforces its own policy. */
 export function commonAccess(policies: BridgeNodePolicy[]): BridgeNodePolicy {
-  return {
+  const common: BridgeNodePolicy = {
     blocked: policies.some(p => p.blocked),
     maxPermissionMode: narrowPermissionMode(...policies.map(p => p.maxPermissionMode)),
     terminal: policies.every(p => p.terminal),
     editor: policies.every(p => p.editor),
     work: policies.every(p => p.work),
-    bots: policies.some(p => !p.bots || p.bots === 'off') ? 'off' : policies.every(p => p.bots === 'full') ? 'full' : 'use',
     agentReach: policies.some(p => !p.agentReach || p.agentReach === 'none') ? 'none' : policies.every(p => p.agentReach === 'all') ? 'all' : 'launched'
   }
+  return { ...common, bots: botLevelOf(common) }
 }

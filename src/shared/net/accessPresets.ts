@@ -1,5 +1,5 @@
 import type { PermissionMode } from '../permissionMode'
-import type { AgentReach, BotLevel, BridgeNodePolicy } from './local'
+import type { AgentReach, BridgeNodePolicy } from './local'
 
 /**
  * Three ways to set what another computer may do here at once, each a whole set of its per-device fields
@@ -8,21 +8,13 @@ import type { AgentReach, BotLevel, BridgeNodePolicy } from './local'
  */
 export type AccessPresetId = 'view' | 'work' | 'full'
 
-/** The fields that decide Full control here: updating this computer (`checkNodePolicy`) and the engine grant role. */
-export interface ControlFields {
+/** Every field a preset sets. What the device may do with bots follows from them (`botLevelOf`). */
+export interface AccessPresetFields {
   work: boolean
   terminal: boolean
   editor: boolean
   maxPermissionMode: PermissionMode
   agentReach: AgentReach
-}
-
-/**
- * Every field a preset sets: the control fields, and the bot level, which a preset sets too but which never decides
- * Full control (lowering a Full control device's bot level changes nothing about its threads, updates or connection).
- */
-export interface AccessPresetFields extends ControlFields {
-  bots: BotLevel
 }
 
 export interface AccessPreset {
@@ -47,8 +39,7 @@ export const ACCESS_PRESETS: readonly AccessPreset[] = [
       terminal: false,
       editor: false,
       maxPermissionMode: 'accept_edits',
-      agentReach: 'launched',
-      bots: 'use'
+      agentReach: 'launched'
     }
   },
   {
@@ -62,8 +53,7 @@ export const ACCESS_PRESETS: readonly AccessPreset[] = [
       terminal: false,
       editor: false,
       maxPermissionMode: 'accept_edits',
-      agentReach: 'launched',
-      bots: 'use'
+      agentReach: 'launched'
     }
   },
   {
@@ -77,38 +67,23 @@ export const ACCESS_PRESETS: readonly AccessPreset[] = [
       terminal: true,
       editor: true,
       maxPermissionMode: 'full',
-      agentReach: 'all',
-      bots: 'full'
+      agentReach: 'all'
     }
   }
 ]
 
-const CONTROL_KEYS: ReadonlyArray<keyof ControlFields> = ['work', 'terminal', 'editor', 'maxPermissionMode', 'agentReach']
+const PRESET_KEYS: ReadonlyArray<keyof AccessPresetFields> = ['work', 'terminal', 'editor', 'maxPermissionMode', 'agentReach']
 
 /**
- * The preset `policy`'s control fields match, `custom` when they match none, or undefined for a service that does not
- * report every field a preset sets (one from before the switches). This is what decides Full control (updates, the
- * engine grant role): the bot level is not read, so it never does.
+ * The preset `policy` matches, `custom` when it matches none, or undefined for a service that does not report every field
+ * a preset sets (one from before the switches). This is what decides Full control (updates, other devices' access).
  */
 export function accessPresetOf(
   policy: Pick<BridgeNodePolicy, 'terminal' | 'editor' | 'maxPermissionMode' | 'agentReach' | 'work'>
 ): AccessPresetId | 'custom' | undefined {
   if (policy.work === undefined || policy.agentReach === undefined) return undefined
-  const found = ACCESS_PRESETS.find(({ fields }) => CONTROL_KEYS.every((key) => policy[key] === fields[key]))
+  const found = ACCESS_PRESETS.find(({ fields }) => PRESET_KEYS.every((key) => policy[key] === fields[key]))
   return found?.id ?? 'custom'
-}
-
-/**
- * The preset a device's row shows: its control fields and its bot level both match one, else `custom` (a Full control
- * device whose bot level was changed on its own shows Custom, and stays Full control for updates and its role). A
- * service that reports no bot level matches on the control fields alone; undefined as `accessPresetOf`.
- */
-export function shownPresetOf(
-  policy: Pick<BridgeNodePolicy, 'terminal' | 'editor' | 'maxPermissionMode' | 'agentReach' | 'work' | 'bots'>
-): AccessPresetId | 'custom' | undefined {
-  const control = accessPresetOf(policy)
-  if (!control || control === 'custom' || policy.bots === undefined) return control
-  return accessPreset(control).fields.bots === policy.bots ? control : 'custom'
 }
 
 export const accessPreset = (id: AccessPresetId): AccessPreset =>

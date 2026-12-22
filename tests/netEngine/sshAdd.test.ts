@@ -140,10 +140,46 @@ describe('Add over SSH (A)', () => {
     expect(s.peers.all()).toHaveLength(1)
   })
 
+  it('takes up an unfinished add of the same profile, over the login Connect was pressed with now', async () => {
+    let answer: Record<string, unknown> = { error: 'remote_failed' }
+    const ids: unknown[] = []
+    const s = a({
+      prepare: (request) => {
+        ids.push(request.request_id)
+        return answer
+      }
+    })
+    await expect(s.ssh.connect(choice)).rejects.toBeTruthy()
+    answer = reply
+    const row = await s.ssh.connect({ ...choice, routeId: 'r2' })
+    expect(ids[0]).toBe(ids[1])
+    expect(s.peers.all()).toHaveLength(1)
+    expect(row).toMatchObject({ state: 'ssh_granted', ssh: { routeId: 'r2' } })
+    // Another profile of that computer is another add.
+    answer = { error: 'remote_failed' }
+    await expect(s.ssh.connect({ ...choice, selector: undefined, newLabel: 'Work' })).rejects.toBeTruthy()
+    expect(ids[2]).not.toBe(ids[0])
+  })
+
+  it('asks anew when the unfinished add it takes up is over at B', async () => {
+    const answers = [{ error: 'remote_failed' }, { error: 'removed' }, reply]
+    const ids: unknown[] = []
+    const s = a({
+      prepare: (request) => {
+        ids.push(request.request_id)
+        return answers.shift()!
+      }
+    })
+    await expect(s.ssh.connect(choice)).rejects.toBeTruthy()
+    expect((await s.ssh.connect(choice)).state).toBe('ssh_granted')
+    expect(new Set(ids).size).toBe(2)
+    expect(s.peers.all().filter((row) => row.state !== 'removed')).toHaveLength(1)
+  })
+
   it('stops repeating once B removed it, once it has connected, and past the maximum age', async () => {
     const s = a({ prepare: () => ({ error: 'removed' }) })
     await expect(s.ssh.connect(choice)).rejects.toMatchObject({ message: sshErrorText('removed', 'b') })
-    expect(s.peers.all()[0]!.ssh?.removed).toBe(true)
+    expect(s.peers.all()[0]!.state).toBe('removed')
 
     const t = a({ prepare: () => reply })
     const row = await t.ssh.connect(choice)
@@ -156,6 +192,7 @@ describe('Add over SSH (A)', () => {
     await expect(u.ssh.connect(choice)).rejects.toBeTruthy()
     u.later(90_000)
     await expect(u.ssh.prepare(u.peers.all()[0]!)).rejects.toMatchObject({ details: { reason: 'expired' } })
+    expect(u.peers.all()[0]!.state).toBe('removed')
   })
 
   it('records nothing over a removal made here while B answered', async () => {
@@ -216,7 +253,25 @@ describe('Add over SSH (A)', () => {
     expect(refused).toMatchObject({
       code: 'bad_request',
       message: sshErrorText('windows_remote_unsupported', 'animatrix', 'me'),
-      details: { reason: 'windows_remote_unsupported' }
+      details: { reason: 'windows_remote_unsupported', detail: output }
+    })
+  })
+
+  it('says what was said with a failure it has no line for, never its code', async () => {
+    const s = a({
+      prepare: () => ({ error: 'remote_failed', message: 'the profile\nis locked' }),
+      refuse: (op) =>
+        op === 'ssh.resolve'
+          ? new NetError('internal', 'the config is odd', { details: { reason: 'some_new_code', helper: 'some_new_code' } })
+          : undefined
+    })
+    await expect(s.ssh.resolve('me@b')).rejects.toMatchObject({
+      message: "Mousse on me@b didn't answer as expected (the config is odd).",
+      details: { reason: 'some_new_code', detail: 'the config is odd' }
+    })
+    await expect(s.ssh.connect(choice)).rejects.toMatchObject({
+      message: "Mousse on b didn't answer as expected (the profile is locked).",
+      details: { reason: 'remote_failed', detail: 'the profile is locked' }
     })
   })
 
