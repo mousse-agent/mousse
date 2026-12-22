@@ -559,6 +559,13 @@ function choiceActionOf(given: Record<string, unknown>): { restart?: string[]; h
   return {}
 }
 
+/** A question a bot asks the people of a chat Group (`BotEngine.askInGroup`): it carries no action and grants nothing. */
+export interface BotGroupQuestion {
+  question: string
+  choices: { label: string; detail?: string }[]
+  other: boolean
+}
+
 /** One question of an `question_ask` call, as Mousse keeps it: what it asks, and what happens if the owner doesn't answer. */
 export interface BotQuestionAsk {
   spec: BotQuestionSpec

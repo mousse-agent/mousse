@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot in a Group can now ask the channel a question. Anyone who may mention it can answer in the message, and the first answer counts for everyone.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.

@@ -63,6 +63,8 @@ import { ownerAskOperationOf } from '../ownerAsks'
 function isTransientMemoryStateKey(key: string): boolean {
   return (
     key.startsWith('cursor:') ||
+    // Asked in a chat Group, which this computer answers.
+    key.startsWith('group-question:') ||
     key.startsWith('pack:') ||
     key.startsWith('draft:') ||
     key.startsWith('reply_copy:') ||

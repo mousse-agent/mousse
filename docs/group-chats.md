@@ -43,7 +43,7 @@ this adapter.
 
 ## What a bot can use in a Group
 
-Each of your bots starts with no tools in a Group. **Group info > Your bots here > Tools** lets you switch on, for that Group only:
+Each of your bots starts with no tools in a Group, except asking the channel a question (below). **Group info > Your bots here > Tools** lets you switch on, for that Group only:
 
 - **Web**: search and open pages.
 - **Folders**: read the folders you allowed the bot one by one. Never its own files folder, which holds files from your private chat with it, and not offered to a bot that may use the whole computer.
@@ -65,6 +65,17 @@ The notes are on the bot's computer, in `bots/group-notes/<bot>/<account>/<Group
 A bot that runs commands with its sandbox off can read any file you can on that computer, so its private work could open the notes file, as it could the rest of Mousse's data (see "sandbox" in `docs/bots.md`).
 
 The switch is read again at every call (`BotEngine.groupMemoryTurn`). Once it is off, the person is taken off, or the bot is removed, the next call is refused, and an answer that used memory and is not posted yet is dropped. An answer already posted stays in the Group. Switching memory off, or taking the bot out of the Group, keeps the notes; **Delete** in the same window deletes them. Deleting the bot for good, or moving it to another computer, deletes its notes of every Group.
+
+## A bot's question in a Group
+
+A bot that can't answer well without knowing something asks the channel, with `question_ask`: one question, with choices, own words, or both. It shows in the bot's own message, never above the message box. Anyone who may mention that bot can answer it, not only the person it was helping.
+
+- **One answer counts, for everyone.** The computer the bot runs on takes answers in the order the server gave them. The first valid one counts, the question then says who answered what, and the bot carries on in the same channel with what it was first asked. Later answers do nothing.
+- **Who may answer is checked when the answer is read**, not when it was asked or sent: on the owner's list for that bot, still in the Group and the channel. A person who is not gets no word back, as with a mention; their window says so after 20 seconds and gives the buttons back.
+- **It never gives a permission.** The choices are words. One that would act for the owner, a permission request and the question of one of the owner's threads are refused in a Group. The turn an answer starts holds what the owner chose for that Group and that person, and nothing more.
+- **It survives a restart.** Open questions, and answers that counted but were not yet carried on with, are kept with the bot's state in `groups/bot-bridge`. A bot keeps its 16 newest questions open; older ones close.
+
+On the wire these are plain messages: readable words, then one marked line (`src/shared/groupQuestions.ts`). An answer is a message that mentions the bot. An app that doesn't know the marks shows the words and the line. A message is read as a question or a settlement only when a bot wrote it and it is exactly what Mousse writes; the same marks in a bot's own words are broken up before they are posted.
 
 ## Messages kept on this computer
 

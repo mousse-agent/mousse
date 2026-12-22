@@ -108,7 +108,7 @@ export interface CompileInput {
   allSkills?: boolean
   /**
    * A turn that answers a person in a chat Group (`isGroupTurnKey`): it holds only what the owner chose for that Group,
-   * of what the grant gives, whatever `botTools` says, since other people start it and everyone in the channel reads
+   * of what the grant gives, and a question to its channel, whatever `botTools` says, since other people start it and everyone in the channel reads
    * what it says.
    */
   inGroup?: GroupTurnTools
@@ -367,6 +367,8 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(shared?.subagents && !own?.frontDesk ? [...BOT_SUBAGENT_TOOLS, 'model_list'] : []),
     ...(input.inGroup?.folders ? GROUP_FOLDER_TOOLS : []),
     ...(input.inGroup?.memory ? GROUP_MEMORY_TOOLS : []),
+    // A question to the people of the channel (`BotEngine.askInGroup`): it reads nothing and grants nothing.
+    ...(input.inGroup ? [BOT_QUESTION_TOOL] : []),
     // The catalogue's own tools: they reach nothing themselves, and every tool called through them is held to this list.
     ...(own?.catalogue ? [BOT_CATALOGUE_TOOL, ...(own.catalogue === 'use_tool' ? [BOT_USE_TOOL] : [])] : [])
   ])].sort()
