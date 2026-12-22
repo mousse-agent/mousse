@@ -67,6 +67,17 @@ describe("a bot's pictures from the web", () => {
     expect(asked).toEqual([TOWER, MAP])
   })
 
+  it('hands over one an HTML card shows, and no other address in it', async () => {
+    const { f, asked } = await setUp()
+    const { botId } = await createBot(f, { reply: 'hi' })
+    const html = `<a href="https://pictures.example/page.png">the page</a><img src="${TOWER}" alt="Tower"><div style="background:url(${MAP})"></div><!-- <img src="https://pictures.example/old.png"> -->`
+    f.store.insertMessage({ botId, at: new Date().toISOString(), author: 'bot', kind: 'text', text: 'Here.', chips: [], askId: null, error: null, activationId: null, clientRequestId: null, id: 'drawn', cards: [{ type: 'html', html }] } as never)
+    const read = (src: string) => failure(f.bots.service.webPicture(botId, 'drawn', src, 0, 1024))
+    expect([await read(TOWER), await read(MAP)]).toEqual(['ok', 'ok'])
+    expect([await read('https://pictures.example/page.png'), await read('https://pictures.example/old.png'), await read(`${TOWER}?typed=secret`)]).toEqual(Array(3).fill('image_not_found'))
+    expect(asked).toEqual([TOWER, MAP])
+  })
+
   it("a cleared chat lets go of the copies its applets' threads kept too", async () => {
     const { f, asked, pictures } = await setUp()
     const { botId } = await createBot(f, { reply: 'hi' })
