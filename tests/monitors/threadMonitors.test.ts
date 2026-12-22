@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BackgroundJobService } from '../../src/mms/background/BackgroundJobService'
 import { MONITOR_DEFAULT_MINUTES, MONITOR_KILL_GRACE_MS, MonitorInputError, ThreadMonitors, monitorUrlProblem, withShellPath, type MonitorSocket, type ThreadMonitorsDeps } from '../../src/mms/monitors/ThreadMonitors'
 import type { MonitorEventPayload } from '../../src/mms/run/types'
 
@@ -248,6 +249,19 @@ describe('thread monitors', () => {
       expect(() => s.monitors.extend('t1', view.id, 1)).toThrow(MonitorInputError)
       minutes(30)
       expect(s.posted.map((entry) => entry.payload.end?.reason)).toEqual(['timeout'])
+    })
+
+    it('ends on time even when its warning comes late', () => {
+      const timers: Array<{ fn: () => void; ms: number }> = []
+      const jobs = new BackgroundJobService({ setTimer: (fn, ms) => { timers.push({ fn, ms }); return { clear: () => undefined } }, connect: () => new FakeSocket() })
+      const s = setup({ jobs })
+      start(s, 'url', 60)
+      const [end, warning] = [...timers].sort((a, b) => b.ms - a.ms)
+      expect(end!.ms).toBe(60 * 60_000)
+      warning!.fn()
+      // The warning starts no timer of its own, so the end stays where it was set.
+      expect(timers).toHaveLength(2)
+      expect(warnings(s)).toHaveLength(1)
     })
 
     it('gives time only to the caller thread\'s own, and only a real amount', () => {

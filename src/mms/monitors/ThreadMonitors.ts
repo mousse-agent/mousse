@@ -129,6 +129,9 @@ export function withShellPath(env: NodeJS.ProcessEnv, entries: readonly string[]
 
 const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
+/** The latest time a `Date` holds: a limit has no most, so the end it gives may lie past it. */
+const LATEST_DATE_MS = 8.64e15
+
 /** A number of minutes, at least 1 and at most `max` when one is given; anything that is not a number is the default. */
 export function monitorMinutes(value: unknown, fallback: number, max = Number.POSITIVE_INFINITY): number {
   const minutes = typeof value === 'number' && Number.isFinite(value) ? value : fallback
@@ -493,7 +496,7 @@ export class ThreadMonitors {
       ...(job.command ? { command: job.command } : {}),
       ...(job.url ? { url: job.url } : {}),
       startedAt: new Date(job.startedAt).toISOString(),
-      until: new Date(job.startedAt + job.limitMs).toISOString(),
+      until: new Date(Math.min(job.startedAt + job.limitMs, LATEST_DATE_MS)).toISOString(),
       events: job.events,
       ...(job.latest ? { latest: job.latest.line } : {}),
       ...(job.pid !== undefined ? { pid: job.pid } : {})

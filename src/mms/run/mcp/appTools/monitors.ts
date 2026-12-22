@@ -162,7 +162,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
     },
     {
       name: 'background_extend',
-      description: 'Give one of this thread\'s monitors or background commands more time while it runs. You are told again shortly before the new time runs out.',
+      description: 'Give one of this thread\'s monitors or background commands more time while it runs.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -174,6 +174,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
       access: 'actsAsCaller',
       class: 'mutation',
       listed,
+      available: runsCommands('background_extend'),
       describe: (args) => `Gave ${text(args.id) || 'background work'} more time`,
       handler: (args, ctx) => run((service) => {
         const extended = service.extend(threadOf(ctx), idOf(args), args.minutes)

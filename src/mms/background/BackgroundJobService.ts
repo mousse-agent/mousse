@@ -186,6 +186,8 @@ interface Job extends JobInfo {
   noticeTimes: number[]
   notices: number
   timer?: { clear(): void }
+  /** Tells its caller that its time is nearly up. */
+  warning?: { clear(): void }
   ended: boolean
 }
 
@@ -335,15 +337,13 @@ export class BackgroundJobService {
 
   /** Ends the job in `ms`, telling its caller shortly before. */
   private arm(job: Job, ms: number): void {
-    job.timer?.clear()
+    this.disarm(job)
     const setTimer = this.deps.setTimer ?? defaultTimer
-    const endIn = (left: number): void => {
-      job.timer = setTimer(() => this.end(job, { reason: 'timeout', minutes: Math.round(job.limitMs / 60_000) }), left)
-    }
+    // Two timers set together: a warning that comes late never moves the end.
+    job.timer = setTimer(() => this.end(job, { reason: 'timeout', minutes: Math.round(job.limitMs / 60_000) }), ms)
     const leftMs = Math.min(ms / 5, NEAR_LIMIT_MAX_MS)
-    if (!job.spec.sink.nearLimit || leftMs < NEAR_LIMIT_MIN_MS) return endIn(ms)
-    job.timer = setTimer(() => {
-      endIn(leftMs)
+    if (!job.spec.sink.nearLimit || leftMs < NEAR_LIMIT_MIN_MS) return
+    job.warning = setTimer(() => {
       job.notices += 1
       try {
         job.spec.sink.nearLimit?.(this.info(job), { leftMs, notice: job.notices })
@@ -351,6 +351,11 @@ export class BackgroundJobService {
         console.warn('a background job\'s time warning could not be sent', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
       }
     }, ms - leftMs)
+  }
+
+  private disarm(job: Job): void {
+    job.timer?.clear()
+    job.warning?.clear()
   }
 
   /**
@@ -536,7 +541,7 @@ export class BackgroundJobService {
   private end(job: Job, end: JobEnd, tag?: string): JobFinal | undefined {
     if (job.ended) return undefined
     job.ended = true
-    job.timer?.clear()
+    this.disarm(job)
     if (job.batchTimer) clearTimeout(job.batchTimer)
     job.batchTimer = undefined
     this.running.delete(job.id)
@@ -608,7 +613,7 @@ export class BackgroundJobService {
     for (const job of [...this.running.values()]) {
       if (!which(job.owner)) continue
       job.ended = true
-      job.timer?.clear()
+      this.disarm(job)
       if (job.batchTimer) clearTimeout(job.batchTimer)
       this.running.delete(job.id)
       this.kill(job)

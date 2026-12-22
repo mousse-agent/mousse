@@ -420,7 +420,7 @@ describe('ending voice chat', () => {
     expect(bridge.speech.releaseMicrophone).toHaveBeenCalledWith(7)
   })
 
-  it('closes cleanly back to rest once a confirmed voice_chat_end reply finishes speaking', async () => {
+  it('closes cleanly back to rest once the reply of a voice_chat_end turn finishes speaking', async () => {
     await mount()
     await startVoice()
     await say()
