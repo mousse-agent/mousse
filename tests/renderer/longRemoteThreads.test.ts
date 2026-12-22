@@ -56,6 +56,19 @@ describe('the older part of a long thread in the window', () => {
     expect(useAppStore.getState().earlierByThread['nod_a:t']).toBeUndefined()
   })
 
+  it('leaves no hole between the copy of an earlier visit and a newest page that begins after it', () => {
+    view([message('1'), message('2')])
+    // Back in the thread: 3 to 6 came meanwhile, and the view brings only the newest page. 9 and a prompt sent from here are newer.
+    const sent = message('optimistic:a', { role: 'user', timestamp: '2026-10-27T10:59:00Z' })
+    useAppStore.setState((s) => ({ messages: [...s.messages, message('9'), sent] }))
+    view([message('7'), message('8')], { before: '7', count: 6 })
+    expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['7', '8', '9', 'optimistic:a'])
+    expect(useAppStore.getState().earlierByThread['nod_a:t']).toEqual({ before: '7', count: 6 })
+    // A page that begins at a row the window holds joins on to it: nothing goes.
+    view([message('8'), message('9')], { before: '8', count: 7 })
+    expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['7', '8', '9', 'optimistic:a'])
+  })
+
   it('records a page for a thread that is not in view without touching the shown transcript', () => {
     view([message('8'), message('9')])
     useAppStore.getState().applyEarlierMessages('nod_b:t', [message('1')], { before: '1', count: 2 })

@@ -963,6 +963,18 @@ export function reconcileMessageSnapshot(
   return sortMessagesDeterministic([...merged.values()])
 }
 
+/**
+ * The rows of `held` that stay beside `page`, a long thread's newest part, which begins at the row `boundary`. Rows of
+ * an earlier visit that end before it begins would leave a hole where the messages between them are missing, so they
+ * go: "Load earlier messages" brings them back with the ones between. What arrived since the page was read stays, and
+ * so does a prompt sent from here and not saved yet.
+ */
+function heldBesidePage(held: ChatMessage[], page: readonly ChatMessage[], boundary: string): ChatMessage[] {
+  const first = page[0]
+  if (!first || held.some((message) => message.id === boundary)) return held
+  return held.filter((message) => message.timestamp >= first.timestamp || message.id.startsWith('optimistic:'))
+}
+
 const workspaceStorage = createJSONStorage(() =>
   typeof window !== 'undefined'
     ? window.localStorage
@@ -1823,7 +1835,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const warm = warmTranscript?.threadId === view.threadId ? warmTranscript.messages : null
       if (warm) warmTranscript = null
       // A view whose messages are not a list adds none: the window keeps what it shows (#3092).
-      const reconciled = reconcileMessageSnapshot(warm ? s.messages.filter((message) => !warm.has(message)) : s.messages, Array.isArray(view.messages) ? view.messages : [])
+      const incoming = Array.isArray(view.messages) ? view.messages : []
+      const held = warm ? s.messages.filter((message) => !warm.has(message)) : s.messages
+      const boundary = view.earlier ? parseCursor(view.earlier.before).id : undefined
+      const reconciled = reconcileMessageSnapshot(boundary === undefined ? held : heldBesidePage(held, incoming, boundary), incoming)
       const messagesUnchanged = sameMessageSnapshot(s.messages, reconciled)
       // The cache keeps the array the store shows, so an unchanged view never holds a second copy of the transcript.
       const messages = messagesUnchanged ? s.messages : reconciled
@@ -1836,7 +1851,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       // Older messages this window already loaded stay: a view that stops at the same boundary again
       // (a reconnect) does not bring the "load earlier" prompt back for them.
       // This window keeps one message per id (`reconcileMessageSnapshot`), so the boundary is found by the cursor's id.
-      const boundary = view.earlier ? parseCursor(view.earlier.before).id : undefined
       const loadedBeyond = Boolean(had && boundary !== undefined && s.messages.findIndex((message) => message.id === boundary) > 0)
       const next = loadedBeyond ? had : view.earlier
       let earlierByThread = s.earlierByThread
