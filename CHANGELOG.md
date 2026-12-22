@@ -6,10 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- An Antigravity thread no longer looks busy for up to an hour after its reply when a command it had asked for was canceled.
+- Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
+- Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
 - With Group by status on, the open thread now leaves Working as soon as its work ends.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
+- An Antigravity thread no longer looks busy for up to an hour after its reply when a command it had asked for was canceled.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
 - Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
