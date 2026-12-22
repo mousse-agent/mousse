@@ -20,8 +20,7 @@
 }
 
 .devices-error,
-.devices-note,
-.remote-thread-error {
+.devices-note {
   margin: 0;
   padding: var(--space-8) 0;
   line-height: 1.5;
@@ -99,68 +98,6 @@
 .devices-dialog-actions {
   display: flex;
   justify-content: flex-end;
-}
-
-/* Change list in a plan dialog. */
-.change-plan {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-12);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.change-plan li {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  font-size: var(--settings-fs-small);
-}
-
-.change-plan-command {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-}
-
-/* Remote thread display: flat transcript under the pickers. */
-.remote-thread-view {
-  padding: var(--settings-row-y) 0;
-  border-top: 1px solid var(--ui-line);
-  max-height: 70vh;
-  overflow: auto;
-}
-
-.remote-thread-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-}
-
-.remote-thread-head .settings-btn {
-  height: var(--settings-control-h);
-  border-radius: var(--ui-control-radius);
-  font-size: var(--settings-fs-small);
-}
-
-.remote-thread-view > p {
-  margin: var(--space-4) 0 0;
-}
-
-.remote-thread-view article {
-  padding: var(--space-12) 0;
-  border-top: 1px solid var(--ui-line);
-}
-
-.remote-thread-view article:first-of-type {
-  margin-top: var(--space-12);
-}
-
-.remote-thread-view article > strong {
-  font-size: var(--settings-fs-small);
-  color: var(--text-secondary);
 }
 
 /* What a device did on this computer: recent actions, and the "Always" rules it made. */
@@ -262,7 +199,6 @@
  * A phone asks to join, and another computer asks to open its editor here or to use this computer, over every
  * screen, Settings and floating dialogs (the quick action editor) included.
  */
-.modal-overlay.enrollment-prompt,
 .modal-overlay.editor-ask-prompt,
 .modal-overlay.access-ask-prompt {
   z-index: calc(var(--z-floating, 50000) + 1);
@@ -272,23 +208,6 @@
   --settings-control-h: 28px;
   --settings-fs-row: 13.5px;
   --settings-fs-small: 12.5px;
-}
-
-.enrollment-prompt .modal-body > .enrollment-device {
-  margin-bottom: var(--space-4);
-  font-size: var(--settings-fs-row);
-  font-weight: 600;
-}
-
-.enrollment-prompt .enrollment-code {
-  color: var(--text-secondary);
-  font-size: var(--settings-fs-small);
-}
-
-.enrollment-prompt .enrollment-code strong {
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.04em;
 }
 
 .editor-ask-prompt .modal-body > .editor-ask-warning {

@@ -113,6 +113,7 @@ import { resolveSubagent, subagentsTitled, type SubagentAddressSources } from '.
 import { reservedAddressTitle } from '../run/addressing'
 import { cancelRequestKey, delegationRequestKey, followUpRequestKey } from '../run/delegation/policy'
 import { CommandRejection, RunStoreError } from '../run/db/RunStoreError'
+import { waitUntil } from '../run/waitUntil'
 import { EffectDeferredError, WorkerStoppedError, type EffectExecutor, type EffectWorker } from '../run/EffectWorker'
 import { steerStrategy, stopStrategy } from '../run/CommandPolicy'
 import { runningListText, runningNote, type RunningRegistry, type RunningScope, type RunningThreadInfo, type RunningViewer } from '../running/RunningRegistry'
@@ -2118,12 +2119,12 @@ export class OrchestratorService extends EventEmitter {
     // Liveness for the run engine's reconciler while the turn is quiet (a slow model, a tool, an
     // approval): the record has no effect of its own, so nothing else beats for it.
     const beat = setInterval(() => {
-      const current = engine.getRun(runId)
-      if (!current || TERMINAL_RUN_STATUSES.has(current.status)) {
-        lost.abort(new DOMException('The agent run ended elsewhere.', 'AbortError'))
-        return
-      }
       try {
+        const current = engine.getRun(runId)
+        if (!current || TERMINAL_RUN_STATUSES.has(current.status)) {
+          lost.abort(new DOMException('The agent run ended elsewhere.', 'AbortError'))
+          return
+        }
         engine.heartbeat(runId)
       } catch (error) {
         console.warn('definition run heartbeat failed', { runId, error: error instanceof Error ? error.message : String(error) })
@@ -2314,7 +2315,7 @@ export class OrchestratorService extends EventEmitter {
    * What this computer lets a device do now (its routed policy), set by the routes that take other computers' calls: a
    * held message from an agent there runs at Continue in no more than its device may now, and not at all once blocked.
    */
-  remoteSenderPolicy?: (node: string) => { blocked: boolean; maxPermissionMode: PermissionMode }
+  remoteSenderPolicy?: (node: string) => { blocked: boolean; work: boolean; maxPermissionMode: PermissionMode }
   /** `thread_create` calls with `computer` in progress, by request key, likewise. */
   private readonly remoteCreations = new Map<string, { fingerprint: string; task: Promise<AgentRemoteThreadResult> }>()
 
@@ -5491,7 +5492,7 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** A claimed entry the Stop fence refuses: the notice rows it carried are acknowledged, its claim completes and its run ends. */
+  /** A claimed entry that may not start (the Stop fence, a device that no longer works on threads here): the notice rows it carried are acknowledged, its claim completes and its run ends. */
   private refuseFencedQueueItem(session: ThreadSession, item: QueuedMessage, claimToken: string | undefined): void {
     const engine = this.runEngine
     try {
@@ -12530,33 +12531,26 @@ export class OrchestratorService extends EventEmitter {
    * of a thread that silently never started. Never waits for the model's reply.
    */
   waitForSetup(threadId: string, runId: string, timeoutMs = SETUP_WAIT_MS): Promise<SetupWaitResult> {
-    return new Promise((settle) => {
-      let done = false
-      const finish = (value: SetupWaitResult): void => {
-        if (done) return
-        done = true
-        clearTimeout(timer)
-        clearInterval(poll)
-        this.off('workspace-setup', onSetup)
-        settle(value)
-      }
-      const fromOutcome = (outcome: { ok: boolean; failure?: ThreadSetupFailure }): void => finish(outcome.ok ? { status: 'ready' } : { status: 'failed', ...(outcome.failure ? { failure: outcome.failure } : {}) })
-      const onSetup = (event: { threadId: string; runId?: string; ok: boolean; failure?: ThreadSetupFailure }): void => {
-        if (event.threadId === threadId && event.runId === runId) fromOutcome(event)
-      }
-      const check = (): void => {
+    return waitUntil<SetupWaitResult>({
+      look: () => {
         const outcome = this.setupOutcomes.get(runId)
-        if (outcome) return fromOutcome(outcome)
+        if (outcome) return outcome.ok ? { status: 'ready' } : { status: 'failed', ...(outcome.failure ? { failure: outcome.failure } : {}) }
         const run = this.runEngine.getRun(runId)
-        if (!run || !TERMINAL_RUN_STATUSES.has(run.status)) return
+        if (!run || !TERMINAL_RUN_STATUSES.has(run.status)) return undefined
         const failure = this.threadStore?.getThread(threadId)?.setupFailure
-        if (failure?.runId === runId) return finish({ status: 'failed', failure })
-        finish(run.status === 'completed' ? { status: 'ready' } : { status: 'failed', ...(run.outcome?.error ? { error: run.outcome.error } : {}) })
-      }
-      this.on('workspace-setup', onSetup)
-      const poll = setInterval(check, 500)
-      const timer = setTimeout(() => finish({ status: 'pending' }), timeoutMs)
-      check()
+        if (failure?.runId === runId) return { status: 'failed', failure }
+        return run.status === 'completed' ? { status: 'ready' } : { status: 'failed', ...(run.outcome?.error ? { error: run.outcome.error } : {}) }
+      },
+      last: () => ({ status: 'pending' }),
+      subscribe: (again) => {
+        const onSetup = (event: { threadId: string; runId?: string }): void => {
+          if (event.threadId === threadId && event.runId === runId) again()
+        }
+        this.on('workspace-setup', onSetup)
+        return () => this.off('workspace-setup', onSetup)
+      },
+      pollMs: 500,
+      timeoutMs
     })
   }
 
@@ -19447,6 +19441,14 @@ export class OrchestratorService extends EventEmitter {
       const goalLimit = strictestMode(item.permissionMode, this.goals.permissionLimit(session.threadId))
       if (goalLimit) item = { ...item, permissionMode: goalLimit }
     }
+    // A device's message starts within what the device may do here now, also one queued before that was lowered.
+    const sender = item.sentFrom?.node ? this.remoteSenderPolicy?.(item.sentFrom.node) : undefined
+    if (sender && !sender.work) {
+      this.refuseFencedQueueItem(session, item, claimToken)
+      this.scheduleQueueDrain(session, opts)
+      return
+    }
+    if (sender) item = { ...item, permissionMode: narrowPermissionMode(item.permissionMode, sender.maxPermissionMode) }
     const managedByStartup = opts?.managedByStartup === true
     // The Stop fence at promotion: an entry that starts work on behalf of a parent and was queued before a
     // Stop of its thread is refused (a Stop removes such entries itself; this catches one that outlived it).

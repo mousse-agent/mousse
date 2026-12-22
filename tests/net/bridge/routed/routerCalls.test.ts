@@ -712,7 +712,7 @@ describe('a call that takes too long', () => {
     })
     start.mockRestore()
     t.owner.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [t.callerNode] })
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'full' })
     const method = 'bots.fileAccess.set'
     const params = { botId: bot.id, window: 'person', change: { remove: 'wholeComputer' }, expectedRevision: 1 }
     const session = t.caller.net.session(t.node)
@@ -732,7 +732,7 @@ describe('a call that takes too long', () => {
       expect(send).toHaveBeenCalledTimes(1)
       expect(bots.service.fileAccessGet(bot.id).setting.revision).toBe(0)
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'accept_edits' })
     }
   }, 60_000)
 
@@ -740,7 +740,7 @@ describe('a call that takes too long', () => {
   // its kept result, a late reply and through the router; anything else thrown there stays an unknown outcome.
   it('keeps a bot create refused for its model a certain refusal, also when asked again, and leaves any other failure unknown', async () => {
     const bots = t.owner.personalBots!
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'full' })
     const gone = { instanceId: 'gone', model: 'gone' }
     const params = (clientRequestId: string) => ({ look: { colour: 'teal', accessory: 'cap' }, description: 'Fixture', clientRequestId, slots: { talk: gone, work: gone } })
     const session = t.caller.net.session(t.node)
@@ -774,7 +774,7 @@ describe('a call that takes too long', () => {
         failing.mockRestore()
       }
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'accept_edits' })
     }
   }, 60_000)
 

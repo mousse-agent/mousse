@@ -383,9 +383,19 @@ export class SettleNotices {
     if (this.expiryTimer) clearTimeout(this.expiryTimer)
     this.expiryTimer = undefined
     const next = this.watches.nextExpiry()
-    if (!next) return
-    const wait = Math.min(EXPIRY_CHECK_MAX_MS, Math.max(0, Date.parse(next) - this.now().getTime()))
-    this.expiryTimer = setTimeout(() => this.expireDue(), wait)
+    if (next) this.expireAfter(Math.min(EXPIRY_CHECK_MAX_MS, Math.max(0, Date.parse(next) - this.now().getTime())))
+  }
+
+  /** Looks at the expiry in `ms`. A look that fails is tried again later: nothing catches what a timer throws. */
+  private expireAfter(ms: number): void {
+    this.expiryTimer = setTimeout(() => {
+      try {
+        this.expireDue()
+      } catch (error) {
+        console.warn('settle watches could not be expired; they are tried again', { error: error instanceof Error ? error.message : String(error) })
+        if (!this.stopped) this.expireAfter(DELIVERY_RETRY_MAX_MS)
+      }
+    }, ms)
     this.expiryTimer.unref?.()
   }
 }
