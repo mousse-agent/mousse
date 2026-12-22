@@ -10,6 +10,7 @@ import type { BridgeNodePolicy } from '../../src/shared/net/local'
 import { accessChoice, accessOptions } from '../../src/renderer/components/netEngine/page/accessWords'
 import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
 import { engineView, type DeviceView } from '../../src/renderer/components/netEngine/page/deviceView'
+import { pairLine } from '../../src/renderer/components/netEngine/page/pairState'
 import { pairWays, waysToAdd } from '../../src/renderer/components/netEngine/page/pairWays'
 import { readTyped } from '../../src/renderer/components/netEngine/page/typedAddress'
 import type { Device } from '../../src/renderer/lib/netDevices'
@@ -42,6 +43,16 @@ describe('the ways between this computer and a device', () => {
     expect(why(failed, blocked)).toBe('Local Network access may be blocked')
     expect(why(failed, status())).toBe('Couldn’t connect')
     expect(why(device({ route: 'lan', routeAddress: LAN, addresses: [LAN] }), blocked)).toBeUndefined()
+  })
+
+  it.each<[string, string, Partial<NetEngineDevice>]>([
+    ['answers over Tailscale too', 'Works anywhere', { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET], routeChoice: { checks: [{ key: TAILNET, ms: 12 }] } }],
+    ['has only the same network', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN] }],
+    ['is let in here over Tailscale, which only it can try', 'Connected', { direction: 'in', inbound: { ways: ['lan', 'tailnet'], route: 'lan' } }],
+    ['gave a Tailscale address that can’t be reached from here', 'Only on this network', { route: 'lan', routeAddress: LAN, addresses: [LAN, TAILNET], reach: { addresses: [TAILNET], off: [] }, routeChoice: { checks: [{ key: TAILNET, failed: true }] } }]
+  ])('a device that %s: %s', (_what, text, fields) => {
+    const item = device(fields)
+    expect(pairLine(item, { kind: 'connected' }, pairWays(item, status()), { now: 0 }).text).toBe(text)
   })
 
   it.each<[string, Partial<NetEngineDevice>, Record<string, string>]>([

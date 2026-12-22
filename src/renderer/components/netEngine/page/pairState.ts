@@ -2,7 +2,7 @@ import type { LinkState } from '../../../../shared/netEngine/deviceState'
 import type { NetEngineDevice, NetEngineSshParked } from '../../../../shared/netEngine/local'
 import { lastSeenLabel } from '../../../lib/netDevices'
 import { clockMessage, unreachableDetail } from '../engineRows'
-import { worksAnywhere, type PairWay } from './pairWays'
+import { mayWorkAnywhere, worksAnywhere, type PairWay } from './pairWays'
 
 /** What a device's state asks for, as a colour: nothing, an answer from this person, a problem, or that it's away. */
 export type Tone = 'ok' | 'ask' | 'warn' | 'off'
@@ -50,7 +50,7 @@ export function pairLine(
   const name = device.name
   switch (state.kind) {
     case 'connected':
-      return worksAnywhere(ways) ? { tone: 'ok', text: 'Works anywhere' } : { tone: 'ok', text: 'Only on this network' }
+      return { tone: 'ok', text: worksAnywhere(ways) ? 'Works anywhere' : mayWorkAnywhere(ways) ? 'Connected' : 'Only on this network' }
     case 'removing':
       return { tone: 'off', text: 'Removing…' }
     case 'connecting':

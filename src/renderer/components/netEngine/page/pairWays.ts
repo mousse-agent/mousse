@@ -181,6 +181,13 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
 export const worksAnywhere = (ways: readonly PairWay[]): boolean =>
   ways.some(({ way, state }) => way !== 'lan' && (state === 'live' || state === 'ready' || (way === 'relay' && state !== 'failed')))
 
+/**
+ * Whether a way that goes beyond this network may work, with nothing here to tell: only the device dials it, or it is
+ * being tried now.
+ */
+export const mayWorkAnywhere = (ways: readonly PairWay[]): boolean =>
+  ways.some(({ way, state, why }) => way !== 'lan' && !why && (state === 'idle' || state === 'checking'))
+
 /** The ways that may carry a connection. With one left, turning it off cuts the device off. */
 export const usableWays = (ways: readonly PairWay[]): PairWay[] => ways.filter((way) => way.state !== 'failed')
 
