@@ -344,7 +344,6 @@ it('shows the bot face and name for bot replies and mention chips from message h
   }
   const chatStore = createStore(() => ({
     drafts: new Map<string, string>(),
-    pending: new Map(),
     liveMentions: new Map(),
     revision: 0,
     live: 'off' as const
@@ -365,7 +364,7 @@ it('shows the bot face and name for bot replies and mention chips from message h
     forgetDrafts: vi.fn(),
     edit: vi.fn(),
     send: vi.fn(),
-    discard: vi.fn()
+    outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn() }
   }
   await act(async () => {
     root.render(createElement(GroupConversation, { chat: chat as never, view: localView as never }))
@@ -408,7 +407,6 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   }
   const chatStore = createStore(() => ({
     drafts: new Map<string, string>(),
-    pending: new Map(),
     liveMentions: new Map(),
     revision: 0,
     live: 'off' as const
@@ -459,7 +457,7 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
     forgetDrafts: vi.fn(),
     edit,
     send: vi.fn(),
-    discard: vi.fn()
+    outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn() }
   }
   await act(async () => {
     root.render(createElement(GroupConversation, { chat: chat as never, view: localView as never }))
@@ -520,20 +518,6 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   expect(host.querySelector('button[aria-label="Attach files"]')).toBeNull()
   expect(host.querySelector('input[type="file"]')).toBeNull()
   expect(host.querySelector('button[aria-label="Voice chat"]')).toBeNull()
-
-  // Pending unconfirmed send freezes the textarea read-only and hides Emoji/Dictation while offering Dismiss + Retry send.
-  await act(async () => {
-    chatStore.setState({
-      pending: new Map([['k', { input: { groupId, channelId: 'c'.repeat(32), clientMessageId: '9'.repeat(32), text: 'Held text', mentions: [] }, busy: false }]])
-    })
-  })
-  const ta = host.querySelector<HTMLTextAreaElement>('textarea')!
-  expect(ta.readOnly).toBe(true)
-  expect(ta.value).toBe('Held text')
-  expect(host.querySelector('button[aria-label="Emoji"]')).toBeNull()
-  expect(host.querySelector('button[aria-label="Dictate"]')).toBeNull()
-  expect(button('Retry send')).toBeTruthy()
-  expect(button('Dismiss')).toBeTruthy()
 })
 
 it('syncs multiple bot looks sequentially per profile, retries stale revisions, and cancels on unmount', async () => {

@@ -5,8 +5,8 @@ import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage } from '../../../shared/groups'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
-import { RefreshCw } from '../../lib/icons'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
+import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
 import type { ProfileChat } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, clampBotTools, ReplyButton, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
@@ -94,6 +94,22 @@ function MentionChips({
   )
 }
 
+/** Under a message that could not be delivered. Until then it looks like any other: nothing says it arrived. */
+function NotSentLine({ maybe, onRetry, onRemove }: { maybe?: boolean; onRetry(): void; onRemove(): void }) {
+  return (
+    <p className="bot-not-sent" role="alert">
+      {maybe ? 'May not have been sent' : 'Not sent'} ·{' '}
+      <button type="button" title="Retrying never sends it twice" onClick={onRetry}>
+        Retry
+      </button>{' '}
+      ·{' '}
+      <button type="button" onClick={onRemove}>
+        Remove
+      </button>
+    </p>
+  )
+}
+
 function GroupMessageRow({
   groupId,
   channelId,
@@ -104,7 +120,11 @@ function GroupMessageRow({
   starts,
   ends,
   canReply,
-  onReply
+  onReply,
+  rowKey,
+  outgoing,
+  chat,
+  chatKey
 }: {
   groupId: string
   channelId: string
@@ -116,6 +136,10 @@ function GroupMessageRow({
   ends: boolean
   canReply: boolean
   onReply: (sender: string, text: string) => void
+  rowKey: string
+  outgoing?: Outgoing
+  chat: ProfileChat
+  chatKey: string
 }) {
   const [stepsOpen, setStepsOpen] = useState(false)
   const tools = useRef<HTMLSpanElement>(null)
@@ -138,6 +162,7 @@ function GroupMessageRow({
       <article
         className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}`}
         data-message-id={message.messageId}
+        data-row={rowKey}
       >
         <div className="bot-you-line">
           <span className="bot-you-actions">
@@ -154,6 +179,13 @@ function GroupMessageRow({
             </div>
           </div>
         </div>
+        {outgoing?.state === 'failed' && (
+          <NotSentLine
+            maybe={outgoing.maybe}
+            onRetry={() => chat.outbox.retry(chatKey, outgoing.input.clientMessageId)}
+            onRemove={() => chat.outbox.remove(chatKey, outgoing.input.clientMessageId)}
+          />
+        )}
       </article>
     )
   }
@@ -166,6 +198,7 @@ function GroupMessageRow({
     <article
       className={`chat-participant-message from-agent bot-message${senderLook ? ' is-from-bot' : ''}${starts ? ' is-group-start' : ''}`}
       data-message-id={message.messageId}
+      data-row={rowKey}
       style={fromStyle}
       onMouseEnter={clampTools}
       onFocus={clampTools}
@@ -285,18 +318,15 @@ function openErrorMessage(code?: string): string {
 function GroupChatComposer({
   chat,
   view,
-  status,
   botLooks,
   composerArea
 }: {
   chat: ProfileChat
   view: GroupView
-  status: 'loading' | 'ready' | 'gap' | 'error'
   botLooks?: ReadonlyMap<string, BotLook>
   composerArea: RefObject<HTMLDivElement | null>
 }) {
   const { channel, group } = view
-  const pending = useStore(chat.store, (s) => s.pending.get(chat.key(view)))
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const sendMentions = useGroupsStore((s) => s.sendMentions)
   const [sentNotice, setSentNotice] = useState<string | null>(null)
@@ -313,11 +343,10 @@ function GroupChatComposer({
     () => group.bots.filter((b) => !b.inactive && !channelBotIds.includes(b.botId)),
     [group.bots, channelBotIds]
   )
-  const matchedChannelBots = pending ? [] : resolveBotMentions(draft, channelBots)
-  const matchedOutsideBots = pending ? [] : resolveBotMentions(draft, outsideBots)
+  const matchedChannelBots = resolveBotMentions(draft, channelBots)
+  const matchedOutsideBots = resolveBotMentions(draft, outsideBots)
   const valid = isGroupMessageText(draft)
-  const tooLong = !pending && !valid && groupMessageTooLong(draft)
-  const enabled = status === 'ready' && !pending?.busy && !!(pending || valid)
+  const tooLong = !valid && groupMessageTooLong(draft)
 
   const plainMentions = useMemo<PlainMentionConfig>(
     () => ({
@@ -368,7 +397,7 @@ function GroupChatComposer({
   )
 
   const handleSend = useCallback(() => {
-    if (!enabled || pending) return
+    if (!valid) return
     const mentionIds = sendMentions ? matchedChannelBots.map((b) => b.botId) : []
     if (!sendMentions && matchedChannelBots.length) {
       const names = formatMentionList(
@@ -377,47 +406,31 @@ function GroupChatComposer({
       )
       const verb = matchedChannelBots.length === 1 ? "wasn't" : "weren't"
       setSentNotice(
-        `Sent as plain text. ${names} ${verb} notified because bot mentions aren't active in this Group build yet.`
+        `Goes out as plain text. ${names} ${verb} notified because bot mentions aren't active in this Group build yet.`
       )
     } else {
       setSentNotice(null)
     }
-    void chat.send(view, draft, mentionIds)
-  }, [enabled, pending, sendMentions, matchedChannelBots, chat, view, draft])
+    chat.send(view, draft, mentionIds)
+  }, [valid, sendMentions, matchedChannelBots, chat, view, draft])
 
   const notices = (
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
-      {!pending && matchedChannelBots.length > 0 && !sendMentions && (
+      {matchedChannelBots.length > 0 && !sendMentions && (
         <ComposerNotice
           tone="info"
           title={`Bot mentions aren't active in this Group build yet. ${formatMentionList(matchedChannelBots.map((b) => b.name))} will send as plain text.`}
         />
       )}
-      {!pending && matchedOutsideBots.length > 0 && (
+      {matchedOutsideBots.length > 0 && (
         <ComposerNotice
           tone="info"
           title={`${formatMentionList(matchedOutsideBots.map((b) => b.name), '')} ${matchedOutsideBots.length === 1 ? "isn't" : "aren't"} in #${channel.name}.`}
         />
       )}
-      {!pending && !draft && sentNotice && <ComposerNotice tone="info" title={sentNotice} />}
+      {!draft && sentNotice && <ComposerNotice tone="info" title={sentNotice} />}
       {tooLong && <ComposerNotice tone="error" title="Shorten your message to send it." />}
-      {pending?.busy && <ComposerNotice tone="info" title="Sending…" />}
-      {pending && !pending.busy && (
-        <ComposerNotice
-          tone="error"
-          title="Delivery unconfirmed. Retry with the same message."
-          actions={[
-            { label: 'Dismiss', onClick: () => chat.discard(view) },
-            {
-              label: 'Retry send',
-              primary: true,
-              disabled: !enabled,
-              onClick: () => void chat.send(view, undefined)
-            }
-          ]}
-        />
-      )}
     </div>
   )
 
@@ -425,22 +438,171 @@ function GroupChatComposer({
     <div className="chat-input-area group-input-area" ref={composerArea}>
       <BotComposer
         field={composerField}
-        showEmoji={!pending}
         notices={notices}
-        input={pending?.input.text ?? draft}
+        input={draft}
         onInputChange={handleInputChange}
         ariaLabel={'Message #' + channel.name}
         placeholder={'Message #' + channel.name}
-        readOnly={Boolean(pending)}
-        disabled={status !== 'ready' || Boolean(pending?.busy)}
         allowAttachments={false}
-        isTextValid={() => !pending && isGroupMessageText(draft)}
-        plainMentions={pending ? undefined : plainMentions}
+        isTextValid={isGroupMessageText}
+        plainMentions={plainMentions}
         onSend={handleSend}
       />
     </div>
   )
 }
+
+/** While a channel has no live updates, it is read again this often. */
+const POLL_MS = 10_000
+const READ_RETRY_MS = [1000, 2000, 4000, 8000, 15_000, 30_000]
+/** A reader this close to the end is reading the latest messages: new ones scroll into view. */
+const AT_END_PX = 24
+
+/**
+ * The channel's messages, kept up to date without being asked: one read at a time, again after a change, after a
+ * failure (waiting longer each time), and every few seconds while live updates do not cover the channel.
+ */
+function useChannelMessages(chat: ProfileChat, view: GroupView) {
+  const [messages, setMessages] = useState<GroupDisplayMessage[]>([])
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [errorMessage, setErrorMessage] = useState('Could not load messages.')
+  // Retention removed messages before the first one shown here.
+  const [removed, setRemoved] = useState(false)
+  const head = useRef<string | undefined>(undefined)
+
+  useEffect(() => {
+    let live = true
+    let reading = false
+    let again = false
+    let failures = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // Read as soon as the window shows again.
+    let due = false
+    const later = (ms: number) => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        if (document.visibilityState === 'hidden') due = true
+        else if (failures || chat.store.getState().live === 'off') read()
+      }, ms)
+    }
+    const read = () => {
+      if (reading) {
+        again = true
+        return
+      }
+      clearTimeout(timer)
+      reading = true
+      const after = head.current
+      void chat.open(view, after).then(
+        (page) => {
+          if (!live) return
+          failures = 0
+          head.current = page.head
+          // Retention removed everything up to the floor: drop those rows from what is shown too,
+          // on the first read and on every later one, and say that older messages were removed.
+          const floor = page.floor ? BigInt(page.floor) : 0n
+          if (floor) setRemoved(true)
+          else if (after === undefined) setRemoved(false)
+          const kept = (rows: GroupPage['messages']) =>
+            floor ? rows.filter((m) => BigInt(m.sequence) > floor) : rows
+          setMessages((previous) =>
+            after === undefined
+              ? kept(page.messages)
+              : page.messages.length || floor
+                ? kept([...previous, ...page.messages]).slice(-240)
+                : previous
+          )
+          setStatus('ready')
+          if (chat.store.getState().live === 'off') later(POLL_MS)
+        },
+        (error) => {
+          if (!live || useGroupsStore.getState().view !== view) return
+          if (error?.code === 'access_denied') {
+            chat.forgetDrafts(view.group, view.channel.channelId)
+            const groups = useGroupsStore.getState()
+            groups.leave()
+            void groups.refresh()
+            return
+          }
+          if (error?.code === 'limit' && after !== undefined) {
+            // More is new than one page holds: start over at the latest messages.
+            head.current = undefined
+            again = true
+            return
+          }
+          if (!TRANSIENT_OPEN_ERRORS.has(error?.code)) {
+            head.current = undefined
+            setMessages([])
+          }
+          setErrorMessage(openErrorMessage(error?.code))
+          setStatus('error')
+          later(READ_RETRY_MS[Math.min(failures++, READ_RETRY_MS.length - 1)]!)
+        }
+      ).finally(() => {
+        reading = false
+        if (!live || !again) return
+        again = false
+        read()
+      })
+    }
+    const shown = () => {
+      if (document.visibilityState === 'hidden' || !due) return
+      due = false
+      read()
+    }
+    read()
+    document.addEventListener('visibilitychange', shown)
+    const stop = chat.store.subscribe((now, before) => {
+      if (now.revision !== before.revision) read()
+      else if (now.live === 'off' && before.live !== 'off') later(POLL_MS)
+    })
+    return () => {
+      live = false
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', shown)
+      stop()
+    }
+  }, [chat, view])
+  return { messages, status, errorMessage, removed, head }
+}
+
+/**
+ * Follows the latest message while the reader is at the end, or just sent one. Otherwise the message they are reading
+ * stays where it is, whatever is added or removed around it.
+ */
+function useReadingPlace(rows: readonly { key: string; outgoing?: Outgoing }[]) {
+  const log = useRef<HTMLDivElement>(null)
+  const place = useRef<{ key: string; offset: number } | undefined>(undefined)
+  const last = rows.at(-1)
+  const written = last?.outgoing?.state === 'queued' ? last.key : undefined
+  const followed = useRef(written)
+  useLayoutEffect(() => {
+    const view = log.current
+    if (!view) return
+    if (written && written !== followed.current) place.current = undefined
+    if (written) followed.current = written
+    const reading = place.current
+    if (!reading) {
+      view.scrollTop = view.scrollHeight
+      return
+    }
+    const row = view.querySelector(`[data-row="${CSS.escape(reading.key)}"]`)
+    if (row) view.scrollTop += row.getBoundingClientRect().top - view.getBoundingClientRect().top - reading.offset
+  }, [rows, written])
+  const onScroll = () => {
+    const view = log.current
+    if (!view) return
+    const top = view.getBoundingClientRect().top
+    const row =
+      view.scrollHeight - view.scrollTop - view.clientHeight <= AT_END_PX
+        ? undefined
+        : [...view.querySelectorAll<HTMLElement>('[data-row]')].find((r) => r.getBoundingClientRect().bottom > top)
+    place.current = row && { key: row.dataset.row!, offset: row.getBoundingClientRect().top - top }
+  }
+  return { log, onScroll }
+}
+
+const NONE: readonly Outgoing[] = []
 
 export function GroupConversation({
   chat,
@@ -452,76 +614,31 @@ export function GroupConversation({
   botLooks?: ReadonlyMap<string, BotLook>
 }) {
   const { channel, group } = view
+  const id = chat.key(view)
   const canPost = !channel.adminsOnly || group.role !== 'member'
-  const pending = useStore(chat.store, (s) => s.pending.get(chat.key(view)))
-  const revision = useStore(chat.store, (s) => s.revision)
   const live = useStore(chat.store, (s) => s.live)
-  const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(chat.key(view)))
-  const [messages, setMessages] = useState<GroupDisplayMessage[]>([])
-  const [status, setStatus] = useState<'loading' | 'ready' | 'gap' | 'error'>('loading')
-  const [errorMessage, setErrorMessage] = useState('Could not load messages.')
-  // Retention removed messages before the first one shown here.
-  const [removed, setRemoved] = useState(false)
-  const head = useRef<string | undefined>(undefined)
-  const log = useRef<HTMLDivElement>(null)
+  const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(id))
+  const outgoing = useStore(chat.outbox.store, (s) => s.channels.get(id) ?? NONE)
+  const written = useStore(chat.outbox.store, (s) => s.written)
+  const { messages, status, errorMessage, removed, head } = useChannelMessages(chat, view)
+  const rows = useMemo(
+    () =>
+      groupTimeline<GroupDisplayMessage>(messages, outgoing, written, group.myMemberId).filter(
+        (row) => !isTransferControlMessage(row.message.text)
+      ),
+    [messages, outgoing, written, group.myMemberId]
+  )
   const composerArea = useRef<HTMLDivElement>(null)
+  const { log, onScroll } = useReadingPlace(rows)
   useReclampOpenTools(log)
-
+  // Once the server's copies are on screen the ones written here are done.
   useEffect(() => {
-    let live = true
-    const after = head.current
-    setStatus((previous) => (after === undefined || previous === 'error' ? 'loading' : previous))
-    void chat.open(view, after).then(
-      (page) => {
-        if (!live) return
-        head.current = page.head
-        // Retention removed everything up to the floor: drop those rows from what is shown too,
-        // on the first read and on every later one, and say that older messages were removed.
-        const floor = page.floor ? BigInt(page.floor) : 0n
-        if (floor) setRemoved(true)
-        else if (after === undefined) setRemoved(false)
-        const kept = (rows: GroupPage['messages']) =>
-          floor ? rows.filter((m) => BigInt(m.sequence) > floor) : rows
-        setMessages((previous) =>
-          after === undefined
-            ? kept(page.messages)
-            : kept([...previous, ...page.messages]).slice(-240)
-        )
-        setStatus('ready')
-      },
-      (error) => {
-        if (!live || useGroupsStore.getState().view !== view) return
-        if (error?.code === 'access_denied') {
-          chat.forgetDrafts(group, channel.channelId)
-          const groups = useGroupsStore.getState()
-          groups.leave()
-          void groups.refresh()
-          return
-        }
-        if (error?.code === 'limit' && after !== undefined) setStatus('gap')
-        else {
-          if (!TRANSIENT_OPEN_ERRORS.has(error?.code)) {
-            head.current = undefined
-            setMessages([])
-          }
-          setErrorMessage(openErrorMessage(error?.code))
-          setStatus('error')
-        }
-      }
-    )
-    return () => {
-      live = false
-    }
-  }, [chat, view, revision, group, channel.channelId])
-  useLayoutEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight
-  }, [messages])
-  const visibleMessages = messages.filter((m) => !isTransferControlMessage(m.text))
-  const canReply = canPost && !pending
+    if (head.current !== undefined) chat.outbox.settle(id, head.current)
+  }, [chat, id, messages, outgoing, head])
   const handleReply = (sender: string, text: string) => {
-    if (!canReply) return
+    if (!canPost) return
     const quote = formatReplyQuote(sender, text)
-    const current = chat.store.getState().drafts.get(chat.key(view)) ?? ''
+    const current = chat.store.getState().drafts.get(id) ?? ''
     const next = current.trim() ? `${quote}${current}` : quote
     chat.edit(view, next)
     requestAnimationFrame(() => {
@@ -531,14 +648,6 @@ export function GroupConversation({
       input.setSelectionRange(next.length, next.length)
     })
   }
-  const showRefreshButton = status === 'gap' || status === 'error' || live !== 'on'
-  const showHistoryActions = showRefreshButton || status === 'loading'
-  const refreshLabel =
-    status === 'gap'
-      ? 'Show latest'
-      : status === 'error' || live === 'reconnecting'
-        ? 'Retry'
-        : 'Refresh messages'
   return (
     <>
       <div
@@ -546,23 +655,28 @@ export function GroupConversation({
         className="chat-transcript group-transcript"
         role="log"
         aria-label={'#' + channel.name + ' messages'}
+        onScroll={onScroll}
       >
         {removed && <p className="chat-start-hint">Older messages were removed.</p>}
-        {!visibleMessages.length && status === 'ready' && !removed && (
+        {!rows.length && status === 'ready' && !removed && (
           <p className="chat-start-hint">No messages yet.</p>
         )}
-        {visibleMessages.map((message, index) => {
+        {rows.map(({ key: rowKey, message, mentions: carried, outgoing: unconfirmed }, index) => {
           const senderKey = groupSenderKey(message)
-          const starts = index === 0 || groupSenderKey(visibleMessages[index - 1]!) !== senderKey
+          const starts = index === 0 || groupSenderKey(rows[index - 1]!.message) !== senderKey
           const ends =
-            index === visibleMessages.length - 1 || groupSenderKey(visibleMessages[index + 1]!) !== senderKey
+            index === rows.length - 1 || groupSenderKey(rows[index + 1]!.message) !== senderKey
           // Only the message the mentions were verified against: a sequence alone may name another message.
           const marked = liveMentions?.get(message.sequence)
           const mentions =
-            message.mentions ?? (marked?.messageId === message.messageId ? marked.mentions : undefined)
+            carried ?? (marked?.messageId === message.messageId ? marked.mentions : undefined)
           return (
             <GroupMessageRow
-              key={message.messageId}
+              key={rowKey}
+              rowKey={rowKey}
+              outgoing={unconfirmed}
+              chat={chat}
+              chatKey={id}
               groupId={group.groupId}
               channelId={channel.channelId}
               group={group}
@@ -571,36 +685,19 @@ export function GroupConversation({
               botLooks={botLooks}
               starts={starts}
               ends={ends}
-              canReply={canReply}
+              canReply={canPost}
               onReply={handleReply}
             />
           )
         })}
       </div>
-      {showHistoryActions && (
+      {(status !== 'ready' || live === 'reconnecting' || live === 'full') && (
         <div className="group-history-actions">
-          {status === 'gap' && (
-            <span role="alert">Some messages are missing. Show the latest messages instead?</span>
-          )}
-          {status === 'error' && <span role="alert">{errorMessage}</span>}
+          {status === 'error' && <span role="alert">{errorMessage} Trying again…</span>}
           {status === 'loading' && <span role="status">Loading messages…</span>}
-          {live === 'reconnecting' && status !== 'loading' && <span role="status">Reconnecting…</span>}
-          {live === 'full' && status !== 'loading' && (
+          {live === 'reconnecting' && status === 'ready' && <span role="status">Reconnecting…</span>}
+          {live === 'full' && status === 'ready' && (
             <span role="status">Too many Groups open for live updates. Checking for new messages…</span>
-          )}
-          {showRefreshButton && (
-            <button
-              className="settings-btn"
-              disabled={status === 'loading'}
-              onClick={() => {
-                if (status === 'gap') head.current = undefined
-                if (live === 'reconnecting') chat.reconnect()
-                chat.invalidate()
-              }}
-            >
-              <RefreshCw size={13} />
-              {refreshLabel}
-            </button>
           )}
         </div>
       )}
@@ -610,7 +707,6 @@ export function GroupConversation({
         <GroupChatComposer
           chat={chat}
           view={view}
-          status={status}
           botLooks={botLooks}
           composerArea={composerArea}
         />
