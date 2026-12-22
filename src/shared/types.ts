@@ -2416,6 +2416,8 @@ export interface GitStatusSnapshot {
   hasRemote?: boolean
   /** The folder itself does not exist, for example a removed worktree. */
   missing?: boolean
+  /** An agent works in this folder now, so Mousse refuses every Git change there but Push and Fetch (`thread_busy`). */
+  agentWorking?: true
   /** How long a Discard here keeps a copy of what it removes: its owner's Undo window. Set by the daemon. */
   discardKeptForMs?: number
   /**
@@ -2655,7 +2657,7 @@ export interface GitCommitSuggestion {
 }
 
 export interface GitPushOptions {
-  /** Refuse with `git_branch_changed` when HEAD is on another branch by now. */
+  /** The branch to send, also when HEAD is on another one by now; `git_branch_changed` when it is gone. Unset: the one checked out. */
   expectedBranch?: string
   /** Names the action so its live output reaches the caller and Cancel can find it. */
   operationId?: string
@@ -2689,6 +2691,9 @@ export interface GitScope {
   /** A Retry's own number, on a read: a new one is never answered by a read already in flight, here or in the service. */
   attempt?: number
 }
+
+/** Why a Git change is refused (`thread_busy`), and its button's hint, while an agent works in the folder. */
+export const AGENT_WORKING_MESSAGE = 'Wait until the agent finishes working in this folder.'
 
 /** What the service says (`workspace_changed`) to a read whose thread worktree was rebuilt since the window looked it up. */
 export const WORKSPACE_CHANGED_MESSAGE = "This thread's worktree was rebuilt since it was looked up. Look it up again."

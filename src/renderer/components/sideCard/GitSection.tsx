@@ -286,6 +286,7 @@ export function GitSectionView({
   // Which of Pull and Abort holds the section's `sync` action, for the busy label.
   const [syncing, setSyncing] = useState<'pull' | 'abort' | 'continue' | null>(null)
   const operation = useGitOperation(path)
+  const agentWorking = git.status?.agentWorking === true
 
   if (collapsedLabel !== null || !path) {
     const initialize = async () => {
@@ -300,7 +301,7 @@ export function GitSectionView({
       }
     }
     // A remembered "Not a repository" waits for the thread's own lookup, like the branch picker and the next step.
-    const initLock = remembered ? { disabled: true, reason: REMEMBERED_REASON } : gitActionLock(running, 'init')
+    const initLock = remembered ? { disabled: true, reason: REMEMBERED_REASON } : gitActionLock(running, 'init', agentWorking)
     const label = collapsedLabel ?? 'No project folder'
     const settled = label !== GIT_CHECKING_LABEL && label !== GIT_STILL_CHECKING_LABEL
     // A folder Git can be started in, a read that did not answer, or a new worktree of a repository opens like a
@@ -442,7 +443,7 @@ export function GitSectionView({
           branches={git.branches}
           fileCount={fileCount}
           busyLabel={running === 'checkout' ? 'Switching…' : running === 'branch' ? 'Updating branches…' : null}
-          lock={gitActionLock(running, running === 'branch' ? 'branch' : 'checkout')}
+          lock={gitActionLock(running, running === 'branch' ? 'branch' : 'checkout', agentWorking)}
           disabledReason={remembered ? REMEMBERED_REASON : branchActions.enabled ? null : THREAD_BRANCH_SWITCH_REASON}
           onBegin={begin}
           onEnd={end}
@@ -455,6 +456,7 @@ export function GitSectionView({
             step={step}
             busy={busy}
             blockedReason={remembered ? REMEMBERED_REASON : running !== null && !stepRunning ? GIT_BUSY_REASON : null}
+            agentWorking={agentWorking}
             onChoose={choose}
           />
         )}

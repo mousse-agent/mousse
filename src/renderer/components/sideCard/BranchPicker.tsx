@@ -161,7 +161,7 @@ export function BranchPicker({ path, scope, status, branches, fileCount, busyLab
     if (open) optionRefs.current[active]?.scrollIntoView({ block: 'nearest' })
   }, [open, active])
 
-  // A thread's own branch cannot be switched; the picker opens on the full name and the reason instead of a list.
+  // Where the branch cannot be switched, the picker opens on the full name and the reason instead of a list.
   if (disabledReason !== null) {
     return (
       <>
@@ -193,6 +193,8 @@ export function BranchPicker({ path, scope, status, branches, fileCount, busyLab
     )
   }
 
+  // Turned off while its menu is open: the menu closes, and stays closed when the button is on again.
+  if (open && !trigger && lock.disabled) close()
   const activeName = choices[active]
 
   return (

@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { folderBranch } from '../src/mms/git/gitHead'
 import { GitService } from '../src/mms/git/GitService'
 import { userAction } from '../src/mms/git/gitPolicy'
 import type { GitOperationEvent } from '../src/shared/types'
@@ -390,6 +391,30 @@ describe('GitService branches', () => {
     await expect(service.renameBranch(cwd, USER, 'new', 'mousse/renamed')).rejects.toMatchObject({ code: 'git_branch_protected' })
     await expect(service.renameBranch(cwd, USER, 'mousse/agent/x', 'free')).rejects.toMatchObject({ code: 'git_branch_protected' })
     await expect(service.renameBranch(cwd, USER, 'ghost', 'free')).rejects.toMatchObject({ code: 'git_ref_not_found' })
+  })
+
+  it('renames the branch it is on, and refuses one another worktree has checked out', async () => {
+    const cwd = repo(), service = new GitService(), other = `${cwd}-other`
+    git(cwd, 'worktree', 'add', '-q', '-b', 'theirs', other)
+    try {
+      await expect(service.renameBranch(cwd, USER, 'theirs', 'mine')).rejects.toMatchObject({ code: 'git_branch_in_worktree' })
+      expect(git(other, 'symbolic-ref', 'HEAD')).toBe('refs/heads/theirs')
+      await service.renameBranch(cwd, USER, 'main', 'trunk')
+      expect(git(cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/trunk')
+    } finally { rmSync(other, { recursive: true, force: true }) }
+  })
+
+  it('names the branch the same when a tag has its name, however the status is read', async () => {
+    const cwd = repo(), service = new GitService()
+    git(cwd, 'tag', 'main')
+    expect((await service.getStatus(cwd)).branch).toBe('main')
+    // A `.git` that is a link is a layout Git's files do not tell, so Git itself is asked.
+    const gitDir = `${cwd}-git`; roots.push(gitDir)
+    renameSync(join(cwd, '.git'), gitDir); symlinkSync(gitDir, join(cwd, '.git'), 'junction')
+    expect(await folderBranch(cwd)).toEqual({ repo: true, branch: 'main' })
+    expect((await service.getStatus(cwd)).branch).toBe('main')
+    await service.renameBranch(cwd, USER, 'main', 'trunk')
+    expect(git(cwd, 'symbolic-ref', 'HEAD')).toBe('refs/heads/trunk')
   })
 
   it('deletes a merged branch, asks before an unmerged one, then force-deletes it', async () => {

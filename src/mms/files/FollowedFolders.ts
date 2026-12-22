@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
 import type { FileChangeKind, FilesChangedEvent, FollowedFolder } from '../../shared/types'
+import { onAgentFolders } from '../git/agentFolders'
 import { followFolder } from './folderWatch'
 import { getWorkspaceIndexRegistry } from './WorkspaceIndexRegistry'
 
@@ -29,9 +30,11 @@ export class FollowedFolders extends EventEmitter {
   /** What each owner follows: keys of `folders`. */
   private readonly owners = new Map<string, Set<string>>()
   private readonly folders = new Map<string, Following>()
-  private readonly stopIndex = getWorkspaceIndexRegistry().onReplaced((root) => {
-    for (const one of this.folders.values()) if (one.place && resolve(one.place.folder) === root) this.tell(one, ['search'])
-  })
+  private readonly stops = [
+    getWorkspaceIndexRegistry().onReplaced((root) => { for (const one of this.folders.values()) if (one.place && resolve(one.place.folder) === root) this.tell(one, ['search']) }),
+    // An agent entered or left a folder, which turns its Git buttons off or on.
+    onAgentFolders(() => { for (const one of this.folders.values()) if (!one.followed.root) this.tell(one, ['git']) })
+  ]
 
   constructor(private readonly locate: (followed: FollowedFolder) => Promise<FollowedPlace | undefined>) { super() }
 
@@ -68,7 +71,7 @@ export class FollowedFolders extends EventEmitter {
   }
 
   dispose(): void {
-    this.stopIndex()
+    for (const stop of this.stops) stop()
     for (const one of this.folders.values()) this.stop(one)
     this.folders.clear()
     this.owners.clear()
