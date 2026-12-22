@@ -315,7 +315,7 @@ const KEPT_WORDS: ReadonlyArray<{ table: string; columns: readonly string[]; tur
 const JSON_NAMES = /^(?:type|kind|op|by|who|author|role|lane|mode|state|status|outcome|workTold|tool|icon|id|ref|key|[a-z]+(?:Id|Key|Digest))$/
 
 /** `raw` JSON with `cut` run over the words in it. A state kept as plain text (a mark, a time, an id) holds none. */
-function cutJson(raw: string, cut: (text: string) => string): string {
+export function cutJson(raw: string, cut: (text: string) => string): string {
   let kept: unknown
   try { kept = JSON.parse(raw) } catch { return raw }
   return JSON.stringify(kept, (key, value) => typeof value === 'string' && !JSON_NAMES.test(key) ? cut(value) : value)

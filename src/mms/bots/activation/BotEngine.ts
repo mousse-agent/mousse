@@ -8037,6 +8037,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           this.store.moveActivation(row.id, ['running'], 'running', { result: text ?? '' })
         } else if (!reload) {
           this.store.moveActivation(row.id, ['running'], 'done', { endReason: null, result: text ?? '' })
+          if (text === undefined && !this.handedOver.has(`${row.id}:${main.n}`)) this.store.awaitLastWords(row.id)
           // A successful dispatch resets the automatic-restart allowance, the failure streak (refused
           // asks included) and the bot's stuck error. Work is not a schedule: it never moves the streak.
           this.store.setAutoRestarts(row.id, 0)
@@ -10071,7 +10072,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * A consult: its end, and its final message for the waiting `consult` call. Idempotent; the
    * executor's final message may come after the run's terminal event settled the dispatch.
    */
-  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean }): void {
+  settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean; /** Only the run's end is known (`settleRun`): its last message may still come. */ runOnly?: true }): void {
     // A work's subagent: what it returned is its run's result, which its delegation publishes.
     if (payload.delegationId !== undefined) return this.settleDelegatedSubagent(payload.runId)
     const runs = this.host.runs()
@@ -10090,6 +10091,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A reply the owner's message reached was never posted (`holdReplyBeforeSteer`): the turn's last row is its reply,
     // whether it wrote a new one after their message or that row stayed its last (with an applet added to it, say).
     const text = run.status === 'failed' && !capped ? undefined : outcome.text
+    if (!outcome.runOnly && isGroupTurnKey(row.idempotencyKey)) remember(this.handedOver, key)
     if (text !== undefined && !capped && outcome.messageId) this.replyRows.set(key, { messageId: outcome.messageId, text })
     if (dispatch.endedAt !== null) {
       // A capped turn's words that arrive after its end: its work already went on (its next message carries them), or
@@ -10100,8 +10102,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         else if (!carried.text) carried.text = text.trim()
       }
       // Settled from the run's terminal event first: the executor's final message still lands.
+      if (isGroupTurnKey(row.idempotencyKey) && !capped) this.saveLastWords(row.id, text)
+      else if (text !== undefined && !capped) this.store.setLateResult(row.id, text)
       if (text !== undefined && !capped) {
-        this.store.setLateResult(row.id, text)
         // Capture may still be running for this dispatch: its reply takes this text when it is written.
         if (!this.pendingReplies.has(key) && !this.store.message(`bm_${row.id}_d${dispatch.n}`)) this.lateTexts.set(key, text)
       }
@@ -10395,7 +10398,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (row && run && TERMINAL_RUN_STATUSES.has(run.status)) this.settleConsult(row, dispatch, run, {}, false)
       return
     }
-    this.settle({ kind: 'bot', runId, threadId: dispatch.threadId, activationId: dispatch.activationId, dispatchN: dispatch.n }, {})
+    this.settle({ kind: 'bot', runId, threadId: dispatch.threadId, activationId: dispatch.activationId, dispatchN: dispatch.n }, { runOnly: true })
   }
 
   /** The bot's lanes start what waits; the run lane picks across the profile's bots (`nextRun`). */
@@ -10817,20 +10820,47 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Group asks for it once it can.
    */
   private postGroupReplyLeft(row: BotActivationRow): void {
-    if (!isGroupTurnKey(row.idempotencyKey) || row.status !== 'done' || !row.result || this.live.has(row.id)) return
+    if (!isGroupTurnKey(row.idempotencyKey) || row.status !== 'done' || this.live.has(row.id)) return
     const main = this.store.lastMainDispatch(row.id)
     if (!main?.endedAt || this.pendingReplies.has(`${row.id}:${main.n}`)) return
+    const unsaved = this.unsaved.get(row.id)
+    if (unsaved !== undefined) this.saveLastWords(row.id, unsaved)
+    const { result } = this.store.activation(row.id) ?? row
+    if (!result) return
     this.store.dropLostReply(row, `bm_${row.id}_d${main.n}`)
     if (this.store.message(`bm_${row.id}_d${main.n}`)) return
     this.unposted.delete(row.id)
-    this.postReply(row, main, row.result, false)
+    this.postReply(row, main, result, false)
   }
 
-  /** Group turns whose answer could not be written to the chat, as with a full disk. The answer is kept with the turn. */
+  /** Dispatches of Group turns whose runtime has handed over its last message, or that there is none. */
+  private readonly handedOver = new Set<string>()
+  /** Last words of Group turns that could not be saved, as with a full disk: tried again when their Group asks. */
+  private readonly unsaved = new Map<string, string>()
+  /** Group turns whose answer could not be written to the chat. The answer is kept with the turn. */
   private readonly unposted = new Set<string>()
 
+  /** Saves a Group turn's last message, or that it has none. */
+  private saveLastWords(activationId: string, text: string | undefined): void {
+    try {
+      this.store.setLateResult(activationId, text)
+      this.unsaved.delete(activationId)
+    } catch (error) {
+      if (text) this.unsaved.set(activationId, text)
+      console.warn("a Group turn's answer could not be saved", { activationId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /** Writes to the chat what a Group's turn said and the chat lacks (`postGroupReplyLeft`), before it is read from there. */
+  restoreGroupReply(activationId: string): void {
+    const row = this.store.activation(activationId)
+    if (row) this.postGroupReplyLeft(row)
+  }
+
   groupReplyUnposted(activationId: string): boolean {
-    return this.unposted.has(activationId)
+    if (!this.unposted.has(activationId) && !this.unsaved.has(activationId)) return false
+    const main = this.store.lastMainDispatch(activationId)
+    return !main || !this.store.message(`bm_${activationId}_d${main.n}`)
   }
 
   /**

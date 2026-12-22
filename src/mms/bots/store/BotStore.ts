@@ -17,6 +17,7 @@ import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
 import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
 import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../memory/schema'
+import { cutJson } from '../memory/BotMemoryStore'
 import { runProvenance } from '../activation/turnKinds'
 import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
@@ -1297,6 +1298,7 @@ export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
 const resultPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:result`
 const promptPlace = (activationId: string, n: number) => `${GROUP_WORDS_PREFIX}${activationId}:d${n}`
+const awaitedPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:awaited`
 const againPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:again`
 const messagePlace = (id: string) => `${GROUP_WORDS_PREFIX}message:${id}`
 /**
@@ -2138,13 +2140,28 @@ export class BotStore {
     return moved
   }
 
-  /** An ended turn's words that came after its end, when it has none. */
-  setLateResult(id: string, text: string): void {
+  /** Which run of Mousse this is: what an earlier one waited for never comes. */
+  private readonly process = randomUUID()
+
+  /**
+   * A Group's turn ended before its runtime handed over its last message. Said nothing and not said yet look the same
+   * after a stop, so this is noted until the message, or that there is none, is known (`setLateResult`).
+   */
+  awaitLastWords(id: string): void {
     const group = this.ofGroup(id)
+    if (group) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', group, awaitedPlace(id), JSON.stringify({ by: this.process }))
+  }
+
+  /** An ended turn's words that came after its end, when it has none; undefined: there are none. */
+  setLateResult(id: string, text: string | undefined): void {
+    const group = this.ofGroup(id)
+    const known = () => { if (group) this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', group, awaitedPlace(id)) }
+    if (!text) return known()
     if (group && this.wordsAt(group, resultPlace(id))) return
     this.db.transaction(() => {
       const set = this.run("UPDATE bot_activations SET result = ? WHERE id = ? AND status IN ('done', 'paused', 'waiting_grant', 'blocked') AND (result IS NULL OR result = '')", group ? '' : text, id) > 0
       if (set && group) this.keepWords(group, resultPlace(id), text)
+      known()
     })
   }
 
@@ -3015,7 +3032,11 @@ export class BotStore {
     if (row.result || row.wordsUnreadable?.result === 'away') return false
     const said = this.all("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
     const gone = (id: unknown) => { const kept = this.wordsAt(row.botId, messagePlace(String(id))); return kept !== undefined && 'unreadable' in kept && kept.unreadable === 'gone' }
-    return said.length ? said.some((message) => gone(message.id)) : row.wordsUnreadable?.result === 'gone'
+    if (said.length) return said.some((message) => gone(message.id))
+    // Mousse stopped before the turn's last message came.
+    const awaited = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, awaitedPlace(row.id))
+    if (awaited && (JSON.parse(String(awaited.value)) as { by?: unknown }).by !== this.process) return true
+    return row.wordsUnreadable?.result === 'gone'
   }
 
   /** Group turn `id` stands in for one that was lost: lost too, it is not asked a third time. */
@@ -3035,7 +3056,8 @@ export class BotStore {
         if (opened.unreadable === 'away') this.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify({ words: LOST_WORDS }), botId, place)
         continue
       }
-      const text = cut(opened.text)
+      // A question or a draft is JSON: only the words in it are cut.
+      const text = place.startsWith(GROUP_WORDS_PREFIX) ? cut(opened.text) : cutJson(opened.text, cut)
       if (text !== opened.text) this.keepWords(botId, place, text)
     }
   }

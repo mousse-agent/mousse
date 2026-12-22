@@ -22,6 +22,8 @@ export interface GroupTurnEngine {
   groupAnswerNeeds?(activationId: string): readonly string[]
   /** Whether the turn has an answer that could not be written to the chat: asking again tries once more. */
   groupReplyUnposted?(activationId: string): boolean
+  /** Writes an answer the turn has back to the chat, when the chat's copy was lost. */
+  restoreGroupReply?(activationId: string): void
   readonly events: EventEmitter
 }
 export interface GroupTurnStore {
@@ -81,6 +83,8 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
       if (!turn) return undefined
       if (!turn.endedAt) throw new TurnRunning()
       if (store.groupTurnLost?.(turn)) return undefined
+      engine.restoreGroupReply?.(turn.id)
+      if (engine.groupReplyUnposted?.(turn.id)) throw new Error('its answer could not be saved in the chat')
       const question = store.groupQuestion(turn.id)
       return { replies: store.turnReplies(turn.id), ...(question ? { question } : {}) }
     },
@@ -166,6 +170,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         engine.events.on('changed', onChanged)
         try {
           const before = store.activationByKey(key)
+          if (before?.endedAt) engine.restoreGroupReply?.(before.id)
           if (before?.endedAt && !store.groupTurnLost?.(before) && store.turnReplies(before.id).length) {
             // It ended before this, and its record has what it said: nothing is asked of the engine. Without that, also beside
             // a question, the engine may still have words to hand over.

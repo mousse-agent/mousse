@@ -134,7 +134,7 @@ describe('a new Group turn', () => {
     expect(f.store.activation(row.id)!.trigger).toMatchObject({ input: expect.stringContaining(ASKED) })
   })
 
-  it.each([['sealed'], ['mousse'], ['words'], ['unkept:1']])('keeps what it holds whole when a forgotten password reads like Mousse’s own marks: %s', async (secret) => {
+  it.each([['sealed'], ['mousse'], ['words'], ['unkept:1'], ['question'], ['label'], ['true']])('keeps what it holds whole when a forgotten password reads like Mousse’s own marks: %s', async (secret) => {
     await open()
     const made = createProfileBotMemory({ memory: { db: f.store.db, log: () => {} }, journal: { readThread: () => ({ messages: [] }), listThreads: () => [] }, activations: f.store })
     const saved = made.memory.save(bot, { lane: 'owner_ui', kind: 'owner', text: 'Alarm code', secret })
@@ -146,7 +146,7 @@ describe('a new Group turn', () => {
     const forgotten = made.memory.forget(bot, { id: saved.id, by: 'owner_ui' })
     if ('error' in forgotten) throw new Error(JSON.stringify(forgotten))
     await f.restart()
-    expect(turns().said!(asking())).toMatchObject({ replies: [`Code [removed at your request], ${ANSWER}`], question: { question: `${QUESTION}?` } })
+    expect(turns().said!(asking())).toMatchObject({ replies: [`Code [removed at your request], ${ANSWER}`], question: { question: `${QUESTION}?`.replace(secret, '[removed at your request]'), choices: [{ label: 'Yes' }, { label: 'No' }] } })
     expect(f.store.activation(row.id)!.result).toBe(`Code [removed at your request], ${ANSWER}`)
   })
 
@@ -296,12 +296,59 @@ describe('a stop or a vault at a bad moment', () => {
     const { row, payload } = await begin()
     await finish(f, payload, 'completed', {})
     await flush()
-    f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE '%:result' BEGIN SELECT RAISE(ABORT, 'cut'); END")
+    f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE 'group-words:%' BEGIN SELECT RAISE(ABORT, 'cut'); END")
     expect(() => f.store.setLateResult(row.id, ANSWER)).toThrow()
     expect(f.store.get('SELECT result FROM bot_activations WHERE id = ?', row.id)!.result).toBeFalsy()
     f.store.db.database.exec('DROP TRIGGER cut')
     f.store.setLateResult(row.id, ANSWER)
     expect(f.store.activation(row.id)!.result).toBe(ANSWER)
+  })
+
+  it.each([['is on its way', false], ['could not be saved', true]] as const)('asks again for an answer that %s when Mousse stopped, once its turn had ended', async (_what, fails) => {
+    await open()
+    const { row, payload } = await begin()
+    // The run's end is known before the runtime hands over the last message.
+    f.runs.markTerminal(payload.runId, 'completed')
+    await f.bots.settleRun(payload.runId)
+    await flush()
+    expect(f.store.activation(row.id)).toMatchObject({ status: 'done' })
+    if (fails) {
+      f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE 'group-words:%' BEGIN SELECT RAISE(ABORT, 'cut'); END")
+      f.bots.settle(payload, { text: ANSWER })
+      await flush()
+      // Not lost while Mousse runs: it is waited for.
+      await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
+    }
+    await f.restart({ crashed: true })
+    if (fails) f.store.db.database.exec('DROP TRIGGER cut')
+    const answered = turns().mention(asking())
+    await flush()
+    const { payload: again } = await start(f, running().id)
+    await finish(f, again, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
+  })
+
+  it('saves an answer after all once the disk takes it, and asks nothing again of a turn that said nothing', async () => {
+    await open()
+    const { row, payload } = await begin()
+    f.runs.markTerminal(payload.runId, 'completed')
+    await f.bots.settleRun(payload.runId)
+    await flush()
+    f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE 'group-words:%' BEGIN SELECT RAISE(ABORT, 'cut'); END")
+    f.bots.settle(payload, { text: ANSWER })
+    await flush()
+    f.store.db.database.exec('DROP TRIGGER cut')
+    expect(await turns().mention(asking())).toEqual({ reply: ANSWER })
+    expect(groupTurns().map((turn) => turn.id)).toEqual([row.id])
+    // Another one ends, and its runtime has no last message.
+    const silent = await begin('2')
+    f.runs.markTerminal(silent.payload.runId, 'completed')
+    await f.bots.settleRun(silent.payload.runId)
+    f.bots.settle(silent.payload, {})
+    await flush()
+    await f.restart({ crashed: true })
+    expect(await turns().mention(asking('2'))).toEqual({})
+    expect(groupTurns()).toHaveLength(2)
   })
 
   it('goes on with a turn an earlier version left on the notices thread, on a thread that keeps no words', async () => {

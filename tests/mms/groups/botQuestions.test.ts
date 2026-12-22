@@ -1013,6 +1013,36 @@ describe('a question in a Group', () => {
     expect(stands()).toMatchObject({ pending: [], asking: [], questions: [{ channelId: general }] })
   })
 
+  it.each([['an answer', false], ['an answer and a question', true]] as const)('posts %s that waited, from the turn itself, when every other copy was lost', async (_what, asks) => {
+    let refuses = false
+    f.close()
+    const own = osVault()
+    f = botFixture({ codec: () => ({ ...own, encrypt: (plain) => (plain.includes('group-words:message:bm_act') ? null : own.encrypt(plain)) }) })
+    await f.bots.reconcileOnStartup()
+    binding = { ...binding, mousseBotId: (await createBot(f, { name: 'Notes', reply: 'Hello.' })).botId }
+    during = (method) => { if (method === 'groups.bots.reply' && refuses) throw Object.assign(new Error('pass'), { code: 'pass_required', unsent: true }) }
+    vault.protects = false
+    refuses = true
+    bridge = restart()
+    mention(ana, 'make the poster')
+    const poll = bridge.poll(binding).catch(() => undefined)
+    const first = await turn()
+    if (asks) expect(first.ask(COLOUR)).toMatchObject({ asked: true })
+    await first.end('I can do that.')
+    await poll
+    expect(stands().pending).toHaveLength(1)
+    await f.restart()
+    refuses = false
+    bridge = restart()
+    await bridge.poll(binding)
+    await bridge.poll(binding)
+    expect(byBot()).toHaveLength(1)
+    expect(byBot()[0]!.text).toContain('I can do that.')
+    if (asks) expect(asked().question).toBe('Which colour?')
+    expect(stands().pending).toEqual([])
+    expect(turns()).toHaveLength(1)
+  })
+
   it('waits for its own sealed copy, though the bot’s record of it is lost', async () => {
     stuck()
     await askColour()
