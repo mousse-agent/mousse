@@ -112,6 +112,7 @@ import { PromptEditButton, PromptUndoButton, PromptVersionSwitcher } from "../..
 import { RepeatThisMenu } from "../../../components/automations/RepeatThis";
 import { TurnEditSummary } from "./turn-edit-summary";
 import { SpiralLoader } from "./spiral-loader";
+import { showChatOnly } from "../../../../shared/chatOnly";
 import { handedFilesOf } from "../../../../shared/handedFiles";
 import { hasSpeechAttachments, type SpeechAttachments } from "../../../readAloud/speechText";
 import { ReadAloudButton, useIsReadingAloud } from "../../../readAloud/ReadAloudButton";
@@ -625,6 +626,14 @@ function getTextFromParts(parts: unknown[], joiner: string): string {
     .filter(isTextPart)
     .map((part) => part.text)
     .join(joiner);
+}
+
+/** A reply's text as it reads: each part with its `chat-only` text drawn in, so a block left open ends with its part. */
+function replyTextFromParts(parts: unknown[]): string {
+  return parts
+    .filter(isTextPart)
+    .map((part) => showChatOnly(part.text))
+    .join("\n\n");
 }
 
 /**
@@ -1295,7 +1304,7 @@ function markerPreview(turn: Turn): { preview: string; responsePreview: string }
       preview: cappedWords(markdownPreviewText(getTextFromParts(turn.userMsg?.parts ?? [], "\n")), 10),
       responsePreview: cappedWords(
         markdownPreviewText(
-          turn.assistantMsgs.map((message) => getTextFromParts(message.parts ?? [], "\n\n")).join("\n\n"),
+          turn.assistantMsgs.map((message) => replyTextFromParts(message.parts ?? [])).join("\n\n"),
         ),
         24,
       ),
@@ -3482,10 +3491,7 @@ const TurnRow = memo(function TurnRow({
               </div>
             );
           }
-          const assistantText = getTextFromParts(
-            turn.assistantMsgs.flatMap((msg) => msg.parts ?? []),
-            "\n\n",
-          );
+          const assistantText = replyTextFromParts(turn.assistantMsgs.flatMap((msg) => msg.parts ?? []));
           const isTurnStreaming = replyActive && isLastTurn;
           // When the turn's work ended (after any folded steps), shown in its toolbar.
           const replyEndAt = isTurnStreaming ? null : savedWorkEndedAt(turn.assistantMsgs);

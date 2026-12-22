@@ -730,6 +730,7 @@ export class BotTransferService {
         version: Number(row.version),
         kind: row.kind as BotTransferBundle['memories'][number]['kind'],
         text: typeof row.text === 'string' ? row.text : null,
+        ...(typeof row.secret === 'string' ? { secret: row.secret } : {}),
         textHash: String(row.text_hash),
         learnedAt: String(row.learned_at),
         validFrom: typeof row.valid_from === 'string' ? row.valid_from : null,
@@ -776,6 +777,7 @@ export class BotTransferService {
         chain: Number(row.chain ?? 0),
         snoozedFrom: typeof row.snoozed_from === 'string' ? row.snoozed_from : null,
         ownerSet: row.owner_set === 0 || row.owner_set === 1 ? (row.owner_set as 0 | 1) : null,
+        ownerBegan: (row.owner_began === 1 ? 1 : 0) as 0 | 1,
         workId: typeof row.work_id === 'string' ? row.work_id : null,
         ...(typeof row.owner_asks_json === 'string' ? { ownerAsks: JSON.parse(row.owner_asks_json) as string[] } : {})
       }))
@@ -1224,13 +1226,14 @@ export class BotTransferService {
         for (const row of bundle.memories) {
           const sourceSeq = row.sourceSeq !== null ? (journalSeqMap.get(row.sourceSeq) ?? null) : null
           store.run(
-            `INSERT INTO bot_memories(id, version, bot_id, kind, text, text_hash, learned_at, valid_from, expires_at, written_in, source_seq, status, reason)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_memories(id, version, bot_id, kind, text, secret, text_hash, learned_at, valid_from, expires_at, written_in, source_seq, status, reason)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.id,
             row.version,
             botId,
             row.kind,
             row.text,
+            row.secret ?? null,
             row.textHash,
             row.learnedAt,
             row.validFrom,
@@ -1402,8 +1405,8 @@ export class BotTransferService {
         // Waiting & recent reminders / wakes.
         for (const row of bundle.reminders) {
           store.run(
-            `INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, delivered_at, message_id, activation_id, wake, event_json, fired_json, chain, snoozed_from, owner_set, work_id, owner_asks_json)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, delivered_at, message_id, activation_id, wake, event_json, fired_json, chain, snoozed_from, owner_set, owner_began, work_id, owner_asks_json)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.id,
             botId,
             row.dueAt,
@@ -1422,6 +1425,7 @@ export class BotTransferService {
             row.chain,
             row.snoozedFrom,
             row.ownerSet,
+            row.ownerBegan === 1 ? 1 : 0,
             row.workId,
             row.ownerAsks ? JSON.stringify(row.ownerAsks) : null
           )

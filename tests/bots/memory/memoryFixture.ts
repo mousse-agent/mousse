@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ProfileDatabase } from '../../../src/mms/run/db/ProfileDatabase'
 import { BotMemoryStore, type BotMemoryStoreOptions } from '../../../src/mms/bots/memory/BotMemoryStore'
-import { BOT_MEMORY_SCHEMA_SQL } from '../../../src/mms/bots/memory/schema'
+import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../../../src/mms/bots/memory/schema'
 import type { BotJournalInput } from '../../../src/mms/bots/seams'
 
 /**
@@ -38,7 +38,7 @@ export function memoryFixture(options: Partial<BotMemoryStoreOptions> = {}): Mem
   db.migrate([{
     version: 1,
     sql: `CREATE TABLE bot_messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot_id TEXT NOT NULL, at TEXT NOT NULL,
-      author TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, activation_id TEXT) STRICT;\n${BOT_MEMORY_SCHEMA_SQL}`
+      author TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, activation_id TEXT) STRICT;\n${BOT_MEMORY_SCHEMA_SQL}${BOT_MEMORY_SECRET_SQL}`
   }])
   const open = (extra: Partial<BotMemoryStoreOptions> = {}) => new BotMemoryStore({ db, clock: () => clock.now, timeZone: () => TZ, ...options, ...extra })
   const store = open()

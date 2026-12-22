@@ -1,3 +1,4 @@
+import { showChatOnly } from "../../../../../shared/chatOnly";
 import { getToolStatus, thoughtHeadline } from "./format-tool";
 import { normalizeAssistantToolParts } from "./tool-part-normalizer";
 import type { LiveThoughtSource } from "../../../../stores/liveTextStore";
@@ -210,7 +211,7 @@ function replyText(message: SettleTurnMessage): string {
   ) return "";
   return (message.parts ?? [])
     .filter(isTextPart)
-    .map((part) => part.text.trim())
+    .map((part) => showChatOnly(part.text).trim())
     .filter(Boolean)
     .join("\n\n");
 }

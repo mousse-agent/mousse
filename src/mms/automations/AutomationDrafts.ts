@@ -64,7 +64,7 @@ export interface DraftAuthor {
 }
 
 /** Who calls `automation_update` or `automation_pause`: a bot, or any other agent's thread (the manager's included). */
-export type AutomationEditor = { botId: string; device?: SavedDevice } | { threadId: string; permissionMode?: PermissionMode }
+export type AutomationEditor = { botId: string; device?: SavedDevice; ownerBegan: boolean } | { threadId: string; permissionMode?: PermissionMode }
 
 /** What the drafts keep beside a job: the chat it was made from and what "this" meant there (`AutomationRuns`). */
 export interface DraftMetaPort {
@@ -82,13 +82,13 @@ export interface AutomationDraftsDeps {
   remove(id: string): boolean
   pause(id: string, reason?: string, until?: string): ScheduledJob | null
   resume(id: string): ScheduledJob | null
-  updateBotSchedule?(job: ScheduledJob, patch: ScheduledJobPatch, device?: SavedDevice): ScheduledJob | null
+  updateBotSchedule?(job: ScheduledJob, patch: ScheduledJobPatch, editor: { device?: SavedDevice; ownerBegan: boolean }): ScheduledJob | null
   projects(): Array<{ id: string; name: string }>
   thread(id: string): Pick<Thread, 'id' | 'projectId' | 'pullRequest' | 'archivedAt' | 'botOwned'> | undefined
   /** Whether the bot exists (and is not deleted). */
   botExists?(botId: string): boolean
   /** Turn on with a bot as Who: the bot's schedule, made the way its own schedules are (`BotScheduleBook.add`). */
-  addBotSchedule?(botId: string, input: { schedule: JobSchedule; prompt: string; name: string; tellMe: TellMe; cliName?: string }): ScheduledJob
+  addBotSchedule?(botId: string, input: { schedule: JobSchedule; prompt: string; name: string; tellMe: TellMe; cliName?: string; ownerBegan: boolean }): ScheduledJob
   /** The mode the person holds for a run on this thread (or the profile's): Turn on holds the draft to it. */
   personCeiling(threadId?: string): PermissionMode
   /** One reusable thread for every run of an automation (Result: reuse). */
@@ -534,7 +534,7 @@ export class AutomationDrafts {
       if (fields.project !== undefined || fields.permissionMode !== undefined || fields.result !== undefined) fail('Where the bot runs and what it may do are set by its grant.')
       if (fields.trigger && fields.trigger.kind !== 'time') fail('Only a time trigger can be changed here for a bot.')
       if (!this.deps.updateBotSchedule) fail('Bot schedules are not available now.')
-      updated = this.deps.updateBotSchedule(job, { name: fields.name, prompt: fields.prompt, schedule: fields.trigger?.schedule }, editor.device)
+      updated = this.deps.updateBotSchedule(job, { name: fields.name, prompt: fields.prompt, schedule: fields.trigger?.schedule }, { device: editor.device, ownerBegan: editor.ownerBegan })
     } else if ('threadId' in editor && (changes.length || resume)) {
       const patch: Partial<ScheduledJob> = {}
       if (changes.length) {
@@ -597,9 +597,9 @@ export class AutomationDrafts {
   /**
    * Turn on: the person makes the draft an automation of their own, or an agent does (`by`: its thread, whose mode its
    * May is held to as well). Its problems are worked out again first; its May is held to the mode the person holds now;
-   * a reused thread is made now.
+   * a reused thread is made now. `ownerBegan`: the person, or a turn that goes back to them, turns it on.
    */
-  turnOn(draftId: string, by?: { threadId: string }): ScheduledJob {
+  turnOn(draftId: string, by?: { threadId: string }, ownerBegan = true): ScheduledJob {
     const job = this.draftJob(draftId)
     const { problems, reuseThread } = this.build({}, job)
     if (problems.length) {
@@ -611,7 +611,7 @@ export class AutomationDrafts {
     const who = job.draft!.who
     if (who?.kind === 'bot') {
       if (!this.deps.addBotSchedule) fail('Bots are not available now.')
-      const made = this.deps.addBotSchedule(who.botId, { schedule: job.schedule, prompt: job.prompt, name: job.name, tellMe: tellMeOf(job), ...(job.cliName ? { cliName: job.cliName } : {}) })
+      const made = this.deps.addBotSchedule(who.botId, { schedule: job.schedule, prompt: job.prompt, name: job.name, tellMe: tellMeOf(job), ownerBegan, ...(job.cliName ? { cliName: job.cliName } : {}) })
       try {
         this.deps.meta?.move(job.id, made.id)
       } catch {
@@ -655,7 +655,7 @@ export class AutomationDrafts {
    * only the drafts it wrote, and whether it holds the permission is its grant's to say, before this is called; any
    * other agent turns on any draft that is not a bot's, held to its own thread's mode (`turnOn`'s `by`).
    */
-  enable(args: Record<string, unknown>, author: DraftAuthor): { id: string; enabled: boolean; problems: string[]; automation: AutomationContract } {
+  enable(args: Record<string, unknown>, author: DraftAuthor, ownerBegan = true): { id: string; enabled: boolean; problems: string[]; automation: AutomationContract } {
     const { draftId: _draftId, ...fields } = args
     let draftId: string
     if (Object.keys(fields).length) {
@@ -676,7 +676,7 @@ export class AutomationDrafts {
       return { id: draft.id, enabled: false, problems, automation: this.contract(this.deps.get(draft.id) ?? draft) }
     }
     const by = author.managerThreadId ?? author.originThreadId
-    const on = this.turnOn(draftId, by ? { threadId: by } : undefined)
+    const on = this.turnOn(draftId, by ? { threadId: by } : undefined, ownerBegan)
     return { id: on.id, enabled: true, problems: [], automation: this.contract(on) }
   }
 

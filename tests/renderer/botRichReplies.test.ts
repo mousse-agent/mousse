@@ -20,6 +20,7 @@ vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ Composer
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { quoteOf } = await import('../../src/renderer/components/bots/BotChatView')
 const { Markdown } = await import('../../src/renderer/chat/components/agent-elements/markdown')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -82,6 +83,24 @@ afterEach(() => {
   useAppStore.setState({ sidebarMode: appInitial.sidebarMode })
   vi.unstubAllGlobals()
   delete (window as { __botRan?: unknown }).__botRan
+})
+
+describe('a voice reply with a chat-only block', () => {
+  it('is drawn as normal text, and copied and quoted without the fence', async () => {
+    const copied = vi.fn(async (_text: string) => undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copied } })
+    fake.chats.trip = [message(1, { text: '```chat-only\n**Subject:** Friday\n\nSee [the plan](https://example.com).\n```\n\nThe email is in chat.' })]
+    await open()
+    const shown = reply()
+    expect(shown.querySelector('pre, code')).toBeNull()
+    expect(shown.querySelector('.bot-find-text')!.textContent).toMatch(/^Subject: Friday/)
+    await act(async () => shown.querySelector<HTMLButtonElement>('button[aria-label="Copy"]')!.click())
+    expect(copied).toHaveBeenCalledWith('**Subject:** Friday\n\nSee [the plan](https://example.com).\n\nThe email is in chat.')
+    act(() => useBotsStore.getState().setReplyingTo(trip.id, quoteOf(fake.chats.trip![0]!)))
+    await settle()
+    expect(host.querySelector('.bot-replying')!.textContent).toContain('**Subject:** Friday')
+    expect(host.textContent).not.toContain('chat-only')
+  })
 })
 
 describe('a reply shaped by a web page', () => {

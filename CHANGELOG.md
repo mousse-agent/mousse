@@ -6,10 +6,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
+- Voice chat now speaks the replies in a new chat, instead of staying on Thinking.
 - When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
 - On Linux and macOS, Stop now ends a Claude Code that does not close by itself, along with the commands it left running.
 - Bots follow fewer rules: a bot can now tell you which model it runs on and what stopped it, and sign in to a site in its browser.
 - A reply can now hold up to ten applets.
+- In voice mode, an email, draft or long list you ask for now goes in the chat as normal text, and the agent just says it is there instead of reading it all aloud.
 - When you ask another model for a review in a thread, the main agent now gets its answer with your next message by itself. Remove it above the message box, or use a side chat to keep it separate.
 - The sidebar's Working list opens faster when you point at it, even while the mouse is still moving.
 - Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.

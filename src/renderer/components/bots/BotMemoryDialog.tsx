@@ -119,7 +119,7 @@ function MemoryEntry({ bot, entry, focused }: { bot: BotSummary; entry: BotMemor
             if (event.key === 'Escape') { event.stopPropagation(); setMode('view'); setError(null) }
             if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void save() }
           }} />
-        : <p className="bot-memory-text">{withLinks(entry.text ?? '')}</p>}
+        : <p className="bot-memory-text">{withLinks(entry.text ?? '')}{entry.secret && <span title={`Ask ${bot.name} to see it`} aria-label="password hidden"> •••••</span>}</p>}
       {mode === 'edit' && <div className="bot-memory-confirm">
         <button type="button" disabled={busy} onClick={() => { setMode('view'); setError(null) }}>Cancel</button>
         <button type="button" className="is-strong" disabled={busy || !words.trim()} onClick={() => void save()}>Save</button>

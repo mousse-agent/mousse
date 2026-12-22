@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { WebPictures } from '../../../../src/mms/webPictures/WebPictures'
 import { REPLY_IMAGE_MAX_BYTES } from '../../../../src/shared/replyImages'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from './routedFixture'
@@ -24,6 +25,9 @@ const GIF = Buffer.concat([Buffer.from('GIF89a'), Buffer.from('frames')])
 /** How a Markdown renderer hands a Windows path on: backslashes and spaces percent-encoded. */
 const rendered = (path: string) => path.replace(/\\/g, '%5C').replace(/ /g, '%20')
 
+const WEB = 'https://pictures.example/tower.png'
+const WEB_CODE = 'https://pictures.example/code.png'
+
 async function owner() {
   const routed = await routedOwner()
   // A space in the folder's name, as a person's own folders often have.
@@ -34,6 +38,8 @@ async function owner() {
   await writeFile(file('anim.gif'), GIF)
   await writeFile(file('private.png'), PNG)
   await writeFile(file('fenced.png'), PNG)
+  await writeFile(file('drafted.png'), PNG)
+  await writeFile(file('drafted-code.png'), PNG)
   await writeFile(file('html.png'), PNG)
   await writeFile(file('reference.png'), PNG)
   await writeFile(file('commented.png'), PNG)
@@ -66,14 +72,24 @@ async function owner() {
       role: 'assistant',
       content: '',
       presentationParts: [{ type: 'text', text: `Between applets: ![second](<${file('second.png')}>)` }]
+    },
+    {
+      id: 'm-3',
+      role: 'assistant',
+      // Drawn as the reply's own text, apart from the code block inside it.
+      content: `It's in chat.\n\n\`\`\`\`chat-only\n![drafted](<${file('drafted.png')}>) ![web](${WEB})\n\n\`\`\`\n![code](<${file('drafted-code.png')}>) ![code](${WEB_CODE})\n\`\`\`\n\`\`\`\``
     }
   ].map((message, index) => ({ ...message, timestamp: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() })) as never
-  return { ...routed, t, file }
+  const fetched: string[] = []
+  Object.defineProperty(routed.f.mms, 'webPictures', {
+    value: new WebPictures({ folder: join(folder, 'web'), fetch: async (url) => { fetched.push(url); return { bytes: PNG, mimeType: 'image/png' } } })
+  })
+  return { ...routed, t, file, fetched }
 }
 
 describe('a picture a reply shows by its path, read from another computer', () => {
   it('comes back only for a file the named reply shows as an image, and only as a picture', async () => {
-    const { ok, call, t, file } = await owner()
+    const { ok, call, t, file, fetched } = await owner()
     const read = (messageId: string, src: string, extra: Record<string, unknown> = {}) =>
       call('thread.replyImage', { threadId: t.id, messageId, src, ...extra })
     const picture = async (messageId: string, src: string) => {
@@ -89,6 +105,9 @@ describe('a picture a reply shows by its path, read from another computer', () =
     // An HTML picture and a reference-style one, as the chat draws them.
     expect(await picture('m-1', file('html.png'))).toEqual({ mimeType: 'image/png', bytes: PNG })
     expect(await picture('m-1', rendered(file('reference.png')))).toEqual({ mimeType: 'image/png', bytes: PNG })
+    // In a `chat-only` block, a file and one from the web.
+    expect(await picture('m-3', file('drafted.png'))).toEqual({ mimeType: 'image/png', bytes: PNG })
+    expect(await picture('m-3', WEB)).toEqual({ mimeType: 'image/png', bytes: PNG })
 
     const refused: Array<[string, string, string, string]> = [
       // [why, message, src, code]
@@ -96,6 +115,8 @@ describe('a picture a reply shows by its path, read from another computer', () =
       ['another reply shows it', 'm-2', file('shot.png'), 'image_not_found'],
       ['the reply shows another file of the folder', 'm-1', file('private.png'), 'image_not_found'],
       ['only inside code', 'm-1', file('fenced.png'), 'image_not_found'],
+      ['only in code inside a chat-only block', 'm-3', file('drafted-code.png'), 'image_not_found'],
+      ['from the web, only in code inside a chat-only block', 'm-3', WEB_CODE, 'image_not_found'],
       ['only inside an HTML comment', 'm-1', file('commented.png'), 'image_not_found'],
       ['not a picture type by name', 'm-1', file('notes.txt'), 'image_not_found'],
       ['a relative path', 'm-1', 'shot.png', 'image_not_found'],
@@ -107,5 +128,6 @@ describe('a picture a reply shows by its path, read from another computer', () =
       expect(await read(messageId, src), why).toMatchObject({ ok: false, error: { code } })
     }
     expect(await read('m-1', file('gone.png'))).toMatchObject({ ok: false })
+    expect(fetched).toEqual([WEB])
   }, 120_000)
 })

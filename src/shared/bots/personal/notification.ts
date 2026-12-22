@@ -1,3 +1,4 @@
+import { showChatOnly } from '../../chatOnly'
 import type { BotChatMessage } from './chat'
 
 /** What the bot wants or said in a notification. */
@@ -9,12 +10,12 @@ export function botNotificationBody(
   if (message.error) return message.error.text
   // A question: its words and its answers, "Which flat? — Flat A / Flat B".
   if (message.question) {
-    const asked = (message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/\s+/g, ' ').trim()
+    const asked = showChatOnly(message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/\s+/g, ' ').trim()
     const answers = message.question.choices.map((choice) => choice.label).join(' / ')
     const body = answers ? `${asked} — ${answers}` : asked
     return body.length > 140 ? `${body.slice(0, 139)}…` : body || 'New message'
   }
-  const line = message.text
+  const line = showChatOnly(message.text)
     .split('\n')
     .map((part) => part.replace(/[*_`#>[\]]/g, '').replace(/^\s*(?:[-+]|\d+\.)\s+/, '').trim())
     .find(Boolean)

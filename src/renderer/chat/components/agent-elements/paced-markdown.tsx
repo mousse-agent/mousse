@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { showChatOnly } from "../../../../shared/chatOnly";
 import { Markdown, type MarkdownProps } from "./markdown";
 import { usePacedText } from "./reply-pacing";
 import { useReplyPacing } from "../../../lib/replyPacingSetting";
@@ -14,7 +16,9 @@ type PacedProps = Omit<MarkdownProps, "content"> & {
  */
 export function PacedText({ text, paced, ...props }: PacedProps & { text: string }) {
   const enabled = useReplyPacing();
-  const shown = usePacedText(text, paced && enabled);
+  // Paced as the paragraphs it is drawn as, not as lines of code.
+  const drawn = useMemo(() => showChatOnly(text, { live: props.streaming }), [text, props.streaming]);
+  const shown = usePacedText(drawn, paced && enabled);
   // Nothing finished to show yet: no empty block that would take a gap in the reply.
   if (!shown) return null;
   return <Markdown {...props} content={shown} />;
