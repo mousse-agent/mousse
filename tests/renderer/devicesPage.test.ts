@@ -248,6 +248,16 @@ describe('Add a device', () => {
     expect(d.called('netEngine.invite.cancel')).toEqual([])
   })
 
+  it('shows this computer’s ID with the code, for the phone or computer the link is pasted on', async () => {
+    daemon({ devices: [device({ node: 'n1' })], me: { name: 'Studio', device: '1cd8fcc2dbab8a3d' } })
+    await add()
+    await click(button('Phone'))
+    expect(text()).toContain('1cd8 fcc2 dbab 8a3d')
+    await click(button('Computer'))
+    await click(button('QR code'))
+    expect(text()).toContain('1cd8 fcc2 dbab 8a3d')
+  })
+
   it('opens the device that came in on it by itself, and none that was here before', async () => {
     const d = daemon({ devices: [device({ node: 'n1' })] })
     await add()

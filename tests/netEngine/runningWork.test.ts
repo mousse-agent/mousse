@@ -231,6 +231,25 @@ describe('a device whose threads run here', () => {
     expect(turnsOf(threadId)).toEqual([runId])
   }, 90_000)
 
+  it('asks again about a thread that began while the device was taken off the other computers', async () => {
+    const first = await begins(() => send(thread('First')))
+    const { runs } = await asked(remove)
+    fabric.network.plus.set(owner.endpoint, { answers: { 'removal.confirm': { removals: [] } } })
+    const release = owner.fake!.hold('removal.confirm')
+    const everywhere = (fields: Record<string, unknown>) => remove({ ...fields, hosts: [{ host: 'office', grant: 4 }] })
+    const again = asked(everywhere, { then: 'stop', runs })
+    await vi.waitFor(() => expect(owner.fake!.held('removal.confirm')).toBe(1))
+    const second = await begins(() => send(thread('Second')))
+    release()
+    const { count, runs: both } = await again
+    expect(count).toBe(2)
+    expect(owner.mms.netEngine.status().devices).toHaveLength(1)
+    for (const runId of [first, second]) expect(status(runId)).toBe('running')
+    await everywhere({ running: { then: 'stop', runs: both } })
+    expect(owner.mms.netEngine.status().devices).toEqual([])
+    for (const runId of [first, second]) await ends(runId, 'interrupted')
+  }, 90_000)
+
   it('no longer using the device asks nothing about what it runs here', async () => {
     const runId = await begins(() => send(thread('Stays')))
     await remove({ direction: 'out', running: 'ask' })

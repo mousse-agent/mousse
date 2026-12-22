@@ -2928,7 +2928,8 @@ export class EnginePairing {
     this.port.changed()
   }
 
-  async remove(node: NodeId): Promise<void> {
+  /** `ask` is called right before the device is served nothing more: it refuses by throwing, and nothing has changed. */
+  async remove(node: NodeId, ask?: () => void): Promise<void> {
     const { peers } = this.port
     const row = peers.get(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
@@ -2951,9 +2952,14 @@ export class EnginePairing {
       this.port.changed()
       return
     }
-    // Another Remove or a replacement of this row runs, or failed and waits for its next try.
     const under = this.removals.get(node)
-    if (under && !row.ended) return under
+    if (under && !row.ended) {
+      // Another Remove or a replacement of this row runs, or failed and waits for its next try.
+      if (row.state === 'removing' || row.state === 'replaced') return under
+      // One direction or an old grant of it ends: the pairing itself is still there after that.
+      await under.catch(() => undefined)
+      return this.remove(node, ask)
+    }
     if (row.state === 'removing' && row.ended) {
       peers.update(node, { ended: null })
       return this.endAgain(node)
@@ -2969,6 +2975,7 @@ export class EnginePairing {
     if (row.state === 'replaced') return this.endAgain(node)
     // Every pairing with that device goes: none of them may come back as a second row of it.
     const rows = peers.rowsOfDevice(row).filter((other) => other.localId === node || !this.port.fromAccount?.(other))
+    ask?.()
     for (const other of rows) if (other.state === 'ended') peers.prune(other.localId)
     const run = this.removing(rows.filter((other) => other.state !== 'replaced' && other.state !== 'ended')).finally(() => {
       for (const { localId } of rows) if (this.removals.get(localId) === run) this.removals.delete(localId)
@@ -2982,7 +2989,7 @@ export class EnginePairing {
    * here and keeps the peer record; `out` (this computer uses it) forgets the peer record and keeps the grant. A
    * pairing with only that direction, or one added over SSH, is removed whole.
    */
-  async removeDirection(node: NodeId, direction: EngineWays): Promise<void> {
+  async removeDirection(node: NodeId, direction: EngineWays, ask?: () => void): Promise<void> {
     const { peers } = this.port
     const row = peers.get(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
@@ -2990,9 +2997,13 @@ export class EnginePairing {
     const only = directionOf(row)
     if (only && only !== direction && isServingState(row.state)) return
     const both = row.state === 'connected' && !row.ways && row.grant !== '' && !row.source
-    if (!both) return this.remove(node)
+    if (!both) return this.remove(node, ask)
     const under = this.removals.get(node) ?? this.running.get(node)
-    if (under) await under.catch(() => undefined)
+    if (under) {
+      await under.catch(() => undefined)
+      return this.removeDirection(node, direction, ask)
+    }
+    ask?.()
     const run = (direction === 'in' ? this.endIn(row) : this.endOut(row)).finally(() =>
       this.removals.delete(node)
     )

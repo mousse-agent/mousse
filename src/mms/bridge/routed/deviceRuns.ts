@@ -169,8 +169,8 @@ export interface DeviceRemoval {
   running?: Running
   /** Another computer asks for it: its refusal names no thread. */
   fromComputer?: boolean
-  /** The removal itself. */
-  remove: () => Promise<unknown>
+  /** The removal itself. It calls `ask` right before the device is served nothing more: a turn may have begun since. */
+  remove: (ask: () => void) => Promise<unknown>
 }
 
 /**
@@ -182,11 +182,14 @@ export async function removeDevice(
   { node, running, fromComputer, remove }: DeviceRemoval
 ): Promise<void> {
   const nodes = pairingsOf(services, node)
-  if (running) requireAnswer(services, runsOfDevice(services, nodes), running, !fromComputer)
+  const ask = (): void => {
+    if (running) requireAnswer(services, runsOfDevice(services, nodes), running, !fromComputer)
+  }
+  ask()
   const { netEngine } = services
   const engine = netEngine.isEngine(node)
   try {
-    await remove()
+    await remove(ask)
   } catch (error) {
     if (!engine || pairingsOf(services, node).some((each) => netEngine.serving(each))) throw error
     await cleanUp()

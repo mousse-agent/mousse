@@ -342,7 +342,7 @@ export interface NetEngineDevice {
   name: string
   /** Its own name, when a nickname given on this computer shows in `name` instead. */
   realName?: string
-  /** The start of the other computer's endpoint id, to tell two computers of one name apart. */
+  /** Its ID (`NetEngineStatus.me.device` there), to tell two computers of one name apart. */
   shortId: string
   state: NetEngineDeviceState
   /** Whether a connection to it is up and ready for calls. */

@@ -1694,6 +1694,7 @@ export class NetEngineService implements EngineDirectoryPort {
       exclusive: (endpoint, work) => (this.sshHost ? this.sshHost.locked(endpoint, work) : work()),
       settled: async (endpoint) => this.started?.pairing.settled(endpoint),
       unblock: (node) => this.unblock(node),
+      isBlocked: (node) => !!this.started?.rt.policy.isBlocked(node),
       joined: (row) => {
         this.started?.pairing.unpark(row.localId)
         if (!this.started?.sessions.online(row.localId))
@@ -2041,7 +2042,7 @@ export class NetEngineService implements EngineDirectoryPort {
    * finds. Every owner kind of §1.3 but `ssh` (Add over SSH sets that up): `host:port` or `tcp://` (LAN, tailnet,
    * internet or a name), a tunnel's `https://` or `wss://` URL, or a tunnel client's loopback `ws://`. The owner's
    * entry is its approval. A 1.0 helper takes private-range addresses only (1a §5.3). `replaces`: one of its addresses
-   * that this takes the place of; it goes once the new one is there.
+   * that this takes the place of.
    */
   async addAddress(node: NodeId, address: string, replaces?: string): Promise<void> {
     const started = this.require()
@@ -2062,7 +2063,8 @@ export class NetEngineService implements EngineDirectoryPort {
       const now = started.peers.serving(node)
       if (!now) throw new NetError('bad_request', 'Unknown device.')
       this.deviceWays.refuseOff(now, route)
-      await this.setAddresses(now, storedRoutes([...(now.addresses ?? []).filter((known) => storedRoute(known) !== route), route]))
+      const gone = [route, ...(replaces ? [storedRoute(replaces)] : [])]
+      await this.setAddresses(now, storedRoutes([...(now.addresses ?? []).filter((known) => !gone.includes(storedRoute(known))), route]))
       started.peers.update(node, { typed: [...(now.typed ?? []).filter((known) => known !== route), route] })
       if (replaces && storedRoute(replaces) !== route) await this.removeRouteNow(node, replaces)
     })
@@ -2369,10 +2371,11 @@ export class NetEngineService implements EngineDirectoryPort {
 
   /**
    * Remove: this computer and the device use each other no more, whichever way it was added. One paired before this
-   * networking is revoked there.
+   * networking is revoked there. `ask` is called right before the device is served nothing more, and can refuse.
    */
-  async removeDevice(node: NodeId): Promise<void> {
-    if (this.isEngine(node)) return this.require().pairing.remove(node)
+  async removeDevice(node: NodeId, ask?: () => void): Promise<void> {
+    if (this.isEngine(node)) return this.require().pairing.remove(node, ask)
+    ask?.()
     await this.options.net.request('bridge.revoke', { node })
   }
 
@@ -2502,7 +2505,8 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(shared.has(node) ? { routePolicy: policyView(started.rt.policy.saved(node)) } : {}),
           name: nickname ?? row.name,
           ...(nickname && nickname !== row.name ? { realName: row.name } : {}),
-          shortId: row.endpoint.slice(0, 8),
+          // None before it is known which computer it is (an add over SSH under way).
+          shortId: /^[0-9a-f]+$/i.test(row.endpoint) ? shortDeviceId(row.endpoint) : '',
           ...(row.state === 'key_replaced' ? { keyReplaced: true } : {}),
           ...(started.pairing.accepted(node) && !row.ssh?.removed ? {} : { notAccepted: true }),
           ...(direction ? { direction } : {}),

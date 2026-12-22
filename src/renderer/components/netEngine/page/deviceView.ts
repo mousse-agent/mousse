@@ -1,5 +1,5 @@
 import { inSide, linkState, outSide, type DeviceLink, type InSide, type LinkState, type OutSide } from '../../../../shared/netEngine/deviceState'
-import type { NetEngineDevice, NetEngineStatus } from '../../../../shared/netEngine/local'
+import { groupedId, type NetEngineDevice, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import type { BridgeNodePolicy } from '../../../../shared/net/local'
 import { connectedHere, connectStep, isIncompatible, lastSeenLabel, routeDetails, versionTag, type Device } from '../../../lib/netDevices'
 import { pairFix, pairLine, STALE_MS, type PairFix, type PairLine, type Tone } from './pairState'
@@ -82,7 +82,7 @@ export function engineView(
     phone,
     ...(platform ? { platform } : {}),
     ...version,
-    shortId: device.shortId,
+    ...(device.shortId ? { shortId: groupedId(device.shortId) } : {}),
     fromAccount: !!device.fromAccount || !!device.automaticComputer,
     inside: inSide(device, !!policy?.blocked),
     ...(policy ? { policy } : {}),

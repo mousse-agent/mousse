@@ -163,8 +163,8 @@ export function AddDevice({
             ) : invite.is === 'link' ? (
               <>
                 <QrCode text={invite.uri} size={140} />
-                {!phone && status.me && (
-                  <p className="dp-muted" title="A computer you paste the link on shows this ID too, to check it is really this one.">
+                {status.me && (
+                  <p className="dp-muted" title="Where you paste the link you see this ID too, to check it is really this computer.">
                     ID <code>{groupedId(status.me.device)}</code>
                   </p>
                 )}
@@ -285,8 +285,8 @@ export function AddDevice({
             <Steps
               list={
                 code
-                  ? ['Open Mousse on it', 'Tap Add a computer', 'Type in what you see here']
-                  : ['Open Mousse on it', 'Tap Add a computer', 'Point it at the code']
+                  ? ['On it, open Pair a computer in Mousse', 'Tap Pair with IP', 'Type in what you see here']
+                  : ['On it, open Pair a computer in Mousse', 'Tap Scan QR code', 'Point it at the code']
               }
             />
           ) : there.step === 'ssh' ? (

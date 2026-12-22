@@ -1139,8 +1139,14 @@ export class DeviceRegistry {
     this.db.transaction(() => {
       const proven = this.computerColumn(into) ?? others.map((node) => this.computerColumn(node)).find(Boolean)
       for (const other of others) {
-        for (const table of ['remote_thread_order', 'remote_thread_opened', 'remote_lists_cache'])
+        // Of the lists kept for both, the ones it sent last.
+        this.db.database
+          .prepare('DELETE FROM remote_lists_cache WHERE node=? AND saved_at<(SELECT saved_at FROM remote_lists_cache WHERE node=?)')
+          .run(into, other)
+        for (const table of ['remote_thread_order', 'remote_thread_opened', 'remote_lists_cache']) {
           this.db.database.prepare(`UPDATE OR IGNORE ${table} SET node=? WHERE node=?`).run(into, other)
+          this.db.database.prepare(`DELETE FROM ${table} WHERE node=?`).run(other)
+        }
         this.prune(other)
       }
       if (proven) this.db.database.prepare('UPDATE net_engine_peers SET computer=? WHERE local_id=?').run(proven, into)

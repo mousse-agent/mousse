@@ -192,6 +192,22 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
     await byHand(second)
   }, 60_000)
 
+  it('is gone once it is removed, also while it is just being let in by hand again', async () => {
+    const { owner, node, allow } = await signedIn('between')
+    const grant = await allow()
+    const release = owner.fake!.hold('grant.add')
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    fabric.network.revoke(owner.endpoint, grant)
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(owner.fake!.held('grant.add')).toBe(1))
+    const removed = owner.dispatch('netEngine.remove', { node }, true)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    release()
+    await removed
+    expect(devices(owner)).toEqual([])
+    expect(fabric.network.grantsAt(owner.endpoint)).toEqual([])
+  }, 60_000)
+
   it('is gone with the account after a Remove', async () => {
     const { owner, node, members, allow } = await signedIn('remove')
     const grant = await allow()

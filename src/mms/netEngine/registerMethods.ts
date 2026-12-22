@@ -250,7 +250,7 @@ export function registerNetEngineMethods(
   registry: DomainHandlerRegistry,
   forProfile: (id: string) => NetEngineService | Promise<NetEngineService>,
   /** Carries out a removal the way the person answered about the threads the device runs here (`removeDevice`). */
-  removal: (id: string, removal: DeviceRemoval) => Promise<void> = (_id, { remove }) => remove().then(() => undefined)
+  removal: (id: string, removal: DeviceRemoval) => Promise<void> = (_id, { remove }) => remove(() => undefined).then(() => undefined)
 ): void {
   for (const method of NET_ENGINE_LOCAL_METHODS)
     registry.register({
@@ -351,14 +351,14 @@ export function registerNetEngineMethods(
                 await removal(binding!.profileId, {
                   node: p.node,
                   running: p.running,
-                  remove: async () => {
+                  remove: async (ask) => {
                     // "Also from": taken off the owner's other computers first, while its id is still known here.
                     if (p.hosts) {
                       const { identity, name } = engine.device(p.node)
                       await engine.plus.removeEverywhere(identity, name, p.hosts)
                     }
-                    if (p.direction === 'in') await engine.pairing().removeDirection(p.node, 'in')
-                    else await engine.removeDevice(p.node)
+                    if (p.direction === 'in') await engine.pairing().removeDirection(p.node, 'in', ask)
+                    else await engine.removeDevice(p.node, ask)
                   }
                 })
               return engine.status()

@@ -322,7 +322,7 @@ export function devicesHostPorts(
     setPolicy: (device, change, check, running) => setDevicePolicy(services, { node: device, change, running, fromComputer: { check } }),
     remove: async (device, running) => {
       try {
-        await removeDevice(services, { node: device, running, fromComputer: true, remove: () => services.netEngine.removeDevice(device) })
+        await removeDevice(services, { node: device, running, fromComputer: true, remove: (ask) => services.netEngine.removeDevice(device, ask) })
         return { finished: true }
       } catch (error) {
         // Started, then stopped (the helper is away): the row stays `removing` and Remove again finishes it.

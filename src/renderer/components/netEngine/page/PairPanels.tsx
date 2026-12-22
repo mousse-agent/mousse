@@ -361,7 +361,7 @@ export function DetailsPanel({
           )}
         </PanelRow>
         {view.shortId && (
-          <PanelRow title="ID" text={`${view.shortId}. Both sides show the same one.`}>
+          <PanelRow title="ID" text={view.phone ? view.shortId : `${view.shortId}. Add a device on it shows the same one.`}>
             <button type="button" className="settings-btn" onClick={() => void navigator.clipboard.writeText(view.shortId!)}>
               Copy
             </button>

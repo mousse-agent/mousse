@@ -334,6 +334,14 @@ describe('one way to a device', () => {
     // The same one again is no change.
     await change(next, next)
     expect(device(a, bOnA)?.addresses).toEqual([next])
+    // Also with as many addresses as a device takes.
+    const more = Array.from({ length: 7 }, (_, i) => `tcp://93.184.216.${40 + i}:47100`)
+    for (const address of more) await add(a, bOnA, address)
+    const last = 'tcp://93.184.216.60:47100'
+    await expect(add(a, bOnA, last)).rejects.toMatchObject({ details: { reason: 'too_many' } })
+    await change(last, next)
+    expect(device(a, bOnA)?.addresses).toEqual([...more, last])
+    expect(routes(a, b).owner).toEqual([...more, last])
   }, 60_000)
 
   it('takes no address of a way that is being turned off', async () => {
