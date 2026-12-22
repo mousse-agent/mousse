@@ -44,6 +44,7 @@ import { Lanes } from './lanes'
 import type { RemoteBotFile, RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteAppletIds, RemoteAppletOpened, RemoteBotApplets } from './remoteBotApplets'
 import { isId, type BlobId, type NodeId } from '../../../shared/net'
+import { NET_ERRORS } from '../../../shared/net/errors'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -749,6 +750,9 @@ export class BotRouter implements BotRouterPort {
       // A device choice refused there before it ran: the window's own wrong params, said in its words.
       if (typeof reason === 'string' && Object.hasOwn(BOT_DEVICES_REFUSALS, reason))
         throw new DomainRpcError('invalid_params', BOT_DEVICES_REFUSALS[reason as BotDevicesRefusal], (error as { details?: unknown }).details)
+      // A kind of choice that computer does not know (a Mousse from before All my devices) is refused with no word of why.
+      if ((method === 'bots.devices.set' || method === 'bots.create') && owner.access !== undefined && (error as Error).message === NET_ERRORS.bad_request.message)
+        throw new DomainRpcError('invalid_params', `${computer.name} doesn't know this choice of devices. Update Mousse there, or pick the devices one by one.`, (error as { details?: unknown }).details)
       // A custom slot or a schedule refused there before it ran: said in the words its computer uses, from these params.
       if (BOT_SETUP_REFUSAL_METHODS.includes(method) && isBotSetupRefusal(reason))
         throw new DomainRpcError('invalid_params', BOT_SETUP_REFUSALS[reason](params), (error as { details?: unknown }).details)

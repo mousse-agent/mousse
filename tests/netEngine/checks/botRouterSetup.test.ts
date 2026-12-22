@@ -381,6 +381,12 @@ describe('setting up a bot of another computer from a window', () => {
       expect(no.code, what).toBe('invalid_params')
       expect(no.message, what).toContain(says)
     }
+    // A kind of choice that computer does not know, as an older Mousse refuses "All my devices": a sentence, no code.
+    const access = { mode: 'later_kind' }
+    for (const call of [
+      () => viewer.dispatch('bots.create', { node: ownerOnViewer, look: LOOK, description: 'Not made', clientRequestId: 'setup-later', access }),
+      () => viewer.dispatch('bots.devices.set', { botId: q, access })
+    ]) expect((await refused(call())).message).toMatch(/^.+ doesn't know this choice of devices\. Update Mousse there, or pick the devices one by one\.$/)
     expect(service().list().bots).toHaveLength(before.bots)
     expect(owner.mms.botDeviceAccess.get(keeper).access).toEqual(before.access)
   }, 60_000)
