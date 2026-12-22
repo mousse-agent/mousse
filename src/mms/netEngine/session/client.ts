@@ -1,4 +1,5 @@
 import { ROUTED_PAGES_CALLER_BYTES } from '../../../shared/bridge/routed'
+import type { LiveSubject } from '../../../shared/bridge/live'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
 import { NetError } from '../../../shared/net/errors'
 import { busyError, logBusy } from '../../../shared/net/busy'
@@ -45,6 +46,7 @@ import {
   type EngineConnection,
   type EngineLabel
 } from './transport'
+import { ClientView, type ViewHandlers } from './view'
 
 /** The part of a session that RoutedClient and the Hub use; the peer directory hands one out per node. */
 export type BridgeClient = Pick<
@@ -62,6 +64,8 @@ export type BridgeClient = Pick<
 > & {
   /** The bulk write of a value sent with a message; only an engine session has it (`EngineClient.putStaged`). */
   putStaged?(stage: string, offset: number, bytes: Uint8Array | StagedBytes, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
+  /** Follows a live view of that computer (`EngineClient.view`); only an engine session has it. */
+  view?(subject: LiveSubject, handlers: ViewHandlers): { close(): void }
   /** A paged routed reply read whole on the bulk lane; only an engine session has it (`EngineClient.getHeldReply`). */
   getHeldReply?(
     id: string,
@@ -123,7 +127,7 @@ const recordsOf = (message: EngineMessage): StoredRecord[] => {
 export class EngineClient implements BridgeClient {
   private readonly closedListeners = new Set<(error?: Error) => void>()
   private readonly ephemeralListeners = new Set<(message: EphemeralMessage) => void>()
-  private readonly subscriptions = new Set<LiveSubscription>()
+  private readonly subscriptions = new Set<LiveSubscription | ClientView>()
   /**
    * Exchanges still waiting for their answer, by the connection they were sent on (each one's way to fail, given the
    * helper's word for why the connection closed).
@@ -551,6 +555,24 @@ export class EngineClient implements BridgeClient {
     return received
   }
 
+  /** Follows `subject` on the other computer until closed, across path switches (`docs/plans/live-views.md`). */
+  view(subject: LiveSubject, handlers: ViewHandlers): { close(): void } {
+    if (this.state() !== 'open') throw new NetError('peer_offline')
+    const offClosed = this.onClosed(() => view.fail(new NetError('peer_offline')))
+    const view: ClientView = new ClientView(subject, handlers, () => {
+      offClosed()
+      this.subscriptions.delete(view)
+    })
+    this.subscriptions.add(view)
+    try {
+      view.start(this.connection)
+    } catch (error) {
+      view.close()
+      throw error
+    }
+    return { close: () => view.close() }
+  }
+
   subscribe(stream: StreamId, handlers: SubscriptionHandlers): { close(): void } {
     if (this.state() !== 'open') throw new NetError('peer_offline')
     const subscription = new LiveSubscription(this, stream, handlers, () =>
@@ -572,7 +594,7 @@ export class EngineClient implements BridgeClient {
     if (this.state() !== 'open' || !next.isOpen()) throw new NetError('peer_offline')
     const old = this.current
     const prepared: Prepared[] = []
-    const moving = new Set<LiveSubscription>()
+    const moving = new Set<LiveSubscription | ClientView>()
     // Once one prepare failed, the others still under way end their streams on `next` as soon as they are ready:
     // nothing moves, and none may stay open there holding a place.
     let failed = false

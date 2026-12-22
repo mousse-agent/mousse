@@ -1,3 +1,4 @@
+import { isBotLiveKind, readPosition, readSubject, type LivePosition, type LiveSubject } from '../../../shared/bridge/live'
 import { NetError } from '../../../shared/net/errors'
 import type {
   BlobId,
@@ -66,6 +67,17 @@ export interface EngineHostPort {
   revoked(caller: EngineCaller): AbortSignal
   /** §4.4: throws `forbidden` unless the caller may read `stream` now. Checked for every batch. */
   assertReadable(stream: StreamId, caller: EngineCaller): void
+  /**
+   * Serves a live view (`docs/plans/live-views.md`) on `channel`, or throws. `current` throws once the connection may no
+   * longer speak for the caller. Without this port a `view` is `bad_request`.
+   */
+  view?(
+    caller: EngineCaller,
+    channel: Channel,
+    subject: LiveSubject,
+    after: LivePosition | undefined,
+    current: () => void
+  ): Promise<void>
   /** The latest delta of each reply in progress on a stream, sent right after its `caughtUp`. */
   latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
   canFetchBlob(stream: StreamId, blob: BlobId, caller: EngineCaller): boolean
@@ -425,6 +437,11 @@ export class EngineHost {
           return view(message)
         }
         if (stream.label === 'mousse.sub' || stream.label === 'mousse.botsub') {
+          if (first && message.header.t === 'view') {
+            view = () => refuse(new NetError('bad_request'))
+            void this.serveView(channel, message.header, caller, stream.label).catch((error) => endView(channel, error))
+            return
+          }
           if (first) {
             if (message.header.t !== 'subscribe') throw new NetError('bad_request')
             // A bot stream only on the bot label, and every other stream only on the thread one.
@@ -452,6 +469,21 @@ export class EngineHost {
         else refuse(error, phone)
       }
     }
+  }
+
+  /** A live view, on the label of its kind: a bot's on the bot one, every other on the thread one. */
+  private async serveView(
+    channel: Channel,
+    header: EngineMessage['header'],
+    caller: EngineCaller,
+    label: EngineStream['label']
+  ): Promise<void> {
+    const subject = readSubject(header)
+    if (isBotLiveKind(subject.kind) !== (label === 'mousse.botsub')) throw new NetError('forbidden')
+    if (!this.port.view) throw new NetError('bad_request')
+    await this.port.view(caller, channel, subject, readPosition(header.after), () => {
+      if (this.port.caller(this.connection).grant !== caller.grant) throw new NetError('stale_generation')
+    })
   }
 
   private wireError(label: EngineStream['label'], error: unknown, phone: boolean) {
@@ -1099,6 +1131,16 @@ class HostSubscription {
     } catch {
       this.channel.reset('cancelled')
     }
+  }
+}
+
+/** Says why a view is not served, and ends its stream. */
+function endView(channel: Channel, error: unknown): void {
+  try {
+    if (channel.isOpen()) channel.send({ t: 'end', error: toWireError(error) })
+    channel.end()
+  } catch {
+    channel.reset('internal')
   }
 }
 
