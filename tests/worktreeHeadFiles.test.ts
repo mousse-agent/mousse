@@ -258,15 +258,19 @@ describe('HEAD read from Git\'s files', () => {
   })
 
   it.each([
-    ['invalid core.filemode', (repo: string) => git(repo, 'config', 'core.filemode', 'invalid'), false],
-    ['a valid shared config edit', (repo: string) => git(repo, 'config', 'core.autocrlf', 'true'), true],
-    ['a repack', (repo: string) => git(repo, 'repack', '-ad'), true],
+    // Written by every push and new branch, by fetches and by Git's own upkeep: no checkout's files change.
+    ['a branch with an upstream is added', (repo: string) => { git(repo, 'config', 'branch.other.remote', 'origin'); git(repo, 'config', 'branch.other.merge', 'refs/heads/other') }, 'still recorded'],
+    ['a repack', (repo: string) => git(repo, 'repack', '-ad'), 'still recorded'],
+    ['a branch section Git cannot read', (repo: string) => appendFileSync(join(repo, '.git', 'config'), '[branch "other"]\n\tremote = "origin\n'), 'invalid'],
+    ['a setting written after a branch section', (repo: string) => appendFileSync(join(repo, '.git', 'config'), '[branch "other"]\n\tremote = origin\n[core]\n\tautocrlf = true\n'), 'revalidated'],
+    ['invalid core.filemode', (repo: string) => git(repo, 'config', 'core.filemode', 'invalid'), 'invalid'],
+    ['a valid shared config edit', (repo: string) => git(repo, 'config', 'core.autocrlf', 'true'), 'revalidated'],
     ['a replaced object directory', (repo: string) => {
       const objects = join(repo, '.git', 'objects')
       renameSync(objects, join(repo, '.git', 'original-objects'))
       mkdirSync(objects)
-    }, false]
-  ] as const)('requires Git to revalidate after %s', async (_name, change, valid) => {
+    }, 'invalid']
+  ] as const)('after %s, the recorded checkout is as expected', async (_name, change, outcome) => {
     const repo = repository()
     const worktree = join(repo, '..', 'wt'); git(repo, 'worktree', 'add', '-q', '--detach', worktree)
     const thread = join(repo, '..', 'thread')
@@ -280,10 +284,11 @@ describe('HEAD read from Git\'s files', () => {
     await recordCheckoutIdentity(thread, worktree)
     expect(await hasRecordedCheckout()).toBe(true)
     change(repo)
-    expect(tryGit(worktree, 'rev-parse', '--verify', `${pin}^{commit}`)).toBe(valid ? sha : undefined)
-    expect(await hasRecordedCheckout()).toBe(false)
+    expect(tryGit(worktree, 'rev-parse', '--verify', `${pin}^{commit}`)).toBe(outcome === 'invalid' ? undefined : sha)
+    expect(await hasRecordedCheckout()).toBe(outcome === 'still recorded')
+    expect(await hasLocalWorktreeCommits(join(repo, '.git'), sha)).toBe(_name !== 'a replaced object directory')
     await recordCheckoutIdentity(thread, worktree)
-    expect(await hasRecordedCheckout()).toBe(valid)
+    expect(await hasRecordedCheckout()).toBe(outcome !== 'invalid')
   })
 
   it('names the physical checkout: a worktree removed and added again at the same path is another one', async () => {
