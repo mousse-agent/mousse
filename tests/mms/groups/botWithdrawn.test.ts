@@ -354,6 +354,23 @@ describe('a stop of Mousse', () => {
     expect(mousse.state()).toMatchObject({ pending: [], uncertain: [waits['a reply'].opId] })
   })
 
+  it('is posted once later when the client could not connect, so never saved it', async () => {
+    const mousse = starts('a reply')
+    let refused = 0
+    await mousse.start(({ child, store, bound }, stop) => {
+      const answer = child.asked
+      child.asked = (r) => {
+        if (r.op === 'groups.bots.reply') return void (refused++, child.say({ re: r.id, error: 'unavailable' }))
+        if (r.op === 'groups.bots.mentions' && !store.load(bound).pending[0]?.dispatched) stop()
+        answer(r)
+      }
+    })
+    expect(refused).toBe(1)
+    expect(mousse.state().pending).toMatchObject([{ dispatched: false }])
+    await mousse.start()
+    expect(mousse.times()).toEqual([1])
+  })
+
   it('does not write a reply it cannot note as written, and posts it once later', async () => {
     const { child, groups, bridge, bound, store } = setup('a reply')
     const save = store.save.bind(store)
@@ -374,6 +391,37 @@ describe('a stop of Mousse', () => {
     expect(child.posts()).toHaveLength(1)
     expect(store.load(bound).pending).toEqual([])
     await groups.close()
+  })
+
+  it('is posted once later when its new pass is not given, whatever the reason', async () => {
+    for (const code of ['stale_generation', 'unavailable', 'not_linked']) {
+      const mousse = starts('a reply')
+      await mousse.start((run, stop) => {
+        const answer = run.child.asked
+        run.child.asked = (r) => (r.op === 'groups.bots.reply' ? needsPass(run.child, r.id) : answer(r))
+        run.groups.setPassBroker(() => Promise.reject(Object.assign(new Error('no pass'), { code })))
+        const save = run.store.save.bind(run.store)
+        run.store.save = (binding, state) => (save(binding, state), void (run.post.over && stop()))
+      })
+      expect(mousse.state().pending, code).toMatchObject([{ dispatched: false }])
+      await mousse.start()
+      expect(mousse.times(), code).toEqual([1])
+    }
+  })
+
+  it('is posted once later when Mousse stopped while it asked why the reply was refused', async () => {
+    const mousse = starts('a reply')
+    await mousse.start((run, stop) => {
+      const answer = run.child.asked
+      run.child.asked = (r) => {
+        if (r.op === 'groups.info') return stop()
+        if (r.op === 'groups.bots.reply') return run.child.say({ re: r.id, error: 'access_denied' })
+        answer(r)
+      }
+    })
+    expect(mousse.state().pending).toMatchObject([{ dispatched: false }])
+    await mousse.start()
+    expect(mousse.times()).toEqual([1])
   })
 
   it('does not post again what the client got, though Mousse stopped before its answer', async () => {
