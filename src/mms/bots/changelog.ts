@@ -334,7 +334,7 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 61,
     date: '2026-12-22',
     text: 'When your owner writes while you answer, what you wrote so far has not been sent, and your next reply replaces it: answer everything in one fresh reply.',
-    gone: [/how it joins your answer/i, /as one reply: go on from it/i]
+    gone: [/how it joins your answer/i]
   }
 ]
 
