@@ -679,6 +679,13 @@ export class FakeNetwork {
     for (const side of [conn.a, conn.b]) side.connDown(conn, conn.id[side.identity]!, reason)
   }
 
+  /** Ends every call `caller` has open at `host` while their connection stays up, as an edit of its grant can. */
+  cutCalls(host: string, caller: string): void {
+    for (const conn of this.conns)
+      if (conn.a.identity === caller && conn.b.identity === host)
+        for (const end of [...conn.ends]) end.helper.endGone(end, 'cancelled')
+  }
+
   /** @internal Opens a stream from `from` on `conn`; the other helper reports it to its app. */
   open(from: FakeHelper, conn: Conn, label: string, cls: string): End {
     const to = conn.a === from ? conn.b : conn.a

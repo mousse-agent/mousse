@@ -73,6 +73,8 @@ interface AccessLink {
   sent?: AccessState
   /** How often it said so and was not answered yet (`access.heard`). */
   unheard: number
+  /** The other app answered the exchange with an error: it is not opened again on this connection. */
+  refused?: boolean
 }
 
 /** Whether what is said on `link` still gets there: closing a connection does not end the exchanges on it. */
@@ -91,6 +93,10 @@ interface Prompt {
   id: string
   timer: ReturnType<typeof setTimeout>
 }
+
+/** How soon an exchange that was cut is opened again, and at most how long that is put off. */
+const REOPEN_MS = 100
+const REOPEN_MOST_MS = 30_000
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 
@@ -129,6 +135,8 @@ const only = (header: EngineMessage['header'], keys: readonly string[]): boolean
 export class EngineAccess {
   private readonly clients = new Map<NodeId, AccessLink>()
   private readonly hosts = new Map<NodeId, AccessLink>()
+  /** Exchanges that ended while their connection stays up: when each is opened again, and how many ended unanswered. */
+  private readonly again = new Map<NodeId, { timer?: ReturnType<typeof setTimeout>; unanswered: number }>()
   private readonly asks = new Map<NodeId, Ask>()
   private readonly lastAsk = new Map<NodeId, number>()
   private readonly prompts = new Map<NodeId, Prompt>()
@@ -158,6 +166,8 @@ export class EngineAccess {
     this.stopped = true
     for (const ask of this.asks.values()) clearTimeout(ask.timer)
     for (const prompt of this.prompts.values()) clearTimeout(prompt.timer)
+    for (const { timer } of this.again.values()) clearTimeout(timer)
+    this.again.clear()
     this.asks.clear()
     this.prompts.clear()
     for (const link of [...this.clients.values(), ...this.hosts.values()]) link.channel.end()
@@ -169,14 +179,15 @@ export class EngineAccess {
 
   /**
    * This computer's client of `node` is ready (or moved to a new path): its exchange is opened on that connection
-   * when the other app said `access-ask`. One that ended on the same connection is not opened again there.
+   * when the other app said `access-ask`. One that ends while its connection stays up is opened again (`reopen`):
+   * without it neither computer could say that it ended the pairing.
    */
   ensure(node: NodeId): void {
     if (this.stopped || !this.able() || !this.port.sessions.online(node)) return
     if (this.port.sessions.says(node, ACCESS_FEATURE) !== true) return
     const client = this.port.sessions.client(node)
     const held = this.clients.get(node)
-    if (held && held.connection === client.connection) return
+    if (held && held.connection === client.connection && (held.refused || held.channel.isOpen())) return
     let channel: Channel
     try {
       channel = client.openAccess()
@@ -186,17 +197,34 @@ export class EngineAccess {
     const link: AccessLink = { channel, connection: client.connection, unheard: 0 }
     this.clients.set(node, link)
     channel.onMessage((message) => {
-      if (message.header.t === 'error') return channel.end()
+      if (message.header.t === 'error') {
+        link.refused = true
+        return channel.end()
+      }
+      this.again.delete(node)
       if (message.header.t === 'access.heard') link.unheard -= 1
       // Its row is read again for each message: a removed pairing says nothing more.
       if (this.port.peers.serving(node)) this.receive(node, message.header, channel)
     })
     channel.onEnd(() => {
       channel.end()
-      if (this.clients.get(node) === link) this.port.changed()
+      if (this.clients.get(node) !== link) return
+      if (!link.refused && link.connection.isOpen()) this.reopen(node)
+      this.port.changed()
     })
     this.tell(node, link)
     this.port.changed()
+  }
+
+  /** Opens the exchange with `node` again shortly, later each time the last one ended without a word from it. */
+  private reopen(node: NodeId): void {
+    if (this.stopped) return
+    const held = this.again.get(node)
+    clearTimeout(held?.timer)
+    const unanswered = held ? held.unanswered + 1 : 0
+    const timer = setTimeout(() => this.ensure(node), Math.min(REOPEN_MS * 2 ** unanswered, REOPEN_MOST_MS))
+    timer.unref?.()
+    this.again.set(node, { timer, unanswered })
   }
 
   /** The other computer opened its exchange here (its caller was checked). */

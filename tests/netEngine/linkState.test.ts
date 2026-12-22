@@ -5,6 +5,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { linkState } from '../../src/shared/netEngine/deviceState'
+import type { EngineSessions } from '../../src/mms/netEngine/sessions'
 import { type Fabric, eventually, type Computer } from './checks/harness'
 import { computer, device, fabricOf, sleep, stored } from './linkStateKit'
 
@@ -131,6 +132,23 @@ describe('both sides know how a pairing ended', () => {
     // The caller only uses the owner: with its Remove, nothing on the owner's side would ever fail.
     await caller.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
     await eventually(() => ended(owner, callerOnOwner))
+  }, 60_000)
+
+  it('tells a computer it was removed also after their exchange was cut on a connection that stayed up', async () => {
+    const owner = await computer(fabric, 'cut-owner'),
+      caller = await computer(fabric, 'cut-caller')
+    const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
+    const inUse = () =>
+      (caller.mms.netEngine as unknown as { started: { sessions: EngineSessions } }).started.sessions.client(ownerOnCaller).connection
+    const connection = inUse()
+    // More than once: each cut is recovered from.
+    for (let cut = 0; cut < 2; cut++) {
+      fabric.network.cutCalls(owner.endpoint, caller.endpoint)
+      await sleep(400)
+    }
+    expect(inUse()).toBe(connection)
+    await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+    await eventually(() => ended(caller, ownerOnCaller))
   }, 60_000)
 
   it('removes a device that only uses this computer whole when that one direction is ended, as a phone has', async () => {
