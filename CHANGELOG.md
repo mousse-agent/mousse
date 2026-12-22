@@ -7,11 +7,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Full access no longer stops to ask about a command Claude Code itself finds risky: it runs. You are still asked when one of your own Claude Code rules or hooks says so.
+- A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
 - A save can no longer leave a file half written, and a file that is not UTF-8 text now opens read-only instead of being damaged by an edit.
+- Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
 - A bot's cards and any applet can now show pictures from the web.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
+- Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - Undo now shows which files it will change before it does anything, and its button no longer goes missing after a quick reply.

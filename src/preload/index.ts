@@ -36,10 +36,15 @@ import type {
   ExtensionMediaRequest,
   ExtensionMediaResponse,
   ExtensionMutationResponse,
+  ExtensionPanelCloseRequest,
+  ExtensionPanelCloseResponse,
   ExtensionPanelCommand,
   ExtensionPanelEvent,
+  ExtensionPanelListRequest,
+  ExtensionPanelListResponse,
+  ExtensionPanelOpenRequest,
+  ExtensionPanelOpenResponse,
   ExtensionPanelOwnerKind,
-  ExtensionPanelSessionSnapshot,
   ExtensionRegistryAddRequest,
   ExtensionRegistryRemoveRequest,
   ExtensionRollbackRequest,
@@ -313,9 +318,9 @@ export interface ExtensionsApi {
   /** Native picker for sideloading: a `.mousse-ext` file, or an unpacked folder (developer mode). Null when cancelled. */
   pickLocalPackage(request?: { folder?: boolean }): Promise<string | null>
   panel: {
-    listSessions(request?: { extensionId?: string; scopeKind?: string; scopeId?: string }): Promise<ExtensionPanelSessionSnapshot[]>
-    open(request: { extensionId: string; panelId: string; ownerKind: ExtensionPanelOwnerKind; ownerId: string; payload?: unknown }): Promise<unknown>
-    close(request: { extensionId: string; panelId: string; sessionKey: string }): Promise<unknown>
+    listSessions(request?: ExtensionPanelListRequest): Promise<ExtensionPanelListResponse>
+    open(request: ExtensionPanelOpenRequest): Promise<ExtensionPanelOpenResponse>
+    close(request: ExtensionPanelCloseRequest): Promise<ExtensionPanelCloseResponse>
     /** Leases and mounts a guest; `appearance` is the applet appearance the page already builds. */
     attach(request: { extensionId: string; panelId: string; ownerKind: ExtensionPanelOwnerKind; ownerId: string; visible?: boolean; appearance: unknown }): Promise<ExtensionPanelAttachResult>
     detach(request: { mountId: string }): Promise<void>
@@ -440,7 +445,8 @@ const api = {
     onPanelCommand: callback => listen('extensions:panel-command', callback),
     onPanelEvent: callback => listen('extensions:panel-event', callback),
     onPanelRuntime: callback => listen('extensions:panel-runtime', callback)
-  } satisfies ExtensionsApi,
+    // `satisfies` alone would hand the page every answer as `any`.
+  } satisfies ExtensionsApi as ExtensionsApi,
   orchestrator: {
     /** Compatibility: send to the active thread (stacks on the queue when busy). */
     send: (request: OrchestratorSendInput): Promise<OrchestratorResponse> =>

@@ -113,6 +113,7 @@ import { resolveSubagent, subagentsTitled, type SubagentAddressSources } from '.
 import { reservedAddressTitle } from '../run/addressing'
 import { cancelRequestKey, delegationRequestKey, followUpRequestKey } from '../run/delegation/policy'
 import { CommandRejection, RunStoreError } from '../run/db/RunStoreError'
+import { waitUntil } from '../run/waitUntil'
 import { EffectDeferredError, WorkerStoppedError, type EffectExecutor, type EffectWorker } from '../run/EffectWorker'
 import { steerStrategy, stopStrategy } from '../run/CommandPolicy'
 import { runningListText, runningNote, type RunningRegistry, type RunningScope, type RunningThreadInfo, type RunningViewer } from '../running/RunningRegistry'
@@ -2118,12 +2119,12 @@ export class OrchestratorService extends EventEmitter {
     // Liveness for the run engine's reconciler while the turn is quiet (a slow model, a tool, an
     // approval): the record has no effect of its own, so nothing else beats for it.
     const beat = setInterval(() => {
-      const current = engine.getRun(runId)
-      if (!current || TERMINAL_RUN_STATUSES.has(current.status)) {
-        lost.abort(new DOMException('The agent run ended elsewhere.', 'AbortError'))
-        return
-      }
       try {
+        const current = engine.getRun(runId)
+        if (!current || TERMINAL_RUN_STATUSES.has(current.status)) {
+          lost.abort(new DOMException('The agent run ended elsewhere.', 'AbortError'))
+          return
+        }
         engine.heartbeat(runId)
       } catch (error) {
         console.warn('definition run heartbeat failed', { runId, error: error instanceof Error ? error.message : String(error) })
@@ -12530,33 +12531,26 @@ export class OrchestratorService extends EventEmitter {
    * of a thread that silently never started. Never waits for the model's reply.
    */
   waitForSetup(threadId: string, runId: string, timeoutMs = SETUP_WAIT_MS): Promise<SetupWaitResult> {
-    return new Promise((settle) => {
-      let done = false
-      const finish = (value: SetupWaitResult): void => {
-        if (done) return
-        done = true
-        clearTimeout(timer)
-        clearInterval(poll)
-        this.off('workspace-setup', onSetup)
-        settle(value)
-      }
-      const fromOutcome = (outcome: { ok: boolean; failure?: ThreadSetupFailure }): void => finish(outcome.ok ? { status: 'ready' } : { status: 'failed', ...(outcome.failure ? { failure: outcome.failure } : {}) })
-      const onSetup = (event: { threadId: string; runId?: string; ok: boolean; failure?: ThreadSetupFailure }): void => {
-        if (event.threadId === threadId && event.runId === runId) fromOutcome(event)
-      }
-      const check = (): void => {
+    return waitUntil<SetupWaitResult>({
+      look: () => {
         const outcome = this.setupOutcomes.get(runId)
-        if (outcome) return fromOutcome(outcome)
+        if (outcome) return outcome.ok ? { status: 'ready' } : { status: 'failed', ...(outcome.failure ? { failure: outcome.failure } : {}) }
         const run = this.runEngine.getRun(runId)
-        if (!run || !TERMINAL_RUN_STATUSES.has(run.status)) return
+        if (!run || !TERMINAL_RUN_STATUSES.has(run.status)) return undefined
         const failure = this.threadStore?.getThread(threadId)?.setupFailure
-        if (failure?.runId === runId) return finish({ status: 'failed', failure })
-        finish(run.status === 'completed' ? { status: 'ready' } : { status: 'failed', ...(run.outcome?.error ? { error: run.outcome.error } : {}) })
-      }
-      this.on('workspace-setup', onSetup)
-      const poll = setInterval(check, 500)
-      const timer = setTimeout(() => finish({ status: 'pending' }), timeoutMs)
-      check()
+        if (failure?.runId === runId) return { status: 'failed', failure }
+        return run.status === 'completed' ? { status: 'ready' } : { status: 'failed', ...(run.outcome?.error ? { error: run.outcome.error } : {}) }
+      },
+      last: () => ({ status: 'pending' }),
+      subscribe: (again) => {
+        const onSetup = (event: { threadId: string; runId?: string }): void => {
+          if (event.threadId === threadId && event.runId === runId) again()
+        }
+        this.on('workspace-setup', onSetup)
+        return () => this.off('workspace-setup', onSetup)
+      },
+      pollMs: 500,
+      timeoutMs
     })
   }
 
