@@ -5,7 +5,7 @@
  * update's one-time snapshot narrows or widens nothing.
  */
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,8 +32,18 @@ import { BOT_METHODS } from '../../../../src/shared/bots/personal/methodTable'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
 import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
 
-/** The disk under the store: while `full`, no new file can be written, as on a full disk. */
-const disk = vi.hoisted(() => ({ full: false }))
+/** The disk under the store: while `full`, no new file can be written, as on a full disk; `plain`, it has no second names. */
+const disk = vi.hoisted(() => ({ full: false, plain: false }))
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>()
+  return {
+    ...real,
+    linkSync: (...args: Parameters<typeof real.linkSync>) => {
+      if (disk.plain) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
+      return real.linkSync(...args)
+    }
+  }
+})
 vi.mock('../../../../src/mms/data/AtomicFs', async (original) => {
   const real = await original<typeof import('../../../../src/mms/data/AtomicFs')>()
   return {
@@ -601,6 +611,28 @@ describe('what is stored', () => {
     for (const bot of [A, B]) expect(restarted.get(bot).access).toEqual({ mode: 'this_computer' })
     expect(readdirSync(dir).filter((name) => name.includes('.corrupt-'))).toHaveLength(1)
   })
+
+  it.each([['kept beside under a second name', false], ['on a disk without second names, moved', true]])(
+    'a file this account may not even read is in its place until the new one is on the disk: %s', (_name, plain) => {
+      const path = join(dir, BOT_DEVICE_ACCESS_FILE)
+      const names = () => readdirSync(dir).filter((name) => name.startsWith(BOT_DEVICE_ACCESS_FILE)).sort()
+      const old = JSON.stringify({ version: 2, bots: { [B]: { mode: 'chosen', nodes: [PHONE] } } })
+      writeFileSync(path, old)
+      chmodSync(path, 0o000)
+      Object.assign(disk, { full: true, plain })
+      try {
+        expect(() => new BotDeviceAccessStore(dir, () => 42).set(A, { mode: 'chosen', nodes: [LAPTOP] })).toThrow('no space')
+        expect(names()).toEqual([BOT_DEVICE_ACCESS_FILE])
+        disk.full = false
+        new BotDeviceAccessStore(dir, () => 42).set(A, { mode: 'chosen', nodes: [LAPTOP] })
+      } finally {
+        Object.assign(disk, { full: false, plain: false })
+      }
+      expect(names()).toEqual([BOT_DEVICE_ACCESS_FILE, `${BOT_DEVICE_ACCESS_FILE}.corrupt-42`])
+      expect(new BotDeviceAccessStore(dir).get(A).access).toEqual({ mode: 'chosen', nodes: [LAPTOP] })
+      chmodSync(`${path}.corrupt-42`, 0o600)
+      expect(readFileSync(`${path}.corrupt-42`, 'utf8')).toBe(old)
+    })
 
   it('no file, beside one an earlier build put aside before it stopped, is not a profile from before the lists: no bot is shared', () => {
     rmSync(join(dir, BOT_DEVICE_ACCESS_FILE), { force: true })
