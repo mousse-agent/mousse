@@ -110,7 +110,7 @@ export interface ThreadQueue {
   steers: QueuedMessage[]
   /** Messages whose delivery is uncertain: shown in the reply with Resend and Dismiss. */
   uncertain: QueuedMessage[]
-  /** Interrupt & send on the live turn's wait (`TurnState.steerWait`), for the wait revision it was shown for. */
+  /** Send now on the live turn's wait (`TurnState.steerWait`), for the wait revision it was shown for. */
   interrupt: (runId: string, waitRev: number) => Promise<boolean>
   /** A person's answer to a message that may have been delivered: send it again, or dismiss it. */
   resolveUncertain: (itemId: string, action: 'resend' | 'dismiss') => Promise<void>
@@ -445,7 +445,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       if (live()) markBusy(itemId, false)
     }
   }, [threadId, loadQueue, markBusy, changeScope])
-  // Interrupt & send: refused when the wait it was shown for changed since (a newer one shows instead).
+  // Send now: refused when the wait it was shown for changed since (a newer one shows instead).
   const interrupt = useCallback(async (runId: string, waitRev: number): Promise<boolean> => {
     if (!threadId) return false
     try {

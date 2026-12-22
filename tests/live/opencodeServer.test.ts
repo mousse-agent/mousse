@@ -22,13 +22,16 @@
  * command it calls anyway changes nothing, a saved "always" grant for edits in the project neither refuses nor widens
  * it, a read runs, a Mousse tool that only reads runs and one that writes is refused before it reaches the server,
  * nobody is asked; a plugin of the user's refuses it before its prompt.
+ *
+ * Checked on OpenCode 2.6.6, a person's steer: while the model still writes its commands none of them runs and the model
+ * has the steer at once; while they run they all end first (OpenCode starts them together, once the message is whole).
  */
 import { createServer, type Server } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { PermissionPrompter } from '../../src/mms/harness/acp/permissions'
 import type { DriverRuntime } from '../../src/mms/harness/driver'
 import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
@@ -45,12 +48,14 @@ import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { RunCounters } from '../../src/mms/harness/budget'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
+import type { TurnDeliveryPort } from '../../src/mms/harness/adapter'
+import { fakeDelivery } from '../support/deliveryControl'
 
 const live = process.env.MOUSSE_LIVE_OPENCODE === '1'
 const TIMEOUT = 180_000
 
 /** What the stub model answers to a request that offers tools: one tool call, or text. */
-type Step = { tool: string; args: Record<string, unknown> } | { text: string } | { status: number }
+type Step = { tool: string; args: Record<string, unknown> } | { text: string } | { status: number } | { commands: string[]; everyMs: number }
 interface StubRequest { tools: string[]; body: Record<string, unknown> }
 
 let stub: Server
@@ -77,6 +82,25 @@ function startStub(): Promise<void> {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const send = (value: unknown) => res.write(`data: ${JSON.stringify(value)}\n\n`)
       const base = { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'stub-model' }
+      if ('commands' in step) {
+        // A message of several commands, written slowly.
+        send({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: 'On it. ' } }] })
+        const shell = tools.find((tool) => /^(shell|bash)$/.test(tool))
+        let n = 0
+        const timer = setInterval(() => {
+          if (res.destroyed) return clearInterval(timer)
+          const command = step.commands[n]
+          if (command !== undefined) {
+            send({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: n, id: `call_${requests.length}_${n}`, type: 'function', function: { name: shell, arguments: JSON.stringify({ command, description: 'Work' }) } }] } }] })
+            n += 1
+            return
+          }
+          clearInterval(timer)
+          send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })
+          res.end('data: [DONE]\n\n')
+        }, step.everyMs)
+        return
+      }
       if ('tool' in step) {
         send({ ...base, choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: `call_${requests.length}`, type: 'function', function: { name: step.tool, arguments: JSON.stringify(step.args) } }] } }] })
         send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })
@@ -151,7 +175,7 @@ function setup(extra: Record<string, unknown> = {}) {
   return { root, project: join(root, 'project'), runtime, env, opencodeEnv }
 }
 
-async function turn(runtime: DriverRuntime, project: string, mode: PermissionMode, permission?: PermissionPrompter) {
+async function turn(runtime: DriverRuntime, project: string, mode: PermissionMode, permission?: PermissionPrompter, delivery: TurnDeliveryPort = noDelivery()) {
   return runtime.adapter.startTurn(
     {
       runId: 'r', attemptId: 'a', threadId: `t-${Math.random()}`, instanceId: 'opencode:opencode', llmProvider: '',
@@ -159,7 +183,7 @@ async function turn(runtime: DriverRuntime, project: string, mode: PermissionMod
       prompt: 'write the marker', messages: [], cwd: project, nativeHistory: '', signal: new AbortController().signal
     } as never,
     { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
-    { delivery: noDelivery(), heartbeat: () => {} } as never,
+    { delivery, heartbeat: () => {} } as never,
     {
       tools: {},
       ...(permission ? { bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission } } : {}),
@@ -440,6 +464,29 @@ describe.skipIf(!live)('OpenCode on its server API (real opencode serve)', () =>
     } finally {
       mcp.close()
     }
+  }, TIMEOUT)
+
+  it.each([
+    ['while the model writes its commands: none runs, and the model has it at once', 700, 0],
+    ['while the commands run: they end first', 1_900, 3]
+  ] as const)('a person’s steer %s', async (_name, after, ran) => {
+    const { project, runtime } = setup()
+    script = [{ commands: [1, 2, 3].map((n) => `sleep 2 && echo done > ran-${n}.txt`), everyMs: 400 }, { text: 'Using pnpm.' }]
+    const before = requests.length
+    const delivery = fakeDelivery()
+    const running = turn(runtime, project, 'full', undefined, delivery.port)
+    running.catch(() => undefined)
+    await vi.waitFor(() => expect(requests.slice(before).some((request) => request.tools.length)).toBe(true), { timeout: 60_000 })
+    await new Promise((resolve) => setTimeout(resolve, after))
+    const steeredAt = Date.now()
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await expect(running).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    console.info(`steer after ${after} ms: turn over ${Date.now() - steeredAt} ms later, reports ${JSON.stringify(delivery.reports)}`)
+    // Past the time a command that had started would need.
+    await new Promise((resolve) => setTimeout(resolve, 2_500))
+    expect(readdirSync(project).filter((name) => name.startsWith('ran-'))).toHaveLength(ran)
+    expect(delivery.reports.at(-1)).toEqual(['consumed', token])
+    expect(JSON.stringify(requests.filter((request) => request.tools.length).at(-1)!.body.messages)).toContain('use pnpm')
   }, TIMEOUT)
 
   it('a plugin of the user’s refuses a read-only subagent’s turn before its prompt, in Full access too', async () => {

@@ -9,7 +9,7 @@
  * - owned by the provider when a Stop comes: C is uncertain, listed with the queue, never sent again on its own; Resend
  *   runs it once, Dismiss drops it;
  * - while a command runs on a provider that takes steers only at its turn's end: the turn state says C waits for the
- *   command, Interrupt & send with a stale revision changes nothing, and the current revision offers C as `interrupt`;
+ *   command, Send now with a stale revision changes nothing, and the current revision offers C as `interrupt`;
  * - interrupt when cheap: while the model only thinks, or only a file read runs, C goes in at once with no click (as the
  *   provider's own mid-turn take where it has one, else as `interrupt`); while a command runs it waits for that command
  *   only, and goes in as it ends;
@@ -352,7 +352,7 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     expect(w.d.engine.queue.ownership(c.id)).toBeUndefined()
   })
 
-  it("Interrupt & send during a command on a provider that takes steers at its turn's end: a stale revision changes nothing, the current one goes in", async () => {
+  it("Send now during a command on a provider that takes steers at its turn's end: a stale revision changes nothing, the current one goes in", async () => {
     const w = world({ ...CLAUDE_SUBSCRIPTION_CAPABILITIES, humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary' })
     w.adapter.runs = { callId: 'cmd-1', title: 'Bash', command: 'npm test' }
     const { first, c } = await w.queuedBehindTurn()

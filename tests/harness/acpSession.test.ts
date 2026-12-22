@@ -205,7 +205,7 @@ describe('ACP sessions', () => {
     expect(agent.calls.map((call) => call.method)).toEqual(['session/prompt'])
   })
 
-  it('Interrupt & send cancels the prompt and restarts it with the batch, read once', async () => {
+  it('Send now cancels the prompt and restarts it with the batch, read once', async () => {
     const agent = scriptedAgent({
       prompt: async (text, ctx) => {
         if (text === 'long task') {
@@ -255,7 +255,7 @@ describe('ACP sessions', () => {
     expect(original).toEqual([{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }])
   })
 
-  it('ends an agent that ignores the cancel Interrupt & send sends, and fails the turn without replaying it', async () => {
+  it('ends an agent that ignores the cancel Send now sends, and fails the turn without replaying it', async () => {
     const agent = scriptedAgent({ prompt: async (_text, ctx) => { await ctx.notify('working'); return new Promise<string>(() => {}) } })
     const { sessions, saved } = core(agent.connect, { cancelDeadlineMs: 50 })
     const delivery = fakeDelivery()
@@ -514,7 +514,7 @@ describe('ACP sessions', () => {
     })
   })
 
-  describe("a generic agent's delivery: a steer waits for the prompt's end; Interrupt & send cancels it", () => {
+  describe("a generic agent's delivery: a steer waits for the prompt's end; Send now cancels it", () => {
     const STEER = 'Use pnpm, not npm'
     const gate = () => {
       let open!: () => void
@@ -537,7 +537,7 @@ describe('ACP sessions', () => {
       return { control, result, prompts, questions }
     }
 
-    // A person's steer waits for the running tool only, then cancels the prompt (Interrupt & send's path, no click); an
+    // A person's steer waits for the running tool only, then cancels the prompt (Send now's path, no click); an
     // agent's note waits for the prompt's end, and nothing is cancelled for it.
     it.each([["a person's", true], ["an agent's", false]] as const)("%s steer during a tool goes in as the next prompt once the tool (person) or the prompt (agent) ends", async (_name, person) => {
       const toolStarted = gate()
@@ -569,7 +569,7 @@ describe('ACP sessions', () => {
       expect(turn.control.read).toEqual([STEER])
     })
 
-    it("Interrupt & send while a tool runs cancels the prompt at once; the next prompt carries the steer, read once", async () => {
+    it("Send now while a tool runs cancels the prompt at once; the next prompt carries the steer, read once", async () => {
       const toolStarted = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
@@ -595,7 +595,7 @@ describe('ACP sessions', () => {
       expect(turn.control.log.map(([event]) => event)).toEqual(['offer:interrupt', 'providerOwned', 'consumed'])
     })
 
-    it("while the agent's call waits for the person's answer, nothing goes in and Interrupt & send is refused", async () => {
+    it("while the agent's call waits for the person's answer, nothing goes in and Send now is refused", async () => {
       const asked = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
@@ -618,7 +618,7 @@ describe('ACP sessions', () => {
       const [pending] = turn.questions.listPendingForThread('t')
       turn.questions.settle(pending!.requestId, { q: 'npm' }, { kind: 'user', via: 'gui' })
       await answer
-      // Answered: the wait is the prompt's end again, which Interrupt & send may cut.
+      // Answered: the wait is the prompt's end again, which Send now may cut.
       await vi.waitFor(() => expect(turn.control.wait()?.reason.interruptible).toBe(true))
       expect(turn.control.interrupt()).toEqual({ ok: true })
       await turn.result
@@ -976,6 +976,63 @@ describe('ACP sessions', () => {
       expect(bgStates).toEqual([])
     })
 
+    // Hand-authored, after what agy 1.6.1 sends for a call it cancels because a parallel one was refused: one `tool_call`
+    // that already says `failed`, and no update after it.
+    it.each([
+      { call: 'a command it never ran', update: { name: 'run_command', status: 'failed', rawInput: { CommandLine: 'rg --files docs/' } }, row: { kind: 'command', status: 'failed' } },
+      { call: 'a command that is done', update: { name: 'run_command', status: 'completed', rawInput: { CommandLine: 'pwd' } }, row: { kind: 'command', status: 'done' } },
+      { call: 'another tool it never ran', update: { name: 'call_mcp_tool', status: 'failed', rawInput: { ToolName: 'thread_read' } }, row: { kind: 'generic', status: 'failed' } }
+    ])('ends the row of a call the agent reports as already over, and holds no background work: $call', async ({ update, row }) => {
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'over-1', title: 'The call', ...update })
+          await ctx.notify('Final reply.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const bgStates: Array<[string, boolean]> = []
+      sessions.setLiveHost({ backgroundWork: (threadId, active) => bgStates.push([threadId, active]) })
+      const transcript = transcriptSink()
+      const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: GENERIC_ACP_CAPS })
+      await adapter.startTurn(
+        { threadId: 't-over', cwd: process.cwd(), instanceId: 'antigravity', model: 'default', mode: 'agent', permissionMode: 'full', prompt: 'go', messages: [], signal: new AbortController().signal } as unknown as TurnInput,
+        transcript.sink,
+        { heartbeat: vi.fn(), delivery: noDelivery() } as never,
+        { context: { prepareNativeContext: () => undefined, headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost
+      )
+      const activity = transcript.messages.find((message) => message.activity?.callId === 'over-1')?.activity
+      expect(activity).toMatchObject(row)
+      expect(activity?.summary).not.toBe(BACKGROUND_SUMMARY)
+      expect(bgStates).toEqual([])
+    })
+
+    it('ends a reactive turn whose last call came already over, while a command of it still runs in the background', async () => {
+      let notify: ((update: Record<string, unknown>) => Promise<void>) | undefined
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          notify = ctx.update
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-1', name: 'run_command', title: 'Build', status: 'in_progress', rawInput: { CommandLine: 'npm run build' } })
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true, continuationSettleMs: 30 })
+      const continuations: ContinuationInfo[] = []
+      sessions.setLiveHost({ backgroundWork: () => {}, continuationStarted: (_threadId, info) => continuations.push(info) })
+      const turn = { threadId: 't-wake', cwd: process.cwd(), model: 'default', permissionMode: 'full' as const, onText: vi.fn() }
+      await sessions.chat({ ...turn, prompt: 'build' })
+      sessions.commitConversation('t-wake', 'h-1')
+
+      await notify!({ sessionUpdate: 'tool_call', toolCallId: 'cmd-2', name: 'run_command', title: 'Watch', status: 'in_progress', rawInput: { CommandLine: 'npm run watch' } })
+      await notify!({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Watching the files.' } })
+      await notify!({ sessionUpdate: 'tool_call', toolCallId: 'over-1', name: 'call_mcp_tool', title: 'thread_read', status: 'failed' })
+      await notify!({ sessionUpdate: 'usage_update', size: 100000, used: 900 })
+      await vi.waitFor(() => expect(continuations).toHaveLength(1))
+      let reply: string | undefined
+      void sessions.chat({ ...turn, prompt: 'A background task finished.', continuation: true, continuationId: continuations[0]!.id }).then((text) => { reply = text }, () => {})
+      await vi.waitFor(() => expect(reply).toBe('Watching the files.'))
+    })
+
     it('tracks a slow invoke_subagent as background work until reactive wakeup settles it, while a fast in-turn invoke_subagent does not hold backgroundWork', async () => {
       let agentClient: { notify: (method: string, params: unknown) => Promise<void> } | undefined
       const agent = inProcessAgent((app: AgentApp) => {
@@ -1283,7 +1340,7 @@ describe('ACP rows keep the agent\'s words', () => {
     ])
   })
 
-  // Nothing runs, so the steer cuts the prompt by Interrupt & send's path with no click; the next prompt carries the
+  // Nothing runs, so the steer cuts the prompt by Send now's path with no click; the next prompt carries the
   // steer, and Mousse puts a blank line into the reply's text between the two prompts' words.
   it.each([
     ['while the reply row is still open', false],

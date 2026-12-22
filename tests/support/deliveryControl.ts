@@ -23,7 +23,7 @@ export interface DeliveryControl {
   wrap<S extends TurnSink>(sink: S): S
   /** A queued steer arrives: a person's, or an agent's note (`person: false`). */
   steer(text: string, options?: { person?: boolean; images?: ChatImageAttachment[] }): QueuedMessage
-  /** Interrupt & send on the wait shown now. */
+  /** Send now on the wait shown now. */
   interrupt(): { ok: boolean; reason?: string }
   /** What waits now, and why. */
   wait(): SteerWaitState | undefined
@@ -199,7 +199,7 @@ export function deliveryControl(
 
 /**
  * A bare delivery port for session-level tests: the test offers batches to whatever the session registered (as
- * Interrupt & send by default) and reads back what was reported for each token.
+ * Send now by default) and reads back what was reported for each token.
  */
 export function fakeDelivery() {
   let handler: { offer: (batch: import('../../src/mms/harness/adapter').DeliveryBatch, trigger: DeliveryTrigger) => void | Promise<void> } | undefined
@@ -238,7 +238,7 @@ export function fakeDelivery() {
       }, trigger)
       return token
     },
-    /** Interrupt & send for batches the provider owns already (`owned`, by token): a batch with no message of its own. */
+    /** Send now for batches the provider owns already (`owned`, by token): a batch with no message of its own. */
     interruptOwned(owned: string[], canProceed: () => boolean = () => true): string {
       const token = `batch-${++seq}`
       void handler?.offer({

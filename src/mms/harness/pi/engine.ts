@@ -471,7 +471,7 @@ interface PiSteer {
   person: boolean
   /** The offer's check right before an abort (`DeliveryBatch.canProceed`); absent: always. */
   canProceed?: () => boolean
-  /** Interrupt & send: the abort may stop a running tool. */
+  /** Send now: the abort may stop a running tool. */
   forced?: boolean
   state: 'sending' | 'queued' | 'cutHeld'
   /** An assistant reply started after the native send while it was still unread. */
@@ -2678,7 +2678,7 @@ export class PiRpcEngine implements ProviderAdapter {
    * A batch offered to the turn (`TurnDelivery.offer`). A person's batch while Pi writes, thinks or waits to retry cuts
    * in (`clear_queue`, `abort`, then a continuation that carries it after what Pi already holds); once the step's tools
    * have their results, Pi's next step reads it natively. An agent's note or a notice goes into Pi's own queue
-   * (`steer`), read at Pi's next step. Interrupt & send cuts in whatever runs. While a cut runs, a batch joins it.
+   * (`steer`), read at Pi's next step. Send now cuts in whatever runs. While a cut runs, a batch joins it.
    * A batch is read only when Pi shows it (its user message), never on a native send's answer alone.
    */
   private offerSteer(thread: PiThreadProcess, turn: PiTurn, batch: DeliveryBatch, trigger: DeliveryTrigger): void {
@@ -2824,7 +2824,7 @@ export class PiRpcEngine implements ProviderAdapter {
       if (steer.state === 'queued') steer.state = 'cutHeld'
       steer.cleared = false
     }
-    // An Interrupt & send that carries nothing new only cut for what Pi held: it has no text of its own to carry.
+    // A Send now that carries nothing new only cut for what Pi held: it has no text of its own to carry.
     for (const steer of held()) if (!steer.text.trim() && !steer.images?.length) this.steerRead(turn, steer)
     const texts = held()
     if (!texts.length) {

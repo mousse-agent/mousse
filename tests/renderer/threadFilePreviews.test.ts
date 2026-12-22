@@ -3,6 +3,8 @@
  * Files sent with a thread's message show as tiles in one scrolling row, all one size (message-file-tile.tsx): a PDF of
  * this computer shows its first page, a sound a Play button, any other file its icon, each with its size. A file of
  * another computer's thread shows its icon and name only: it is not on this computer to read.
+ *
+ * Files an agent attached to its reply show as the same tiles (HandedFileChips.tsx), with the same rule.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -15,6 +17,9 @@ const openFileInPanel = vi.fn()
 vi.mock('../../src/renderer/utils/chatLinks', async (load) => ({ ...(await load<object>()), openFileInPanel }))
 
 const { UserMessage } = await import('../../src/renderer/chat/components/agent-elements/user-message')
+const { HandedFileChips, forgetHandedFileStates, handedPictureUrl } = await import('../../src/renderer/components/handedFiles/HandedFileChips')
+const { resetBotFileImages } = await import('../../src/renderer/components/bots/fileImageCache')
+const { collectThreadImages } = await import('../../src/renderer/chat/components/agent-elements/image-sources')
 const { TranscriptThread } = await import('../../src/renderer/chat/components/agent-elements/thread-images')
 
 const DIR = '/home/me/.mousse/mousse-attachments/t1'
@@ -37,6 +42,9 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  forgetHandedFileStates()
+  resetBotFileImages()
+  vi.unstubAllGlobals()
 })
 
 const file = (name: string, path: string) => ({ type: 'file', filename: name, path })
@@ -54,4 +62,83 @@ it('keeps the files of another computer’s thread as plain tiles, without readi
   expect(tiles.map((tile) => tile.getAttribute('aria-label'))).toEqual(['Open far.pdf', 'Open report.pdf', 'Open notes.docx'])
   expect(host.querySelector('.chat-file-details')).toBeNull()
   expect(stamp).not.toHaveBeenCalled()
+})
+
+it('never reads a file another computer’s reply attached by its path, and opens it by the reply and the file’s id', async () => {
+  const REMOTE = `nod_${'0'.repeat(26)}:remote1`
+  const read = vi.fn(async () => { throw new Error('read here') })
+  ;(window as unknown as { mousse: unknown }).mousse = {
+    localFiles: { stamp },
+    fs: { openMediaUrl: read, readAsset: read, assetStamp: read },
+    threads: { handedFileStates: async () => ({ files: [] }) }
+  }
+  const handed = (id: string, name: string, type: string) => ({ id, name, path: `/home/me/${name}`, size: 9, modifiedAt: '2026-12-22T00:00:00Z', type })
+  const files = [handed('hf_1', 'clip.mp4', 'other'), handed('hf_2', 'shot.png', 'image'), handed('hf_3', 'report.pdf', 'pdf')]
+  await act(async () => root.render(createElement(TranscriptThread.Provider, { value: REMOTE }, createElement(HandedFileChips, { files, messageId: 'reply-1' }))))
+  const tiles = [...host.querySelectorAll<HTMLButtonElement>('.chat-file-tile')]
+  expect(tiles.map((tile) => tile.getAttribute('aria-label'))).toEqual(['Open clip.mp4', 'Open shot.png', 'Open report.pdf'])
+  // The same path may name another file on this computer.
+  expect(stamp).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  await act(async () => tiles[0]!.click())
+  expect(openFileInPanel).toHaveBeenCalledWith(expect.objectContaining({ handed: expect.objectContaining({ threadId: REMOTE, messageId: 'reply-1', fileId: 'hf_1' }) }))
+})
+
+const handedPicture = (id: string, name: string) => ({ id, name, path: `/home/me/${name}`, size: 9, modifiedAt: '2026-12-22T00:00:00Z', type: 'image' as const })
+
+/** Shows a reply of this computer's thread with `files`; its pictures can be read, and `states` says what each file is. */
+function localReply(states: () => Promise<{ files: Array<{ id: string; state: string }> }>) {
+  let made = 0
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:picture-${++made}`, revokeObjectURL: () => undefined }))
+  const readAsset = vi.fn(async (_path: string) => ({ mimeType: 'image/png', data: [1], size: 9, mtimeMs: 1 }))
+  ;(window as unknown as { mousse: unknown }).mousse = {
+    localFiles: { stamp },
+    fs: { readAsset, assetStamp: async () => { throw new Error('gone') } },
+    threads: { handedFileStates: states }
+  }
+  const render = (files: unknown[]) => act(async () => root.render(createElement(TranscriptThread.Provider, { value: 't1' }, createElement(HandedFileChips, { files, messageId: 'reply-1' }))))
+  return { readAsset, render }
+}
+
+it('reads an attached picture only once its file is known to still be the one attached', async () => {
+  let answer: (read: { files: Array<{ id: string; state: string }> }) => void = () => undefined
+  const { readAsset, render } = localReply(() => new Promise((resolve) => { answer = resolve }))
+  await render([handedPicture('hf_a', 'here.png'), handedPicture('hf_b', 'elsewhere.png')])
+  expect(host.querySelectorAll('.chat-file-tile')).toHaveLength(2)
+  expect(readAsset).not.toHaveBeenCalled()
+  // The second one's path leads to another file now.
+  await act(async () => answer({ files: [{ id: 'hf_a', state: 'ready' }, { id: 'hf_b', state: 'gone' }] }))
+  await vi.waitFor(() => expect(host.querySelectorAll('.chat-file-tile img')).toHaveLength(1))
+  expect(readAsset).toHaveBeenCalledTimes(1)
+  expect(readAsset.mock.calls[0]![0]).toContain('here.png')
+})
+
+it('shows the preview of a file attached later to the same reply', async () => {
+  const first = handedPicture('hf_a', 'one.png')
+  const second = handedPicture('hf_b', 'two.png')
+  let there = [first]
+  const { render } = localReply(async () => ({ files: there.map(({ id }) => ({ id, state: 'ready' })) }))
+  await render([first])
+  await vi.waitFor(() => expect(host.querySelectorAll('.chat-file-tile img')).toHaveLength(1))
+  there = [first, second]
+  await render([first, second])
+  await vi.waitFor(() => expect(host.querySelectorAll('.chat-file-tile img')).toHaveLength(2))
+})
+
+it('leaves a picture whose file is gone out of the thread’s previous and next pictures', async () => {
+  const picture = handedPicture('hf_a', 'shot.png')
+  const reply = { id: 'reply-1', role: 'assistant', parts: [{ type: 'data-handed-files', id: 'reply-1', data: [picture] }] } as unknown as UIMessage
+  const gallery = () => collectThreadImages([reply], undefined, handedPictureUrl).map((image) => image.filename)
+  let state = 'ready'
+  const { render } = localReply(async () => ({ files: [{ id: 'hf_a', state }] }))
+  await render([picture])
+  await vi.waitFor(() => expect(gallery()).toEqual(['shot.png']))
+  state = 'gone'
+  // The reply shown again later, once its states are no longer fresh. The picture read before is still kept.
+  act(() => root.unmount())
+  forgetHandedFileStates()
+  root = createRoot(host)
+  await render([picture])
+  await vi.waitFor(() => expect(host.textContent).toContain('No longer there'))
+  expect(gallery()).toEqual([])
 })

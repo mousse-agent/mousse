@@ -19282,7 +19282,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Interrupt & send (`queue.interrupt`): a person's click on the wait `waitRev` of run `runId`. Checked synchronously
+   * Send now (`queue.interrupt`): a person's click on the wait `waitRev` of run `runId`. Checked synchronously
    * by the run's delivery against the wait it shows now: a stale revision, a wait that cannot be interrupted (a question,
    * a compaction) or a run that is not live here changes nothing. Only a person calls it; an agent never does.
    */
