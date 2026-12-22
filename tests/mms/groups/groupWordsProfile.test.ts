@@ -7,7 +7,8 @@
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
 import { setSharedShellPath } from '../../../src/mms/harness/shellPath'
@@ -26,6 +27,8 @@ let main: MousseMainService
 let bots: any
 let store: any
 let seen: Array<Parameters<Chat>[0]>
+/** What the scripted runtime says instead, when set. */
+let seenAnswer: string | undefined
 
 async function open() {
   main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
@@ -34,6 +37,7 @@ async function open() {
   // Says a note, thinks, calls a tool with more output than a row holds, and answers with the words it was given.
   vi.spyOn(main.claudeSubscription, 'chat').mockImplementation(async (input) => {
     seen.push(input)
+    if (seenAnswer) { input.onText(seenAnswer); return seenAnswer }
     const word = /canary-\w+/.exec(input.prompt)?.[0] ?? 'none'
     input.onThinking?.(`thinking of ${word}`)
     input.onText(`Looking for ${word}.`)
@@ -111,4 +115,49 @@ it('has the Group bridge forget with the bot: a post that waits is not kept with
   const { pending } = kept.load(binding)
   expect(pending).toMatchObject([{ opId: 'one', cut: true }, { opId: 'two', text: 'Hello.' }, { opId: 'three', text: 'canary-code of another bot' }])
   expect(pending[0].text ?? pending[0].sealed).toBeUndefined()
+})
+
+describe('when the owner has the bot forget a password', () => {
+  // As the owner's Forget calls it (`bots.memory.forget`); the entry is one the bot saved before.
+  const PASSWORD = 'canary"pass\\word'
+  const binding = () => ({ groupId: hex('a'), botId: hex('b'), mousseBotId: 'inv', allowed: [hex('e')] })
+  const bridgeStore = () => (main as any).groupBotReplies
+  const remember = () => {
+    const saved = new BotMemoryStore({ db: store.db }).save('inv', { lane: 'owner_ui', kind: 'owner', text: 'Alarm code', secret: PASSWORD })
+    if ('error' in saved) throw new Error(JSON.stringify(saved))
+    return saved.id
+  }
+  /** The bot said it in a Group, and the post of that waits. */
+  const waits = async (n: string) => {
+    seenAnswer = `The code is ${PASSWORD}.`
+    try {
+      expect(await ask('canary-asked', n)).toEqual({ reply: seenAnswer })
+    } finally {
+      seenAnswer = undefined
+    }
+    bridgeStore().save(binding(), { handled: [], pending: [{ opId: `post-${n}`, channelId: hex('c'), memberId: hex('e'), messageId: hex(n), mousseBotId: 'inv', text: `The code is ${PASSWORD}.`, dispatched: false }] })
+  }
+  const said = (n: string) => engineGroupTurns({ engine: bots, store }).said!({ groupBotId: hex('b'), groupId: hex('a'), messageId: hex(n), memberId: hex('e') })!.replies
+
+  it('is gone from the bot’s record and from the post that waits, with nobody signed in and no Group read', async () => {
+    const id = remember()
+    await waits('3')
+    expect((main as any).groupBotBridge.running.size).toBe(0)
+    bots.host.memory.forget('inv', id)
+    expect(said('3')).toEqual(['The code is [removed at your request].'])
+    expect(JSON.stringify(bridgeStore().load(binding()))).not.toContain('canary')
+    expect(bridgeStore().load(binding()).pending).toMatchObject([{ opId: 'post-3', cut: true }])
+  })
+
+  it('is not forgotten by halves: when the post can’t be saved without it, nothing is, and the owner hears so', async () => {
+    const id = remember()
+    await waits('4')
+    const save = vi.spyOn(bridgeStore(), 'save').mockImplementation(() => { throw new Error('disk full') })
+    expect(() => bots.host.memory.forget('inv', id)).toThrow()
+    save.mockRestore()
+    expect(said('4')).toEqual([`The code is ${PASSWORD}.`])
+    bots.host.memory.forget('inv', id)
+    expect(said('4')).toEqual(['The code is [removed at your request].'])
+    expect(JSON.stringify(bridgeStore().load(binding()))).not.toContain('canary')
+  })
 })
