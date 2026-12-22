@@ -182,18 +182,28 @@ export async function readSealedSignIn(database: string | undefined, id: string)
   }
 }
 
-/** What a server with its database in memory (`OPENCODE_MEMORY_ENV`) was handed, to give a renewal back from. */
-export type HandedSignIn = { database: string; account: Extract<StoredSignIn, { kind: 'oauth' }> } | undefined
-
 /** OpenCode's database in memory: it writes no session, and holds none of the user's sign-ins. */
 export const OPENCODE_MEMORY_ENV: Readonly<Record<string, string>> = Object.freeze({ OPENCODE_DB: ':memory:' })
 
+/** An account sign-in good for at least this long is handed over so that it is not renewed (`handSignIn`). */
+const LASTS_A_TURN_MS = 15 * 60_000
+const NOT_RENEWED_MS = 24 * 60 * 60_000
+
+/** A sign-in handed to a server with its database in memory, and how a renewal gets back to the user. */
+export interface HandedSignIn {
+  /** Saves a renewal as the user's, if there is one. Calls run one after the other; what could not be saved is tried again by the next. */
+  takeBack(): Promise<void>
+}
+
 /**
  * Hands the user's sign-in for `integrationID` to such a server. One the user has only in variables is in the server's
- * environment already. An account sign-in is handed over only while a renewal could be saved: OpenCode may renew it, and
- * the user's own would then no longer work.
+ * environment already.
+ *
+ * Renewing an account sign-in retires the user's own, and what a server in memory renewed is gone with it. So one that
+ * lasts for a turn is handed over as if it lasted a day, and is not renewed. Only one about to end is renewed there, and
+ * taken back; it is not handed over at all while the user's database takes no write.
  */
-export async function handSignIn(client: OpencodeClient, database: string | undefined, integrationID: string, signal?: AbortSignal): Promise<HandedSignIn> {
+export async function handSignIn(client: OpencodeClient, database: string | undefined, integrationID: string, label: string, instanceId: string, signal?: AbortSignal): Promise<HandedSignIn | undefined> {
   const stored = await readOpencodeSignIn(database, integrationID)
   if (!stored || !database) return undefined
   if (stored.kind === 'key') {
@@ -201,20 +211,23 @@ export async function handSignIn(client: OpencodeClient, database: string | unde
     return undefined
   }
   await checkSignInWritable(database, stored.id)
-  await client.request('POST', '/api/credential', { body: { id: stored.id, integrationID, value: stored.value }, ...(signal ? { signal } : {}) })
-  return { database, account: stored }
-}
-
-/** Saves a sign-in the server renewed where the user's OpenCode finds it; asked of the server before it ends. */
-export async function takeBackSignIn(client: OpencodeClient, handed: HandedSignIn, label: string, instanceId: string): Promise<void> {
-  if (!handed) return
-  const listed = await client.data('GET', '/api/credential', { signal: AbortSignal.timeout(5_000) })
-  const row = (Array.isArray(listed) ? listed : []).find((entry) => isRecord(entry) && entry.id === handed.account.id) as Record<string, unknown> | undefined
-  const now = isRecord(row?.value) ? row.value : undefined
-  if (!now || sameSignIn(now, handed.account.value)) return
-  await saveRenewal(label, instanceId, handed.database, handed.account, now)
-  // The next renewal is over this one, which is the user's row now.
-  handed.account = { ...handed.account, raw: JSON.stringify(now), value: now }
+  let theirs = stored
+  const { expires } = stored.value
+  const lasts = typeof expires === 'number' && expires > Date.now() + LASTS_A_TURN_MS
+  let there: Record<string, unknown> = lasts ? { ...stored.value, expires: Math.max(expires, Date.now() + NOT_RENEWED_MS) } : stored.value
+  await client.request('POST', '/api/credential', { body: { id: stored.id, integrationID, value: there }, ...(signal ? { signal } : {}) })
+  const read = async (): Promise<void> => {
+    const listed = await client.data('GET', '/api/credential', { signal: AbortSignal.timeout(5_000) })
+    const row = (Array.isArray(listed) ? listed : []).find((entry) => isRecord(entry) && entry.id === stored.id) as Record<string, unknown> | undefined
+    const now = isRecord(row?.value) ? row.value : undefined
+    if (!now || sameSignIn(now, there)) return
+    if (!await saveRenewal(label, instanceId, database, theirs, now)) return
+    there = now
+    // The next renewal goes over this one, which is the user's row now.
+    theirs = { ...theirs, raw: JSON.stringify(now), value: now }
+  }
+  let last: Promise<void> = Promise.resolve()
+  return { takeBack: () => (last = last.catch(() => undefined).then(read)) }
 }
 
 /** JSON with its keys sorted, so two values compare by content. */
@@ -302,16 +315,18 @@ function generateError(label: string, error: unknown, instanceId: string): Error
   return harnessAppError({ code: 'service_unavailable', message, instanceId })
 }
 
-/** Writes a sign-in the sealed server renewed back to the user's row, unless their row changed meanwhile. Logs what happened. */
-async function saveRenewal(label: string, instanceId: string, database: string, account: Extract<StoredSignIn, { kind: 'oauth' }>, after: Record<string, unknown> | undefined): Promise<void> {
-  if (!after || sameSignIn(after, account.value)) return
+/** Writes a sign-in the sealed server renewed back to the user's row, unless their row changed meanwhile. Logs what happened; false when it could not be written. */
+async function saveRenewal(label: string, instanceId: string, database: string, account: Extract<StoredSignIn, { kind: 'oauth' }>, after: Record<string, unknown> | undefined): Promise<boolean> {
+  if (!after || sameSignIn(after, account.value)) return true
   const where = { instanceId, credential: account.id }
   try {
     const result = await writeBackSignIn(database, account.id, account.raw, after)
     if (result === 'written') console.info(`[one-shot] ${label} renewed a sign-in during a single request; it was saved to OpenCode's sign-ins.`, where)
     else console.warn(`[one-shot] ${label} renewed a sign-in during a single request, but OpenCode had renewed it meanwhile: theirs is kept.`, where)
+    return true
   } catch (error) {
     console.warn(`[one-shot] ${label} renewed a sign-in during a single request, and Mousse could not save it to OpenCode's sign-ins: OpenCode may ask to sign in again.`, { ...where, error: error instanceof Error ? error.message : String(error) })
+    return false
   }
 }
 

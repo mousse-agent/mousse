@@ -19,8 +19,7 @@ import { noCommandsBotSandbox } from '../../bots/sandbox/BotSandboxResolver'
 import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
 import type { AcpChatInput } from '../acp/session'
-import type { OpencodeClient } from '../opencode/client'
-import { OPENCODE_MEMORY_ENV, handSignIn, opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, takeBackSignIn, type HandedSignIn, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
+import { OPENCODE_MEMORY_ENV, handSignIn, opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type HandedSignIn, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
 
 /**
  * OpenCode on its own server API (`opencode serve`, `../opencode/`). It runs an executable the user sets, else the copy
@@ -221,7 +220,7 @@ const OPENCODE_CAPABILITIES: ProviderCapabilities = Object.freeze({
 })
 
 /** How often a sign-in that a Group turn's server may have renewed is read back. */
-const SIGN_IN_TAKE_BACK_MS = 10_000
+const SIGN_IN_TAKE_BACK_MS = 2_000
 
 export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriver {
   /** What each entry's last check read that its single requests' routes depend on (`opencode/oneShot.ts`). */
@@ -388,7 +387,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   const stopServers = () => {
     server.stop()
     botServer.stop()
-    for (const turn of unwritten) turn.server.stop()
+    for (const turn of unwritten) void turn.end()
   }
 
   /** The server's client, after the managed copy's files were checked. */
@@ -428,38 +427,37 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   const botSessions = sessionsOn(botServer)
 
   /** Turns of which nothing may stay on disk, each on a server of its own (`unwrittenChat`). */
-  const unwritten = new Set<{ server: OpencodeServer; sessions: OpencodeSessions }>()
+  const unwritten = new Set<{ sessions: OpencodeSessions; end(): Promise<void> }>()
 
   /**
    * A bot's turn in a chat Group (`TurnInput.unwritten`): on a server of its own that keeps OpenCode's database in memory
-   * and ends with the turn. The user's sign-in for the model is handed to it, and one it renewed is saved as theirs.
+   * and ends with the turn. The user's sign-in for the model is handed to it (`handSignIn`).
    */
   const unwrittenChat = async (input: AcpChatInput): Promise<string> => {
     let own!: OpencodeSessions
     const server = makeServer(true, () => own)
     own = sessionsOn(server, false)
-    const turn = { server, sessions: own }
-    unwritten.add(turn)
     const release = server.hold()
-    let client: OpencodeClient | undefined
-    let handed: HandedSignIn
+    let handed: HandedSignIn | undefined
     const takeBack = async (): Promise<void> => {
-      if (client && handed) await takeBackSignIn(client, handed, label, context.instanceId).catch((error: unknown) => {
+      await handed?.takeBack().catch((error: unknown) => {
         console.warn(`[opencode] ${label}'s sign-in could not be read back from a Group turn: OpenCode may ask to sign in again.`, { instanceId: context.instanceId, error: error instanceof Error ? error.message : String(error) })
       })
     }
-    // Also while it runs: were Mousse to stop, a renewal would go with the server.
+    // Every way this server ends goes through here: a renewed sign-in is the user's before it does.
+    let ending: Promise<void> | undefined
+    const turn = { sessions: own, end: () => (ending ??= takeBack().then(() => server.stopped())) }
+    unwritten.add(turn)
     const renewals = setInterval(() => { void takeBack() }, SIGN_IN_TAKE_BACK_MS)
     renewals.unref?.()
     try {
-      client = await startedOn(server, input.signal)
-      handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), input.model.split('/')[0]!, input.signal)
+      const client = await startedOn(server, input.signal)
+      handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), input.model.split('/')[0]!, label, context.instanceId, input.signal)
       return await own.chat(input)
     } finally {
       clearInterval(renewals)
-      await takeBack()
       release()
-      await server.stopped()
+      await turn.end()
       unwritten.delete(turn)
     }
   }
@@ -607,7 +605,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
       for (const turn of unwritten) void turn.sessions.interrupt(ref.sessionId).catch(() => undefined)
     },
     stop: async () => {
-      await Promise.all([server.stopped(), botServer.stopped(), ...[...unwritten].map((turn) => turn.server.stopped())])
+      await Promise.all([server.stopped(), botServer.stopped(), ...[...unwritten].map((turn) => turn.end())])
     },
     ...(agents && registry ? {
       install: async (onProgress) => {
