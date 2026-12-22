@@ -2024,7 +2024,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     expect(routeRows()).toContainEqual(
-      expect.stringMatching(/^Same network · Looked for automatically · Local Network access may be blocked · Failed$/)
+      expect.stringMatching(/^Same network · Local Network access may be blocked · Failed$/)
     )
   })
 

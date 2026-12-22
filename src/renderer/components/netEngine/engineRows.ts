@@ -803,6 +803,8 @@ export function deviceRoutes(device: NetEngineDevice, lanAccess?: LanAccessState
   if (lanAccess?.state === 'blocked' && lanAccess.reason === 'local_network_denied') {
     for (const row of routes) {
       if (row.cls !== 'lan' || row.state === 'in use') continue
+      // A narrow row shows only its first words: the reason, not "Looked for automatically".
+      if (row.key === 'local') delete row.address
       row.why = LOCAL_NETWORK_DENIED_SUMMARY
       row.reason = LOCAL_NETWORK_DENIED_DETAIL
     }
