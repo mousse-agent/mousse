@@ -151,8 +151,8 @@ export const BOT_QUESTION_WITHDRAW_TOOL = 'question_withdraw'
 
 /**
  * Attaching a small card to the turn's next message (`show_card`, issue #1123): facts, a checklist, progress or a
- * gallery of pictures, drawn by the app from fixed components. It grants nothing, so it is
- * always on and never grantable. A bot's main turns get it in both lanes; never a consult or a subagent.
+ * gallery of pictures, drawn by the app from fixed components, or a still layout of its own in HTML. It grants nothing,
+ * so it is always on and never grantable. A bot's main turns get it in both lanes; never a consult or a subagent.
  */
 export const BOT_CARD_TOOL = 'show_card'
 

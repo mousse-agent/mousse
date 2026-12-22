@@ -2785,7 +2785,9 @@ export class Harness implements HarnessGateway {
       // Each model says whether and how it names threads.
       const view = this.entryView(instanceId)
       const models = visible.models.map((model) => ({ ...model, title: this.titleListingOf(instanceId, model.id, view) }))
-      const listed = { ...visible, models, instanceId }
+      const { toolControl, autoPermissionMode } = this.recordCaps(record)
+      const limits = this.permissionLimitsOf(record)
+      const listed = { ...visible, models, instanceId, caps: { toolControl, autoPermissionMode }, ...(limits ? { permissionLimits: limits } : {}) }
       // In the order the pickers have always shown: model APIs (fixed-id entries) by name, then agents.
       ;(record.driver.instanceIdFor ? apis : agents).push(listed)
     }

@@ -297,7 +297,7 @@ const COMPACT_GROUP_ADDS: Record<string, { tools?: readonly string[]; line?: str
   showing: {
     tools: ['show_card'],
     line: 'cards, applets, pictures and files under your message',
-    guidance: 'When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, a few pictures), show_card puts one under your message. Use it rather than asking first. Simple answers stay words.'
+    guidance: 'When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, a few pictures, or a layout of your own in HTML), show_card puts one under your message. Use it rather than asking first. Simple answers stay words.'
   },
   mcp: {
     guidance: 'A server that needs a sign-in works only while the owner is signed in to it.'
