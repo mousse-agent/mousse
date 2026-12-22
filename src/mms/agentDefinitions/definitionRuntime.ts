@@ -22,7 +22,6 @@ import type { AgentDefinitionSettings, AgentFallbackRetryCategory, AgentModelRef
 import { AppError } from '../../shared/errors'
 import { isRetriesExhausted, type HarnessCaps, type RunPolicy } from '../../shared/harness/types'
 import { RunCounters, RunSpend, type CounterScope, type SpendScope } from '../harness/budget'
-import type { ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import {
   addAttemptUsage,
   classifyProviderFailure,
@@ -47,20 +46,11 @@ import { canonicalizeBuiltinToolName } from './runtimePolicy'
  * model, not a repeat of the same request. Either happens only while no tool has started.
  */
 
-/**
- * How a definition run holds its thread (PR 4 §6 "Lease"). `borrowed`: the host holds the thread's
- * execution lease for the whole run (an agent chat's backing thread); the turn checks that it is
- * live and this thread's, and never takes, stores or releases it. `own` (the default): the turn
- * takes the thread's lease itself, fails `operation_busy` when another holds it, and releases it.
- */
-export type DefinitionLease = { kind: 'own' } | { kind: 'borrowed'; handle: ThreadLeaseHandle }
-
 /** Host authority of a definition run beyond `AgentRuntimeHostBindings`; never from protocol input. */
 export interface DefinitionHostBindings extends AgentRuntimeHostBindings {
-  lease?: DefinitionLease
   /**
    * Runs a workspace mutation under the host's writer (a workflow node's mutation lease). Absent:
-   * the lease's own writer. The runtime's writer episode takes it; it is never derived from the
+   * the thread lease's own writer. The runtime's writer episode takes it; it is never derived from the
    * execution thread.
    */
   writer?: <T>(run: () => Promise<T>) => Promise<T>
@@ -90,7 +80,7 @@ export interface DefinitionCheck {
 }
 
 /** Why a definition whose settings were not passed to its runtime does not run. */
-export const DEFINITION_SETTINGS_MISSING = "This agent's settings were not passed to its runtime, so it does not run. Run it from the agent editor, a workflow or an agent chat, which pass them."
+export const DEFINITION_SETTINGS_MISSING = "This agent's settings were not passed to its runtime, so it does not run. Run it from the agent editor or a workflow, which pass them."
 
 /** The settings `definitionFeatureGaps` reads, from a definition's settings. */
 export function definitionFeatures(settings: Pick<AgentDefinitionSettings, 'output' | 'browser' | 'memory' | 'delegation'>): AgentRuntimeFeatures {

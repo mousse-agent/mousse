@@ -1,9 +1,5 @@
 import type { OpenExternalFn } from './integrations/mcp/McpOAuthProvider'
 import type { MmsOwnerKind } from './ownership/MmsOwnerLease'
-import type { MmsProfileServices } from './MmsProfileServices'
-import type { NetRuntime, NetService } from './net/NetService'
-import type { NativeBotComposition } from './bots/space/BotProfileService'
-import type { BotRuntimeAdapter } from './net/contracts'
 
 export interface MmsOptions {
   homeDir?: string
@@ -27,17 +23,4 @@ export interface MmsOptions {
    * stop before the lease is written. A new random token when unset.
    */
   ownerToken?: string
-  /** Trusted local code supplies immutable definitions and measured runtime
-   * evidence for this exact profile. Never populated from received DTOs. */
-  nativeBotAdapters?(context: {
-    services: MmsProfileServices
-    runtime: NetRuntime
-    net: NetService
-  }): ReadonlyMap<string, NativeBotComposition>
-  /** Tests only: scripted bot runtimes. Production never sets this. */
-  trustedQaBotAdapters?(context: {
-    services: MmsProfileServices
-    runtime: NetRuntime
-    net: NetService
-  }): ReadonlyMap<string, BotRuntimeAdapter>
 }

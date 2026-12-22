@@ -782,7 +782,6 @@ A bot may do only what its own grant holds, less what the owner has switched off
 - **A thread is not held by the bot's other permissions.** A thread a bot starts uses the target computer's default mode within the device limits, and a message it sends runs in the thread's own mode within those limits, so with "use your threads" a bot can run commands and reach files through a thread even without "run commands". Leave "use your threads" off, or switch it off in About, for a bot that must not run commands.
 - **Pictures need no permission switch.** Making a picture (`make_image`, see Models → Images) runs no command, reads no file and opens no page: Mousse calls the picked model and writes the result into the bot's files folder only. It is held by the Images row.
 - **The browser.** The bot's browser opens only http(s) pages (`isWebUrl`, in the browser tools and again in Electron main, which also stops a page that navigates or redirects anywhere else), so it can't open a `file://` page. Its tools click, scroll, type and press keys; none of them puts a file into a page's file input.
-- **Space bots** (`src/mms/bots/space`) run nothing today (`NativeBotRuntime.supports` is false for every profile): no model, no commands, no browser. Their planned `reader` profile reads an owner-chosen project; it must be held to the bot's own folders before it is turned on.
 
 ## Schedules
 

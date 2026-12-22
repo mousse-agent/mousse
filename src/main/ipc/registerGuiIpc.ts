@@ -23,18 +23,13 @@ import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, Subagent
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
-import { CHAT_METHODS } from '../../shared/chats'
 import { GROUP_BOT_BINDING_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten } from '../../shared/groups'
-import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
-import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
-import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
-import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
 import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD } from '../../shared/bots/personal/deviceAccess'
@@ -46,7 +41,6 @@ import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
 import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
 import { REMOTE_DEVICES_METHODS } from '../../shared/bridge/remoteDevices'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
-import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
 /**
  * Phase 3 GUI IPC: protocol-backed agent-chat/project/thread/queue + Electron-local UI.
  * Does not take a MousseMainService / owner lease.
@@ -319,7 +313,6 @@ const EARLIER_PAGE_MESSAGES = 300
  * owned by the platform domain layer through this list.
  */
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
-  ...CHAT_METHODS,
   ...GROUP_CHAT_METHODS,
   ...GROUP_EDIT_METHODS,
   ...GROUP_SERVER_METHODS,
@@ -337,16 +330,12 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.unwatch',
   'groups.cached',
   ...HOSTED_GROUP_METHODS,
-  ...CHAT_RESOURCE_METHODS,
-  ...CHAT_NETWORK_METHODS,
   ...NET_LOCAL_METHODS,
   ...NET_ENGINE_LOCAL_METHODS,
   ...ROLLOUT_METHOD_LIST,
   ...BRIDGE_HUB_LOCAL_METHODS,
   ...BRIDGE_ACTIVITY_METHODS,
   ...BRIDGE_LISTS_METHODS,
-  ...SPACES_LOCAL_METHODS,
-  ...BOTS_LOCAL_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
   ...BOTS_ELSEWHERE_METHODS,
   ...REMOTE_THREAD_BROWSER_METHODS,
@@ -367,7 +356,6 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'projects.open',
   ...REMOTE_DEVICES_METHODS,
   ...BUG_REPORT_METHODS,
-  ...SPACE_ARCHIVE_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,
   ...WORKFLOW_RUN_METHODS,
@@ -1877,8 +1865,8 @@ export function registerGuiIpc(
   /** Reasons after which updates other than the shown thread's may be missing: a reopened connection, a lost replay. */
   const LIST_REREAD_REASONS = new Set(['reconnected', 'gap', 'undelivered'])
   /**
-   * The window's lists read again through its own connection: projects and threads for the sidebar, and its bot chats
-   * and chat list (`bots:changed` with `reread`, `chats:changed`), which read themselves. A service that restarted
+   * The window's lists read again through its own connection: projects and threads for the sidebar, and its bots
+   * (`bots:changed` with `reread`), which read themselves. A service that restarted
    * replays only what it sent since it started, so these would otherwise wait for their next change.
    */
   const rereadLists = async (win: BrowserWindow, profileId: string, target: (channel: string, data: unknown) => void): Promise<string | undefined> => {
@@ -1906,7 +1894,6 @@ export function registerGuiIpc(
     }
     if (stillBound()) {
       target('bots:changed', { reread: true })
-      target('chats:changed', null)
     }
     return failed
   }

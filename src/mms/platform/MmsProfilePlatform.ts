@@ -1,7 +1,4 @@
 import type { OwnedWorkEntry } from '../execution/OwnedWorkBarrier'
-import { AgentChatService } from '../chats/AgentChatService'
-import { createMmsChatResourceService } from '../chats/resources/createMmsChatResourceService'
-import type { ChatResourceService } from '../chats/resources/ChatResourceService'
 import { AgentDefinitionRegistry, AgentResolver, StaticAgentIntegrationLookup } from '../agentDefinitions'
 import type { AgentDefinitionDomainServices } from '../agentDefinitions/registerMethods'
 import type { AgentDefinitionMethod } from '../../shared/agentPlatform'
@@ -39,8 +36,6 @@ export class MmsProfilePlatform {
   readonly workflowTools: MmsWorkflowTools
   readonly workflowAgents: MmsWorkflowAgents
   readonly workflowBrowser: MmsWorkflowBrowser
-  readonly chats: AgentChatService
-  readonly chatResources: ChatResourceService
   readonly agentRuns: MmsAgentExecutionService
   readonly scheduledAgentRunner: ScheduledAgentRunner
   private readonly models: SharedAgentModelLookup
@@ -58,17 +53,11 @@ export class MmsProfilePlatform {
       new McpLifecycleService(services.mcpRegistry, services.mcpManager)
     )
     this.models = new SharedAgentModelLookup(() => services.harness)
-    this.chats = new AgentChatService({ services, registry: this.agentDefinitions,
-      resolverFor: async (runtimeKind, projectPath) => new AgentResolver({ registry: this.agentDefinitions, modelLookup: this.models,
-        integrationLookup: await this.integrationLookup(runtimeKind, projectPath) }) })
-    // A scheduled job whose Who is a saved agent runs it through the same resolver the chats use. The profile hands
-    // it to the orchestrator once that exists.
+    // A scheduled job whose Who is a saved agent runs it through this resolver. The profile hands it to
+    // the orchestrator once that exists.
     this.scheduledAgentRunner = createScheduledAgentRunner({ services, registry: this.agentDefinitions,
       resolverFor: async (runtimeKind, projectPath) => new AgentResolver({ registry: this.agentDefinitions, modelLookup: this.models,
         integrationLookup: await this.integrationLookup(runtimeKind, projectPath) }) })
-    this.chatResources = createMmsChatResourceService(services, (groupId) => this.chats.resourceBinding(groupId))
-    this.onDispose(() => this.chats.dispose())
-    this.onDispose(() => this.chatResources.dispose())
     this.agentRuns = new MmsAgentExecutionService(services)
     this.onDispose(() => this.agentRuns.dispose())
     this.workflowInvocation = new WorkflowInvocationResolver(this.workflowDefinitions,
@@ -122,20 +111,18 @@ export class MmsProfilePlatform {
   /** Close platform-owned run admission synchronously before profile drain awaits. */
   beginShutdown(): void {
     this.disposed = true
-    this.chats.beginShutdown()
-    this.chatResources.beginShutdown()
     this.agentRuns.beginShutdown()
   }
 
   getActiveCount(): number {
-    return this.chatResources.getActiveCount() + this.chats.getActiveCount() + this.agentRuns.getActiveCount()
+    return this.agentRuns.getActiveCount()
   }
 
   /**
    * The work `getActiveCount` counts, each with the threads it belongs to.
    */
   getActiveWork(): OwnedWorkEntry[] {
-    return [...this.chatResources.getActiveWork(), ...this.chats.getActiveWork(), ...this.agentRuns.getActiveWork()]
+    return this.agentRuns.getActiveWork()
   }
 
   dispose(): Promise<void> {

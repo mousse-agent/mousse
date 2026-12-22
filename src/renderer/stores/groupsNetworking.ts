@@ -1,6 +1,4 @@
-import { useEffect, useState } from 'react'
 import { create } from 'zustand'
-import type { NetStatus } from '../../shared/net/local'
 import { errorText } from '../components/devices/useDaemonCall'
 import { useAppStore } from './appStore'
 import { useChatsStore } from './chatsStore'
@@ -53,61 +51,10 @@ export async function createGroupTurningNetworkingOn(wait = GROUPS_READY_MS): Pr
     })
     if (moved()) return
     if (!ready) throw new Error("Networking is on, but Groups aren't ready yet. Try again in a moment.")
-    useChatsStore.setState({ newChatOpen: true, newChatKind: 'createGroup' })
+    useChatsStore.setState({ newChatOpen: true })
   } catch (error) {
     if (!moved()) useGroupsNetworking.setState({ error: errorText(error) })
   } finally {
     useGroupsNetworking.setState({ busy: false })
   }
-}
-
-/** How often, and how far apart, a failed read of the older Spaces is tried again (then on the next reconnect). */
-const OLDER_SPACES_TRIES = 5
-const OLDER_SPACES_RETRY_MS = 2_000
-
-/**
- * Whether this profile has the older Mousse Net Spaces on (`net init` or `bridge join` turned them on). Only then does
- * the Groups list offer "Open a Space"; every other profile uses Groups. Read once the profile is ready, again after a
- * failed read (a few times, further apart each time) and after the background service or this window reconnects; a
- * failed read keeps what was last known.
- */
-export function useOlderSpaces(): boolean {
-  const profile = useAppStore((state) => (state.profileReady ? state.profileId : undefined))
-  const [known, setKnown] = useState<{ profile: string; on: boolean }>()
-  useEffect(() => {
-    const platform = window.mousse?.platformRequest
-    if (!profile || !platform) return
-    let active = true
-    let tries = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const read = () => {
-      clearTimeout(timer)
-      void platform.request<NetStatus>('net.status', {}).then(
-        (status) => {
-          if (active) setKnown({ profile, on: status?.enabled === true })
-        },
-        () => {
-          if (active && ++tries < OLDER_SPACES_TRIES) timer = setTimeout(read, OLDER_SPACES_RETRY_MS * tries)
-        }
-      )
-    }
-    const again = () => {
-      tries = 0
-      read()
-    }
-    read()
-    const app = window.mousse?.app
-    const off = [
-      app?.onServiceConnectionChanged?.((state: string) => {
-        if (state === 'ready') again()
-      }),
-      app?.onWindowReconnected?.(again)
-    ]
-    return () => {
-      active = false
-      clearTimeout(timer)
-      off.forEach((stop) => stop?.())
-    }
-  }, [profile])
-  return !!known && known.profile === profile && known.on
 }

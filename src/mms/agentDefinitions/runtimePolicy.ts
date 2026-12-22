@@ -68,8 +68,8 @@ export function isUnattendedSource(source: AgentExecutionSource): boolean {
 
 /**
  * Whether nobody watches a definition run as it goes (`AgentRuntimePolicy.unattended`). Fails
- * closed: only a run whose host marks it attended (`AgentRuntimeHostBindings.attended`: Try Run, an
- * agent chat's reply) is watched, and never one from a schedule or a workflow, whatever
+ * closed: only a run whose host marks it attended (`AgentRuntimeHostBindings.attended`: Try Run)
+ * is watched, and never one from a schedule or a workflow, whatever
  * its host says. Every other run (a workflow node, a bridge dispatch, any host added later) is
  * unattended. Wider than `isUnattendedSource`, whose approval rules do not change.
  */

@@ -582,19 +582,6 @@ export class MmsProtocolServer {
       threadListPending = undefined
       threadListTimer = undefined
     })
-    // A chat was created, sent to, answered or settled. Windows read the chats again when told, instead of
-    // listing them every second; several changes in one turn of the event loop are one event.
-    const chats = services.platform?.chats
-    if (chats) {
-      let chatsTimer: ReturnType<typeof setImmediate> | undefined
-      disposers.push(chats.onChange(() => {
-        chatsTimer ??= setImmediate(() => {
-          chatsTimer = undefined
-          emitToSubscribers(this.ring.push('chats.changed', {}, undefined))
-        })
-      }))
-      disposers.push(() => { if (chatsTimer) clearImmediate(chatsTimer) })
-    }
     onEmitter(services.events, 'net:updated', (status: import('../../shared/net').NetStatus) => {
       emitToSubscribers(this.ring.push('net.updated', status))
     })

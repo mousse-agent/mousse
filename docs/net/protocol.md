@@ -1,5 +1,7 @@
 # Mousse Net protocol 1.0
 
+> Spaces and the bots in them were removed from the desktop app. What this document says about them describes how they worked, not code that exists.
+
 Status: P0 contract for review; implementation of sessions, authorization, persistence and mux is P1 or later. `PLAN.md` describes intent; this document, `state-machines.md`, browser-safe `src/shared/net/schemas.ts`, `src/shared/net/{wire,envelope,identity,limits}.ts` and frozen `test-vectors/net/protocol/` define the interoperable contract. MUST, MUST NOT, SHOULD and MAY are normative. The codec's structural validation does not establish signature validity, membership, execution admission or durability.
 
 ## 1. Scalar encodings and signatures
