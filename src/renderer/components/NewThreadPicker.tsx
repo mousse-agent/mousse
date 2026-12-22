@@ -11,6 +11,7 @@ import { projectHueColor, projectHues } from '../lib/projectHues'
 import { projectInitials } from '../lib/projectInitials'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { lastUsedBy } from '../lib/threadFilter'
+import { modalBackdrop } from '../lib/modalBackdrop'
 import { runWithToast } from '../lib/actionToast'
 import { createAndSelectNoProjectThread, createAndSelectProjectThread } from '../lib/threadActions'
 import { botDayLabel } from './bots/messageGroups'
@@ -23,12 +24,6 @@ import './newThreadPicker.css'
 const COLUMNS = 3
 const ALL_COMPUTERS = 'all'
 const THIS_COMPUTER = 'self'
-/**
- * How long after opening a press on the backdrop is still part of the click that opened the picker: Chromium's
- * double-click time. Its click count (`detail`) is not enough, as it starts again at 1 once the pointer has moved more
- * than 2 px, and a quick second click with the pointer moving closed the picker.
- */
-export const OPENING_CLICKS_MS = 500
 
 const ARROWS: Record<string, GridDirection> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
 
@@ -59,8 +54,6 @@ function PickerDialog({ closing, onAnimationEnd, onClose }: Pick<DialogExit, 'cl
   const [query, setQuery] = useState('')
   const [computer, setComputer] = useState(ALL_COMPUTERS)
   const inputRef = useRef<HTMLInputElement>(null)
-  const pressedOutside = useRef(false)
-  const [openedAt] = useState(() => performance.now())
   const listId = useId()
 
   const lastUsed = useMemo(() => lastUsedBy(threads, (thread) => thread.projectId), [threads])
@@ -212,22 +205,12 @@ function PickerDialog({ closing, onAnimationEnd, onClose }: Pick<DialogExit, 'cl
       className={`ui-modal-overlay thread-search-overlay new-thread-picker-overlay${closing ? ' is-closing' : ''}`}
       inert={closing}
       onAnimationEnd={onAnimationEnd}
-      onPointerDown={(event) => {
-        pressedOutside.current = event.target === event.currentTarget && event.timeStamp - openedAt >= OPENING_CLICKS_MS
-      }}
-      onMouseDown={(event) => { if (event.target === event.currentTarget) event.preventDefault() }}
-      onClick={(event) => {
-        const fromOutside = pressedOutside.current
-        pressedOutside.current = false
-        // Ignore drags that began inside and further clicks of the run that opened the picker.
-        if (event.target !== event.currentTarget || !fromOutside || event.detail > 1) return
-        onClose()
-      }}
+      {...modalBackdrop}
       role="presentation"
     >
       <div
         className="ui-modal-surface thread-search-dialog new-thread-picker"
-        onClick={(event) => event.stopPropagation()}
+        tabIndex={-1}
         onKeyDown={onKeyDown}
         role="dialog"
         aria-modal="true"

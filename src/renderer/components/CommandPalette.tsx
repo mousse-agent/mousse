@@ -15,6 +15,7 @@ import {
   type PaletteItem
 } from '../commands/paletteItems'
 import { useComputers } from '../lib/computers'
+import { modalBackdrop } from '../lib/modalBackdrop'
 import { readableError } from '../lib/errorText'
 import { skippedLine, THREAD_SEARCH_DEBOUNCE_MS } from '../lib/threadSearchSkipped'
 import { useDialogExit, type DialogExit } from '../hooks/useDialogExit'
@@ -321,14 +322,13 @@ function PaletteDialog({ closing, onAnimationEnd }: Pick<DialogExit, 'closing' |
     <div
       ref={coverMotion}
       className={`ui-modal-overlay thread-search-overlay${closing ? ' is-closing' : ''}`}
-      onClick={closing ? undefined : () => dismissPalette()}
+      {...modalBackdrop}
       onAnimationEnd={onAnimationEnd}
       role="presentation"
       aria-hidden={closing || undefined}
     >
       <div
         className="ui-modal-surface thread-search-dialog"
-        onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={mode === 'messages' ? 'Search everything' : 'Command palette'}

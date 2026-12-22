@@ -23,7 +23,6 @@ vi.mock('../../src/renderer/components/TitleBarNav', () => ({ TitleBarNav: () =>
 
 const { TitleBar } = await import('../../src/renderer/components/TitleBar')
 const { LONG_PRESS_MS, MENU_CLOSE_DELAY_MS, MENU_OPEN_DELAY_MS } = await import('../../src/renderer/components/TitleBarNewMenu')
-const { OPENING_CLICKS_MS } = await import('../../src/renderer/components/NewThreadPicker')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 
@@ -60,13 +59,6 @@ const pointer = (target: Element, type: string, init: PointerEventInit = {}) =>
 const key = (target: Element, name: string) =>
   act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })) })
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
-/** A press and click on the picker's backdrop, `after` ms from now. */
-const clickBackdrop = (backdrop: Element, after: number, detail = 1) => act(() => {
-  const press = new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse', button: 0 })
-  Object.defineProperty(press, 'timeStamp', { value: performance.now() + after })
-  backdrop.dispatchEvent(press)
-  backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
-})
 // jsdom has no AnimationEvent, so React listens there for the prefixed name.
 const animationEnd = (target: Element, animationName: string) =>
   act(() => { target.dispatchEvent(Object.assign(new Event('webkitAnimationEnd', { bubbles: true }), { animationName })) })
@@ -103,38 +95,17 @@ describe('a plain click', () => {
     expect(useChatsStore.getState().newChatOpen).toBe(false)
   })
 
-  it('keeps the project picker open for a double-click or a drag out of the dialog, and closes on a standalone backdrop click', () => {
+  it('fades the project picker out when it closes, taking no input, then removes it', () => {
     act(() => useAppStore.setState({ projects: [project] }))
     act(() => pencil().click())
-    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="New thread"]')
-    const backdrop = dialog()!.parentElement!
-    const input = dialog()!.querySelector<HTMLInputElement>('[role="combobox"]')!
-
-    // Second click of a double-click on the pencil lands on the newly mounted backdrop with detail 2.
-    clickBackdrop(backdrop, 0, 2)
-    expect(dialog()).not.toBeNull()
-    // With the pointer moving, Chromium counts that second click as a first one.
-    clickBackdrop(backdrop, OPENING_CLICKS_MS - 100)
-    expect(backdrop.classList.contains('is-closing')).toBe(false)
-    // A slow run of clicks goes on past that time, still counted.
-    clickBackdrop(backdrop, OPENING_CLICKS_MS, 3)
-    expect(backdrop.classList.contains('is-closing')).toBe(false)
-
-    // Dragging from the search input to the backdrop dispatches a backdrop click with detail 1.
-    pointer(input, 'pointerdown')
-    act(() => { backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
-    expect(dialog()).not.toBeNull()
-
-    // A deliberate standalone backdrop click still closes it: it fades out, taking no input, then goes.
-    clickBackdrop(backdrop, OPENING_CLICKS_MS)
-    expect(backdrop.isConnected).toBe(true)
-    expect(backdrop.classList.contains('is-closing')).toBe(true)
-    expect(backdrop.hasAttribute('inert')).toBe(true)
+    const overlay = () => document.querySelector<HTMLElement>('.new-thread-picker-overlay')
+    key(overlay()!.querySelector('[role="combobox"]')!, 'Escape')
+    expect(overlay()!.hasAttribute('inert')).toBe(true)
     // The fade in, ending late, is not the fade out.
-    animationEnd(backdrop, 'ui-modal-dim-in')
-    expect(dialog()).not.toBeNull()
-    animationEnd(backdrop, 'ui-modal-dim-out')
-    expect(dialog()).toBeNull()
+    animationEnd(overlay()!, 'ui-modal-dim-in')
+    expect(overlay()).not.toBeNull()
+    animationEnd(overlay()!, 'ui-modal-dim-out')
+    expect(overlay()).toBeNull()
   })
 
   it('opens a fresh project picker when clicked again while the last one fades out', () => {

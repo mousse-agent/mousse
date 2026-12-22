@@ -510,7 +510,6 @@ export function GroupBots({
             }
             className="group-dialog settings-scope"
             closeDisabled={busy}
-            keepOnBackdrop
             onClose={closeForm}
             footer={
               <>
@@ -574,7 +573,6 @@ export function GroupBots({
             title={'Remove ' + confirmRemove.name + '?'}
             className="group-dialog settings-scope"
             closeDisabled={busy}
-            keepOnBackdrop
             onClose={() => {
               if (!busy) setConfirmRemove(null)
             }}
