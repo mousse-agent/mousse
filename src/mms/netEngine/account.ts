@@ -12,6 +12,7 @@ import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { shortDeviceId } from './pairing'
+import { grantRole, sharedRole } from './roles'
 import { DeviceRegistry } from './store'
 
 type Json = Record<string, unknown>
@@ -30,9 +31,6 @@ const NOTICES_KEPT = 20
 
 /** The request id of an account phone's approval (`account-<identity>-<endpoint>`). */
 export const ACCOUNT_REQUEST_PREFIX = 'account-'
-
-/** The key the level picked for the phone `identity` is kept under until its row exists. */
-export const accountReservation = (identity: string): string => `account:${identity}`
 
 /** What Remove on an account phone reads as (the helper answers `managed_by_account`). */
 export const MANAGED_BY_ACCOUNT_TEXT =
@@ -72,11 +70,14 @@ export const presetOfRole = (role: unknown): 'view' | 'work' | 'full' => levelOf
 
 /** What the account module asks of the rest of the daemon. */
 export interface AccountPort {
-  /** The grant role a level gives. */
-  role(access: AccessPresetFields | undefined): string
-  /** Saves the level picked for the phone `identity` before it is let in, under the id its row will take. */
-  saveLevel(identity: string, access: AccessPresetFields): void
+  /**
+   * Saves the level picked for the phone `identity` before it is let in, under the id its row will take. An Allow here
+   * ends a block kept for it; one on another computer of the account (`elsewhere`) leaves it blocked as it was.
+   */
+  saveLevel(identity: string, access: AccessPresetFields, elsewhere?: boolean): void
   reset?(identity: string): void
+  /** Whether `identity` is a computer this one is paired with by hand. */
+  paired?(identity: string): boolean
   /** This computer's name, as the account's other computers and phones show it (`account.label`). */
   label?(): string
   /** Called when `account.devices` reports display labels (`account.label`) for other computers on the account. */
@@ -307,9 +308,12 @@ export class EngineAccount {
       [...this.cards.values()].some((card) => card.identity === identity)
   }
 
-  /** The account phones' cards showing, for `netEngine.status`'s `approvals`. */
+  /**
+   * The account phones' cards showing, for `netEngine.status`'s `approvals`. A computer paired by hand asks nothing by
+   * signing in: its helper only tries whether it may come in, and the pairing says already which of the two uses which.
+   */
   approvals(): NetEngineAccountApproval[] {
-    return [...this.cards.values()]
+    return [...this.cards.values()].filter((card) => !this.port?.paired?.(card.identity))
   }
 
   /**
@@ -335,9 +339,8 @@ export class EngineAccount {
       let fields: Json
       const shared = choice === 'allow' && !!computers?.length && this.shares()
       if (choice === 'allow') {
-        const role = this.port?.role(access) ?? 'work'
         if (access) this.port?.saveLevel(card.identity, access)
-        fields = { request, yes: true, role, ...(shared ? { computers } : {}) }
+        fields = { request, yes: true, ...(shared ? { role: sharedRole(access), computers } : { role: grantRole(access) }) }
       } else {
         fields = choice === 'block' ? { request, yes: false, deny: true } : { request, yes: false }
       }
@@ -351,8 +354,7 @@ export class EngineAccount {
           // for this helper's run, and say calmly that they still ask.
           this.sharedRefused = true
           sharedSent = false
-          const { computers: _computers, ...alone } = fields
-          await helper.request('approval.answer', alone)
+          await helper.request('approval.answer', { request, yes: true, role: grantRole(access) })
           this.addNotice({
             id: `shared-${request}`,
             kind: 'shared_failed',
@@ -478,7 +480,7 @@ export class EngineAccount {
     const request = event.request as string
     const identity = card?.identity || identityOfRequest(request)
     if (!identity) return
-    if (typeof event.role === 'string') this.port?.saveLevel(identity, { ...accessPreset(presetOfRole(event.role)).fields })
+    if (typeof event.role === 'string') this.port?.saveLevel(identity, { ...accessPreset(presetOfRole(event.role)).fields }, true)
     const by = this.computers.find((computer) => computer.endpoint === event.by)?.label
     this.addNotice({
       id: `allowed-${request}`,

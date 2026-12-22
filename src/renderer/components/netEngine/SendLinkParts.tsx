@@ -6,83 +6,10 @@ import {
   type FormEvent,
   type KeyboardEvent
 } from 'react'
-import type {
-  NetEngineDevice,
-  NetEngineJoinPreview,
-  NetEngineLinkJoin,
-  NetEngineStatus
-} from '../../../shared/netEngine/local'
-import { ROUTE_WORDS, unreachableDetail } from './engineRows'
+import type { NetEngineJoinPreview, NetEngineLinkJoin, NetEngineStatus } from '../../../shared/netEngine/local'
+import { ROUTE_WORDS } from './engineRows'
 import { AlsoLet } from './pairingParts'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
-
-/**
- * What the inviting window shows once the other computer joined: connected, or finishing the other direction until
- * the row's stuck bound (`rowStuckMs`), then why and Retry.
- */
-export function JoinedLine({ device }: { device: NetEngineDevice }) {
-  const { call, busy, error } = useDaemonCall()
-  if (device.phoneBotsPending) return <PhoneBotSetup key={device.node} node={device.node} />
-  // Let in one way: done once it is let in.
-  if (device.direction === 'in')
-    return (
-      <p role="status" className="settings-muted">
-        {device.name} can use this computer.
-      </p>
-    )
-  if (device.state === 'connected')
-    return (
-      <p role="status" className="settings-muted">
-        {device.name} is connected.
-      </p>
-    )
-  if (!device.stuck)
-    return (
-      <p role="status" className="settings-muted">
-        {device.name} can use this computer; finishing the other direction…
-      </p>
-    )
-  return (
-    <div className="engine-link-ended" role="group" aria-label="Pairing did not finish">
-      <p role="alert" className="chat-error">
-        {error || unreachableDetail(device, 'in')}
-      </p>
-      <button
-        type="button"
-        className="settings-btn"
-        disabled={busy}
-        onClick={() => void call('netEngine.retry', { node: device.node })}
-      >
-        Retry
-      </button>
-    </div>
-  )
-}
-
-/**
- * A phone that just paired: whether it may use this computer's bots, asked once and answered with one click. Allow
- * puts it on every bot's Devices list, Don't allow on none; each bot's About → Devices changes it later. Both buttons
- * wait while the answer is saved, and a failed save keeps the question with the error under it.
- */
-export function PhoneBotSetup({ node }: { node: string }) {
-  const { call, busy, error } = useDaemonCall()
-  const answer = (yes: boolean) => void call('netEngine.phoneBots.set', { node, yes })
-  return (
-    <div className="engine-allow" role="group" aria-label="Bot access" data-mousse-decision="">
-      <p className="engine-allow-title">Let this phone use your bots?</p>
-      <p className="settings-muted">You can change it later in each bot’s About, under Devices.</p>
-      <div className="devices-dialog-actions">
-        <button type="button" className="settings-btn" disabled={busy} onClick={() => answer(false)}>
-          Don’t allow
-        </button>
-        <button type="button" className="settings-btn ui-btn-primary" disabled={busy} onClick={() => answer(true)}>
-          Allow
-        </button>
-      </div>
-      {error && <p role="alert" className="chat-error">{error}</p>}
-    </div>
-  )
-}
 
 /** What Enter link says of a link it cannot read. */
 const DAMAGED = 'This link is damaged. Ask for a new one.'
@@ -366,7 +293,7 @@ export function JoinRoutes({
           {preview.destinations
             .map((item) =>
               // A relay hint comes with no address.
-              item.cls === 'relay' ? 'Through a relay' : `${item.label} (${ROUTE_WORDS[item.cls]})`
+              item.cls === 'relay' ? 'Through a relay' : `${ROUTE_WORDS[item.cls]} ${item.label}`
             )
             .join(', ')}
         </p>

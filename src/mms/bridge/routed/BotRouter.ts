@@ -44,6 +44,7 @@ import { Lanes } from './lanes'
 import type { RemoteBotFile, RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteAppletIds, RemoteAppletOpened, RemoteBotApplets } from './remoteBotApplets'
 import { isId, type BlobId, type NodeId } from '../../../shared/net'
+import { NET_ERRORS } from '../../../shared/net/errors'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -406,7 +407,7 @@ export class BotRouter implements BotRouterPort {
       // Offline is the link alone: a computer that turned bot access off has no bot feed here either, but is online.
       if (!this.options.online(c.node)) return [{ id: c.node, name: c.name, offline: true, unavailable: `${c.name} is offline.` }]
       if (c.level === 'full' && !c.offline) return [{ id: c.node, name: c.name }]
-      return [{ id: c.node, name: c.name, unavailable: `Needs Full bot access on ${c.name}.` }]
+      return [{ id: c.node, name: c.name, unavailable: `Needs Full control on ${c.name}.` }]
     })
   }
 
@@ -641,6 +642,8 @@ export class BotRouter implements BotRouterPort {
   async dispatch(ctx: HandlerContext, method: string, params: unknown): Promise<{ result: unknown } | undefined> {
     const row = rowOf(method)
     if (!row || !isRecord(params)) return undefined
+    // A method of this computer alone about one device (`bots.forDevice.*`): its `node` says which, not where it runs.
+    if (row.level === 'local' && row.local.keys.includes('node')) return undefined
     const ref = parseQualifiedId(params.botId)
     const target = params.node
     // A plain id, and no computer named: this computer's bot.
@@ -715,6 +718,8 @@ export class BotRouter implements BotRouterPort {
       if (owner.offers !== false) throw new DomainRpcError('invalid_params', 'offers is false: Make private closes them.')
       if ((await this.sendVersion(node, method)) < 2) delete owner.offers
     }
+    // The devices the window was shown, to a computer from before the word (version 3).
+    if (method === 'bots.devices.set' && owner.listed !== undefined && (await this.sendVersion(node, method)) < 3) delete owner.listed
     // Who reaches the bot changes from here (Make private among them): its chat's grant ends first, whatever that answers.
     if (method === 'bots.devices.set' && ref) this.grants.end(node, ref.id, 'private')
     const write = row.remote.mutating
@@ -747,6 +752,9 @@ export class BotRouter implements BotRouterPort {
       // A device choice refused there before it ran: the window's own wrong params, said in its words.
       if (typeof reason === 'string' && Object.hasOwn(BOT_DEVICES_REFUSALS, reason))
         throw new DomainRpcError('invalid_params', BOT_DEVICES_REFUSALS[reason as BotDevicesRefusal], (error as { details?: unknown }).details)
+      // A kind of choice that computer does not know (a Mousse from before All my devices) is refused with no word of why.
+      if ((method === 'bots.devices.set' || method === 'bots.create') && owner.access !== undefined && (error as Error).message === NET_ERRORS.bad_request.message)
+        throw new DomainRpcError('invalid_params', `${computer.name} doesn't know this choice of devices. Update Mousse there, or pick the devices one by one.`, (error as { details?: unknown }).details)
       // A custom slot or a schedule refused there before it ran: said in the words its computer uses, from these params.
       if (BOT_SETUP_REFUSAL_METHODS.includes(method) && isBotSetupRefusal(reason))
         throw new DomainRpcError('invalid_params', BOT_SETUP_REFUSALS[reason](params), (error as { details?: unknown }).details)

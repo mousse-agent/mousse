@@ -59,9 +59,9 @@ describe('the default permission limit of a device with no saved policy', () => 
   it('stores the phone default when another change writes its first row', () => {
     let known: 'phone' | undefined = 'phone'
     const policy = store(() => known)
-    policy.set(phone, { bots: 'off' })
+    policy.set(phone, { terminal: true })
     // Saved with the row, so it no longer depends on the lookup.
     known = undefined
-    expect(policy.get(phone)).toMatchObject({ maxPermissionMode: 'full', bots: 'off' })
+    expect(policy.get(phone)).toMatchObject({ maxPermissionMode: 'full', terminal: true })
   })
 })

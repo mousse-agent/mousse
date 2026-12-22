@@ -144,6 +144,21 @@ describe('subscribed window presentation bootstrap', () => {
     expect(sent.at(-1)?.[1]).toEqual({ threadId: remote, reason: 'Laptop is offline.', kind: 'offline' })
   })
 
+  it('says it shows the thread it opened on, of this computer or another, before it reads it', async () => {
+    for (const id of ['local', 'nod_0123456789abcdefghjkmnpqrs:remote']) {
+      const said: unknown[] = []
+      const gui = controller(vi.fn(async () => { said.push('snapshot'); return snapshot }))
+      gui.request.mockImplementation((async (method: string, params: unknown) => {
+        if (method === 'threads.focus') said.push(params)
+        return method === 'threads.list' ? { threads: [{ id: 'local' }, { id }] } : { projects: [] }
+      }) as never)
+      const state = new PresentationState()
+      state.setActiveThreadId(id)
+      await bootstrapPresentation(gui as unknown as GuiMmsController, state, vi.fn())
+      expect(said).toEqual([{ threadId: id, focused: true }, 'snapshot'])
+    }
+  })
+
   it('still rejects a computer error for a thread of this computer', async () => {
     const gui = controller(vi.fn(async () => { throw new MmsProtocolError('computer_offline', 'Laptop is offline.') }))
     await expect(bootstrapPresentation(gui as unknown as GuiMmsController, new PresentationState(), vi.fn())).rejects.toThrow('Laptop is offline.')
