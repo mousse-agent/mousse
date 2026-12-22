@@ -16,7 +16,7 @@ import type {
 function connection(id: string) {
   const streams: Array<{
     headers: Array<Record<string, unknown>>
-    reply(header: Record<string, unknown>): void
+    reply(header: Record<string, unknown>, text?: string): void
     /** Whether this side ended its half (FIN) or reset the stream: either gives its place back. */
     closed: boolean
   }> = []
@@ -31,7 +31,7 @@ function connection(id: string) {
       const headers: Array<Record<string, unknown>> = []
       let data: (bytes: Uint8Array) => void = () => undefined
       const ends: Array<(reason?: string) => void> = []
-      const entry = { headers, reply: (header: Record<string, unknown>) => data(encodeMessage(header as never, header.t === 'batch' ? [Buffer.from('{}')] : [])), closed: false }
+      const entry = { headers, reply: (header: Record<string, unknown>, text = '{}') => data(encodeMessage(header as never, header.t === 'batch' ? [Buffer.from(text)] : [])), closed: false }
       streams.push(entry)
       return {
         label,
@@ -90,6 +90,26 @@ describe('path switch', () => {
     expect(batches).toEqual(['a', 'b'])
     // The old path closing ends neither view.
     old.conn.close('path_replaced')
+    expect(errors).toEqual([])
+  })
+
+  it('stays on the old path until the first batch on the new one arrived whole', async () => {
+    const old = connection('1'),
+      next = connection('2')
+    const client = new EngineClient(old.conn, {})
+    const { handlers, errors, batches } = reader()
+    client.view(thread('a'), handlers('a'))
+    const switching = client.switchTo(next.conn, 5_000)
+    next.viewOf('a')!.reply({ ...batch, more: true }, '{')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(client.connection).toBe(old.conn)
+    expect(old.viewOf('a')!.closed).toBe(false)
+    old.viewOf('a')!.reply(batch)
+    expect(batches).toEqual(['a'])
+    next.viewOf('a')!.reply(batch, '}')
+    await switching
+    expect(client.connection).toBe(next.conn)
+    expect(batches).toEqual(['a', 'a'])
     expect(errors).toEqual([])
   })
 

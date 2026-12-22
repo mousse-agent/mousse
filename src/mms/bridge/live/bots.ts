@@ -118,11 +118,22 @@ export interface BotStreamsBotsPort {
   events: Emitter
 }
 
+/** A message of the thread a bot's turn runs in, as far as its reply is read from it. */
+interface TurnMessage {
+  id?: unknown
+  role?: unknown
+  kind?: unknown
+  content?: unknown
+  hidden?: unknown
+  streaming?: unknown
+  timestamp?: unknown
+}
+
 export interface BotStreamsServices {
   personalBots?: BotStreamsBotsPort | null
   botReach?: BotReachPort
   /** The bot's reply as its chat turn writes it comes from its home thread's messages. */
-  orchestrator: Emitter
+  orchestrator: Emitter & { isTurnActive?(threadId: string): boolean; getMessages?(threadId: string): readonly TurnMessage[] }
 }
 
 /** Coalesces a burst (a send changes the bot, adds a row and starts a turn) into one snapshot or one row. */
@@ -253,8 +264,9 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
           events.on(event, poke)
           disposers.push(() => events.off(event, poke))
         }
-      // A bot's Devices, the reader's bot level, or the devices on the account changed: a bot it no longer reaches leaves.
-      if (services.botReach) disposers.push(services.botReach.onChange(poke))
+      // A bot's Devices, the reader's bot level, or the devices on the account changed: a bot it no longer reaches leaves
+      // at once, and no feed made before is sent again.
+      if (services.botReach) disposers.push(services.botReach.onChange(() => sink.restart()))
       // A provider here or its models changed: a reader at Full reads its bots' models again.
       if (models) disposers.push(models.onChange(poke))
       return () => {
@@ -372,21 +384,17 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         if (!event.chip) writing.clear()
         sink.change('activity', 'bots.activity', { botId, activationId: event.activationId, chip: event.chip ?? null, ...(event.status ? { status: event.status } : {}) } satisfies BotStreamEvents['bots.activity'])
       }
-      const reply = (added: boolean) => (payload: { threadId?: string; message?: { id?: unknown; role?: unknown; kind?: unknown; content?: unknown; hidden?: unknown; timestamp?: unknown } }): void => {
+      /** What a message of a thread says of the reply being written, noted in `writing`; undefined when nothing. */
+      const noted = (added: boolean, payload: { threadId?: string; message?: TurnMessage }): { turn: string; event: BotReplyEvent } | undefined => {
         const message = payload?.message
-        if (!payload?.threadId || !message || typeof message.id !== 'string' || message.hidden === true) return
-        // A quick reply can start before the coalesced summary that names its thread.
-        if (pending !== undefined) {
-          clearTimeout(pending)
-          sendRow()
-        }
+        if (!payload?.threadId || !message || typeof message.id !== 'string' || message.hidden === true) return undefined
         const notice = current?.chat?.fromBot ? current.chat : current?.botMessageChat
         const botMessageActivationId = payload.threadId === notice?.threadId ? notice.activationId : undefined
-        if (!botMessageActivationId && (current?.chat?.fromBot || payload.threadId !== current?.homeThreadId)) return
+        if (!botMessageActivationId && (current?.chat?.fromBot || payload.threadId !== current?.homeThreadId)) return undefined
         const role = typeof message.role === 'string' ? message.role : ''
         const text = role === 'assistant' && typeof message.content === 'string' ? clipped(message.content) : undefined
         // Only what changes the reply shown: its words, or a new message or step that ends it.
-        if (text === undefined && !added) return
+        if (text === undefined && !added) return undefined
         const event = {
           botId,
           messageId: message.id,
@@ -400,13 +408,30 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         const turn = botMessageActivationId ?? ''
         if (text) writing.set(turn, { ...event, added: false })
         else if (added) writing.delete(turn)
+        return { turn, event }
+      }
+      const reply = (added: boolean) => (payload: { threadId?: string; message?: TurnMessage }): void => {
+        // A quick reply can start before the coalesced summary that names its thread.
+        if (pending !== undefined && typeof payload?.message?.id === 'string' && payload.message.hidden !== true) {
+          clearTimeout(pending)
+          sendRow()
+        }
+        const said = noted(added, payload)
+        if (!said) return
+        const { turn, event } = said
         // A message that begins ends the one shown, and comes before any of its text. It is the turn's newest text too, so
         // what was written before it never follows it, and a reader that was away has it.
-        if (added) sink.notice(`reply\n${message.id}`, 'bots.reply', event)
+        if (added) sink.notice(`reply\n${event.messageId}`, 'bots.reply', event)
         sink.change(`reply\n${turn}`, 'bots.reply', { ...event, added: false }, { text: true })
       }
       const added = reply(true)
       const updated = reply(false)
+      // A turn already writing when the first device comes: its reply so far.
+      for (const threadId of new Set([current?.homeThreadId, current?.chat?.threadId, current?.botMessageChat?.threadId])) {
+        if (!threadId || !services.orchestrator.isTurnActive?.(threadId)) continue
+        const newest = services.orchestrator.getMessages?.(threadId).at(-1)
+        if (newest?.streaming === true) noted(false, { threadId, message: newest })
+      }
       bots.events.on('changed', changed)
       bots.events.on('message', message)
       bots.events.on('activity', activity)

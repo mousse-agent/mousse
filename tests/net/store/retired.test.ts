@@ -42,21 +42,31 @@ function leftBehind(records: number) {
   }
   sql.prepare("INSERT INTO net_blobs VALUES('blb',1,0,1)").run()
   sql.prepare("INSERT INTO net_blob_refs VALUES('blb',?,'new-1')").run(thread)
-  for (const table of ['remote_lists_cache', 'bridge_thread_streams', 'net_bridge_hub_threads', 'net_engine_streams'])
+  // The result of a call read from another computer, which only that computer's own table names, and one made here.
+  const result = newId('stream')
+  const own = newId('stream')
+  for (const [id, generation] of [[result, 'result'], [own, 'own']]) {
+    sql.prepare("INSERT INTO net_streams VALUES(?,'{}',NULL,'node.artifact',1,0,0,0,?)").run(id!, generation!)
+    sql.prepare("INSERT INTO net_generations VALUES(?,?,'active',1,0,0)").run(generation!, id!)
+  }
+  sql.exec('CREATE TABLE net_engine_streams(stream TEXT PRIMARY KEY, peer_local_id TEXT NOT NULL) STRICT')
+  sql.prepare("INSERT INTO net_engine_streams VALUES(?,'computer')").run(result)
+  for (const table of ['remote_lists_cache', 'bridge_thread_streams', 'net_bridge_hub_threads'])
     sql.exec(`CREATE TABLE IF NOT EXISTS ${table}(a TEXT) STRICT`)
   sql.exec('COMMIT')
-  return { db, streams, space: f.descriptor.id as StreamId }
+  return { db, streams, space: f.descriptor.id as StreamId, own }
 }
 const count = (db: NetDatabase, sql: string): number => Number(Object.values(db.database.prepare(sql).get()!)[0])
 
 it('takes every record, id, reference and table of thread streams, and leaves a Space as it was', () => {
-  const { db, streams, space } = leftBehind(1_300)
+  const { db, streams, space, own } = leftBehind(1_300)
   let steps = 0
   while (dropRetired(db)) steps++
   // A step touches at most 500 rows, so a message is never held up by a long one.
   expect(steps).toBeGreaterThan(2_600 / 500)
-  for (const table of ['net_streams', 'net_generations', 'net_records'])
-    expect(count(db, `SELECT count(*) FROM ${table}`), table).toBe(1)
+  expect(db.database.prepare('SELECT id FROM net_streams ORDER BY id').all().map((row) => row.id)).toEqual([space, own].sort())
+  expect(count(db, 'SELECT count(*) FROM net_generations')).toBe(2)
+  expect(count(db, 'SELECT count(*) FROM net_records')).toBe(1)
   for (const table of ['net_event_ids', 'net_blob_refs'])
     expect(count(db, `SELECT count(*) FROM ${table}`), table).toBe(0)
   expect(

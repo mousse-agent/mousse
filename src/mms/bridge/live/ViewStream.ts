@@ -1,10 +1,12 @@
 import { liveParts, type LiveChange, type LivePosition } from '../../../shared/bridge/live'
-import type { NodeId } from '../../../shared/net'
+import { NetError, type NodeId } from '../../../shared/net'
 import { toWireError, type Channel } from '../../netEngine/session/transport'
 import type { LiveView, ViewReader } from './LiveView'
 
 /** The text of a reply being written goes at most this often. */
 export const TEXT_MS = 100
+/** Notices kept for a device whose stream is full; the oldest falls out first. */
+const NOTICES_MAX = 256
 
 export interface ViewStreamOptions {
   view: LiveView
@@ -26,6 +28,10 @@ export class ViewStream implements ViewReader {
   private at?: LivePosition
   private started = false
   private sending = false
+  /** Something was said since the last look for something to send. */
+  private woken = false
+  /** What the device may read changed while a batch was on its way. */
+  private narrowed = false
   private ended = false
   private lastSentAt = 0
   private timer?: ReturnType<typeof setTimeout>
@@ -42,6 +48,7 @@ export class ViewStream implements ViewReader {
   }
 
   wake(text: boolean): void {
+    this.woken = true
     if (this.ended || this.sending) return
     if (!text) return this.schedule(0)
     if (!this.timer) this.schedule(Math.max(0, this.lastSentAt + TEXT_MS - Date.now()))
@@ -50,6 +57,7 @@ export class ViewStream implements ViewReader {
   notice(key: string, change: LiveChange): void {
     this.notices.delete(key)
     this.notices.set(key, change)
+    if (this.notices.size > NOTICES_MAX) this.notices.delete(this.notices.keys().next().value!)
     this.wake(false)
   }
 
@@ -69,9 +77,10 @@ export class ViewStream implements ViewReader {
 
   private async sendAll(): Promise<void> {
     try {
-      while (await this.sendNext());
+      // What is said between the last look and its answer here would wake nobody, so it is looked for again.
+      do this.woken = false
+      while ((await this.sendNext()) || this.woken)
     } finally {
-      // In the same step as the last look for something to send, so nothing said since is missed.
       this.sending = false
     }
   }
@@ -82,6 +91,7 @@ export class ViewStream implements ViewReader {
     if (this.ended) return false
     for (const [key, change] of this.notices) {
       this.notices.delete(key)
+      this.narrowed = false
       check()
       await this.write({ t: 'notice', type: change.type }, JSON.stringify(change.data ?? null))
       if (this.ended) return false
@@ -95,6 +105,7 @@ export class ViewStream implements ViewReader {
         return false
       }
     }
+    this.narrowed = false
     const { batch, json } = await view.batch(reader, this.at)
     // After it is built: the state may have been read off the event loop, and access may have changed meanwhile.
     check()
@@ -113,14 +124,17 @@ export class ViewStream implements ViewReader {
     const parts = liveParts(json)
     for (const [index, part] of parts.entries()) {
       if (this.ended || !channel.isOpen()) return
+      // It was built for what the device could read before. The device has shown nothing of it, and asks again.
+      if (this.narrowed) return this.end(new NetError('cancelled'))
       channel.send(index < parts.length - 1 ? { ...header, more: true } : header, [part])
       await channel.drained()
     }
   }
 
-  /** Whether the device may still read the view; ends the stream when it may not. */
-  recheck(): void {
+  /** Ends the stream when the device may no longer read the view. `narrowed`: what it may read of it may be less now. */
+  recheck(narrowed: boolean): void {
     if (this.ended) return
+    if (narrowed) this.narrowed = true
     try {
       this.options.check()
     } catch (error) {

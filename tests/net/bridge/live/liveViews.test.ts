@@ -155,7 +155,9 @@ function setup(devices: number) {
     owner,
     refused,
     readers,
-    recheck: () => world.views.recheck(),
+    recheck: () => world.views.recheck(true),
+    /** The computer noticed that `node` is gone: it writes nothing for it any more. */
+    gone: (node: NodeId) => !world.views.readBy(node).length,
     /** Mousse restarts there: every connection ends and what the views held is gone. */
     restart: () => {
       world.views.close()
@@ -294,6 +296,7 @@ describe('live views', () => {
     await until(() => device!.reader.state === 'live')
     const before = owner.fullStates
     device!.setOnline(false)
+    await until(() => world.gone(device!.node))
     for (const row of owner.rows.slice(0, changes)) {
       row.text = 'after'
       owner.put(row)
@@ -313,6 +316,7 @@ describe('live views', () => {
     device!.reader.start()
     await until(() => device!.reader.state === 'live')
     device!.setOnline(false)
+    await until(() => world.gone(device!.node))
     owner.put({ id: 'c', text: 'came' }, { born: true })
     owner.remove('c')
     device!.setOnline(true)

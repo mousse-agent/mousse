@@ -45,7 +45,7 @@ function closeChannel(channel: Channel): void {
 
 /**
  * One live view read from another computer. It is on the client's current connection; when the client moves to a better
- * path, the view opens there from the last batch applied here, and moves with the first batch that arrives on it.
+ * path, the view opens there from the last batch applied here, and moves once the first batch there has arrived whole.
  */
 export class ClientView {
   private channel?: Channel
@@ -73,7 +73,7 @@ export class ClientView {
     return channel
   }
 
-  /** Opens the view on `next` too, and resolves once its first message is there; `commit` moves the view. */
+  /** Opens the view on `next` too, and resolves once its first batch is there whole; `commit` moves the view. */
   prepare(next: EngineConnection, deadlineMs: number): Promise<PreparedView | undefined> {
     if (this.stopped) return Promise.resolve(undefined)
     return new Promise((resolve, reject) => {
@@ -120,7 +120,7 @@ export class ClientView {
         if (state === 'waiting' && message.header.t === 'end') return refuse(fromWireError(message.header.error))
         // Notices are the old stream's until the move, so none is told twice.
         if (message.header.t !== 'notice') early.push(message)
-        if (state === 'waiting' && message.header.t === 'batch') {
+        if (state === 'waiting' && message.header.t === 'batch' && message.header.more !== true) {
           state = 'ready'
           clearTimeout(timer)
           resolve({ commit, abort: drop })

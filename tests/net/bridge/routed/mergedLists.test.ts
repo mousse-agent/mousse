@@ -19,7 +19,7 @@ import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { listedThreadsFor, projectEventFor } from '../../../../src/mms/protocol/threadVisibility'
 import { newId, type NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
-import type { Project, Thread } from '../../../../src/shared/types'
+import { threadRowAction, type Project, type Thread } from '../../../../src/shared/types'
 import { newGoal } from '../../../../src/shared/threadGoal'
 import { ListsSource } from '../../../../src/mms/bridge/live/lists'
 import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAccess'
@@ -91,6 +91,7 @@ function harness(
     projects: [] as Project[],
     activity: {} as Record<string, string>,
     all: false,
+    reads: 0,
     enabled: options.enabled ?? true
   }
   const events: Event[] = []
@@ -98,7 +99,8 @@ function harness(
   bus.on('protocol:event', ((event: Event) => events.push(event)) as (data: unknown) => void)
   const services = {
     events: bus,
-    threads: { listAllThreads: () => state.threads, listAllThreadsVersioned: () => ({ threads: state.threads, version: 1 }) },
+    // Every read is a version of its own, as the store's is.
+    threads: { listAllThreads: () => state.threads, listAllThreadsVersioned: () => ({ threads: state.threads, version: { epoch: 'e', seq: ++state.reads } }) },
     projects: { listProjects: () => state.projects },
     settings: { get: () => ({ notifications: { allRemoteThreads: state.all } }) },
     threadRuntimes: { getActivitySnapshot: () => state.activity }
@@ -209,6 +211,48 @@ describe('rows of another computer', () => {
     expect(old.archivedAt).toBe(iso(5))
     expect(old).not.toHaveProperty('settledAt')
     expect(rows.find((row) => row.id === h.q('open'))).not.toHaveProperty('archivedAt')
+  })
+})
+
+describe('rows that change together', () => {
+  const rows = (count: number, name: string) => Array.from({ length: count }, (_, n) => ({ id: `t${n}`, name: `${name} ${n}`, updatedAt: iso(n) }))
+  const changed = (h: ReturnType<typeof harness>, count: number) =>
+    h.view()!.changes(...rows(count, 'Renamed').map((row): [string, unknown] => ['lists.thread', { id: row.id, thread: row }]))
+
+  it('each reach a window that leaves out a row no newer than the last it took', async () => {
+    const h = harness()
+    await h.feed(snapshot(rows(3, 'Thread')))
+    const from = h.events.length
+    changed(h, 3)
+    const told = h.ofType('threads.row', from).map((event) => event.data as { thread: Thread; version: { epoch: string; seq: number } })
+    expect(told.map(({ thread }) => thread.name).sort()).toEqual(['Renamed 0', 'Renamed 1', 'Renamed 2'])
+    let held = { epoch: 'e', seq: 0 }
+    for (const { version } of told) {
+      expect(threadRowAction(version, held)).toBe('apply')
+      held = version
+    }
+  })
+
+  it('go as the whole list when there are many', async () => {
+    const h = harness()
+    await h.feed(snapshot(rows(200, 'Thread')))
+    const from = h.events.length
+    changed(h, 200)
+    expect(h.ofType('threads.row', from)).toEqual([])
+    expect(h.ofType('threads.updated', from)).toHaveLength(1)
+  })
+
+  it('take the saved copy of a thread along when it is archived or set to expire, open here or not', async () => {
+    const h = harness()
+    await h.feed(snapshot(rows(3, 'Thread')))
+    for (const id of ['t0', 't1', 't2']) h.store.saveCopy(h.node, { thread: id }, '{}')
+    const row = (n: number) => rows(3, 'Thread')[n]!
+    h.view()!.changes(
+      ['lists.thread', { id: 't0', thread: { ...row(0), archivedAt: iso(9) } }],
+      ['lists.thread', { id: 't1', thread: { ...row(1), name: 'Renamed' } }],
+      ['lists.thread', { id: 't2', thread: { ...row(2), expiresAt: iso(99) } }]
+    )
+    expect(h.store.copiedThreads(h.node)).toEqual(['t1'])
   })
 })
 
@@ -560,8 +604,8 @@ describe('threads A started, read on another computer C', () => {
     const source = new ListsSource({
       projects: { listProjects: () => [] },
       threads: emits({ listAllThreads: () => threads, getThread: (id: string) => threads.find((each) => each.id === id) }),
-      orchestrator: emits({ getTurnSnapshot: () => ({}) }),
-      threadRuntimes: emits({ getActivitySnapshot: () => ({}) }),
+      orchestrator: emits({ getTurnState: () => undefined }),
+      threadRuntimes: emits({ knownActivity: () => undefined }),
       questions: emits({}),
       events: emits({}),
       platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },

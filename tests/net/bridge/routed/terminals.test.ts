@@ -16,7 +16,7 @@ import {
 } from '../../../../src/mms/bridge/routed/terminals'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { cleanup, resources } from '../hub/fixture'
-import { fakeShells } from './terminalFixture'
+import { fakeShells, terminalTurnsRecorded } from './terminalFixture'
 import { repo, routedOwner } from './routedFixture'
 
 afterEach(async () => {
@@ -92,6 +92,23 @@ describe('where a routed terminal starts', () => {
     expect(await create(o, t.id, { cwd: join(home, 'gone') })).toMatchObject({ ok: false, error: { code: 'folder_missing' } })
     expect(spawned).toHaveLength(count)
   }, 180_000)
+})
+
+describe('a terminal another device follows', () => {
+  it('may still be opened once it ended while its output is kept, and only through its own thread', async () => {
+    const o = await routedOwner()
+    const { spawned, t, ptyId } = await opened(o)
+    const other = o.thread('Another thread')
+    const may = (threadId: string, id = ptyId) =>
+      o.routes.admitTerminalView(o.f.callerNode, { kind: 'terminal', threadId, ptyId: id })
+    await may(t.id)
+    spawned[0]!.pty.say('bye')
+    spawned[0]!.pty.exit(0)
+    await terminalTurnsRecorded(o.f.mms.ptyManager)
+    await may(t.id)
+    await expect(may(other.id)).rejects.toMatchObject({ code: 'stream_unknown' })
+    await expect(may(t.id, 'pty-never')).rejects.toMatchObject({ code: 'stream_unknown' })
+  })
 })
 
 describe('input and resizes', () => {

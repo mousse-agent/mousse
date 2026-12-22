@@ -611,7 +611,7 @@ export class AttachedThreads {
 }
 
 /** Whether a copy of a thread (its row, or the thread itself) may be kept and shown. */
-function mayKeep(thread: Json): boolean {
+export function mayKeep(thread: Json): boolean {
   return (
     thread.localOnly !== true &&
     thread.incognito !== true &&

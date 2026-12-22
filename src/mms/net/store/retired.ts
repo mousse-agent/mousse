@@ -7,6 +7,9 @@ const PAUSE_MS = 250
 
 /** Tables of the thread streams that live views replaced (`docs/plans/live-views.md`). */
 const TABLES = ['remote_lists_cache', 'bridge_thread_streams', 'net_bridge_hub_threads', 'net_engine_streams']
+/** The threads read or served, and the results of calls read from another computer: `net_engine_streams` names those. */
+const STREAMS = "SELECT id FROM net_streams WHERE kind='node.thread'"
+const RESULTS = "SELECT id FROM net_streams WHERE kind='node.artifact' AND id IN (SELECT stream FROM net_engine_streams)"
 /** What a stream's rows sit in, those that point at others first. */
 const ROWS = [
   'net_blob_refs WHERE stream=?1',
@@ -21,7 +24,11 @@ const ROWS = [
  */
 export function dropRetired(db: NetDatabase): boolean {
   const database = db.database
-  const row = database.prepare("SELECT id FROM net_streams WHERE kind='node.thread' LIMIT 1").get()
+  const exists = (table: string): boolean =>
+    !!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
+  const row =
+    database.prepare(`${STREAMS} LIMIT 1`).get() ??
+    (exists('net_engine_streams') ? database.prepare(`${RESULTS} LIMIT 1`).get() : undefined)
   if (row) {
     const stream = String(row.id)
     db.transaction(() => {
@@ -37,9 +44,7 @@ export function dropRetired(db: NetDatabase): boolean {
     })
     return true
   }
-  const table = TABLES.find((name) =>
-    database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
-  )
+  const table = TABLES.find(exists)
   if (!table) return false
   db.transaction(() => database.exec(`DROP TABLE ${table}`))
   return true

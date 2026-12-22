@@ -1042,10 +1042,14 @@ export class OwnerRoutes {
     if (subject.threadId !== undefined && !this.sharedThread(subject.threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
   }
 
-  /** Throws unless the terminal `subject` names is its thread's, or its bot's and opened by `node`. */
+  /**
+   * Throws unless the terminal `subject` names is its thread's, or its bot's and opened by `node`. One of a thread that
+   * ended is still there while its output is kept, for a device that was away when it did.
+   */
   async admitTerminalView(node: NodeId, subject: LiveSubject): Promise<void> {
     const owner = subject.botId ? botTerminalOwner(subject.botId) : subject.threadId!
-    if (!(await this.belongs('pty', subject.ptyId!, owner)) || (subject.botId && !this.openedBy(node, subject.ptyId!)))
+    const ended = (): boolean => this.options.services.ptyManager.terminalsOf(owner).some((one) => one.ptyId === subject.ptyId)
+    if (!((await this.belongs('pty', subject.ptyId!, owner)) || ended()) || (subject.botId && !this.openedBy(node, subject.ptyId!)))
       throw new NetError('stream_unknown', 'This terminal is gone.')
   }
 

@@ -36,14 +36,17 @@ export function liveSources(
   const threads = new MmsRemoteBackend(services)
   const models = new ModelListRevision({ harness: services.harness, settings: services.settings })
   const devices = new DevicesRevision(new DevicesHost(devicesHostPorts(services, policy)), { policy, events: services.events })
-  const limit = (reader: NodeId) => policy.get(reader).maxPermissionMode
+  const limits: ConstructorParameters<typeof ThreadSource>[3] = {
+    of: (reader) => policy.get(reader).maxPermissionMode,
+    onChange: (listener) => policy.onChange(listener)
+  }
 
   return (subject: LiveSubject, reader: NodeId) => {
     switch (subject.kind) {
       case 'lists':
         return { source: new ListsSource(services as unknown as ListsServices, { models, devices }) }
       case 'thread':
-        return { source: new ThreadSource(services, threads, subject.threadId!, limit) }
+        return { source: new ThreadSource(services, threads, subject.threadId!, limits) }
       case 'terminal':
         return {
           source: new TerminalSource(services, subject.botId ? botTerminalOwner(subject.botId) : subject.threadId!, subject.ptyId!),

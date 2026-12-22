@@ -145,7 +145,6 @@ export class LiveReader {
   }
 
   private take(batch: LiveBatch): void {
-    // Behind what is shown (the view just moved to another path), or right after it: what it holds is here already.
     const before = this.state
     if (takesBatch(this.at, batch)) {
       this.at = batch.at
@@ -160,7 +159,11 @@ export class LiveReader {
       }
     }
     // Changes to something this device does not have: only the whole state helps.
-    if (!this.at) return this.ended(new NetError('internal'))
+    else if (this.at?.run !== batch.at.run) {
+      this.at = undefined
+      return this.ended(new NetError('internal'))
+    }
+    // Any other is behind what is shown (the view just moved to another path): what it holds is here already.
     if (this.closed) return
     this.retries = 0
     this.state = before

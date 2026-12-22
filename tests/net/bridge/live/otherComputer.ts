@@ -96,7 +96,7 @@ export function otherComputer(options: {
       setStatus('connecting')
     },
     /** Something that decides what this computer may read there changed. */
-    recheck: () => views.recheck(),
+    recheck: () => views.recheck(true),
     /** What this computer reads there now. */
     reading: () => views.readBy(reader),
     close(): void {

@@ -154,7 +154,10 @@ function reachOver(store: BotDeviceAccessStore, devices = [PHONE, LAPTOP]) {
   })
   return {
     reach: { ...reach, devices: async () => [] } as BotReachPort,
-    switchOff: (node: string) => { off.add(node); for (const listener of changes) listener() }
+    switchOff: (node: string) => { off.add(node); for (const listener of changes) listener() },
+    /** A device connected or went: nothing of who reaches what. */
+    connectionMoved: () => { for (const listener of changes) listener() },
+    devices
   }
 }
 
@@ -234,6 +237,23 @@ describe('a bot the device may not reach answers as a bot that is not there', ()
     expect(await outcome(methods, 'bots.stage', { botId: theirs, clientRequestId: 'st-2', offset: 2, dataB64: 'aGk=', stage }, as(PHONE))).toMatchObject({ code: 'stream_unknown' })
     expect(chatOf(f, theirs).some((message) => message.author === 'owner')).toBe(false)
   })
+})
+
+it('says who reaches what changed when it did, and not each time a device connects or goes', () => {
+  const { reach, switchOff, connectionMoved, devices } = reachOver(store, [PHONE])
+  const told = vi.fn()
+  reach.onChange(told)
+  connectionMoved()
+  told.mockClear()
+  for (let n = 0; n < 5; n++) connectionMoved()
+  expect(told).not.toHaveBeenCalled()
+  store.set('b1', { mode: 'chosen', nodes: [PHONE] })
+  expect(told).toHaveBeenCalledTimes(1)
+  switchOff(PHONE)
+  expect(told).toHaveBeenCalledTimes(2)
+  devices.push(LAPTOP)
+  connectionMoved()
+  expect(told).toHaveBeenCalledTimes(3)
 })
 
 describe('lists', () => {
@@ -524,8 +544,8 @@ function listsServices(fixture: BotFixture, botReach: BotReachPort): ListsServic
   return {
     threads: Object.assign(new EventEmitter(), { listAllThreads: () => [] }),
     projects: { listProjects: () => [] },
-    orchestrator: Object.assign(new EventEmitter(), { getTurnSnapshot: () => ({}) }),
-    threadRuntimes: Object.assign(new EventEmitter(), { getActivitySnapshot: () => ({}) }),
+    orchestrator: Object.assign(new EventEmitter(), { getTurnState: () => undefined }),
+    threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: () => undefined }),
     questions: new EventEmitter(),
     events: new EventEmitter(),
     platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },

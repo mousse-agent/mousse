@@ -15,6 +15,7 @@ import {
   type NodeId,
   type StreamId
 } from '../../shared/net'
+import type { BotLevel } from '../../shared/net/local'
 import { parseProtocolJson, canonicalJson } from '../net/sync/codec'
 import { SpaceProfileService } from '../spaces/SpaceProfileService'
 import { SpaceArchiveService } from '../spaces/archive/SpaceArchiveService'
@@ -135,19 +136,26 @@ export class BridgeProfileService {
     // Which of the owner's devices reach which bot here, and at what level: each device's bot level (Settings, Devices)
     // and each bot's Devices (About), both kept on this computer. Every path that shows a bot to another device asks it.
     const access = services.botDeviceAccess
+    // Who last followed the bots here from each device, as the gate checked it: the feed's `grant` is that caller's check
+    // now. A device that changes keys connects again and follows them again, so the one kept is its current one.
+    const feedCallers = new Map<string, RpcCaller>()
+    const grant = (node: string): BotLevel | undefined => {
+      const caller = feedCallers.get(node)
+      if (!caller) return undefined
+      try {
+        return net.botGrant(caller)
+      } catch {
+        // Not enrolled now: the feed says nothing of it.
+        return undefined
+      }
+    }
     const reach = createBotReach({
       access: (botId) => access.get(botId).access,
       choices: () => access.choices(),
       level: (node) =>
         services.netEngine?.phoneBotChoice(node as NodeId) === 'pending' ? 'off' : rt.policy.get(node as NodeId).bots,
-      // A blocked device, or one not connected here, reads nothing here, so it does not hold a bot back from the
-      // streams every device may read.
-      devices: () =>
-        this.peers
-          .accountDevices()
-          ?.filter(
-            (node) => !rt.policy.isBlocked(node) && (services.netEngine?.phoneBotChoice(node) || this.peers.connected(node))
-          ),
+      devices: () => this.peers.accountDevices()?.filter((node) => !rt.policy.isBlocked(node)),
+      grant,
       changes: [
         (listener) => access.onChange(listener),
         (listener) => rt.policy.onChange(() => listener()),
@@ -156,24 +164,12 @@ export class BridgeProfileService {
         (listener) => this.peers.onChange(listener)
       ]
     })
-    // Who last followed the bots here from each device, as the gate checked it: the feed's `grant` is that caller's check
-    // now. A device that changes keys connects again and follows them again, so the one kept is its current one.
-    const feedCallers = new Map<string, RpcCaller>()
     const botReach: BotReachPort = {
       ...reach,
       isPhone: (node) => services.netEngine?.phoneBotChoice(node as NodeId) !== undefined,
       enrolledPhone: (node) =>
         services.netEngine?.phoneBotChoice(node as NodeId) === 'saved' || net.recordedNodeKind(node as NodeId) === 'phone',
-      grant: (node) => {
-        const caller = feedCallers.get(node)
-        if (!caller) return undefined
-        try {
-          return net.botGrant(caller)
-        } catch {
-          // Not enrolled now: the feed says nothing of it.
-          return undefined
-        }
-      },
+      grant,
       // A bot turn held to a device (its message, a schedule or reminder it added, the work they start) acts on threads
       // no wider than the device may here now, and only reads them once the device no longer reaches the bot.
       turnLimit: botTurnLimit({
@@ -661,9 +657,16 @@ export class BridgeProfileService {
       if (subject.kind === 'bot' && !(services.personalBots?.botIds().includes(subject.botId!) && reach.canReach(subject.botId!, node)))
         throw new NetError('stream_unknown', 'This bot is gone.')
     }
-    const recheckViews = (): void => views.recheck()
+    const recheckViews = (): void => views.recheck(false)
+    const accessChanged = (): void => views.recheck(true)
     services.personalBots?.events.on('changed', recheckViews)
-    const offViews = [reach.onChange(recheckViews), rt.policy.onChange(recheckViews), net.onWorkOnThreadsOff(recheckViews)]
+    const offViews = [
+      reach.onChange(accessChanged),
+      rt.policy.onChange(accessChanged),
+      net.onWorkOnThreadsOff(accessChanged),
+      // A held reply may name a bot its device no longer reaches: it asks again, checked anew.
+      reach.onChange(() => routes.pages.dropAll())
+    ]
     this.disposers.add(() => {
       for (const off of offViews) off()
       services.personalBots?.events.off('changed', recheckViews)
@@ -1015,7 +1018,7 @@ export class BridgeProfileService {
         // (no `granted`) or a computer losing "Works on threads" (or being revoked).
         if (keeps) this.routes.terminals.endExcept('access_lost', keeps)
         else this.routes.terminals.end('setting_off')
-        this.views.recheck()
+        this.views.recheck(false)
       },
       session: {
         ...session,
@@ -1203,7 +1206,7 @@ export class BridgeProfileService {
   /** Everything held here for one computer ends: its live views, pages, staged values and terminals. */
   releaseNode(node: NodeId): void {
     if (this.stopped) return
-    this.views.recheck()
+    this.views.recheck(false)
     this.routes.pages.dropCaller(node)
     this.staging.dropCaller(node)
     this.routes.terminals.endExcept('access_lost', (other) => other !== node)

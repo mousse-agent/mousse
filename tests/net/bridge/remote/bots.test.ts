@@ -576,8 +576,8 @@ function listsServices(bots: unknown): ListsServices {
   return {
     threads: Object.assign(new EventEmitter(), { listAllThreads: () => [] }),
     projects: { listProjects: () => [] },
-    orchestrator: Object.assign(new EventEmitter(), { getTurnSnapshot: () => ({}) }),
-    threadRuntimes: Object.assign(new EventEmitter(), { getActivitySnapshot: () => ({}) }),
+    orchestrator: Object.assign(new EventEmitter(), { getTurnState: () => undefined }),
+    threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: () => undefined }),
     questions: new EventEmitter(),
     events: new EventEmitter(),
     platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },

@@ -89,12 +89,12 @@ describe('threads answered as a bot', () => {
     const listeners = new Set<() => void>()
     mms.botReach = {
       canReach: (_botId, reader) => reader === 'reached' && allowed,
-      level: () => 'full', everyone: () => false, devices: async () => [],
+      level: () => 'full', devices: async () => [],
       hiddenFor: (reader) => () => reader !== 'reached' || !allowed,
       onChange: (listener) => { listeners.add(listener); return () => listeners.delete(listener) }
     }
     const list = (reader: string) => readLists(mms, reader).threads.find((row) => row.id === thread.id)
-    const source = () => new ThreadSource(mms, new MmsRemoteBackend(mms), thread.id, () => 'ask')
+    const source = () => new ThreadSource(mms, new MmsRemoteBackend(mms), thread.id, { of: () => 'ask', onChange: () => () => undefined })
     const snapshot = (reader: string) => (readSource(source(), reader) as { thread: Thread }).thread
     for (const read of [list, snapshot]) {
       expect(read('reached')).toMatchObject({ answeredAs: thread.answeredAs })
@@ -130,7 +130,7 @@ describe('threads answered as a bot', () => {
     const hiddenFor = (node?: string) => () => node !== 'reached'
     mms.botReach = {
       canReach: (_botId, node) => !hiddenFor(node)(),
-      hiddenFor, level: () => 'full', everyone: () => false, devices: async () => [], onChange: () => () => {}
+      hiddenFor, level: () => 'full', devices: async () => [], onChange: () => () => {}
     }
     const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
     const { thread: continued } = await create()

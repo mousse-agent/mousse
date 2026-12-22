@@ -79,24 +79,33 @@ export function botTurnLimit(gate: {
 
 /**
  * The one test of which device reaches which bot here. `access` is the bot's Devices choice (About), `level` the
- * device's bot level (Settings, Devices), `devices` the account's other devices that may read this computer's
- * streams (not blocked here). The device list is read again after any of `changes` fires.
+ * device's bot level (Settings, Devices), `devices` the account's other devices that are not blocked here, and `grant`
+ * what the gate lets one do now. Each of `changes` may fire for more than this (a connection that came or went):
+ * `onChange` is called only when one of these did change.
  */
 export function createBotReach(options: {
   access(botId: string): StoredBotDeviceAccess
   choices(): { others: StoredBotDeviceAccess; bots: StoredBotDeviceAccess[] }
   level(node: string): BotLevel
   devices(): readonly string[] | undefined
+  grant?(node: string): BotLevel | undefined
   changes: Array<(listener: () => void) => () => void>
 }): Omit<BotReachPort, 'devices'> & { close(): void } {
   const listeners = new Set<() => void>()
-  let devices: readonly string[] | undefined | null = null
-  const current = (): readonly string[] | undefined => {
-    if (devices === null) devices = options.devices()
-    return devices
+  /** All that decides who reaches what, or undefined when it can't be read: then anything may have changed. */
+  const standing = (): string | undefined => {
+    try {
+      const devices = options.devices()
+      return devices && JSON.stringify([options.choices(), devices.map((node) => [node, level(node), options.grant?.(node)])])
+    } catch {
+      return undefined
+    }
   }
+  let last: string | undefined
   const changed = (): void => {
-    devices = null
+    const now = standing()
+    if (now !== undefined && now === last) return
+    last = now
     for (const listener of [...listeners]) {
       try {
         listener()
@@ -123,33 +132,22 @@ export function createBotReach(options: {
     }
   }
   const canReach = (botId: string, node: string): boolean => deviceOn(node) && botDeviceAllowed(access(botId), node)
-  const everyone = (botId: string): boolean => {
-    const all = current()
-    return all !== undefined && all.every((node) => canReach(botId, node))
-  }
-  /** Whether no stored choice holds a bot from `node` (from every device, without one): then nothing needs looking at. */
-  const noneHeld = (node?: string): boolean => {
+  /** Whether no stored choice holds a bot from `node`: then nothing needs looking at. */
+  const noneHeld = (node: string): boolean => {
     let choices: { others: StoredBotDeviceAccess; bots: StoredBotDeviceAccess[] }
     try {
       choices = options.choices()
     } catch {
       return false
     }
-    const allows = (choice: StoredBotDeviceAccess): boolean => (node === undefined ? choice.mode === 'all' : botDeviceAllowed(choice, node))
-    return allows(choices.others) && choices.bots.every(allows)
+    return [choices.others, ...choices.bots].every((choice) => botDeviceAllowed(choice, node))
   }
   return {
     canReach,
     level,
-    everyone,
     hiddenFor: (reader) => {
-      if (reader !== undefined) {
-        if (!deviceOn(reader)) return () => true
-        return noneHeld(reader) ? undefined : (botId) => !canReach(botId, reader)
-      }
-      const all = current()
-      if (all === undefined) return () => true
-      return noneHeld() && all.every(deviceOn) ? undefined : (botId) => !everyone(botId)
+      if (reader === undefined || !deviceOn(reader)) return () => true
+      return noneHeld(reader) ? undefined : (botId) => !canReach(botId, reader)
     },
     onChange: (listener) => {
       listeners.add(listener)

@@ -56,7 +56,14 @@ it('offers "Always for this thread" only on a card where the device may make the
     Object.fromEntries(pending.map((entry) => [entry.requestId, entry.questions[0]!.options!.map((option) => option.id)]))
   // One view for two devices: each is told what its own limit allows.
   const limits: Record<string, PermissionMode> = { full: 'full', edits: 'accept_edits' }
-  const source = () => new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), t.id, (reader) => limits[reader]!)
+  let limitChanged!: () => void
+  const source = () => new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), t.id, {
+    of: (reader) => limits[reader]!,
+    onChange: (listener) => {
+      limitChanged = listener
+      return () => undefined
+    }
+  })
   for (const reader of ['full', 'edits']) {
     const watched = watchSource(source(), reader)
     f.mms.questions.emit('pending', { requestId: 'r-1', threadId: t.id, questions: [] })
@@ -69,6 +76,12 @@ it('offers "Always for this thread" only on a card where the device may make the
     }
     expect(options(told.pending)).toEqual(expected)
     expect(options((watched.full() as { pendingQuestions: Pending }).pendingQuestions)).toEqual(expected)
+    // Its limit goes down while the card is open: it is told what is left.
+    const before = limits[reader]!
+    limits[reader] = 'ask'
+    limitChanged()
+    expect(options((watched.changes.at(-1)!.data as { pending: Pending }).pending)['r-1']).toEqual(['allow', 'reject'])
+    limits[reader] = before
     watched.stop()
   }
 }, 60_000)
@@ -82,7 +95,7 @@ describe('a thread opened cold', () => {
     o.f.mms.threads.mutateThreadData(t.id, () => ({ messages: all as never }))
     o.f.mms.threads.forgetThreadData(t.id)
     const backend = new MmsRemoteBackend(o.f.mms)
-    const views = new LiveViews({ source: () => ({ source: new ThreadSource(o.f.mms, backend, t.id, () => 'full') }) })
+    const views = new LiveViews({ source: () => ({ source: new ThreadSource(o.f.mms, backend, t.id, { of: () => 'full', onChange: () => () => undefined }) }) })
     const sent: Array<{ header: Record<string, unknown>; text: string }> = []
     let open = true
     const channel = {

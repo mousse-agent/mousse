@@ -33,10 +33,10 @@ The next batch is built only when the one before left (`drained`), from what is 
 4. A private thread, a thread not shared and a bot's own thread are never in another device's view, not even as a removed row the device had never seen.
 5. The main thread's work for one changed row does not grow with the number of threads, and what is shared is built once for all readers.
 6. Nothing is signed or written to disk to send a view.
-7. A gap or a refused batch asks for the full state on the same stream; it never closes the connection.
+7. A gap or a refused batch asks for the view again from nothing, which gives the full state; it never closes the connection. A batch still on its way when what a device may read changes is not finished: the view ends and is asked for again.
 8. A window gets one update per batch, never one older than it shows. A finished message is never followed by its older text. A reader that joins mid-reply sees the reply so far.
 9. Views never take the last places on a connection: 8 of its 32 are left for calls, and 4 of the 16 for bots. A view with no place left waits and asks again. A running turn is never ended to make room.
-10. When a connection moves to a better path, each view opens on the new one from its last batch and moves when the first batch arrives there; the old one closes after.
+10. When a connection moves to a better path, each view opens on the new one from its last batch and moves once the first batch there has arrived whole; the old one closes after.
 11. A remote row moves only when dragged, sent to from here, or moved to the front by its owner. A row is offline only while its computer is; it leaves only when its owner says so. A notification comes only from a change on a view that was already live; what a bot told while its computer was away is one silent notice (`remote-bots.md`).
 
 ## The views

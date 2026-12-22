@@ -32,6 +32,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RemoteListsPort } from '../../protocol/remoteListsPort'
 import { originFingerprint, refreshProjectOrigins, withProjectOrigin } from '../../sourceControl/projectOrigin'
 import { repositoryIdentitiesFor, type RepositoryIdentity } from '../remote/repositoryIdentity'
+import { mayKeep } from './attachedThreads'
 import type { ComputerRef } from './computerErrors'
 import {
   activityOfStatus,
@@ -55,6 +56,8 @@ const isRecord = (value: unknown): value is Json =>
 
 /** How often the computers to read the lists of are looked at again. */
 const RECONCILE_MS = 5_000
+/** More changed rows than this at once go to the windows as the whole list. */
+const ROWS_MAX = 50
 /** A search waits this long for a computer before it names it as not searched. */
 const FAN_OUT_DEADLINE_MS = 2_000
 /** Rows kept for one computer, whatever it sends. */
@@ -721,6 +724,13 @@ export class MergedLists implements RemoteListsPort {
       c.threads.set(row.id, row)
       told.add(row.id)
     }
+    // Archived, or set to expire: no copy of it is kept, open here or not.
+    const unkept = how === 'copy' ? [] : changed.filter(({ thread }) => !mayKeep(thread as unknown as Json))
+    if (unkept.length)
+      this.safely(() => {
+        const copied = new Set(this.options.store.copiedThreads(c.node))
+        for (const { thread } of unkept) if (copied.has(thread.id)) this.options.store.dropCopy(c.node, { thread: thread.id })
+      })
     if (c.threads.size !== next.threads.length || how === 'caught_up') this.dropRows(c, next, how, told, launchers)
 
     // Statuses: the change of each thread's, and whether the window may be told as an event. What a copy says is the
@@ -946,10 +956,12 @@ export class MergedLists implements RemoteListsPort {
     // A changed project list state goes with the project rows (`projects.updated`), so a window takes both at once.
     const projects = this.syncLists() || what.projects === true
     const { services } = this.options
-    if (what.threads === 'all') this.push('threads.updated', { threads: services.threads.listAllThreads() })
-    else if (what.threads?.size) {
-      const { version } = services.threads.listAllThreadsVersioned()
+    if (what.threads === 'all' || (what.threads?.size ?? 0) > ROWS_MAX)
+      this.push('threads.updated', { threads: services.threads.listAllThreads() })
+    else if (what.threads) {
       for (const id of what.threads) {
+        // Each row has a version of its own: a window that took one leaves out what is not newer (`threadRowAction`).
+        const { version } = services.threads.listAllThreadsVersioned()
         const thread = this.row(id)
         this.push('threads.row', thread ? { thread, version } : { removed: id, version }, id)
       }

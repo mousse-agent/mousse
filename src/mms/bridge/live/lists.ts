@@ -114,12 +114,6 @@ function botOf(bot: BotSummary, live: { chip?: BotChip; status?: string } | unde
   }
 }
 
-/** What the threads do now, read once for all the rows built together. */
-interface Doing {
-  activity: Record<string, ThreadActivityState>
-  turns: Record<string, TurnState>
-}
-
 interface Row {
   thread: ListsThread
   /** The store's own object the row was made from: the same one says the same. */
@@ -142,6 +136,11 @@ interface Part<T> {
  */
 export class ListsSource implements LiveSource {
   private readonly rows = new Map<string, Row>()
+  /** The threads below each root, listed or not, and the root of each: a root that comes or leaves takes them along. */
+  private readonly below = new Map<string, Set<string>>()
+  private readonly rootOf = new Map<string, string>()
+  /** The threads chats are held in. */
+  private chatThreads: ReadonlySet<string> = new Set()
   private readonly marks = new TurnMarks()
   private projects: Part<ListsProject[]> = { value: [], json: '' }
   private chats: Part<ListsChat[]> = { value: [], json: '' }
@@ -272,20 +271,16 @@ export class ListsSource implements LiveSource {
     this.settle = undefined
     if (!this.sink) return
     if (this.lookAtAll || this.changed.size) {
-      const doing: Doing = {
-        activity: this.services.threadRuntimes.getActivitySnapshot(),
-        turns: this.services.orchestrator.getTurnSnapshot()
-      }
       const ids = [...this.changed]
       this.changed.clear()
-      for (const id of ids) this.look(id, this.services.threads.listedThreadVersioned(id).thread, doing)
+      for (const id of ids) this.look(id, this.services.threads.listedThreadVersioned(id).thread)
       if (this.lookAtAll) {
         this.lookAtAll = false
         const listed = this.services.threads.listAllThreads()
         const ids = new Set(listed.map((thread) => thread.id))
-        for (const id of [...this.rows.keys()]) if (!ids.has(id)) this.look(id, undefined, doing)
+        for (const id of [...this.rows.keys()]) if (!ids.has(id)) this.look(id, undefined)
         for (const thread of listed)
-          if (this.rows.get(thread.id)?.of !== thread || this.longArchived(thread)) this.look(thread.id, thread, doing)
+          if (this.rows.get(thread.id)?.of !== thread || this.longArchived(thread)) this.look(thread.id, thread)
       }
     }
     const parts = [...this.partsChanged]
@@ -311,16 +306,23 @@ export class ListsSource implements LiveSource {
     return otherComputersSee(this.services.threads)(thread.id, thread) && !this.longArchived(thread)
   }
 
-  private look(id: string, thread: Thread | undefined, doing: Doing, timesDue = false): void {
+  private look(id: string, thread: Thread | undefined, timesDue = false): void {
     const prior = this.rows.get(id)
-    if (!thread || !this.listed(thread)) {
+    this.noteRoot(id, thread?.lineage?.rootThreadId)
+    const listed = !!thread && this.listed(thread)
+    // A chat is listed with its thread (`lookAtChats`).
+    if (this.chatThreads.has(id) && listed !== !!prior) {
+      this.partsChanged.add('chats')
+      this.soon()
+    }
+    if (!listed) {
       if (!prior) return
       this.rows.delete(id)
       this.touched.delete(id)
       this.sink!.change(id, 'lists.thread' satisfies ListsChange['type'], { id }, { gone: true })
-      return this.lookBelow(id, doing)
+      return this.lookBelow(id)
     }
-    const row = this.rowOf(thread, doing)
+    const row = this.rowOf(thread)
     if (prior?.shape === row.shape) {
       prior.of = thread
       if (prior.thread.updatedAt === thread.updatedAt) return
@@ -328,14 +330,30 @@ export class ListsSource implements LiveSource {
     }
     this.rows.set(id, row)
     this.sendRow(row, !prior)
-    if (!prior) this.lookBelow(id, doing)
+    if (!prior) this.lookBelow(id)
   }
 
   /** A thread that came or left takes the ones below it along, whatever said so. */
-  private lookBelow(id: string, doing: Doing): void {
-    for (const thread of this.services.threads.listAllThreads())
-      if (thread.lineage?.rootThreadId === id && thread.id !== id && this.rows.has(thread.id) !== this.listed(thread))
-        this.look(thread.id, thread, doing)
+  private lookBelow(id: string): void {
+    for (const child of [...(this.below.get(id) ?? [])]) {
+      const thread = this.services.threads.getThread(child)
+      if (this.rows.has(child) !== (!!thread && this.listed(thread))) this.look(child, thread)
+    }
+  }
+
+  private noteRoot(id: string, root: string | undefined): void {
+    const known = this.rootOf.get(id)
+    if (known === root || root === id) return
+    if (known !== undefined) {
+      const siblings = this.below.get(known)
+      siblings?.delete(id)
+      if (!siblings?.size) this.below.delete(known)
+    }
+    if (root === undefined) return void this.rootOf.delete(id)
+    this.rootOf.set(id, root)
+    const siblings = this.below.get(root) ?? new Set()
+    siblings.add(id)
+    this.below.set(root, siblings)
   }
 
   private touch(id: string): void {
@@ -347,11 +365,7 @@ export class ListsSource implements LiveSource {
         this.timesAt = Date.now()
         const ids = [...this.touched]
         this.touched.clear()
-        const doing: Doing = {
-          activity: this.services.threadRuntimes.getActivitySnapshot(),
-          turns: this.services.orchestrator.getTurnSnapshot()
-        }
-        for (const id of ids) this.look(id, this.services.threads.listedThreadVersioned(id).thread, doing, true)
+        for (const id of ids) this.look(id, this.services.threads.listedThreadVersioned(id).thread, true)
       },
       Math.max(0, this.timesAt + TIMES_MS - Date.now())
     )
@@ -376,10 +390,12 @@ export class ListsSource implements LiveSource {
     return withHiddenBots(thread, reach?.hiddenFor(reader), !reach)
   }
 
-  private rowOf(thread: Thread, doing: Doing): Row {
+  private rowOf(thread: Thread): Row {
     const { id } = thread
-    const status = statusOf(doing.activity[id], doing.turns[id])
-    const marks = this.marks.of(this.services, [thread], doing.activity, doing.turns)[id]
+    const activity = this.services.threadRuntimes.knownActivity(id) ?? 'idle'
+    const turn = this.services.orchestrator.getTurnState(id)
+    const status = statusOf(activity, turn)
+    const marks = this.marks.of(this.services, [thread], { [id]: activity }, { [id]: turn })[id]
     const secrets = this.openSecrets(id)
     const { updatedAt, ...rest }: ListsThread = {
       id,
@@ -474,10 +490,9 @@ export class ListsSource implements LiveSource {
     try {
       // One whose thread is private is left out with it (`listed`); a thread this computer has no record of says nothing.
       const sharing = threadSharing(this.services.threads)
-      chats = this.services.platform.chats
-        .snapshot()
-        .chats.filter((chat) => !chat.threadId || sharing(chat.threadId) !== 'hidden')
-        .map(chatOf)
+      const all = this.services.platform.chats.snapshot().chats
+      this.chatThreads = new Set(all.flatMap((chat) => chat.threadId || []))
+      chats = all.filter((chat) => !chat.threadId || sharing(chat.threadId) !== 'hidden').map(chatOf)
     } catch {
       // A profile whose chat store cannot be read still lists its projects and threads.
     }

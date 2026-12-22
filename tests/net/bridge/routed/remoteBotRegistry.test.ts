@@ -20,7 +20,9 @@ import { otherComputerStatus } from '../../../../src/mms/bridge/routed/otherComp
 import { RemoteBotRegistry } from '../../../../src/mms/bridge/routed/RemoteBotRegistry'
 import { RemoteBotFiles } from '../../../../src/mms/bridge/routed/remoteBotFiles'
 import { SqliteRemoteBots, type RemoteBotCopyLimits } from '../../../../src/mms/bridge/routed/remoteBotStore'
+import { LiveView } from '../../../../src/mms/bridge/live/LiveView'
 import { otherComputer } from '../live/otherComputer'
+import { readSource } from '../live/readSource'
 
 const cleanups: Array<() => void> = []
 afterEach(() => {
@@ -35,7 +37,12 @@ const soon = { timeout: 5_000, interval: 5 }
 /** The bots of the other computer and what they do. */
 function botsThere() {
   const events = new EventEmitter()
-  const orchestrator = new EventEmitter()
+  /** The last message of the thread each running turn writes in. */
+  const running = new Map<string, object>()
+  const orchestrator = Object.assign(new EventEmitter(), {
+    isTurnActive: (threadId: string) => running.has(threadId),
+    getMessages: (threadId: string) => [running.get(threadId)!]
+  })
   const bots = [KEEPER, WRITER].map((id) => ({ id, name: id, stateText: 'Idle', homeThreadId: `home-${id}` }))
   const messages = new Map<string, any[]>()
   const chips = new Map<string, BotChip>()
@@ -84,12 +91,17 @@ function botsThere() {
     /** The bot (or the owner there) posts a message, or changes one it posted. */
     post: (id: string, seq: number, text = `message ${seq}`, author: 'bot' | 'owner' = 'bot') => {
       const message = { id: `bm_${seq}`, seq, at: new Date(1_700_000_000_000 + seq).toISOString(), author, kind: 'reply', text, chips: [] }
+      // What it wrote is posted: its turn writes no more.
+      if (author === 'bot') running.delete(`home-${id}`)
       messages.set(id, [...(messages.get(id) ?? []).filter((each) => each.id !== message.id), message].sort((a, b) => a.seq - b.seq))
       events.emit('message', { botId: id, message })
     },
     /** The bot writes: a message of its turn begins (`begin`), or its text grows. */
-    write: (id: string, messageId: string, text: string, begin = false) =>
-      void orchestrator.emit(begin ? 'thread-message' : 'thread-message-updated', { threadId: `home-${id}`, message: { id: messageId, role: 'assistant', content: text, timestamp: '2026-11-07T09:00:00.000Z' } }),
+    write: (id: string, messageId: string, text: string, begin = false) => {
+      const message = { id: messageId, role: 'assistant', content: text, streaming: true, timestamp: '2026-11-07T09:00:00.000Z' }
+      running.set(`home-${id}`, message)
+      orchestrator.emit(begin ? 'thread-message' : 'thread-message-updated', { threadId: `home-${id}`, message })
+    },
     chip: (id: string, chip: BotChip | null) => {
       if (chip) chips.set(id, chip)
       else chips.delete(id)
@@ -250,6 +262,33 @@ describe('the bots of another computer', () => {
     await vi.waitFor(() => expect(h.rows(registry)).toHaveLength(4), soon)
     h.away()
     expect(h.disk().feeds).toEqual([])
+  })
+})
+
+describe('what a computer sends of its bots', () => {
+  const reader = newId('node')
+
+  it('has the reply so far for the first device that opens the chat in the middle of it', () => {
+    const there = botsThere()
+    there.write(KEEPER, 'm1', 'Once upon', true)
+    there.write(KEEPER, 'm1', 'Once upon a time')
+    const read = () => (readSource(botStreamSource(there.services, reader, KEEPER)) as { replies: Array<{ text?: string }> }).replies
+    expect(read()).toEqual([expect.objectContaining({ messageId: 'm1', text: 'Once upon a time', added: false })])
+    // The turn is over: what it said last is a message, no reply being written.
+    there.services.orchestrator.isTurnActive = () => false
+    expect(read()).toEqual([])
+  })
+
+  it('never names a bot in its feed that the device lost, even to one that is only a moment behind', async () => {
+    const there = botsThere()
+    const view = new LiveView(botsFeedSource(there.services, reader))
+    const { batch } = await view.batch(reader, undefined)
+    there.access.hidden.add(WRITER)
+    there.accessChanged()
+    const after = await view.batch(reader, batch.at)
+    expect(JSON.stringify(after.batch)).toContain(KEEPER)
+    expect(JSON.stringify(after.batch)).not.toContain(WRITER)
+    view.close()
   })
 })
 

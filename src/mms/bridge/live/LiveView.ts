@@ -125,10 +125,10 @@ export class LiveView {
   async batch(reader: NodeId, at: LivePosition | undefined): Promise<{ batch: LiveBatch; json: string }> {
     if (!this.follows(at)) {
       await this.source.prepare?.()
-      // Read in one step with its number, so nothing falls between the state and the changes after it.
-      const position = this.position
+      // Read in one step with its number, so nothing falls between the state and the changes after it. The number is
+      // taken last: a source may first say what waited to be told (`ListsSource`), and the state holds that too.
       const full = this.source.full(reader)
-      return { batch: { at: position, full }, json: JSON.stringify(full) }
+      return { batch: { at: this.position, full }, json: JSON.stringify(full) }
     }
     const entries: Entry[] = []
     // Newest last in the log, so the walk stops at the first one the reader has.

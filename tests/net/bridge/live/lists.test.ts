@@ -34,8 +34,9 @@ const row = (n: number, extra: Partial<Thread> = {}): Thread => ({
 function profile(threads: Thread[], projects: Project[] = [], chats: ChatSummary[] = []) {
   const at = (id: string) => threads.findIndex((thread) => thread.id === id)
   const activity: Record<string, ThreadActivityState> = {}
+  const chatsChanged = new Set<() => void>()
   const store = Object.assign(new EventEmitter(), {
-    listAllThreads: () => threads.filter((thread) => !thread.botOwned),
+    listAllThreads: vi.fn(() => threads.filter((thread) => !thread.botOwned)),
     getThread: (id: string) => threads[at(id)],
     listedThreadVersioned: (id: string) => ({ thread: threads[at(id)] })
   })
@@ -43,17 +44,24 @@ function profile(threads: Thread[], projects: Project[] = [], chats: ChatSummary
     projects: { listProjects: () => projects },
     threads: store,
     orchestrator: Object.assign(new EventEmitter(), {
-      getTurnSnapshot: () => ({}),
       getTurnState: () => ({}),
       getMessages: () => [],
       listQueue: () => [],
       isTurnActive: () => false,
       isActiveTurnRunning: () => false
     }),
-    threadRuntimes: Object.assign(new EventEmitter(), { getActivitySnapshot: () => activity }),
+    threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: vi.fn((id: string) => activity[id]), getActivitySnapshot: () => activity }),
     questions: Object.assign(new EventEmitter(), { listPendingForThread: () => [], listPendingForDevice: () => [] }),
     events: new EventEmitter(),
-    platform: { chats: { snapshot: () => ({ chats }), onChange: () => () => undefined } }
+    platform: {
+      chats: {
+        snapshot: () => ({ chats }),
+        onChange: (listener: () => void) => {
+          chatsChanged.add(listener)
+          return () => chatsChanged.delete(listener)
+        }
+      }
+    }
   }
   return {
     services: services as unknown as ListsServices,
@@ -62,6 +70,13 @@ function profile(threads: Thread[], projects: Project[] = [], chats: ChatSummary
     change(id: string, patch: Partial<Thread>) {
       threads[at(id)] = { ...threads[at(id)]!, ...patch }
       store.emit('updated', threads[at(id)])
+    },
+    /** Deletes threads as the store does. */
+    remove(ids: string[]) {
+      for (const id of ids) {
+        threads.splice(at(id), 1)
+        store.emit('list-changed', { threadId: id })
+      }
     }
   }
 }
@@ -105,6 +120,25 @@ describe('the threads another device lists', () => {
     const { chats } = readLists(p.services)
     expect(chats.map((entry) => entry.id)).toEqual(['open', 'gone', 'space'])
     expect(JSON.stringify(chats)).not.toMatch(/secret|below/)
+  })
+
+  it('takes a chat away with its thread when that becomes private, or is below one that does, and gives it back', () => {
+    const top = row(1),
+      below = row(2, { lineage: { parentThreadId: top.id, rootThreadId: top.id, relationship: 'subagent' } } as Partial<Thread>)
+    const chat = (id: string, threadId: string) => ({ id, kind: 'direct', name: id, threadId, participants: [], updatedAt: iso(0) }) as unknown as ChatSummary
+    const p = profile([top, below], [], [chat('top', top.id), chat('below', below.id)])
+    const watched = watchSource(new ListsSource(p.services))
+    const before = watched.full() as ListsState
+    const chats = () => applyLists(before, watched.changes).chats.map((entry) => entry.id)
+    expect(chats()).toEqual(['top', 'below'])
+    p.change(top.id, { localOnly: true })
+    vi.advanceTimersByTime(200)
+    expect(chats()).toEqual([])
+    expect(applyLists(before, watched.changes).threads).toEqual([])
+    p.change(top.id, { localOnly: undefined })
+    vi.advanceTimersByTime(200)
+    expect(chats()).toEqual(['top', 'below'])
+    watched.stop()
   })
 
   it.each([
@@ -175,6 +209,23 @@ describe('what a change of the lists costs', () => {
       stringify.mockRestore()
       watched.stop()
     }
+  })
+
+  it('reads what the changed thread does and no other, and the list of threads not once for each one that goes', () => {
+    const threads = Array.from({ length: 500 }, (_, n) => row(n))
+    const ids = threads.map((thread) => thread.id)
+    const p = profile(threads)
+    const watched = watchSource(new ListsSource(p.services))
+    const known = vi.mocked(p.services.threadRuntimes.knownActivity).mockClear()
+    const list = vi.mocked(p.services.threads.listAllThreads).mockClear()
+    p.change(ids[7]!, { name: 'A new title' })
+    vi.advanceTimersByTime(100)
+    expect(known.mock.calls).toEqual([[ids[7]]])
+    p.remove(ids.slice(100, 300))
+    vi.advanceTimersByTime(100)
+    expect(watched.changes).toHaveLength(201)
+    expect(list.mock.calls.length).toBeLessThanOrEqual(1)
+    watched.stop()
   })
 
   it('sends a project again when its Git remote is found, and not when it is the same', async () => {

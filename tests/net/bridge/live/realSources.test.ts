@@ -7,6 +7,7 @@ import type { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProf
 import { ListsSource, type ListsServices } from '../../../../src/mms/bridge/live/lists'
 import { ThreadSource } from '../../../../src/mms/bridge/live/thread'
 import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
+import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import { RemoteThreadView } from '../../../../src/mms/bridge/routed/threadView'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
@@ -192,8 +193,16 @@ describe.each([1, 2, 3])('anything happening there (seed %i)', (seed) => {
     const shownOf = (state: { thread: unknown; messages: unknown; queue: unknown; pendingQuestions: unknown } | undefined) =>
       state && { thread: state.thread, messages: state.messages, queue: state.queue, pendingQuestions: state.pendingQuestions }
     const fresh = () =>
-      shownOf(readSource(new ThreadSource(t.owner, new MmsRemoteBackend(t.owner), thread.id, () => 'full'), t.callerNode) as never)
+      shownOf(readSource(new ThreadSource(t.owner, new MmsRemoteBackend(t.owner), thread.id, { of: () => 'full', onChange: () => () => undefined }), t.callerNode) as never)
     await agree(fresh, views.map((view) => () => shownOf(view.read())), devices.map((device) => device.reader))
     for (const device of devices) device.reader.close()
   }, 60_000)
+})
+
+it('a page of a reply held for a device goes when the bots devices reach change, so it is read again with what they reach now', () => {
+  const { pages } = (t.owner.bridge as unknown as { routes: OwnerRoutes }).routes
+  const { id } = pages.hold(t.callerNode, { ok: true, result: 'names a bot'.repeat(10_000) })
+  expect(pages.page(t.callerNode, id, 0)).toBeDefined()
+  t.owner.botDeviceAccess.set('b1', { mode: 'chosen', nodes: [t.callerNode] })
+  expect(pages.page(t.callerNode, id, 0)).toBeUndefined()
 })

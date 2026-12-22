@@ -75,9 +75,12 @@ export class LiveViews {
     stream.start()
   }
 
-  /** Access changed: every stream that may no longer be read ends now, not with its next change. */
-  recheck(): void {
-    for (const stream of [...this.streams.keys()]) stream.recheck()
+  /**
+   * Every stream that may no longer be read ends now, not with its next change. `narrowed`: what a device may read
+   * changed, so a batch on its way is not finished either.
+   */
+  recheck(narrowed: boolean): void {
+    for (const stream of [...this.streams.keys()]) stream.recheck(narrowed)
   }
 
   /** What `reader` reads now. */
