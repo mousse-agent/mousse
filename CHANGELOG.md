@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Two of your computers now stay connected when the Wi-Fi drops out for a few seconds, once both have this version.
+- After a longer network drop, your computers now find each other on the local network again sooner.
+- A bot on another computer no longer stops taking new chats because one of its chats is busy.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.
