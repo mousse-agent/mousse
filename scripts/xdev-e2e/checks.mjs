@@ -28,8 +28,8 @@ export const world = {}
 const qualified = (from, to, id) => `${ids[from][to]}:${id}`
 const local = (id) => id.slice(id.indexOf(':') + 1)
 /** One answer in a few words: `ok 12 ms`, or its kind, code and time. */
-/** A call waiting on a link that went silent says "no answer" within this: the engine's liveness bound (1 s + 4 s), plus slack. */
-const LIVENESS_BOUND_MS = 7_000
+/** A call waiting on a link that went silent says "no answer" within this: the engine's liveness bound (1 s + 13 s), plus slack. */
+const LIVENESS_BOUND_MS = 16_000
 
 const said = (answer) => (answer.ok ? `ok ${answer.ms} ms` : `${answer.kind ?? 'no kind'} (${answer.code}) ${answer.ms} ms`)
 
@@ -447,10 +447,12 @@ export const CHECKS = [
     id: 'reconnect-time',
     title: 'Reconnect time after a 10 s network blip between laptop and pc',
     async run() {
+      const closes = () => unresponsiveCloses('laptop', 'pc') + unresponsiveCloses('pc', 'laptop')
+      const closesBefore = closes()
       for (const net of NETWORKS.laptop) netem('laptop', net, 'loss 100%')
       await sleep(2000)
-      // A read made during the blip is cut off with the link: nothing comes back, so the engine's liveness check
-      // closes the link within its bound (a probe after 1 s, then 4 s for any answer) and the read says no answer.
+      // The connection outlives the blip, and so does a read made during it: TCP sends it again once the network is
+      // back, before the engine's liveness check gives up (a probe after 1 s, then 13 s for any answer).
       const during = sessions.laptop.call('threads.get', { threadId: world.thread }, { timeoutMs: 150_000 })
       await sleep(8000)
       for (const net of NETWORKS.laptop) clearNetem('laptop', net)
@@ -458,9 +460,11 @@ export const CHECKS = [
       const read = await during
       const again = await sessions.laptop.call('threads.get', { threadId: world.thread }, { timeoutMs: 60_000 })
       const detail = `the read made during the blip: ${said(read)}; a write works ${back.ms} ms after the 10 s blip${back.seen.length ? ` (on the way: ${back.seen.join(', ')})` : ''}; a read after it: ${said(again)}`
-      expectKind(`the read made during the blip (${detail})`, read, ['no_answer'])
+      expectOk(`the read made during the blip (${detail})`, read)
       if (read.ms > LIVENESS_BOUND_MS) fail(`the read made during the blip took ${read.ms} ms, over ${LIVENESS_BOUND_MS} ms (${detail})`)
       expectOk(`a read after the blip (${detail})`, again)
+      const closed = closes() - closesBefore
+      if (closed) fail(`the blip closed ${closed} link(s) as unresponsive (${detail})`)
       return { result: 'PASS', detail }
     }
   },
