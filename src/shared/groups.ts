@@ -256,6 +256,7 @@ export const GROUP_TOOL_WEB = 'web'
 export const GROUP_TOOL_FOLDERS = 'folders'
 /** One connected app (an MCP server, by its exact identity), to read. */
 export const GROUP_TOOL_APP = 'app:'
+export type GroupBotToolsChange = { groupId: string; botId: string; mousseBotId: string; on: string[]; off: string[] }
 /** One thing its owner may let a bot use in a Group: only what the bot may already use. */
 export type GroupBotTool = { id: string; kind: 'web' | 'folders' | 'app'; name: string; folders?: string[] }
 /** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
@@ -265,6 +266,8 @@ export type GroupBotBindingCalls = {
   'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
   /** What a bot of this computer could be let use in a Group. */
   'groups.bots.bindings.tools': [{ mousseBotId: string }, { tools: GroupBotTool[] }]
+  /** Switch tools on and off for a bound bot; everything else of the binding stays as it is when this is saved. */
+  'groups.bots.bindings.tools.set': [GroupBotToolsChange, { binding: GroupBotBindingRecord }]
   /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */
   'groups.bots.own.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
 }
@@ -273,6 +276,7 @@ export const GROUP_BOT_BINDING_METHODS = [
   'groups.bots.bindings.set',
   'groups.bots.bindings.remove',
   'groups.bots.bindings.tools',
+  'groups.bots.bindings.tools.set',
   'groups.bots.own.remove'
 ] as const satisfies readonly (keyof GroupBotBindingCalls)[]
 /**

@@ -1,14 +1,20 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { GroupBotBindingRecord, GroupBotTool } from '../../../shared/groups'
+import { GROUP_TOOL_FOLDERS, GROUP_TOOL_WEB, type GroupBotBindingRecord, type GroupBotTool } from '../../../shared/groups'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 
+type Shown = GroupBotTool & { missing?: true }
+
 /** What sharing each tool with a Group can give away, in one line. */
-function risk(tool: GroupBotTool): string {
+function risk(tool: Shown): string {
+  if (tool.missing) return 'On, but the bot can’t use it now. It works again when it is back.'
   if (tool.kind === 'web') return 'Searches and opens pages. Words from the channel can reach those sites.'
   if (tool.kind === 'app') return `Reads your ${tool.name}, never changes it. Anyone who can mention the bot can ask what is in it.`
-  const names = (tool.folders ?? []).map((path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path)
+  const parts = (tool.folders ?? []).map((path) => path.split(/[\\/]/).filter(Boolean))
+  const last = parts.map((path) => path.at(-1))
+  // Two folders of one name are told apart by the folder each is in.
+  const names = parts.map((path, i) => (last.indexOf(last[i]) === last.lastIndexOf(last[i]) ? path.at(-1) : path.slice(-2).join('/')))
   return `Reads ${names.join(', ')}. Anyone who can mention the bot can ask for any file there.`
 }
 
@@ -33,33 +39,39 @@ export function GroupBotToolsDialog({
   onClose: () => void
   onSaved: () => void
 }) {
-  const [tools, setTools] = useState<GroupBotTool[] | null>(null)
-  const [chosen, setChosen] = useState<string[]>(bound.tools ?? [])
+  const [tools, setTools] = useState<Shown[] | null>(null)
+  const before = bound.tools ?? []
+  const [chosen, setChosen] = useState<string[]>(before)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
     void (request('groups.bots.bindings.tools', { mousseBotId: bound.mousseBotId }) as Promise<{ tools: GroupBotTool[] }>)
-      .then((result) => active && setTools(result.tools))
+      .then((result) => {
+        if (!active) return
+        // Something switched on that can't be read now (an app that is not answering) still shows, to be switched off.
+        const missing = (bound.tools ?? []).filter((id) => !result.tools.some((tool) => tool.id === id))
+        setTools([...result.tools, ...missing.map((id) => ({ id, kind: 'app' as const, name: id === GROUP_TOOL_WEB ? 'Web' : id === GROUP_TOOL_FOLDERS ? 'Folders' : 'An app', missing: true as const }))])
+      })
       .catch(() => active && setError(`Couldn’t read what ${name} can use. Close this and try again.`))
     return () => {
       active = false
     }
-  }, [bound.mousseBotId, name, request])
+  }, [bound.mousseBotId, bound.tools, name, request])
 
   async function save() {
     setBusy(true)
     setError(null)
     try {
-      // Only what is shown here: something chosen earlier that the bot no longer has does not come back by itself.
-      const kept = (tools ?? []).map((tool) => tool.id).filter((id) => chosen.includes(id))
-      // As it is now: who may mention it can have changed since this opened, and must not change back.
-      const { bindings } = (await request('groups.bots.bindings.list', {})) as { bindings: GroupBotBindingRecord[] }
-      const now = bindings.find((b) => b.groupId === bound.groupId && b.botId === bound.botId)
-      if (now?.mousseBotId !== bound.mousseBotId) throw new Error('changed')
-      const { groupId, botId, mousseBotId, allowed } = now
-      await request('groups.bots.bindings.set', { groupId, botId, mousseBotId, allowed, tools: kept })
+      const { groupId, botId, mousseBotId } = bound
+      await request('groups.bots.bindings.tools.set', {
+        groupId,
+        botId,
+        mousseBotId,
+        on: chosen.filter((id) => !before.includes(id)),
+        off: before.filter((id) => !chosen.includes(id))
+      })
       onSaved()
     } catch {
       setError('Couldn’t save. Try again.')
@@ -105,6 +117,7 @@ export function GroupBotToolsDialog({
         />
       ))}
       {tools?.length === 0 && <p className="group-bot-dialog-note">{name} has nothing it can use in a Group.</p>}
+      {!online && <p className="group-bot-dialog-note">Reconnect to change this.</p>}
       {error && <p role="alert">{error}</p>}
     </Modal>,
     document.body

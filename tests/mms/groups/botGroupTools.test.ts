@@ -87,7 +87,13 @@ afterEach(() => {
 const fileTool = (name: string) => botFileTools().find((t) => t.name === name)!
 const window = { connection: { id: 'w', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 } } }
 const call = (method: string, params: unknown, caller: unknown = window) => domains.dispatch(caller as never, method as never, params as never) as Promise<never>
-const choose = (tools?: string[], over: object = {}) => call('groups.bots.bindings.set', { groupId: here, botId: groupBot, mousseBotId: bot, allowed: [owner, member], ...(tools ? { tools } : {}), ...over })
+const people = (over: object = {}) => call('groups.bots.bindings.set', { groupId: here, botId: groupBot, mousseBotId: bot, allowed: [owner, member], ...over })
+const switchTools = (on: unknown, off: unknown = [], caller?: unknown) => call('groups.bots.bindings.tools.set', { groupId: here, botId: groupBot, mousseBotId: bot, on, off }, caller)
+/** The people, and exactly these tools when given. */
+async function choose(tools?: string[], over: object = {}) {
+  await people(over)
+  if (tools) await switchTools(tools, (bindings.list()[0]!.tools ?? []).filter((id) => !tools.includes(id)))
+}
 const appId = async () => ((await call('groups.bots.bindings.tools', { mousseBotId: bot })) as { tools: { id: string; kind: string }[] }).tools.find((t) => t.kind === 'app')!.id
 
 /** The turn a mention starts, as its provider gets it. */
@@ -206,6 +212,14 @@ describe('what a bot may use in a Group', () => {
     expect(turn.may('web_fetch')).toBe(false)
   })
 
+  it('changes only what was switched: not the people, nor a tool the window could not show', async () => {
+    const app = await appId()
+    await choose([app])
+    await people({ allowed: [owner] })
+    await switchTools(['web'])
+    expect(bindings.list()).toEqual([{ groupId: here, botId: groupBot, mousseBotId: bot, allowed: [owner], tools: [app, 'web'] }])
+  })
+
   it('is kept across a restart and by a change of people, and never passes to another bot', async () => {
     await choose(['web'])
     await choose(undefined, { allowed: [owner] })
@@ -224,9 +238,11 @@ describe('what a bot may use in a Group', () => {
     expect(await offered()).toEqual(['web', 'app'])
     await expect(call('groups.bots.bindings.tools', { mousseBotId: 'not-mine' })).rejects.toMatchObject({ code: 'access_denied' })
     for (const connection of [{ ...window.connection, clientType: 'bridge' }, { ...window.connection, bridgeCaller: true }])
-      await expect(call('groups.bots.bindings.set', { groupId: here, botId: groupBot, mousseBotId: bot, allowed: [], tools: ['web'] }, { connection })).rejects.toMatchObject({ code: 'access_denied' })
-    for (const tools of [['shell'], ['threads'], ['web', 'web'], 'web'])
-      await expect(choose(tools as never)).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(switchTools(['web'], [], { connection })).rejects.toMatchObject({ code: 'access_denied' })
+    for (const tools of [['shell'], ['threads'], ['web', 'web'], 'web']) await expect(switchTools(tools)).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(people({ tools: ['web'] })).rejects.toMatchObject({ code: 'invalid_params' })
+    // Not bound: there is nothing to switch on for.
+    await expect(switchTools(['web'])).rejects.toMatchObject({ code: 'stale_revision' })
     expect(bindings.list()).toEqual([])
   })
 })

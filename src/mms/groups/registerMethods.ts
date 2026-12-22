@@ -1,6 +1,6 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
-import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_WEB, type GroupBotBindingRecord, type GroupBotTool, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
+import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_WEB, type GroupBotBindingRecord, type GroupBotTool, type GroupBotToolsChange, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupService } from './GroupService'
@@ -279,8 +279,7 @@ function bindingInput(params: unknown): GroupBotBindingRecord {
   if (
     !p ||
     typeof p !== 'object' ||
-    !['allowed,botId,groupId,mousseBotId', 'allowed,botId,groupId,mousseBotId,tools'].includes(Object.keys(p).sort().join()) ||
-    ('tools' in p && !toolIds(p.tools)) ||
+    Object.keys(p).sort().join() !== 'allowed,botId,groupId,mousseBotId' ||
     !hex32(p.groupId) ||
     !hex32(p.botId) ||
     typeof p.mousseBotId !== 'string' ||
@@ -291,7 +290,7 @@ function bindingInput(params: unknown): GroupBotBindingRecord {
     new Set(p.allowed).size !== p.allowed.length
   )
     throw new DomainRpcError('invalid_params', 'Invalid Group request')
-  return { groupId: p.groupId, botId: p.botId, mousseBotId: p.mousseBotId, allowed: [...(p.allowed as string[])], ...(p.tools ? { tools: [...(p.tools as string[])] } : {}) }
+  return { groupId: p.groupId, botId: p.botId, mousseBotId: p.mousseBotId, allowed: [...(p.allowed as string[])] }
 }
 
 /**
@@ -351,10 +350,9 @@ export function registerGroupBotBindings(
         await note?.(params).catch(() => {
           throw new DomainRpcError('unavailable', 'Group request could not be completed')
         })
-      // Without a choice of tools the one made before stays, for the same bot; another bot starts with none.
-      const kept = params.tools ?? (before?.mousseBotId === params.mousseBotId ? before.tools : undefined)
-      const { tools: _tools, ...rest } = params
-      const binding = { ...rest, ...(kept?.length ? { tools: kept } : {}) }
+      // What the bot may use there stays as it is (`bindings.tools.set`); another bot starts with nothing.
+      const kept = before?.mousseBotId === params.mousseBotId ? before.tools : undefined
+      const binding = { ...params, ...(kept?.length ? { tools: kept } : {}) }
       bindings.set(binding)
       return { binding }
     }
@@ -372,6 +370,31 @@ export function registerGroupBotBindings(
       const { localBot, tools } = await local(context, binding?.profileId)
       if (!localBot(params.mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
       return { tools: (await tools?.(params.mousseBotId)) ?? [] }
+    }
+  })
+  domains.register<GroupBotToolsChange>({
+    ...common,
+    method: 'groups.bots.bindings.tools.set',
+    validate(params) {
+      const p = params as Record<string, unknown>
+      if (
+        !p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'botId,groupId,mousseBotId,off,on' ||
+        !hex32(p.groupId) || !hex32(p.botId) || typeof p.mousseBotId !== 'string' || !toolIds(p.on) || !toolIds(p.off)
+      )
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return structuredClone(p) as GroupBotToolsChange
+    },
+    async handle(context, { groupId, botId, mousseBotId, on, off }, bound) {
+      const { bindings, localBot } = await local(context, bound?.profileId)
+      if (!localBot(mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
+      // Read and written in one step, so a change of people made meanwhile is never undone.
+      const now = bindings.list().find((b) => b.groupId === groupId && b.botId === botId)
+      if (now?.mousseBotId !== mousseBotId) throw new DomainRpcError('stale_revision', 'This bot changed')
+      const { tools: before = [], ...rest } = now
+      const tools = [...new Set([...before, ...on])].filter((id) => !off.includes(id))
+      const binding = { ...rest, ...(tools.length ? { tools } : {}) }
+      bindings.set(binding)
+      return { binding }
     }
   })
   domains.register<GroupCalls['groups.bots.remove'][0]>({
