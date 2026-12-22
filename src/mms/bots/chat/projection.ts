@@ -6,6 +6,7 @@ import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
 import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
 import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
+import { maskedCopy } from '../../secrets/secretMasking'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
 import { askText } from '../../../shared/bots/personal/askText'
@@ -275,6 +276,8 @@ export class BotChatProjection {
     journal?: BotJournal
     /** `bots.message`, after the row's transaction committed. */
     emit(event: { botId: string; message: BotChatMessage }): void
+    /** Puts dots for each password the bot's memory keeps (`BotMemoryAdmin.hiding`). */
+    hiding?(botId: string): (text: string) => string
     classify?(message: BotChatMessage, input: PostInput): 'now' | 'soon' | 'later' | null
     /** A bot's schedules, from the shared store (`BotEngine.listSchedules`), for About → Runs. */
     schedules?(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; jobId?: string; paused?: boolean; name?: string; prompt?: string }>
@@ -524,6 +527,12 @@ export class BotChatProjection {
   /** A lightweight row-kind check for telling priority; no card or message reads. */
   isActionMessage(row: Pick<BotMessageRow, 'id'>): boolean {
     return row.id.startsWith('bm_action_')
+  }
+
+  /** `message` as it is told outside its chat (a notification): the same one, unless it holds a password memory keeps. */
+  outsideChat(botId: string, message: BotChatMessage): BotChatMessage {
+    const hide = this.options.hiding?.(botId)
+    return hide ? maskedCopy(message, hide) : message
   }
 
   toMessage(row: BotMessageRow): BotChatMessage {
@@ -803,6 +812,7 @@ export class BotChatProjection {
     const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
     const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
     const chatTurn = ownerTurn ?? botMessageTurn
+    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
@@ -810,7 +820,7 @@ export class BotChatProjection {
     const work: BotWorkItem[] = workRows
       .map((row) => ({
         id: row.id,
-        title: row.trigger.kind === 'work' ? row.trigger.title : oneLine(row.trigger.input, 60),
+        title: row.trigger.kind === 'work' ? hide(row.trigger.title) : oneLine(hide(row.trigger.input), 60),
         ...workWaitLine(row, { store: () => this.store }),
         startedAt: row.createdAt,
         ...(row.trigger.kind === 'schedule' ? { scheduled: true as const } : {}),
@@ -853,7 +863,7 @@ export class BotChatProjection {
     const last = this.store.lastMessage(definition.id)
     const ended = this.store.lastEndedActivation(definition.id)
     const replied = last?.author === 'bot' && last.text ? last : this.store.lastBotReply(definition.id)
-    const lastReply = replied?.text ? replyPreviewText(replied.text) : undefined
+    const lastReply = replied?.text ? replyPreviewText(hide(replied.text)) : undefined
     const pausedLine = !paused ? undefined : pausedHere
       ? registry?.pausedReason === 'usage_limit' && registry.pausedUntil ? `Paused until ${clockTime(registry.pausedUntil)}` : 'Paused'
       : `Paused until ${clockTime(limitedUntil!)}`
@@ -863,15 +873,15 @@ export class BotChatProjection {
     const asked = waitingOn[0] ?? chatQuestions[0]
     const threadWaits = paused ? undefined : threads.find((thread) => thread.status === 'needs_input' && !thread.unreached)
     const needsLine = asks[0] ? `Wants to ${this.card(asks[0]).title}`
-      : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(approvalLabel, 80)}`
-        : asked ? `Asked: ${oneLine(asked.spec.question || 'Your answer is needed', 80)}`
+      : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(hide(approvalLabel), 80)}`
+        : asked ? `Asked: ${oneLine(hide(asked.spec.question) || 'Your answer is needed', 80)}`
           : needsOwner ? 'Needs you'
             : threadWaits ? `Waiting for you in ${oneLine(threadWaits.title, 60)}` : undefined
     const stateText = state === 'paused' ? pausedLine!
       : state === 'stuck' ? `Needs you: ${error!.text}`
-        : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(asked?.spec.question ?? 'Your answer is needed', 80)}`)
+        : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(hide(asked?.spec.question ?? 'Your answer is needed'), 80)}`)
           : state === 'working' ? (offline ? 'Waiting for internet' : chatTurn ? 'Working…' : work.length ? workingOn(work) : managing.length ? managingLine(managing) : 'Working…')
-            : last ? oneLine(wordsOf(last) || last.error?.text || plainCards(last.cards)) : ''
+            : last ? oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards))) : ''
     // The one presence the window draws. Offline is the internet monitor's, on every turn that runs: none of it gets through.
     const presence = decidePresence({
       ...(pausedLine ? { paused: pausedLine } : {}),
@@ -899,7 +909,7 @@ export class BotChatProjection {
       ...(offline ? { waiting: 'internet' as const } : {}),
       ...(error ? { error } : {}),
       // A message of cards alone reads as its first card's plain text.
-      ...(last ? { last: { text: oneLine(wordsOf(last) || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || '', 200), at: last.at, author: last.author } } : {}),
+      ...(last ? { last: { text: oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || ''), 200), at: last.at, author: last.author } } : {}),
       ...(lastReply ? { lastReply } : {}),
       ...(ended ? { lastOutcome: ended.status === 'done' ? 'ok' as const : ended.status === 'failed' ? 'failed' as const : 'stopped' as const } : {}),
       unread: this.store.unread(definition.id, registry?.readSeq ?? 0),

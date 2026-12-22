@@ -141,7 +141,7 @@ describe('guardPackText', () => {
 })
 
 it('tells what the bot itself declines from a fact that mentions a limit', () => {
-  for (const text of ["I won't crack bank statement passwords; only try the bank's formats.", 'Asked for keys. I can’t help with that.', "I'm not able to share keys.", 'I will never send money.', '• I won’t open statements.', 'Limits: - I cannot pay bills.'])
+  for (const text of ["I won't crack bank statement passwords; only try the bank's formats.", 'Asked for keys. I can’t help with that.', "I'm not able to share keys.", 'I will never send money.', '• I won’t open statements.', 'Limits: - I cannot pay bills.', 'Money\n- I won\'t pay bills.'])
     expect(isOwnRefusal(text), text).toBe(true)
   for (const text of ["The page needs a login, so I can't see it.", "The owner can't eat nuts.", "The owner won't be home on Mondays.", 'Never send money without asking the owner.'])
     expect(isOwnRefusal(text), text).toBe(false)

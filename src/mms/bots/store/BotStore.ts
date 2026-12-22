@@ -681,7 +681,8 @@ CREATE INDEX bot_messages_held ON bot_messages(bot_id, seq) WHERE held IS NOT NU
   },
   {
     version: 27,
-    sql: BOT_MEMORY_SECRET_SQL
+    sql: `${BOT_MEMORY_SECRET_SQL}ALTER TABLE bot_reminders ADD COLUMN owner_began INTEGER NOT NULL DEFAULT 0 CHECK(owner_began IN (0, 1));
+`
   }
 ]
 
@@ -941,6 +942,8 @@ export interface BotReminderRow {
   snoozedFrom?: string | null
   /** Whether the owner's message or tap started the turn that set it (v10); null preserves pre-v10 behavior. */
   ownerSet?: boolean | null
+  /** Whether the turn that set it goes back to the owner (v27, `BotEngine.ownerBegan`), so the turn it starts does too. */
+  ownerBegan?: boolean
   /** The work this timer wakes (v11); existing writers leave it null. */
   workId?: string | null
   /**
@@ -998,6 +1001,7 @@ function reminderOf(row: Row): BotReminderRow {
     workId: str(row.work_id),
     snoozedFrom: str(row.snoozed_from),
     ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1,
+    ownerBegan: num(row.owner_began) === 1,
     ...deviceOf(row.device_json)
   }
 }
@@ -3260,12 +3264,12 @@ export class BotStore {
 
   // -- Reminders (bot_reminders, v6): a bot's one-off times; repeating ones are schedules in the shared store --------
 
-  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'snoozedFrom' | 'workId' | 'device'>>): void {
+  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'ownerBegan' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'ownerBegan' | 'snoozedFrom' | 'workId' | 'device'>>): void {
     const device = deviceToSave(row.device)
     this.run(
-      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, owner_began, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,
-      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.exchange ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
+      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.exchange ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.ownerBegan ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
       device ? JSON.stringify(device) : null
     )
   }

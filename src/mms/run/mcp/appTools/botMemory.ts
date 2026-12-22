@@ -11,7 +11,7 @@ import {
 import type { BotLane } from '../../../../shared/bots/personal/definition'
 import type { BotMemoryStore } from '../../../bots/memory/BotMemoryStore'
 import { BotJournalError } from '../../../bots/memory/BotMemoryStore'
-import { isOwnRefusal, maskMemoryCredentials } from '../../../bots/memory/guard'
+import { isOwnRefusal, takeCredential } from '../../../bots/memory/guard'
 import { memoryEntryText } from '../../../bots/memory/render'
 import type { BotToolHost } from '../../../bots/seams'
 import { json, plainSchema, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
@@ -217,7 +217,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
       const runNotes = listing.entries.some((entry) => entry.kind === 'run_note')
       return json({ ...(runNotes ? { note: RUN_NOTES_NOTE } : {}), ...listing, entries: listing.entries.map(({ id, ref, kind, text, secret, since, until, learnedAt, by, status, absorbedBy }) => ({ id: ref, kind, text: secret ? memoryEntryText({ id, text, secret }) : text, since, ...(until ? { until } : {}), learnedAt, by, status, ...(absorbedBy ? { absorbedBy } : {}) })) })
     }),
-    tool('memory_save', (args) => `Remember · ${maskMemoryCredentials(str(args.text) ?? '', '•••••').slice(0, 60)}`, (args, ctx, activation, store) => {
+    tool('memory_save', (args) => `Remember · ${takeCredential(str(args.text) ?? '', str(args.secret)).text.slice(0, 60)}`, (args, ctx, activation, store) => {
       const text = str(args.text)
       if (!text) return refused('invalid_arguments', 'memory_save needs the text to remember.')
       if (args.kind !== undefined && args.kind !== 'owner' && args.kind !== 'note')

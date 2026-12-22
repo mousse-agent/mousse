@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { BotAttention, BotTelling } from '../../../shared/bots/personal/telling'
 import type { BotStore, BotMessageRow } from '../store/BotStore'
 import type { BotChatProjection } from './projection'
+import { botNotificationBody } from '../../../shared/bots/personal/notification'
 import { TellingSounds, tellingOf } from './tellingPresentation'
 
 /** Durable rows, transient banner presentation. Restarts reset sound counters. */
@@ -71,7 +72,10 @@ export class BotTellings {
     const open: BotAttention[] = []
     for (const { id } of ids) {
       const row = this.store.message(String(id))
-      if (row && this.unread(row)) open.push({ id: row.id, seq: row.seq, tell: row.tell as 'now' | 'soon' })
+      if (!row || !this.unread(row)) continue
+      const message = this.chat.toMessage(row)
+      const told = this.chat.outsideChat(botId, message)
+      open.push({ id: row.id, seq: row.seq, tell: row.tell as 'now' | 'soon', ...(told === message ? {} : { words: botNotificationBody(told) }) })
     }
     return open
   }
@@ -158,7 +162,7 @@ export class BotTellings {
     const items = rows.map(row => {
       const action = this.chat.isActionMessage(row)
       const heading = () => {
-        const message = this.chat.toMessage(row)
+        const message = this.chat.outsideChat(row.botId, this.chat.toMessage(row))
         return { message, asks: Boolean(action || message.action || message.ask || message.question) }
       }
       return { botId: row.botId, name: this.name(row.botId), messageId: row.id, seq: row.seq, tell: row.tell!, heading,

@@ -340,7 +340,8 @@ describe('personal bot transfer engine', () => {
       text: 'Remind me about the conference deadline',
       work: null,
       replyTo: null,
-      createdAt: '2026-11-07T09:07:00.000Z'
+      createdAt: '2026-11-07T09:07:00.000Z',
+      ownerBegan: true
     })
 
     // The notices thread, made at the bot's first notice turn: archived with the source copy, taken again when it comes back.
@@ -415,7 +416,9 @@ describe('personal bot transfer engine', () => {
     expect(dstSchedules).toHaveLength(2)
     expect(dstSchedules.find((s) => s.scheduleId === sched1.scheduleId)?.paused).toBeFalsy()
     expect(dstSchedules.find((s) => s.scheduleId === sched2.scheduleId)?.paused).toBe(true)
-    expect(dst.fixture.store.waitingReminders(botId).some((r) => r.id === reminderId)).toBe(true)
+    // … and who began each: only then may it read a password memory keeps.
+    expect(dstSchedules.map((s) => s.ownerBegan)).toEqual([true, true])
+    expect(dst.fixture.store.waitingReminders(botId).find((r) => r.id === reminderId)).toMatchObject({ ownerBegan: true })
 
     // Model pick re-stamped to target's auth identity
     const dstSlots = dst.fixture.bots.ownerSlots(botId)

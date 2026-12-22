@@ -157,6 +157,7 @@ export interface BotTransferScheduleRow {
   model?: string
   pick?: BotModelPick
   say?: string
+  ownerBegan?: true
 }
 
 export interface BotTransferReminderRow {
@@ -178,6 +179,7 @@ export interface BotTransferReminderRow {
   chain: number
   snoozedFrom: string | null
   ownerSet: 0 | 1 | null
+  ownerBegan: 0 | 1
   workId: string | null
 }
 

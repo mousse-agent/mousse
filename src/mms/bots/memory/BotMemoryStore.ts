@@ -39,7 +39,7 @@ import { BOT_ITEM_KEY } from '../../../shared/bots/personal/items'
 import type { BotJournalInput, BotStoreTx } from '../seams'
 import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, foldChatSummary, staleDigests } from './chatSummary'
 import { shortChipText } from '../../../shared/bots/personal/chips'
-import { classifyMemorySearchText, guardMemoryText, hideSecrets, maskMemoryCredentials, relativeDateRefusal, takeCredential } from './guard'
+import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, MEMORY_SECRET_DOTS, relativeDateRefusal, secretHider, secretPiece, takeCredential } from './guard'
 import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, memorySecretMark, runNotesGauge, usedTokens, zonedDayBound } from './render'
 
 /**
@@ -256,6 +256,12 @@ export function entryOf(version: BotMemoryVersion): BotMemoryEntry {
   }
 }
 
+/** An entry saved before another one's password may say it. */
+function shownEntry(row: Row, hide: (text: string) => string): BotMemoryEntry {
+  const entry = entryOf(versionOf(row))
+  return entry.text === null ? entry : { ...entry, text: hide(entry.text) }
+}
+
 export const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
 
 /** The hash a memory text is known by: the same words in another case or spacing are the same fact. */
@@ -263,8 +269,36 @@ export function memoryTextHash(text: string): string {
   return sha256(text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').replace(/[\s.!?;,]+$/u, '').trim())
 }
 
-/** What a mark copied into a save reads: it stands for the value, and is none. */
-const SECRET_MARKS = /\s*\[hidden: memory_read m\d+(?:v\d+)? shows it\]/g
+/** What stands where a value was hidden or removed, as a save may copy it: it is no value. */
+const SECRET_MARKS = /\s*(?:\[(?:hidden: [^\]\n]*|held back(?:: looks like a secret)?|removed at your request[^\]\n]*|secret [^\]\n]* hidden)\]|•{5})/g
+
+/**
+ * Where a bot's words are kept besides its journal: a forgotten password is cut out of each (`cutSecrets`). `turn`: rows
+ * found by their turn. A call that waits for the owner's Send keeps what they were shown.
+ */
+const KEPT_WORDS: ReadonlyArray<{ table: string; columns: readonly string[]; turn?: true; where?: string }> = [
+  { table: 'bot_memories', columns: ['text'] },
+  { table: 'bot_messages', columns: ['text', 'cards_json', 'chips_json'] },
+  { table: 'bot_memory_state', columns: ['value'] },
+  { table: 'bot_activations', columns: ['trigger_json', 'result'] },
+  { table: 'bot_dispatches', columns: ['prompt_json'], turn: true },
+  { table: 'bot_subagent_runs', columns: ['spec_json'], turn: true },
+  { table: 'bot_work_notes', columns: ['text'] },
+  { table: 'bot_questions', columns: ['spec_json', 'follow_json', 'answer_json'] },
+  { table: 'bot_reminders', columns: ['text', 'work_title', 'work_brief', 'event_json', 'fired_json'] },
+  { table: 'bot_jobs', columns: ['title', 'request', 'line'] },
+  { table: 'bot_chain_holds', columns: ['payload_json'] },
+  { table: 'bot_owner_ask_launches', columns: ['payload_json'] },
+  { table: 'bot_actions', columns: ['args_json', 'card_json', 'result_json'], where: "status NOT IN ('open','approved','running')" }
+]
+
+/** Bookkeeping in stored JSON that a cut leaves as it is (`cutJson`): a password may be a word like "done". */
+const JSON_NAMES = /^(?:type|kind|op|by|who|author|role|lane|mode|state|status|outcome|workTold|tool|icon|id|ref|key|[a-z]+(?:Id|Key|Digest))$/
+
+/** `raw` JSON with `cut` run over the words in it. */
+function cutJson(raw: string, cut: (text: string) => string): string {
+  return JSON.stringify(JSON.parse(raw), (key, value) => typeof value === 'string' && !JSON_NAMES.test(key) ? cut(value) : value)
+}
 
 /**
  * Head and tail of a text within `maxBytes` of UTF-8, with a marker saying how much was cut.
@@ -300,6 +334,8 @@ export class BotMemoryStore {
   private readonly redactMessage: NonNullable<BotMemoryStoreOptions['redactMessage']>
   private readonly log: NonNullable<BotMemoryStoreOptions['log']>
   private readonly itemListeners = new Set<(botId: string) => void>()
+  /** Cuts what the searched bot's memory keeps apart: a word only found there matches nothing. */
+  private searchCut: (text: string) => string = (text) => text
 
   constructor(options: BotMemoryStoreOptions) {
     this.db = options.db
@@ -312,7 +348,7 @@ export class BotMemoryStore {
         lastQuery = query
         queryTerms = query.split('\n')
       }
-      return classifyMemorySearchText(text, queryTerms, allWords === 1)
+      return classifyMemorySearchText(text, queryTerms, allWords === 1, this.searchCut)
     })
     this.clock = options.clock ?? Date.now
     this.timeZone = options.timeZone ?? (() => undefined)
@@ -483,11 +519,10 @@ export class BotMemoryStore {
     return row ? journalRowOf(row) : undefined
   }
 
-  /** Hides each password this bot's memory keeps in what was written in the chat or by a run: its mark names the entry. */
-  private hiding(botId: string): (text: string) => string {
-    const secrets = this.all('SELECT id, secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL ORDER BY length(secret) DESC, row_id DESC', botId)
-      .map((row) => ({ value: row.secret as string, mark: memorySecretMark(row.id as string) }))
-    return (text) => hideSecrets(text, secrets)
+  /** Hides each password this bot's memory keeps in a text written elsewhere: its mark names the entry, or is `mark`. */
+  hiding(botId: string, mark?: string): (text: string) => string {
+    return secretHider(this.all('SELECT id, secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL ORDER BY length(secret) DESC, row_id DESC', botId)
+      .map((row) => ({ value: row.secret as string, mark: mark ?? memorySecretMark(row.id as string) })))
   }
 
   hideSecrets(botId: string, text: string): string {
@@ -621,6 +656,7 @@ export class BotMemoryStore {
     // FTS snippets can cut a credential or insert highlights inside it. Mask the full text
     // first; when it contains a secret, use that safe text rather than the raw FTS excerpt.
     const hide = this.hiding(botId)
+    this.searchCut = this.hiding(botId, '')
     const snippet = (row: Row, fallback: (text: string) => string): string => {
       const text = row.text as string
       const masked = maskMemoryCredentials(hide(text))
@@ -761,7 +797,7 @@ export class BotMemoryStore {
           at: version.learnedAt,
           kind: `memory:${version.kind} (${version.status}${version.reason?.startsWith('merged into ') ? `, ${version.reason}` : ''})`,
           who: version.writtenIn === 'run' ? 'bot' : 'owner',
-          text: `${maskMemoryCredentials(version.text ?? '[removed at your request]')}${version.secret && !input.secrets ? ' [hidden: not shown in a turn something outside started]' : ''}`,
+          text: `${maskMemoryCredentials(hide(version.text ?? '[removed at your request]'))}${version.secret && !input.secrets ? ' [hidden: not shown in a turn something outside started]' : ''}`,
           ...(version.secret && input.secrets ? { secret: version.secret } : {})
         }))
       }
@@ -860,7 +896,8 @@ export class BotMemoryStore {
 
   /** The active entries, first learned first: corrections keep their place in every pack. */
   active(botId: string): BotMemoryEntry[] {
-    return this.all("SELECT current.* FROM bot_memories current JOIN bot_memories first ON first.bot_id = current.bot_id AND first.id = current.id AND first.version = 1 WHERE current.bot_id = ? AND current.status = 'active' ORDER BY first.learned_at, first.row_id", botId).map((row) => entryOf(versionOf(row)))
+    const hide = this.hiding(botId)
+    return this.all("SELECT current.* FROM bot_memories current JOIN bot_memories first ON first.bot_id = current.bot_id AND first.id = current.id AND first.version = 1 WHERE current.bot_id = ? AND current.status = 'active' ORDER BY first.learned_at, first.row_id", botId).map((row) => shownEntry(row, hide))
   }
 
   /** `memory_list` / `bots.memory.list`: current entries (active and expired), or every version with `history`. */
@@ -870,7 +907,8 @@ export class BotMemoryStore {
       ? this.all('SELECT * FROM bot_memories WHERE bot_id = ? ORDER BY CAST(substr(id, 2) AS INTEGER), version', botId)
       : this.all("SELECT * FROM bot_memories WHERE bot_id = ? AND status IN ('active','expired') ORDER BY learned_at, row_id", botId)
     const active = this.active(botId)
-    return { entries: rows.map((row) => entryOf(versionOf(row))), gauge: `${coreGauge(active)} · ${runNotesGauge(active)}`, capacity: memoryCapacity(active) }
+    const hide = this.hiding(botId, MEMORY_SECRET_DOTS)
+    return { entries: rows.map((row) => shownEntry(row, hide)), gauge: `${coreGauge(active)} · ${runNotesGauge(active)}`, capacity: memoryCapacity(active) }
   }
 
   /** The gauge a lane's saves are held to. */
@@ -928,7 +966,7 @@ export class BotMemoryStore {
         if (replaced.status === 'forgotten') return { error: 'refused', reason: `${ref.id} was forgotten: save a new entry instead.` }
         if (input.lane === 'run' && replaced.kind !== 'run_note') return { error: 'refused', reason: 'A run or a turn you started yourself can only replace run notes. Ask the owner in the chat.' }
         if ((ref.version ?? 1) !== replaced.version)
-          return { error: 'stale', current: { id: replaced.id, version: replaced.version, ref: memoryRef(replaced.id, replaced.version), text: replaced.text ?? '', ...(replaced.reason?.startsWith('merged into ') ? { absorbedBy: replaced.reason.slice(12) } : {}) } }
+          return { error: 'stale', current: { id: replaced.id, version: replaced.version, ref: memoryRef(replaced.id, replaced.version), text: this.hideSecrets(botId, replaced.text ?? ''), ...(replaced.reason?.startsWith('merged into ') ? { absorbedBy: replaced.reason.slice(12) } : {}) } }
       }
       const absorbed = new Map<string, BotMemoryVersion>()
       for (const value of input.merges ?? []) {
@@ -949,7 +987,7 @@ export class BotMemoryStore {
       if (!split.secret && new Set(held.map((entry) => entry.secret)).size > 1)
         return { error: 'refused', reason: `${held.map((entry) => memoryRef(entry.id, entry.version)).join(' and ')} keep different passwords, and an entry keeps one. Leave them apart.` }
       const secret = split.secret ?? held[0]?.secret ?? null
-      const hash = memoryTextHash(secret ? `${text}\n${secret}` : text)
+      const hash = secret ? sha256(`${memoryTextHash(text)}\n${secret}`) : memoryTextHash(text)
       if (input.lane !== 'owner_ui' && this.get("SELECT 1 FROM bot_memories WHERE bot_id = ? AND text_hash = ? AND status = 'forgotten' LIMIT 1", botId, hash))
         return { error: 'refused', reason: 'The owner asked me to forget this. Save it again only if the owner tells it to you again.' }
       const duplicates = this.all("SELECT * FROM bot_memories WHERE bot_id = ? AND text_hash = ? AND status = 'active'", botId, hash)
@@ -1174,18 +1212,29 @@ export class BotMemoryStore {
     })
   }
 
-  /** Cuts forgotten passwords out of the journal rows that say them and the messages those mirror. Returns the rows' seqs. */
+  /** Cuts forgotten passwords out of everything `bots.db` keeps of the bot. Returns the seqs of the journal rows that said one. */
   private cutSecrets(botId: string, values: readonly string[]): number[] {
-    const cut = (text: string) => hideSecrets(text, values.map((value) => ({ value, mark: '[removed at your request]' })))
+    const cut = secretHider(values.map((value) => ({ value, mark: '[removed at your request]' })))
+    const pieces = values.map(secretPiece).filter((piece) => piece !== undefined)
+    if (!pieces.length) return []
+    const holds = (column: string) => `(${pieces.map(() => `instr(${column}, ?) > 0`).join(' OR ')})`
     const seqs: number[] = []
-    for (const value of values)
-      for (const row of this.all('SELECT * FROM bot_journal WHERE bot_id = ? AND redacted_at IS NULL AND instr(text, ?) > 0', botId, value).map(journalRowOf)) {
-        const text = cut(row.text)
-        if (text === row.text) continue
-        this.run('UPDATE bot_journal SET text = ? WHERE seq = ?', text, row.seq)
-        if (row.sourceKey.startsWith('bm:')) cutMessage(this.db, botId, row.sourceKey.slice(3), cut)
-        seqs.push(row.seq)
-      }
+    for (const row of this.all(`SELECT seq, text, json FROM bot_journal WHERE bot_id = ? AND (${holds('text')} OR ${holds('json')})`, botId, ...pieces, ...pieces)) {
+      const text = cut(row.text as string)
+      const json = typeof row.json === 'string' ? cutJson(row.json, cut) : null
+      if (text === row.text && json === row.json) continue
+      this.run('UPDATE bot_journal SET text = ?, json = ? WHERE seq = ?', text, json, num(row.seq)!)
+      seqs.push(num(row.seq)!)
+    }
+    for (const { table, columns, turn, where } of KEPT_WORDS) {
+      const kept = new Set(this.all('SELECT name FROM pragma_table_info(?)', table).map((column) => column.name))
+      for (const column of columns.filter((name) => kept.has(name)))
+        for (const row of this.all(`SELECT rowid AS row, ${column} AS words FROM ${table} WHERE ${turn ? 'activation_id IN (SELECT id FROM bot_activations WHERE bot_id = ?)' : 'bot_id = ?'}
+          AND ${holds(column)}${where ? ` AND ${where}` : ''}`, botId, ...pieces)) {
+          const words = column === 'value' || column.endsWith('_json') ? cutJson(row.words as string, cut) : cut(row.words as string)
+          if (words !== row.words) this.run(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, words, num(row.row)!)
+        }
+    }
     return seqs
   }
 
@@ -1530,15 +1579,6 @@ export class BotMemoryStore {
         ...(row.message_id ? { messageId: row.message_id } : {}),
         createdAt: row.created_at
       }))
-  }
-}
-
-/** Rewrites a chat message's text and cards (when `bot_messages` exists). */
-function cutMessage(tx: BotStoreTx, botId: string, messageId: string, cut: (text: string) => string): void {
-  const columns = (tx.statement("SELECT name FROM pragma_table_info('bot_messages') WHERE name IN ('text', 'cards_json')").all() as Array<{ name: string }>).map((row) => row.name)
-  for (const column of columns) {
-    const row = tx.statement(`SELECT ${column} AS value FROM bot_messages WHERE id = ? AND bot_id = ?`).get(messageId, botId) as { value: string | null } | undefined
-    if (row?.value) tx.statement(`UPDATE bot_messages SET ${column} = ? WHERE id = ? AND bot_id = ?`).run(cut(row.value), messageId, botId)
   }
 }
 

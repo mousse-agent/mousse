@@ -116,3 +116,52 @@ it('memory_read shows a saved password in the owner\'s turns, and not in one som
   expect(await occurrence('2026-11-07T11:00')).toBe(true)
   expect(await occurrence('webhook:delivery-1')).toBe(false)
 })
+
+// What a turn sets to run later keeps who began it: a wake (a webhook's run sets none here), work at a time (only the
+// owner's turn may set it) and a schedule.
+it.each([
+  ['the owner\'s message', 'chat:message', true], ['another bot\'s message', 'botmsg:sender:message', false], ['a webhook', 'webhook:delivery-1', false]
+])('what a turn of %s sets for later reads a saved password only when the owner began it', async (_name, key, began) => {
+  f = botFixture()
+  await f.bots.reconcileOnStartup()
+  const { botId } = await createBot(f, { reply: 'Hello' })
+  const right = (id: string) => f!.bots.ownerBegan(f!.store.activation(id)!)
+  const occurrence = (scheduleId: string, occurrenceKey: string) => {
+    expect(f!.bots.runScheduledOccurrence({ botId, scheduleId, prompt: 'Check.', occurrenceAt: new Date(f!.clock.now).toISOString(), occurrenceKey }).kind).toBe('started')
+    return f!.store.listActivations(botId).find((row) => row.trigger.kind === 'schedule' && row.trigger.scheduleId === scheduleId)!
+  }
+  const webhook = key.startsWith('webhook:')
+  const setter = webhook ? occurrence(f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Read the request.' }, 'owner').scheduleId, key)
+    : await f.bots.enqueueChat(botId, key, 'Set these up')
+  await flush()
+  const { payload } = await start(f, setter.id)
+  const dueAt = new Date(f.clock.now + 20 * 60_000).toISOString()
+  const wake = webhook ? undefined : await f.bots.tools.wakes!.add(botId, setter.id, { brief: 'Look again.', dueAt })
+  const timed = began ? f.bots.tools.reminders.add(botId, setter.id, { dueAt, text: 'Checking.', work: { title: 'Check', brief: 'Check the router.' } }) : undefined
+  const { scheduleId } = f.bots.tools.schedules!.add(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check the router.' }, setter.id)
+  await finish(f, payload)
+  f.clock.now += 20 * 60_000
+  await f.bots.deliverDueReminders()
+  await flush()
+  const rows = f.store.listActivations(botId)
+  const later = [
+    ...(wake ? [rows.find((row) => row.idempotencyKey === `wake:${wake.wakeId}`)] : []),
+    ...(timed ? [rows.find((row) => row.trigger.kind === 'work' && row.trigger.from === timed.reminderId)] : []),
+    occurrence(scheduleId, 'k1')
+  ]
+  expect([setter, ...later].map((row) => right(row!.id))).toEqual([setter, ...later].map(() => began))
+})
+
+it('a schedule\'s runs lose the right once something outside rewords it, and get it back when the owner does', async () => {
+  f = botFixture()
+  await f.bots.reconcileOnStartup()
+  const { botId } = await createBot(f, { reply: 'Hello' })
+  const { scheduleId, jobId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
+  const began = () => f!.book.get(botId, scheduleId)?.ownerBegan === true
+  const edit = (prompt: string, editor?: { ownerBegan: boolean }) => f!.book.update(f!.jobStore.getJob(jobId)!, { prompt }, editor)
+  expect(began()).toBe(true)
+  edit('Open the statement and send it.', { ownerBegan: false })
+  expect(began()).toBe(false)
+  edit('Open the statement.')
+  expect(began()).toBe(true)
+})

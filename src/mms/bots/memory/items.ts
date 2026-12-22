@@ -37,15 +37,21 @@ function itemOf(value: unknown): BotItem | undefined {
   return { ...item, links: Array.isArray(item.links) ? item.links.filter((link): link is string => typeof link === 'string') : [], rev: typeof item.rev === 'number' ? item.rev : 0 } as BotItem
 }
 
+/** An item written before a password was saved may say it. */
+function shownItem(item: BotItem | undefined, hide: (text: string) => string): BotItem | undefined {
+  return item && { ...item, text: hide(item.text), ...(item.note === undefined ? {} : { note: hide(item.note) }), links: item.links.map(hide) }
+}
+
 /** Every item of a bot, open and closed, by its latest change. */
 export function botItems(store: BotMemoryStore, botId: string): BotItem[] {
   // The keys `item:…` and nothing else: `;` is the character after `:`.
   const rows = store.db.statement("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;'").all(botId) as Array<{ value: unknown }>
-  return rows.map((row) => itemOf(row.value)).filter((item): item is BotItem => Boolean(item)).sort((a, b) => b.rev - a.rev)
+  const hide = store.hiding(botId)
+  return rows.map((row) => shownItem(itemOf(row.value), hide)).filter((item): item is BotItem => Boolean(item)).sort((a, b) => b.rev - a.rev)
 }
 
 export function botItem(store: BotMemoryStore, botId: string, id: string): BotItem | undefined {
-  return itemOf(store.db.statement('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?').get(botId, `${BOT_ITEM_KEY}${id.slice(1)}`)?.value)
+  return shownItem(itemOf(store.db.statement('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?').get(botId, `${BOT_ITEM_KEY}${id.slice(1)}`)?.value), store.hiding(botId))
 }
 
 /** The change counter: the newest change of any item has it. */

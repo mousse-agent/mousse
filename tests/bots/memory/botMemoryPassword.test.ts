@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
 import { foldChatSummary } from '../../../src/mms/bots/memory/chatSummary'
 import { createBotContextProvider } from '../../../src/mms/bots/memory/contextPack'
-import { saveBotItem } from '../../../src/mms/bots/memory/items'
-import { hideSecrets } from '../../../src/mms/bots/memory/guard'
+import { botItems, saveBotItem } from '../../../src/mms/bots/memory/items'
+import { secretHider } from '../../../src/mms/bots/memory/guard'
 import { disposeFixtures, memoryFixture } from './memoryFixture'
 
 /**
@@ -78,6 +78,49 @@ describe('a password kept with a memory entry', () => {
     expect(secret('m1')).toBe(value)
   })
 
+  it.each([
+    [`Use ${VALUE} upstairs and ${VALUE} downstairs.`, VALUE, 'Use upstairs and downstairs.'],
+    ['Say rain on the train', 'rain', 'Say on the train'],
+    ['Say "blue moon tide" at the gate', 'blue moon\ntide', 'Say at the gate']
+  ])('each place the text says it is cut, and nothing else: %s', (text, given, kept) => {
+    const { fx, save, secret } = setup()
+    ok(save(text, { secret: given }))
+    expect(fx.store.list('ada').entries[0]!.text).toBe(kept)
+    expect(secret('m1')).toBe(given)
+  })
+
+  it('what stands in for it is never saved as the password, and one that differs only in capitals is another', () => {
+    const { fx, save, secret } = setup()
+    for (const mark of ['•••••', '[hidden: memory_read m1 shows it]', '[removed at your request]', '[held back: looks like a secret]'])
+      expect(secret(ok(save('Alarm code', { secret: mark })).ref)).toBeUndefined()
+    ok(save('Wi-Fi password', { secret: 'BlueMoon' }))
+    expect(ok(save('Wi-Fi password', { secret: 'bluemoon' })).id).toBe('m3')
+    expect([secret('m2'), secret('m3')]).toEqual(['BlueMoon', 'bluemoon'])
+    expect(fx.store.tidyDuplicates('ada')).toBe(0)
+  })
+
+  it('hides it in entries, items and a digest\'s prompt from before it was saved, and no search finds it', async () => {
+    const { fx, save } = setup()
+    const { store } = fx
+    ok(save(`Guests join with ${VALUE}`))
+    ok(saveBotItem(store, 'ada', { text: `Print ${VALUE} for guests`, lane: 'chat', activationId: 'a1' }))
+    ok(save('Rain gear is in the hall'))
+    ok(save('Wi-Fi password', { secret: VALUE }))
+    const prompts: string[] = []
+    const packs = createBotContextProvider({
+      store, journal: createBotJournal({ store, readThread: () => ({ messages: [] }), listThreads: () => [] }),
+      digest: async ({ prompt }) => { prompts.push(prompt); return '' }
+    })
+    for (let n = 0; n < 40; n++) fx.message({ botId: 'ada', id: `long${n}`, author: 'owner', text: `Say ${VALUE} ${'q'.repeat(2_000)}`, activationId: `old${n}` })
+    const pack = await packs.chatContext({ botId: 'ada', activationId: 'a3', start: true, selection: { instanceId: 'claude', model: 'claude-opus' }, keep: (epoch) => epoch ? 'prepare' : 'none' })
+    await packs.afterDispatch({ botId: 'ada', activationId: 'a3', dispatchId: 'a3:1', lane: 'chat', memoryLane: 'chat', threadId: 'home', endedBy: 'settled' })
+    await packs.digestRunning('ada')
+    expect(prompts.length).toBeGreaterThan(0)
+    for (const text of [JSON.stringify(pack), ...prompts, JSON.stringify([store.active('ada'), store.list('ada', true), botItems(store, 'ada')])]) expect(text).not.toContain('sunshine')
+    expect(store.search('ada', { query: 'sunshine' })).toEqual([])
+    expect(store.search('ada', { query: 'rain', kinds: ['memory'] }).map((hit) => hit.ref)).toEqual(['m2'])
+  })
+
   it('stays with an entry that is reworded or combined, changes with a new one, and is never the mark that hides it', () => {
     const { fx, save, secret } = setup()
     ok(save('Wi-Fi password', { secret: VALUE }))
@@ -139,11 +182,18 @@ describe('a password kept with a memory entry', () => {
   })
 })
 
-it('a value is hidden as a whole word, however it is spelled, and not when too short to look for', () => {
-  const hide = (text: string, value: string) => hideSecrets(text, [{ value, mark: '#' }])
-  expect(hide('PIN 4471, order 44712, 4471.', '4471')).toBe('PIN #, order 44712, #.')
-  expect(hide('a$b(c)[d]\\e/f-g then', 'a$b(c)[d]\\e/f-g')).toBe('# then')
-  expect(hide('пароль: солнце, солнцеворот', 'солнце')).toBe('пароль: #, солнцеворот')
-  expect(hide('!!go!! x!!go!!', '!!go!!')).toBe('# x#')
-  expect(hide('the cat sat', 'cat')).toBe('the cat sat')
+it.each([
+  ['4471', 'PIN 4471, order 44712, 4471.', 'PIN #, order 44712, #.'],
+  ['2026', 'Code 2026 on 2026-12-22 at 20:2026, 22/12/2026.', 'Code # on 2026-12-22 at 20:2026, 22/12/2026.'],
+  ['a$b(c)[d]\\e/f-g', 'a$b(c)[d]\\e/f-g then', '# then'],
+  ['солнце', 'пароль: солнце, солнцеворот', 'пароль: #, солнцеворот'],
+  ['!!go!!', '!!go!! x!!go!!', '# x#'],
+  ['cat', 'the cat sat', 'the cat sat'],
+  ['rain', 'rain on the train\nrain', '# on the train\n#'],
+  ['blue moon\n  "tide"', 'Say blue moon "tide".', 'Say #.']
+])('%s is hidden as a whole word, also in JSON, and not when too short to look for', (value, text, shown) => {
+  const hide = secretHider([{ value, mark: '#' }])
+  expect(hide(text)).toBe(shown)
+  const json = (words: string) => JSON.stringify({ at: 1, words, inner: JSON.stringify({ words }) })
+  expect(hide(json(text))).toBe(json(shown))
 })

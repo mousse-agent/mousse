@@ -1382,6 +1382,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       typing: this.typing,
       released: (botIds) => { for (const botId of botIds) this.changed({ botId }) },
       asksFirst: () => botAsksFirst(this.host.settings?.get()),
+      ...(host.memory ? { hiding: (botId: string) => host.memory!.hiding(botId) } : {}),
       aloneItems: botId => this.alone.items(botId),
       defaultItems: botId => this.defaultItems(botId),
       aloneAsk: (botId, activationId, request) => this.alone.pending(botId, activationId, request),
@@ -11272,6 +11273,40 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
+   * Whether the chain turn `row` belongs to goes back, link by link, to the owner's message, tap or click. Stricter than
+   * `ownerRooted`: a start that is not traced to them (another bot's or a thread's own message, a webhook, a timer such
+   * a turn set) is not theirs. Only then may the turn read a password the bot's memory keeps (`activationOf`).
+   */
+  ownerBegan(row: BotActivationRow, depth = 0): boolean {
+    if (depth > 16) return false
+    const from = (id: string | null | undefined): boolean => {
+      const before = id ? this.store.activation(id) : undefined
+      return before?.botId === row.botId && this.ownerBegan(before, depth + 1)
+    }
+    const job = (of: BotJob | undefined): boolean => of?.botId === row.botId && (of.askedBy === 'owner' || from(of.activationId))
+    const [, start, id = ''] = /^(?:resume:)*([a-z]+):([^:]+)/.exec(row.idempotencyKey) ?? []
+    const { trigger } = row
+    switch (provenanceOf(row)) {
+      case 'owner_message': case 'owner_tap': case 'manual': return true
+      case 'wake': return this.store.reminder(id)?.ownerBegan === true
+      case 'question': return from(this.store.question(id)?.activationId)
+      case 'action_result': return from(this.store.get('SELECT activation_id FROM bot_actions WHERE id = ?', id)?.activation_id as string | undefined)
+      case 'job': return start === 'job' ? job(this.store.job(id)) : trigger.kind === 'manual' && from(trigger.relayNews?.turn)
+      case 'threadmsg': return trigger.kind === 'manual' && Boolean(trigger.fromThread) && job(this.store.latestJobOn(row.botId, trigger.fromThread!.threadId))
+      case 'botmsg': return !this.outsideRooted(row)
+      case 'work': return trigger.kind === 'work' && (this.store.reminder(trigger.from)?.ownerBegan ?? from(trigger.from))
+      case 'schedule': return trigger.kind === 'schedule' && !this.webhookRooted(row) && this.host.schedules?.get(row.botId, trigger.scheduleId)?.ownerBegan === true
+      default: return false
+    }
+  }
+
+  /** `ownerBegan` of turn `from` of `botId`, for what it sets to run later. */
+  private ownerBeganBy(botId: string, from: string): boolean {
+    const row = this.store.activation(from)
+    return row?.botId === botId && this.ownerBegan(row)
+  }
+
+  /**
    * Whether the owner set in motion the chain turn `row` belongs to: their message or tap, a wake, notice, schedule or
    * question's default, another of their bots' message, or work one of those started (rule 3 of
    * docs/plans/bot-turn-capabilities.md). Never a webhook request's chain (`webhookRooted`) or a start no build names.
@@ -13368,7 +13403,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // with Pause and Open, so the owner sees each one and can stop it there. One added in a turn held to another device
       // keeps that device: its runs are held to it too.
       add: (botId, schedule, from) => {
-        const added = this.addSchedule(botId, schedule, 'bot', from ? this.timerOwnerSet(botId, from) : false, this.deviceOfId(botId, from))
+        const added = this.addSchedule(botId, schedule, 'bot', from ? this.timerOwnerSet(botId, from) : false, this.deviceOfId(botId, from), from !== undefined && this.ownerBeganBy(botId, from))
         if (from) keepMousseCard(from, { type: 'automation', jobId: added.jobId, name: added.name, label: added.label })
         return { scheduleId: added.scheduleId, label: added.label, ...(from ? { card: true as const } : {}) }
       },
@@ -14533,7 +14568,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       (row.work?.brief ?? null) === (work?.brief ?? null) && sameReminder(row, { dueAt, text }, { fuller: replyTo !== null }))
     if (same) {
       // The owner asks for one the bot had set for itself: it is theirs now, and said even while the bot is paused.
-      if (ownerSet && same.ownerSet === false) this.store.run('UPDATE bot_reminders SET owner_set = 1 WHERE id = ?', same.id)
+      if (ownerSet && same.ownerSet === false) this.store.run('UPDATE bot_reminders SET owner_set = 1, owner_began = 1 WHERE id = ?', same.id)
       // Worded fuller this time: the fuller words are said, so nothing the owner asked for is left out.
       if (replyTo && reminderWords(text) > reminderWords(same.text)) {
         this.store.run('UPDATE bot_reminders SET text = ? WHERE id = ?', text, same.id)
@@ -14543,7 +14578,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const reminderId = `rem_${randomUUID()}`
     // Set in a turn held to another device: the work it starts is held to that device too (`deviceOf`).
-    this.store.insertReminder({ id: reminderId, botId, dueAt, text, work, replyTo, createdAt: this.store.now(), ownerSet, device: this.deviceOfId(botId, from) })
+    this.store.insertReminder({ id: reminderId, botId, dueAt, text, work, replyTo, createdAt: this.store.now(), ownerSet, ownerBegan: this.ownerBeganBy(botId, from), device: this.deviceOfId(botId, from) })
     this.armDue()
     this.changed({ botId })
     return { reminderId, dueAt }
@@ -14612,7 +14647,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // reset or Stop then cancelled its wakes, and this one is not set after it.
       if (!workWait && setting && ENDED_ACTIVATION_STATUSES.has(this.store.activation(from)?.status ?? setting.status)) throw new BotEngineError('invalid_params', 'This turn has ended. Nothing was set.')
       if (!workWait) this.refusePendingWake(botId, brief, event, dueAt, createdAt, ownerAsks)
-      this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt, wake: true, event, chain, exchange: setting ? this.exchangeOf(setting) : 0, ownerSet: false, ...(workWait ? { workId: from } : {}), device: this.deviceOfId(botId, from) })
+      this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt, wake: true, event, chain, exchange: setting ? this.exchangeOf(setting) : 0, ownerSet: false, ownerBegan: this.ownerBeganBy(botId, from), ...(workWait ? { workId: from } : {}), device: this.deviceOfId(botId, from) })
       if (ownerAsks.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(ownerAsks), wakeId)
     })
     if (workWait) this.askedIn.set(from, this.store.lastMainDispatch(from)!.n)
@@ -14743,7 +14778,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const createdAt = this.store.now()
     this.refusePendingWake(botId, brief, event, dueAt, createdAt)
     const request = this.ownerMessageOf(from) ?? (setting.trigger.kind === 'work' ? setting.trigger.replyTo : undefined)
-    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: request ?? null, createdAt, wake: true, event: unavailable ? { ...event, held: true } : event, chain, exchange: this.exchangeOf(setting), ownerSet: false, device: this.deviceOfId(botId, from) })
+    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: request ?? null, createdAt, wake: true, event: unavailable ? { ...event, held: true } : event, chain, exchange: this.exchangeOf(setting), ownerSet: false, ownerBegan: this.ownerBeganBy(botId, from), device: this.deviceOfId(botId, from) })
     const until = new Date(this.now() + limitMs).toISOString()
     const keep = (held: boolean) => {
       if (!receiptKey) return
@@ -16309,7 +16344,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       if (!row || row.botId !== botId || ENDED_ACTIVATION_STATUSES.has(row.status)) return undefined
       const dispatchId = this.live.get(row.id)?.dispatchId
-      return { botId, activationId: row.id, lane: row.lane, memoryLane: memoryLaneOf(row), role, outside: this.outsideRooted(row), ...(dispatchId ? { dispatchId } : {}) }
+      return { botId, activationId: row.id, lane: row.lane, memoryLane: memoryLaneOf(row), role, outside: !this.ownerBegan(row), ...(dispatchId ? { dispatchId } : {}) }
     } catch {
       return undefined
     }
@@ -16362,14 +16397,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (schedules are not permissions) and changes no revision. `device`: the other device it is added for (from there, or
    * by the bot in a turn held to it); its runs are held to that device (`ScheduledJobBot.device`).
    */
-  addSchedule(botId: string, input: { when: BotSchedule['when']; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; onlyIfChanged?: PageSetting }, createdBy: 'owner' | 'bot', ownerAsked = false, device?: BotOwnerTurn): BotScheduleEntry {
+  addSchedule(botId: string, input: { when: BotSchedule['when']; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; onlyIfChanged?: PageSetting }, createdBy: 'owner' | 'bot', ownerAsked = false, device?: BotOwnerTurn, ownerBegan = createdBy === 'owner'): BotScheduleEntry {
     this.entry(botId)
     if (input.onlyIfChanged && input.say !== undefined) throw new Error('onlyIfChanged cannot be combined with say.')
     const setting = input.onlyIfChanged ? pageSetting(input.onlyIfChanged) : undefined
     const savedInput = setting ? { ...input, prompt: `${input.prompt ?? ''}\n\nWatch the page at ${setting.url} and report when it changes.${setting.contains !== undefined ? ` Compare the text around ${JSON.stringify(setting.contains)}.` : ''}` } : input
     let added: BotScheduleEntry
     try {
-      added = this.scheduleBook().add(botId, savedInput, createdBy, { ownerAsked, ...(device?.limit ? { device: { limit: device.limit, ...(device.node ? { node: device.node } : {}) } } : {}) })
+      added = this.scheduleBook().add(botId, savedInput, createdBy, { ownerAsked, ownerBegan, ...(device?.limit ? { device: { limit: device.limit, ...(device.node ? { node: device.node } : {}) } } : {}) })
       if (setting) {
         try { new PageChecks(this.store).set(botId, added.scheduleId, setting, added.revision) } catch (error) {
           let rolledBack = false

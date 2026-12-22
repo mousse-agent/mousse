@@ -135,35 +135,54 @@ export function guardMemoryText(text: string): GuardResult {
     instruction(text) ?? OK
 }
 
-/**
- * Splits a text to save into its words and the password, key or token in it: `secret` when the text repeats it, else all
- * from the first thing that looks like one to the end of the last.
- */
-export function takeCredential(text: string, secret?: string): { text: string; secret?: string } {
-  const spans = secret === undefined ? credentialSpans(text) : []
-  const start = secret === undefined ? spans[0]?.[0] ?? -1 : text.indexOf(secret)
-  if (start < 0) return { text, ...(secret === undefined ? {} : { secret }) }
-  const end = spans.at(-1)?.[1] ?? start + secret!.length
-  return { text: `${text.slice(0, start).replace(/[\s:="'`]+$/, '')} ${text.slice(end).replace(/^["'`]/, '')}`.trim(), secret: text.slice(start, end).trim() }
-}
-
 const WORD = /[\p{L}\p{N}]/u
 /** A shorter value is not looked for in other text: it would match by chance. */
 const MIN_SECRET_CHARS = 4
 
-/** `text` with each of `secrets` in it (as whole words) replaced by its `mark`. */
-export function hideSecrets(text: string, secrets: ReadonlyArray<{ value: string; mark: string }>): string {
-  let out = text
-  for (const { value, mark } of secrets) {
-    if (value.length < MIN_SECRET_CHARS || !out.includes(value)) continue
-    const chars = [...value]
-    const pattern = `${WORD.test(chars[0]!) ? '(?<![\\p{L}\\p{N}])' : ''}${value.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}${WORD.test(chars.at(-1)!) ? '(?![\\p{L}\\p{N}])' : ''}`
-    out = out.replace(new RegExp(pattern, 'gu'), () => mark)
-  }
-  return out
+/**
+ * `value` as whole words, however it was copied: a line break may read as a space, and JSON escapes line breaks, quotes
+ * and backslashes. A number inside a longer one, a date or a time is not it.
+ */
+function secretPattern(value: string): string {
+  const number = /^\p{N}+$/u.test(value)
+  const before = WORD.test([...value][0]!) ? `(?:(?<![\\p{L}\\p{N}]${number ? '|\\p{N}[-/.:]' : ''})|(?<=\\\\[nrt]))` : ''
+  const after = WORD.test([...value].at(-1)!) ? `(?![\\p{L}\\p{N}]${number ? '|[-/.:]\\p{N}' : ''})` : ''
+  const words = value.replace(/\s+|["\\$()*+./?[\]^{|}]/g, (part) =>
+    /\s/.test(part) ? '(?:\\s|\\\\+[nrt])+' : part === '"' ? '\\\\*"' : part === '\\' ? '\\\\+' : `\\${part}`)
+  return `${before}${words}${after}`
 }
 
-const OWN_REFUSAL = /(?:^|[.!?;:]\s+)(?:[-*•]\s*)?i(?:['’]m| am)?\s+(?:can['’]?t|cannot|can not|won['’]?t|will (?:not|never)|(?:not|un)\s?(?:able|allowed|willing)|refuse|decline)\b/i
+/**
+ * Splits a text to save into its words and the password, key or token in it: `secret`, else all from the first thing
+ * that looks like one to the end of the last. Each place the words say it is cut.
+ */
+export function takeCredential(text: string, secret?: string): { text: string; secret?: string } {
+  const spans = secret === undefined ? credentialSpans(text) : []
+  const value = secret ?? (spans.length ? text.slice(spans[0]![0], spans.at(-1)![1]).trim() : undefined)
+  if (!value) return { text }
+  const rest = spans.length ? `${text.slice(0, spans[0]![0]).replace(/[\s:="'`]+$/, '')} ${text.slice(spans.at(-1)![1]).replace(/^["'`]/, '')}` : text
+  return { text: rest.replace(new RegExp(`[\\s:="'\`]*${secretPattern(value)}["'\`]?`, 'gu'), ' ').trim(), secret: value }
+}
+
+/** The longest piece of `value` that reads the same in every copy of it (`secretPattern`); undefined for a value not looked for. */
+export function secretPiece(value: string): string | undefined {
+  return value.length < MIN_SECRET_CHARS ? undefined
+    : value.split(/[\s"\\]+/).reduce((longest, piece) => piece.length > longest.length ? piece : longest, '')
+}
+
+/** Replaces each of `secrets` in a text by its `mark`. */
+export function secretHider(secrets: ReadonlyArray<{ value: string; mark: string }>): (text: string) => string {
+  const looked = secrets.filter(({ value }) => secretPiece(value) !== undefined)
+  if (!looked.length) return (text) => text
+  // Most texts hold none, and are left at once.
+  const pieces = looked.map(({ value }) => secretPiece(value)!)
+  const pattern = new RegExp(looked.map(({ value }) => `(${secretPattern(value)})`).join('|'), 'gu')
+  return (text) => pieces.some((piece) => text.includes(piece))
+    ? text.replace(pattern, (...found) => looked[found.slice(1).findIndex((group) => group !== undefined)]!.mark)
+    : text
+}
+
+const OWN_REFUSAL = /(?:^|[.!?;:]\s+|\n\s*)(?:[-*•]\s*)?i(?:['’]m| am)?\s+(?:can['’]?t|cannot|can not|won['’]?t|will (?:not|never)|(?:not|un)\s?(?:able|allowed|willing)|refuse|decline)\b/i
 
 /** Whether a note says what the bot itself won't or can't do. Kept, the bot would follow it for good. */
 export function isOwnRefusal(text: string): boolean {
@@ -184,6 +203,8 @@ export function guardPackText(text: string, who: string, marker: string): PackTe
 }
 
 export const MEMORY_SECRET_MARKER = '[held back: looks like a secret]'
+/** What the owner sees in place of a kept password. */
+export const MEMORY_SECRET_DOTS = '•••••'
 
 /** Mask credentials without refusing instructions or hidden text in explicitly requested history. */
 export function maskMemoryCredentials(text: string, marker = MEMORY_SECRET_MARKER): string {
@@ -198,9 +219,9 @@ export function maskMemoryCredentials(text: string, marker = MEMORY_SECRET_MARKE
   return out + text.slice(at)
 }
 
-/** SQLite search groups: ordinary (1), eligible guarded (2), or hidden-only match (0). */
-export function classifyMemorySearchText(text: string, terms: readonly string[], allWords: boolean): number {
-  const visibleText = maskMemoryCredentials(text, '')
+/** SQLite search groups: ordinary (1), eligible guarded (2), or hidden-only match (0). `cut` takes out what memory keeps apart. */
+export function classifyMemorySearchText(text: string, terms: readonly string[], allWords: boolean, cut: (text: string) => string): number {
+  const visibleText = maskMemoryCredentials(cut(text), '')
   if (visibleText === text) return 1
   const words = new Set(visibleText.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])
   const matches = terms.map((term) => words.has(term))
