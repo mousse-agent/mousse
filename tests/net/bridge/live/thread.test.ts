@@ -1,12 +1,16 @@
 /** A thread as its user's other devices follow it (`ThreadSource`), and what opening one that is not loaded reads. */
+import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { LiveView, type ViewReader } from '../../../../src/mms/bridge/live/LiveView'
 import { LiveViews } from '../../../../src/mms/bridge/live/LiveViews'
 import { ThreadSource } from '../../../../src/mms/bridge/live/thread'
 import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
-import { enterFolder } from '../../../../src/mms/git/agentFolders'
+import { liveFileWatchers } from '../../../../src/mms/diagnostics/liveCounts'
 import type { Channel } from '../../../../src/mms/netEngine/session/transport'
 import { NetError, type NodeId } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
+import { ownedTemp } from '../../../support/tmp'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from '../routed/routedFixture'
 import { watchSource } from './readSource'
@@ -87,21 +91,54 @@ it('offers "Always for this thread" only on a card where the device may make the
   }
 }, 60_000)
 
-it('says when an agent enters or leaves a folder, so the Git buttons of another computer go off and on', async () => {
-  const { f, thread } = await routedOwner()
-  const t = thread()
-  const { changes, stop } = watchSource(
-    new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), t.id, { of: () => 'full', onChange: () => () => undefined })
-  )
-  const told = () => changes.splice(0).filter((change) => change.type === 'git.selectionChanged')
-  const notice = { type: 'git.selectionChanged', data: { threadId: t.id } }
-  const leave = await enterFolder(f.targetPath, new AbortController().signal)
-  expect(told()).toEqual([notice])
-  leave()
-  expect(told()).toEqual([notice])
-  stop()
-  ;(await enterFolder(f.targetPath, new AbortController().signal))()
-  expect(told()).toEqual([])
+it("says every kind of change in the thread's folder, which is watched only while a device reads it", async () => {
+  const project = ownedTemp('mousse-view-files-')
+  execFileSync('git', ['init', '-q'], { cwd: project.path })
+  const { f } = await routedOwner()
+  const { id } = f.mms.projects.openProject(project.path)
+  const thread = f.mms.threads.createThread('Followed', id, project.path, { worktreeEnabled: false })
+  const view = new LiveView(new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), thread.id, { of: () => 'full', onChange: () => () => undefined }))
+  /** The newest note of each key, as a device that is slow to take them gets them. */
+  const notes = new Map<string, string[]>()
+  const kinds = () => [...new Set([...notes.values()].flat())].sort()
+  const device = (): ViewReader => ({
+    wake: () => undefined,
+    end: () => undefined,
+    notice: (key, { type, data }) => type === 'files.changed' && void notes.set(key, (data as { changed: string[] }).changed)
+  })
+  const [first, second] = [device(), device()]
+  const unwatched = liveFileWatchers()
+  try {
+    view.join(first)
+    // Once its folder is watched, everything in it may have changed.
+    await vi.waitFor(() => expect(kinds()).toEqual(['files', 'git']))
+    notes.clear()
+    writeFileSync(project.child('made.txt'), 'by a terminal there')
+    await vi.waitFor(() => expect(kinds()).toEqual(['files']))
+
+    notes.clear()
+    f.mms.followedFolders.announce({ threadId: thread.id, changed: ['folder'] })
+    f.mms.followedFolders.announce({ threadId: thread.id, changed: ['git'] })
+    await vi.waitFor(() => expect(kinds()).toEqual(['files', 'folder', 'git']))
+
+    // The view is kept after its last device left, the watch is not.
+    view.join(second)
+    view.leave(first)
+    expect(liveFileWatchers()).toBeGreaterThan(unwatched)
+    view.leave(second)
+    await vi.waitFor(() => expect(liveFileWatchers()).toBe(unwatched))
+    notes.clear()
+    writeFileSync(project.child('meanwhile.txt'), 'nobody reads')
+    view.join(first)
+    await vi.waitFor(() => expect(kinds()).toEqual(['files', 'git']))
+    expect(liveFileWatchers()).toBeGreaterThan(unwatched)
+    view.close()
+    await vi.waitFor(() => expect(liveFileWatchers()).toBe(unwatched))
+  } finally {
+    view.close()
+    await cleanup()
+    await project.close()
+  }
 }, 60_000)
 
 /** A thread that is in no cache (the daemon just started): its transcript is read off the event loop. */

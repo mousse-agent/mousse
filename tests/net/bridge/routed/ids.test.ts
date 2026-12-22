@@ -168,7 +168,8 @@ describe('the walker', () => {
     t.owner.orchestrator.emit('turn-started', { threadId: parent.id })
     t.owner.orchestrator.emit('turn-completed', { threadId: parent.id })
     t.owner.threads.updateThreadMeta(child.id, { name: 'Child renamed' })
-    await vi.waitFor(() => expect(t.events.length - from).toBeGreaterThanOrEqual(4), { timeout: 10_000 })
+    const raised = ['thread.message', 'queue.updated', 'turn.started', 'turn.completed']
+    await vi.waitFor(() => expect(t.events.slice(from).map((event) => event.type)).toEqual(expect.arrayContaining(raised)), { timeout: 10_000 })
     // A subagent's note, a question and an action, as the owner tells them.
     void t.owner.questions.requestAnswers([{ question: 'Go on?', options: ['yes', 'no'] }] as never, parent.id).catch(() => undefined)
     t.owner.events.emit({ channel: 'thread:event', data: { threadId: parent.id, type: 'actions.updated', data: { threadId: parent.id, action: { id: 'a1' } } } } as never)

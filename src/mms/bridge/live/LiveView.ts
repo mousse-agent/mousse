@@ -36,6 +36,8 @@ export interface LiveSink {
 
 export interface LiveSource {
   watch(sink: LiveSink): () => void
+  /** A device reads the view now, or none does any more: a view is kept for a while after its last reader left. */
+  reading?(now: boolean): void
   /** Reads ahead what `full` needs, off the event loop. */
   prepare?(): Promise<void>
   /** The whole state, for one reader, built now. */
@@ -101,6 +103,15 @@ export class LiveView {
         for (const reader of [...this.readers]) reader.end(error)
       }
     })
+  }
+
+  join(reader: ViewReader): void {
+    this.readers.add(reader)
+    if (this.readers.size === 1) this.source.reading?.(true)
+  }
+
+  leave(reader: ViewReader): void {
+    if (this.readers.delete(reader) && !this.readers.size) this.source.reading?.(false)
   }
 
   get position(): LivePosition {
@@ -192,8 +203,10 @@ export class LiveView {
 
   close(): void {
     this.stop()
-    for (const reader of [...this.readers]) reader.end(undefined)
-    this.readers.clear()
+    for (const reader of [...this.readers]) {
+      reader.end(undefined)
+      this.leave(reader)
+    }
     this.log.clear()
   }
 }

@@ -67,6 +67,8 @@ interface Attachment {
   since?: number
   /** Windows were given its transcript, so what they show is out of date whenever the view is not live. */
   shown: boolean
+  /** It was live, or could not be read, before: windows may have missed what changed in the thread's folder since. */
+  mayHaveMissed?: boolean
   /** The sequence of the newest event pushed to this computer's windows for the thread, once applied. */
   revision: number
   lastUsed: number
@@ -249,6 +251,7 @@ export class AttachedThreads {
     const state = attachment.reader?.state
     if (!state || attachment.dropped) return
     if (attachment.state === 'live' && state !== 'live') attachment.since = Date.now()
+    if (attachment.state !== 'loading' || attachment.reader?.error) attachment.mayHaveMissed = true
     attachment.state = state
     if (state === 'refused' && isOwnersNo(attachment.reader?.error?.code)) {
       this.dropCopy(attachment)
@@ -292,9 +295,15 @@ export class AttachedThreads {
       if (view.read()?.connectionFailed)
         for (const event of events) event.type === 'connection.failed' && this.push(attachment, event)
     } else for (const event of events) this.push(attachment, event)
+    // The notices sent while the view was not live are lost, so what they bring is read again. What is in the thread's
+    // folder is not on the first open: the window has just read it, and its computer says so once itself, as soon as it
+    // watches the folder (`ThreadSource`).
+    const missed = !live && this.focused(attachment)
+    if (missed && attachment.mayHaveMissed)
+      for (const event of this.translate(attachment, 'files.changed', { changed: ['folder', 'files', 'git', 'search'] }, {}))
+        this.push(attachment, event)
     attachment.revision = this.sequence()
-    // The notices sent while the view was not live are lost, so what they bring is read again.
-    if (!live && shown && this.focused(attachment)) void this.readRegistries(attachment)
+    if (missed && shown) void this.readRegistries(attachment)
     if (events.length || 'full' in batch) this.saveSoon(attachment)
   }
 
@@ -366,7 +375,7 @@ export class AttachedThreads {
       case 'pullRequests.updated':
       case 'actions.updated':
       case 'workspace.updated':
-      case 'git.selectionChanged':
+      case 'files.changed':
       case 'thread.title-generation-failed':
       // The whole picture, each time.
       case 'thread.backgroundWork':

@@ -43,7 +43,7 @@ export class ViewStream implements ViewReader {
   }
 
   start(): void {
-    this.options.view.readers.add(this)
+    this.options.view.join(this)
     this.send()
   }
 
@@ -157,7 +157,7 @@ export class ViewStream implements ViewReader {
     if (this.ended) return
     this.ended = true
     if (this.timer) clearTimeout(this.timer)
-    this.options.view.readers.delete(this)
+    this.options.view.leave(this)
     try {
       this.options.channel.end()
     } catch {

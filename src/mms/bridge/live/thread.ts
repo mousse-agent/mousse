@@ -1,8 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import type { NodeId } from '../../../shared/net'
 import type { PermissionMode } from '../../../shared/permissionMode'
-import type { Thread } from '../../../shared/types'
+import type { FilesChangedEvent, Thread } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { onAgentFolders } from '../../git/agentFolders'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../../run/delegation/subagentEvents'
 import { withHiddenBots } from '../remote/botReach'
 import { MmsRemoteBackend, remoteThreadEventData } from '../remote/MmsBackend'
@@ -18,6 +18,11 @@ const weightOf = (message: Message): number =>
 
 /** A thread as its user's other devices follow it: what a window here is told about it, as state and as changes. */
 export class ThreadSource implements LiveSource {
+  /** Who follows the thread's folder for this view (`FollowedFolders`). */
+  private readonly follower = `view:${randomUUID()}`
+  private read = false
+  private sink?: LiveSink
+
   constructor(
     private readonly services: MmsProfileServices,
     /** Shared by every thread's view: the page `prepare` reads is kept there for the `full` that follows. */
@@ -35,7 +40,25 @@ export class ThreadSource implements LiveSource {
     return this.backend.snapshot(this.threadId, { newestOnly: true, deviceLimit: this.limits.of(reader), reader })
   }
 
+  /**
+   * The thread's folder is watched only while a device reads the view, and what changed before that was heard by
+   * nobody: once it is watched, everything may have changed.
+   */
+  reading(now: boolean): void {
+    const { threadId } = this
+    this.read = now
+    void this.services.followedFolders.follow(this.follower, now ? [{ threadId, files: true }] : []).then(() => {
+      if (now && this.read) this.filesChanged({ threadId, changed: ['files', 'git'] })
+    })
+  }
+
+  /** A note per set of kinds, so a later note never takes the place of one about something else. */
+  private filesChanged(event: FilesChangedEvent): void {
+    this.sink?.notice(`files\n${event.changed.join('+')}`, 'files.changed', event)
+  }
+
   watch(sink: LiveSink): () => void {
+    this.sink = sink
     const { services: s, threadId } = this
     const disposers: Array<() => void> = []
     /** Calls `heard` for each event about this thread. */
@@ -116,9 +139,7 @@ export class ThreadSource implements LiveSource {
       )
 
     this.notices(sink, on)
-    // An agent of any thread entered or left a folder: the computer reads the status of the one it shows again. Under a
-    // key of its own, so it never takes the place of a change to what a project's next commit takes.
-    disposers.push(onAgentFolders(() => sink.notice('agent folders', 'git.selectionChanged', { threadId })))
+    on(s.followedFolders, 'changed', (event) => this.filesChanged(event))
     return () => {
       for (const dispose of disposers.splice(0)) dispose()
     }
@@ -172,8 +193,7 @@ export class ThreadSource implements LiveSource {
     on(s.events, 'thread:event', (event: { type?: string; data?: { action?: { id?: string } } }) => {
       if (event.type === 'actions.updated')
         sink.notice(`action\n${event.data?.action?.id ?? ''}`, event.type, event.data)
-      else if (event.type === 'workspace.updated' || event.type === 'git.selectionChanged')
-        sink.notice(event.type, event.type, event.data)
+      else if (event.type === 'workspace.updated') sink.notice(event.type, event.type, event.data)
     })
   }
 }

@@ -292,7 +292,7 @@ export const ROUTED_EVENT_REFS = Object.freeze({
   'pullRequests.updated': KEYS,
   'actions.updated': KEYS,
   'workspace.updated': KEYS,
-  'git.selectionChanged': KEYS,
+  'files.changed': KEYS,
   'thread.title-generation-failed': KEYS,
   'thread.backgroundWork': KEYS,
   'threads.updated': { keys: 'routed', threads: ['threads[].id'], ...threadRow('threads[]') },

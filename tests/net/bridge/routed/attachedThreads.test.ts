@@ -158,15 +158,18 @@ describe('a thread of another computer in view', () => {
       'questions.pending',
       'turn.completed',
       'subagents.updated',
-      'secrets.requests.changed'
+      'secrets.requests.changed',
+      'files.changed'
     ])
     expect(heard[0]![1]).toMatchObject({ replace: true })
     expect(ids(heard[0]![1].messages)).toEqual(['m1', 'm2'])
   })
 
-  it('reads the agents and tasks again after notices may have been missed', async () => {
+  it('reads the agents, the tasks and its folder again after notices may have been missed', async () => {
     const t = setup()
     await t.open()
+    // Its folder is not read again by the window that opens it: that has just read it.
+    expect(t.heard().map(([type]) => type)).not.toContain('files.changed')
     t.last().end('peer_offline')
     t.heard()
     t.extras.agents = [{ id: 'agent-meanwhile' }]
@@ -174,9 +177,27 @@ describe('a thread of another computer in view', () => {
     t.last().changes()
     await t.turn()
     expect(t.heard()).toEqual([
+      ['files.changed', { threadId: ID, changed: ['folder', 'files', 'git', 'search'] }],
       ['agents.updated', { threadId: ID, agents: [{ id: 'agent-meanwhile' }] }],
       ['tasks.updated', { threadId: ID, tasks: [] }]
     ])
+  })
+
+  it('reads its folder again when the thread could not be read at first, so neither could the folder', async () => {
+    for (const fail of [
+      (t: ReturnType<typeof setup>) => t.views.refusals.push(new NetError('internal')),
+      (t: ReturnType<typeof setup>) => (t.world.online = false)
+    ]) {
+      const t = setup()
+      fail(t)
+      t.attached.focus('window', NODE, 't1')
+      await t.back()
+      await vi.advanceTimersByTimeAsync(1_000)
+      t.last().full(thread([message('m1')]))
+      expect(t.heard().filter(([type]) => type === 'files.changed')).toEqual([
+        ['files.changed', { threadId: ID, changed: ['folder', 'files', 'git', 'search'] }]
+      ])
+    }
   })
 
   it('never answers with agents older than ones a notice brought while its computer answered', async () => {
