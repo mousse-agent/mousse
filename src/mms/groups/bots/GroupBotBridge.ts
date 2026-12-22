@@ -286,19 +286,21 @@ function without(state: GroupBotBridgeState, mousseBotId: string, cut: Cut): Gro
   // Looked for in the words themselves, never in how they are written down.
   const holds = (value: unknown): boolean => (typeof value === 'string' ? cut(value) !== value : typeof value === 'object' && value !== null && Object.values(value).some(holds))
   const marked = (before: Gone[] | undefined, found: Gone[]) => [...new Set([...(before ?? []), ...found])]
+  // A full one was shortened: what it dropped may hold it, and could be read again from the channel.
+  const mayHold = (about: string) => about.length >= ASKED_CHARS || holds(about)
   const asked = (q: OpenGroupQuestion): OpenGroupQuestion => {
-    if (q.mousseBotId !== mousseBotId || (q.text && !holds(q.text))) return q
+    if (q.mousseBotId !== mousseBotId || (q.text && !holds(q.text) && !mayHold(q.text.asked))) return q
     const { text, sealed: _sealed, gone, ...rest } = q
     if (!text) return { ...rest, gone: marked(gone, ['question', 'asked']) }
     const { asked: about, ...asks } = text
-    return { ...rest, gone: marked(gone, [...(holds(asks) ? ['question' as const] : []), ...(holds(about) ? ['asked' as const] : [])]), text: { ...cutQuestion(asks, cut), asked: cut(about) } }
+    return { ...rest, gone: marked(gone, [...(holds(asks) ? ['question' as const] : []), ...(mayHold(about) ? ['asked' as const] : [])]), text: { ...cutQuestion(asks, cut), asked: cut(about) } }
   }
   const answered = (a: AnsweredGroupQuestion): AnsweredGroupQuestion => {
-    if (a.question.mousseBotId !== mousseBotId || (a.text && !holds(a.text))) return a
+    if (a.question.mousseBotId !== mousseBotId || (a.text && !holds(a.text) && !mayHold(a.text.asked))) return a
     const { text, sealed: _sealed, gone, ...rest } = a
     if (!text) return { ...rest, gone: marked(gone, ['question', 'asked', 'answer']) }
     const parts = ['question', 'asked', 'answer'] as const
-    return { ...rest, gone: marked(gone, parts.filter((part) => holds(text[part]))), text: { question: cut(text.question), asked: cut(text.asked), answer: cut(text.answer) } }
+    return { ...rest, gone: marked(gone, parts.filter((part) => (part === 'asked' ? mayHold : holds)(text[part]))), text: { question: cut(text.question), asked: cut(text.asked), answer: cut(text.answer) } }
   }
   // Its words are only in the channel, so nothing here tells whether they held it.
   const asking = (a: AskingMention): AskingMention => (a.mousseBotId === mousseBotId ? { ...a, cut: true } : a)

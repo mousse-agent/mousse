@@ -1044,6 +1044,42 @@ describe('a question in a Group', () => {
     expect(told).toContain('Which size?')
   })
 
+  it.each([['an open question', false], ['an answer that waits', true]] as const)('never tells it again what a long exchange had dropped from its summary before it was forgotten: %s', async (_name, waits) => {
+    vault.answers = false
+    mention(ana, 'use hunter2 for the poster')
+    let poll = bridge.poll(binding)
+    let next = await turn()
+    next.ask({ question: 'Question 0?', choices: ['Yes', 'No'] })
+    await next.end('Sure.')
+    await poll
+    // Long answers push the first request out of the summary; only its place in the channel is still kept.
+    for (let i = 1; i <= 4; i++) {
+      mention(ben, groupAnswerText({ question: `Question ${i - 1}?`, answer: `${i} ${'long '.repeat(390)}` }))
+      poll = bridge.poll(binding)
+      next = await turn()
+      next.ask({ question: `Question ${i}?`, choices: ['Yes', 'No'] })
+      await next.end('Go on.')
+      await poll
+    }
+    expect(toldOf(next.prepared.prompt)).not.toContain('hunter2')
+    // With answers in between removed, the first request would fit again.
+    log = log.filter((m) => !/\n\n[23] long/.test(m.text))
+    mention(ben, groupAnswerText({ question: 'Question 4?', answer: 'Yes' }))
+    const { receiveBotMessage } = f.bots
+    if (waits) {
+      f.bots.receiveBotMessage = async () => { throw new Error('not now') }
+      await expect(bridge.poll(binding)).rejects.toThrow('not now')
+    }
+    forgetCode()
+    bridge = restart()
+    f.bots.receiveBotMessage = receiveBotMessage
+    const told = toldOf(await carryOn('Done.'))
+    expect(told).not.toContain('hunter2')
+    expect(told).toContain('(not kept any more)')
+    expect(told).toContain('Question 4?')
+    expect(told).toContain('Yes')
+  })
+
   it('leaves all else as it is when something is forgotten', async () => {
     await askColour()
     busy()
