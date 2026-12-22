@@ -506,6 +506,11 @@ export class PtyManager extends EventEmitter {
     return modes.join('') + (this.scrollbacks.get(ptyId) ?? '')
   }
 
+  /** The length of each of the newest chunks, oldest first, that the kept output ends with. */
+  keptChunkLengths(ptyId: string): number[] {
+    return (this.outputRings.get(ptyId) ?? []).map((chunk) => chunk.data.length)
+  }
+
   /**
    * What the terminal printed after chunk `afterSequence` (0: all of it), for a view that shows it again. `gap` says some
    * of that is no longer held: `scrollback` is then the most recent output, to show instead of the chunks.

@@ -54,6 +54,10 @@ describe('output shown again', () => {
     expect(past).toMatchObject({ gap: true, chunks: [] })
     expect(past.scrollback!.startsWith('\u001b[?1049h\u001b[?2004h\u001b[?1000lx')).toBe(true)
     expect(past.scrollback!.length).toBeLessThan(MAX_PTY_SCROLLBACK_CHARS + 100)
+    // It still ends with the newest chunks, so one who missed only the last of them is told which part is new.
+    print('last')
+    expect(manager.keptChunkLengths(id).slice(-2)).toEqual([line.length, 'last'.length])
+    expect(manager.getScrollback(id).endsWith(`${line}last`)).toBe(true)
   })
 
   it.each([

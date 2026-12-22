@@ -41,10 +41,7 @@ class Shell extends EventEmitter {
   terminalsOf = (owner: string) => (owner === threadId ? [{ ptyId }] : [])
   terminalOutput = () => ({ scrollback: this.scrollback, sequence: this.sequence })
   getScrollback = () => this.scrollback
-  getOutputSince = () => {
-    const gap = this.chunks.length < this.sequence
-    return { sequence: this.sequence, gap, chunks: gap ? [] : this.chunks }
-  }
+  keptChunkLengths = () => this.chunks.map((chunk) => chunk.data.length)
   print(...chunks: string[]): void {
     for (const data of chunks) {
       this.sequence += 1
@@ -181,15 +178,23 @@ describe('output', () => {
     h.shell.print('b', 'c', 'd', 'e', 'f', 'g')
     await h.there.connect()
     await h.printed('abcdefg')
+    // The oldest output is held there no longer. What was missed is, so nothing a window shows is cleared.
+    h.there.away()
+    h.shell.print('1', '2', '3', '4', '5', '6')
+    h.shell.forget(7)
+    await h.there.connect()
+    await h.printed('abcdefg123456')
+    expect(h.events.map((event) => event.data.sequence)).toEqual(Array.from({ length: 13 }, (_, index) => index + 1))
+    expect(h.events.every((event) => !('replay' in event.data))).toBe(true)
     // Away again, for more than the terminal itself holds: windows show what it holds instead.
     h.there.away()
     h.shell.print('h', 'i', 'j', 'k', 'l', 'm')
-    h.shell.forget(9)
+    h.shell.forget(8)
     await h.there.connect()
-    await h.printed('abcdefgjklm')
-    expect(h.events.at(-1)!.data).toMatchObject({ data: 'jklm', sequence: 13, replay: true })
+    await h.printed('abcdefg123456jklm')
+    expect(h.events.at(-1)!.data).toMatchObject({ data: 'jklm', sequence: 19, replay: true })
     h.shell.print('!')
-    await h.printed('abcdefgjklm!')
+    await h.printed('abcdefg123456jklm!')
   })
 
   it('writes nothing again when the whole terminal comes and the window has all of it', async () => {
