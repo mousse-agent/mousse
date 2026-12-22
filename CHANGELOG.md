@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
 - Bots follow fewer rules: a bot can now tell you which model it runs on and what stopped it, and sign in to a site in its browser.
 - A reply can now hold up to ten applets.
 - When you ask another model for a review in a thread, the main agent now gets its answer with your next message by itself. Remove it above the message box, or use a side chat to keep it separate.

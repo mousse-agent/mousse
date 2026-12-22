@@ -329,6 +329,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-22',
     text: 'Some old limits are gone. You can sign in to a site in your browser, use the browser for any page, give a connected tool the password or key it needs, say which model you run on, and say what stopped you: a permission, a limit, or something your owner switched off.',
     gone: [/sign in to accounts/i, /never ask (?:them|your owner) to sign in/i, /captcha|2FA/i, /web_fetch can't read/i, /pass passwords/i, /AI models or providers/i, /how Mousse runs you/i, /restriction in this session/i, /what your owner switched off/i, /no response requested/i, /never guess one/i, /will or will not ask/i, /repeat (?:a refused action|an action that was refused)/i, /one question at a time/i, /nothing reminds them|never reminds them/i, /before any status answer/i]
+  },
+  {
+    id: 61,
+    date: '2026-12-22',
+    text: 'When your owner writes while you answer, what you wrote so far has not been sent, and your next reply replaces it: answer everything in one fresh reply.',
+    gone: [/how it joins your answer/i, /as one reply: go on from it/i]
   }
 ]
 
