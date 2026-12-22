@@ -301,7 +301,7 @@ export function registerGroupBotBindings(
     bindings: import('./bots/bindings').BotBindings
     groups: Pick<GroupService, 'call'>
     localBot: (mousseBotId: string) => boolean
-    /** Called before a binding is saved (`GroupBotBridge.note`). */
+    /** Called before a new binding is saved (`GroupBotBridge.note`); it is not saved when this fails. */
     note?: (binding: GroupBotBindingRecord) => Promise<void>
   }>
 ) {
@@ -339,7 +339,11 @@ export function registerGroupBotBindings(
       const runs = await groups.call('groups.bots.list', { groupId: params.groupId })
       if (!runs.bots.some((b) => b.botId === params.botId))
         throw new DomainRpcError('access_denied', 'Only a Group bot this profile runs')
-      await note?.(params)
+      // Only a new one: a change of who may mention the bot, above all taking someone off, never waits for the Group.
+      if (!bindings.list().some((b) => b.groupId === params.groupId && b.botId === params.botId))
+        await note?.(params).catch(() => {
+          throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        })
       bindings.set(params)
       return { binding: params }
     }

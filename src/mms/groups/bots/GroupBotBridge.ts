@@ -209,17 +209,13 @@ export class GroupBotBridge {
 
   /**
    * Notes how far the channels of a bot about to be bound have come, so that any mention made once it is bound is
-   * answered. When they can't be read now, its first poll notes them.
+   * answered. Throws when they can't be read now: the bot is not bound then, and binding it is tried again.
    */
   async note(binding: GroupBotBinding): Promise<void> {
-    try {
-      const state = this.store.load(binding)
-      if (state.since || state.caughtUp || state.cursor !== undefined || state.revoked) return
-      const offered = await this.groups.capabilities()
-      if (CATCH_UP.every((op) => offered.includes(op))) this.store.save(binding, { ...state, since: await this.heads(binding) })
-    } catch {
-      // Its first poll notes them.
-    }
+    const state = this.store.load(binding)
+    if (state.since || state.caughtUp || state.cursor !== undefined || state.revoked) return
+    const offered = await this.groups.capabilities()
+    if (CATCH_UP.every((op) => offered.includes(op))) this.store.save(binding, { ...state, since: await this.heads(binding) })
   }
 
   /** Read one bound bot's new mentions and answer them. */
