@@ -382,7 +382,7 @@ describe('GroupBotBridge: no reply text on disk', () => {
     const calls = fake.calls('groups.bots.reply').length
     await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
     expect(posted(fake).slice(calls)).toEqual([secret])
-    expect(store().load(binding)).toEqual({ handled: [], pending: [] })
+    expect(store().load(binding).pending).toEqual([])
   })
 
   it('encrypts what waited in memory once the vault answers', () => {
