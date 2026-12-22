@@ -801,7 +801,7 @@ interface InstanceRecord {
   key: string
   env: InstanceEnv
   runtime: DriverRuntime
-  /** Turns running on this runtime; a replaced runtime stops once they end. */
+  /** Turns running and pictures being made on this runtime; a replaced runtime stops once they end. */
   active: number
   retired?: boolean
   /** The turns running or being admitted on this runtime, one per attempt, so a removal or disable can stop them. */
@@ -1966,6 +1966,7 @@ export class Harness implements HarnessGateway {
     this.admissionGate(record)
     const picture = new AbortController()
     record.pictures.add(picture)
+    record.active += 1
     try {
       return await runtime.generateImage({ model: request.model, prompt: request.prompt, ...(request.shape ? { shape: request.shape } : {}) }, request.signal ? AbortSignal.any([request.signal, picture.signal]) : picture.signal)
     } catch (error) {
@@ -1974,6 +1975,8 @@ export class Harness implements HarnessGateway {
       throw error
     } finally {
       record.pictures.delete(picture)
+      record.active -= 1
+      this.releaseRetired()
     }
   }
 

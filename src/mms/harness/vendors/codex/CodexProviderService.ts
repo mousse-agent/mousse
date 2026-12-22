@@ -2748,6 +2748,8 @@ export class CodexProviderService {
       const token = await abortable(this.chatGptToken(admission.conn, signal), signal)
       if (!token) throw harnessAppError({ code: 'signed_out', message: 'Codex did not give its ChatGPT sign-in for this request. Sign in to Codex again in Settings → Providers.' })
       this.assertAccount(admission.conn)
+      // Changed while it was read: held for this picture, the process is only marked for replacement, and gave the old one.
+      if (this.app && this.credentialsChanged(this.app)) throw new ImageRequestError('busy', 'The Codex sign-in changed while it was read.')
       this.assertImageModel(model)
       const account = chatGptTokenWorkspace(token)
       return { token, baseUrl: `${this.dependencies.directBaseUrl ?? CHATGPT_CODEX_BASE_URL}/codex`, headers: { originator: 'mousse', ...(account ? { 'chatgpt-account-id': account } : {}) } }
@@ -3417,7 +3419,7 @@ export class CodexProviderService {
     this.forgetCommands()
     // The next process must prove its own sign-in before it gets a turn. One closed because it takes a single use (an
     // opaque auth store) leaves its check, as `probe` does, so the entry stays listed between uses.
-    if (!app.terminal?.coldOnly || app.recycleRequired) this.probeResult = undefined
+    if (!app.terminal?.coldOnly || this.credentialsChanged(app)) this.probeResult = undefined
     for (const [threadId, run] of [...this.turns]) {
       this.turns.delete(threadId)
       run.fail(reason)

@@ -317,7 +317,7 @@ describe('harness gateway: instances', () => {
     await vi.waitFor(() => expect(existsSync(stateDir)).toBe(false))
   })
 
-  it('ends a picture being made on an entry that is turned off, for a turn on any other, as one that may have been made', async () => {
+  it.each([false, true])('ends a picture being made on an entry that is turned off, for a turn on any other, as one that may have been made (its settings changed meanwhile: %s)', async (changed) => {
     let sent!: () => void
     const asked = new Promise<void>((resolve) => { sent = resolve })
     const codex = adapterDriver(fake('codex'), {
@@ -332,6 +332,11 @@ describe('harness gateway: instances', () => {
     const harness = testHarness({ drivers: [adapterDriver(pi()), codex], instances: instances(), profileHome: home() })
     const picture = harness.generateImage({ instanceId: 'codex', model: 'gpt-image-2', prompt: 'A fox' }).catch((error: unknown) => error)
     await asked
+    if (changed) {
+      await harness.instances.configure('codex', { env: { A: '1' } })
+      // Used again: a new runtime is built, and the one making the picture is kept until it ends.
+      expect(harness.imageModels('codex')).toHaveLength(1)
+    }
     await harness.instances.setEnabled('codex', false)
     expect(await picture).toMatchObject({ kind: 'no_answer' })
   })

@@ -951,6 +951,32 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(await Promise.all([first, second])).toMatchObject([{ data: 'cGljdHVyZQ==' }, { data: 'cGljdHVyZQ==' }])
   })
 
+  it('sends no picture with a sign-in that changed while it was read', async () => {
+    let swap = false
+    const server = turnServer({ authStore: 'keyring', authStatus: () => {
+      if (swap) writeTerminalAuth(process.env.CODEX_HOME!, 'workspace-two', 'replacement-token')
+      return { result: { authMethod: 'chatgpt', authToken: 'e30.e30.sig' } }
+    } })
+    const fake = vi.fn() as unknown as typeof fetch
+    const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X' }] }, {}, { fetch: fake })
+    await service.status({ force: true })
+    swap = true
+    await expect(service.generateImage({ model: 'gpt-image-2', prompt: 'A red kite' }, new AbortController().signal)).rejects.toMatchObject({ kind: 'busy' })
+    expect(fake).not.toHaveBeenCalled()
+  })
+
+  it('forgets a sign-in that changed before its one-use server exited', async () => {
+    const server = turnServer({ authStore: 'keyring', turn: () => null })
+    const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X' }] })
+    const turn = chat(service).catch(() => undefined)
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    expect(service.imageModels()).toHaveLength(1)
+    writeTerminalAuth(process.env.CODEX_HOME!, 'workspace-two', 'replacement-token')
+    server.processes.at(-1)!.emit('exit', 1, null)
+    await turn
+    expect(service.imageModels()).toEqual([])
+  })
+
   it('reads the store selected by system config before trusting a leftover terminal auth file', async () => {
     const server = turnServer({ authStore: (launch) => launch === 0 ? 'file' : 'keyring' })
     const service = create(server, { models: [{ id: 'gpt-x', label: 'GPT X' }] })
