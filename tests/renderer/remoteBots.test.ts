@@ -17,6 +17,7 @@ import { MESSAGE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
 import { pictureFailure, pictureFailureLine } from '../../src/renderer/lib/pictureLoad'
 import { setReplyPreviews } from '../../src/renderer/lib/replyPreviewSetting'
 import { shownFileRef } from '../../src/shared/bots/personal/remoteFiles'
+import type { FileText } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -58,6 +59,8 @@ const needsYou = () => host.querySelector<HTMLElement>('section[aria-label="Need
 const box = () => host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea.composer-input')
 const button = (label: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label)
 const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click() }); await act(async () => {}) }
+/** A file as `fs.readFile` answers it. Each text is its own revision. */
+const fileText = (content: string): FileText => ({ content, folder: '/home/me/.mousse/bots/remote-files', revision: content })
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
 async function type(element: HTMLTextAreaElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')!.set!
@@ -1124,7 +1127,7 @@ describe('what it keeps on its own computer, done from here', () => {
   })
 
   it.each([['Use', undefined], ['Full', 'full' as const]])('at %s bot access there, opens a file it handed over in the side panel from its copy here, and closed, shows its files folder there', async (_level, level) => {
-    const readFile = vi.fn(async () => '# Notes\n\nThe invoices are sorted.')
+    const readFile = vi.fn(async () => fileText('# Notes\n\nThe invoices are sorted.'))
     const openFile = vi.fn(async () => 'file')
     installPreload(fake, { fs: { readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: openFile, showInFolder: vi.fn(async () => undefined) } })
     await open(remote({ lives: { ...LAPTOP, ...(level ? { level } : {}) } }), [message(1, { text: 'The notes.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })])
@@ -1149,7 +1152,7 @@ describe('what it keeps on its own computer, done from here', () => {
     const treeRow = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('aside.bot-side .file-tree-row')].find((row) => row.textContent === name)
     const pick = async (label: string) => click([...host.querySelectorAll<HTMLButtonElement>('aside.bot-side .surface-menu-row')].find((row) => row.textContent?.trim() === label))
     const listDir = vi.fn(async () => [{ name: 'viewer-only.txt', path: 'viewer-only.txt', kind: 'file' }])
-    const readFile = vi.fn(async (path: string) => (path === 'week.md' ? '# Week 50\n\nAll invoices paid.' : 'nothing'))
+    const readFile = vi.fn(async (path: string) => fileText(path === 'week.md' ? '# Week 50\n\nAll invoices paid.' : 'nothing'))
     beforeEach(() => {
       forgetRemoteFolders()
       // These checks say what shows once the quiet time is up; the quiet time itself has its own checks below.
@@ -1489,7 +1492,7 @@ describe('what it keeps on its own computer, done from here', () => {
   })
 
   it('reads a file it handed over again when a newer message hands it at the same place, its copy here replaced', async () => {
-    const readFile = vi.fn(async () => 'First draft.')
+    const readFile = vi.fn(async () => fileText('First draft.'))
     installPreload(fake, { fs: { readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: vi.fn(async () => 'file'), showInFolder: vi.fn(async () => undefined) } })
     await open(remote(), [message(1, { text: 'The notes.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })])
     await click(button('Open notes.md'))
@@ -1497,7 +1500,7 @@ describe('what it keeps on its own computer, done from here', () => {
     const pane = () => host.querySelector<HTMLElement>('aside.bot-side [aria-label="File notes.md"]')
     expect(pane()?.textContent).toContain('First draft.')
     // The newer copy takes the same place here, so the open pane's path does not change.
-    readFile.mockImplementation(async () => 'Second draft.')
+    readFile.mockImplementation(async () => fileText('Second draft.'))
     await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { text: 'Updated.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })))
     await settle()
     await click([...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Open notes.md"]')].at(-1))

@@ -3,7 +3,6 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { UndoService } from '../src/mms/actions/UndoService'
-import { RedoService } from '../src/mms/actions/RedoService'
 import { CodeRevertService } from '../src/mms/actions/CodeRevertService'
 import { PublishService } from '../src/mms/actions/PublishService'
 import { actionOptions, git, gitFoundationFixture } from './fixtures/gitFoundation'
@@ -56,11 +55,11 @@ describe('operations in a thread worktree with uncommitted changes', () => {
     // The turn's file is gone and nothing else moved: the staged and unstaged diffs, the untracked screenshot and the ignored file are the user's.
     expect(pending(f.repo)).toEqual({ ...before, status: before.status.replace('?? agent.txt\n', '') })
     // Nothing was committed or saved for the user, and nothing is left aside.
-    expect(actions.list().some((action) => action.turnId.startsWith('user-changes:'))).toBe(false)
+    expect(actions.list()).toHaveLength(2)
     expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(head)
     expect(keptRefs(f.repo)).toEqual([])
 
-    await pressed('Redo', () => new RedoService(f.thread).redoLatest('main', f.repo))
+    await pressed('Redo', () => new UndoService(f.thread).undoLatest('main', f.repo, undefined, undefined, undefined, 'redo'))
     expect(readFileSync(join(f.repo, 'agent.txt'), 'utf8')).toBe('agent\n')
     expect(pending(f.repo)).toEqual(before)
     expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(head)

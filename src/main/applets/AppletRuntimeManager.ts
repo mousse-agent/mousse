@@ -208,10 +208,7 @@ export class AppletRuntimeManager {
       disableDialogs: true,
       backgroundThrottling: true,
       transparent: true,
-      disablePopups: true,
-      // A `<link rel="dns-prefetch">` asks the web's name servers for any name the page makes up, past every check on
-      // requests: with it a page could spell out what is typed into it.
-      additionalArguments: ['--blink-settings=dnsPrefetchingEnabled=false']
+      disablePopups: true
     } as WebPreferences)
     return true
   }
@@ -358,7 +355,9 @@ export class AppletRuntimeManager {
           status: ownsDocument(request.url) ? 200 : 403,
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
-            'X-DNS-Prefetch-Control': 'off',
+            // No connection of any kind, in the page and in every frame it makes: also none that is no request, and so
+            // passes no check on requests (a name looked up ahead, a call).
+            'Connection-Allowlist': '()',
             'Content-Security-Policy': 'sandbox allow-scripts'
           }
         })

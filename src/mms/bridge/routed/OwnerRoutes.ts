@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { accessPresetOf } from '../../../shared/net/accessPresets'
+import { isRestoreReview } from '../../../shared/promptHistory'
 import { otherComputersSee } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
 import { NetError, isBlobId, isId, type BlobId, type NodeId } from '../../../shared/net'
@@ -772,7 +773,8 @@ export class OwnerRoutes {
       // A numbered change is not audited call by call (that would be a row per key press): the terminal's
       // opening, its end and the bytes it carried are.
       if (row.sequenced) return reply
-      if (row.durable)
+      // An answer that only asks what to confirm changed nothing.
+      if (row.durable && !isRestoreReview(result))
         audit.record({ node, method, thread, project, outcome: 'ok', kind: 'change', ...(marked ? { actor: 'agent' as const } : {}) })
       else audit.countRead(node, bytes)
       if (firstUse) {

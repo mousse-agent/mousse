@@ -34,15 +34,14 @@ describe('evaluateRestore (SPEC §16.3)', () => {
     integrationTarget: { checkoutPath: primary, baseSha: 'a' }
   })
 
-  it('restores automatically for every known provider, reviews the diff for unknown capabilities, and lets a reviewed restore proceed', () => {
+  it('restores in an owned worktree, and takes unknown capabilities as weak containment', () => {
     root = mkdtempSync(join(tmpdir(), 'mousse-restore-'))
     const worktree = join(root, 'worktrees', 't1')
     mkdirSync(worktree, { recursive: true })
     const owned = metadata('t1', worktree, join(root, 'primary'))
     expect(evaluateRestore({ threadId: 't1', caps: CLAUDE_SUBSCRIPTION_CAPABILITIES, metadata: owned, others: [] })).toEqual({ action: 'proceed', mode: 'workspace_only' })
     expect(evaluateRestore({ threadId: 't1', caps: PI_TEST_CAPABILITIES, metadata: owned, others: [] })).toEqual({ action: 'proceed', mode: 'auto' })
-    expect(evaluateRestore({ threadId: 't1', caps: null, metadata: owned, others: [] })).toEqual({ action: 'review', mode: 'review_diff' })
-    expect(evaluateRestore({ threadId: 't1', caps: null, metadata: owned, others: [], reviewed: true })).toEqual({ action: 'proceed', mode: 'review_diff' })
+    expect(evaluateRestore({ threadId: 't1', caps: null, metadata: owned, others: [] })).toEqual({ action: 'proceed', mode: 'workspace_only' })
   })
 
   it('refuses workspace_shared when the thread does not own the worktree or another thread overlaps it by realpath', () => {

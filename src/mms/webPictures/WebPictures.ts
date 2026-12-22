@@ -62,6 +62,8 @@ export class WebPictures {
   private readonly failed = new Map<string, { code: WebPictureFailure; message: string; at: number }>()
   /** Bumped when a chat's pictures are dropped: a read begun before keeps nothing. */
   private readonly drops = new Map<string, number>()
+  /** Chats whose folder is being removed: a read for one waits, so its copy is not removed with it. */
+  private readonly removing = new Map<string, Promise<void>>()
   private readonly running = new Map<string, Set<AbortController>>()
   private listed?: Promise<Map<string, { size: number; used: number }>>
   private active = 0
@@ -131,8 +133,16 @@ export class WebPictures {
   }
 
   /** A chat cleared, a bot forgotten or a thread deleted: its pictures go, and reads under way for it keep nothing. */
-  async drop(scope: WebPictureScope): Promise<void> {
+  drop(scope: WebPictureScope): Promise<void> {
     const key = scopeKey(scope)
+    const removed = Promise.all([this.removing.get(key), this.remove(scope, key)]).then(() => {
+      if (this.removing.get(key) === removed) this.removing.delete(key)
+    })
+    this.removing.set(key, removed)
+    return removed
+  }
+
+  private async remove(scope: WebPictureScope, key: string): Promise<void> {
     this.drops.set(key, (this.drops.get(key) ?? 0) + 1)
     for (const stop of this.running.get(key) ?? []) stop.abort()
     const folder = this.folderOf(scope)
@@ -144,6 +154,8 @@ export class WebPictures {
   }
 
   private async load(scope: WebPictureScope, url: string, path: string): Promise<KeptWebPicture> {
+    const key = scopeKey(scope)
+    await this.removing.get(key)
     const kept = await this.kept()
     const found = kept.get(path)
     if (found) {
@@ -155,7 +167,6 @@ export class WebPictures {
     if (failure && this.now() - failure.at < (this.options.failureMs ?? WEB_PICTURE_FAILURE_MS)) throw new WebPictureError(failure.code, failure.message)
     this.failed.delete(path)
 
-    const key = scopeKey(scope)
     const stamp = this.drops.get(key) ?? 0
     const stop = new AbortController()
     const runs = this.running.get(key) ?? new Set<AbortController>()

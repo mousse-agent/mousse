@@ -36,12 +36,14 @@ export class CodeRevertService {
   /**
    * Takes an older action's code back by the same three-way file merge as Undo (from the action's end snapshot, onto
    * the files as they are, towards its start snapshot). Later work stays unless it overlaps, in which case nothing
-   * changes and the conflicting files are named. No commit is made and HEAD does not move.
+   * changes and the conflicting files are named. No commit is made and HEAD does not move. `reviewed`: see
+   * `RestoreChangeInput`.
    */
   async revertCode(
     actionId: string,
     workspacePath: string,
-    expectedJournalRevision?: number
+    expectedJournalRevision?: number,
+    reviewed?: string
   ): Promise<ThreadAction> {
     return withGitMutationLocks(this.threadDirectory, workspacePath, { change: 'code-revert' }, async () => {
       new ChangeReceiptService(this.threadDirectory).assertNoPendingOperation()
@@ -50,7 +52,8 @@ export class CodeRevertService {
       const actions = this.actions.list(); const target = actions.find((action) => action.id === actionId)
       if (target?.scope === 'conversation') throw new Error('Conversation-only turns have no repository changes to revert.')
       if (!target || target.state !== 'completed') throw new Error('Code revert requires a completed action.')
-      new UndoRetentionService(this.threadDirectory).assertAvailable(target)
+      const retention = new UndoRetentionService(this.threadDirectory)
+      retention.assertAvailable(target, false)
       const workspace = new ThreadWorkspaceManager(this.threadDirectory).load()
       if (workspace && target.conversationBranchId !== workspace.conversationBranchId) throw new Error('Code revert requires an action on the active conversation branch.')
       const receipts = new ChangeReceiptService(this.threadDirectory)
@@ -61,12 +64,13 @@ export class CodeRevertService {
       // The files as they are now, including edits made since: they are part of the merge, so they stay.
       const ours = await takeSnapshotAsync(workspacePath, { reason: 'before code revert', threadId, operationId })
       const gitNotice = await gitLeftInPlaceNoticeAsync(workspacePath, 'Revert', target, new ThreadWorkspaceManager(this.threadDirectory).branchRecord().renamedTo)
-      const restored = await restoreChangeAsync(workspacePath, { reason: `revert code action ${actionId}`, threadId, operationId, base: target.endSha, ours: ours.sha, theirs: target.startSha, restoredTo: 'at the start of the turn', keep: { owner: this.threadDirectory, action: 'Revert' } }, (expectedTree, expectedExactTree) => {
+      const restored = await restoreChangeAsync(workspacePath, { reason: `revert code action ${actionId}`, threadId, operationId, base: target.endSha, ours: ours.sha, theirs: target.startSha, restoredTo: 'at the start of the turn', keep: { owner: this.threadDirectory, action: 'Revert' }, reviewed }, (expectedTree, expectedExactTree) => {
+        retention.assertAvailable(target)
         const intent: RevertIntent = { target, latest: actions.at(-1), ours: ours.sha, expectedTree, ...(expectedExactTree ? { expectedExactTree } : {}), ...(gitNotice ? { gitNotice } : {}) }
         this.journal.append({ operationId, operationType: 'code-revert', state: 'prepared', expectedPreState: { startSha: ours.sha, actionId }, details: intent })
       })
       if ('conflicts' in restored) throw new UndoConflictError(restored.conflicts, 'The code revert')
-      return this.complete(workspacePath, operationId, { target, latest: actions.at(-1) }, ours.sha, restored.snapshot, new Date().toISOString(), [gitNotice ?? '', restored.preserved ? preservedNotice(restored.preserved, new UndoRetentionService(this.threadDirectory).policy().windowMs) : '', restored.exact ? exactBytesNotice(restored.exact) : '', leftAsIsNotice(restored.leftAsIs) ?? '', coverageNotice(target.git?.coverageGaps, await namedGapsAsync(workspacePath, ours.sha, restored.snapshot.sha, ours.coverageGaps, restored.snapshot.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
+      return this.complete(workspacePath, operationId, { target, latest: actions.at(-1) }, ours.sha, restored.snapshot, new Date().toISOString(), [gitNotice ?? '', restored.preserved ? preservedNotice(restored.preserved, new UndoRetentionService(this.threadDirectory).policy().windowMs) : '', restored.exact ? exactBytesNotice(restored.exact) : '', leftAsIsNotice(restored.leftAsIs) ?? '', coverageNotice(await namedGapsAsync(workspacePath, ours.sha, restored.snapshot.sha, target.git?.coverageGaps, ours.coverageGaps, restored.snapshot.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
     })
   }
 
@@ -117,7 +121,7 @@ export class CodeRevertService {
           this.journal.append({ operationId: entry.operationId, operationType: 'code-revert', state: 'cancelled', details: { recoveredBeforeGit: true } })
           continue
         }
-        await this.complete(workspacePath, entry.operationId, details, applied.startSha, applied.end, intent!.createdAt, [details.gitNotice ?? '', coverageNotice(details.target.git?.coverageGaps, await namedGapsAsync(workspacePath, applied.startSha, applied.end.sha, applied.end.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
+        await this.complete(workspacePath, entry.operationId, details, applied.startSha, applied.end, intent!.createdAt, [details.gitNotice ?? '', coverageNotice(await namedGapsAsync(workspacePath, applied.startSha, applied.end.sha, details.target.git?.coverageGaps, applied.end.coverageGaps)) ?? ''].filter(Boolean).join(' ') || undefined)
       }
     }, signal, heldThreadLease)
   }
