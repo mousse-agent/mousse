@@ -146,13 +146,6 @@ export interface SpaceDiscoveryGetMessage {
   stream: StreamId
   metaHead: StreamHead
 }
-export interface SpaceStreamDiscoveryProof {
-  descriptor: StreamDescriptor
-  metaHead: StreamHead
-  head: StreamHead
-  parentOpenEvent: StoredRecord
-  controllerEvents: StoredRecord[]
-}
 /** Parts: exact parent opening envelope/signature, then each signed control envelope/signature. */
 export type SpaceDiscoveryResultMessage =
   | {

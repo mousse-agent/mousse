@@ -134,7 +134,7 @@ async function owner() {
     // A phone reads display-only deltas (`presence.v1`), as the phone app does.
     const device = new NetService({
       profileDir: directory('bot-streams-phone-'),
-      composeRuntime: () => ({ session: { capabilities: ['streams.v1', 'blobs.v1', 'rpc.v1', 'presence.v1'], verifyPresence: () => false } })
+      composeRuntime: () => ({ session: { capabilities: ['streams.v1', 'blobs.v1', 'rpc.v1', 'presence.v1'] } })
     })
     cleanup.push(() => device.shutdown())
     const invite = net.runtime().enrollment.issueNodeInvite({ name, kind: 'phone' }).text

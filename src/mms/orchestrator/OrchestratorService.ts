@@ -411,7 +411,6 @@ import {
   isLeaseHeldByLivePeer,
   LeaseBusyError,
   onExecutionLeaseReleased,
-  readLeaseOwner,
   releaseExecutionLeaseHandle,
   tryAcquireExecutionLease,
   tryReclaimStaleLease,
@@ -1927,9 +1926,8 @@ export class OrchestratorService extends EventEmitter {
           session.turnAdmitted = false
           session.abortRequested = false
         }
-        // What queued behind the run runs once, now that the whole run settled; an agent chat that
-        // lent its lease does this after it releases the lease.
-        if (host?.lease?.kind !== 'borrowed') this.resumeThreadQueue(request.threadId)
+        // What queued behind the run runs once, now that the whole run settled.
+        this.resumeThreadQueue(request.threadId)
       })
     }, threadScope(request.threadId))
   }
@@ -1951,9 +1949,9 @@ export class OrchestratorService extends EventEmitter {
   /**
    * The thread's queue runs again after a definition run released the thread: a message that queued
    * behind it (a composer send, a remote or MCP enqueue) is drained once, now that nothing holds the
-   * thread. An agent chat calls this after it releases the lease its replies borrowed.
+   * thread.
    */
-  resumeThreadQueue(threadId: string): void {
+  private resumeThreadQueue(threadId: string): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     if (!session || session.deleted || session.turnAdmitted || session.isTurnRunning()) return
     this.effectWorker?.notify()
@@ -2007,9 +2005,8 @@ export class OrchestratorService extends EventEmitter {
    * registration, turn bridge and run marks, without what the host owns (the queue, the thread's
    * messages, workspace resolution, checkpoints, titles and context state).
    *
-   * - Lease: `borrowed` (agent chats) is checked live and never taken, stored or released; `own`
-   *   (Try Run, workflow nodes, bridge dispatch) is taken here or the turn fails `operation_busy`,
-   *   never queued, and released once. Either way a composer send to the thread queues meanwhile.
+   * - Lease: the thread's, taken here or the turn fails `operation_busy`, never queued, and
+   *   released once. A composer send to the thread queues meanwhile.
    * - Writer: the host's (`DefinitionHostBindings.writer`), else the lease's own.
    * - Run record: `definition:<runId>:<attempt>`, with no `turn.start` effect, so the run engine
    *   never retries or recovers it; retries and fallbacks are `definitionRuntime`'s, each a new record.
@@ -2025,19 +2022,8 @@ export class OrchestratorService extends EventEmitter {
     if (session.deleted) throw new Error('Agent execution thread was deleted')
     const threadDir = this.resolveThreadDir(turn.threadId)
     if (!threadDir) throw new Error('Agent execution thread directory is unavailable')
-    const mode = extras.host?.lease ?? { kind: 'own' as const }
-    let owned: ThreadLeaseHandle | null = null
-    let lease: ThreadLeaseHandle
-    if (mode.kind === 'borrowed') {
-      // The host holds the thread's lease for the run: it must be live and this thread's.
-      const live = resolve(mode.handle.threadDir) === resolve(threadDir) && readLeaseOwner(mode.handle.lockPath)?.token === mode.handle.owner.token
-      if (!live) throw harnessAppError({ code: 'operation_busy', message: "The agent's thread is not held for this run." })
-      lease = mode.handle
-    } else {
-      owned = tryAcquireExecutionLease(threadDir, { source: 'definition' })
-      if (!owned) throw harnessAppError({ code: 'operation_busy', message: "The agent's thread is running other work." })
-      lease = owned
-    }
+    const lease = tryAcquireExecutionLease(threadDir, { source: 'definition' })
+    if (!lease) throw harnessAppError({ code: 'operation_busy', message: "The agent's thread is running other work." })
     try {
       // The run's own admission (held across its records) is not another turn's.
       const fenced = extras.stop?.admitted === true
@@ -2052,7 +2038,7 @@ export class OrchestratorService extends EventEmitter {
         }
       }
     } finally {
-      if (owned) releaseExecutionLeaseHandle(owned)
+      releaseExecutionLeaseHandle(lease)
     }
   }
 

@@ -77,7 +77,6 @@ function liveFace(attributes: Record<string, string>) {
   load: async () => {
     setBotsClient(client)
     useChatsStore.getState().activate('p1')
-    useChatsStore.setState({ snapshot: { agents: [], chats: [], devices: [] } })
     await useBotsStore.getState().refresh()
     flushSync(() => root.render(<div className="app" style={{ width: 300, background: '#111' }}><ChatsSidebar /></div>))
   },

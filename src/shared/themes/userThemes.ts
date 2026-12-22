@@ -288,7 +288,7 @@ export const THEME_SELECTORS: ReadonlyArray<{ selector: string; part: string }> 
   { selector: '[data-mousse="rail-item"]', part: 'every item on the rail, one look; data-mousse-item names it (home, search, automations, downloads, usage, settings, profile); the open page\'s item has aria-current="page", one whose menu is open aria-expanded="true"' },
   { selector: '[data-mousse="sidebar"]', part: 'threads and projects sidebar' },
   { selector: '[data-mousse="titlebar"]', part: 'title bar' },
-  { selector: '[data-mousse="chat-header"]', part: 'the open thread\'s path and back/forward in the title bar; a chat\'s or a bot\'s header in Chats and on a bot\'s thread' },
+  { selector: '[data-mousse="chat-header"]', part: 'the open thread\'s path and back/forward in the title bar; a bot\'s header in Chats and on its thread' },
   { selector: '[data-mousse="chat"]', part: 'an open thread\'s chat pane, or a bot\'s chat' },
   { selector: '[data-mousse="transcript"]', part: 'the scrolling list of messages' },
   { selector: '[data-mousse="user-message"]', part: 'one message bubble the person sent (in a thread or to a bot), or one a bot or agent sent into a thread' },

@@ -102,7 +102,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'ui.notify': KEYS,
   'diagnostics.memory.collect': KEYS,
   // Nothing at all, or only a count, a reason or ids of their own.
-  'chats.changed': 'none',
   'secrets.changed': 'none',
   'mcp.changed': 'none',
   'server.shutdown': 'none',
