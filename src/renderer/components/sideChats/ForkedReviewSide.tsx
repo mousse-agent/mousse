@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import type { SubagentForkOrigin, SubagentSummary } from '../../../shared/subagents'
-import { SUBAGENT_TAKEAWAY_MAX_CHARS } from '../../../shared/subagents'
+import { SUBAGENT_TAKEAWAY_MAX_CHARS, takeawayDraft } from '../../../shared/subagents'
 import { lastReplyMarkdown } from '../../chat/components/agent-elements/tools/subagent-card-logic'
-import { removeTakeaway, sendTakeaway, takeawayDraft, tooltipText } from '../../lib/subagentTakeaway'
+import { removeTakeaway, sendTakeaway, tooltipText } from '../../lib/subagentTakeaway'
 import { useSideChatsStore } from '../../stores/sideChatsStore'
 import { Check, X } from '../../lib/icons'
 
@@ -25,8 +25,9 @@ export function ForkedBreadcrumb({ origin }: { origin: SubagentForkOrigin }) {
 const NO_MESSAGES: readonly never[] = []
 
 /**
- * Send takeaways to main: an editable copy of the review's latest reply, attached to the parent's next message. Once
- * attached it says so, with Edit and Remove, until the parent's next message takes it.
+ * The review's takeaway for main. A finished review's reply is attached to the parent's next message by itself: this says
+ * so, with Edit and Remove, until that message takes it. After that, or once removed, Send takeaways to main attaches an
+ * editable copy of the latest reply again.
  */
 export function TakeawayBar({ parentThreadId, subagent }: { parentThreadId: string; subagent: SubagentSummary }) {
   const transcript = useSideChatsStore((state) => state.transcripts[subagent.childThreadId] ?? NO_MESSAGES)

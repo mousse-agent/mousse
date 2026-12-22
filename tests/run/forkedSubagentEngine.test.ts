@@ -1,16 +1,20 @@
 /**
  * Issue #3456 in the run engine: a forked subagent a person starts (`origin: 'direct'`) runs on its own, and a
- * subagent's takeaway waits for its parent's next sent message without closing the parent's queue.
+ * subagent's takeaway waits for its parent's next sent message without closing the parent's queue. A person's review
+ * leaves its reply as one by itself.
  *
  * Inputs: who started the fork (a person, an agent); the parent's fork run (finished, stopped by a person, running);
  * whether the parent is itself a subagent; the turn that meets a takeaway (sent, continued, a wake); a takeaway
  * replaced, removed before, while, or after a turn takes it; a turn that took it stopped or failed; a takeaway from a
- * thread that is not a subagent.
+ * thread that is not a subagent; a review that completes, completes with no text, fails or is stopped; a later round
+ * that meets an earlier reply still waiting, edited, removed, or being delivered; a reply over the limit.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { DIRECT_FORK_DELEGATION_PREFIX, subagentForkOf } from '../../src/mms/run/delegation/forkedSubagent'
 import { buildSubagentView } from '../../src/mms/run/delegation/subagentView'
 import { transferModeOf } from '../../src/mms/run/delegation/sources'
+import { takeawayBlock } from '../../src/mms/orchestrator/subagentFork'
+import { SUBAGENT_TAKEAWAY_MAX_CHARS } from '../../src/shared/subagents'
 import type { DelegationFork } from '../../src/mms/run/RunEngine'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -138,6 +142,73 @@ describe('forked subagents in the run engine (issue #3456)', () => {
     f.finish(sent.runId, 'second review')
     expect(f.engine.delegations.get(followUp.delegationId)!.status).toBe('acknowledged')
     expect(f.engine.inbox.listForThread(parentTask.childThreadId)).toEqual([])
+  })
+
+  /** A person's review of a finished parent, and a way to run one more round of it from its side panel. */
+  const reviewWorld = async () => {
+    const fx = (f = delegationFixture())
+    const parent = await finishedParent(fx)
+    const review = await fx.engine.requestDelegation({
+      parentThreadId: 'parent', parentRunId: parent.runId, clientRequestId: 'fork-1', prompt: 'Review', instanceId: 'pi:openai', model: 'gpt-x',
+      workspace: 'shared', readOnly: true, wake: 'always', fork: fork(parent.runId, parent.ordinal)
+    })
+    let round = 0
+    const again = async (text: string) => {
+      const sent = await fx.engine.dispatch({ kind: 'send', threadId: review.childThreadId, clientRequestId: `round-${++round}`, source: 'gui' })
+      if (sent.status !== 'accepted') throw new Error('send rejected')
+      fx.finish(sent.runId, text)
+    }
+    const shared = () => fx.engine.pendingTakeaways('parent')
+    const texts = () => shared().map((entry) => entry.payload.text)
+    return { fx, review, again, shared, texts }
+  }
+
+  it('a finished review leaves its latest reply for the parent\'s next message, without a turn of the parent', async () => {
+    const { fx, review, again, shared, texts } = await reviewWorld()
+    const runsBefore = fx.engine.listRuns('parent').length
+    fx.finish(review.childRunId, 'first review')
+    expect(shared()).toMatchObject([{ sourceThreadId: review.childThreadId, payload: { text: 'first review', model: 'gpt-x' } }])
+    await again('second review')
+    expect(texts()).toEqual(['second review'])
+    fx.reconciler.runOnce()
+    expect(fx.engine.listRuns('parent')).toHaveLength(runsBefore)
+    // Removed by the person: gone, until the review says something new.
+    await fx.engine.cancelTakeaway({ parentThreadId: 'parent', transferId: shared()[0]!.transferId })
+    expect(texts()).toEqual([])
+    await again('third review')
+    expect(texts()).toEqual(['third review'])
+  })
+
+  it('a later round never replaces text the person edited, nor a reply a turn is already delivering', async () => {
+    const { fx, review, again, texts } = await reviewWorld()
+    fx.finish(review.childRunId, 'first review')
+    await fx.engine.attachTakeaway({ parentThreadId: 'parent', childThreadId: review.childThreadId, text: 'only the cache part', clientRequestId: 'edit-1' })
+    await again('second review')
+    expect(texts()).toEqual(['only the cache part'])
+    fx.engine.claimPendingTransfers({ threadId: 'parent', attemptId: 'a-send', mode: 'submit' })
+    await again('third review')
+    expect(texts()).toEqual(['only the cache part', 'third review'])
+  })
+
+  it.each([
+    ['fails', 'failed', 'half a review'],
+    ['is stopped', 'interrupted', 'half a review'],
+    ['ends without a message', 'completed', '']
+  ] as const)('a review that %s shares nothing', async (_name, status, text) => {
+    const { fx, review, texts } = await reviewWorld()
+    fx.engine.markStarting(review.childRunId)
+    fx.engine.markRunning(review.childRunId)
+    fx.engine.markTerminal(review.childRunId, status, status === 'interrupted' ? { interruptedBy: 'user' } : undefined, { resultText: text })
+    expect(fx.engine.delegations.get(review.delegationId)!.status).toBe('acknowledged')
+    expect(texts()).toEqual([])
+  })
+
+  it('a reply over the limit is cut, and the parent\'s agent is told where to read the rest', async () => {
+    const { fx, review, shared } = await reviewWorld()
+    fx.finish(review.childRunId, 'finding '.repeat(2_000))
+    const [takeaway] = shared()
+    expect(String(takeaway!.payload.text).length).toBeLessThanOrEqual(SUBAGENT_TAKEAWAY_MAX_CHARS)
+    expect(takeawayBlock(takeaway!, 'Cache review').body).toContain(`thread_read on thread ${review.childThreadId}`)
   })
 
   it('a takeaway waits for the parent\'s next sent message, leaves its queue open, and is taken once', async () => {

@@ -133,7 +133,8 @@ export interface SubagentSummary {
    */
   forkedFrom?: SubagentForkOrigin
   /**
-   * A takeaway of this subagent's that waits for its parent's next message (`subagents.attachTakeaway`). Absent once a
+   * A takeaway of this subagent's that waits for its parent's next message: a direct review's reply, attached when it
+   * finishes, or text a person attached (`subagents.attachTakeaway`). Absent once a
    * turn of the parent takes it; back if that turn ends without delivering it (stopped or failed).
    */
   pendingTakeaway?: SubagentTakeaway
@@ -176,6 +177,17 @@ export const SUBAGENT_FORK_EXCERPT_MAX_CHARS = 20_000
 
 /** Longest takeaway a subagent hands its parent, in characters. */
 export const SUBAGENT_TAKEAWAY_MAX_CHARS = 8_000
+
+/** The takeaway a reply starts as: the whole reply when it fits, else cut at a paragraph or word break with an ellipsis. */
+export function takeawayDraft(reply: string, max = SUBAGENT_TAKEAWAY_MAX_CHARS): string {
+  const text = reply.trim()
+  if (text.length <= max) return text
+  const room = text.slice(0, max - 1)
+  const paragraph = room.lastIndexOf('\n\n')
+  const word = room.search(/\s\S*$/)
+  const cut = paragraph >= max * 0.6 ? paragraph : word >= max * 0.6 ? word : room.length
+  return `${room.slice(0, cut).trimEnd()}…`
+}
 
 /**
  * `subagents.fork`: a person starts a forked subagent of `threadId` (the composer's "Review with…"). It runs on exactly

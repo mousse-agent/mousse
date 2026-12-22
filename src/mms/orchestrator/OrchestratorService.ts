@@ -11083,8 +11083,8 @@ export class OrchestratorService extends EventEmitter {
    * `subagents.fork` (issue #3456): a person starts a forked subagent from the app, such as a review by another model.
    * It runs on exactly the named agent, model and level (`subagentForkSpec` refuses one that cannot run now), read-only
    * unless asked otherwise, with a copy of the conversation up to a finished turn. It starts on its own: no turn of the
-   * parent starts, the parent's queue stays as it is, and its result is never delivered to the parent's agent
-   * (`delegation/forkedSubagent.ts`). The person hands words back with `attachTakeaway`.
+   * parent starts and the parent's queue stays as it is. Its reply goes to the parent's agent with the next message sent
+   * there (`shareReviewReply` in `delegation/forkedSubagent.ts`), unless the person edits or removes it first.
    */
   async startForkedSubagent(request: SubagentForkRequest): Promise<SubagentForkResult> {
     const engine = this.runEngine

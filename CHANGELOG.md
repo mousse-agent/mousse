@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When you ask another model for a review in a thread, the main agent now gets its answer with your next message by itself. Remove it above the message box, or use a side chat to keep it separate.
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
 - Claude Code models stay selectable with a note when your gateway does not list them.
