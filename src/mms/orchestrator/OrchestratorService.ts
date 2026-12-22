@@ -418,7 +418,7 @@ import {
 } from '../queue/ThreadExecutionLease'
 import { isProcessAlive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { ThreadSession, isReadOnlyShared, type ActiveTurnControl, type SharedWorkspace } from './ThreadSession'
-import { DeliveryController, noDelivery } from './DeliveryController'
+import { DeliveryController, noDelivery, type DeliveryExtras } from './DeliveryController'
 import { TURN_STALL_MS, TurnStalledError, watchTurnProgress, type TurnProgressWatch } from './turnStall'
 import { UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
 import { modeRegistry as defaultModeRegistry, type ModeRegistry } from '../modes/ModeRegistry'
@@ -1018,6 +1018,11 @@ function agentOriginOf(agent: AgentSender | AgentOrigin): AgentOrigin {
 function steersAsPerson(item: Pick<QueuedMessage, 'origin' | 'inboxIds'>): boolean {
   if (item.inboxIds?.length) return false
   return !item.origin || (item.origin.kind === 'agent' && item.origin.asOwner === true)
+}
+
+/** The transcript's note that a turn's message took a subagent's takeaway along. */
+function takeawayMarker(transfer: TransferRecord) {
+  return { kind: 'takeaway' as const, transfer, fromRef: null, strategy: 'fork_delta_summary' as const, selectedItems: 1, omittedItems: 0 }
 }
 
 /** The longest sender title an agent's message keeps (`AgentOrigin.title`). */
@@ -3314,6 +3319,7 @@ export class OrchestratorService extends EventEmitter {
     caps: Pick<HarnessCaps, 'humanSteerMode' | 'agentNoticeDelivery' | 'interrupt'>,
     assembler: TranscriptAssembler,
     awaiting: ReadonlySet<string>,
+    marks: { turnId: string; selection: { llmProvider: string; model: string } },
     bot?: BotTurnSteer
   ): DeliveryController {
     const threadId = session.threadId
@@ -3363,8 +3369,37 @@ export class OrchestratorService extends EventEmitter {
         }
       },
       consume: (items, token) => this.sessionAls.run(session, () => this.consumeSteers(session, items, token, runId)),
+      extras: this.steerExtras(session, runId, marks),
       publish: (state) => this.setSteerWait(threadId, state)
     })
+  }
+
+  /**
+   * A subagent's takeaways go with the person's next message, so one steered into the running turn takes them too: they
+   * are claimed under its batch's token as a turn claims them under its attempt, and the transcript says so as it does there.
+   */
+  private steerExtras(session: ThreadSession, runId: string, marks: { turnId: string; selection: { llmProvider: string; model: string } }): DeliveryExtras {
+    const transfers = this.runEngine.transfers
+    const claimed = new Map<string, TransferRecord[]>()
+    return {
+      claim: (token) => {
+        const takeaways = transfers.claimPending({ targetThreadId: session.threadId, type: 'merge_back', attemptId: token, only: isTakeawayTransfer })
+        if (!takeaways.length) return ''
+        claimed.set(token, takeaways)
+        const blocks = takeaways.map((takeaway) => takeawayBlock(takeaway, this.titleOf(takeaway.sourceThreadId)))
+        return sliceRecentExchanges({ messages: [], budgetChars: 0, transfers: blocks }).promptBlock
+      },
+      delivered: (token) => {
+        const takeaways = claimed.get(token) ?? []
+        claimed.delete(token)
+        transfers.acknowledgeClaimed({ transferIds: takeaways.map((takeaway) => takeaway.transferId), attemptId: token, runId })
+        this.sessionAls.run(session, () => this.recordTransferMarkers(session, takeaways.map(takeawayMarker), undefined, marks.turnId, marks.selection))
+      },
+      release: (token) => {
+        claimed.delete(token)
+        transfers.releaseClaimsForAttempt(token)
+      }
+    }
   }
 
   /** A steer row reads as a person's: theirs, an owner's bot note, or a notice that only carries their answers to questions. */
@@ -10476,7 +10511,7 @@ export class OrchestratorService extends EventEmitter {
       // A subagent's takeaways (issue #3456): its words as written, attributed to it, with no history of its own.
       for (const takeaway of takeaways) {
         mergeBlocks.push(takeawayBlock(takeaway, this.titleOf(takeaway.sourceThreadId)))
-        markers.push({ kind: 'takeaway', transfer: takeaway, fromRef: null, strategy: 'fork_delta_summary', selectedItems: 1, omittedItems: 0 })
+        markers.push(takeawayMarker(takeaway))
       }
       const mergeBudget = merges.length > 0 ? Math.max(4_000, Math.floor(budgetChars / Math.max(1, merges.length + (fork ? 1 : 0)))) : budgetChars
       for (const merge of merges) {
@@ -18329,7 +18364,10 @@ export class OrchestratorService extends EventEmitter {
       // Prepare fork, merge-back, and provider-switch transfers before binding.
       const modelOverride = opts?.modelOverride ?? session.modelOverride
       const planning: { failed: boolean; nativeFork?: boolean } = { failed: false }
-      const transferMode = transferModeOf(opts?.source, { continuationOf: this.runEngine.getRun(engineRunId ?? '')?.outcome?.continuationOf })
+      const transferMode = transferModeOf(opts?.source, {
+        continuationOf: this.runEngine.getRun(engineRunId ?? '')?.outcome?.continuationOf,
+        typed: !opts?.agent && !opts?.subagentNotice?.length
+      })
       preparedTransfers = await this.prepareTurnTransfers({
         session, runId: engineRunId, attemptId: activeAttemptId, mode: transferMode,
         resolved: instance, previousModel, priorMessages: session.messages.slice(0, turnPresentationStart), planning
@@ -18424,7 +18462,7 @@ export class OrchestratorService extends EventEmitter {
       mirroredRun = this.nativeMirrors.beginRun({ hostThreadId: session.threadId, runId: engineRunId, driver: binding.driver, instanceId: binding.instanceId, sessionEpoch: nativeSessionEpoch(binding) })
       // The turn's single delivery path for queued steers, notes and notices (`DeliveryController`). Nothing is offered
       // until the adapter registers; a bot's notes join it as an in-process source.
-      const delivery = this.createDelivery(session, engineRunId, instance.caps, assembler, turnAwaitingPerson, opts?.bot?.steer)
+      const delivery = this.createDelivery(session, engineRunId, instance.caps, assembler, turnAwaitingPerson, { turnId, selection: selectedModel }, opts?.bot?.steer)
       turn.delivery = delivery
       turnDelivery = delivery
       // The turn's own thread and async context, whichever context the runtime calls from (`inTurn`). A late call,

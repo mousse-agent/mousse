@@ -306,7 +306,7 @@ export interface OwnedDelivery {
 export interface DeliveryBatch {
   readonly token: string
   readonly messages: readonly DeliveryMessage[]
-  /** The text the model reads: the messages' texts, one per line (a voice chat's reply instruction first). */
+  /** The text the model reads: the messages' texts, one per line (a voice chat's reply instruction, then takeaways, first). */
   readonly text: string
   readonly images: readonly ChatImageAttachment[]
   /** A person's message is in it. */

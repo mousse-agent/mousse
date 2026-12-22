@@ -261,6 +261,11 @@ describe('forked subagents in the run engine (issue #3456)', () => {
     expect(transferModeOf(source)).toBe(mode)
   })
 
+  it('a late steer a person typed claims transfers as their message; a notice or a wake never does', () => {
+    expect(transferModeOf('steer-late', { typed: true })).toBe('submit')
+    expect(transferModeOf('wake', { typed: true })).toBe('join')
+  })
+
   it.each(['gui', 'cli', 'internal'])('a Continue after a restart or an approval (%s, continuing a run) leaves transfers', (source) => {
     expect(transferModeOf(source, { continuationOf: 'run:thread:t:ordinal:3' })).toBe('continue')
   })
