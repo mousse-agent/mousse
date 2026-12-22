@@ -68,6 +68,8 @@ export function isProtocolVersionMismatch(error: unknown): boolean {
 export function requestTimeoutFor(method: string): number {
   if (method === 'orchestrator.send' || method === 'bridge.hub.send') return MMS_PROTOCOL_ORCHESTRATOR_SEND_TIMEOUT_MS
   if (method === 'mcp.beginAuth' || method === 'mcp.authenticate') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
+  // Waits for the person to finish signing in to Google in their browser (the daemon gives up after five minutes).
+  if (method === 'extensions.accounts.finishGoogleSignIn') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
   // Fetches the pull request's head from the network and builds a worktree, or clones a repository.
   if (
     GIT_MUTATION_METHODS.has(method)
