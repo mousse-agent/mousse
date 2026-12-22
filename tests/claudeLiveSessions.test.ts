@@ -1099,6 +1099,26 @@ describe('Stop and process lifetime', () => {
     /** Queries of `cli` whose process transport names `pid`, as the Agent SDK's do. */
     const withPid = (cli: FakeClaudeCli, pid: number) => (input: Parameters<FakeClaudeCli['query']>[0]) => Object.assign(cli.query(input), { transport: { process: { pid } } })
 
+    it('is killed with the command it left running, when the Agent SDK started it', async () => {
+      const { claude, shell } = await stubbornClaude()
+      const cli = new FakeClaudeCli()
+      // The SDK reports the process it started with its own second argument, a timing.
+      vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({
+        query: (input: Parameters<FakeClaudeCli['query']>[0]) => {
+          ;(input.options as { onProcessSpawned?: (pid: number, info: object) => void }).onProcessSpawned?.(claude.pid!, { spawnSyncMs: 1 })
+          return cli.query(input)
+        }
+      }))
+      try {
+        const f = fixture({}, cli, undefined, { query: undefined })
+        await f.turn()
+        expect(f.service.stopThread('thread')).toBe('stopped')
+        await vi.waitFor(() => expect([alive(claude.pid!), alive(shell)]).toEqual([false, false]), { timeout: 5_000 })
+      } finally {
+        vi.doUnmock('@anthropic-ai/claude-agent-sdk')
+      }
+    })
+
     it('says so in the thread when it could not be ended', async () => {
       const cli = new FakeClaudeCli()
       const reap = vi.fn(async () => 'survived' as const)
