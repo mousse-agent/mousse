@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
-import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
+import { isExecutionLeaseHeld, releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
+import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import type { StorageCleanupReport, StoragePolicy, StorageWorktreeList, StorageWorktreeRow } from '../src/shared/storage'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { archived } from './support/archived'
@@ -51,6 +52,19 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     for (const path of restored.splice(0)) if (existsSync(path)) git(f.repo, 'worktree', 'remove', '--force', path)
   })
 
+  /** A thread whose worktree is there, as its first turn left it. */
+  async function liveThread(name: string) {
+    const project = mms.projects.openProject(f.repo)
+    const threadId = mms.threads.createThread(name, project.id).id
+    const { metadata } = await gui.request<{ metadata: { worktreePath: string } }>('workspace.restore', { threadId })
+    restored.push(metadata.worktreePath)
+    return { threadId, worktreePath: metadata.worktreePath }
+  }
+  async function closed(ptyId: string) {
+    await gui.request('pty.kill', { ptyId })
+    await vi.waitFor(() => expect(mms.ptyManager.isAlive(ptyId)).toBe(false), { timeout: 10_000 })
+  }
+
   async function retiredThread(options: { reuse?: boolean } = {}) {
     const project = mms.projects.openProject(f.repo)
     const threadId = options.reuse && shared ? shared : mms.threads.createThread(`Retired ${Math.random().toString(16).slice(2, 8)}`, project.id).id
@@ -65,14 +79,67 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     return { threadId, worktreePath: metadata.worktreePath, generation: metadata.generation }
   }
 
-  it('a terminal asked for while cleanup holds the thread is refused with a message that names cleanup', async () => {
-    const project = mms.projects.openProject(f.repo)
-    const thread = mms.threads.createThread('Cleanup is checking', project.id)
-    await gui.request('workspace.restore', { threadId: thread.id })
-    const lease = tryAcquireExecutionLease(mms.threads.getThreadDir(thread.id), { source: 'storage-cleanup' })!
+  it('a terminal opens at once while a turn runs, in the thread\'s worktree', async () => {
+    const { threadId, worktreePath } = await liveThread('A turn runs')
+    const turn = tryAcquireExecutionLease(mms.threads.getThreadDir(threadId), { source: 'turn' })!
     try {
-      await expect(gui.request('pty.create', { threadId: thread.id, agentId: 'storage-cleanup-busy' })).rejects.toThrow('Cleanup is checking this thread; try again in a moment')
-    } finally { releaseExecutionLeaseHandle(lease) }
+      const { ptyId } = await gui.request<{ ptyId: string }>('pty.create', { threadId, agentId: 'beside-a-turn' })
+      expect(mms.ptyManager.runningTerminals().find((terminal) => terminal.ptyId === ptyId)?.cwd).toBe(worktreePath)
+      await closed(ptyId)
+    } finally { releaseExecutionLeaseHandle(turn) }
+  }, 60_000)
+
+  it('a terminal asked for while a turn brings the worktree back waits for the folder, not for the turn', async () => {
+    const { threadId, worktreePath } = await retiredThread()
+    const directory = mms.threads.getThreadDir(threadId)
+    const turn = tryAcquireExecutionLease(directory, { source: 'turn' })!
+    try {
+      let opened = false
+      const asked = gui.request<{ ptyId: string }>('pty.create', { threadId, agentId: 'beside-a-restore' }).finally(() => { opened = true })
+      await vi.waitFor(() => expect(mms.ptyManager.usedBy(threadId)).toBe(true))
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect(opened).toBe(false)
+      await new WorkspaceResolver(directory, threadId, f.repo, 'worktree').resolve('agent', 'main', undefined, turn)
+      const { ptyId } = await asked
+      expect(isExecutionLeaseHeld(directory)).toBe(true)
+      expect(mms.ptyManager.runningTerminals().find((terminal) => terminal.ptyId === ptyId)?.cwd).toBe(worktreePath)
+      await closed(ptyId)
+    } finally { releaseExecutionLeaseHandle(turn) }
+  }, 60_000)
+
+  it('cleanup keeps a worktree with a terminal open in it, or being opened, from the thread or from none', async () => {
+    const { threadId, worktreePath } = await liveThread('A terminal is open')
+    const outcome = async () => {
+      await gui.request('storage.cleanup.run', {})
+      return mms.storageCleanup.lastReport()!.items.find((entry) => entry.threadId === threadId)
+    }
+    const kept = { outcome: 'kept', reason: expect.stringContaining('terminal is open') }
+    const { ptyId } = await gui.request<{ ptyId: string }>('pty.create', { threadId, agentId: 'keeps-the-folder' })
+    expect(await outcome()).toMatchObject(kept)
+    await closed(ptyId)
+    const opened = mms.ptyManager.opening(threadId)
+    expect(await outcome()).toMatchObject(kept)
+    opened()
+    const unbound = await gui.request<{ ptyId: string }>('pty.create', { threadId: '__unbound__', agentId: 'project-terminal', cwd: worktreePath })
+    expect(await outcome()).toMatchObject(kept)
+    await closed(unbound.ptyId)
+    expect(existsSync(worktreePath)).toBe(true)
+    expect(await outcome()).toMatchObject({ outcome: 'removed' })
+  }, 60_000)
+
+  it('a terminal of no thread does not start in a worktree cleanup has said goes', async () => {
+    const { worktreePath } = await liveThread('Being put away')
+    const record = await mms.worktreeList.atPath(worktreePath)
+    const open = (cwd = worktreePath) => gui.request<{ ptyId: string }>('pty.create', { threadId: '__unbound__', agentId: 'project-terminal', cwd })
+    const aside = `${worktreePath}.aside`
+    await mms.worktreeList.changeState(record!.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: { ref: 'refs/mousse/saved/none', commit: git(f.repo, 'rev-parse', 'HEAD'), branch: record!.branch }, aside, commonDir: join(f.repo, '.git') })
+    await expect(open()).rejects.toThrow('being put away')
+    // Nor in the folder it is moved to before its files go.
+    mkdirSync(aside)
+    await expect(open(aside)).rejects.toThrow('being put away')
+    expect(mms.ptyManager.runningTerminals()).toEqual([])
+    await mms.worktreeList.changeState(record!.id, ['sweeping'], { kind: 'live' })
+    await closed((await open()).ptyId)
   }, 60_000)
 
   it('storage.cleanup.run is open to a cli client while storage.configure and the page\'s actions are not', async () => {
