@@ -1,5 +1,5 @@
 import childProcess, { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,6 +26,21 @@ function program(path: string, body: string): void {
   mkdirSync(join(path, '..'), { recursive: true })
   writeFileSync(path, `#!/bin/sh\n${body}\n`)
   chmodSync(path, 0o755)
+}
+
+/** Runs `work` with every program started on this thread, where `onStart` sees which file it is just before it starts. */
+async function seeingStarts(onStart: (file: string) => void, work: () => Promise<void>): Promise<void> {
+  const real = { spawn: childProcess.spawn, spawnSync: childProcess.spawnSync }
+  const seen = (start: unknown) => (file: string, ...rest: unknown[]) => { onStart(file); return (start as (...args: unknown[]) => unknown)(file, ...rest) }
+  process.env.MOUSSE_GIT_SPAWN_WORKER = '0'
+  Object.assign(childProcess, { spawn: seen(real.spawn), spawnSync: seen(real.spawnSync) })
+  syncBuiltinESMExports()
+  try {
+    await work()
+  } finally {
+    Object.assign(childProcess, real)
+    syncBuiltinESMExports()
+  }
 }
 
 /**
@@ -138,21 +153,10 @@ describe.skipIf(process.platform === 'win32')("the Git behind Apple's launcher",
 
   it('runs one check, also when Git is asked for while the check starts its first program', async () => {
     const mac = new Mac()
-    const { spawn } = childProcess
     let checks = 0
-    // On this thread, where the start of a program can be seen.
-    process.env.MOUSSE_GIT_SPAWN_WORKER = '0'
-    childProcess.spawn = ((file: string, ...rest: unknown[]) => {
-      if (file.endsWith('/xcode-select') && ++checks < 5) mac.git.current()
-      return (spawn as (...args: unknown[]) => unknown)(file, ...rest)
-    }) as typeof spawn
-    syncBuiltinESMExports()
-    try {
+    await seeingStarts((file) => { if (file.endsWith('/xcode-select') && ++checks < 5) mac.git.current() }, async () => {
       expect(await mac.runs()).toBe(mac.real('Xcode'))
-    } finally {
-      childProcess.spawn = spawn
-      syncBuiltinESMExports()
-    }
+    })
     expect(checks).toBe(1)
   })
 
@@ -221,17 +225,14 @@ describe.skipIf(!hasTools)("this Mac's Git, started directly", { timeout: 60_000
   })
 
   it("is the program Mousse's own commands start", async () => {
-    const trace = join(scratch(), 'trace.json')
-    process.env.GIT_TRACE2_EVENT = trace
-    try {
+    const started: string[] = []
+    // What Git says it was started as is no proof: the launcher passes on the real Git's path.
+    await seeingStarts((file) => { started.push(file) }, async () => {
       expect(tryGit(repo, ['rev-parse', '--git-dir']).ok).toBe(true)
+      expect(new Set(started)).toEqual(new Set([gitFile()]))
+      started.length = 0
       expect((await tryGitAsync(repo, ['rev-parse', '--git-dir'])).ok).toBe(true)
-    } finally {
-      delete process.env.GIT_TRACE2_EVENT
-    }
-    const started = readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as { event: string; sid: string; argv?: string[] })
-      .filter((event) => event.event === 'start' && !event.sid.includes('/'))
-    expect(started.length).toBeGreaterThanOrEqual(2)
-    expect(new Set(started.map((event) => event.argv![0]))).toEqual(new Set([gitFile()]))
+      expect(new Set(started)).toEqual(new Set([gitFile()]))
+    })
   })
 })
