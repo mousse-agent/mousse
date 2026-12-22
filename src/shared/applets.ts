@@ -1,7 +1,7 @@
 /** Explicit, offline applet submissions. Ownership and permissions are never model supplied. */
 export const APPLET_SOURCE_LIMIT = 512 * 1024
 export const APPLET_STATE_LIMIT = 64 * 1024
-export const APPLETS_PER_MESSAGE = 3
+export const APPLETS_PER_MESSAGE = 10
 export interface AppletSubmission {
   schemaVersion: 1
   title: string
@@ -184,7 +184,7 @@ export function extractAppletParts(
     if (start > cursor) parts.push({ type: 'text', text: content.slice(cursor, start) })
     try {
       if (++count > APPLETS_PER_MESSAGE)
-        throw new AppletValidationError('Only three applets are allowed per message.')
+        throw new AppletValidationError(`A message holds at most ${APPLETS_PER_MESSAGE} applets.`)
       parts.push({
         type: 'submission',
         submission: validateAppletSubmission(JSON.parse(content.slice(bodyStart, end.index)), options),

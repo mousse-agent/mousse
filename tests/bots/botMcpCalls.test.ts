@@ -166,7 +166,7 @@ describe('a server that hangs, fails, is signed out or was removed', () => {
   it('down, signed out, removed, switched off and a cut result each read plainly, with none of the raw error', async () => {
     expect(failureText('GitHub', Object.assign(new Error('fetch failed: ECONNREFUSED 127.0.0.1:9'), { category: 'unreachable' }))).toBe('GitHub isn\'t answering: Mousse couldn\'t reach it. Carry on without it, and say so in your report.')
     expect(failureText('GitHub', Object.assign(new Error('MCP server "GitHub" requires OAuth. Use "Connect" in Settings to sign in.'), { category: 'auth-required' })))
-      .toBe('GitHub needs your owner to sign in to it again in Mousse (Settings → MCP). Don\'t ask for it: carry on without it, and say so in your report.')
+      .toBe('GitHub needs your owner to sign in to it again in Mousse (Settings → MCP).')
     expect(failureText('GitHub', new Error('MCP server is no longer configured.'))).toMatch(/^GitHub isn't set up in Mousse any more/)
     expect(failureText('GitHub', new Error('MCP tool is not enabled for this actor.'))).toBe('GitHub is switched off in Mousse now, so its tools can\'t be used. Carry on without it, and say so in your report.')
     expect(failureText('GitHub', Object.assign(new Error('spawn C:\\Users\\me\\tools\\gh-mcp.exe ENOENT'), { category: 'missing-executable' }))).toBe('GitHub couldn\'t start on this computer. Carry on without it, and say so in your report.')

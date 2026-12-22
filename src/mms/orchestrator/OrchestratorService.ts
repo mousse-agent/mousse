@@ -22,7 +22,7 @@ import { AppletStore } from '../applets/AppletStore'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
 import { checkHandedFiles } from '../handedFiles/attach'
 import type { HandedFile } from '../../shared/handedFiles'
-import { AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletReference, type AppletSubmission } from '../../shared/applets'
+import { APPLETS_PER_MESSAGE, AppletValidationError, appendStagedApplets, modelFacingReplyText, publishedApplets, redactAppletFences, redactAppletTail, validateAppletSubmission, type AppletReference, type AppletSubmission } from '../../shared/applets'
 import { appletRevisionFromEdits, readAppletSource } from '../applets/appletSource'
 import { logDebug, logWarn } from '../log/diag'
 import { ConversationActionService, assertConversationBoundary } from '../actions/ConversationActionService'
@@ -18619,13 +18619,13 @@ export class OrchestratorService extends EventEmitter {
         heartbeat: () => this.heartbeatRun(engineRunId)
       }
       const onPublishApplet = this.appletStore ? (value: unknown) => {
-        if (stagedApplets.length >= 3) throw new Error('Only three applets may be published per response.')
+        if (stagedApplets.length >= APPLETS_PER_MESSAGE) throw new Error(`A response holds at most ${APPLETS_PER_MESSAGE} applets.`)
         stagedApplets.push(this.stageableApplet(session.threadId, session.messages, value, stagedApplets))
         return { queued: true, title: stagedApplets[stagedApplets.length - 1].title }
       } : undefined
       // `preview_applet`: the same checks against what this response staged so far, staging nothing.
       const onPrepareApplet = this.appletStore ? (value: unknown) => {
-        if (stagedApplets.length >= 3) throw new Error('Only three applets may be published per response.')
+        if (stagedApplets.length >= APPLETS_PER_MESSAGE) throw new Error(`A response holds at most ${APPLETS_PER_MESSAGE} applets.`)
         return this.stageableApplet(session.threadId, session.messages, value, stagedApplets)
       } : undefined
       // `files_attach`: a thread's turn only (a bot's chat does not show a reply's files yet). A relative path is read from

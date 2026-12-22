@@ -4457,7 +4457,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const own = 'instructions' in thread.agent ? thread.agent.instructions : undefined
     const role = system && words.role.trim() === words.description.trim() ? undefined : words.role.trim()
     const disabled = this.store.disabledPermissions(definition.id).flatMap((off) => { const item = switchedOffPermission(off); return item ? [askText(item).title] : [] })
-    const offNote = disabled.length ? `Your owner has switched off for now: ${disabled.join(', ')}. These are not offered and you must not ask for them. Carry on without them.` : undefined
+    const offNote = disabled.length ? `Your owner has switched off for now: ${disabled.join(', ')}.` : undefined
     const asksFirst = botAsksFirst(this.host.settings?.get())
       // A compact chat is told only when it holds an MCP server now: one it could ask for later is told then.
       ? lane === 'chat' ? permissions?.allowed.mcp?.length || (profile === 'full' && permissions?.canAskMcp) ? BOT_ASKS_FIRST_CHAT_INSTRUCTIONS : undefined
@@ -7344,7 +7344,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   private offText(): string {
-    return 'Your owner has switched that off for now. Do not ask for it. Carry on without it and say what you skipped.'
+    return 'Your owner has switched that off for now. Carry on without it and say what you skipped.'
   }
 
   setPermission(botId: string, id: string, enabled: boolean): void {
@@ -8594,7 +8594,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const reason = input.actionCaused ? input.actionCaused : input.answers.length && !orderedAnswers
       ? [...input.answers.map(answerLine), ...(input.askAgain ?? []).map(askAgainLine)].join(' ')
       : input.questionAnswered && input.answered && !orderedQuestion ? input.answered
-      : input.switchCut ? 'Your owner switched off a permission while you worked. Your turn stopped; carry on without it and do not ask for it.'
+      : input.switchCut ? 'Your owner switched off a permission while you worked. Your turn stopped; carry on without it.'
       : input.reload ? (depth === 'deep' ? 'You now have more time to think.' : depth === 'quick' ? 'You now answer more quickly.' : 'Your settings changed.')
         : input.restart ? 'Mousse restarted while you were working.'
           : input.browserResumed ? (() => {

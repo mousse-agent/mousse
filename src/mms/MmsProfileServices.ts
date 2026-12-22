@@ -38,7 +38,7 @@ import { MeetingStore } from './meetings/MeetingStore'
 import { ClaudeSubscriptionProviderService } from './harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { ClaudeIntegrationResolver } from './harness/vendors/claude/integrations'
 import { removeClaudeBotTemp } from './harness/claude/botTurn'
-import { AntigravityProviderService } from './harness/acp/presets/antigravity/AntigravityProviderService'
+import { AntigravityProviderService, antigravityThreadsForSessions } from './harness/acp/presets/antigravity/AntigravityProviderService'
 import { configInstanceStore, ProviderInstanceService } from './harness/instanceMap'
 import { createProviderAccess, type ProviderAccess } from './providers/providerAccess'
 import { createHarnessGateway, type Harness, type HarnessGateway } from './harness/gateway'
@@ -3156,6 +3156,20 @@ export class MmsProfileServices {
 
   getHomeDir(): string {
     return this.installationHome
+  }
+
+  /** The Mousse thread of each of these agent session ids, where one had it: from the runs, then from the agents' own records. */
+  threadsForSessions(sessionIds: string[]): Map<string, string> {
+    let found: Map<string, string>
+    try {
+      found = this.runEngine.store.threadsForSessions(sessionIds)
+    } catch {
+      found = new Map()
+    }
+    for (const [sessionId, threadId] of antigravityThreadsForSessions(this.getProfileHomeDir(), sessionIds)) {
+      if (!found.has(sessionId)) found.set(sessionId, threadId)
+    }
+    return found
   }
 
   getProfileHomeDir(): string {
