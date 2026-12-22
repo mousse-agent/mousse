@@ -926,14 +926,13 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     ]
   })
 
-  // The header's jobs button, and the line under the bot's name: what its presence says it does now.
-  const jobs = () => host.querySelector<HTMLElement>('.chat-conversation-header .bot-header-jobs')!
+  // The line under the bot's name says what its presence says it does now, and opens the list of its jobs and threads.
+  const jobs = () => host.querySelector<HTMLElement>('.bot-header-who button.bot-presence')!
   const sticker = () => host.querySelector('.bot-header-about .bot-sticker')
   const line = () => host.querySelector('.chat-conversation-header .bot-header-who .bot-presence')?.textContent ?? null
 
-  it('names its work under its name and counts it on the header’s jobs button, whose list has each piece with Stop; the chat stays free', async () => {
+  it('names its work under its name, and that line opens the list with Stop on each piece; the chat stays free', async () => {
     await open(working)
-    expect(jobs().getAttribute('aria-label')).toBe('Jobs, 2 running')
     expect(line()).toBe('Working on Vacuum comparison +1')
     expect(sticker()?.getAttribute('data-kind')).toBe('working')
     await act(async () => fake.emit.activity('inbox', { icon: 'search', text: 'searching the web', highlight: 'vacuum', live: true }, 'act_w1'))
@@ -953,7 +952,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     ['the thread it started', { state: 'working', line: 'Managing Flat hunt', more: 0 }, 'Managing Flat hunt'],
     ['the background command it waits on', { state: 'free', line: 'Waiting on Build logs', more: 0 }, 'Waiting on Build logs'],
     ['that it types', { state: 'typing', line: 'Typing…', lead: { activationId: 'act_c1', kind: 'chat', line: '' }, more: 2 }, 'Typing… +2'],
-    // Its line names none of what runs: no "+1" beside the question (the jobs button counts it).
+    // Its line names none of what runs: no "+1" beside the question (the list the line opens has it).
     ['what it waits on you for', { state: 'needs_you', line: 'Asked: Which flat?', more: 1, needsYou: true }, 'Asked: Which flat?'],
     ['"free" while nothing of it runs', { state: 'free', line: '', more: 0 }, 'free']
   ] as const)('the line under its name says %s, read from its presence alone', async (_, presence, shown) => {
@@ -984,6 +983,16 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       expect(host.querySelector('.bot-header-name h1')!.textContent).toBe(bots.find((bot) => bot.id === id)!.name)
       expect(line()).toBeNull()
       expect(said(words)).toBe(1)
+    }
+  })
+
+  it('while the chat says it is paused or waits for the internet, the line only counts what it runs, and still opens the list', async () => {
+    for (const presence of [{ state: 'paused', line: 'Paused until 14:00', more: 0 }, { state: 'offline', line: 'Waiting for internet', more: 1 }] as const) {
+      await open({ ...working, presence })
+      expect(line()).toBe('2 jobs')
+      await click(jobs())
+      expect(document.querySelectorAll('.bot-work-line')).toHaveLength(2)
+      await click(jobs())
     }
   })
 
@@ -1071,7 +1080,6 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
     it('lists working threads first, then those waiting on you, each with its state, project and last update; the rest under Recent', async () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
-      expect(jobs().getAttribute('aria-label')).toBe('Jobs, 2 running')
       await click(jobs())
       expect(rows().slice(0, 2)).toEqual([['Dictation', 'working', 'working'], ['Typing dots', 'waiting on you', 'waiting']])
       expect(document.querySelector('.bot-thread-meta')!.textContent).toBe('Mousse · updated 1m ago')
@@ -1222,7 +1230,7 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
     it('a free bot whose threads all ended still opens their list', async () => {
       await open({ ...inbox, threads: threads.filter((item) => item.status === 'done' || item.status === 'failed') })
-      expect(jobs().getAttribute('aria-label')).toBe('Jobs')
+      expect(line()).toBe('free')
       await click(jobs())
       expect(rows().map(([title]) => title)).toEqual(['Broken', 'Old run'])
       // Nothing runs, so Recent shows unfolded with no Show more.
@@ -1257,8 +1265,6 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       useAppStore.setState({ threads: [row('t1', 1), row('t2', 3), row('old', 600)] as never, threadsSidebarView: 'projects', sidebarMode: 'threads' })
       try {
         await open({ ...inbox, state: 'working', threads: [thread('t1', 'Dictation', 'running', 1), thread('t2', 'Typing dots', 'on_hold', 3), thread('t3', 'Old run', 'done', 30)] })
-        // Only the thread that works counts: the one on hold doesn't keep it busy.
-        expect(jobs().getAttribute('aria-label')).toBe('Jobs, 1 running')
         await click(jobs())
         expect(document.querySelector('[aria-label="Threads it started"]')!.textContent).toContain('Dictation')
         expect(document.querySelector('.bot-thread-held')!.textContent).toBe('On hold1')
