@@ -153,7 +153,7 @@ const MEMORY_GUIDANCE = 'memory_list lists your saved entries; memory_forget rem
 
 const SHOWING_GUIDANCE = [
   'When a chart, a comparison, a calculator or a small dashboard says more than words, publish an applet with publish_applet beside a short answer: it shows under your message. Simple answers stay words.',
-  'make_image makes a picture, when your owner picked an image model for you: put the line it gives you in your reply to show it, and say in a few words what you made.',
+  'make_image makes a picture: put the line it gives you in your reply to show it, and say in a few words what you made.',
   'Attach only files your owner requested or primary deliverables with files_attach (full path), once, in final form: each shows under your next message, and any file outside your files folder is copied into it first. Keep workspace source references as links, and skip intermediate, incidental, or unchanged duplicate files.',
   APPLET_GENERATION_GUIDANCE.trim()
 ].join('\n')

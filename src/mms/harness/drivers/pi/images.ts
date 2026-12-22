@@ -1,6 +1,7 @@
 import type { AssistantImages, ImageApi, ImageModel, Models } from '@earendil-works/pi-ai'
 import { harnessAppError } from '../../../../shared/harness/types'
-import { ImageRequestError, type GeneratedImage, type ImageFailureKind, type ImageModelFacts, type ImageRequestSpec } from '../../driver'
+import { ImageRequestError, type GeneratedImage, type ImageModelFacts, type ImageRequestSpec } from '../../driver'
+import { failureKind } from '../../imageFailure'
 
 /** What a pi image request reads of the profile's pi-ai models: the image catalogue, credentials and the request. */
 export type PiImageModels = Pick<Models, 'getModelsOfType' | 'getModelOfType' | 'getAuth' | 'generateImages'>
@@ -12,6 +13,9 @@ export type PiImageModels = Pick<Models, 'getModelsOfType' | 'getModelOfType' | 
 function routes(model: Pick<ImageModel<ImageApi>, 'id'>): boolean {
   return /^openrouter\//.test(model.id) || /(^|\/)auto(-[a-z]+)?$/.test(model.id)
 }
+
+/** Each provider's picture model when the owner picked none: Gemini Nano Banana 3, on OpenRouter and on Radius. */
+const DEFAULT_IMAGE_MODELS: ReadonlySet<string> = new Set(['google/gemini-nano-banana-3', 'gemini-nano-banana-3'])
 
 /**
  * The provider's image models in pi-ai's catalogue (#1088): only those whose output is a picture, without models that
@@ -26,7 +30,7 @@ export function piImageModels(models: Pick<Models, 'getModelsOfType'>, providerI
   }
   return listed
     .filter((model) => model.output.includes('image') && !routes(model))
-    .map((model) => ({ id: model.id, label: model.name || model.id, price: { input: (model.cost?.input ?? 0) / 1e6, output: (model.cost?.output ?? 0) / 1e6 } }))
+    .map((model) => ({ id: model.id, label: model.name || model.id, price: { input: (model.cost?.input ?? 0) / 1e6, output: (model.cost?.output ?? 0) / 1e6 }, ...(DEFAULT_IMAGE_MODELS.has(model.id) ? { default: true as const } : {}) }))
 }
 
 /** The shapes `make_image` takes, as OpenRouter's aspect ratio (`image_config`); a model that has none ignores it. */
@@ -61,21 +65,4 @@ export async function runPiImage(models: PiImageModels, providerId: string, spec
   if (!image || image.type !== 'image') throw new ImageRequestError(text ? 'refused' : 'no_image', text)
   const usage = result.usage ? { input: result.usage.input + result.usage.cacheRead + result.usage.cacheWrite, output: result.usage.output, usd: result.usage.cost.total } : undefined
   return { mimeType: image.mimeType, data: image.data, ...(text ? { text } : {}), ...(usage ? { usage } : {}) }
-}
-
-/**
- * A failed request's kind, from the status its text starts with ("402: …", "429 Too many requests") and a few words:
- * a refusal (a content check, 400 or 403 about safety or policy), a sign-in or key refused (401, 403), no credit (402),
- * busy or at a limit (429, 503), no answer (a timeout or the network), else failed.
- */
-export function failureKind(text: string): ImageFailureKind {
-  const status = Number(/^\D{0,40}?\b([1-5]\d\d)\b/.exec(text)?.[1] ?? NaN)
-  const policy = /safety|moderat|policy|content.?filter|flagged|not allowed|prohibited|refus/i.test(text)
-  if ((status === 400 || status === 403) && policy) return 'refused'
-  if (status === 401 || status === 403) return 'signed_out'
-  if (status === 402 || /insufficient.{0,20}(credit|fund|balance)|quota/i.test(text)) return 'no_credit'
-  if (status === 429 || status === 503 || status === 529) return 'busy'
-  if (status === 408 || status === 504 || /timed? ?out|timeout|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|network|socket hang up/i.test(text)) return 'no_answer'
-  if (policy) return 'refused'
-  return 'failed'
 }

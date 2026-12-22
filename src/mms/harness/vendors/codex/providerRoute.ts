@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { parse, TomlError } from 'smol-toml'
 import type { CodexModelRoute } from '../../../../shared/harness/modelRoute'
 import type { CliCommand } from '../../../run/mcp/attachment'
+import { listedImageModels } from './images'
 
 /**
  * A Codex entry that runs on the model provider its own config.toml selects, once the person agreed
@@ -235,8 +236,8 @@ export function routeLayerProblem(layers: readonly ConfigLayer[] | null | undefi
   return undefined
 }
 
-/** The outcome of the key check: one `GET <base_url>/models` with the key. */
-export type KeyCheck = { kind: 'ok' } | { kind: 'refused' } | { kind: 'unreachable' }
+/** The outcome of the key check: one `GET <base_url>/models` with the key, and the picture models that answer lists. */
+export type KeyCheck = { kind: 'ok'; imageModels: string[] } | { kind: 'refused' } | { kind: 'unreachable' }
 
 export async function checkRouteKey(table: Pick<RunnableTable, 'baseUrl' | 'key'>, options: { fetch?: typeof fetch; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<KeyCheck> {
   const timeout = AbortSignal.timeout(options.timeoutMs ?? 8_000)
@@ -247,9 +248,11 @@ export async function checkRouteKey(table: Pick<RunnableTable, 'baseUrl' | 'key'
       redirect: 'error',
       signal
     })
-    await response.body?.cancel().catch(() => undefined)
+    // An answer that isn't a model list says nothing about the key: it stays in use, with no picture models.
+    const listed: unknown = response.ok ? await response.json().catch(() => undefined) : undefined
+    if (!response.bodyUsed) await response.body?.cancel().catch(() => undefined)
     // Any other answer (a provider without a model list included) leaves the key to the first turn.
-    return response.status === 401 || response.status === 403 ? { kind: 'refused' } : { kind: 'ok' }
+    return response.status === 401 || response.status === 403 ? { kind: 'refused' } : { kind: 'ok', imageModels: listedImageModels(listed) }
   } catch {
     options.signal?.throwIfAborted()
     return { kind: 'unreachable' }

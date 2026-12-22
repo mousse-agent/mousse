@@ -26,7 +26,7 @@ import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
 import { isCustomSlotName, isPinned, plainLabel, shownPick, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { openInside, sniffImage } from '../../bridge/remote/botFiles'
@@ -103,14 +103,13 @@ const OFFER_RECEIPTS = 'mousse:offered'
 const setupRefused = (code: string, reason: BotSetupRefusal, asked: Record<string, unknown>): BotEngineError =>
   new BotEngineError(code, BOT_SETUP_REFUSALS[reason](asked), { reason })
 
-/** Runs on's Images row (#1088): the image models on offer now, and a bot's pictures today. */
+/** Runs on's Images row (#1088): the image models on offer now. */
 export interface BotChatImages {
   options(): Promise<BotImageOption[]>
-  usage(botId: string): BotImageUsage
 }
 
 /** The Images row's tooltip while no entry of the owner's can make pictures. */
-export const IMAGES_MISSING_TEXT = 'Add an OpenRouter entry with an API key in Settings → Providers to pick an image model.'
+export const IMAGES_MISSING_TEXT = 'Add an account that can make pictures in Settings → Providers, such as OpenRouter with an API key.'
 
 /**
  * The Images row's choices as the app's model picker takes them: each entry with its image models, named and marked as
@@ -1947,7 +1946,7 @@ export class BotChatService {
    * are this one and the person's other computers: one the bot can move to can be picked (it asks to move the bot), the
    * others say why not (`unavailable`), an offline one that it is offline.
    */
-  async modelGet(botId: string): Promise<{ slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; images?: BotImageUsage; custom: BotCustomSlot[] } & BotRunsOnChoices> {
+  async modelGet(botId: string): Promise<{ slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; custom: BotCustomSlot[] } & BotRunsOnChoices> {
     this.engine.definitionOf(botId)
     const choices = await this.modelChoices()
     // Read after the choices: a change the bot made meanwhile shows.
@@ -1957,7 +1956,7 @@ export class BotChatService {
       return pick && !isPinned(pick) ? [[row, pick.model]] : []
     })) as Partial<Record<BotModelSlotKey, string>>
     const { last: _last, reachOnCreate: _reach, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
-    const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)), images: this.options.images.usage(botId) } : {}
+    const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
     return { slots: shownRows(slots), ...(Object.keys(named).length ? { named } : {}), ...images, custom, ...offered, computers: this.computerChoices('move') }
@@ -2070,7 +2069,7 @@ export class BotChatService {
 
   /**
    * `bots.model.setImage` (#1088), from About → Runs on: the Images row's pick, offered now and saved with its entry's
-   * sign-in now, or null, which takes `make_image` away from the bot's next turn.
+   * sign-in now, or null, and Mousse chooses.
    */
   async modelImageSet(botId: string, pick: BotModelPick | null): Promise<{ bot: BotSummary }> {
     this.engine.definitionOf(botId)

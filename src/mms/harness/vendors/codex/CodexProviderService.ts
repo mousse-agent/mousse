@@ -31,7 +31,8 @@ import type { UserQuestionService } from '../../../orchestrator/UserQuestionServ
 import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME, chatgptTokenCommand, codexMcpConfigOverrides, type CliCommand } from '../../../run/mcp/attachment'
 import type { CodexModelRoute } from '../../../../shared/harness/modelRoute'
 import { chatgptTokenBroker, type ChatGptTokenBroker } from './broker'
-import { checkRouteKey, CUSTOM_MODEL_PROVIDER, customProviderArgs, readCodexConfig, routeLayerProblem, routeSubject, routeTable, type KeyCheck } from './providerRoute'
+import { checkRouteKey, CUSTOM_MODEL_PROVIDER, customProviderArgs, readCodexConfig, routeLayerProblem, routeSubject, routeTable, type KeyCheck, type RunnableTable } from './providerRoute'
+import { CODEX_IMAGE_MODEL, codexImageModels, paidChatGptPlan, runCodexImage } from './images'
 import type { McpAttachment } from '../../../run/mcp/MousseMcpServer'
 import type { LoginSession } from '../../../providers/LoginSession'
 import {
@@ -108,13 +109,13 @@ import { NativeHelpers, type StrayThread } from './nativeHelpers'
 import { codexRulesFiles, readCodexUserSetup, type CodexUserSetup } from './userSetup'
 import { isMousseTempEntry } from '../../../data/closedPlaces'
 import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './oneShot'
-import { runCodexDirectOneShot, runCodexResponsesOneShot, type CodexDirectStream, type CodexResponsesStream } from './directOneShot'
+import { CHATGPT_CODEX_BASE_URL, runCodexDirectOneShot, runCodexResponsesOneShot, type CodexDirectStream, type CodexResponsesStream } from './directOneShot'
 import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
 import type { BotAuthority, BotCommandSandbox } from '../../../../shared/bots/personal/authority'
 import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
 import { type CodexSandboxProgram, codexSandboxStartFailure } from './botSandbox'
 import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, PlanWindowUse, TurnDeliveryPort } from '../../adapter'
-import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
+import { ImageRequestError, ONE_SHOT_TASK_TEXT, type GeneratedImage, type ImageModelFacts, type ImageRequestSpec, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import { QUESTIONS_REFUSED_MESSAGE } from '../../acp/permissions'
@@ -2673,6 +2674,67 @@ export class CodexProviderService {
     return !this.stopped && !this.settingsError && !this.signedOut() && Boolean(this.binary()) && this.probeResult?.result.kind === 'signed_in'
   }
 
+  /** The agreed route's address and key, read now for one direct request; throws why it can't be used. */
+  private routeTableNow(): RunnableTable {
+    if (this.stopped || this.settingsError || this.signedOut() || (this.probeResult && this.probeResult.result.kind !== 'signed_in'))
+      throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
+    const read = routeTable(this.agreedRoute()!, readCodexConfig(this.codexHome()))
+    if (!read.ok) throw harnessAppError({ code: 'signed_out', message: read.message })
+    this.secrets.add(read.table.key)
+    return read.table
+  }
+
+  /**
+   * The picture models of this entry's own account. On an agreed route, the ones its address lists (the key check's
+   * answer); on OpenAI's own provider, Codex's own picture model while the ChatGPT plan is a paid one, as Codex offers it.
+   */
+  imageModels(): ImageModelFacts[] {
+    if (this.customRoute()) return codexImageModels(this.keyCheck?.result.kind === 'ok' ? this.keyCheck.result.imageModels : [])
+    const account = this.directOneShots() && this.signedInAsChecked() ? this.probeResult?.result : undefined
+    return account?.kind === 'signed_in' && paidChatGptPlan(account.planType) ? codexImageModels([CODEX_IMAGE_MODEL]) : []
+  }
+
+  /** One picture on this entry's own account (`runCodexImage`): one request, with the sign-in or key its chats use. */
+  async generateImage(spec: ImageRequestSpec, signal: AbortSignal): Promise<GeneratedImage> {
+    const controller = new AbortController()
+    this.controllers.add(controller)
+    const ends = AbortSignal.any([signal, controller.signal])
+    // Held for the whole request, so the idle close never ends the process that gives the token.
+    const key = `image:${randomUUID()}`
+    this.activeThreads.add(key)
+    let release: (() => Promise<void> | undefined) | undefined
+    let sent = false
+    try {
+      ends.throwIfAborted()
+      let access: { token: string; baseUrl: string; headers?: Record<string, string> }
+      if (this.customRoute()) {
+        const table = this.routeTableNow()
+        access = { token: table.key, baseUrl: table.baseUrl }
+      } else {
+        if (!this.signedInAsChecked()) throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
+        const admission = await this.verifiedConnection(ends, new Set())
+        release = admission.release
+        const token = await abortable(this.chatGptToken(admission.conn, ends), ends)
+        if (!token) throw harnessAppError({ code: 'signed_out', message: 'Codex did not give its ChatGPT sign-in for this request. Sign in to Codex again in Settings → Providers.' })
+        this.assertAccount(admission.conn)
+        const account = chatGptTokenWorkspace(token)
+        access = { token, baseUrl: `${this.dependencies.directBaseUrl ?? CHATGPT_CODEX_BASE_URL}/codex`, headers: { originator: 'mousse', ...(account ? { 'chatgpt-account-id': account } : {}) } }
+      }
+      sent = true
+      return await runCodexImage({ ...spec, ...access }, ends, this.dependencies.fetch)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof ImageRequestError || error instanceof AppError) throw error
+      // Codex was stopped, or could not be asked for its sign-in: whether the request had gone out decides if another may be sent.
+      throw new ImageRequestError(sent ? 'no_answer' : 'unreachable', this.redact(error instanceof Error ? error.message : String(error)))
+    } finally {
+      this.controllers.delete(controller)
+      this.activeThreads.delete(key)
+      await release?.()
+      this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
+    }
+  }
+
   private async oneShotRequest(spec: Pick<OneShotSpec, 'model' | 'effort' | 'task'>, wire: OneShotWireRequest, events: OneShotEvents, signal: AbortSignal): Promise<{ text: string }> {
     signal.throwIfAborted()
     // Held for the whole request, so the idle close never ends the process under it.
@@ -2689,12 +2751,7 @@ export class CodexProviderService {
       const effort = spec.effort ?? supportedEffortOf(spec.model, cachedModels, EFFORTS)
       const { baseId } = parseThinkingSuffixFromModelId(spec.model)
       if (this.customRoute()) {
-        if (this.stopped || this.settingsError || this.signedOut() || (this.probeResult && this.probeResult.result.kind !== 'signed_in'))
-          throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
-        const route = this.agreedRoute()!
-        const read = routeTable(route, readCodexConfig(this.codexHome()))
-        if (!read.ok) throw harnessAppError({ code: 'signed_out', message: read.message })
-        this.secrets.add(read.table.key)
+        const table = this.routeTableNow()
         const known = baseId === 'default' ? cachedModels[0] : cachedModels.find((model) => model.id === baseId)
         const modelId = known?.id ?? (baseId === 'default' ? undefined : baseId)
         if (!modelId)
@@ -2706,8 +2763,8 @@ export class CodexProviderService {
           return await runCodexResponsesOneShot({
             model: modelId,
             effort: effort ?? namingEffortFromOption(spec, known) ?? known?.defaultEffort,
-            token: read.table.key,
-            baseUrl: read.table.baseUrl,
+            token: table.key,
+            baseUrl: table.baseUrl,
             system: wire.system,
             prompt: wire.prompt,
             ...(directImages?.length ? { images: directImages } : {}),

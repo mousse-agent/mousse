@@ -1009,9 +1009,8 @@ export class MmsProfileServices {
       chipContext: (ctx) => ({ filesFolder: botFilesFolder(homeDir, ctx.botId), home: homedir() })
     })
     let botMemory: BotMemoryStore | undefined
-    // A bot's pictures (#1088): on the Images row's model, through Mousse's own provider code, saved in its files folder.
+    // A bot's pictures (#1088): on an account that can make them, through Mousse's own provider code, saved in its files folder.
     const botImages = new BotImageMaker({
-      dir: join(homeDir, 'bots'),
       filesFolder: (botId) => botFilesFolder(homeDir, botId),
       pick: (botId) => this.personalBots?.imagePick(botId) ?? null,
       snapshots: () => harness.instances.snapshots({ kind: 'device' }),
@@ -1208,7 +1207,7 @@ export class MmsProfileServices {
       // shown in the app's model picker from its own listing.
       modelOptions: () => botModels.pickable(),
       modelListing: () => harness.llmProviders({ kind: 'device' }),
-      images: { options: () => botImages.options(), usage: (botId) => botImages.usage(botId) },
+      images: { options: () => botImages.options() },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.
       computerName: () => computerNameIfKnown() || hostname(),

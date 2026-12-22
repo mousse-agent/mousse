@@ -225,7 +225,6 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
       return { kind: 'mcp', icon: 'think', live: server ? 'using' : 'using a tool', ...(server ? { detail: shortChipText(server, 30) } : {}) }
     }
     case 'shell': return { kind: 'tool', icon: 'think', live: 'running a command' }
-    // A picture on the Images row's model (#1088), never the model's name.
     case 'make_image': return { kind: 'picture', icon: 'think', live: 'making a picture' }
     // The chat's work and reminders (docs/plans/bot-always-free.md), worded as the bot's own doing: never a hand-off.
     case 'work_start': return { kind: 'work', icon: 'think', live: 'starting on it' }
@@ -508,10 +507,13 @@ function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified
       const titles = [...new Set(details)]
       return chip(titles.length > 1 ? `used ${titles.length} subagents` : 'used a subagent', listed(titles))
     }
-    // Only the pictures made: a refused or failed call shows none.
+    // Only the pictures made: a refused or failed call shows none. Each with the model and account that made it, since
+    // that may not be the bot's own.
     case 'picture': {
-      const made = all.filter((call) => succeeded(call.result)).length
-      return made ? chip(made === 1 ? 'made a picture' : `made ${made} pictures`) : null
+      const made = all.filter((call) => succeeded(call.result))
+      const by = listed(made.flatMap((call) => { const name = str(record(call.result).madeWith); return name ? [shortChipText(name, 60)] : [] }))
+      const text = made.length === 1 ? 'made a picture' : `made ${made.length} pictures`
+      return made.length ? chip(by ? `${text} with` : text, by) : null
     }
     case 'unschedule': {
       const done = all.filter((call) => succeeded(call.result)).length
