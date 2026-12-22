@@ -9,7 +9,8 @@ import { isComputerId, type ComputerId } from '../../shared/ref'
 import { newEnrollment } from './computerProof'
 
 /** Account reservations survive startup until the helper verifies the same membership again. */
-export const computerReservation = (binding: string): string => `account:computer:${binding}`
+/** What stays of an automatic computer between two of its pairings: by its identity, or by its binding in an earlier build. */
+export const computerReservation = (of: string): string => `account:computer:${of}`
 
 /**
  * Where a pairing is in its life. Only the serving states may call, be served or be read from disk. The `ssh_*`
@@ -340,6 +341,12 @@ export class DeviceRegistry {
   deviceKey(node: NodeId): string {
     const row = this.get(node)
     return row ? DeviceRegistry.deviceKey(row) : node
+  }
+
+  /** Whether this profile keeps a pairing `node`, serving or not and with networking off too; a removed one's tombstone is none. */
+  static keeps(db: NetDatabase, node: NodeId): boolean {
+    return !!db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_engine_peers'").get() &&
+      !!db.database.prepare("SELECT 1 FROM net_engine_peers WHERE local_id=? AND state<>'removed'").get(node)
   }
 
   /** Every serving pairing with a device, the newest first. */
@@ -883,11 +890,12 @@ export class DeviceRegistry {
   prune(localId: NodeId): void {
     this.db.transaction(() => {
       this.db.charge(16)
-      // Opt-out and loss of a grant retire the link, not the owner's Block. Move only a blocked policy to
-      // a fresh id in this transaction. The next grant resets all access fields but leaves the denial in place.
-      const binding = this.get(localId)?.computerBinding
-      if (binding && this.db.database.prepare('SELECT 1 FROM net_node_policy WHERE node=? AND blocked=1').get(localId)) {
-        const pending = this.pendingAccess(computerReservation(binding))
+      // Opt-out, a changed binding and loss of a grant retire the link, not the owner's Block or bots Off. Move only such
+      // a policy to a fresh id in this transaction, kept for the computer itself. The next grant resets all other access
+      // fields but leaves the denial in place.
+      const row = this.get(localId)
+      if (row?.computerBinding && this.db.database.prepare("SELECT 1 FROM net_node_policy WHERE node=? AND (blocked=1 OR bots='off')").get(localId)) {
+        const pending = this.pendingAccess(computerReservation(row.endpoint))
         this.db.charge(1)
         this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
       }

@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
 import { newId, type NodeId } from '../../src/shared/net'
 import { NetDatabase } from '../../src/mms/net/store/database'
+import { SqliteNodePolicy } from '../../src/mms/net/store/nodePolicy'
 import { EnginePairing } from '../../src/mms/netEngine/pairing'
 import { EnginePeerStore } from '../../src/mms/netEngine/store'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
@@ -23,34 +24,74 @@ describe('access under a Plus account grant', () => {
     return devices.computer(name)
   }
 
-  it('opt-out disconnects every automatic computer even when saving bot access fails', async ({ onTestFinished }) => {
-    const fabric = new Fabric()
-    onTestFinished(() => fabric.close())
+  /** An owner on Mousse ID with a bot on every device and one more, and a computer the account links to it. */
+  async function linked(fabric: Fabric, name: string) {
     fabric.network.minor = 2
     fabric.network.features.push('account-computers')
-    const owner = await computer('opt-out', fabric)
-    const peers = [await computer('studio', fabric), await computer('laptop', fabric)]
+    const owner = await computer(`${name}-owner`, fabric)
+    // Its identity is 32 bytes (`endpoint-` and 23 more), as a real one: only such a device has a key of its own.
+    const laptop = await computer(`${name}-laptop`.padEnd(23, '-'), fabric)
+    vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
+    const make = async (bot: string) => (await owner.mms.personalBots!.service.create({
+      look: { colour: 'teal', accessory: 'cap' }, name: bot, description: bot, clientRequestId: `${name}-${bot}`, access: { mode: 'every_device' }
+    })).bot.id
+    const [out, kept] = [await make('Out'), await make('Kept')]
+    /** The account gives the laptop this grant under this binding: the row it has from then on. */
+    const link = async (grant: number, binding: string) => {
+      fabric.network.accountGrants.add(String(grant))
+      fabric.network.computerBindings.set(String(grant), binding.repeat(64))
+      fabric.network.grant(owner.endpoint, laptop.endpoint, grant, 'work')
+      owner.fake!.emit({ ev: 'account' })
+      await eventually(() => expect(rowFor(owner, laptop)).toMatchObject({ grant: String(grant), computerBinding: binding.repeat(64) }))
+      return rowFor(owner, laptop)!.localId
+    }
+    const reaches = (node: NodeId) => [out, kept].map((bot) => owner.mms.botReach!.canReach(bot, node))
+    const policy = (node: NodeId) => owner.mms.net.runtime().policy.get(node)
+    return { owner, laptop, out, kept, link, reaches, policy }
+  }
+
+  it('a computer left out of a bot stays out when its account binding changes; at bots Off, or blocked, it stays that too', async ({ onTestFinished }) => {
+    const fabric = new Fabric()
+    onTestFinished(() => fabric.close())
+    const { owner, kept, link, reaches, policy } = await linked(fabric, 'rebound')
+    const first = await link(9320, 'a')
+    expect(reaches(first)).toEqual([true, true])
+    await owner.dispatch('bots.forDevice.set', { node: first, botIds: [kept] }, true)
+    const second = await link(9321, 'b')
+    expect(second).not.toBe(first)
+    expect(reaches(second)).toEqual([false, true])
+
+    await owner.dispatch('bridge.policy', { node: second, bots: 'off' }, true)
+    const third = await link(9322, 'c')
+    expect(third).not.toBe(second)
+    expect(policy(third)).toMatchObject({ bots: 'off', blocked: false, maxPermissionMode: 'accept_edits' })
+    expect(reaches(third)).toEqual([false, false])
+
+    await owner.dispatch('bridge.policy', { node: third, blocked: true }, true)
+    const fourth = await link(9323, 'd')
+    expect(policy(fourth)).toMatchObject({ bots: 'off', blocked: true })
+  }, 120_000)
+
+  it('turning automatic computers off disconnects every one, and one left out of a bot is still left out once they are back', async ({ onTestFinished }) => {
+    const fabric = new Fabric()
+    onTestFinished(() => fabric.close())
+    const { owner, laptop, kept, link, reaches } = await linked(fabric, 'opt-out')
+    const studio = await computer('opt-out-studio', fabric)
+    fabric.network.accountGrants.add('9331')
+    fabric.network.computerBindings.set('9331', '2'.repeat(64))
+    fabric.network.grant(owner.endpoint, studio.endpoint, 9331, 'work')
+    const node = await link(9330, '1')
+    await eventually(() => expect(rowFor(owner, studio)?.grant).toBe('9331'))
+    await owner.dispatch('bots.forDevice.set', { node, botIds: [kept] }, true)
     const engine = owner.mms.netEngine
     const helper = owner.fake!
-    for (const [i, peer] of peers.entries()) {
-      const grant = 9310 + i
-      fabric.network.accountGrants.add(String(grant))
-      fabric.network.computerBindings.set(String(grant), String(i + 1).repeat(64))
-      fabric.network.grant(owner.endpoint, peer.endpoint, grant, 'work')
-      helper.emit({ ev: 'account' })
-      await eventually(() => expect(rowFor(owner, peer)?.grant).toBe(String(grant)))
-    }
-    const forget = vi.spyOn(owner.mms.botDeviceAccess, 'forgetDevice').mockImplementationOnce(() => {
-      throw new Error('bot write failed')
-    })
-    await expect(engine.setAutomaticComputers(false)).rejects.toThrow('bot write failed')
-    expect(peers.filter((peer) => rowFor(owner, peer)).map((peer) => peer.endpoint)).toEqual([])
+    await engine.setAutomaticComputers(false)
+    expect([laptop, studio].filter((peer) => rowFor(owner, peer))).toEqual([])
     await eventually(() => expect(owner.fake).not.toBe(helper))
     expect(engine.helperEnvironment().MOUSSE_NET_ACCOUNT_COMPUTERS).toBe('0')
-    expect(forget).toHaveBeenCalledTimes(2)
-    await engine.setAutomaticComputers(false)
-    expect(forget).toHaveBeenCalledTimes(3)
-    expect(forget.mock.calls[2]).toEqual(forget.mock.calls[0])
+    await owner.dispatch('netEngine.account.automaticComputers', { on: true }, true)
+    await eventually(() => expect(engine.status().automaticComputers).toBe(true))
+    expect(reaches(await link(9332, '1'))).toEqual([false, true])
   }, 120_000)
 
   it('an automatic computer gets both directions, limited runs and only the bots on every device', async ({ onTestFinished }) => {
@@ -221,7 +262,11 @@ describe('account-computer row stability across reconcileGrants', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-acct-stable-'))
     const db = new NetDatabase({ profileDir: dir })
     const peers = new EnginePeerStore(db)
-    const policies = new Map<NodeId, Record<string, unknown>>()
+    const saved = new SqliteNodePolicy(db, { now: () => 1 } as never)
+    const policies = {
+      has: (node: NodeId) => saved.list().some((policy) => policy.node === node),
+      get: (node: NodeId) => { const { maxPermissionMode, bots } = saved.get(node); return { maxPermissionMode, bots } }
+    }
     const tornDown: NodeId[] = []
     const row = peers.add({
       endpoint: ENDPOINT,
@@ -233,7 +278,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       computerBinding: BINDING_A,
       pairedAt: 1
     })
-    policies.set(row.localId, { maxPermissionMode: 'full', bots: 'use' })
+    saved.set(row.localId, { maxPermissionMode: 'full', bots: 'use' })
     let currentHelper: EngineHelper | undefined
     const pairing = new EnginePairing({
       peers,
@@ -244,10 +289,7 @@ describe('account-computer row stability across reconcileGrants', () => {
       automaticComputers: () => true,
       levelSaved: (node) => policies.has(node),
       applyAccess: (node, access) => {
-        policies.set(node, { ...access })
-      },
-      resetPolicy: (r) => {
-        policies.delete(r.localId)
+        saved.set(node, access)
       }
     } as never)
     const makeHelper = (replies: {

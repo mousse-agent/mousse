@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { Fabric, type Computer } from './checks/harness'
 
 let made = 0
@@ -14,7 +15,7 @@ describe('bot access with duplicate pairings for one computer', () => {
     return devices.computer(name)
   }
 
-  it('keeps bot access when a stale duplicate pairing is blocked or removed, and forgets it only on the last one', async ({ onTestFinished }) => {
+  it('keeps bot access when a stale duplicate pairing is blocked or removed, and forgets it only when the last one is removed', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     const endpoint = '1'.repeat(64)
@@ -56,10 +57,15 @@ describe('bot access with duplicate pairings for one computer', () => {
     expect(owner.mms.botDeviceAccess.get(botId).access).toEqual({ mode: 'chosen', nodes: [working.localId] })
     expect(owner.mms.botReach!.canReach(botId, working.localId)).toBe(true)
 
-    // Blocking the last remaining unblocked pairing still forgets the device's bot access.
+    // Blocking the last pairing shuts the device out and keeps its choice; only removing it forgets that.
+    const stored = () => (JSON.parse(readFileSync(owner.mms.botDeviceAccess.path, 'utf8')) as { bots: Record<string, unknown> }).bots[botId]
+    const key = owner.mms.netEngine.deviceKey(working.localId)
     await owner.mms.netEngine.setPolicy(working.localId, { blocked: true })
     expect(owner.mms.botDeviceAccess.get(botId).access).toEqual({ mode: 'chosen', nodes: [] })
     expect(owner.mms.botReach!.canReach(botId, working.localId)).toBe(false)
+    expect(stored()).toEqual({ mode: 'chosen', nodes: [key] })
+    await owner.dispatch('netEngine.remove', { node: working.localId }, true)
+    expect(stored()).toEqual({ mode: 'chosen', nodes: [] })
   }, 120_000)
 
   it('a pairing with bots on reaches the bot while another with the same device has bots off', async ({ onTestFinished }) => {
@@ -115,6 +121,42 @@ describe('bot access with duplicate pairings for one computer', () => {
     // Its older pairing blocked: the other still leaves it out.
     await owner.mms.netEngine.setPolicy(first, { blocked: true })
     expect(reaches()[1]).toEqual([false, true])
+  }, 120_000)
+
+  it('a device taken out of a bot on every device stays out through Block, a Block that could not be saved, and Unblock', async ({ onTestFinished }) => {
+    const fabric = new Fabric()
+    onTestFinished(() => fabric.close())
+    const endpoint = '5'.repeat(64)
+    const owner = await computer('except-block-owner', fabric)
+    const bots = owner.mms.personalBots!.service
+    const make = async (name: string) => (await bots.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `except-block-${name}`, access: { mode: 'every_device' } })).bot.id
+    const [out, kept] = [await make('Out'), await make('Kept')]
+    const pair = (grant: string) => owner.mms.netEngine.pair({ endpoint, fingerprint: endpoint.slice(0, 8), grant, name: 'agibook', state: 'connected' }).localId
+    const node = pair('9801')
+    await owner.dispatch('bots.forDevice.set', { node, botIds: [kept] }, true)
+    const reaches = (id = node) => [owner.mms.botReach!.canReach(out, id), owner.mms.botReach!.canReach(kept, id)]
+    expect(reaches()).toEqual([false, true])
+
+    // The disk refuses the block itself: the device is as it was, still left out.
+    const policy = owner.mms.net.runtime().policy
+    const save = vi.spyOn(policy, 'set').mockImplementationOnce(() => { throw new Error('disk full') })
+    await expect(owner.mms.netEngine.setPolicy(node, { blocked: true })).rejects.toThrow('disk full')
+    save.mockRestore()
+    expect(policy.get(node).blocked).toBe(false)
+    expect(reaches()).toEqual([false, true])
+
+    await owner.dispatch('bridge.policy', { node, blocked: true }, true).catch(() => undefined)
+    expect(policy.get(node)).toMatchObject({ blocked: true, bots: 'off' })
+    expect(reaches()).toEqual([false, false])
+    await owner.dispatch('bridge.policy', { node, blocked: false, bots: 'use' }, true).catch(() => undefined)
+    expect(reaches()).toEqual([false, true])
+
+    // One of two pairings removed while the other is blocked: the device is still here, and so is its choice.
+    const second = pair('9802')
+    await owner.dispatch('bridge.policy', { node, blocked: true }, true).catch(() => undefined)
+    await owner.dispatch('netEngine.remove', { node: second }, true)
+    await owner.dispatch('bridge.policy', { node, blocked: false, bots: 'use' }, true).catch(() => undefined)
+    expect(reaches()).toEqual([false, true])
   }, 120_000)
 
   it('preserves bot access for a manual pairing when automatic computers are turned off', async ({ onTestFinished }) => {

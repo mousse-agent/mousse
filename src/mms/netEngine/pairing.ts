@@ -75,7 +75,8 @@ export interface PairingPort {
   /** Ends only what this computer serves to `node` (its sessions here, their work); its own clients stay. */
   endServing?(node: NodeId): void
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
-  applyAccess?(node: NodeId, access: AccessPresetFields): void
+  /** `returning`: an automatic computer paired here before, whose bots stay Off if they were. */
+  applyAccess?(node: NodeId, access: AccessPresetFields, returning?: boolean): void
   /** Whether `endpoint` holds a grant from this computer's Mousse ID account (the helper never removes one here). */
   fromAccount?(endpoint: string): boolean
   /** Grants were reconciled and committed: which rows are on the account (`source: 'account'`) may have changed. */
@@ -100,8 +101,9 @@ export interface PairingPort {
    * leaves an open one's grant to its row and removes a removed one's.
    */
   sshRequest?(receipt: string): 'open' | 'done' | 'removed' | undefined
+  /** The owner removed this pairing (Remove alone, never a pairing that ends or is replaced on its own). */
+  ownerRemoved?(row: EnginePeerRow): void
   /** A removal finished (its grants gone, its peer forgotten): the SSH requests of that peer read `removed`. */
-  resetPolicy?(row: EnginePeerRow): void
   removed?(row: EnginePeerRow): Promise<void>
   /** Runs a removal's steps under the lock its SSH prepares take for `endpoint` (§3.6); unset runs them as they are. */
   exclusive?<T>(endpoint: string, work: () => Promise<T>): Promise<T>
@@ -1834,7 +1836,7 @@ export class EnginePairing {
       }
       return
     }
-    const reservedFor = binding ? computerReservation(binding) :
+    const reservedFor = binding ? (peers.reserved(computerReservation(binding)) ? computerReservation(binding) : computerReservation(identity)) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
     const access = binding
       ? { ...accessPreset('work').fields }
@@ -1884,7 +1886,7 @@ export class EnginePairing {
     if (access && reservedFor && (binding || !(held && this.port.levelSaved?.(held)))) {
       if (!this.port.applyAccess) return
       try {
-        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access)
+        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access, !!held && !!binding)
       } catch {
         return
       }
@@ -1995,8 +1997,8 @@ export class EnginePairing {
       const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
       const rebound = Boolean(row.computerBinding && nextBinding && nextBinding !== row.computerBinding)
       if (removedAccount || rebound) {
+        // Its bots stay as they were picked: they are the device's, not this row's, and it may be back at once.
         this.port.teardown(row.localId)
-        this.port.resetPolicy?.(row)
         this.port.peers.prune(row.localId)
         this.port.changed()
       }
@@ -2510,6 +2512,7 @@ export class EnginePairing {
     // Made with this computer's old key: the new key's helper holds nothing of it (a grant or peer of the same
     // computer it holds now is a new pairing's), so only the row goes here.
     if (row.state === 'key_replaced') {
+      this.port.ownerRemoved?.(row)
       this.port.peers.prune(node)
       this.port.changed()
       return
@@ -2683,7 +2686,7 @@ export class EnginePairing {
     if (row.ssh?.routeId)
       await helper.request('ssh.forget', { route_id: row.ssh.routeId }).catch(() => undefined)
     await this.port.removed?.(row)
-    this.port.resetPolicy?.(row)
+    this.port.ownerRemoved?.(row)
     this.alive()
     this.port.peers.prune(row.localId)
     this.port.changed()
