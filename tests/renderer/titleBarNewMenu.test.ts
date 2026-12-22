@@ -172,6 +172,18 @@ describe('hover', () => {
     expect(actions.createAndSelectThread).not.toHaveBeenCalled()
   })
 
+  it('does not flash the menu when its delay ends while the button is held down for a click', () => {
+    vi.useFakeTimers()
+    pointer(pencil(), 'pointerover')
+    advance(MENU_OPEN_DELAY_MS - 10)
+    pointer(pencil(), 'pointerdown')
+    advance(90)
+    expect(menu()).toBeNull()
+    pointer(pencil(), 'pointerup')
+    act(() => pencil().click())
+    expect(actions.createAndSelectThread).toHaveBeenCalledOnce()
+  })
+
   it('never opens for a fast click', () => {
     vi.useFakeTimers()
     pointer(pencil(), 'pointerover')

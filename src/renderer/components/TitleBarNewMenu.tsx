@@ -205,6 +205,8 @@ export function TitleBarNewMenu() {
         onPointerDown={(event) => {
           if (event.button !== 0) return
           longPressed.current = false
+          // A click under way: the hover menu would open for the moment before the release and flash.
+          clearHover()
           clearPress()
           pressTimer.current = window.setTimeout(() => {
             pressTimer.current = undefined
