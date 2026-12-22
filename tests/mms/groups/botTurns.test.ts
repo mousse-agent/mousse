@@ -93,14 +93,17 @@ describe('engineGroupTurns', () => {
     expect(isGroupTurnKey(botMessageKey(qualifyId('node-1', 'bot'), 'm1'))).toBe(false)
   })
 
-  it('gives up after its time limit without an answer', async () => {
+  it('takes nothing from a turn that goes on past the time limit, whatever it said', async () => {
     vi.useFakeTimers()
     try {
       const fake = fakeEngine()
       const turns = engineGroupTurns({ engine: fake.engine as never, store: fake.store as never, timeoutMs: 1000 })
-      const reply = turns.mention(input)
-      await vi.advanceTimersByTimeAsync(1001)
-      await expect(reply).resolves.toEqual({})
+      const reply = expect(turns.mention(input)).rejects.toThrow('has not ended')
+      await vi.advanceTimersByTimeAsync(500)
+      fake.say('act-1', 'Half of it')
+      await vi.advanceTimersByTimeAsync(501)
+      await reply
+      expect(() => turns.said!(input)).toThrow('has not ended')
       expect(fake.events.listenerCount('groupMessage')).toBe(0)
     } finally {
       vi.useRealTimers()

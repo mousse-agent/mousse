@@ -70,7 +70,7 @@ describe('a new Group turn', () => {
     await flush()
     expect(onDisk()).toEqual([])
     await f.restart()
-    expect(turns().said!(asking())).toMatchObject({ reply: `It is ${ANSWER}`, question: { question: `${QUESTION}?` } })
+    expect(turns().said!(asking())).toMatchObject({ replies: [`It is ${ANSWER}`], question: { question: `${QUESTION}?` } })
     // An earlier version finds no encrypted text to run or to post, only what keeps it silent.
     expect(readByOlder()).not.toContain('mousse:sealed')
     expect(readByOlder()).toContain('Reply with exactly [SILENT].')
@@ -85,7 +85,7 @@ describe('a new Group turn', () => {
     expect(prepared.prompt).toContain(ASKED)
     await finish(f, payload, 'completed', { text: `It is ${ANSWER}` })
     await flush()
-    expect(turns().said!(asking())).toEqual({ reply: `It is ${ANSWER}` })
+    expect(turns().said!(asking())).toEqual({ replies: [`It is ${ANSWER}`] })
     expect(onDisk()).toEqual([])
   })
 
@@ -95,7 +95,7 @@ describe('a new Group turn', () => {
     state.answers = false
     await finish(f, payload, 'completed', { text: `It is ${ANSWER}` })
     await flush()
-    expect(turns().said!(asking())).toEqual({ reply: `It is ${ANSWER}` })
+    expect(turns().said!(asking())).toEqual({ replies: [`It is ${ANSWER}`] })
     expect(onDisk()).toEqual([])
   })
 
@@ -124,7 +124,7 @@ describe('a new Group turn', () => {
     await flush()
     const forgotten = made.memory.forget(bot, { id: saved.id, by: 'owner_ui' })
     if ('error' in forgotten) throw new Error(JSON.stringify(forgotten))
-    expect(turns().said!(asking())!.reply).toBe('It is [removed at your request], as you asked.')
+    expect(turns().said!(asking())!.replies).toEqual(['It is [removed at your request], as you asked.'])
     expect(f.store.activation(row.id)!.result).not.toContain('BlueMoon')
     expect(f.store.activation(row.id)!.trigger).toMatchObject({ input: expect.stringContaining(ASKED) })
   })
@@ -155,7 +155,7 @@ describe('when the words can’t be read after a restart', () => {
     expect(() => turns().said!(asking())).toThrow(GroupWordsUnreadable)
     await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
     state.answers = true
-    expect(turns().said!(asking())).toEqual({ reply: `It is ${ANSWER}` })
+    expect(turns().said!(asking())).toEqual({ replies: [`It is ${ANSWER}`] })
     expect(await turns().mention(asking())).toEqual({ reply: `It is ${ANSWER}` })
     expect(f.store.listActivations(bot).filter((a) => a.idempotencyKey.startsWith('botmsg:group-'))).toHaveLength(1)
   })
@@ -208,7 +208,7 @@ describe('a stop or a vault at a bad moment', () => {
     await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
     state.answers = true
     expect(await turns().mention(asking())).toEqual({ reply: ANSWER })
-    expect(turns().said!(asking())).toEqual({ reply: ANSWER })
+    expect(turns().said!(asking())).toEqual({ replies: [ANSWER] })
     expect(groupTurns()).toHaveLength(1)
   })
 
@@ -226,7 +226,7 @@ describe('a stop or a vault at a bad moment', () => {
     expect(prepared.prompt).toContain(ASKED)
     await finish(f, again, 'completed', { text: ANSWER })
     await flush()
-    expect(turns().said!(asking())).toEqual({ reply: ANSWER })
+    expect(turns().said!(asking())).toEqual({ replies: [ANSWER] })
   })
 
   it('asks again when only the prompt was lost', async () => {
@@ -259,6 +259,36 @@ describe('a stop or a vault at a bad moment', () => {
     expect(refused).toMatchObject({ code: GROUP_WORDS_LOST })
     await expect(waits).rejects.toThrow(TurnUnread)
     state.answers = true
+    const answered = turns().mention(asking())
+    await flush()
+    const { payload } = await start(f, running().id)
+    await finish(f, payload, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
+  })
+
+  it('gives back exactly what was saved, whatever is in it', async () => {
+    await open()
+    const text = `  ${ANSWER}\r\n\n\t“quoted” \u0000 👩‍👩‍👧 e\u0301 \ud800 end  \n`
+    const { row, payload } = await begin()
+    await finish(f, payload, 'completed', { text: ANSWER })
+    await flush()
+    f.bots.chat.post({ botId: bot, author: 'bot', kind: 'text', text, activationId: row.id, lane: 'chat', id: 'bm_exact' })
+    const posted = f.store.message('bm_exact')!.text
+    await f.restart()
+    expect(turns().said!(asking())!.replies.at(-1)).toBe(posted)
+    expect(posted).toContain('\r\n\n\t“quoted” \u0000 👩‍👩‍👧 e\u0301')
+  })
+
+  it('ends a paused turn whose words are gone when it would go on, and asks again', async () => {
+    await open({ protects: false })
+    const { row } = await begin()
+    f.bots.service.pause(bot)
+    await flush()
+    await f.restart()
+    expect(f.store.activation(row.id)).toMatchObject({ endedAt: null, wordsUnreadable: { input: 'gone' } })
+    await f.bots.service.resume(bot)
+    await flush()
+    expect(f.store.activation(row.id)).toMatchObject({ status: 'failed', endReason: GROUP_WORDS_LOST })
     const answered = turns().mention(asking())
     await flush()
     const { payload } = await start(f, running().id)
@@ -343,7 +373,7 @@ describe('a record an earlier version wrote', () => {
     expect(old.bot_messages.length).toBeGreaterThan(1)
     Object.assign(state, vault)
     await f.restart()
-    expect(turns().said!(asking('9'))).toMatchObject({ reply: OLD_ANSWER, question: { question: 'legacy-question?' } })
+    expect(turns().said!(asking('9'))).toMatchObject({ replies: [OLD_ANSWER], question: { question: 'legacy-question?' } })
     expect(f.store.activation(id)).toMatchObject({ trigger: { input: OLD }, result: OLD_ANSWER })
     expect(f.store.dispatch(id, 1)!.prompt.text).toBe(OLD)
     // Asked again for it: nothing starts, and nothing of it goes.

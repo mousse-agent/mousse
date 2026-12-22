@@ -4,7 +4,7 @@ import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import type { BotGroupQuestion } from '../../../shared/bots/personal/questions'
 import { qualifyId } from '../../../shared/threadRef'
 import { CHAT_REPLY_WAIT_MS } from '../../bots/activation/unattended'
-import { TurnUnread, type GroupBotTurns } from './GroupBotBridge'
+import { TurnRunning, TurnUnread, type GroupBotTurns } from './GroupBotBridge'
 
 type MentionInput = Parameters<GroupBotTurns['mention']>[0]
 
@@ -59,7 +59,8 @@ const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS + 1_000
  * The mention is delivered with `receiveBotMessage` as an outside sender's message (`origin: 'webhook'`): the turn is
  * never the owner's (no work handed out, no reminders carrying work, no reply rights), and it is held to the strictest
  * mode (`ask`) on this computer (no other device). Its key is the mention's message ID, so a repeat is `replayed`,
- * never a second turn. The answer is what the bot writes in that turn, collected until the turn ends or the time limit passes.
+ * never a second turn. The answer is what the bot writes in that turn, collected until the turn ends. Past the time
+ * limit it fails with `TurnRunning`: nothing is taken from a turn that goes on, and the bridge looks again later.
  * A turn that ended without one (silent, failed, stopped) resolves with none soon after, so it never holds up the next
  * mention. Only that turn's own public answer is taken: never another
  * channel's turn, a batched one (Group turns are never batched), a question to the owner or a service line.
@@ -75,10 +76,11 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
   return {
     said(input) {
       const turn = store.activationByKey(delivery(input).key)
-      if (!turn) return undefined
-      const reply = store.turnReplies(turn.id).join('\n\n').trim()
+      // One that was lost is no record to go on with: the message is read again, and the turn starts over with it.
+      if (!turn || store.turnLost?.(turn.id)) return undefined
+      if (!turn.endedAt) throw new TurnRunning()
       const question = store.groupQuestion(turn.id)
-      return { ...(reply ? { reply } : {}), ...(question ? { question } : {}) }
+      return { replies: store.turnReplies(turn.id), ...(question ? { question } : {}) }
     },
     mention(input) {
       const { node, messageId, key } = delivery(input)
@@ -88,11 +90,14 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         // Only this mention's own turn: its answer never comes from another channel's or a batched turn.
         const ours = (activationId: string | undefined): boolean => !!activationId && activationId === original?.id
         let late: ReturnType<typeof setTimeout> | undefined
-        const finish = () => {
+        const stop = () => {
           engine.events.off('groupMessage', onMessage)
           engine.events.off('changed', onChanged)
           clearTimeout(timer)
           clearTimeout(late)
+        }
+        const finish = () => {
+          stop()
           // It runs from a timer or an event: what can't be read, or what it rests on, is never posted, and never thrown from here.
           try {
             if (original && !answers.length && store.turnLost?.(original.id)) throw new Error('its words were lost')
@@ -135,7 +140,11 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           if (event.botId !== input.mousseBotId || !ours(event.activationId)) return
           settle()
         }
-        const timer = setTimeout(finish, deps.timeoutMs ?? ANSWER_WAIT_MS)
+        const timer = setTimeout(() => {
+          if (original && store.activation(original.id)?.endedAt) return finish()
+          stop()
+          reject(new TurnRunning())
+        }, deps.timeoutMs ?? ANSWER_WAIT_MS)
         engine.events.on('groupMessage', onMessage)
         engine.events.on('changed', onChanged)
         engine
@@ -157,10 +166,7 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
             else finish()
           })
           .catch((error: unknown) => {
-            engine.events.off('groupMessage', onMessage)
-            engine.events.off('changed', onChanged)
-            clearTimeout(timer)
-            clearTimeout(late)
+            stop()
             reject(error)
           })
       })

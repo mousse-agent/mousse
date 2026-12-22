@@ -8567,7 +8567,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const uncertain = previousRun?.status === 'uncertain'
     const effective = definition && grant ? this.effectiveManifest(row, definition.permissions, grant.manifest) : undefined
     // Never on without what it was asked: the Group's mention is taken again (`receiveBotMessage`).
-    if (row.wordsUnreadable?.input || previous?.wordsUnreadable) return 'none'
+    if (row.wordsUnreadable?.input || previous?.wordsUnreadable) {
+      // Ended, so that its Group does not wait for a turn that never goes on.
+      if (this.store.moveActivation(row.id, [row.status], 'failed', { endReason: GROUP_WORDS_LOST })) this.afterEnd(this.store.activation(row.id) ?? row)
+      return 'none'
+    }
     const groupThread = definition && isGroupTurnKey(row.idempotencyKey) ? this.ensureGroups(row.botId, definition.name, this.ensureHome(row.botId, definition.name)) : undefined
     const decided = this.store.db.transaction((): { kind: 'paused' | 'wall' | 'blocked' | 'none' | 'question' | 'approval' | 'gone' } | { kind: 'fail'; reason: string } | { kind: 'sent'; dispatch: BotDispatchRow } => {
       const current = this.store.activation(row.id)

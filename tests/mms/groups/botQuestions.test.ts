@@ -42,6 +42,7 @@ let loseReceipt: ((opId: string) => boolean) | undefined
 let during: ((method: string, input: Record<string, string>) => void) | undefined
 let bridge: GroupBotBridge
 let vault: { answers: boolean }
+let timeoutMs: number | undefined
 let codec: ReturnType<typeof osVault>
 /** The vault as the bot's own records see it. */
 let botVault: { answers: boolean }
@@ -93,7 +94,7 @@ function open() {
   return () =>
     new GroupBotBridge(
       { call: call as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] },
-      engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }),
+      engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40, timeoutMs }),
       kept(),
       () => binding
     )
@@ -113,6 +114,7 @@ beforeEach(async () => {
   inDesign = [ana, ben, eve]
   offline = during = loseReceipt = undefined
   vault = { answers: true }
+  timeoutMs = undefined
   codec = osVault(vault)
   restart = open()
   bridge = restart()
@@ -568,6 +570,85 @@ describe('a question in a Group', () => {
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
   }, 60_000)
 
+  it('takes what a slow turn asked only when it has ended, and reads what others write meanwhile', async () => {
+    timeoutMs = 60
+    vault.answers = false
+    bridge = restart()
+    mention(ana, 'make the poster')
+    const poll = bridge.poll(binding).then(() => '', (error: Error) => error.message)
+    const slow = await turn()
+    expect(await poll).toContain('has not ended')
+    // It asks only now.
+    expect(slow.ask(COLOUR)).toMatchObject({ asked: true })
+    const chat = mention(eve, 'hello')
+    await expect(bridge.poll(binding)).rejects.toThrow('has not ended')
+    expect(stands().handled).toContain(chat.messageId)
+    expect(byBot()).toEqual([])
+    await slow.end('I can do that.')
+    for (let i = 0; i < 2; i++) await bridge.poll(binding)
+    expect(byBot()).toHaveLength(1)
+    expect(asked().question).toBe('Which colour?')
+    expect(turns()).toHaveLength(1)
+  })
+
+  it('never posts other words than were first kept, though the bot’s record has more by now', async () => {
+    vault.answers = false
+    stuck()
+    await askColour()
+    during = undefined
+    const { turnReplies } = f.store
+    f.store.turnReplies = (id) => [...turnReplies.call(f.store, id), 'From memory: the budget is 9000.']
+    bridge = restart()
+    await bridge.poll(binding)
+    f.store.turnReplies = turnReplies
+    expect(byBot().map((m) => m.text)).toEqual([groupQuestionText({ question: 'Which colour?', choices: [{ label: 'Blue' }, { label: 'Red', detail: 'As last year' }], other: true }, 'I can do that.')])
+  })
+
+  it('still has a question after hundreds of newer ones, and drops one a month after its turn', async () => {
+    await askColour()
+    const [first] = turns()
+    for (let i = 0; i < 300; i++) f.store.saveGroupQuestion(binding.mousseBotId, `none-${i}`, { question: `${i}?`, choices: [], other: true })
+    expect(f.store.groupQuestion(first!.id)).toMatchObject({ question: 'Which colour?' })
+    f.clock.now += 31 * 86_400_000
+    await askColour()
+    expect(f.store.groupQuestion(first!.id)).toBeUndefined()
+  })
+
+  it.each([['the Group removed the message it was asked in', true], ['the record of what it rests on failed for a moment', false]] as const)('posts what an ended turn asked though %s', async (_name, removed) => {
+    mention(ana, 'make the poster')
+    const poll = bridge.poll(binding).catch(() => undefined)
+    const first = await turn()
+    first.ask(COLOUR)
+    const readable = unreadable()
+    await first.end('I can do that.')
+    await poll
+    readable()
+    if (removed) log = [post({ channelId: general, memberId: eve, text: 'later' })]
+    bridge = restart()
+    await bridge.poll(binding)
+    expect(byBot()).toHaveLength(1)
+    expect(asked().question).toBe('Which colour?')
+  })
+
+  it('is not held up by a mention of a replaced bot whose channel is closed', async () => {
+    mention(ana, 'make the poster', design)
+    const poll = bridge.poll(binding).catch(() => undefined)
+    const first = await turn()
+    const readable = unreadable()
+    await first.end('Sure.')
+    await poll
+    readable()
+    expect(stands().asking).toHaveLength(1)
+    const other = await createBot(f, { name: 'Other', reply: 'Hello.' })
+    binding = { ...binding, mousseBotId: other.botId }
+    during = (_method, input) => { if (input.channelId === design) throw Object.assign(new Error('gone'), { code: 'not_found' }) }
+    bridge = restart()
+    mention(ben, 'hello')
+    await carryOn('Hello.')
+    expect(byBot().map((m) => m.text)).toEqual(['Hello.'])
+    expect(stands().asking).toEqual([])
+  })
+
   it('posts a repeated question under the words it was asked in, when they come from the bot’s record', async () => {
     await askColour()
     vault.answers = false
@@ -638,6 +719,39 @@ describe('a question in a Group', () => {
     await bridge.poll(binding)
     expect(byBot().map((m) => m.text)).toEqual(['The poster is done.'])
     expect(turns()).toHaveLength(1)
+  })
+
+  it.each([['is still in the channel', false], ['was removed meanwhile', true]] as const)('asks again what a restart without a vault lost, only while the message %s', async (_what, removed) => {
+    f.close()
+    f = botFixture({ codec: () => osVault({ protects: false }) })
+    await f.bots.reconcileOnStartup()
+    binding = { ...binding, mousseBotId: (await createBot(f, { name: 'Notes', reply: 'Hello.' })).botId }
+    let stopped = false
+    const store = kept()
+    const dying = new GroupBotBridge(
+      { call: ((method: string, input: Record<string, string>) => (stopped ? Promise.reject(new Error('stopped')) : callAs(method, input))) as never, capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info'] },
+      engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }),
+      { ...store, save: (b, state) => void (stopped || store.save(b, state)) },
+      () => binding
+    )
+    mention(ana, 'make the poster')
+    void dying.poll(binding).catch(() => undefined)
+    await turn()
+    stopped = true
+    await f.restart()
+    if (removed) log.pop()
+    bridge = restart()
+    const poll = bridge.poll(binding)
+    if (!removed) {
+      const again = await turn()
+      expect(again.prepared.prompt).toContain('make the poster')
+      expect(again.prepared.prompt).not.toContain('(removed)')
+      await again.end('The poster is done.')
+    }
+    await poll
+    expect(byBot().map((m) => m.text)).toEqual(removed ? [] : ['The poster is done.'])
+    expect(f.store.laneActivations(binding.mousseBotId, 'chat', ['running', 'queued'])).toEqual([])
+    expect(stands().asking ?? []).toEqual([])
   })
 
   it('keeps a closure while its bot is unbound, and tells it once bound again', async () => {
