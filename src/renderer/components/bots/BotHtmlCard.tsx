@@ -22,26 +22,37 @@ import { subscribeAppletAppearance } from '../applets/appearance'
 /** What a card is made of. A name not here is left out, and its words stay. */
 const STILL: Config = {
   ALLOWED_TAGS: [
-    'style', 'div', 'span', 'p', 'br', 'wbr', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'header', 'footer', 'main', 'aside', 'figure', 'figcaption', 'blockquote', 'pre', 'center',
+    'style', 'div', 'span', 'p', 'br', 'wbr', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'header', 'footer', 'main', 'nav', 'aside', 'address', 'label', 'figure', 'figcaption', 'blockquote', 'pre', 'center',
     'code', 'kbd', 'samp', 'var', 'b', 'strong', 'i', 'em', 'u', 's', 'del', 'ins', 'mark', 'small', 'sub', 'sup', 'q', 'cite', 'abbr', 'time', 'bdi', 'bdo', 'ruby', 'rt', 'rp',
     'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'table', 'caption', 'colgroup', 'col', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'img', 'progress', 'meter',
     'svg', 'g', 'defs', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'title', 'desc', 'lineargradient', 'radialgradient', 'stop', 'clippath'
   ],
   FORBID_ATTR: ['href', 'xlink:href', 'srcset', 'background'],
-  // A picture this window holds (`blob:`), or one written into the source.
-  ALLOWED_URI_REGEXP: /^(?:blob:|data:image\/)/i,
+  // An address is a picture this window holds (`blob:`) or one written into the source. Every other attribute's value is
+  // held to this too, so what doesn't begin as an address does (`0 0 40 20`, `url(#fade)`) stays.
+  ALLOWED_URI_REGEXP: /^(?:blob:|data:image\/|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
   FORCE_BODY: true,
   RETURN_DOM_FRAGMENT: true
 }
 
-/** The frame's page before the card is put in it. Its first rule is its policy: nothing loads but pictures held here. */
+/**
+ * The frame's page before the card is put in it. Its first rule is its policy: nothing loads but pictures held here.
+ * Motion goes straight to its end: the card is still, and what fades in is there.
+ */
 const PAGE = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'"><style>
 html{overflow:hidden;background:transparent;font-family:var(--card-font);font-size:var(--card-font-size);line-height:1.5;color:var(--text-primary)}
-body{margin:0;display:flow-root;overflow-wrap:break-word}
-*,*::before,*::after{box-sizing:border-box}
+html,body{height:auto!important;min-height:0!important}
+body{margin:0;position:relative;display:flow-root;overflow-wrap:break-word}
+*,*::before,*::after{box-sizing:border-box;animation-duration:0s!important;animation-delay:0s!important;animation-iteration-count:1!important;transition:none!important}
 img,svg{max-width:100%}img{height:auto}
 table{border-collapse:collapse}th{text-align:start}
 </style></head><body></body></html>`
+
+/**
+ * How often a card is measured again at one width. What is in it changes its height as its pictures come in and as the
+ * theme changes. One whose styles follow their frame's height would change it on every turn, and the chat with it.
+ */
+const PICTURE_TURNS = 64
 
 export function BotHtmlCard({ card, botId, messageId }: { card: HtmlCard; botId?: string; messageId?: string }) {
   const [section, setSection] = useState<HTMLElement | null>(null)
@@ -81,15 +92,25 @@ export function BotHtmlCard({ card, botId, messageId }: { card: HtmlCard; botId?
     if (!page || !view) return
     const source = cardWithPictures(card.html, (src) => urls.get(webPictureKey({ kind: 'bot', id: botId ?? '' }, messageId ?? '', src)))
     page.body.replaceChildren(DOMPurify.sanitize(source, STILL) as unknown as DocumentFragment)
-    // As tall as what is in it, and as wide when that is wider than the chat, which then scrolls sideways around it.
+    // As tall as what is in it (its margins, and what is placed out of the flow), and as wide when that is wider than the
+    // chat, which then scrolls sideways around it.
     const fit = () => {
+      const left = scroller.current?.scrollLeft ?? 0
       view.style.width = '100%'
       const wide = page.documentElement.scrollWidth
       if (wide > view.clientWidth) view.style.width = `${wide}px`
-      view.style.height = `${Math.ceil(page.body.getBoundingClientRect().height)}px`
+      view.style.height = `${Math.ceil(Math.max(page.documentElement.getBoundingClientRect().height, page.body.getBoundingClientRect().top + page.body.scrollHeight))}px`
+      if (left) scroller.current!.scrollLeft = left
     }
     fit()
-    const watch = new ResizeObserver(fit)
+    if (typeof ResizeObserver === 'undefined') return
+    let width = -1
+    let turns = 0
+    const watch = new ResizeObserver(() => {
+      const now = scroller.current?.clientWidth ?? 0
+      if (now !== width) [width, turns] = [now, PICTURE_TURNS]
+      if (turns-- > 0) fit()
+    })
     watch.observe(page.body)
     if (scroller.current) watch.observe(scroller.current)
     return () => watch.disconnect()

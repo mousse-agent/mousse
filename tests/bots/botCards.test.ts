@@ -4,7 +4,7 @@
  * kept in `cards_json`, and read as plain text wherever cards aren't drawn.
  *
  * What each case covers:
- * - kinds and limits: facts, checklist, progress, gallery; an unknown type or field; values out of their limits
+ * - kinds and limits: facts, checklist, progress, gallery, html; an unknown type or field; values out of their limits
  * - gallery pictures: in the files folder, outside it, through a link out of it, not a picture, a web address
  * - where a card goes: a chat reply, work's report, a message of cards alone, a question's bubble; at most 3 per message
  * - where it is offered: chat and work turns; never a consult (subagents: botWorkSubagents.test.ts)
@@ -22,7 +22,7 @@ import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { resetReplyCards } from '../../src/mms/bots/chat/replyCards'
 import { CARD_SHOWN_TEXT } from '../../src/shared/bots/personal/cards'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
-import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
+import { fittedBotPage, remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -122,6 +122,39 @@ it('a gallery shows pictures on the web by their https: address, beside its file
   const turn = await chatTurn('More.', 'm2')
   for (const other of ['http://pictures.example/a.png', 'ftp://pictures.example/a.png', 'https://me:pw@pictures.example/a.png'])
     expect(await tool('show_card', turn.prepared, turn.payload.threadId, { card: { type: 'gallery', files: [{ path: other }] } }), other).toMatchObject({ isError: true })
+})
+
+describe('a layout in HTML', () => {
+  const WEEKEND = '<style>.day{padding:8px}</style><h2>Saturday</h2><div class="day"><img src="https://pictures.example/rome.jpg" alt="The Forum"><p>Colosseum &amp; Forum,<br>then <b>Monti</b></p></div><table><tr><th>Dinner</th><td>20:00</td></tr></table>'
+
+  it('keeps it as written, and its words are the message\'s plain text', async () => {
+    const card = { type: 'html', title: 'Rome', html: WEEKEND }
+    const reply = await shown([card])
+    expect(reply.cards).toEqual([card])
+    expect(reply.text).toBe('Here it is.\n\nRome\nSaturday\nThe Forum\nColosseum & Forum,\nthen Monti\nDinner 20:00')
+    expect(reply.text.slice(0, reply.plainFrom)).toBe('Here it is.')
+    expect(remoteBotMessage(reply, botId).cards).toEqual([card])
+    // One with no words is still named.
+    expect((await shown([{ type: 'html', html: '<svg viewBox="0 0 1 1"><circle r="1"/></svg>' }], 'Drawn.', 'm2')).text).toBe('Drawn.\n\nA drawing')
+  })
+
+  it('says what is wrong with one it can\'t draw', async () => {
+    const turn = await chatTurn('Show me.', 'h')
+    const refused = async (card: Record<string, unknown>) => (await tool('show_card', turn.prepared, turn.payload.threadId, { card: { type: 'html', ...card } }))
+    expect(await refused({ html: ' ' })).toMatchObject({ isError: true, text: expect.stringMatching(/has its html/) })
+    expect(await refused({ html: '<p>x</p>', css: 'p{}' })).toMatchObject({ isError: true, text: expect.stringMatching(/no "css"/) })
+    expect(await refused({ html: '<style>.a{height:50vh}</style><p class="a">x</p>' })).toMatchObject({ isError: true, text: expect.stringMatching(/"50vh" in a <style> element/) })
+    await finish(f, turn.payload, 'completed', { text: 'Nothing to show.' })
+    expect(chatOf(f, botId).at(-1)!.cards).toBeUndefined()
+  })
+
+  it('another device gets its words when several wait on the owner and the cards don\'t fit one answer', async () => {
+    const reply = await shown([{ type: 'html', html: `<p>Pick one</p><svg>${'<circle r="1"/>'.repeat(1_300)}</svg>` }])
+    const page = (count: number) => fittedBotPage({ messages: [], hasMore: false, open: Array.from({ length: count }, (_, index) => ({ ...reply, id: `q${index}` })) } as never, botId, undefined)
+    expect(page(1).open![0]!.cards).toEqual(reply.cards)
+    const three = page(3)
+    expect(three.open!.map((message) => [message.cards, message.text])).toEqual(Array(3).fill([undefined, 'Here it is.\n\nPick one']))
+  })
 })
 
 describe('forgetting a message with a card', () => {

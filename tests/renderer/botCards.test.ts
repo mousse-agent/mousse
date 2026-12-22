@@ -2,7 +2,8 @@
 /**
  * Cards on a bot's message (#1123), in the chat the owner uses: facts drawn as the same key-value card a reply's list of
  * bold keys is, a checklist, progress and a gallery of pictures (once, in the card, with the chat's preview), each from
- * the app's own components with the bot's words as text; and a message from a service with no cards shows its text.
+ * the app's own components with the bot's words as text; a layout of the bot's own HTML in its own frame (what is let
+ * into it: bot-html-card-electron.test.ts); and a message from a service with no cards shows its text.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -12,6 +13,8 @@ import type { BotChatCard, BotChatMessage } from '../../src/shared/bots/personal
 import { plainCards } from '../../src/shared/bots/personal/cards'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
 
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -92,6 +95,17 @@ describe('cards in the bot chat', () => {
     // The words stop where the plain copy starts: the card is not said twice.
     expect(bubbleOf('c2').textContent).toContain('Here it is.')
     expect(bubbleOf('c2').textContent).not.toContain('Suction: ')
+  })
+
+  it("draws a bot's own layout under the words, which don't say it again", async () => {
+    await open([carded(2, 'Here it is.', [{ type: 'html', title: 'Rome', html: '<h2>Saturday</h2><p>Colosseum <a href="https://example.com">tickets</a></p>' }])])
+    const card = bubbleOf('c2').querySelector('.bot-html')!
+    expect(card.getAttribute('aria-label')).toBe('Rome')
+    const drawn = card.querySelector('iframe')!.contentDocument!.body
+    expect(drawn.querySelector('h2')?.textContent).toBe('Saturday')
+    expect(drawn.querySelector('p')?.innerHTML).toBe('Colosseum tickets')
+    expect(bubbleOf('c2').textContent).toMatch(/^Here it is\.Rome(?!Rome)/)
+    expect(bubbleOf('c2').textContent).not.toContain('Saturday')
   })
 
   it('a message from a service with no cards shows all its text', async () => {
