@@ -55,7 +55,6 @@ import {
   normalizeAppError,
   serializeAppError
 } from '../../../shared/errors'
-import type { ProtocolConnectionEventType } from '../../protocol/types'
 import { GIT_OPERATIONS_CAPABILITY } from '../../protocol/types'
 import { DomainRpcError, type DomainConnectionContext } from '../../protocol/domainRegistry'
 import { dispatchMethod, type HandlerContext } from '../../protocol/handlers'
@@ -128,17 +127,6 @@ export interface OwnerRoutesOptions {
   audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has'>
   /** Keeps a call owned by the profile, so it drains when the profile closes. */
   track<T>(work: Promise<T>): Promise<T>
-  /**
-   * Delivers a connection event (a Git action's progress) to the window of the calling computer that
-   * started it. Absent until the caller's private channel exists; then a routed Git action runs
-   * without progress, and the call's own reply still carries the outcome.
-   */
-  connectionEvent?: (
-    caller: { node: NodeId },
-    type: ProtocolConnectionEventType,
-    data: unknown,
-    signal?: AbortSignal
-  ) => Promise<void>
   clock?: Pick<Clock, 'now'>
   /** Where a read too large for one reply waits to be fetched in pages. */
   pages?: ReplyPages
@@ -1455,7 +1443,7 @@ export class OwnerRoutes {
    * the capability a `/workflow` command needs, and carries the computer's limit for turns and rules.
    */
   private handlerContext(context: RpcContext, slot?: TerminalClaim): HandlerContext {
-    const { services, policy, connectionEvent } = this.options
+    const { services, policy } = this.options
     const node = context.caller.node
     const connection: DomainConnectionContext = {
       // One id per computer: the Git action it starts can be cancelled by it, and by no other.
@@ -1473,15 +1461,10 @@ export class OwnerRoutes {
         // A terminal is the device's from the moment its shell exists, so a block that lands while it starts catches it.
         ...(slot ? { onTerminalCreated: (ptyId: string) => slot.created(ptyId) } : {})
       },
-      ...(connectionEvent
-        ? {
-            emitConnectionEvent: (
-              type: ProtocolConnectionEventType,
-              data: unknown,
-              signal?: AbortSignal
-            ) => connectionEvent({ node }, type, data, signal)
-          }
-        : {})
+      // What a Git action says while it runs goes back on the call that started it, to that computer alone.
+      emitConnectionEvent: async (type, data) => {
+        if (type === 'git.operation') await context.progress(data)
+      }
     }
     return {
       mms: services,

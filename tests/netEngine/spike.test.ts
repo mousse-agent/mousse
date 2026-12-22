@@ -2,18 +2,17 @@
  * S0: Bridge between two computers over an engine session, with v1 networking off on both. Two real profiles in
  * one process, linked by an in-memory engine link (`fakeLink`); everything above the link is production code: the
  * caller's window calls go through `ThreadRouter` → `RoutedClient` → the peer directory's client, and the owner
- * serves them through its real `rt.rpc`, `OwnerRoutes`, `ThreadStreamAdapter` and the Hub.
+ * serves them through its real `rt.rpc`, `OwnerRoutes` and live views.
  *
  * What it covers, as rows (design §8, "S0 covers"):
  * - a profile with no `net.db` turns the engine on: `net.status` stays off and no transport starts;
  * - the pairing is listed by `bridge.nodes`, and `bridge.policy` sets its terminal access;
  * - one routed call;
- * - a thread and a terminal (`net.info`, `routed.stream.open`), each attached through the Hub;
- * - live records, Hub replay from disk and a snapshot install after the link comes back;
+ * - a thread and a terminal, each as a live view; only what was missed after the link comes back;
  * - a paged reply read whole on the bulk lane, a durable artifact reply and a staged write, each by its own path;
  * - the clock moved 8 and 40 days, with a terminal held open through each renewal;
  * - a second reader is refused, on the owner and by the caller's binding;
- * - lists and Git progress attached through the Hub;
+ * - lists as a live view, and Git progress on the call that made it;
  * - a v1 profile that joined another computer's network: refused with v1 off, working with v1 on;
  * - the node-id, reader and stream fields that cross the link, pinned, with no private key and no reader id.
  */
@@ -29,6 +28,7 @@ import { NEEDS_BRIDGE_MESSAGE, NON_KEEPER_MESSAGE } from '../../src/mms/netEngin
 import { Channel } from '../../src/mms/netEngine/session/transport'
 import type { DomainConnectionContext } from '../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
+import { GIT_OPERATIONS_CAPABILITY } from '../../src/mms/protocol/types'
 import { routedNetMethod } from '../../src/shared/bridge/routed'
 import { newId, type NodeId, type RpcId, type StoredRecord, type StreamDescriptor } from '../../src/shared/net'
 import { NetError } from '../../src/shared/net/errors'
@@ -88,6 +88,8 @@ describe('Bridge over an engine session, v1 off', () => {
   let shells: Spawned[]
   let listedId: string
   let ownerHome: string
+  /** The private stream of a large answer to the caller. */
+  let answerStream: StreamDescriptor['id']
 
   async function connect(): Promise<void> {
     link = fakeLink({ ownerOnCaller, callerOnOwner, grant, endpoint: 'caller.test:7000', crossed })
@@ -272,54 +274,42 @@ describe('Bridge over an engine session, v1 off', () => {
 
   describe('a thread', () => {
     let threadId: string
-    it('opens through net.info and routed.stream.open, and its live records reach the window', async () => {
+    it('opens as a live view, and what is said there reaches the window', async () => {
       const from = crossed.length
       threadId = owner.threads.createThread('Live').id
       await dispatch('threads.focus', { threadId: q(threadId) })
       await dispatch('thread.snapshot', { threadId: q(threadId) })
-      expect(kinds(from)).toContain('caller mousse.rpc call routed.stream.open')
+      expect(kinds(from)).toContain('caller mousse.sub view')
       // Asked once per client, by the first routed call.
       expect(kinds()).toContain('caller mousse.rpc call net.info')
       say(threadId, message('m1', 'first line'))
       await eventually(async () => expect(await snapshotIds(threadId)).toContain('m1'))
-      expect(kinds(from)).toContain('owner mousse.sub records')
+      const batches = crossed.slice(from).filter((m) => m.from === 'owner' && m.header.t === 'batch')
+      // The whole thread once, then its changes.
+      expect(batches.filter((m) => m.header.full)).toHaveLength(1)
+      expect(batches.length).toBeGreaterThan(1)
+      // Nothing of it is written on either computer.
+      for (const mms of [owner, caller]) expect(JSON.stringify(mms.bridge.threads.store.listStreams())).not.toContain(threadId)
     })
 
-    it('is bound to its pairing: a second pairing cannot read the stream', () => {
-      const stream = owner.bridge.threads.privateHead(callerOnOwner, threadId)!.stream
-      expect(() => caller.netEngine.bind(stream, secondOnCaller)).toThrow(
-        expect.objectContaining({ code: 'conflict', details: { reason: 'stream_bound_elsewhere' } })
-      )
-    })
-
-    it('replays from disk through the engine branch of the Hub', async () => {
-      const seen: unknown[] = []
-      const found = await caller.bridge.hub.replay(
-        { nodeId: ownerOnCaller, entityId: threadId },
-        { open: () => Promise.reject(new Error('not opened')) },
-        (update) => seen.push(update)
-      )
-      expect(found).toBe(true)
-      expect(JSON.stringify(seen)).toContain('first line')
-    })
-
-    it('installs a snapshot when the link comes back after the owner truncated the stream', async () => {
+    it('brings only what it missed when the link comes back', async () => {
       link.cut()
       await eventually(() => expect(caller.peers.online(ownerOnCaller)).toBe(false))
-      // While the caller is away the owner stores one record, then one larger than a record: for that it stores a
-      // fresh snapshot and drops the records before it, the one the caller missed included.
-      expect(owner.bridge.threads.privateHead(callerOnOwner, threadId)).toBeDefined()
       say(threadId, message('m2', 'second line'))
       say(threadId, message('m3', 'z'.repeat(60 * 1024)))
       const from = crossed.length
       await connect()
       await eventually(async () => expect(await snapshotIds(threadId)).toEqual(expect.arrayContaining(['m1', 'm2', 'm3'])), 30_000)
-      expect(kinds(from)).toEqual(expect.arrayContaining(['owner mousse.sub snapshotRequired', 'owner mousse.sub snapshot']))
+      const back = crossed.slice(from).find((m) => m.from === 'caller' && m.header.t === 'view' && m.header.kind === 'thread')
+      expect(back?.header.after).toBeDefined()
+      const text = crossed.slice(from).flatMap((m) => m.parts.map((part) => Buffer.from(part).toString())).join('')
+      expect(text).toContain('second line')
+      expect(text).not.toContain('first line')
     }, 60_000)
   })
 
   describe('lists and Git progress', () => {
-    it('attaches the owner’s lists through the Hub', async () => {
+    it('follows the owner’s lists', async () => {
       await eventually(() =>
         expect(caller.bridge.lists.state()).toEqual(
           expect.arrayContaining([expect.objectContaining({ node: ownerOnCaller, live: true })])
@@ -330,17 +320,21 @@ describe('Bridge over an engine session, v1 off', () => {
       , 20_000)
     }, 30_000)
 
-    it('attaches the Git progress stream through the Hub and hears progress on it', async () => {
-      const router = caller.bridge.router
-      const heard = vi.spyOn(router as unknown as { gitProgress(data: unknown): void }, 'gitProgress')
-      try {
-        await router.attached.channel(ownerOnCaller)
-        expect(owner.bridge.threads.pushChannel(callerOnOwner, 'git.operation', { operationId: 'op-1', phase: 'running' })).toBe(true)
-        await eventually(() => expect(heard).toHaveBeenCalledWith(expect.objectContaining({ operationId: 'op-1' })))
-      } finally {
-        heard.mockRestore()
+    it('brings the progress of a Git action on its own call, to the window that started it alone', async () => {
+      const thread = folderThread('Commit there')
+      writeFileSync(join(owner.projects.getProject(thread.projectId!)!.path, 'b.txt'), 'two\n')
+      const heard: unknown[] = []
+      const starter = {
+        ...window('starter'),
+        capabilities: new Set([GIT_OPERATIONS_CAPABILITY]),
+        emitConnectionEvent: async (type: string, data: unknown) => void heard.push({ type, data })
       }
-    })
+      const from = crossed.length
+      await dispatch('git.commit', { threadId: q(thread.id), operationId: 'op-1', message: 'second', selection: { mode: 'all' } }, starter as never)
+      expect(heard).toMatchObject(['started', 'done'].map((phase) => ({ type: 'git.operation', data: { event: { operationId: 'op-1', phase } } })))
+      expect(kinds(from)).toContain('owner mousse.rpc progress')
+      expect(events.filter((event) => event.type === 'git.operation')).toEqual([])
+    }, 30_000)
   })
 
   describe('large data, each path on its own', () => {
@@ -460,27 +454,21 @@ describe('Bridge over an engine session, v1 off', () => {
       expect(steps.some((line) => line.startsWith('caller mousse.blob'))).toBe(true)
       // Stored under the pairing and bound to it, as the Hub's streams are.
       const descriptor = (reply!.header.result as { descriptor: StreamDescriptor }).descriptor
+      answerStream = descriptor.id
       expect(caller.bridge.threads.store.getStream(descriptor.id)?.authority).toBe(ownerOnCaller)
     }, 60_000)
   })
 
   it('refuses a second paired reader a private stream it is not the reader of', async () => {
-    const threadId = owner.threads.createThread('Private').id
-    await dispatch('threads.focus', { threadId: q(threadId) })
-    await dispatch('thread.snapshot', { threadId: q(threadId) })
-    const stream = owner.bridge.threads.privateHead(callerOnOwner, threadId)!.stream
     const other = await secondCaller('other')
     const channel = new Channel(other.outbound.open('mousse.sub'))
     const answer = new Promise<Record<string, unknown>>((resolve) => channel.onMessage((m) => resolve(m.header)))
-    channel.send({ t: 'subscribe', stream, after: { epoch: 0, seq: 0 } })
+    channel.send({ t: 'subscribe', stream: answerStream, after: { epoch: 0, seq: 0 } })
     expect(await answer).toMatchObject({ t: 'end', error: { code: 'policy_denied' } })
     other.cut()
   })
 
   it('answers a second caller’s upload forbidden though its chunks were sent before the refusal', async () => {
-    const threadId = owner.threads.createThread('Not yours').id
-    await dispatch('thread.snapshot', { threadId: q(threadId) })
-    const stream = owner.bridge.threads.privateHead(callerOnOwner, threadId)!.stream
     const other = await secondCaller('uploader')
     // A put sends its chunks and commit without waiting, so they reach the owner after it refused the first message.
     const channel = new Channel(other.outbound.open('mousse.put'))
@@ -490,7 +478,7 @@ describe('Bridge over an engine session, v1 off', () => {
     })
     const bytes = new TextEncoder().encode('written by another caller')
     const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}`
-    channel.send({ t: 'blob.put', stream, blob, bytes: bytes.byteLength, sealed: false })
+    channel.send({ t: 'blob.put', stream: answerStream, blob, bytes: bytes.byteLength, sealed: false })
     channel.send({ t: 'bytes' }, [bytes])
     channel.send({ t: 'commit' })
     expect(await answer).toMatchObject({ t: 'error', error: { code: 'forbidden' } })

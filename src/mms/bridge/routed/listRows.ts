@@ -2,7 +2,7 @@ import { checkoutGroupId, checkoutIconPath, repositoryNames } from '../../../sha
 import { readProjectThreadDefaults } from '../../../shared/projectThreadDefaults'
 import { normalizePermissionMode } from '../../../shared/permissionMode'
 import type { Project, Thread, ThreadActivityState } from '../../../shared/types'
-import type { ListsStatus } from '../remote/MmsListsSource'
+import type { ListsStatus } from '../../../shared/bridge/liveLists'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { ThreadGoal, ThreadGoalState } from '../../../shared/threadGoal'
 import { projectOriginOf } from '../../../shared/projectGroups'
@@ -330,9 +330,9 @@ function sameJson(a: unknown, b: unknown): boolean {
   return indexB >= keysB.length
 }
 
-// ---------------------------------------------------------------------------------------- the cache
+// ---------------------------------------------------------------------------------------- the copy on disk
 
-interface CacheThread {
+interface CopyThread {
   id: string
   archivedAt?: string
   updatedAt?: string
@@ -344,13 +344,13 @@ interface CacheThread {
  * ago go first, then the ones updated longest ago; a thread takes the subagents under it with it. The
  * threads that are kept are not changed.
  */
-export function fitSnapshot<T extends { threads: CacheThread[]; status?: Record<string, unknown> }>(
-  snapshot: T,
+export function fitLists<T extends { threads: CopyThread[] }>(
+  lists: T,
   maxBytes: number
 ): T {
   const size = (value: unknown): number => Buffer.byteLength(JSON.stringify(value))
-  if (size(snapshot) <= maxBytes) return snapshot
-  const roots = snapshot.threads
+  if (size(lists) <= maxBytes) return lists
+  const roots = lists.threads
     .filter((thread) => !thread.lineage)
     .sort(
       (a, b) =>
@@ -363,7 +363,7 @@ export function fitSnapshot<T extends { threads: CacheThread[]; status?: Record<
     const gone = new Set(roots.slice(0, dropped).map((thread) => thread.id))
     for (let grew = true; grew;) {
       grew = false
-      for (const thread of snapshot.threads) {
+      for (const thread of lists.threads) {
         const parent = thread.lineage?.parentThreadId
         if (parent && gone.has(parent) && !gone.has(thread.id)) {
           gone.add(thread.id)
@@ -371,17 +371,7 @@ export function fitSnapshot<T extends { threads: CacheThread[]; status?: Record<
         }
       }
     }
-    const fitted = {
-      ...snapshot,
-      threads: snapshot.threads.filter((thread) => !gone.has(thread.id)),
-      ...(snapshot.status
-        ? {
-            status: Object.fromEntries(
-              Object.entries(snapshot.status).filter(([id]) => !gone.has(id))
-            )
-          }
-        : {})
-    }
+    const fitted = { ...lists, threads: lists.threads.filter((thread) => !gone.has(thread.id)) }
     if (size(fitted) <= maxBytes || dropped >= roots.length) return fitted
   }
 }

@@ -50,6 +50,7 @@ describe('a secret card answered from another computer', () => {
       const id = t.qualified(thread.id)
       // The window has the thread in view: the card's changes reach it live.
       await t.dispatch('threads.focus', { threadId: id })
+      await vi.waitFor(() => expect(t.router.attached.state()).toMatchObject([{ threadId: thread.id, attached: true }]))
       const from = t.events.length
       const waiting = t.owner.secretRequests.request(thread.id, { label: 'GitHub token', reason: 'push', name: 'GH_TOKEN' })
 

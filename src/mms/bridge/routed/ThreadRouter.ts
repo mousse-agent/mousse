@@ -44,7 +44,7 @@ import {
   type ComputerRef
 } from './computerErrors'
 import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
-import { AttachedThreads } from './attachedThreads'
+import { AttachedThreads, type AttachedThreadsOptions } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
 import { RemoteThreadBrowsers } from './remoteThreadBrowser'
 import type { RemoteBotBrowserControl, RemoteBotBrowserControlAction, RemoteBotBrowserViewResult } from '../../../shared/bots/personal/remoteBrowser'
@@ -67,7 +67,7 @@ const RESULT_WITH_THREADS = new Set([
   'pullRequests.watch'
 ])
 const RESULT_WITH_PROJECTS = new Set(['projects.open', 'projects.remove', 'projects.rename', 'projects.pin', 'projects.setIcon', 'projects.setSettings', 'projects.setPath', 'sourceControl.clone'])
-/** Git actions that report progress; it travels on the channel stream to the window that started the action. */
+/** Git actions that report progress: it comes back on the call itself, to the window that started the action. */
 const GIT_PROGRESS = new Set([
   'git.checkout',
   'git.commit',
@@ -118,6 +118,8 @@ export interface ThreadRouterOptions {
   /** Whether threads route to other computers (`bridgeOn`). */
   enabled(): boolean
   hub: BridgeHub
+  /** Copies of the threads read here, for when their computer is offline. */
+  copies: AttachedThreadsOptions['copies']
   /** Ends every wait when the profile closes. */
   signal: AbortSignal
   /** Reads a durable result sent as an artifact (`RoutedClientDeps.resolveArtifact`). */
@@ -145,8 +147,8 @@ export class ThreadRouter implements ThreadRouterPort {
   readonly attached: AttachedThreads
   /** The terminals this computer opened on other computers: their output and their numbered input. */
   readonly terminals: AttachedTerminals
-  /** Git actions in progress on another computer, with the window that started each. */
-  private readonly git = new Map<string, { connection: string; emit: NonNullable<HandlerContext['connection']>['emitConnectionEvent']; until?: number }>()
+  /** Git actions in progress on another computer, by operation, with the connection of the window that started each. */
+  private readonly git = new Map<string, string>()
 
   constructor(private readonly options: ThreadRouterOptions) {
     const { services, net } = options
@@ -162,16 +164,13 @@ export class ThreadRouter implements ThreadRouterPort {
       })
     this.attached = new AttachedThreads({
       services,
-      hub: options.hub,
       client: this.client,
+      copies: options.copies,
       self: () => net.runtime().identity.self()?.node,
       idleMs: options.idleMs,
       maxPerComputer: options.maxPerComputer,
       maxTotal: options.maxTotal,
-      onGit: (node, data) => this.gitProgress(data),
-      onMetadata: (node, thread) => this.lists?.applyMetadata(node, thread),
       listed: (qualified) => this.lists?.row(qualified) as Record<string, unknown> | undefined,
-      reachable: (node) => this.client.reachable(node),
       computer: (node) => this.computer(node)
     })
     this.terminals = new AttachedTerminals({ services, hub: options.hub, client: this.client })
@@ -204,10 +203,10 @@ export class ThreadRouter implements ThreadRouterPort {
   }
 
   /** The merged lists of the other computers, told what a person does here (opens, sends). */
-  setLists(lists: Pick<MergedLists, 'noteOpened' | 'noteSent' | 'applyMetadata' | 'row'> | undefined): void {
+  setLists(lists: Pick<MergedLists, 'noteOpened' | 'noteSent' | 'row'> | undefined): void {
     this.lists = lists
   }
-  private lists?: Pick<MergedLists, 'noteOpened' | 'noteSent' | 'applyMetadata' | 'row'>
+  private lists?: Pick<MergedLists, 'noteOpened' | 'noteSent' | 'row'>
 
   /**
    * The other computers of the user whose threads are listed (see `PeerDirectory.computers`). `undefined` when
@@ -313,9 +312,7 @@ export class ThreadRouter implements ThreadRouterPort {
 
     if (method === 'thread.snapshot') {
       const threadId = owner.threadId as string
-      const qualified = qualifyId(node, threadId)
-      // The connection's id is the lease its `threads.focus` holds: a read right after a failed hold takes its failure.
-      return { result: await this.attached.snapshot(node, threadId, qualified, ctx.connection.id) }
+      return { result: await this.attached.snapshot(node, threadId) }
     }
     if (method === 'git.cancelOperation') return { result: this.cancelGit(ctx, owner, node, method) }
     // Input and resizes are numbered and go one at a time, in the window's order (see `AttachedTerminals.input`).
@@ -331,19 +328,18 @@ export class ThreadRouter implements ThreadRouterPort {
         )
       }
 
-    const progress = GIT_PROGRESS.has(method) ? this.followGit(ctx, owner) : undefined
-    if (progress) await this.attached.channel(node).catch(() => undefined)
+    const progress = GIT_PROGRESS.has(method) ? this.followGit(ctx.connection, owner) : undefined
     // A terminal's tab may close while this call is out: its reply then does not start reading the terminal again.
     const fence = method.startsWith('pty.') && typeof owner.ptyId === 'string' ? this.terminals.fence(node, owner.ptyId) : undefined
     let raw: unknown
     try {
       raw = await this.client.call(node, method, owner, {
         idem: this.idemOf(method, params),
+        ...(progress ? { onProgress: progress.heard } : {}),
         // The window that asked going away (or switching profile) ends the call.
         ...(ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
       })
     } catch (error) {
-      progress?.end()
       // A terminal that is not there any more has nothing left to read.
       if ((method === 'pty.kill' || method === 'pty.bot.kill') && error instanceof DomainRpcError && error.code === 'pty_not_found')
         this.terminals.forget(node, owner.ptyId as string)
@@ -355,9 +351,8 @@ export class ThreadRouter implements ThreadRouterPort {
       }
       throw error
     } finally {
-      progress?.release()
+      progress?.over()
     }
-    progress?.end()
     if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw, fence)
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
@@ -520,37 +515,18 @@ export class ThreadRouter implements ThreadRouterPort {
 
   // ------------------------------------------------------------------ Git progress
 
-  /** Remembers the window that starts a Git action on another computer, so its progress goes there alone. */
+  /** A Git action a window starts on another computer: its progress goes to that window alone, which alone can stop it. */
   private followGit(
-    ctx: HandlerContext,
+    connection: NonNullable<HandlerContext['connection']>,
     owner: Record<string, unknown>
-  ): { end(): void; release(): void } | undefined {
-    const operationId = typeof owner.operationId === 'string' ? owner.operationId : undefined
-    const emit = ctx.connection?.emitConnectionEvent
-    if (!operationId || !emit || !ctx.connection) return undefined
-    this.git.set(operationId, { connection: ctx.connection.id, emit })
+  ): { heard(data: unknown): void; over(): void } | undefined {
+    const { operationId } = owner
+    if (typeof operationId !== 'string' || !connection.emitConnectionEvent) return undefined
+    this.git.set(operationId, connection.id)
     return {
-      // Progress that is still on its way when the call returns is delivered for a few seconds.
-      end: () => {
-        const entry = this.git.get(operationId)
-        if (entry) entry.until = Date.now() + 5_000
-      },
-      release: () => {
-        const timer = setTimeout(() => {
-          const entry = this.git.get(operationId)
-          if (entry?.until !== undefined && entry.until <= Date.now()) this.git.delete(operationId)
-        }, 5_500)
-        timer.unref?.()
-      }
+      heard: (data) => void connection.emitConnectionEvent?.('git.operation', data).catch(() => undefined),
+      over: () => void this.git.delete(operationId)
     }
-  }
-
-  private gitProgress(data: unknown): void {
-    const operationId = (data as { event?: { operationId?: unknown } } | null)?.event?.operationId
-    if (typeof operationId !== 'string') return
-    const entry = this.git.get(operationId)
-    if (!entry) return
-    void entry.emit?.('git.operation', data).catch(() => undefined)
   }
 
   /** Only the window that started a Git action can stop it; any other is told it is not running. */
@@ -561,12 +537,9 @@ export class ThreadRouter implements ThreadRouterPort {
     method: string
   ): unknown {
     const operationId = typeof owner.operationId === 'string' ? owner.operationId : undefined
-    const entry = operationId ? this.git.get(operationId) : undefined
-    if (!operationId || !entry || entry.connection !== ctx.connection?.id) return { cancelled: false }
-    // The owner stops the action its channel started; the call carries no other identity.
+    if (!operationId || !ctx.connection || this.git.get(operationId) !== ctx.connection.id) return { cancelled: false }
     return this.client
-      .call(node, method, owner, ctx.connection?.lifetime ? { signal: ctx.connection.lifetime } : {})
-      .then((result) => result)
+      .call(node, method, owner, ctx.connection.lifetime ? { signal: ctx.connection.lifetime } : {})
       .catch((error: unknown) => {
         throw translateNetError(error, this.computer(node), method) ?? error
       })
@@ -616,7 +589,7 @@ export class ThreadRouter implements ThreadRouterPort {
     if (cutOff) throw computerNeedsUpdate(this.computer(ref.node as NodeId), cutOff)
     // A thread opened here notifies for the next seven days.
     this.lists?.noteOpened(threadId)
-    await this.attached.focus(lease, ref.node as NodeId, ref.id)
+    this.attached.focus(lease, ref.node as NodeId, ref.id)
     return { routed: true, focused: true }
   }
 
@@ -627,12 +600,11 @@ export class ThreadRouter implements ThreadRouterPort {
 
   connectionClosed(id: string): void {
     this.attached.dropLeases(id)
-    for (const [operation, entry] of this.git) if (entry.connection === id) this.git.delete(operation)
+    for (const [operation, connection] of this.git) if (connection === id) this.git.delete(operation)
   }
 
-  /** A session with `node` opened: what windows have in view there is attached again. */
+  /** A session with `node` opened: the terminals windows have in view there are attached again. */
   nodeOnline(node: NodeId): void {
-    void this.attached.nodeOnline(node)
     this.terminals.nodeOnline(node)
   }
 

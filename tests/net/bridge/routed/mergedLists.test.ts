@@ -1,9 +1,9 @@
 /**
- * The merged lists of the user's other computers, with a fake hub and client so each snapshot and each
- * change is under the test's control: where rows sit, which changes notify, what is kept while a computer
- * is offline, how a search names a computer it could not ask.
+ * The merged lists of the user's other computers, with views the test answers by hand: where rows sit, which changes
+ * notify, what is kept while a computer is offline, how a search names a computer it could not ask.
  */
 import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,24 +14,17 @@ import { RunStore } from '../../../../src/mms/run/RunStore'
 import { launchRecordBot, RemoteLaunchRecords } from '../../../../src/mms/run/delegation/remoteLaunches'
 import { MmsEventBus } from '../../../../src/mms/events'
 import { NetDatabase } from '../../../../src/mms/net/store/database'
-import {
-  canonicalJson,
-  MAX_DISPLAY_JSON_NODES,
-  parseBoundedJsonDocument
-} from '../../../../src/mms/net/sync/codec'
-import {
-  SqliteRemoteLists,
-  REMOTE_LISTS_CACHE_MAX_BYTES
-} from '../../../../src/mms/net/store/remoteLists'
+import { SqliteRemoteLists } from '../../../../src/mms/net/store/remoteLists'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { listedThreadsFor, projectEventFor } from '../../../../src/mms/protocol/threadVisibility'
 import { newId, type NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import type { Project, Thread } from '../../../../src/shared/types'
 import { newGoal } from '../../../../src/shared/threadGoal'
-import { MmsListsSource } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import { ListsSource } from '../../../../src/mms/bridge/live/lists'
 import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAccess'
 import { threadInFilter } from '../../../../src/renderer/lib/threadFilter'
+import { scriptedViews } from '../live/scriptedViews'
 
 const cleanups: Array<() => void> = []
 afterEach(() => {
@@ -47,24 +40,23 @@ interface Event {
   threadId?: string
 }
 
-/** What a computer sends: the snapshot of its private lists stream, in its own ids. */
+/** The lists of a computer as it sends them whole, in its own ids. */
 function snapshot(
   threads: Array<Record<string, unknown>>,
   extra: { projects?: Array<Record<string, unknown>>; status?: Record<string, unknown> } = {}
 ) {
   return {
-    kind: 'mousse.lists',
-    version: 1,
     projects: extra.projects ?? [],
     threads: threads.map((thread) => ({
       name: String(thread.id),
       createdAt: iso(0),
       startedAt: iso(0),
       order: 0,
-      ...thread
+      ...thread,
+      ...(extra.status?.[String(thread.id)] ? { status: extra.status[String(thread.id)] } : {})
     })),
-    status: extra.status ?? {},
-    chats: []
+    chats: [],
+    bots: []
   }
 }
 
@@ -74,7 +66,7 @@ function harness(
     self?: NodeId
     enabled?: boolean
     deadline?: number
-    cacheSettleMs?: number
+    saveMs?: number
     botOf?: MergedListsOptions['botOf']
     launchedBotOf?: MergedListsOptions['launchedBotOf']
     botRowsChanged?: MergedListsOptions['botRowsChanged']
@@ -106,42 +98,14 @@ function harness(
   bus.on('protocol:event', ((event: Event) => events.push(event)) as (data: unknown) => void)
   const services = {
     events: bus,
-    threads: { listAllThreads: () => state.threads },
+    threads: { listAllThreads: () => state.threads, listAllThreadsVersioned: () => ({ threads: state.threads, version: 1 }) },
     projects: { listProjects: () => state.projects },
     settings: { get: () => ({ notifications: { allRemoteThreads: state.all } }) },
     threadRuntimes: { getActivitySnapshot: () => state.activity }
   }
-  const attachments = new Map<
-    NodeId,
-    {
-      update: (value: unknown) => void
-      error: () => void
-      close: ReturnType<typeof vi.fn>
-      catchUp?: (caught: boolean) => void
-    }
-  >()
-  const hub = {
-    attach: vi.fn(
-      async (
-        ref: { nodeId: NodeId },
-        update: (value: unknown) => void,
-        error: () => void,
-        _options?: unknown,
-        _delta?: unknown,
-        catchUp?: (caught: boolean) => void
-      ) => {
-        const close = vi.fn()
-        attachments.set(ref.nodeId, { update, error, close, catchUp })
-        return { close, descriptor: {} }
-      }
-    ),
-    threads: vi.fn(async () => ({ threads: [] })),
-    projects: vi.fn(async () => ({ projects: [] })),
-    dropCopy: vi.fn(async () => true)
-  }
+  const views = scriptedViews((node) => online.has(node))
   const client = {
-    openStream: vi.fn(async () => ({ descriptor: {}, head: { epoch: 1, seq: 0 } })),
-    closeStream: vi.fn(async () => undefined),
+    follow: views.follow,
     call: vi.fn(
       async (
         _node: NodeId,
@@ -155,7 +119,6 @@ function harness(
   const make = (): MergedLists =>
     new MergedLists({
       services: services as never,
-      hub: hub as never,
       client: client as never,
       store,
       self: () => self,
@@ -166,7 +129,7 @@ function harness(
       enabled: () => state.enabled,
       clock,
       fanOutDeadlineMs: options.deadline ?? 2_000,
-      cacheSettleMs: options.cacheSettleMs ?? 50,
+      ...(options.saveMs ? { saveMs: options.saveMs } : {}),
       ...(options.botOf ? { botOf: options.botOf } : {}),
       ...(options.launchedBotOf ? { launchedBotOf: options.launchedBotOf } : {}),
       ...(options.botRowsChanged ? { botRowsChanged: options.botRowsChanged } : {})
@@ -174,17 +137,22 @@ function harness(
   let lists = make()
   cleanups.push(() => lists.close())
   const node = computers[0]!.node
-  /** Connects to the computer and gives it a snapshot, as its stream does. */
+  const turn = () => new Promise((resolve) => setImmediate(resolve))
+  /** The view of the lists of a computer that is open now. */
+  const view = (which: NodeId = node) => views.opened.findLast((each) => each.node === which && !each.closed)
+  /** The lists of a computer are followed, and it sends them whole. */
   const feed = async (value: unknown, which: NodeId = node): Promise<void> => {
-    await lists.reconcile()
-    attachments.get(which)!.update({ kind: 'snapshot', value })
+    lists.reconcile()
+    await turn()
+    view(which)!.full(value)
   }
   return {
     state,
     events,
-    hub,
     client,
-    attachments,
+    views,
+    view,
+    turn,
     online,
     cut,
     alternate,
@@ -200,8 +168,18 @@ function harness(
       return lists
     },
     feed,
-    /** How many computers' lists are on disk. */
-    restartSnapshots: () => store.snapshots().length,
+    /** The computers whose lists are on disk. */
+    copies: () => computers.filter((computer) => store.copy(computer.node, 'lists')).map((computer) => computer.node),
+    async offline(which: NodeId = node): Promise<void> {
+      online.delete(which)
+      views.statusChanged(which)
+      await turn()
+    },
+    async back(which: NodeId = node): Promise<void> {
+      online.add(which)
+      views.statusChanged(which)
+      await turn()
+    },
     q: (id: string, of: NodeId = node) => qualifyId(of, id),
     /** This computer is restarted: a new object reads what the database kept. */
     restart() {
@@ -209,7 +187,6 @@ function harness(
       db.close()
       db = new NetDatabase({ profileDir: dir })
       store = new SqliteRemoteLists(db, clock)
-      attachments.clear()
       lists = make()
       cleanups.push(() => lists.close())
       return lists
@@ -299,12 +276,12 @@ describe('a computer that is out of reach', () => {
   it('keeps alternate route copies across reconciliation while hiding duplicate threads and projects', async () => {
     const h = harness()
     await h.feed(snapshot([{ id: 'a', updatedAt: iso(20) }], { projects: [{ id: 'p', name: 'P', path: '/p', order: 0 }] }))
-    await vi.waitFor(() => expect(h.restartSnapshots()).toBe(1), { timeout: 5000 })
+    h.restart()
     h.alternate.add(h.node)
-    await h.lists.reconcile()
+    h.lists.reconcile()
     expect(h.lists.threads()).toEqual([])
     expect(h.lists.projects()).toEqual([])
-    expect(h.restartSnapshots()).toBe(1)
+    expect(h.copies()).toEqual([h.node])
     h.alternate.clear()
     expect(h.lists.threads().map(row => row.id)).toEqual([h.q('a')])
     expect(h.lists.projects()).toHaveLength(1)
@@ -315,56 +292,82 @@ describe('a computer that is out of reach', () => {
     await h.feed(
       snapshot([{ id: 'a', updatedAt: iso(20) }], { projects: [{ id: 'p', name: 'P', path: '/p', order: 0 }] })
     )
-    await vi.waitFor(() => expect(h.restartSnapshots()).toBe(1), { timeout: 5000 })
     expect(h.lists.row(h.q('a'))).toBeTruthy()
-    // Cut off: the bridge sees it offline, and nothing of it is listed, even its copy.
+    // Cut off: it is offline, and nothing of it is listed, even its copy.
     const before = h.events.length
     h.cut.add(h.node)
-    h.online.delete(h.node)
-    h.lists.nodeOffline(h.node)
+    await h.offline()
     expect(h.lists.threads()).toEqual([])
     expect(h.lists.projects()).toEqual([])
     expect(h.lists.row(h.q('a'))).toBeUndefined()
     expect(h.ofType('threads.updated', before).length).toBeGreaterThan(0)
-    await h.lists.reconcile()
+    h.lists.reconcile()
     expect(h.lists.threads()).toEqual([])
     // Its copy stays for when it is back.
-    expect(h.restartSnapshots()).toBe(1)
+    expect(h.copies()).toEqual([h.node])
     // Updated: a connection agreed a version, and its rows come back from the copy at once.
     h.cut.delete(h.node)
-    await h.lists.reconcile()
+    h.lists.reconcile()
     expect(h.lists.threads().map((row) => row.id)).toEqual([h.q('a')])
   })
 
   it('is forgotten with its rows when it is removed from the user’s computers', async () => {
     const h = harness()
     await h.feed(snapshot([{ id: 'a', updatedAt: iso(20) }]))
-    h.computers.splice(0)
-    await h.lists.reconcile()
+    const view = h.view()!
+    h.roster.list = []
+    h.lists.reconcile()
     expect(h.lists.threads()).toEqual([])
-    expect(h.attachments.get(h.node)!.close).toHaveBeenCalled()
+    expect(view.closed).toBe(true)
   })
 
-  it('asks for an update when a computer cannot stream its lists', async () => {
+  it('asks for an update when a computer cannot send its lists, and reads them once it was updated', async () => {
     const h = harness()
-    h.hub.attach.mockRejectedValueOnce(new DomainRpcError('computer_outdated', 'Update Mousse'))
-    await h.lists.reconcile()
+    h.views.refusals.push(new DomainRpcError('computer_outdated', 'Update Mousse'))
+    h.lists.reconcile()
+    await h.turn()
     expect(h.lists.projectLists()).toMatchObject([{ kind: 'failed', failure: 'update' }])
     expect(h.lists.threads()).toEqual([])
-    expect(h.hub.threads).not.toHaveBeenCalled()
-  })
-
-  it('opens the lists stream when the computer reconnects after an update', async () => {
-    const h = harness()
-    h.hub.attach.mockRejectedValueOnce(new DomainRpcError('computer_outdated', 'Update Mousse'))
-    await h.lists.reconcile()
-    h.online.delete(h.node)
-    h.lists.nodeOffline(h.node)
-    h.online.add(h.node)
-    h.lists.nodeOnline(h.node)
-    await h.feed(snapshot([{ id: 'restored', updatedAt: iso(20) }]))
+    await h.offline()
+    await h.back()
+    h.view()!.full(snapshot([{ id: 'restored', updatedAt: iso(20) }]))
     expect(h.lists.threads().map((row) => row.id)).toEqual([h.q('restored')])
     expect(h.lists.state()[0]).toMatchObject({ live: true })
+  })
+})
+
+describe('a change on another computer', () => {
+  const row = (id: string, more: Record<string, unknown> = {}) => ({ ...snapshot([{ id, updatedAt: iso(1) }]).threads[0]!, ...more })
+
+  it('reaches the windows as the one row it is, and every other row stays the same object', async () => {
+    const h = harness()
+    await h.feed(snapshot([{ id: 'a', updatedAt: iso(1) }, { id: 'b', updatedAt: iso(1) }]))
+    const other = h.lists.row(h.q('b'))
+    const from = h.events.length
+    h.view()!.changes(['lists.thread', { id: 'a', thread: row('a', { name: 'Renamed' }) }])
+    expect(h.lists.row(h.q('a'))!.name).toBe('Renamed')
+    expect(h.lists.row(h.q('b'))).toBe(other)
+    expect(h.events.slice(from).map((event) => [event.type, event.data.thread?.id])).toEqual([['threads.row', h.q('a')]])
+    h.view()!.changes(['lists.thread', { id: 'a' }])
+    expect(h.lists.threads().map((each) => each.id)).toEqual([h.q('b')])
+    expect(h.events.at(-1)).toMatchObject({ type: 'threads.row', data: { removed: h.q('a') } })
+  })
+
+  it('announces what a thread just did, and never what it did while this computer was away', async () => {
+    const h = harness()
+    h.state.all = true
+    await h.feed(snapshot([{ id: 'a', updatedAt: iso(1) }]))
+    const status = (state: string) => h.view()!.changes(['lists.thread', { id: 'a', thread: row('a', { status: { state } }) }])
+    status('processing')
+    status('completed')
+    expect(h.ofType('activity').map((event) => event.data.state)).toEqual(['processing', 'completed'])
+    await h.offline()
+    await h.back()
+    const from = h.events.length
+    status('processing')
+    expect(h.ofType('activity', from)).toEqual([])
+    expect(h.ofType('activity.snapshot', from)).toHaveLength(1)
+    expect(h.lists.activity()).toEqual({ [h.q('a')]: 'processing' })
   })
 })
 
@@ -466,32 +469,19 @@ describe('projects that are the same repository', () => {
 })
 
 describe('the copy of a computer’s lists on disk', () => {
-  it('is not written back for a computer that left the roster while its stream was being opened', async () => {
+  it('is not written for a computer that left the roster while its lists were on their way', async () => {
     const h = harness()
-    let release!: () => void
-    h.hub.attach.mockImplementationOnce(
-      (ref: { nodeId: NodeId }, update: (value: unknown) => void, error: () => void) =>
-        new Promise((resolve) => {
-          const close = vi.fn()
-          h.attachments.set(ref.nodeId, { update, error, close })
-          release = () => resolve({ close, descriptor: {} })
-        }) as never
-    )
-    const reading = h.lists.reconcile()
-    await vi.waitFor(() => expect(h.hub.attach).toHaveBeenCalledTimes(1))
-    // It is removed (revoked) before the stream is open.
+    h.lists.reconcile()
+    await h.turn()
+    const view = h.view()!
+    // It is removed (revoked) before they arrive.
     h.roster.list = []
-    const second = h.lists.reconcile()
-    release()
-    await Promise.all([reading, second])
-    const attachment = h.attachments.get(h.node)!
-    expect(attachment.close).toHaveBeenCalled()
-    expect(h.client.closeStream).toHaveBeenCalled()
-    // A snapshot that still arrives is not made into rows, and nothing is written for the computer.
-    attachment.update({ kind: 'snapshot', value: snapshot([{ id: 'late', updatedAt: iso(1) }]) })
+    h.lists.reconcile()
+    expect(view.closed).toBe(true)
+    view.full(snapshot([{ id: 'late', updatedAt: iso(1) }]))
     expect(h.lists.threads()).toEqual([])
     h.lists.close()
-    expect(h.restartSnapshots()).toBe(0)
+    expect(h.copies()).toEqual([])
   })
 
   it('is cleared when routing goes off, and what is kept for a computer no longer listed goes first', async () => {
@@ -499,40 +489,42 @@ describe('the copy of a computer’s lists on disk', () => {
     const h = harness({ computers: [{ node: newId('node'), name: 'Laptop' }, gone] })
     await h.feed(snapshot([{ id: 'a', updatedAt: iso(1) }]))
     await h.feed(snapshot([{ id: 'z', updatedAt: iso(1) }]), gone.node)
-    h.lists.close()
-    expect(h.restartSnapshots()).toBe(2)
     // Restart with the other computer out of the roster: its copy and places are dropped at the first look.
     const lists = h.restart()
+    expect(h.copies()).toEqual([h.node, gone.node])
     h.roster.list = h.computers.slice(0, 1)
-    await lists.reconcile()
-    expect(h.store.snapshots().map((row) => row.node)).toEqual([h.node])
+    lists.reconcile()
+    expect(h.copies()).toEqual([h.node])
     expect(h.store.positions(gone.node).size).toBe(0)
-    // Routing goes off: every copy goes, the rows go, and nothing is attached.
+    // Routing goes off: every copy goes, the rows go, and nothing is followed.
     h.state.enabled = false
-    await lists.reconcile()
-    expect(h.restartSnapshots()).toBe(0)
+    lists.reconcile()
+    expect(h.copies()).toEqual([])
     expect(lists.threads()).toEqual([])
     // Places are only numbers and stay, so rows come back in order when routing is on again.
     expect(h.store.positions(h.node).size).toBeGreaterThan(0)
   })
 
-  it('shows a computer that refuses this one as not shared, not offline, and keeps nothing of it on disk', async () => {
+  it.each([
+    ['says no to a list it was sending', (h: ReturnType<typeof harness>) => h.view()!.end('forbidden')],
+    ['answers no when it is asked', undefined]
+  ])('goes when the computer %s: its rows are not shared, which is not offline', async (_name, refuse) => {
     const h = harness()
     await h.feed(
       snapshot([{ id: 'a', updatedAt: iso(1) }], {
         projects: [{ id: 'p', name: 'P', path: '/p', order: 0 }]
       })
     )
-    h.lists.close()
-    expect(h.restartSnapshots()).toBe(1)
     const lists = h.restart()
-    await lists.reconcile()
-    // The other computer then refuses this one: the stream ends with `forbidden`.
-    h.attachments.get(h.node)!.error('forbidden' as never)
+    expect(h.copies()).toEqual([h.node])
+    if (!refuse) h.views.refusals.push(new DomainRpcError('computer_forbidden', 'no'))
+    lists.reconcile()
+    await h.turn()
+    refuse?.(h)
     expect(lists.threads().map((row) => [row.offline, row.notShared])).toEqual([[undefined, true]])
     expect(lists.projects().map((row) => [row.offline, row.notShared])).toEqual([[undefined, true]])
     expect(lists.state()[0]).toMatchObject({ live: false })
-    expect(h.restartSnapshots()).toBe(0)
+    expect(h.copies()).toEqual([])
     // A search says so rather than "offline", and does not ask.
     expect(await lists.search('w', 'x', 5)).toMatchObject({
       skipped: [{ name: 'Laptop', reason: 'refused' }]
@@ -540,61 +532,46 @@ describe('the copy of a computer’s lists on disk', () => {
     expect(h.client.call).not.toHaveBeenCalled()
   })
 
-  it('is a refusal too when the computer answers no to opening the stream', async () => {
-    const h = harness()
-    await h.feed(snapshot([{ id: 'a', updatedAt: iso(1) }]))
-    h.lists.close()
-    const lists = h.restart()
-    h.hub.attach.mockRejectedValueOnce(new DomainRpcError('computer_forbidden', 'no'))
-    await lists.reconcile()
-    expect(lists.threads().map((row) => row.notShared)).toEqual([true])
-    expect(h.restartSnapshots()).toBe(0)
-  })
-
-  it('is written when it changed and at most once while it settles; it holds no statuses', async () => {
-    const h = harness({ cacheSettleMs: 40 })
-    const save = vi.spyOn(h.store, 'saveSnapshot')
-    const rows = [{ id: 'a', updatedAt: iso(1) }]
-    await h.feed(
-      snapshot(rows, {
-        status: { a: { state: 'failed', error: 'Secret detail of a failed turn' } }
-      })
-    )
-    for (let n = 0; n < 5; n++)
-      await h.feed(snapshot(rows, { status: { a: { state: 'processing' } } }))
+  it('is written at most once in a while and only when it changed, without statuses or threads that expire', async () => {
+    const h = harness({ saveMs: 60 })
+    const save = vi.spyOn(h.store, 'saveCopy')
+    const rows = [{ id: 'a', updatedAt: iso(1) }, { id: 'soon gone', updatedAt: iso(1), expiresAt: iso(500) }]
+    await h.feed(snapshot(rows, { status: { a: { state: 'failed', error: 'Secret detail of a failed turn' } } }))
+    for (let n = 0; n < 5; n++) await h.feed(snapshot(rows, { status: { a: { state: 'processing' } } }))
     expect(save).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1))
-    const cached = h.store.snapshots()[0]!.snapshot
-    expect(cached).not.toContain('Secret detail')
-    expect(JSON.parse(cached).status).toEqual({})
-    // Nothing changed: the same copy is not written again.
-    await h.feed(snapshot(rows, { status: { a: { state: 'completed' } } }))
+    const { data } = h.store.copy(h.node, 'lists')!
+    expect(data).not.toContain('Secret detail')
+    expect(JSON.parse(data).threads.map((thread: Thread) => thread.id)).toEqual(['a'])
     await new Promise((resolve) => setTimeout(resolve, 150))
     expect(save).toHaveBeenCalledTimes(1)
-    // A change in the rows is.
-    await h.feed(snapshot([{ id: 'a', name: 'Renamed', updatedAt: iso(1) }]))
-    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2))
   })
 })
 
-// #2004: computer A started these threads (an agent's or a bot's) and runs them; computer C reads A's private lists, and
-// a phone reads A's shared lists. C must list, filter, nest and link them as A does. A's snapshot comes from the real
-// `MmsListsSource`, and C's rows from the real `MergedLists`.
+// #2004: computer A started these threads (an agent's or a bot's) and runs them; computer C must list, filter, nest and
+// link them as A does. What A sends comes from the real `ListsSource`, and C's rows from the real `MergedLists`.
 describe('threads A started, read on another computer C', () => {
   const thread = (id: string, extra: Partial<Thread> = {}): Thread => ({
     id, name: id, projectId: 'p', createdAt: iso(0), updatedAt: iso(1), order: 0, startedAt: iso(0), ...extra
   })
-  /** A's lists: its private stream for `reader` (another computer), or its shared stream for phones. */
-  const listsOfA = (threads: Thread[], options: { private?: boolean; reader?: string } = {}, hiddenBot?: string) =>
-    new MmsListsSource({
+  /** A's lists as it sends them to C, which may not see `hiddenBot` (its Devices leave it out). */
+  const listsOfA = (threads: Thread[], hiddenBot?: string) => {
+    const emits = <T extends object>(port: T) => Object.assign(new EventEmitter(), port)
+    const source = new ListsSource({
       projects: { listProjects: () => [] },
-      threads: { listAllThreads: () => threads },
-      orchestrator: { getTurnSnapshot: () => ({}) },
-      threadRuntimes: { getActivitySnapshot: () => ({}) },
+      threads: emits({ listAllThreads: () => threads, getThread: (id: string) => threads.find((each) => each.id === id) }),
+      orchestrator: emits({ getTurnSnapshot: () => ({}) }),
+      threadRuntimes: emits({ getActivitySnapshot: () => ({}) }),
+      questions: emits({}),
+      events: emits({}),
       platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },
-      // The reader may not see `hiddenBot` (its Devices leave it out).
-      botReach: { hiddenFor: () => (botId: string) => botId === hiddenBot }
-    } as never, undefined, options).snapshot()
+      botReach: { hiddenFor: () => (botId: string) => botId === hiddenBot, onChange: () => () => undefined }
+    } as never)
+    const stop = source.watch({ change: () => undefined, notice: () => undefined, restart: () => undefined } as never)
+    const full = source.full(newId('node'))
+    stop()
+    return full
+  }
   const filterContext = { groupOf: (id: string) => id, projectName: () => undefined, botName: () => undefined }
   const shows = (row: Thread | undefined, show: 'mine' | 'bots' | 'all') =>
     Boolean(row) && threadInFilter(row!, { query: '', show, projectIds: null, botIds: [], computerIds: [], archived: false }, filterContext)
@@ -606,7 +583,7 @@ describe('threads A started, read on another computer C', () => {
       thread('bot-hidden', { startedByBot: { botId: 'b1', name: 'Alpha' }, createdByThreadId: 'alpha-chat', hidden: true }),
       thread('secret-bot', { startedByBot: { botId: 'b2', name: 'Beta' }, createdByThreadId: 'beta-chat' }),
       thread('mine')
-    ], { private: true, reader: h.self }, 'b2'))
+    ], 'b2'))
     const row = (id: string) => h.lists.threads().find((entry) => entry.id === h.q(id))
     expect(['bot-shown', 'bot-hidden', 'secret-bot', 'mine'].filter((id) => shows(row(id), 'bots'))).toEqual(['bot-shown', 'bot-hidden', 'secret-bot'])
     expect(row('bot-shown')).toMatchObject({ startedByBot: { botId: 'b1', name: 'Alpha' }, createdByThreadId: h.q('alpha-chat') })
@@ -614,7 +591,7 @@ describe('threads A started, read on another computer C', () => {
     expect(row('secret-bot')).not.toHaveProperty('createdByThreadId')
   })
 
-  it('lists a thread kept out of the sidebar under All, not My threads, on C, an agent\'s or a bot\'s; a phone leaves it out', async () => {
+  it('lists a thread kept out of the sidebar under All, not My threads, on C, an agent\'s or a bot\'s', async () => {
     const threads = [
       thread('launcher'),
       thread('agent-hidden', { createdByThreadId: 'launcher', hidden: true }),
@@ -622,7 +599,7 @@ describe('threads A started, read on another computer C', () => {
       thread('below', { lineage: { parentThreadId: 'bot-hidden', rootThreadId: 'bot-hidden', relationship: 'subagent' } } as Partial<Thread>)
     ]
     const h = harness()
-    await h.feed(listsOfA(threads, { private: true, reader: h.self }))
+    await h.feed(listsOfA(threads))
     const row = (id: string) => h.lists.threads().find((entry) => entry.id === h.q(id))
     for (const id of ['agent-hidden', 'bot-hidden']) {
       expect(row(id)?.hidden, id).toBe(true)
@@ -631,23 +608,22 @@ describe('threads A started, read on another computer C', () => {
     }
     // The subagent below the hidden thread sits under it there as on A.
     expect(row('below')?.lineage?.parentThreadId).toBe(h.q('bot-hidden'))
-    // A phone may not read the mark, so its list leaves them out, with the subagent below.
-    expect(listsOfA(threads).threads.map((entry) => entry.id)).toEqual(['launcher'])
   })
 
-  it('carries a thread\'s goal to C from its lists and from its stream, and leaves out one in a state C does not know', async () => {
+  it('carries a thread\'s goal to C, and leaves out one in a state C does not know', async () => {
     const goal = newGoal('Ship it', 20, iso(1), 'epoch-1')
     const h = harness()
-    await h.feed(listsOfA([thread('with-goal', { goal }), thread('plain')], { private: true, reader: h.self }))
+    await h.feed(listsOfA([thread('with-goal', { goal }), thread('plain')]))
     const row = (id: string) => h.lists.threads().find((entry) => entry.id === h.q(id))
     expect(row('with-goal')!.goal).toEqual(goal)
     expect(row('plain')).not.toHaveProperty('goal')
-    // The thread in view says its goal moved on before the lists do.
+    const said = (goal: unknown) =>
+      h.view()!.changes(['lists.thread', { id: 'with-goal', thread: { ...thread('with-goal'), goal } }])
     const stuck = { ...goal, state: 'stuck' as const, turns: 2, updatedAt: iso(2) }
-    h.lists.applyMetadata(h.node, { ...thread('with-goal'), goal: stuck })
+    said(stuck)
     expect(row('with-goal')!.goal).toEqual(stuck)
     // A state a newer computer added is not shown as one this computer knows.
-    h.lists.applyMetadata(h.node, { ...thread('with-goal'), goal: { ...goal, state: 'resting' } })
+    said({ ...goal, state: 'resting' })
     expect(row('with-goal')).not.toHaveProperty('goal')
   })
 })
@@ -663,10 +639,9 @@ describe('each computer\'s project list state (stage 4 of #2287)', () => {
 
   it('a refusal drops the Devices revision a computer sent, so a window showing its Devices page clears it', async () => {
     const h = harness()
-    await h.lists.reconcile()
-    h.attachments.get(h.node)!.update({ kind: 'snapshot', value: { ...snapshot([], { projects }), devices: 'd1' } } as never)
+    await h.feed({ ...snapshot([], { projects }), devices: 'd1' })
     await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready', devices: 'd1' }))
-    ;(h.attachments.get(h.node)!.error as unknown as (code: string) => void)('forbidden')
+    h.view()!.end('forbidden')
     expect(stateOf(h)).toMatchObject({ kind: 'failed', failure: 'denied' })
     expect(stateOf(h)!.devices).toBeUndefined()
   })

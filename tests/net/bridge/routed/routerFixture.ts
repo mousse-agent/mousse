@@ -20,6 +20,7 @@ import type { NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import { PI, piAdapter, type Script } from '../../../run/phase6Fixture'
+import { liveViewsOver } from '../live/liveLink'
 
 export const cleanups: Array<() => void | Promise<void>> = []
 export async function cleanupAll(): Promise<void> {
@@ -86,6 +87,7 @@ export async function linked({ startDaemons = false } = {}) {
     callerNode = caller.net.runtime().identity.self()!.node as NodeId
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 15_000 })
   await owner.net.request('bridge.workOnThreads', { enabled: true })
+  liveViewsOver({ caller, owner, node, callerNode })
   const networking = (on: boolean) => {
     ;(caller.net as unknown as { config: { enabled: boolean } }).config.enabled = on
   }
@@ -137,6 +139,7 @@ export async function linked({ startDaemons = false } = {}) {
       becomes(next: ComputerStatusKind): void {
         current = next
         wake()
+        router.client.statusChanged(node)
       },
       /** How many calls wait for its status to change. */
       waiting: (): number => waiting.length,
@@ -144,6 +147,7 @@ export async function linked({ startDaemons = false } = {}) {
         status.mockRestore()
         changed.mockRestore()
         wake()
+        router.client.statusChanged(node)
       }
     }
   }

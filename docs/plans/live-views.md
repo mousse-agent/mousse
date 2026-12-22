@@ -53,7 +53,7 @@ The next batch is built only when the one before left (`drained`), from what is 
 
 ## Saved copies
 
-A copy of the lists and of the newest page of a recently opened thread is kept for when a computer is offline, in one table (`remote_copies`), by computer id. It is written when the computer disconnects, when Mousse quits, and at most once an hour while connected. It is only ever shown; a reader never resumes from it. Private, incognito, expiring, archived and no longer shared threads are never saved, and a copy goes when its row does.
+A copy of the lists and of the newest page of a recently opened thread is kept for when a computer is offline, in one table (`remote_copies`), by computer id. The lists are written when the computer disconnects, when Mousse quits, and at most once an hour while connected; a thread's page when this computer stops following it, when Mousse quits, and at most once an hour. It is only ever shown; a reader never resumes from it. It holds no statuses, questions or running turns. Private, incognito, expiring, archived and no longer shared threads are never saved, and a copy goes when its row does.
 
 ## What goes
 

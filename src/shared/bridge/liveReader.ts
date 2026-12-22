@@ -31,9 +31,13 @@ export interface LiveReaderOptions {
   }): Promise<LiveOpened>
   /** Whether the computer's status is anything but offline. */
   online(): boolean
-  /** Takes a batch. `live`: the view was live before it, so its changes happened just now. */
+  /**
+   * Takes a batch, or throws when it cannot be shown. `live`: the view was live before it, so its changes happened just
+   * now. The reader's `state` is already `live` here.
+   */
   apply(batch: LiveBatch, live: boolean): void
   notice?(change: LiveChange): void
+  /** The state changed, or why the view last ended (`error`) did. */
   changed?(state: LiveState): void
   /** `close` was called. */
   closed?(): void
@@ -62,7 +66,7 @@ const RETRY_MAX_MS = 60_000
 
 export class LiveReader {
   state: LiveState = 'loading'
-  /** Why the view last ended; cleared by the next batch. */
+  /** Why the view last ended; cleared by the next batch, and when it is asked for again (`retry`). */
   error?: NetError
   private at?: LivePosition
   private opened?: LiveOpened
@@ -85,12 +89,12 @@ export class LiveReader {
       this.drop()
       return this.set('offline')
     }
-    if (this.state === 'offline' || this.state === 'refused' || this.timer) this.retry()
+    this.retry()
   }
 
-  /** Asks again now instead of when the wait is over. Nothing while the view is open. */
+  /** Asks again now instead of when the wait is over. Nothing while the view is open, or being opened. */
   retry(): void {
-    if (this.closed || this.state === 'live' || (this.opened && this.state !== 'refused')) return
+    if (this.closed || (!this.timer && this.state !== 'offline' && this.state !== 'refused')) return
     this.retries = 0
     this.connect()
   }
@@ -109,10 +113,11 @@ export class LiveReader {
     this.options.closed?.()
   }
 
-  private connect(): void {
+  /** `error`: why the attempt before this one ended, which stands until this one says more. */
+  private connect(error?: NetError): void {
     this.drop()
     if (!this.options.online()) return this.set('offline')
-    this.set(this.at ? 'catching_up' : 'loading')
+    this.set(this.at ? 'catching_up' : 'loading', error)
     const attempt = this.attempt
     const mine = (): boolean => !this.closed && this.attempt === attempt
     this.options
@@ -141,33 +146,39 @@ export class LiveReader {
 
   private take(batch: LiveBatch): void {
     // Behind what is shown (the view just moved to another path), or right after it: what it holds is here already.
-    const live = this.state === 'live'
+    const before = this.state
     if (takesBatch(this.at, batch)) {
       this.at = batch.at
+      this.state = 'live'
       try {
-        this.options.apply(batch, live)
+        this.options.apply(batch, before === 'live')
       } catch (error) {
         // Never half shown: the whole state replaces it, after a wait, so a state that cannot be shown is no loop.
         this.at = undefined
+        this.state = before
         return this.ended(error as NetError)
       }
     }
     // Changes to something this device does not have: only the whole state helps.
     if (!this.at) return this.ended(new NetError('internal'))
-    this.error = undefined
+    if (this.closed) return
     this.retries = 0
+    this.state = before
     this.set('live')
   }
 
   private ended(error: NetError): void {
     this.drop()
-    this.error = error
-    if (!this.options.online()) return this.set('offline')
-    if (isLiveRefusal(error?.code)) return this.set('refused')
-    this.set(this.at ? 'catching_up' : 'loading')
+    if (!this.options.online()) return this.set('offline', error)
+    if (isLiveRefusal(error?.code)) {
+      // Whoever shows it may have let it go with the refusal: once it may be read again, the whole state comes.
+      this.at = undefined
+      return this.set('refused', error)
+    }
+    this.set(this.at ? 'catching_up' : 'loading', error)
     const wait = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** Math.min(this.retries, 16))
     this.retries += 1
-    this.timer = setTimeout(() => this.connect(), wait)
+    this.timer = setTimeout(() => this.connect(error), wait)
     ;(this.timer as { unref?(): void }).unref?.()
   }
 
@@ -180,9 +191,10 @@ export class LiveReader {
     opened?.close()
   }
 
-  private set(state: LiveState): void {
-    if (this.state === state) return
+  private set(state: LiveState, error?: NetError): void {
+    const same = this.state === state && this.error?.code === error?.code
     this.state = state
-    this.options.changed?.(state)
+    this.error = error
+    if (!same) this.options.changed?.(state)
   }
 }

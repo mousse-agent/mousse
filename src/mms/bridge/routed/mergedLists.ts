@@ -1,7 +1,9 @@
-import { createHash } from 'node:crypto'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/routedIds'
-import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
+import type { LiveBatch } from '../../../shared/bridge/live'
+import { applyLists, type ListsMarks, type ListsProject, type ListsState, type ListsThread } from '../../../shared/bridge/liveLists'
+import type { LiveReader } from '../../../shared/bridge/liveReader'
+import { NetError, type NodeId } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { isSubagentThread } from '../../../shared/threadLineage'
 import { projectGroupIds } from '../../../shared/projectGroups'
@@ -22,22 +24,18 @@ import type {
 } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import {
-  REMOTE_LISTS_CACHE_MAX_BYTES,
+  REMOTE_COPY_MAX_BYTES,
   REMOTE_THREAD_OPENED_KEEP_MS,
   type SqliteRemoteLists
 } from '../../net/store/remoteLists'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RemoteListsPort } from '../../protocol/remoteListsPort'
 import { originFingerprint, refreshProjectOrigins, withProjectOrigin } from '../../sourceControl/projectOrigin'
-import type { BridgeHub } from '../hub'
-import type { ListsSnapshot } from '../remote/MmsListsSource'
-import { PRIVATE_LISTS_SUBJECT } from '../remote/privateStreams'
-import { marksOf, type ListsMarks } from '../remote/turnMarks'
 import { repositoryIdentitiesFor, type RepositoryIdentity } from '../remote/repositoryIdentity'
 import type { ComputerRef } from './computerErrors'
 import {
   activityOfStatus,
-  fitSnapshot,
+  fitLists,
   frontOrder,
   interleave,
   movedToFront,
@@ -45,7 +43,8 @@ import {
   projectRow,
   sameRow,
   threadRow,
-  type Placed
+  type Placed,
+  type RowContext
 } from './listRows'
 import type { RoutedClient } from './RoutedClient'
 import type { ProtocolEventType } from '../../protocol/types'
@@ -65,37 +64,12 @@ const MAX_PROJECT_ROWS = 500
 const REMOTE_PROJECT_ORDER_BASE = 1_000_000
 /** How long the answer of "which of your projects is this repository" is reused. */
 const SAME_AS_TTL_MS = 10 * 60_000
-const RETRY_MIN_MS = 5_000
-const RETRY_MAX_MS = 5 * 60_000
-/**
- * How long a lists stream stays up after catching up before a failure counts as a new run of failures: until then
- * the backoff keeps growing and the copy on disk is not dropped again.
- */
-const STEADY_MS = 60_000
-/** The copy of a computer's lists is written at most this often, and only when it changed. */
-const CACHE_SETTLE_MS = 30_000
+/** While a computer stays connected, the copy of its lists is written at most this often, and only when they changed. */
+const SAVE_MS = 60 * 60_000
 /** After a failed match the other computer is asked again no sooner than this. */
 const MATCH_RETRY_MS = 60_000
-/**
- * Errors of the copy this computer keeps of a computer's lists, rather than of the computer: it holds another stream
- * than the one the computer now offers (`conflict`, also a stream read through another pairing), it lost its place
- * (`snapshot_required`, `stream_unknown`), or a record in it does not check (`bad_signature`, `forbidden`). The copy is
- * only a cache: it is dropped, and the lists are read fresh.
- */
-const COPY_ERRORS: ReadonlySet<string> = new Set([
-  'conflict',
-  'snapshot_required',
-  'stream_unknown',
-  'bad_signature',
-  'forbidden'
-])
-/** The code of an error, for the log and the computer's status. */
-const codeOf = (error: unknown): string =>
-  error instanceof NetError || error instanceof DomainRpcError
-    ? error.code
-    : error instanceof Error
-      ? error.name
-      : 'internal'
+/** Codes a computer answers when it blocked this one or turned sharing off. */
+const DENIED: ReadonlySet<string> = new Set(['forbidden', 'computer_forbidden', 'policy_denied', 'revoked'])
 
 interface Computer {
   node: NodeId
@@ -106,22 +80,14 @@ interface Computer {
   /** Where each of its threads sits here, by the thread's id on that computer. */
   positions: Map<string, number>
   positionsLoaded: boolean
-  /** The order the computer itself gave each thread, to see when it moves one to its front. */
-  ownerOrders: Map<string, number>
   /** Its rows are hidden: it is cut off for its version (`MergedListsOptions.cutOff`). */
   hidden?: boolean
-  /** The newest snapshot, as the computer wrote it, for the offline cache. */
-  snapshot?: unknown
-  /**
-   * The live snapshot its rows, places and statuses were last made from, and this computer's id then, while nothing
-   * else has changed them since (a thread's own update, a move, a status cleared, a project match). Repeated snapshots
-   * do not rebuild these rows.
-   */
-  settled?: { snapshot: unknown; self: NodeId | undefined }
-  /** A digest of what was last written to disk, so an unchanged copy is not written again (and not held: up to 2 MiB). */
-  cachedDigest?: string
-  /** The computer blocked this one or turned sharing off: the stream was refused or ended with `forbidden`. */
-  refused: boolean
+  /** What it last sent, in its own ids: from its view, or from the copy on disk until that has arrived. */
+  held?: ListsState
+  /** Its lists, followed live. */
+  reader?: LiveReader
+  /** Why its lists could not be read, as the log last said it. */
+  logged?: string
   /** Threads placed on first sight and not moved by a person since: they are placed again once their project's match is known. */
   seeded: Set<string>
   /**
@@ -129,18 +95,6 @@ interface Computer {
    * failed, or a repository here could not be read), once the answers held are stale after one that did.
    */
   matchAgainAt: number
-  /** A snapshot of the current stream has arrived: what follows are changes, not a first look. */
-  live: boolean
-  attached?: { close(): void }
-  attaching?: Promise<void>
-  retryAt: number
-  failures: number
-  /** Why its lists cannot be read now (an error code), until they are again. */
-  error?: string
-  /** Its copy on disk was dropped in this run of failures: it is not dropped again until the stream is steady. */
-  copyDropped?: boolean
-  /** When its lists stream last caught up; a failure `STEADY_MS` after that starts a new run of failures. */
-  caughtUpAt?: number
   /** A project of the computer (qualified id) and the project of this computer with the same Git history. */
   sameAs: Map<string, string>
   /** The weaker matches: see `Project.similarTo`. */
@@ -149,7 +103,8 @@ interface Computer {
   membership: number
   matching?: Promise<void>
   matchAgain?: boolean
-  cacheTimer?: ReturnType<typeof setTimeout>
+  /** Runs while its lists changed since they were last written to disk. */
+  saveTimer?: ReturnType<typeof setTimeout>
   /** A list of it is held: read in this run, or kept on disk from an earlier one. */
   listed: boolean
   /** Its projects were matched with this computer's once since they were listed (or the matches kept with them came back). */
@@ -158,16 +113,15 @@ interface Computer {
   list?: ProjectListState
   /** The revision of `list`: moved on by each change of it, of the computer's project rows or of `models`. */
   listRevision: number
-  /** Its model-list revision, as its lists last carried it live (`ListsSnapshot.models`); none from an older computer. */
+  /** Its model-list revision, as its lists last carried it live (`ListsState.models`). */
   models?: string
-  /** The revision of its Devices page, as its lists last carried it live (`ListsSnapshot.devices`). */
+  /** The revision of its Devices page, as its lists last carried it live (`ListsState.devices`). */
   devices?: string
 }
 
 export interface MergedListsOptions {
   services: MmsProfileServices
-  hub: Pick<BridgeHub, 'attach' | 'dropCopy'>
-  client: Pick<RoutedClient, 'openStream' | 'closeStream' | 'call'>
+  client: Pick<RoutedClient, 'follow' | 'call'>
   store: SqliteRemoteLists
   /** This computer's node. */
   self(): NodeId | undefined
@@ -178,7 +132,7 @@ export interface MergedListsOptions {
    */
   alternateRoutes?(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId>
   computers(): ComputerRef[] | undefined
-  /** Whether a session with the computer is open. */
+  /** Whether a call to the computer goes out now. */
   online(node: NodeId): boolean
   /**
    * Whether the computer is cut off for its version (pair-with-IP design §5): its rows are not listed while it is,
@@ -190,8 +144,8 @@ export interface MergedListsOptions {
   clock?: { now(): number }
   reconcileMs?: number
   fanOutDeadlineMs?: number
-  /** How long the copy of a computer's lists waits to be written (default 30 s). */
-  cacheSettleMs?: number
+  /** How often the copy of a connected computer's lists is written (default an hour). */
+  saveMs?: number
   /**
    * The bot that `threadId`, a thread of this computer, belongs to: a row of another computer that a bot's thread here
    * started (`startedFrom.agent`) names that bot (`Thread.startedByBot`), as a thread the bot started here does.
@@ -211,26 +165,24 @@ export interface MergedListsOptions {
   botRowsChanged?(rows: ReadonlyArray<{ launcherThreadId: string; botId: string }>): void
 }
 
-/** The shape every snapshot is checked against before any row is made from it. */
-function listsSnapshot(value: unknown): ListsSnapshot | undefined {
-  if (!isRecord(value) || value.kind !== 'mousse.lists') return undefined
-  if (!Array.isArray(value.threads) || !Array.isArray(value.projects)) return undefined
-  const rows = (items: unknown[], max: number): Json[] =>
-    items
-      .filter(
-        (item): item is Json => isRecord(item) && typeof item.id === 'string' && item.id !== ''
-      )
-      .slice(0, max)
+/** The shape the whole lists of a computer are checked against before any row is made from them. */
+function listsState(value: unknown): ListsState | undefined {
+  if (!isRecord(value) || !Array.isArray(value.threads) || !Array.isArray(value.projects)) return undefined
+  const rows = <T>(items: unknown[], max: number): T[] =>
+    items.filter((item) => isRecord(item) && typeof item.id === 'string' && item.id !== '').slice(0, max) as T[]
+  const text = (field: unknown): string | undefined => (typeof field === 'string' && field ? field : undefined)
   return {
-    ...(value as unknown as ListsSnapshot),
-    threads: rows(value.threads, MAX_THREAD_ROWS) as unknown as ListsSnapshot['threads'],
-    projects: rows(value.projects, MAX_PROJECT_ROWS) as unknown as ListsSnapshot['projects'],
-    status: isRecord(value.status) ? (value.status as ListsSnapshot['status']) : {},
-    chats: []
+    threads: rows<ListsThread>(value.threads, MAX_THREAD_ROWS),
+    projects: rows<ListsProject>(value.projects, MAX_PROJECT_ROWS),
+    // The chats and bots of other computers are listed elsewhere (`RemoteBotRegistry`).
+    chats: [],
+    bots: [],
+    models: text(value.models),
+    devices: text(value.devices)
   }
 }
 
-/** A thread's status change on another computer, with the marks that computer announces it with (none from an older one). */
+/** A thread's status change on another computer, with the marks that computer announces it with. */
 interface Transition {
   id: string
   state: ThreadActivityState
@@ -253,12 +205,12 @@ function skipReason(error: unknown): ThreadSearchSkipped['reason'] {
 /**
  * The threads, projects and statuses of the user's other computers as one list with this computer's.
  *
- * - Each online computer's private lists stream is read; what it last sent is kept on disk (at most 2 MiB
- *   for a computer), so its threads stay listed, marked offline, while it cannot be reached.
+ * - Each computer's lists are followed live; a copy is kept on disk (at most 2 MiB for a computer), so its threads stay
+ *   listed, marked offline, while it cannot be reached.
  * - A row keeps its place. A thread of another computer enters at the position its `updatedAt` gives among
  *   the rows of its group and stays there unless a person drags it, a person sends in it from this
  *   computer, or its computer moves it to its own front. The place is kept here (`remote_thread_order`).
- * - A new snapshot is compared row by row with the last one: a row that says the same keeps its object.
+ * - Only the rows that changed are made again and sent to the windows; any other keeps its object.
  * - A status change of a thread that this computer started, sent in, or opened in the last seven days (or
  *   any thread, if the person asked for all) reaches the window as an `activity` event, which is what
  *   notifies. A thread's first status on a link, and everything after a reconnect, arrives only as part of
@@ -303,13 +255,12 @@ export class MergedLists implements RemoteListsPort {
   // ------------------------------------------------------------------ lifecycle
 
   start(): void {
-    const reconcile = (): void => void this.reconcile()
-    this.timer = setInterval(reconcile, this.options.reconcileMs ?? RECONCILE_MS)
+    this.timer = setInterval(() => this.reconcile(), this.options.reconcileMs ?? RECONCILE_MS)
     this.timer.unref?.()
     const onProjects = (): void => this.localProjectsChanged()
     this.options.services.events.on('projects:updated', onProjects)
     this.offProjects = () => this.options.services.events.off('projects:updated', onProjects)
-    void this.reconcile()
+    this.reconcile()
   }
 
   close(): void {
@@ -318,7 +269,10 @@ export class MergedLists implements RemoteListsPort {
     this.offProjects?.()
     for (const controller of this.running.values()) controller.abort()
     this.running.clear()
-    for (const c of this.computersByNode.values()) this.detach(c)
+    for (const c of this.computersByNode.values()) {
+      this.save(c)
+      c.reader?.close()
+    }
   }
 
   /** The computers that are listed, for tests and the device screens. */
@@ -333,9 +287,9 @@ export class MergedLists implements RemoteListsPort {
       node: c.node,
       // Whether it can be reached is its status (`options.online`), never a copy kept here.
       online: this.options.online(c.node),
-      live: c.live,
+      live: c.reader?.state === 'live',
       threads: c.threads.size,
-      ...(c.error ? { error: c.error } : {})
+      ...(errorOf(c) ? { error: errorOf(c) } : {})
     }))
   }
 
@@ -354,19 +308,14 @@ export class MergedLists implements RemoteListsPort {
   }
 
   /**
-   * Reads the lists of `node` again now (a person pressed Retry): its wait between tries is dropped and, while it is
-   * online, the stream is opened. Returns its state after that; a snapshot that follows
-   * comes as a push.
+   * Reads the lists of `node` again now (a person pressed Retry), instead of when the wait between tries is over. Returns
+   * its state after that; the lists that follow come as a push.
    */
-  async retry(node: NodeId): Promise<ComputerProjectList | undefined> {
+  retry(node: NodeId): ComputerProjectList | undefined {
     const c = this.computersByNode.get(node)
     if (!c || this.closed || !this.options.enabled()) return undefined
-    c.retryAt = 0
-    c.failures = 0
-    if (this.options.online(node)) {
-      if (!c.attached) await this.attach(c)
-      if (c.listed && !c.matched) this.matchProjects(c)
-    }
+    c.reader?.retry()
+    if (c.listed && !c.matched) this.matchProjects(c)
     this.noteLists()
     return this.listOf(c)
   }
@@ -380,12 +329,11 @@ export class MergedLists implements RemoteListsPort {
   private factsOf(c: Computer): ProjectListFacts {
     return {
       hidden: this.hidden(c),
-      refused: c.refused,
+      refused: refused(c),
       listed: c.listed,
       matched: c.matched,
-      live: c.live,
-      reading: Boolean(c.attached),
-      ...(c.error ? { error: c.error } : {})
+      live: c.reader?.state === 'live',
+      ...(errorOf(c) ? { error: errorOf(c) } : {})
     }
   }
 
@@ -405,12 +353,13 @@ export class MergedLists implements RemoteListsPort {
 
   /** Tells the windows when a computer's project list state changed while its rows did not. */
   private noteLists(): void {
-    if (this.syncLists()) this.pushLists(false, true, false)
+    if (this.syncLists()) this.tell({ projects: true })
   }
 
   /** Why the lists of `node` cannot be read now (an error code), while they cannot. */
   lastError(node: NodeId): string | undefined {
-    return this.computersByNode.get(node)?.error
+    const c = this.computersByNode.get(node)
+    return c && errorOf(c)
   }
 
   private computerOf(ref: ComputerRef): Computer {
@@ -424,15 +373,10 @@ export class MergedLists implements RemoteListsPort {
         activity: new Map(),
         positions: new Map(),
         positionsLoaded: false,
-        ownerOrders: new Map(),
-        live: false,
-        retryAt: 0,
-        failures: 0,
         sameAs: new Map(),
         similar: new Map(),
         matches: new Map(),
         membership: 0,
-        refused: false,
         seeded: new Set(),
         matchAgainAt: 0,
         listed: false,
@@ -440,31 +384,31 @@ export class MergedLists implements RemoteListsPort {
         listRevision: 0
       }
       this.computersByNode.set(ref.node, c)
-      this.loadCache(c)
+      this.loadCopy(c)
     }
     c.name = ref.name
     return c
   }
 
   /** What the computer last sent, from disk, so its threads are listed before (and while) it is out of reach. */
-  private loadCache(c: Computer): void {
+  private loadCopy(c: Computer): void {
     try {
-      const cached = this.options.store.snapshots().find((entry) => entry.node === c.node)
-      if (cached) {
-        const parsed = JSON.parse(cached.snapshot) as unknown
-        // Which projects were the same repository as this computer's, so a group does not come apart while the
-        // other computer is out of reach. They are asked again when it is back.
-        this.restoreMatches(c, isRecord(parsed) ? parsed.matches : undefined)
-        // The matches kept with it come back with it: once it is listed, it is ready.
-        c.matched = true
-        this.ingest(c, parsed, false)
-      }
+      const copy = this.options.store.copy(c.node, 'lists')
+      const parsed: unknown = copy && JSON.parse(copy.data)
+      const state = listsState(parsed)
+      if (!state) return
+      // Which projects were the same repository as this computer's, so a group does not come apart while the
+      // other computer is out of reach. They are asked again when it is back.
+      this.restoreMatches(c, (parsed as Json).matches)
+      // The matches kept with it come back with it: once it is listed, it is ready.
+      c.matched = true
+      this.show(c, state, 'copy')
     } catch {
-      // An unreadable cache is a computer with no rows yet.
+      // An unreadable copy is a computer with no rows yet.
     }
   }
 
-  /** Takes the matches kept with a cached snapshot, for the projects this computer still has. */
+  /** Takes the matches kept with a copy, for the projects this computer still has. */
   private restoreMatches(c: Computer, raw: unknown): void {
     if (!isRecord(raw)) return
     const own = new Set(this.options.services.projects.listProjects().map((project) => project.id))
@@ -485,8 +429,8 @@ export class MergedLists implements RemoteListsPort {
     c.similar = pairs(raw.similar)
   }
 
-  /** Looks at which computers there are and which are reachable: attaches, marks offline, forgets removed ones. */
-  async reconcile(): Promise<void> {
+  /** Looks at which computers there are: follows the lists of each, and forgets the ones that went. */
+  reconcile(): void {
     if (this.closed) return
     if (!this.options.enabled()) {
       this.clear()
@@ -509,81 +453,100 @@ export class MergedLists implements RemoteListsPort {
     for (const ref of present.values()) {
       const c = this.computerOf(ref)
       this.syncHidden(c)
-      if (!this.options.online(c.node)) {
-        // Its rows are marked once; marking rows already marked changes and tells nothing.
-        this.markOffline(c)
-        continue
-      }
-      if (!c.attached && !c.attaching && this.now() >= c.retryAt) await this.attach(c)
+      this.follow(c)
     }
     this.noteLists()
   }
 
-  /** Routing went off: nothing is merged, and nothing stays attached. */
+  /** Routing went off: nothing is merged, and nothing is followed. */
   private clear(): void {
-    let any = false
     // The copies on disk go with it: nothing of another computer's threads is kept while the flag is off.
     if (!this.cleared) {
       this.cleared = true
-      this.safely(() => this.options.store.dropCaches())
+      this.safely(() => this.options.store.dropCopies())
     }
+    const gone = [...this.computersByNode.values()]
+    if (!gone.length) return
+    this.computersByNode.clear()
     const launchers = new Map<string, string>()
-    for (const c of this.computersByNode.values()) {
-      this.detach(c, false)
-      c.snapshot = undefined
-      c.settled = undefined
-      c.cachedDigest = undefined
-      if (c.threads.size || c.projects.size) any = true
-      this.botLaunchers(c, c.threads.keys(), launchers)
-      c.threads = new Map()
-      c.projects = new Map()
-      c.activity = new Map()
-      c.live = false
-      c.listed = false
-      c.matched = false
-    }
-    if (any) this.pushLists(true, true, true)
+    for (const c of gone) this.release(c, launchers)
+    this.tell({ threads: 'all', projects: true, activity: true })
     this.noteBotRows(launchers)
   }
 
   private forget(node: NodeId): void {
     const c = this.computersByNode.get(node)
     if (!c) return
-    this.detach(c, false)
     this.computersByNode.delete(node)
-    try {
-      this.options.store.dropComputer(node)
-    } catch {
-      // The rows are gone from the list either way.
-    }
-    this.pushLists(c.threads.size > 0, c.projects.size > 0, c.activity.size > 0)
-    this.noteBotRows(this.botLaunchers(c, c.threads.keys()))
+    const launchers = this.release(c)
+    this.safely(() => this.options.store.dropComputer(node))
+    this.tell({ threads: 'all', projects: true, activity: true })
+    this.noteBotRows(launchers)
   }
 
-  private detach(c: Computer, keepCache = true): void {
-    // What it last sent is written now, not left to the timer, so the next start has it.
-    if (c.cacheTimer) {
-      clearTimeout(c.cacheTimer)
-      c.cacheTimer = undefined
-      if (keepCache) this.writeCache(c)
-    }
-    const held = c.attached
-    c.attached = undefined
-    c.live = false
-    if (held) {
-      held.close()
-      void this.options.client.closeStream(c.node, { kind: 'lists' })
-    }
+  /** Stops following `c`, which is no longer listed; the bots' threads here that started its rows are told. */
+  private release(c: Computer, launchers = new Map<string, string>()): Map<string, string> {
+    if (c.saveTimer) clearTimeout(c.saveTimer)
+    c.saveTimer = undefined
+    c.reader?.close()
+    return this.botLaunchers(c, c.threads.keys(), launchers)
   }
 
-  /** A session with `node` opened: its lists are read again now. */
-  nodeOnline(node: NodeId): void {
-    const c = this.computersByNode.get(node)
-    if (c) {
-      c.retryAt = 0
-      c.failures = 0
+  /** Follows the lists of `c` until it is forgotten; its rows are what its computer shows while the reader is live. */
+  private follow(c: Computer): void {
+    if (c.reader) return
+    c.reader = this.options.client.follow(
+      c.node,
+      { kind: 'lists' },
+      { apply: (batch, live) => this.take(c, batch, live), changed: () => this.readerChanged(c) }
+    )
+    this.readerChanged(c)
+  }
+
+  /** The reader of `c` moved on: its rows say whether the computer is offline or refused this one, and keep their place. */
+  private readerChanged(c: Computer): void {
+    if (this.closed || !c.reader || this.computersByNode.get(c.node) !== c) return
+    this.logReader(c)
+    this.syncHidden(c)
+    const denied = refused(c)
+    if (denied) {
+      // Its Devices page is no longer this computer's to show, and a restart must not bring its threads back.
+      c.devices = undefined
+      if (c.saveTimer) clearTimeout(c.saveTimer)
+      c.saveTimer = undefined
+      this.safely(() => this.options.store.dropCopies(c.node))
     }
-    void this.reconcile()
+    const away = denied || c.reader.state === 'offline'
+    if (away) this.save(c)
+    const flags = rowFlags(c)
+    const flagged = <T extends { offline?: true; notShared?: true }>(rows: Map<string, T>): boolean => {
+      let changed = false
+      for (const [id, row] of rows) {
+        if ((row.offline === true) === flags.offline && (row.notShared === true) === flags.notShared) continue
+        const { offline: _a, notShared: _b, ...rest } = row
+        rows.set(id, { ...rest, ...(flags.offline ? { offline: true } : {}), ...(flags.notShared ? { notShared: true } : {}) } as T)
+        changed = true
+      }
+      return changed
+    }
+    const threads = flagged(c.threads)
+    const projects = flagged(c.projects)
+    if (projects) c.listRevision = ++this.revision
+    // What its threads are doing is not known while it is out of reach.
+    const launchers = away ? this.botLaunchers(c, c.activity.keys()) : undefined
+    const activity = away && c.activity.size > 0
+    if (activity) c.activity = new Map()
+    this.tell({ ...(threads ? { threads: 'all' } : {}), projects, activity })
+    if (launchers) this.noteBotRows(launchers)
+  }
+
+  /** Says in the log why the lists of `c` cannot be read, once for each reason, and when they can again. */
+  private logReader(c: Computer): void {
+    const code = errorOf(c)
+    if (code === c.logged || (!code && c.reader?.state !== 'live')) return
+    if (code) console.warn('[lists] cannot read the lists of a computer', { node: c.node, code })
+    else console.info('[lists] reading the lists of a computer again', { node: c.node, after: c.logged })
+    c.logged = code
   }
 
   /** Whether `c`'s rows are hidden now (cut off for its version); the windows hear when that changes. */
@@ -594,7 +557,7 @@ export class MergedLists implements RemoteListsPort {
     const hidden = this.hidden(c)
     if (hidden === (c.hidden === true)) return
     c.hidden = hidden
-    this.pushLists(c.threads.size > 0, c.projects.size > 0, c.activity.size > 0)
+    this.tell({ threads: 'all', projects: true, activity: true })
   }
   /** The computers whose rows are listed. */
   private shown(): Computer[] {
@@ -602,232 +565,7 @@ export class MergedLists implements RemoteListsPort {
     return [...this.computersByNode.values()].filter((c) => !hidden?.has(c.node) && !this.hidden(c))
   }
 
-  /** A session with `node` ended; if it was the last, its rows stay, marked offline. */
-  nodeOffline(node: NodeId): void {
-    const c = this.computersByNode.get(node)
-    if (c) this.syncHidden(c)
-    if (!c || this.options.online(node)) return
-    this.markOffline(c)
-  }
-
-  /** What the threads of `c` do is not known now: their statuses go, and the windows are told. */
-  private clearActivity(c: Computer): void {
-    if (!c.activity.size) return
-    const launchers = this.botLaunchers(c, c.activity.keys())
-    c.activity = new Map()
-    c.settled = undefined
-    this.pushLists(false, false, true)
-    this.noteBotRows(launchers)
-  }
-
-  /**
-   * The rows stay, marked `offline` (the computer cannot be reached) or `notShared` (it refused this one:
-   * it blocked it or turned sharing off). Statuses are dropped: what the threads do is not known.
-   */
-  private markOffline(
-    c: Computer,
-    why: 'offline' | 'refused' = c.refused ? 'refused' : 'offline'
-  ): void {
-    c.live = false
-    // What its threads were doing is not known while it is out of reach.
-    const hadActivity = c.activity.size > 0
-    this.noteBotRows(this.botLaunchers(c, c.activity.keys()))
-    c.activity = new Map()
-    if (!c.threads.size && !c.projects.size) {
-      if (hadActivity) this.pushLists(false, false, true)
-      else this.noteLists()
-      return
-    }
-    let threads = false
-    let projects = false
-    const flag = (row: { offline?: true; notShared?: true }): boolean =>
-      why === 'refused'
-        ? row.notShared !== true || row.offline === true
-        : row.offline !== true || row.notShared === true
-    const marked = <T extends { offline?: true; notShared?: true }>(row: T): T => {
-      const { offline: _a, notShared: _b, ...rest } = row
-      return { ...rest, ...(why === 'refused' ? { notShared: true } : { offline: true }) } as T
-    }
-    for (const [id, row] of c.threads)
-      if (flag(row)) {
-        c.threads.set(id, marked(row))
-        threads = true
-      }
-    for (const [id, row] of c.projects)
-      if (flag(row)) {
-        c.projects.set(id, marked(row))
-        projects = true
-      }
-    if (projects) c.listRevision = ++this.revision
-    this.pushLists(threads, projects, hadActivity)
-  }
-
-  /** How the lists stream of `c` is attached: its own room, opened by asking the computer. */
-  private listsStream(c: Computer) {
-    return {
-      room: 'lists' as const,
-      open: async () => {
-        const opened = await this.options.client.openStream(c.node, { kind: 'lists' })
-        return { descriptor: opened.descriptor as StreamDescriptor, head: opened.head }
-      }
-    }
-  }
-
-  private async attach(c: Computer): Promise<void> {
-    if (c.attached || c.attaching) return c.attaching
-    const { hub, client } = this.options
-    c.attaching = (async () => {
-      try {
-        const handle = await hub.attach(
-          { nodeId: c.node, entityId: PRIVATE_LISTS_SUBJECT },
-          (update) => {
-            if (update.kind === 'snapshot') this.ingest(c, update.value, true)
-          },
-          (code) => {
-            // The stream was ended. `forbidden` is a no: the computer blocked this one or turned sharing off.
-            c.attached = undefined
-            c.live = false
-            this.failed(c, code)
-            if (code === 'forbidden') this.refuse(c)
-            else if (this.options.online(c.node)) {
-              // The session is up: the rows stay as they are while the stream is opened again, but what their
-              // threads do is not known until it is.
-              this.clearActivity(c)
-              if (COPY_ERRORS.has(code) && !c.copyDropped) {
-                c.attaching = this.dropCopy(c).finally(() => {
-                  c.attaching = undefined
-                })
-                return
-              }
-              this.backOff(c)
-            } else {
-              this.markOffline(c)
-              this.backOff(c)
-            }
-          },
-          this.listsStream(c),
-          undefined,
-          (caught) => {
-            if (!caught) {
-              // Steady means it stayed caught up, so falling behind starts the clock again.
-              c.caughtUpAt = undefined
-              return
-            }
-            c.caughtUpAt = this.now()
-            this.worked(c)
-          }
-        )
-        // The computer left the list (or routing went off) while the stream was being opened: let it go again.
-        if (this.closed || this.computersByNode.get(c.node) !== c || !this.options.enabled()) {
-          handle.close()
-          void client.closeStream(c.node, { kind: 'lists' })
-          return
-        }
-        c.attached = handle
-      } catch (error) {
-        if (this.closed) return
-        const code = codeOf(error)
-        this.failed(c, code)
-        if (error instanceof DomainRpcError && error.code === 'computer_forbidden') {
-          this.refuse(c)
-          return
-        }
-        // Its status says whether it is offline, not the words of one failed call.
-        if (this.options.online(c.node)) {
-          // The session is up, so the computer is not offline: its rows stay as they are (their statuses go), and
-          // the stream is opened again, once a copy that cannot be read is dropped.
-          this.clearActivity(c)
-          if (error instanceof NetError && COPY_ERRORS.has(code) && !c.copyDropped)
-            await this.dropCopy(c)
-          else this.backOff(c)
-          return
-        }
-        this.markOffline(c)
-        this.backOff(c)
-      }
-    })().finally(() => {
-      c.attaching = undefined
-    })
-    return c.attaching
-  }
-
-  /**
-   * Drops the copy of the computer's lists on disk (the stream and its records; the rows shown and the cache of
-   * them stay), so the next attach reads the lists fresh. Once per run of failures.
-   */
-  private async dropCopy(c: Computer): Promise<void> {
-    c.copyDropped = true
-    try {
-      const dropped = await this.options.hub.dropCopy(
-        { nodeId: c.node, entityId: PRIVATE_LISTS_SUBJECT },
-        this.listsStream(c)
-      )
-      if (dropped)
-        console.warn('[lists] dropped the copy of the lists of a computer, to read them fresh', {
-          node: c.node,
-          code: c.error
-        })
-      this.backOff(c)
-    } catch (error) {
-      if (this.closed) return
-      console.warn('[lists] could not drop the copy of the lists of a computer', {
-        node: c.node,
-        code: codeOf(error)
-      })
-      this.backOff(c)
-    }
-  }
-
-  /** The lists of `c` could not be read: said in the log once per run of failures (and when the reason changes). */
-  private failed(c: Computer, code: string): void {
-    // A stream that stayed up a while after catching up ends a run of failures: this one starts the next.
-    if (c.caughtUpAt !== undefined && this.now() - c.caughtUpAt >= STEADY_MS) {
-      c.failures = 0
-      c.copyDropped = false
-    }
-    c.caughtUpAt = undefined
-    if (c.error === code) return this.noteLists()
-    c.error = code
-    this.noteLists()
-    console.warn('[lists] cannot read the lists of a computer', {
-      node: c.node,
-      code,
-      online: this.options.online(c.node)
-    })
-  }
-
-  private worked(c: Computer): void {
-    if (!c.error) return this.noteLists()
-    console.info('[lists] reading the lists of a computer again', { node: c.node, after: c.error })
-    c.error = undefined
-    this.noteLists()
-  }
-
-  /**
-   * The computer said no (it blocked this one, or turned sharing off). Its rows stay, marked `notShared`
-   * rather than offline, and the copy of its lists on disk goes: a restart must not bring them back.
-   */
-  private refuse(c: Computer): void {
-    c.refused = true
-    // Its Devices page is no longer this computer's to show: a window showing it drops what it held at once.
-    c.devices = undefined
-    c.attached = undefined
-    if (c.cacheTimer) clearTimeout(c.cacheTimer)
-    c.cacheTimer = undefined
-    c.snapshot = undefined
-    c.settled = undefined
-    c.cachedDigest = undefined
-    this.safely(() => this.options.store.dropCache(c.node))
-    this.markOffline(c, 'refused')
-    this.backOff(c)
-  }
-
-  private backOff(c: Computer): void {
-    c.failures += 1
-    c.retryAt = this.now() + Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** Math.min(c.failures - 1, 5))
-  }
-
-  // ------------------------------------------------------------------ snapshots
+  // ------------------------------------------------------------------ rows
 
   private localProjects(): Project[] {
     return this.options.services.projects.listProjects().map(withProjectOrigin)
@@ -894,47 +632,168 @@ export class MergedLists implements RemoteListsPort {
     return groups
   }
 
-  /**
-   * Makes rows of a snapshot and tells the windows what changed. `live` is false for what was read from the
-   * cache: its rows are marked offline and it says nothing about what the threads are doing.
-   */
-  private ingest(c: Computer, raw: unknown, live: boolean): void {
+  /** A batch of the view of `c`. Throws when what it holds cannot be shown, and the whole state is asked for. */
+  private take(c: Computer, batch: LiveBatch, live: boolean): void {
     // Nothing is made for a computer that left the list, and nothing while routing is off.
-    if (this.closed || this.computersByNode.get(c.node) !== c) return
-    if (live && !this.options.enabled()) return
-    const snapshot = listsSnapshot(raw)
-    if (!snapshot) return
+    if (this.closed || this.computersByNode.get(c.node) !== c || !this.options.enabled()) return
+    const next = 'full' in batch ? listsState(batch.full) : c.held && applyLists(c.held, batch.changes)
+    if (!next) throw new NetError('bad_request', 'Unreadable lists.')
+    this.show(c, next, live ? 'live' : 'caught_up')
+    c.saveTimer ??= setTimeout(() => this.save(c), this.options.saveMs ?? SAVE_MS)
+    c.saveTimer.unref?.()
+  }
+
+  /**
+   * Makes the rows that changed and tells the windows. `copy`: read from disk, which says nothing of what the threads
+   * do. `caught_up`: the first batch after the view was not live, so its changes are not news. `live`: what just happened.
+   */
+  private show(c: Computer, next: ListsState, how: 'copy' | 'caught_up' | 'live'): void {
+    const before = c.held
     const self = this.options.self()
-    // The same lists again, on a link that stayed live: nothing to make, place or tell (`Computer.settled`).
-    const settled = c.settled
-    if (live && c.live && !c.refused && settled && settled.self === self && isRecord(raw) && isRecord(settled.snapshot) && sameRow(settled.snapshot, raw)) {
-      if (this.now() >= c.matchAgainAt) this.matchProjects(c)
-      return
-    }
-    if (live) c.refused = false
-    const context = { node: c.node, offline: !live, notShared: !live && c.refused, self }
-    const qualified = qualifyRoutedResult('lists.snapshot', snapshot, {
-      node: c.node,
-      self
-    }) as ListsSnapshot
+    const context: RowContext = { node: c.node, self, ...rowFlags(c) }
     this.loadPositions(c)
 
     // Projects first: a thread's group depends on which project of this computer its project matches.
+    const projectsChanged = next.projects !== before?.projects && this.showProjects(c, next.projects, context, how !== 'copy')
+    c.listed = true
+    if ([...c.projects.values()].every((project) => project.repositoryOrigin !== undefined)) c.matched = true
+    // Its model-list and Devices revisions go to the windows with its project list state, so they read its models again.
+    // Only a live answer says what they are now; a kept copy says nothing of them.
+    const revisionsChanged = how !== 'copy' && (next.models !== c.models || next.devices !== c.devices)
+    if (revisionsChanged) {
+      c.models = next.models
+      c.devices = next.devices
+    }
+    if (projectsChanged || revisionsChanged) c.listRevision = ++this.revision
+
+    // The rows that changed: an unchanged one is the same object as before (`applyLists`).
+    const held = new Map(before?.threads.map((thread) => [thread.id, thread]))
+    const changed = next.threads
+      .filter((thread) => held.get(thread.id) !== thread)
+      .map((thread) => ({ thread, qualified: this.qualify(c, thread) }))
+    let groups: ReadonlyMap<string, string> | undefined
+    const group = (qualified: Json): string =>
+      groupKey((groups ??= this.groupKeys()), typeof qualified.projectId === 'string' ? qualified.projectId : undefined)
+    const fresh = new Map<string, Array<{ id: string; updatedAt: string }>>()
+    const front: Array<{ id: string; group: string }> = []
+    for (const { thread, qualified } of changed) {
+      if (thread.lineage) continue
+      if (!c.positions.has(thread.id)) {
+        const key = group(qualified)
+        fresh.set(key, [...(fresh.get(key) ?? []), { id: thread.id, updatedAt: thread.updatedAt ?? '' }])
+        continue
+      }
+      const was = held.get(thread.id)?.order
+      const order = thread.order ?? 0
+      if (how === 'copy' || was === undefined || order >= was) continue
+      const others = next.threads.filter((other) => !other.lineage && other !== thread && other.projectId === thread.projectId)
+      if (movedToFront(was, order, others.map((other) => other.order ?? 0))) front.push({ id: thread.id, group: group(qualified) })
+    }
+    if (fresh.size || front.length) {
+      const placed: Array<[string, number]> = []
+      const fixed = this.fixedByGroup(
+        { node: c.node, ids: new Set([...fresh.values()].flat().map((row) => row.id)) },
+        groups
+      )
+      for (const [id, order] of this.placeGroups(c, fresh, fixed)) {
+        placed.push([id, order])
+        c.seeded.add(id)
+      }
+      for (const { id, group } of front) {
+        const others = (fixed.get(group) ?? []).filter((other) => other.id !== `${c.node}:${id}`)
+        const order = frontOrder(others.map((other) => other.order))
+        c.positions.set(id, order)
+        placed.push([id, order])
+        c.seeded.delete(id)
+      }
+      this.safely(() => this.options.store.setPositions(c.node, placed))
+    }
+
+    const told = new Set<string>()
+    const launchers = new Map<string, string>()
+    for (const { thread, qualified } of changed) {
+      const row = this.withBot(threadRow(qualified, c.positions.get(thread.id) ?? thread.order ?? 0, context))
+      const known = c.threads.get(row.id)
+      if (known && sameRow(known, row)) continue
+      // The bots whose rows came, went or changed here: each reads its threads again, with their statuses below.
+      this.botLauncher(known, launchers)
+      this.botLauncher(row, launchers)
+      c.threads.set(row.id, row)
+      told.add(row.id)
+    }
+    if (c.threads.size !== next.threads.length || how === 'caught_up') this.dropRows(c, next, how, told, launchers)
+
+    // Statuses: the change of each thread's, and whether the window may be told as an event. What a copy says is the
+    // last known state of the rows, not of the threads: no status comes from it.
+    const activity = new Map<string, ThreadActivityState>()
+    const marks = new Map<string, ListsMarks | undefined>()
+    if (how !== 'copy')
+      for (const thread of next.threads) {
+        const state = activityOfStatus(thread.status)
+        if (state) activity.set(qualifyId(c.node, thread.id), state)
+        if (thread.marks) marks.set(qualifyId(c.node, thread.id), thread.marks)
+      }
+    const transitions: Transition[] = []
+    for (const id of new Set([...c.activity.keys(), ...activity.keys()])) {
+      const now = activity.get(id)
+      if (c.activity.get(id) !== now) transitions.push({ id, state: now ?? 'idle', marks: marks.get(id) })
+    }
+    c.activity = activity
+    c.held = next
+    if (projectsChanged) this.regroupSeeded(groups)
+    this.tell({
+      ...(how === 'live' ? { threads: told } : told.size ? { threads: 'all' } : {}),
+      projects: projectsChanged || revisionsChanged,
+      activity: transitions.length > 0,
+      transitions: how === 'live' ? transitions : []
+    })
+    this.botLaunchers(c, transitions.map((transition) => transition.id), launchers)
+    this.noteBotRows(launchers)
+    if (projectsChanged || this.now() >= c.matchAgainAt) this.matchProjects(c)
+  }
+
+  private qualify(c: Computer, thread: ListsThread): Json {
+    const event = qualifyRoutedEvent('threads.row', { thread }, { node: c.node, self: this.options.self() })
+    return (event as { thread: Json }).thread
+  }
+
+  /** Takes out the rows `next` no longer has, with their places and the copies kept of them. */
+  private dropRows(
+    c: Computer,
+    next: ListsState,
+    how: 'copy' | 'caught_up' | 'live',
+    told: Set<string>,
+    launchers: Map<string, string>
+  ): void {
+    const ids = new Set(next.threads.map((thread) => thread.id))
+    const listed = new Set(next.threads.map((thread) => qualifyId(c.node, thread.id)))
+    for (const [id, row] of c.threads) {
+      if (listed.has(id)) continue
+      this.botLauncher(row, launchers)
+      c.threads.delete(id)
+      told.add(id)
+    }
+    if (how === 'copy') return
+    for (const id of [...c.positions.keys()])
+      if (!ids.has(id)) {
+        c.positions.delete(id)
+        c.seeded.delete(id)
+      }
+    this.safely(() => {
+      this.options.store.forgetPositions(c.node, ids)
+      for (const thread of this.options.store.copiedThreads(c.node))
+        if (!ids.has(thread)) this.options.store.dropCopy(c.node, { thread })
+    })
+  }
+
+  /** The project rows of `c`; true when one changed, came or went. An unchanged row keeps its object. */
+  private showProjects(c: Computer, rows: readonly ListsProject[], context: RowContext, live: boolean): boolean {
+    const qualified = qualifyRoutedEvent('projects.updated', { projects: rows }, { node: c.node, self: context.self }) as { projects: Json[] }
     const projects = new Map<string, Project>()
     qualified.projects.forEach((raw, index) => {
       const id = String(raw.id)
-      const order =
-        REMOTE_PROJECT_ORDER_BASE +
-        (typeof (raw as { order?: unknown }).order === 'number'
-          ? (raw as { order: number }).order
-          : index)
-      const row = projectRow(
-        raw as unknown as Json,
-        order,
-        context,
-        c.sameAs.get(id),
-        c.similar.get(id)
-      )
+      const order = REMOTE_PROJECT_ORDER_BASE + (typeof raw.order === 'number' ? raw.order : index)
+      const row = projectRow(raw, order, context, c.sameAs.get(id), c.similar.get(id))
       const known = c.projects.get(id)
       // A daemon still starting up may briefly have no origin to publish for a known checkout.
       if (row.repositoryOrigin === undefined && known?.path === row.path && known.repositoryOrigin !== undefined)
@@ -961,135 +820,9 @@ export class MergedLists implements RemoteListsPort {
       const known = c.projects.get(id)
       if (known && sameRow(known, row)) projects.set(id, known)
     }
-    const projectsChanged = !sameMap(c.projects, projects)
+    const changed = !sameMap(c.projects, projects)
     c.projects = projects
-    const groupKeys = this.groupKeys()
-    c.listed = true
-    if ([...projects.values()].every((project) => project.repositoryOrigin !== undefined)) c.matched = true
-    // Its model-list revision goes to the windows with its project list state, so they read its models again. Only a
-    // live answer says what its models are now; a kept copy says nothing of them.
-    const models = live ? (typeof snapshot.models === 'string' && snapshot.models ? snapshot.models : undefined) : c.models
-    const devices = live ? (typeof snapshot.devices === 'string' && snapshot.devices ? snapshot.devices : undefined) : c.devices
-    const modelsChanged = models !== c.models || devices !== c.devices
-    c.models = models
-    c.devices = devices
-    if (projectsChanged || modelsChanged) c.listRevision = ++this.revision
-
-    // Where each row sits.
-    const owner = snapshot.threads as unknown as Json[]
-    const rows = qualified.threads as unknown as Json[]
-    const ownerOrder = (thread: Json): number =>
-      typeof thread.order === 'number' ? thread.order : 0
-    const ownerGroups = new Map<string, Array<{ id: string; order: number }>>()
-    owner.forEach((thread) => {
-      if (isRecord(thread.lineage)) return
-      const key = typeof thread.projectId === 'string' ? thread.projectId : ''
-      const list = ownerGroups.get(key) ?? []
-      list.push({ id: String(thread.id), order: ownerOrder(thread) })
-      ownerGroups.set(key, list)
-    })
-    const ownerIds = new Set(owner.map((thread) => String(thread.id)))
-    const fresh = new Map<string, Array<{ id: string; updatedAt: string }>>()
-    const front: Array<{ id: string; group: string }> = []
-    owner.forEach((thread, index) => {
-      if (isRecord(thread.lineage)) return
-      const id = String(thread.id)
-      const group = groupKey(
-        groupKeys,
-        typeof rows[index]!.projectId === 'string' ? (rows[index]!.projectId as string) : undefined
-      )
-      if (!c.positions.has(id)) {
-        const list = fresh.get(group) ?? []
-        list.push({ id, updatedAt: String(thread.updatedAt ?? '') })
-        fresh.set(group, list)
-        return
-      }
-      const key = typeof thread.projectId === 'string' ? thread.projectId : ''
-      const others = (ownerGroups.get(key) ?? [])
-        .filter((item) => item.id !== id)
-        .map((item) => item.order)
-      if (live && movedToFront(c.ownerOrders.get(id), ownerOrder(thread), others))
-        front.push({ id, group })
-    })
-    const changed: Array<[string, number]> = []
-    if (fresh.size || front.length) {
-      const fixed = this.fixedByGroup(
-        { node: c.node, ids: new Set([...fresh.values()].flat().map((row) => row.id)) },
-        groupKeys
-      )
-      for (const [id, order] of this.placeGroups(c, fresh, fixed)) {
-        changed.push([id, order])
-        c.seeded.add(id)
-      }
-      for (const { id, group } of front) {
-        const others = (fixed.get(group) ?? []).filter((placed) => placed.id !== `${c.node}:${id}`)
-        const order = frontOrder(others.map((placed) => placed.order))
-        c.positions.set(id, order)
-        changed.push([id, order])
-        c.seeded.delete(id)
-      }
-    }
-    if (changed.length) this.safely(() => this.options.store.setPositions(c.node, changed))
-    if (live) {
-      for (const id of [...c.positions.keys()])
-        if (!ownerIds.has(id)) {
-          c.positions.delete(id)
-          c.seeded.delete(id)
-        }
-      this.safely(() => this.options.store.forgetPositions(c.node, ownerIds))
-    }
-    c.ownerOrders = new Map(owner.map((thread) => [String(thread.id), ownerOrder(thread)]))
-
-    // The rows: an unchanged row keeps its object.
-    const threads = new Map<string, Thread>()
-    owner.forEach((thread, index) => {
-      const id = String(thread.id)
-      const row = this.withBot(threadRow(rows[index]!, c.positions.get(id) ?? ownerOrder(thread), context))
-      const known = c.threads.get(row.id)
-      threads.set(row.id, known && sameRow(known, row) ? known : row)
-    })
-    const threadsChanged = !sameMap(c.threads, threads)
-    // The bots whose rows came, went or changed here: each reads its threads again, with their statuses below.
-    const launchers = new Map<string, string>()
-    if (threadsChanged) {
-      this.botLaunchers(c, [...c.threads.keys()].filter((id) => c.threads.get(id) !== threads.get(id)), launchers)
-      for (const [id, row] of threads) if (c.threads.get(id) !== row) this.botLauncher(row, launchers)
-    }
-    c.threads = threads
-
-    // Statuses: the change of each thread's, and whether the window may be told as an event.
-    const activity = new Map<string, ThreadActivityState>()
-    // What the cache says is the last known state of the rows, not of the threads: no status comes from it.
-    if (live)
-      for (const [id, status] of Object.entries(qualified.status)) {
-        const state = activityOfStatus(status)
-        if (state && threads.has(id)) activity.set(id, state)
-      }
-    // How the computer announces each change (`ListsMarks`), so this one announces it the same way.
-    const marks = live ? marksOf(qualified.marks) : new Map<string, ListsMarks>()
-    const transitions: Transition[] = []
-    for (const id of new Set([...c.activity.keys(), ...activity.keys()])) {
-      const before = c.activity.get(id)
-      const now = activity.get(id)
-      if (before !== now) transitions.push({ id, state: now ?? 'idle', marks: marks.get(id) })
-    }
-    // An event only for a change seen on a link that was already live: a first look and a reconnect never notify.
-    const asEvents = live && c.live
-    c.activity = activity
-    if (live) c.live = true
-    if (live) c.snapshot = raw
-    c.settled = live ? { snapshot: raw, self } : undefined
-    if (live) this.scheduleCache(c)
-    if (projectsChanged) this.regroupSeeded(groupKeys)
-    this.pushLists(
-      threadsChanged,
-      projectsChanged || modelsChanged,
-      transitions.length > 0,
-      asEvents ? transitions : []
-    )
-    this.botLaunchers(c, transitions.map((transition) => transition.id), launchers)
-    this.noteBotRows(launchers)
-    if (projectsChanged || this.now() >= c.matchAgainAt) this.matchProjects(c)
+    return changed
   }
 
   /**
@@ -1119,38 +852,27 @@ export class MergedLists implements RemoteListsPort {
     return out
   }
 
-  private scheduleCache(c: Computer): void {
-    if (c.cacheTimer) return
-    c.cacheTimer = setTimeout(() => {
-      c.cacheTimer = undefined
-      if (!this.closed) this.writeCache(c)
-    }, this.options.cacheSettleMs ?? CACHE_SETTLE_MS)
-    c.cacheTimer.unref?.()
-  }
-
-  private writeCache(c: Computer): void {
-    // Only for a computer that is still listed, and never while routing is off.
-    if (c.snapshot === undefined || c.refused || this.computersByNode.get(c.node) !== c) return
-    if (!this.options.enabled()) return
-    const snapshot = listsSnapshot(c.snapshot)
-    if (!snapshot) return
-    const projects = snapshot.projects.map((project) => ({
+  /** Writes the copy of the lists of `c` kept for when it is offline, when they changed since the last one. */
+  private save(c: Computer): void {
+    if (!c.saveTimer) return
+    clearTimeout(c.saveTimer)
+    c.saveTimer = undefined
+    // Only for a computer that is still listed and shares them, and never while routing is off.
+    if (!c.held || refused(c) || this.computersByNode.get(c.node) !== c || !this.options.enabled()) return
+    // What the threads do is not kept, nor a thread that goes away by itself: its computer may delete it meanwhile.
+    const threads = c.held.threads
+      .filter((thread) => !thread.expiresAt)
+      .map(({ status: _status, marks: _marks, ...thread }) => thread)
+    const projects = c.held.projects.map((project) => ({
       ...project,
       repositoryOrigin: c.projects.get(qualifyId(c.node, project.id))?.repositoryOrigin
     }))
-    // What is kept is at most 2 MiB: the threads archived longest ago (or updated longest ago) are left out first.
-    // No statuses are kept (the cached rows say nothing of what the threads do; the turn errors in them are text).
     // The matches with this computer's projects go with it (project ids only), so the grouping survives a restart.
     const json = JSON.stringify({
-      ...fitSnapshot({ ...snapshot, projects, status: {} }, REMOTE_LISTS_CACHE_MAX_BYTES),
+      ...fitLists({ projects, threads }, REMOTE_COPY_MAX_BYTES),
       matches: { sameAs: [...c.sameAs], similar: [...c.similar] }
     })
-    const digest = createHash('sha256').update(json).digest('base64')
-    if (digest === c.cachedDigest) return
-    this.safely(() => {
-      this.options.store.saveSnapshot(c.node, json)
-      c.cachedDigest = digest
-    })
+    this.safely(() => this.options.store.saveCopy(c.node, 'lists', json))
   }
 
   private safely(work: () => void): void {
@@ -1215,24 +937,27 @@ export class MergedLists implements RemoteListsPort {
   }
 
   /**
-   * Tells the windows what changed. The events carry this computer's own lists; each window's projection
-   * of them adds the rows of the other computers (`projectEventFor`).
+   * Tells the windows what changed. A row that changed goes as that row (`threads.row`). `all` (its computer came or
+   * went, or caught up) goes as this computer's own list, to which each window's projection adds the rows of the other
+   * computers (`projectEventFor`), as do the projects and the statuses.
    */
-  private pushLists(
-    threads: boolean,
-    projects: boolean,
-    activity: boolean,
-    transitions: readonly Transition[] = []
-  ): void {
+  private tell(what: { threads?: 'all' | ReadonlySet<string>; projects?: boolean; activity?: boolean; transitions?: readonly Transition[] }): void {
     if (this.closed) return
     // A changed project list state goes with the project rows (`projects.updated`), so a window takes both at once.
-    if (this.syncLists()) projects = true
+    const projects = this.syncLists() || what.projects === true
     const { services } = this.options
-    if (threads) this.push('threads.updated', { threads: services.threads.listAllThreads() })
+    if (what.threads === 'all') this.push('threads.updated', { threads: services.threads.listAllThreads() })
+    else if (what.threads?.size) {
+      const { version } = services.threads.listAllThreadsVersioned()
+      for (const id of what.threads) {
+        const thread = this.row(id)
+        this.push('threads.row', thread ? { thread, version } : { removed: id, version }, id)
+      }
+    }
     if (projects) this.push('projects.updated', { projects: services.projects.listProjects() })
-    if (!activity) return
+    if (!what.activity) return
     // The events first, so a window sees each change as one before the snapshot makes it the state.
-    for (const { id, state, marks } of transitions)
+    for (const { id, state, marks } of what.transitions ?? [])
       if (this.notifies(id)) this.push('activity', { threadId: id, state, ...marks }, id)
     this.push('activity.snapshot', { activity: services.threadRuntimes.getActivitySnapshot() })
   }
@@ -1265,31 +990,6 @@ export class MergedLists implements RemoteListsPort {
     if (!ref) return
     this.opened.set(`${ref.node}|${ref.id}`, this.now())
     this.safely(() => this.options.store.markOpened(ref.node as NodeId, ref.id))
-  }
-
-  /**
-   * A thread in view changed its own row on its computer (the stream of that thread says so before the lists do):
-   * the row of the merged lists takes it now, keeping its place. A thread not listed yet comes with the lists.
-   */
-  applyMetadata(node: NodeId, thread: Json): void {
-    const c = this.computersByNode.get(node)
-    if (!c || !this.options.enabled()) return
-    const found = qualifyRoutedEvent(
-      'thread.metadata',
-      { thread },
-      { node, self: this.options.self() }
-    )
-    const qualified = isRecord(found) && isRecord(found.thread) ? found.thread : undefined
-    const known =
-      qualified && typeof qualified.id === 'string' ? c.threads.get(qualified.id) : undefined
-    if (!qualified || !known) return
-    const row = this.withBot(threadRow(qualified, known.order, { node, offline: known.offline === true, self: this.options.self() }))
-    if (sameRow(known, row)) return
-    c.threads.set(known.id, row)
-    c.settled = undefined
-    this.pushLists(true, false, false)
-    // A bot that started it lists its new title (or its archiving) now, not at its next refresh.
-    this.noteBotRows(this.botLaunchers(c, [known.id]))
   }
 
   /** A person sent in the thread from this computer: it moves to the front of its group and notifies. */
@@ -1335,7 +1035,7 @@ export class MergedLists implements RemoteListsPort {
       const c = this.computersByNode.get(node)
       if (c) this.setOrders(c, entries, false)
     }
-    if (byNode.size) this.pushLists(true, false, false)
+    if (byNode.size) this.tell({ threads: 'all' })
   }
 
   private setOrders(
@@ -1344,7 +1044,6 @@ export class MergedLists implements RemoteListsPort {
     push = true,
     byPerson = true
   ): void {
-    c.settled = undefined
     for (const [id, order] of entries) {
       c.positions.set(id, order)
       // A row a person moved is never placed again.
@@ -1354,7 +1053,7 @@ export class MergedLists implements RemoteListsPort {
       if (row) c.threads.set(key, { ...row, order })
     }
     this.safely(() => this.options.store.setPositions(c.node, entries))
-    if (push) this.pushLists(true, false, false)
+    if (push) this.tell({ threads: 'all' })
   }
 
   /**
@@ -1394,7 +1093,7 @@ export class MergedLists implements RemoteListsPort {
     if (!this.options.enabled() || !id || parseQualifiedId(id)) return []
     return this.shown().flatMap((c) => {
       const key = qualifyId(c.node, id)
-      const row = c.refused ? undefined : c.threads.get(key)
+      const row = refused(c) ? undefined : c.threads.get(key)
       return row && row.notShared !== true ? [key] : []
     })
   }
@@ -1453,7 +1152,7 @@ export class MergedLists implements RemoteListsPort {
     try {
       await Promise.all(
         [...this.computersByNode.values()].map(async (c) => {
-          if (c.refused) {
+          if (refused(c)) {
             skipped.push({ node: c.node, name: c.name, reason: 'refused' })
             return
           }
@@ -1597,10 +1296,9 @@ export class MergedLists implements RemoteListsPort {
     for (const c of this.computersByNode.values()) {
       if (!this.resolveOriginMatches(c, c.projects, local)) continue
       changed = true
-      if (c.snapshot !== undefined) this.scheduleCache(c)
     }
     this.regroupSeeded()
-    if (changed) this.pushLists(false, true, false)
+    if (changed) this.tell({ projects: true })
   }
 
   /** Prefer equal primary remotes. Keep previous matches while an origin read is unavailable. */
@@ -1630,7 +1328,6 @@ export class MergedLists implements RemoteListsPort {
       projects.set(id, { ...rest, ...(sameAs ? { sameAs } : {}), ...(similarTo ? { similarTo } : {}) })
       changed = true
     }
-    if (changed) c.settled = undefined
     return changed
   }
 
@@ -1772,6 +1469,23 @@ export class MergedLists implements RemoteListsPort {
     const placed = this.placeGroups(c, fresh, fixed)
     if (placed.length) this.setOrders(c, placed, true, false)
   }
+}
+
+/** Whether the computer said no: it blocked this one, or turned sharing off. */
+function refused(c: Computer): boolean {
+  return c.reader?.state === 'refused' && DENIED.has(c.reader.error?.code ?? '')
+}
+
+/** Why the lists of `c` cannot be read now. A computer that is offline needs no other reason. */
+function errorOf(c: Computer): string | undefined {
+  const { state, error } = c.reader ?? {}
+  return error && state !== 'live' && state !== 'offline' ? error.code : undefined
+}
+
+/** How the rows of `c` are marked: offline while the computer is, not shared once it refused this one. */
+function rowFlags(c: Computer): { offline: boolean; notShared: boolean } {
+  const notShared = refused(c)
+  return { offline: !notShared && (!c.reader || c.reader.state === 'offline'), notShared }
 }
 
 function groupKey(keys: ReadonlyMap<string, string>, projectId: string | undefined): string {

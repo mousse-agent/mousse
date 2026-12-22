@@ -604,10 +604,6 @@ export class BridgeProfileService {
             data: { kind: 'remote-project', device: name, ...(projectName ? { projectName } : {}) }
           }
         }),
-      // Progress of a Git action goes to the one computer that started it, on its own channel stream.
-      connectionEvent: async (caller, type, data) => {
-        if (type === 'git.operation') this.threads.pushChannel(caller.node, type, data)
-      }
     })
     routes.register()
     // Another computer asks for editor connections: a desktop notification and a prompt in the windows of this
@@ -857,6 +853,7 @@ export class BridgeProfileService {
       peers: this.peers,
       enabled: () => this.bridgeOn(),
       hub: this.hub,
+      copies: rt.remoteLists,
       signal: this.routerStop.signal,
       resolveArtifact: (node, session, value, rpc, method, signal) =>
         this.artifacts.resolveRouted(
@@ -877,7 +874,6 @@ export class BridgeProfileService {
     // The threads, projects and statuses of the other computers, merged into this computer's lists (behind the same flag).
     this.lists = new MergedLists({
       services,
-      hub: this.hub,
       client: this.router.client,
       store: rt.remoteLists,
       alternateRoutes: eligible => this.peers.alternateRoutes(eligible),
@@ -1272,7 +1268,6 @@ export class BridgeProfileService {
               .catch(() => undefined)
               .then(() => {
                 this.router.nodeOnline(node)
-                this.lists.nodeOnline(node)
                 this.remoteBots.nodeOnline(node)
               })
           )
@@ -1281,7 +1276,6 @@ export class BridgeProfileService {
       onSessionClosed: (session: SyncSession) => {
         if (this.stopped) return
         try {
-          this.lists.nodeOffline(session.peer.node)
           this.remoteBots.nodeOffline(session.peer.node)
         } catch {
           // The session never authenticated: it never listed anything.
@@ -1319,7 +1313,6 @@ export class BridgeProfileService {
         .catch(() => undefined)
         .then(() => {
           this.router.nodeOnline(node)
-          this.lists.nodeOnline(node)
           this.remoteBots.nodeOnline(node)
           this.peers.changed()
         })
@@ -1328,7 +1321,6 @@ export class BridgeProfileService {
   /** An engine pairing's last client closed. */
   peerOffline(node: NodeId): void {
     if (this.stopped) return
-    this.lists.nodeOffline(node)
     this.remoteBots.nodeOffline(node)
     this.peers.changed()
   }
