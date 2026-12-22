@@ -757,8 +757,9 @@ export interface DocumentTab {
   id: string
   title: string
   markdown: string
+  /** The thread whose panel holds the tab. */
   ownerThreadId?: string | null
-  /** Set when the tab shows an applet from a thread rather than Markdown. */
+  /** Set when the tab shows an applet rather than Markdown; its thread may be one shown beside the panel's own. */
   applet?: { threadId: string; profileId: string | null; reference: AppletReference }
   /**
    * Set when the tab shows, read-only, the uncommitted change of a file a thread's agent wrote outside what the

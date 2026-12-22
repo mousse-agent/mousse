@@ -5,7 +5,7 @@ import { Code2, Download, Eye, FileCode, Image as ImageIcon, RotateCcw, ShieldCh
 import { useAppStore } from '../../stores/appStore'
 import './applets.css'
 import { useAppletRuntime } from './useAppletRuntime'
-import { addAppletInputToDraft, appletBot, exportApplet, requestAppletRepair, type AppletConversation } from './appletActions'
+import { addAppletInputToDraft, appletBot, exportApplet, requestAppletRepair, showAppletThread, type AppletConversation } from './appletActions'
 import { AppletAwayNote, AppletConversationInput, AppletError, AppletFrame } from './AppletCard'
 import { errorMessage } from '../../lib/errorText'
 
@@ -114,7 +114,7 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
         <AppletError
           error={error}
           onRetry={applet.retryLoad}
-          onRepair={away ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)}
+          onRepair={away ? undefined : () => { if (requestAppletRepair(profileId, threadId, reference, error, conversation) && !conversation) showAppletThread(threadId) }}
         />
       )}
       {sourceOpen ? (
@@ -144,7 +144,11 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
       {conversationInput && (
         <AppletConversationInput
           text={conversationInput}
-          onAdd={() => { if (addAppletInputToDraft(profileId, threadId, reference, conversationInput, conversation)) setConversationInput(null) }}
+          onAdd={() => {
+            if (!addAppletInputToDraft(profileId, threadId, reference, conversationInput, conversation)) return
+            setConversationInput(null)
+            if (!conversation) showAppletThread(threadId)
+          }}
           onDismiss={() => setConversationInput(null)}
         />
       )}

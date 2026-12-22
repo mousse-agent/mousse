@@ -1,10 +1,11 @@
-import { memo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useContext, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { AppletReference } from '../../../shared/applets'
+import { TranscriptThread } from '../../chat/components/agent-elements/thread-images'
 import { useAppStore } from '../../stores/appStore'
 import './applets.css'
 import { Button } from '../ui/Button'
 import { useAppletRuntime } from './useAppletRuntime'
-import { addAppletInputToDraft, requestAppletRepair, type AppletConversation } from './appletActions'
+import { addAppletInputToDraft, openThreadApplet, requestAppletRepair, type AppletConversation } from './appletActions'
 
 export function isAppletPart(
   value: unknown
@@ -85,25 +86,26 @@ export function AppletFrame({ src, webview }: { src: string | null; webview: Ref
 }
 
 /**
- * An applet in the transcript: only its content at its own height, under a quiet name that opens it in the side
- * panel.
- * `conversation`: it shows outside the open thread (a bot's chat), from that thread and with that composer, and `onOpen`
- * opens it in that place's own view.
+ * An applet in a thread's transcript: only its content at its own height, under a quiet name that opens it in the side
+ * panel. It is that thread's wherever the transcript is drawn (the main view, a side chat, a subagent's panel).
+ * `conversation`: it shows outside a thread's transcript (a bot's chat), from the thread it names and with that
+ * composer, and `onOpen` opens it in that place's own view.
  */
 export const AppletCard = memo(function AppletCard({ reference, conversation, onOpen }: { reference: AppletReference; conversation?: AppletConversation; onOpen?: () => void }) {
-  const activeThreadId = useAppStore((s) => s.activeThreadId)
+  const transcriptThreadId = useContext(TranscriptThread)
+  const shownThreadId = useAppStore((s) => transcriptThreadId ?? s.activeThreadId)
   const profileId = useAppStore((s) => s.profileId)
-  // The thread this row belongs to. Once another thread is open, the row may render once more before it goes, and must
-  // not show (or start) its applet over the new thread. An applet shown elsewhere names its own thread.
-  const [hostThreadId] = useState(activeThreadId)
-  const threadId = conversation ? conversation.threadId : hostThreadId === activeThreadId ? activeThreadId : null
+  // The thread this row belongs to. Once its list shows another thread, the row may render once more before it goes, and
+  // must not show (or start) its applet over the new thread. An applet shown elsewhere names its own thread.
+  const [hostThreadId] = useState(shownThreadId)
+  const threadId = conversation ? conversation.threadId : hostThreadId === shownThreadId ? shownThreadId : null
   const preview = useRef<HTMLDivElement>(null)
   const applet = useAppletRuntime(preview, { host: 'transcript', threadId, profileId, reference, enabled: true, restart: 0, bot: conversation?.bot })
   const { error, conversationInput, setConversationInput } = applet
   // A remote applet whose computer is away, or shown from the copy here, can't be repaired from here.
   const away = Boolean(conversation?.bot?.offline || applet.readOnly)
 
-  const openInPanel = conversation ? onOpen : threadId ? () => useAppStore.getState().openAppletDocument(threadId, reference) : undefined
+  const openInPanel = conversation ? onOpen : threadId ? () => void openThreadApplet(threadId, reference) : undefined
   return (
     <section className="mousse-applet" aria-label={`Applet: ${reference.title}`}>
       <AppletName title={reference.title} description={reference.description} onOpen={openInPanel} />
@@ -112,7 +114,7 @@ export const AppletCard = memo(function AppletCard({ reference, conversation, on
         <AppletError
           error={error}
           onRetry={applet.retryLoad}
-          onRepair={away ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)}
+          onRepair={away ? undefined : () => { requestAppletRepair(profileId, threadId, reference, error, conversation) }}
         />
       )}
       <div

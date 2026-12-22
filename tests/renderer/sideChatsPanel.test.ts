@@ -13,6 +13,9 @@ import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import { useSideThreadStore } from '../../src/renderer/stores/sideThreadStore'
 import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { SideChatsPanel } from '../../src/renderer/components/sideChats/SideChatsPanel'
+import { AppletCard } from '../../src/renderer/components/applets/AppletCard'
+import { DocumentPanel } from '../../src/renderer/components/DocumentPanel'
+import { TranscriptThread } from '../../src/renderer/chat/components/agent-elements/thread-images'
 import { OrchestratorChat } from '../../src/renderer/components/OrchestratorChat'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useSideChatsStore } from '../../src/renderer/stores/sideChatsStore'
@@ -270,6 +273,88 @@ it('recovers parent and side queued edits in their own composers', async () => {
   expect(recoverParent).toHaveBeenCalledExactlyOnceWith('parent', expect.objectContaining({ text: 'Edited parent', images: [parentImage] }))
   expect(useAppStore.getState().composerDrafts.mine).toBe('Edited side')
   expect(host.textContent).not.toContain('parent.png')
+})
+
+describe('an applet in a side chat', () => {
+  const applet = (id: string, title: string) => ({ appletId: id, revisionId: `${id}-r1`, sourceHash: `${id}-hash`, title, description: '' })
+  const reply = (id: string, reference: ReturnType<typeof applet>) => ({
+    id, role: 'assistant', content: '', timestamp: '2026-11-18T10:01:00.000Z', presentationParts: [{ type: 'applet', reference }]
+  }) as ChatMessage
+  const mainApplet = applet('a-main', 'Build times')
+  const sideApplet = applet('a-side', 'Speech settings')
+  const mount = vi.fn<(input: { threadId: string; appletId: string }) => Promise<unknown>>()
+
+  /** Which thread each applet was asked from, as `applet@thread`. */
+  const asked = () => mount.mock.calls.map(([input]) => `${input.appletId}@${input.threadId}`)
+  const card = (title: string) => host.querySelector(`section[aria-label="Applet: ${title}"]`)!
+  const button = (within: Element, label: string) => [...within.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)!
+  const click = (element: Element) => act(async () => (element as HTMLElement).click())
+
+  beforeEach(() => {
+    // Every applet is on screen as soon as it is drawn.
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private readonly report: (entries: unknown[]) => void) {}
+      observe(target: Element) { this.report([{ target, isIntersecting: true }]) }
+      unobserve() {}
+      disconnect() {}
+    })
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    mount.mockReset().mockRejectedValue(new Error('The applet stopped.'))
+    ;(window as unknown as { mousse: unknown }).mousse = bridge({
+      threads: { focus },
+      orchestrator: { getMessages, pendingQuestions: async () => [] },
+      queue: { list: listQueue },
+      settings: { get: async () => getDefaultSettings(), getOptions: async () => ({ llmProviders: [] }) },
+      platformRequest: { request: platformRequest },
+      applets: { mount, onEvent: () => () => undefined }
+    })
+    getMessages.mockResolvedValue([ASKED, reply('m-side', sideApplet)])
+    useAppStore.setState({ messages: [ASKED, reply('m-main', mainApplet)], composerDrafts: {} })
+    useSideChatsStore.getState().open('parent', 'mine')
+  })
+
+  /** The open thread with its side panel, as the window shows them. */
+  function Window() {
+    const view = useAppStore((state) => state.mainView)
+    return createElement(Fragment, null, createElement(OrchestratorChat), createElement(view === 'documents' ? DocumentPanel : SideChatsPanel))
+  }
+
+  it('is asked from the side chat, and its repair text goes to the side chat\'s draft, beside the open thread\'s own applet', async () => {
+    await act(async () => root.render(createElement(Window)))
+    await vi.waitFor(() => expect(asked().sort()).toEqual(['a-main@parent', 'a-side@mine']))
+
+    await click(button(card('Speech settings'), 'Ask the assistant to fix this'))
+    expect(useAppStore.getState().composerDrafts.mine).toContain('a-side')
+    expect(useAppStore.getState().composerDrafts.parent).toBeUndefined()
+
+    await click(button(card('Build times'), 'Ask the assistant to fix this'))
+    expect(useAppStore.getState().composerDrafts.parent).toContain('a-main')
+    expect(useAppStore.getState().composerDrafts.mine).not.toContain('a-main')
+  })
+
+  it('opens in the open thread\'s Documents tab as the side chat\'s, and its repair text leads back to the side chat', async () => {
+    await act(async () => root.render(createElement(Window)))
+    await vi.waitFor(() => expect(asked()).toContain('a-side@mine'))
+    mount.mockClear()
+
+    await click(button(card('Speech settings'), 'Speech settings'))
+    const panel = host.querySelector('.document-panel')!
+    await vi.waitFor(() => expect(asked()).toContain('a-side@mine'))
+    expect(asked()).not.toContain('a-side@parent')
+
+    await click(button(panel, 'Ask the assistant to fix this'))
+    expect(useAppStore.getState().composerDrafts.mine).toContain('a-side')
+    expect(useAppStore.getState().composerDrafts.parent).toBeUndefined()
+    expect(useAppStore.getState().mainView).toBe('sideChats')
+  })
+
+  it('is never asked from the thread its list shows next, while its row is on the way out', async () => {
+    const list = (threadId: string) => createElement(TranscriptThread.Provider, { value: threadId }, createElement(AppletCard, { reference: sideApplet }))
+    await act(async () => root.render(list('mine')))
+    expect(asked()).toEqual(['a-side@mine'])
+    await act(async () => root.render(list('theirs')))
+    expect(asked()).toEqual(['a-side@mine'])
+  })
 })
 
 describe('/sidechat in the thread\'s composer', () => {

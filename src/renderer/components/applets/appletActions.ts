@@ -1,10 +1,15 @@
 import type { AppletReference } from '../../../shared/applets'
 import type { AppletBotRef } from '../../../shared/appletRuntime'
 import { useAppStore } from '../../stores/appStore'
+import { useSideChatsStore } from '../../stores/sideChatsStore'
+import { botThreadShownNow } from '../../lib/botThread'
+import { openThread } from '../../lib/openThread'
+import { isSubagentOfActiveThread, showSubagentBeside } from '../../lib/sideThreadActions'
+import { openSurface } from '../../lib/surfaces'
 import { readAppletAppearance } from './appearance'
 
 /**
- * Where an applet shows outside the open thread (a bot's chat): the thread it was published in, which the app reads it
+ * Where an applet shows outside a thread's transcript (a bot's chat): the thread it was published in, which the app reads it
  * from, and the composer its text goes to (false when it could not take it). A thread's applet needs none.
  */
 export interface AppletConversation {
@@ -23,10 +28,14 @@ export function appletBot(conversation: AppletConversation | undefined): { bot: 
   return conversation?.bot ? { bot: { botId: conversation.bot.botId, messageId: conversation.bot.messageId } } : {}
 }
 
-/** Applies `change` to the thread's composer draft, only while that thread and profile are still the open ones. */
+/**
+ * Adds `text` to the draft of the thread the applet is in, which may be one shown beside the open thread (a side chat, a
+ * subagent). False when the window has moved to another profile, or the thread is gone.
+ */
 function appendToDraft(profileId: string | null, threadId: string, text: string): boolean {
   const state = useAppStore.getState()
-  if (state.profileId !== profileId || state.activeThreadId !== threadId) return false
+  if (state.profileId !== profileId) return false
+  if (state.activeThreadId !== threadId && !state.threads.some((thread) => thread.id === threadId)) return false
   const draft = state.composerDrafts[threadId] ?? ''
   state.setComposerDraft(threadId, draft ? `${draft}\n\n${text}` : text)
   return true
@@ -47,10 +56,35 @@ export function addAppletInputToDraft(profileId: string | null, threadId: string
   return conversation ? conversation.addToDraft(text) : appendToDraft(profileId, threadId, text)
 }
 
-export function requestAppletRepair(profileId: string | null, threadId: string, reference: AppletReference, error: string | null, conversation?: AppletConversation): void {
+export function requestAppletRepair(profileId: string | null, threadId: string, reference: AppletReference, error: string | null, conversation?: AppletConversation): boolean {
   const text = appletRepairText(reference, error)
-  if (conversation) conversation.addToDraft(text)
-  else appendToDraft(profileId, threadId, text)
+  return conversation ? conversation.addToDraft(text) : appendToDraft(profileId, threadId, text)
+}
+
+/**
+ * Opens a thread's applet in the side panel's Documents tab, beside the open thread. A bot's chat has no such panel: an
+ * applet of a thread shown beside it opens with its thread.
+ */
+export async function openThreadApplet(threadId: string, reference: AppletReference): Promise<void> {
+  if (useAppStore.getState().sidebarMode === 'chats' && !botThreadShownNow()) {
+    await openThread(threadId)
+    if (useAppStore.getState().activeThreadId !== threadId) return
+  }
+  useAppStore.getState().openAppletDocument(threadId, reference)
+}
+
+/**
+ * Shows the chat whose draft just took an applet's text, when the Documents tab is in front of it: a side chat or a
+ * subagent of the open thread, which share the panel with that tab. The open thread's own composer is always in view.
+ */
+export function showAppletThread(threadId: string): void {
+  const { activeThreadId, threads } = useAppStore.getState()
+  if (!activeThreadId || activeThreadId === threadId) return
+  const lineage = threads.find((thread) => thread.id === threadId)?.lineage
+  if (lineage?.relationship === 'side' && lineage.parentThreadId === activeThreadId) {
+    useSideChatsStore.getState().open(activeThreadId, threadId)
+    openSurface('sideChats')
+  } else if (isSubagentOfActiveThread(threadId)) showSubagentBeside(activeThreadId, threadId)
 }
 
 export async function exportApplet(

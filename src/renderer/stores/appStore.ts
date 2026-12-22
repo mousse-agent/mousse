@@ -799,7 +799,10 @@ export interface AppState {
     patch: Partial<Pick<ProjectTerminalTab, 'ownerThreadId' | 'ptyId' | 'cwd' | 'exited' | 'title' | 'quickAction' | 'attached'>>
   ) => void
   openDocument: (title: string, markdown: string) => string
-  /** Shows a thread's applet in the side panel's Documents tab, reusing its tab when it is already open. */
+  /**
+   * Shows a thread's applet in the open thread's Documents tab, reusing its tab there when it is already open. The applet
+   * may be of a thread shown beside the open one (a side chat, a subagent).
+   */
   openAppletDocument: (threadId: string, reference: AppletReference) => string
   /** Shows a file a thread's agent wrote as a diff in the Documents tab, reusing its tab when it is already open. */
   openTurnFileDiff: (threadId: string, path: string, title: string) => string
@@ -988,9 +991,9 @@ const workspaceStorage = createJSONStorage(() =>
 
 const STANDALONE_KEY = '__standalone__'
 
-/** The thread a Documents tab belongs to. */
+/** The thread whose panel holds a Documents tab: the one it was opened in, else the one its content is of. */
 export function documentTabThread(tab: DocumentTab): string | null {
-  return tab.applet?.threadId ?? tab.turnFile?.threadId ?? tab.ownerThreadId ?? null
+  return tab.ownerThreadId ?? tab.applet?.threadId ?? tab.turnFile?.threadId ?? null
 }
 
 /** The Documents tabs a thread's panel shows. */
@@ -1988,7 +1991,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   },
   openAppletDocument: (threadId, reference) => {
     const state = get()
+    const ownerThreadId = state.activeThreadId ?? threadId
     const open = state.documentTabs.find((tab) =>
+      documentTabThread(tab) === ownerThreadId &&
       tab.applet?.threadId === threadId &&
       tab.applet.profileId === state.profileId &&
       tab.applet.reference.revisionId === reference.revisionId)
@@ -1996,8 +2001,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set((s) => ({
       documentTabs: open
         ? s.documentTabs
-        : [...s.documentTabs, { id, title: reference.title, markdown: '', applet: { threadId, profileId: s.profileId, reference } }],
-      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
+        : [...s.documentTabs, { id, title: reference.title, markdown: '', ownerThreadId, applet: { threadId, profileId: s.profileId, reference } }],
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [ownerThreadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))

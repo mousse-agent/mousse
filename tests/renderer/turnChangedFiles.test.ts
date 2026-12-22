@@ -4,6 +4,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UIMessage } from 'ai'
 import { TurnEditSummary } from '../../src/renderer/chat/components/agent-elements/turn-edit-summary'
+import { EditTool } from '../../src/renderer/chat/components/agent-elements/tools/edit-tool'
+import { TranscriptThread } from '../../src/renderer/chat/components/agent-elements/thread-images'
+import { TurnIdContext } from '../../src/renderer/chat/components/agent-elements/turn-context'
 import { setTurnChangedFiles } from '../../src/renderer/lib/turnChangedFilesSetting'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useChangesStore } from '../../src/renderer/stores/changesStore'
@@ -83,6 +86,20 @@ afterEach(() => {
   host.remove()
   setTurnChangedFiles('summary')
   act(() => dismissToast())
+})
+
+describe('an edit in a thread shown beside the open one', () => {
+  it('opens that thread, then the file in its Changes tab', async () => {
+    const asked: string[] = []
+    ;(window.mousse as unknown as { threads: unknown }).threads = { select: async (id: string) => { useAppStore.setState({ activeThreadId: id, openingThreadId: null }) } }
+    ;(window.mousse.workspace as { getStatus: unknown }).getStatus = async (threadId: string) => { asked.push(threadId); return ownWorktree }
+    act(() => root.render(createElement(TranscriptThread.Provider, { value: 'beside' },
+      createElement(TurnIdContext.Provider, { value: turnId }, createElement(EditTool, { part: edit('src/cart/Cart.tsx') })))))
+    click(host.querySelector('[aria-label="Open Cart.tsx in Changes"]'))
+    await settle()
+    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'beside', mainView: 'git' })
+    expect(new Set(asked)).toEqual(new Set(['beside']))
+  })
 })
 
 describe('a changed file of a thread on another computer', () => {
