@@ -5,6 +5,14 @@ import { Agent, fetch as undiciFetch } from 'undici'
 import { isPublicAddress, publicLookup } from '../src/mms/orchestrator/publicAddress'
 import { WebTools, htmlToText } from '../src/mms/orchestrator/WebTools'
 
+/** A public name that leads to this computer, as the system's own lookup would answer it. */
+vi.mock('node:dns', async (original) => {
+  const dns = await original<typeof import('node:dns')>()
+  const lookup = (name: string, options: object, done: (error: Error | null, found: object[]) => void) =>
+    name === 'innocent.example' ? done(null, [{ address: '127.0.0.1', family: 4 }]) : dns.lookup(name, options as { all: true }, done)
+  return { ...dns, lookup }
+})
+
 function credentials(values: Record<string, unknown> = {}) {
   return { read: async (id: string) => values[id] } as never
 }
@@ -78,6 +86,22 @@ describe('web pages are opened only at public addresses', () => {
     const { seen, result } = await page({ 'innocent.example': addresses }, 'http://innocent.example:PORT/secret')
     expect(result).toEqual({ text: 'This name leads to a non-public address.', isError: true })
     expect(seen).toEqual([])
+  })
+
+  it('is what the app itself uses to open a page', async () => {
+    let reached = false
+    const server = createServer((_req, res) => {
+      reached = true
+      res.end('private page')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const url = `http://innocent.example:${(server.address() as AddressInfo).port}/`
+      expect(await new WebTools(credentials()).execute('web_fetch', { url, timeout: 5 })).toEqual({ text: 'This name leads to a non-public address.', isError: true })
+      expect(reached).toBe(false)
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
   })
 
   it('goes where a proxy that carries public names under its own range says', () => {
