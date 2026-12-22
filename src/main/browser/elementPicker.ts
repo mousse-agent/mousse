@@ -48,8 +48,9 @@ export const CANCEL_PICK = `globalThis.__mousseEndPick && globalThis.__mousseEnd
 
 /**
  * Lights up the element under the mouse and settles with the one clicked, or undefined on Escape or `CANCEL_PICK`. A
- * clear sheet over the page takes the mouse meanwhile, so the click never reaches the page. It settles once the page
- * drew without the sheet, so a picture taken next shows only the page.
+ * clear sheet over the page takes the mouse meanwhile, so the click never reaches the page. The page's scripts can reach
+ * the sheet, so only the person's own input counts (`isTrusted`), never an event a script made. It settles once the
+ * page drew without the sheet, so a picture taken next shows only the page.
  */
 export const PICK_ELEMENT = `new Promise((settle) => {
   ${DESCRIBE}
@@ -75,9 +76,9 @@ export const PICK_ELEMENT = `new Promise((settle) => {
     if (box) Object.assign(mark.style, { left: box.left + 'px', top: box.top + 'px', width: box.width + 'px', height: box.height + 'px' });
   };
   const stop = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
-  const move = (event) => { at = { x: event.clientX, y: event.clientY }; show(); };
-  const click = (event) => { stop(event); at = { x: event.clientX, y: event.clientY }; show(); end(current); };
-  const key = (event) => { if (event.key === 'Escape') { stop(event); end(null); } };
+  const move = (event) => { if (!event.isTrusted) return; at = { x: event.clientX, y: event.clientY }; show(); };
+  const click = (event) => { stop(event); if (!event.isTrusted) return; at = { x: event.clientX, y: event.clientY }; show(); end(current); };
+  const key = (event) => { if (event.isTrusted && event.key === 'Escape') { stop(event); end(null); } };
   const end = (element) => {
     globalThis.__mousseEndPick = undefined;
     removeEventListener('keydown', key, true);
@@ -91,7 +92,7 @@ export const PICK_ELEMENT = `new Promise((settle) => {
   };
   globalThis.__mousseEndPick = () => end(null);
   for (const type of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'auxclick', 'dblclick']) sheet.addEventListener(type, stop);
-  sheet.addEventListener('contextmenu', (event) => { stop(event); end(null); });
+  sheet.addEventListener('contextmenu', (event) => { stop(event); if (event.isTrusted) end(null); });
   sheet.addEventListener('mousemove', move);
   sheet.addEventListener('click', click);
   addEventListener('keydown', key, true);

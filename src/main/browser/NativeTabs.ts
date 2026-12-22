@@ -52,6 +52,8 @@ type Tab = {
   /** The site's icon (a `data:` address) and the origin it is of. */
   icon?: { origin: string; data: string }
   documentVersion: number
+  /** Counts the pages the tab went to (`pageVersion`). */
+  pageVersion: number
   /** Someone else controls the tab: a person's own input here is blocked (`setLocked`). */
   locked: boolean
   /** The transparent view laid over the tab where it is shown while locked. */
@@ -645,6 +647,7 @@ export class NativeTabs {
       const tab = this.tabs.get(id)
       if (tab && !details.isSameDocument) {
         tab.pendingUrl = isWebUrl(details.url) ? details.url : undefined
+        tab.pageVersion += 1
       }
       bumpDocument()
     })
@@ -652,6 +655,7 @@ export class NativeTabs {
       const tab = this.tabs.get(id)
       if (tab) {
         tab.pendingUrl = undefined
+        tab.pageVersion += 1
         if (tab.icon && tab.icon.origin !== originOf(page.getURL())) tab.icon = undefined
       }
       bumpDocument()
@@ -659,7 +663,7 @@ export class NativeTabs {
     })
     page.on('page-favicon-updated', (_event, urls) => {
       const origin = originOf(page.getURL())
-      void pageIcon(page.session, urls).then((data) => {
+      void pageIcon(page.session, urls, origin).then((data) => {
         const tab = this.tabs.get(id)
         if (!data || !tab || page.isDestroyed() || originOf(page.getURL()) !== origin) return
         tab.icon = { origin, data }
@@ -737,6 +741,7 @@ export class NativeTabs {
       mount: { kind: 'hidden' },
       owner,
       documentVersion: 1,
+      pageVersion: 1,
       locked: false,
       readyForEmulation: false,
       usedAt: Date.now(),
@@ -778,6 +783,21 @@ export class NativeTabs {
   /** Monotonic per-tab document version; advances on main-frame navigation so stale input can be rejected. */
   documentVersion(id: string): number {
     return this.tab(id).documentVersion
+  }
+
+  /** Rises when the tab goes to another page; unlike `documentVersion`, not when a page only changes its own address. */
+  pageVersion(id: string): number {
+    return this.tab(id).pageVersion
+  }
+
+  /** The document that has the page's keyboard now, the page's own or a frame's: another one reads differently. */
+  focusedDocument(id: string): string {
+    try {
+      const frame = this.tab(id).view.webContents.focusedFrame
+      return frame ? `${frame.processId}:${frame.routingId}:${frame.origin}` : ''
+    } catch {
+      return ''
+    }
   }
 
   /** The page's size in CSS pixels: the holding phone's emulated size, or the view's bounds. */
@@ -1118,12 +1138,12 @@ export class NativeTabs {
 
   /**
    * Lets the person pick an element of the page: it lights up under the mouse until a click takes it. Undefined when it
-   * ended without one: Escape, `cancelPick`, another page, or a tab that is not theirs to use.
+   * ended without one: Escape, `cancelPick`, another page, or a tab that is not theirs to use or no longer on screen.
    */
   async pick(id: string): Promise<PickedRect | undefined> {
     const tab = this.tab(id)
     const page = tab.view.webContents
-    if (tab.locked) return undefined
+    if (tab.locked || tab.mount.kind === 'hidden') return undefined
     page.focus()
     let left: (() => void) | undefined
     const gone = new Promise<undefined>((resolve) => { left = () => resolve(undefined) })
@@ -1215,6 +1235,8 @@ export class NativeTabs {
     const beforeMount = tab.mount
     if (next.kind !== 'hidden') tab.view.setBounds(next.bounds)
     tab.mount = next
+    // Off screen, nothing would say that a pick goes on.
+    if (next.kind === 'hidden' && beforeMount.kind !== 'hidden') this.cancelPick(id)
     const hiddenChanged = (beforeMount.kind === 'hidden') !== (next.kind === 'hidden')
     const boundsChanged = next.kind !== 'hidden' && (
       beforeMount.kind === 'hidden' ||

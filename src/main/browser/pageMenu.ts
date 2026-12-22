@@ -1,5 +1,5 @@
 import type { ContextMenuParams, MenuItemConstructorOptions } from 'electron'
-import { isWebUrl, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
+import { isWebUrl, quotePageText, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
 
 export type PageEditCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle' | 'selectAll'
 
@@ -103,7 +103,7 @@ export function pageMenuTemplate(
 
   if (tab.url) {
     groups.push([
-      ...(selection && !params.isEditable ? [{ label: 'Add selection to chat', click: act.addText(`From ${tab.url}:\n${selection.slice(0, CHAT_CHARS).split('\n').map((line) => `> ${line}`).join('\n')}`) }] : []),
+      ...(selection && !params.isEditable ? [{ label: 'Add selection to chat', click: act.addText(`From ${tab.url}:\n${quotePageText(selection.slice(0, CHAT_CHARS))}`) }] : []),
       { label: 'Add this element to chat', click: act.addElement },
       { label: 'Pick an element for chat…', click: act.pickElement },
       { label: 'Add page screenshot to chat', click: act.addPage },

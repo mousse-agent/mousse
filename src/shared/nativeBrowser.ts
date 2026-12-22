@@ -208,13 +208,22 @@ export interface PickedElement {
   text?: string
 }
 
+/** Control characters (line breaks among them), and marks that turn the reading direction around. */
+const UNSEEN = /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
+
+/** What a page said, as one plain line: it can neither start a line of its own nor close a code span around it. */
 const oneLine = (value: string, max: number): string => {
-  const text = value.replace(/\s+/g, ' ').trim()
+  const text = value.replace(UNSEEN, ' ').replaceAll('`', '').replace(/\s+/g, ' ').trim()
   return text.length > max ? `${text.slice(0, max - 1)}\u2026` : text
 }
 
-/** The words that go to the chat with a picture of `element` of the page at `url`. */
+/** Text of a page as a quote for the chat: every line of it is marked, so none reads as the person's own words. */
+export function quotePageText(text: string): string {
+  return text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((line) => `> ${line}`).join('\n')
+}
+
+/** The words that go to the chat with a picture of `element` of the page at `url`; the page's own words are quoted. */
 export function pickedElementText(element: PickedElement, url: string): string {
   const name = oneLine(element.label || element.text || '', 160)
-  return `The \`${oneLine(element.tag, 40)}\` element${name ? ` \u201c${name}\u201d` : ''} on ${oneLine(url, 600)} (selector \`${oneLine(element.selector, 300).replaceAll('`', '')}\`), shown in the attached picture.`
+  return `The \`${oneLine(element.tag, 40)}\` element on ${oneLine(url, 600)} (selector \`${oneLine(element.selector, 300)}\`), shown in the attached picture.${name ? ` Its text on the page:\n${quotePageText(name)}` : ''}`
 }

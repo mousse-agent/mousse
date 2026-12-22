@@ -14,8 +14,8 @@ if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendS
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 const ICON = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
-const PAGE = `<title>Links</title><link rel="icon" href="/icon.png"><style>body{margin:0}a,button,p{display:block;margin:0;height:40px;width:200px}</style>
-<a id="link" href="/next">Next</a><button id="buy" onclick="window.pressed = true">Buy now</button><p id="words">Some words</p>`
+const PAGE = `<title>Links</title><link rel="icon" href="/icon.png"><style>body{margin:0}a,button,p,input{box-sizing:border-box;display:block;margin:0;height:40px;width:200px}</style>
+<a id="link" href="/next">Next</a><button id="buy" onclick="window.pressed = true">Buy now</button><p id="words">Some words</p><input id="field">`
 
 const until = async (check: () => unknown, what: string) => {
   const deadline = Date.now() + 5000
@@ -48,7 +48,7 @@ app.whenReady().then(async () => {
   const host = new NativeBrowserHost({
     window: () => main,
     profileOf: () => 'p1',
-    thread: async () => ({ id: 'one' }),
+    thread: async (_sender, id) => ({ id }),
     createTabs: (tabEvents) => (registry = new NativeTabs(tabEvents)),
     desktop: { showMenu: (template) => { menu = template }, openExternal: () => {}, copyText: (text) => { copied.push(text) }, copyPicture: async () => {} }
   })
@@ -68,6 +68,8 @@ app.whenReady().then(async () => {
       return check()
     }, what)
   }
+  /** Whether the picker's sheet lies over the button. */
+  const picker = (page: WebContents) => page.executeJavaScript("document.elementFromPoint(10, 50).id !== 'buy'")
   const choose = (label: string) => {
     const row = menu?.find((item) => item.label === label)
     assert.ok(row, `${label} in ${menu?.map((item) => item.label).join(', ')}`)
@@ -113,7 +115,7 @@ app.whenReady().then(async () => {
   choose('Add this element to chat')
   await until(() => events.some((event) => event.kind === 'chat'), 'the element')
   const added = events.find((event) => event.kind === 'chat')!
-  assert.match(added.text, /`button` element “Buy now”.*#buy/)
+  assert.match(added.text, /`button` element on .*#buy.*\n> Buy now$/)
   const size = nativeImage.createFromBuffer(Buffer.from(added.picture!.data)).getSize()
   assert.deepEqual([size.width, size.height], [200, 40])
 
@@ -122,11 +124,22 @@ app.whenReady().then(async () => {
   let picking = true
   const pick = host.pick(me, 'one', child, true).then(() => { picking = false })
   // One press only: a second would land on the page once the pick is over.
-  await until(() => nested.executeJavaScript("document.elementFromPoint(10, 50).id !== 'buy'"), 'the picker')
+  await until(() => picker(nested), 'the picker')
+  // The page can reach the sheet, but what its scripts send is not the person's.
+  await nested.executeJavaScript(`{
+    const sheet = document.elementFromPoint(10, 50)
+    for (const type of ['mousemove', 'click', 'contextmenu']) sheet.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: 10, clientY: 90 }))
+    sheet.click()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  }`)
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  assert.equal(picking, true)
+  assert.deepEqual(events, [])
   press(nested, 10, 50)
   await until(() => !picking, 'the pick')
   await pick
   assert.equal(events.filter((event) => event.kind === 'chat').length, 1)
+  assert.match((events[0] as { text: string }).text, /#buy/)
   assert.equal(await nested.executeJavaScript('window.pressed === undefined'), true)
   await pressUntil(() => press(nested, 10, 50), () => nested.executeJavaScript('window.pressed === true'), 'the page after a pick')
   events.length = 0
@@ -136,13 +149,80 @@ app.whenReady().then(async () => {
   await ended
   assert.deepEqual(events, [])
 
+  // A pick from the menu ends when its tab leaves the screen.
+  menu = undefined
+  await pressUntil(() => press(nested, 10, 50, 'right'), () => menu, 'the menu before a pick')
+  choose('Pick an element for chat…')
+  await until(() => picker(nested), 'the pick from the menu')
+  host.select(me, 'one', first)
+  host.select(me, 'one', child)
+  await until(async () => !await picker(nested), 'the end of the pick')
+  assert.deepEqual(events, [])
+
+  // A menu acts on the page it was opened on, never on the one that took its place.
+  let pasted = 0
+  nested.paste = () => { pasted += 1 }
+  const fieldMenu = async () => {
+    menu = undefined
+    await pressUntil(() => press(nested, 10, 130, 'right'), () => menu?.some((item) => item.label === 'Paste'), 'the menu of a field')
+  }
+  await fieldMenu()
+  choose('Paste')
+  await until(() => pasted === 1, 'the paste')
+  await fieldMenu()
+  const changedPage = { kind: 'notice', threadId: 'one', tone: 'error', message: 'The page changed. Try again.' }
+  const reload = async () => {
+    const loaded = once(nested, 'did-finish-load')
+    nested.reload()
+    await loaded
+  }
+  await reload()
+  for (const label of ['Paste', 'Add this element to chat', 'Add page screenshot to chat']) {
+    events.length = 0
+    choose(label)
+    await until(() => events.length, label)
+    assert.deepEqual(events, [changedPage])
+  }
+  assert.equal(pasted, 1)
+
+  // A picture still being taken when the page changes, or when someone else takes the tab, goes nowhere.
+  let epoch = 0
+  const hold = (tabId: string, holder: 'agent' | 'idle') => host.background.control!('p1', { tabId, epoch: ++epoch, holder })
+  const picture = registry.picture.bind(registry)
+  for (const label of ['Add this element to chat', 'Add page screenshot to chat']) {
+    for (const [meanwhile, expected] of [[reload, [changedPage]], [async () => hold(child, 'agent'), []]] as const) {
+      menu = undefined
+      await pressUntil(() => press(nested, 10, 50, 'right'), () => menu, 'the menu before a picture')
+      events.length = 0
+      let taken = false
+      registry.picture = async (...args) => {
+        const data = await picture(...args)
+        await meanwhile()
+        taken = true
+        return data
+      }
+      choose(label)
+      await until(() => taken, 'the picture')
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.deepEqual(events, expected)
+      registry.picture = picture
+      hold(child, 'idle')
+    }
+  }
+
   // Someone else's tab: presses reach neither the page nor a menu; the window is told, so it can say who has it.
-  registry.setLocked(child, true)
+  const asked = { linkURL: '', mediaType: 'none', selectionText: '', editFlags: {}, x: 10, y: 50 }
+  const ask = () => { menu = undefined; nested.emit('context-menu', {}, asked) }
+  ask()
+  assert.ok(menu, 'a free tab has a menu')
+  hold(child, 'agent')
+  ask()
+  assert.equal(menu, undefined)
   const shield = main.contentView.children.map((view) => (view as { webContents?: WebContents }).webContents).find((contents) => contents && contents !== nested && contents !== main.webContents)
   assert.ok(shield)
   await pressUntil(() => press(shield, 10, 50), () => events.length > 0, 'the blocked press')
   assert.deepEqual(events[0], { kind: 'blocked', threadId: 'one', tabId: child })
-  registry.setLocked(child, false)
+  hold(child, 'idle')
 
   // Pages an agent works on stop at its cap; a person's own browsing goes on.
   host.select(me, 'one', first)
@@ -156,6 +236,33 @@ app.whenReady().then(async () => {
   const full = count()
   assert.equal(await page.executeJavaScript(`window.open('${origin}/') === null`, true), true)
   assert.equal(count(), full)
+
+  // A tab that an agent's page opened in front of the person still counts as the agent's, until the person takes it.
+  const held = (await host.open(me, 'two')).selectedId!
+  const site = registry.contents(held)
+  host.place(me, { threadId: 'two', bounds: { x: 0, y: 0, width: 400, height: 300 } })
+  const shown = once(site, 'did-finish-load')
+  host.navigate(me, 'two', held, origin + '/')
+  await shown
+  hold(held, 'agent')
+  const pages = () => host.state(me, 'two').tabs.length - 1
+  await site.executeJavaScript(`window.open('${origin}/'); true`, true)
+  await until(() => pages() === 1, 'the tab of a held page')
+  const front = host.state(me, 'two').selectedId!
+  assert.notEqual(front, held)
+  const popup = registry.contents(front)
+  await until(() => popup.getURL() === origin + '/' && !popup.isLoading(), 'the page of that tab')
+  for (let index = 0; index < AGENT_TABS_PER_THREAD + 2; index++) {
+    // On screen each time: only there could it pass for the person's browsing.
+    host.select(me, 'two', front)
+    await popup.executeJavaScript(`window.open('${origin}/'); true`, true)
+  }
+  assert.equal(pages(), AGENT_TABS_PER_THREAD)
+  host.select(me, 'two', front)
+  const { lease } = (host as unknown as { surface: { lease: string } }).surface
+  host.background.control!('p1', { tabId: front, epoch: ++epoch, holder: 'person', lease })
+  await popup.executeJavaScript(`window.open('${origin}/'); true`, true)
+  assert.equal(pages(), AGENT_TABS_PER_THREAD + 1)
 
   // Closing a tab shows the one beside it.
   host.select(me, 'one', last)

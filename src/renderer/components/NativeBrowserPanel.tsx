@@ -211,11 +211,6 @@ export function NativeBrowserPanel({ threadId, showing }: { threadId: string; sh
     setPicking(true)
     void window.mousse.nativeBrowser.pick(threadId, tab.id, true).catch(() => {}).finally(() => setPicking(false))
   }
-  // Another tab, or none, ends the pick: nothing on screen would say it goes on.
-  useEffect(() => {
-    if (!picking || !tabId) return
-    return () => { void window.mousse.nativeBrowser.pick(threadId, tabId, false).catch(() => {}) }
-  }, [picking, threadId, tabId])
 
   return (
     <div className="native-browser keep-mounted-pane">
