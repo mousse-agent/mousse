@@ -230,7 +230,3 @@ export function skillPackageRevision(imported: ImportedSkillPackage): string {
     .sort()
   return sha256Bytes(parts.join('\n'))
 }
-
-export function packageHasExecutableAssets(files: ImportedSkillFile[]): boolean {
-  return files.some((file) => file.executable)
-}

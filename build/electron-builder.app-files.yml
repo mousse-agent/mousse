@@ -1,11 +1,9 @@
 files:
   - out/**/*
   - package.json
-  - '!**/node_modules/@base-ui/**'
   - '!**/node_modules/@pierre/**'
   - '!**/node_modules/@shikijs/**'
   - '!**/node_modules/@streamdown/**'
-  - '!**/node_modules/@xyflow/**'
   - '!**/node_modules/clsx/**'
   - '!**/node_modules/framer-motion/**'
   - '!**/node_modules/shiki/**'

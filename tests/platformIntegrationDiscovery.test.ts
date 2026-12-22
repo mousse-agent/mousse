@@ -4,7 +4,6 @@ import { join } from 'path'
 import { describe, expect, it } from 'vitest'
 import { SkillsRegistry } from '../src/mms/integrations/skills/SkillsRegistry'
 import { SkillLifecycleService } from '../src/mms/integrations/skills/SkillLifecycleService'
-import { getNativeSkillRoots } from '../src/mms/integrations/nativePaths'
 import { testProfileContext } from './fixtures/agent-platform/integrations/helpers'
 import { makeTempProfile } from './fixtures/agent-platform/integrations/helpers'
 
@@ -19,9 +18,12 @@ describe('I01 native discovery alignment', () => {
         return
       }
 
-      expect(getNativeSkillRoots(context, alias)).toContainEqual(expect.objectContaining({
+      const { sources } = await new SkillsRegistry(context).discover({ projectPath: alias })
+      expect(sources).toContainEqual(expect.objectContaining({
+        source: 'mousse-project',
         scope: 'project',
         managed: false,
+        exists: false,
         path: join(realpathSync.native(project), '.mousse', 'skills')
       }))
     } finally {

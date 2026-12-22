@@ -1,5 +1,5 @@
 import { dirname, join } from 'path'
-import type { ApiKeyCredential, Credential, MutableModels } from '@earendil-works/pi-ai'
+import type { ApiKeyCredential, MutableModels } from '@earendil-works/pi-ai'
 import { readVercelGatewayCredits } from './vercelGatewayCredits'
 import { readOpenRouterCredits } from './openRouterCredits'
 import { planReplyProblem, UsageProblemError, usageProblemOf } from './planReplies'
@@ -879,46 +879,6 @@ function object(value: unknown): Record<string, unknown> | undefined {
 function percentRemainingFromUsedPercent(used: unknown): number | undefined {
   if (typeof used !== 'number' || !Number.isFinite(used)) return undefined
   return Math.max(0, Math.min(100, 100 - used))
-}
-
-/**
- * Anthropic OAuth `utilization` is a 0–1 fraction (Claude Code multiplies by 100).
- * Some payloads may already send 0–100; accept both.
- */
-export function percentRemainingFromUtilization(used: unknown): number | undefined {
-  if (typeof used !== 'number' || !Number.isFinite(used)) return undefined
-  const usedPercent = used >= 0 && used <= 1 ? used * 100 : used
-  return Math.max(0, Math.min(100, 100 - usedPercent))
-}
-
-const ANTHROPIC_USAGE_WINDOWS = [
-  ['five_hour', '5-hour'],
-  ['seven_day', 'Weekly'],
-  ['seven_day_opus', 'Weekly (Opus)'],
-  ['seven_day_sonnet', 'Weekly (Sonnet)']
-] as const
-
-export function parseAnthropicUsage(value: unknown): ProviderUsageWindow[] {
-  const root = object(value)
-  if (!root) return []
-  const rateLimits = object(root.rate_limits ?? root.rateLimits) ?? root
-
-  return ANTHROPIC_USAGE_WINDOWS.flatMap(([id, label]) => {
-    const window = object(rateLimits[id])
-    if (!window) return []
-    const remainingPercent =
-      percentRemainingFromUtilization(window.utilization) ??
-      percentRemainingFromUsedPercent(window.used_percentage ?? window.usedPercentage)
-    if (remainingPercent === undefined) return []
-    return [
-      {
-        id,
-        label,
-        remainingPercent,
-        resetsAt: readString(window, 'resets_at', 'resetsAt')
-      }
-    ]
-  })
 }
 
 function readNestedNumber(value: unknown, ...keys: string[]): number | undefined {

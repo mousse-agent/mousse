@@ -8,7 +8,7 @@ import { AgentDefinitionRegistry, AgentResolver, StaticAgentIntegrationLookup, S
 import { registerAgentDefinitionMethods, type AgentDefinitionDomainServices } from '../src/mms/agentDefinitions/registerMethods'
 import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
-import { createAgentDefinitionsClient } from '../src/renderer/services/agentDefinitionsClient'
+import { createAgentDefinitionsClient } from './fixtures/agent-platform/agentDefinitionsClient'
 
 const roots: string[] = []
 function services(profileId: string): AgentDefinitionDomainServices {

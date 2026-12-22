@@ -10,7 +10,7 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 // What a person does on a page: links into tabs, the right-click menu, picking an element, and pressing a page that
 // someone else controls.
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendSwitch('ozone-platform', 'x11')
+if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 const ICON = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='

@@ -240,8 +240,3 @@ export function getWorkspaceIndexRegistry(): WorkspaceIndexRegistry {
   }
   return shared
 }
-
-/** Lets a test install its own registry (and `null` to reset). The test disposes what it installs. */
-export function setWorkspaceIndexRegistryForTests(registry: WorkspaceIndexRegistry | null): void {
-  shared = registry
-}

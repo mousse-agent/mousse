@@ -97,7 +97,7 @@ The largest wins are in the **renderer chat path** (virtualization, memoization,
 | | |
 |---|---|
 | **Symptom** | Long-running shells increase renderer memory; many tabs multiply cost. |
-| **Root cause** | `new Terminal({...})` omits `scrollback` (defaults 1000 lines × N terminals) in `useXtermTerminal.ts:52–57`, `ProjectTerminalPanel.tsx:82–87`, `AgentsPanel.tsx:71–76` (removed). All tab PTYs mount xterm wrappers hidden via `display: none` (`ProjectTerminalPanel.tsx:231–256`). |
+| **Root cause** | `new Terminal({...})` omits `scrollback` (defaults 1000 lines × N terminals) in `useXtermTerminal.ts:52–57` (removed), `ProjectTerminalPanel.tsx:82–87`, `AgentsPanel.tsx:71–76` (removed). All tab PTYs mount xterm wrappers hidden via `display: none` (`ProjectTerminalPanel.tsx:231–256`). |
 | **Fix** | Set explicit `scrollback: 500` (or lower for agent panes). Unmount non-active tab terminals after delay; restore from main scrollback on focus if needed. |
 | **Impact** | Medium |
 | **Effort** | Low |
@@ -107,7 +107,7 @@ The largest wins are in the **renderer chat path** (virtualization, memoization,
 | | |
 |---|---|
 | **Symptom** | Janky column resize; terminals flicker while dragging dividers. |
-| **Root cause** | `App.tsx` updates `sidebarWidth` / `threadsSidebarWidth` on every `mousemove` (`src/renderer/App.tsx:174–191`) causing full layout recalc. Each xterm pane listens to `window.resize` and calls `fit()` + `pty.resize` IPC (`AgentsPanel.tsx:180–187` (removed), `ProjectTerminalPanel.tsx:263–269`, `useXtermTerminal.ts:111–116`). TitleBar drag sends IPC per pointer move (`src/renderer/components/TitleBar.tsx:35–44` → `src/main/windowState.ts:154–160`). |
+| **Root cause** | `App.tsx` updates `sidebarWidth` / `threadsSidebarWidth` on every `mousemove` (`src/renderer/App.tsx:174–191`) causing full layout recalc. Each xterm pane listens to `window.resize` and calls `fit()` + `pty.resize` IPC (`AgentsPanel.tsx:180–187` (removed), `ProjectTerminalPanel.tsx:263–269`, `useXtermTerminal.ts:111–116` (removed)). TitleBar drag sends IPC per pointer move (`src/renderer/components/TitleBar.tsx:35–44` → `src/main/windowState.ts:154–160`). |
 | **Fix** | Throttle sidebar width updates with `requestAnimationFrame`. Batch terminal `fit()` until `mouseup`. Coalesce window drag updates in main (max 60/s). |
 | **Impact** | Medium |
 | **Effort** | Low |
@@ -499,7 +499,7 @@ Target: < 2s to interactive UI on mid-range hardware (deferrable work excluded).
 |------|-----------|
 | Zustand | `src/renderer/stores/appStore.ts` |
 | Chat UI | `src/renderer/components/OrchestratorChat.tsx`, `ChatMessageContent.tsx`, `src/renderer/chat/components/agent-elements/message-list.tsx`, `agent-elements/virtual/`, `agent-elements/find/` |
-| xterm | `src/renderer/hooks/useXtermTerminal.ts`, `AgentsPanel.tsx` (removed), `ProjectTerminalPanel.tsx` |
+| xterm | `src/renderer/hooks/useXtermTerminal.ts` (removed), `AgentsPanel.tsx` (removed), `ProjectTerminalPanel.tsx` |
 | Panel lifecycle | `src/renderer/components/MainViewPanel.tsx`, `KeepMounted.tsx` |
 | IPC bridge | `src/preload/index.ts`, `src/main/ipc/registerIpc.ts` |
 | PTY | `src/main/terminals/PtyManager.ts` |

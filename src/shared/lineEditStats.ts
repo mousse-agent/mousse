@@ -167,10 +167,6 @@ export function getCountForDay(record: LineEditDayRecord | undefined, filter: Li
   return record.orchestrator + record.manual
 }
 
-function emptyDayRecord(): LineEditDayRecord {
-  return { orchestrator: 0, manual: 0 }
-}
-
 function formatDayLabel(dateKey: string): string {
   const [year, month, day] = dateKey.split('-').map(Number)
   const date = new Date(year!, month! - 1, day)
@@ -344,21 +340,4 @@ export function buildHeatmapGrid(
   }
 
   return { weeks, maxCount }
-}
-
-export function mergeDayRecord(
-  days: Record<string, LineEditDayRecord>,
-  dateKey: string,
-  source: LineEditSource,
-  lines: number
-): Record<string, LineEditDayRecord> {
-  if (lines <= 0) return days
-  const existing = days[dateKey] ?? emptyDayRecord()
-  return {
-    ...days,
-    [dateKey]: {
-      ...existing,
-      [source === 'orchestrator' ? 'orchestrator' : 'manual']: existing[source] + lines
-    }
-  }
 }

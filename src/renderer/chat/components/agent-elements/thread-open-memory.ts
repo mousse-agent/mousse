@@ -51,11 +51,6 @@ export function forgetThreadOpenMemory(threadIds: readonly string[]): void {
   for (const id of threadIds) memory.delete(id);
 }
 
-/** Whether a thread has memory, for tests. */
-export function hasThreadOpenMemory(threadId: string): boolean {
-  return memory.has(threadId);
-}
-
 useAppStore.subscribe((state, previous) => {
   const gone = deletedThreadIds(previous, state);
   if (gone.length) forgetThreadOpenMemory(gone);

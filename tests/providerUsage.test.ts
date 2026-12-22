@@ -1,31 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { friendlyOAuthError, parseAnthropicUsage, parseXaiCreditsUsage, parseXaiMonthlyUsage } from '../src/mms/providers/ProviderAuthService'
+import { friendlyOAuthError, parseXaiCreditsUsage, parseXaiMonthlyUsage } from '../src/mms/providers/ProviderAuthService'
 
 describe('provider usage parsers', () => {
-  it('parses nested Anthropic rate_limits windows with resets', () => {
-    const windows = parseAnthropicUsage({
-      rate_limits: {
-        five_hour: { utilization: 0.2, resets_at: '2026-01-01T00:00:00Z' },
-        seven_day: { utilization: 0.5, resets_at: '2026-01-07T00:00:00Z' }
-      }
-    })
-
-    expect(windows).toEqual([
-      {
-        id: 'five_hour',
-        label: '5-hour',
-        remainingPercent: 80,
-        resetsAt: '2026-01-01T00:00:00Z'
-      },
-      {
-        id: 'seven_day',
-        label: 'Weekly',
-        remainingPercent: 50,
-        resetsAt: '2026-01-07T00:00:00Z'
-      }
-    ])
-  })
-
   it('parses Grok SuperGrok weekly credits usage (used percent → remaining)', () => {
     const windows = parseXaiCreditsUsage({
       config: {

@@ -96,11 +96,6 @@ export function currentPanelTarget(): PanelTarget {
   return { kind: 'thread', threadId: app.activeThreadId }
 }
 
-/** The key saved panel state and tabs use for a target: the thread's id, or `bot:<botId>`. */
-export function panelTargetKey(target: PanelTarget): string {
-  return target.kind === 'bot' ? `bot:${target.botId}` : target.threadId ?? '__standalone__'
-}
-
 /** The bot the panel serves now (`botPanelTargetShown`), or null when it serves the thread. */
 export function useBotPanelTarget(): BotPanelBinding | null {
   const binding = usePanelTargetStore((s) => s.bot)

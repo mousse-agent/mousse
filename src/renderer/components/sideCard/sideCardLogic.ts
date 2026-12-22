@@ -15,13 +15,6 @@ const SIDE_CARD_SPACE = 296 + 12
 /** The conversation column at the default Chat width (736px of text plus its gutters). */
 const NORMAL_COLUMN_WIDTH = 784
 
-/**
- * Thread area width (px) at which the centered column of the default Chat width
- * leaves the docked card its own gutter on both sides; the column makes room for
- * the card only below this.
- */
-export const SIDE_CARD_CLEARANCE_WIDTH = NORMAL_COLUMN_WIDTH + 2 * SIDE_CARD_SPACE
-
 export interface SideCardVisibilityInput {
   sideCardOn: boolean
   mainAreaOpen: boolean

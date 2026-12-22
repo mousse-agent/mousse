@@ -20,7 +20,6 @@ import {
   ROUTED_OTHER_RESULT_REFS,
   type EventRefs,
   type MethodRefs,
-  type RefPath,
   type RefPaths,
   type QualifiedEventType
 } from './refDeclarations'
@@ -30,9 +29,6 @@ export const ROUTED_THREAD_ID_KEYS: readonly string[] = ROUTED_KEY_RULE.threads
 
 /** Fields that hold a project id, wherever they are in a result or an event (`ROUTED_KEY_RULE`). */
 export const ROUTED_PROJECT_ID_KEYS: readonly string[] = ROUTED_KEY_RULE.projects
-
-/** A place in a value (`RefPath`). */
-export type IdPath = RefPath
 
 /** Params of a call that name a thread or project, which the router rewrites to the owner's own ids. */
 export const ROUTED_PARAM_THREAD_KEYS: readonly string[] = ROUTED_KEY_RULE.params.threads

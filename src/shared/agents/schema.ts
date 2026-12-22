@@ -8,7 +8,6 @@ import {
 } from './defaults'
 import { assertPromptSize, assertSafeBundlePath, utf8ByteLength } from './pathSafety'
 import {
-  AGENT_BUNDLE_FILES,
   AGENT_CAPABILITY_KINDS,
   AGENT_DEFINITION_SCHEMA_VERSION,
   AGENT_GRANT_MODES,
@@ -566,5 +565,3 @@ export function assertSystemPrompt(prompt: string): string {
   assertPromptSize(prompt)
   return prompt
 }
-
-export { AGENT_BUNDLE_FILES }

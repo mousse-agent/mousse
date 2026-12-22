@@ -59,11 +59,3 @@ export interface RemoteAppletStatePage {
   hash: string
   dataB64: string
 }
-
-/** An applet of a bot of another computer, as the window names it: the bot (qualified) and the message that shows it. */
-export interface RemoteAppletRef {
-  botId: string
-  messageId: string
-  appletId: string
-  revisionId: string
-}

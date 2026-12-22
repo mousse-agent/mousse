@@ -12,7 +12,6 @@ import { EXTENSION_MEDIA_SCHEME, type ExtensionMediaLease, type ExtensionMediaPr
 
 /** The scheme an extension panel's package files load from. The host is the mount's lease token. */
 export const EXTENSION_PANEL_SCHEME = 'mousse-ext'
-export { EXTENSION_MEDIA_SCHEME }
 
 const PRIVILEGES = { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true }
 /** Registered before `app.whenReady()`, in the one `protocol.registerSchemesAsPrivileged` call. */

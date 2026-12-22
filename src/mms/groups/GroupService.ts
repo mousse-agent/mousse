@@ -1,6 +1,8 @@
 import {
   GROUP_SEND_MENTIONS,
   GROUP_WATCH,
+  type GroupCachedInput,
+  type GroupCachedReply,
   type GroupCalls,
   type GroupSummary,
   type GroupCapability,
@@ -11,7 +13,8 @@ import {
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
-import { chatMethods, methods, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
+import type { GroupMessageCache } from './messageCache'
+import { chatMethods, methods, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
 
@@ -77,11 +80,28 @@ export type PassNeeded = {
 }
 export type PassBrokerFn = (events: PassNeeded[]) => Promise<void>
 
-/** A refusal with the events the child wrote just before it. */
+/** Asked right before a request is written, each time it is: after its wait in the queue, and again before a resend. */
+export interface GroupSendGuard<M extends GroupMethod = GroupMethod> {
+  /** Whether it may still go out, as far as this computer knows. When it throws, it may not. */
+  still(): boolean
+  /** Read from the Group directly before the write, with no other request in between: it goes out only when `allows`. */
+  first?: { method: M; input: GroupCalls[M][0]; allows(reply: GroupCalls[M][1]): boolean }
+}
+
+/** Fails a request that was never written, so its sender knows it may be sent later. */
+class Unsent extends DomainRpcError {
+  readonly unsent = true
+  constructor(code: string) {
+    super(code, 'Group request could not be completed')
+  }
+}
+
+/** A refusal with the events the child wrote just before it. `unsent`: it refused the guard's read, not the request. */
 class Refused extends DomainRpcError {
   constructor(
     code: string,
-    readonly events: PassNeeded[]
+    readonly events: PassNeeded[],
+    readonly unsent = false
   ) {
     super(code, 'Group request could not be completed')
   }
@@ -165,8 +185,8 @@ type Pending = {
   write: () => void
   accept: (result: unknown, events: PassNeeded[]) => void
   reject: (error: DomainRpcError) => void
-  // A window's request: dropped unsent if that window closed while it waited in the queue.
-  signal?: AbortSignal
+  // Asked right before it is written: why it must not be (its window closed, or it was taken back).
+  hold?: () => DomainRpcError | undefined
 }
 
 // All request IDs and callbacks belong to one process, including its handshake.
@@ -236,12 +256,13 @@ class Session {
     method: GroupMethod | ManagedOp,
     input: unknown,
     requireChat: boolean,
-    valid: (value: unknown) => value is T
+    valid: (value: unknown) => value is T,
+    guard?: GroupSendGuard
   ): Promise<{ result: T; events: PassNeeded[] }> {
     const {
       result: { capabilities }
     } = await this.ready
-    if (this.stopped) throw failure()
+    if (this.stopped) throw new Unsent('unavailable')
     // A GUI must not enter a channel that its client cannot read or send to.
     if (
       !(capabilities as string[]).includes(method) ||
@@ -251,9 +272,46 @@ class Session {
         !(capabilities as string[]).includes(GROUP_SEND_MENTIONS))
     )
       throw failure('unsupported')
-    const reply = await this.exchange(method, input, valid)
+    const reply = await (guard ? this.guarded(method, input, valid, guard) : this.exchange(method, input, valid))
     if (this.stopped) throw failure()
     return reply
+  }
+
+  /** Queues the guard's read and the request together, so nothing is written between them. */
+  private guarded<T>(
+    op: GroupMethod | ManagedOp,
+    input: unknown,
+    valid: (value: unknown) => value is T,
+    { still, first }: GroupSendGuard
+  ): Promise<{ result: T; events: PassNeeded[] }> {
+    const takenBack = () => {
+      try {
+        if (still()) return undefined
+      } catch {
+        // It can't be told, so it is not sent.
+      }
+      return new Unsent('withdrawn')
+    }
+    if (!first) return this.exchange(op, input, valid, takenBack)
+    // Until the read is answered, the request may not go out.
+    let refused: DomainRpcError | undefined = new Unsent('unavailable')
+    let events: PassNeeded[] = []
+    // Settled as its answer arrives, not a promise later: the request behind it may be asked for at any moment after.
+    this.enqueue(first.method, first.input, {
+      hold: takenBack,
+      accept: (value, seen) => {
+        if (!validReply(first.method, first.input, value)) throw failure()
+        events = seen
+        refused = first.allows(value) ? undefined : new Unsent('withdrawn')
+      },
+      reject: (error) => {
+        if (error instanceof Refused) refused = new Refused(error.code, error.events, true)
+      }
+    })
+    return this.exchange(op, input, valid, () => takenBack() ?? refused).then((reply) => ({
+      ...reply,
+      events: [...events, ...reply.events]
+    }))
   }
 
   async watch(
@@ -283,7 +341,9 @@ class Session {
       ...(mentions ? { mentions: true } : {}),
       ...(readSync ? { readSync: true } : {})
     }
-    const { result: ack, events } = await this.exchange(GROUP_WATCH, request, (value) => validWatchAck(input, value), signal)
+    const { result: ack, events } = await this.exchange(GROUP_WATCH, request, (value) => validWatchAck(input, value), () =>
+      signal?.aborted ? failure() : undefined
+    )
     if (this.stopped) throw failure()
     return {
       channels: ack.channels,
@@ -312,32 +372,38 @@ class Session {
     op: GroupMethod | ManagedOp | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
-    signal?: AbortSignal
+    hold?: Pending['hold']
   ): Promise<{ result: T; events: PassNeeded[] }> {
-    if (this.next > 0xffffffff) {
-      this.stop()
-      return Promise.reject(failure())
-    }
-    const id = this.next++
-    return new Promise((resolve, reject) => {
-      this.queue.push({
-        id,
-        events: [],
-        write: () => this.child.stdin.write(command(id, op, input)),
+    return new Promise((resolve, reject) =>
+      this.enqueue(op, input, {
         accept(value, events) {
           if (!valid(value)) throw failure()
           resolve({ result: value, events })
         },
         reject,
-        signal
+        hold
       })
-      this.dispatch()
-    })
+    )
+  }
+
+  private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>) {
+    if (this.next > 0xffffffff) {
+      this.stop()
+      settle.reject(new Unsent('unavailable'))
+      return
+    }
+    const id = this.next++
+    this.queue.push({ id, events: [], write: () => this.child.stdin.write(command(id, op, input)), ...settle })
+    this.dispatch()
   }
 
   private dispatch() {
-    // Checked right before each send: a request whose window closed in the queue is never sent.
-    while (!this.stopped && !this.timer && this.queue[0]?.signal?.aborted) this.queue.shift()!.reject(failure())
+    // Asked right before each write: a request held back is never sent.
+    while (!this.stopped && !this.timer && this.queue[0]) {
+      const held = this.queue[0].hold?.()
+      if (!held) break
+      this.queue.shift()!.reject(held)
+    }
     const request = this.queue[0]
     if (this.stopped || this.timer || !request) return
     this.timer = setTimeout(() => {
@@ -397,7 +463,8 @@ class Session {
     if (this.stopped) return
     this.stopped = true
     clearTimeout(this.timer)
-    for (const request of this.queue) request.reject(failure())
+    // Only the first can have been written.
+    this.queue.forEach((request, n) => request.reject(n || !this.timer ? new Unsent('unavailable') : failure()))
     this.queue.length = 0
     this.events.stopped()
     this.invalidate()
@@ -580,14 +647,20 @@ export class GroupService {
     return this.session
   }
 
+  /**
+   * One request. With a `guard` that refuses, nothing is written and it fails with `withdrawn`. Once written, it can't
+   * be taken back.
+   */
   async call<M extends GroupMethod>(
     method: M,
     params: GroupCalls[M][0],
     signal?: AbortSignal,
-    requireChat = false
+    requireChat = false,
+    guard?: GroupSendGuard
   ): Promise<GroupCalls[M][1]> {
     if (this.disposed || signal?.aborted) throw failure()
-    if (!validInput(method, params)) throw failure('invalid_params')
+    if (!validInput(method, params) || (guard?.first && !validInput(guard.first.method, guard.first.input)))
+      throw failure('invalid_params')
     const input = structuredClone(params)
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (this.slots.active >= 8) {
@@ -598,6 +671,7 @@ export class GroupService {
     const slots = this.slots
     slots.active++
     const cancel = () => session.stop()
+    const since = this.messages?.epoch ?? 0
 
     signal?.addEventListener('abort', cancel)
     const allowEnrolledHandle =
@@ -608,7 +682,7 @@ export class GroupService {
     const valid = (value: unknown): value is GroupCalls[M][1] =>
       validReply(method, input, value, allowEnrolledHandle)
     try {
-      const result = await this.passing(session, method, input, requireChat, valid)
+      const result = await this.passing(session, method, input, requireChat, valid, guard)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       if (method === 'groups.list' && result && typeof result === 'object' && 'groups' in result) {
         const page = result as { groups: GroupSummary[] }
@@ -619,10 +693,15 @@ export class GroupService {
           else this.discoveredIds.delete(group.groupId)
         }
       }
+      this.remember((messages) => messages.answered(method, input as GroupCalls[M][0], result, since))
       // Opening history advances the local read position.
       if (method === 'groups.send' || method === 'groups.open')
         this.changed(method === 'groups.send' ? 'send' : 'open')
       return result
+    } catch (error) {
+      if (error instanceof DomainRpcError && error.code === 'access_denied')
+        this.remember((messages) => messages.refused(method, input))
+      throw error
     } finally {
       signal?.removeEventListener('abort', cancel)
       slots.active--
@@ -768,6 +847,7 @@ export class GroupService {
     const { event, watchId } = parsed
     const watch = this.watches.get(event.groupId)
     if (!watch || watch.session !== session) return true
+    if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
     // Another watch of this Group (an old one ending): not this one's.
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
     if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
@@ -931,23 +1011,29 @@ export class GroupService {
 
   /**
    * Runs one request and answers its pass events. A `pass_required` refusal is retried once after a pass was
-   * supplied; events beside a result (an early renewal) are answered after it, without delaying the caller.
+   * supplied, and so is that of its guard's read; events beside a result (an early renewal) are answered after it,
+   * without delaying the caller.
    */
   private async passing<T>(
     session: Session,
     op: GroupMethod | ManagedOp,
     input: unknown,
     requireChat: boolean,
-    valid: (value: unknown) => value is T
+    valid: (value: unknown) => value is T,
+    guard?: GroupSendGuard
   ): Promise<T> {
-    for (let attempt = 0; ; attempt++) {
+    const renewed = { read: false, request: false }
+    for (;;) {
       try {
-        const { result, events } = await session.call(op, input, requireChat, valid)
+        const { result, events } = await session.call(op, input, requireChat, valid, guard)
         if (events.length && this.broker) void this.broker(events).catch(() => undefined)
         return result
       } catch (error) {
         if (!(error instanceof Refused)) throw error
-        if (error.code === 'pass_required' && attempt === 0 && error.events.length && this.broker) {
+        const part = error.unsent ? 'read' : 'request'
+        const refuse = (code: string) => (error.unsent ? new Unsent(code) : failure(code))
+        if (error.code === 'pass_required' && !renewed[part] && error.events.length && this.broker) {
+          renewed[part] = true
           try {
             await this.broker(error.events)
           } catch (refusal) {
@@ -958,17 +1044,43 @@ export class GroupService {
               const page = { groups: [], next: event.groupId }
               if (valid(page)) return page
             }
-            if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) throw failure('access_denied')
-            if (refusalCode === 'stale_generation') throw failure('stale_generation')
-            throw failure('pass_required')
+            if (refusalCode && TERMINAL_DENIAL_CODES.has(refusalCode)) throw refuse('access_denied')
+            if (refusalCode === 'stale_generation') throw refuse('stale_generation')
+            throw refuse('pass_required')
           }
           continue
         }
         if (error.code === 'busy') console.warn('[groups] server busy', { op })
         // Only the fixed code leaves this process; events stay here.
-        throw failure(error.code)
+        throw refuse(error.code)
       }
     }
+  }
+
+  private messages?: GroupMessageCache
+  /** Where the messages windows read are kept for the next open. Without it nothing is kept. */
+  setMessageCache(cache: GroupMessageCache) {
+    this.messages = cache
+  }
+
+  /** A fault in what is kept never fails the Group's own request: all of it is deleted, and nothing more is kept until Mousse restarts. */
+  private remember(tell: (messages: GroupMessageCache) => void) {
+    if (!this.messages) return
+    try {
+      tell(this.messages)
+    } catch (error) {
+      const faulty = this.messages
+      this.messages = undefined
+      console.warn('[groups] stopped keeping messages', { code: (error as { code?: string }).code ?? (error as Error).name })
+      faulty.wipe()
+    }
+  }
+
+  /** The kept messages of a channel, at once: the client is not asked, and nothing is marked read. */
+  cached(input: GroupCachedInput): GroupCachedReply {
+    if (this.disposed) throw failure()
+    if (!validCachedInput(input)) throw failure('invalid_params')
+    return { page: this.messages?.read(input.groupId, input.channelId, !!input.includeMeta) ?? null }
   }
 
   /** Every operation the client listed, for MMS's own hosted Group work. Empty when it cannot start. */

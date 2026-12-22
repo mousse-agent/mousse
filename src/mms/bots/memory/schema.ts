@@ -102,6 +102,3 @@ CREATE TABLE bot_memory_state(
 
 /** v27: the password, key or code kept with a memory entry, apart from its text (docs/bot-memory.md). */
 export const BOT_MEMORY_SECRET_SQL = '\nALTER TABLE bot_memories ADD COLUMN secret TEXT;\n'
-
-/** The name the architecture plan uses (bot-architecture.md §5.1.2). */
-export const BOT_MEMORY_SCHEMA_V4 = BOT_MEMORY_SCHEMA_SQL

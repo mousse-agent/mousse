@@ -3,8 +3,6 @@ import {
   isJsonPointer,
   isPlainObject,
   listTemplatePlaceholders,
-  parseWorkflowBinding,
-  parseWorkflowExpression,
   WORKFLOW_MAX_ARRAY_ITEMS,
   WORKFLOW_MAX_EXPRESSION_DEPTH,
   type ExpressionOpNode,
@@ -331,19 +329,4 @@ function fail(code: EvaluationFailure['code'], message: string): EvaluationFailu
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-/** Parse a raw binding/expression JSON value and evaluate it. */
-export function evaluateRawExpression(
-  raw: unknown,
-  context: BindingEvaluationContext
-): EvaluationResult {
-  if (isPlainObject(raw) && 'op' in raw) {
-    const parsed = parseWorkflowExpression(raw)
-    if (!parsed.ok) return fail('EXPR_TYPE', parsed.error)
-    return evaluateExpression(parsed.expression, context)
-  }
-  const parsed = parseWorkflowBinding(raw)
-  if (!parsed.ok) return fail('EXPR_TYPE', parsed.error)
-  return evaluateBinding(parsed.binding, context)
 }

@@ -7,23 +7,8 @@
   line-height: 1.4;
 }
 
-.side-card-git-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-}
-
-.side-card-git-row:empty {
-  display: none;
-}
-
 .side-card-git-branch,
-.side-card-git-commit-button,
-.side-card-git-push,
 .side-card-git-pr,
-.side-card-git-pr-create,
 .side-card-git-init,
 .side-card-git-changes {
   border: 0;
@@ -72,28 +57,6 @@
   white-space: nowrap;
 }
 
-.side-card-git-commit-button,
-.side-card-git-push,
-.side-card-git-pr-create {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px 0 8px;
-  border-radius: var(--ui-row-radius);
-  background: var(--ui-hover);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.side-card-git-push-count {
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
 .side-card-git-branch:hover:not(:disabled),
 .side-card-git-branch[aria-expanded='true'],
 .side-card-git-pr:hover,
@@ -101,28 +64,18 @@
   background: var(--ui-hover);
 }
 
-.side-card-git-commit-button:hover:not(:disabled),
-.side-card-git-commit-button[aria-expanded='true'],
-.side-card-git-push:hover:not(:disabled),
-.side-card-git-init:hover:not(:disabled),
-.side-card-git-pr-create:hover:not([aria-disabled='true']) {
+.side-card-git-init:hover:not(:disabled) {
   background: var(--ui-pressed);
 }
 
 .side-card-git-branch:disabled,
-.side-card-git-commit-button:disabled,
-.side-card-git-push:disabled,
-.side-card-git-init:disabled,
-.side-card-git-pr-create[aria-disabled='true'] {
+.side-card-git-init:disabled {
   cursor: default;
   opacity: 0.5;
 }
 
 .side-card-git-branch:focus-visible,
-.side-card-git-commit-button:focus-visible,
-.side-card-git-push:focus-visible,
 .side-card-git-pr:focus-visible,
-.side-card-git-pr-create:focus-visible,
 .side-card-git-init:focus-visible,
 .side-card-git-changes:focus-visible,
 .side-card-git-option:focus-visible,
@@ -426,11 +379,6 @@
   border-bottom: 0;
 }
 
-.side-card-git-commit-popover .git-operation {
-  padding: 6px 0 0;
-  border-bottom: 0;
-}
-
 .side-card-git-error {
   display: -webkit-box;
   overflow: hidden;
@@ -480,10 +428,6 @@
 
 .side-card-git-removed {
   color: var(--danger);
-}
-
-.side-card-git-new {
-  color: var(--text-secondary);
 }
 
 .side-card-git-added[data-zero='true'],
@@ -752,10 +696,6 @@
   color: var(--ui-faint);
 }
 
-.side-card-git-commit-popover {
-  padding: 8px;
-}
-
 .side-card-git-message {
   box-sizing: border-box;
   display: block;
@@ -774,25 +714,6 @@
 .side-card-git-message:focus {
   border-color: var(--accent);
   outline: none;
-}
-
-.side-card-git-commit-popover .side-card-git-error {
-  margin: 6px 0 0;
-}
-
-.side-card-git-suggest-row {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 6px;
-}
-
-.side-card-git-suggest {
-  height: 24px;
-  padding: 0 10px;
-}
-
-.side-card-git-suggest[aria-busy='true'] {
-  cursor: progress;
 }
 
 .side-card-git-pr-popover {

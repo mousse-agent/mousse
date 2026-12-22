@@ -99,9 +99,6 @@ export function driverPin(version: string | undefined, pinned: string = CUA_DRIV
  */
 export const COMPUTER_USE_REQUEST_TOOL = 'computer_use_request'
 
-/** A thread's open setup card changed (asked for, dismissed, installed, enabled); carries only the thread id. */
-export const COMPUTER_USE_SETUP_REQUEST_EVENT = 'computerUse.setupRequest.changed'
-
 /** An open setup card, as `computerUse.setupRequest.get` returns it. */
 export interface ComputerUseSetupRequestView {
   requestId: string
