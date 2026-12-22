@@ -32,7 +32,7 @@ import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
-import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD } from '../../shared/bots/personal/deviceAccess'
+import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD, BOTS_FOR_DEVICE_METHODS } from '../../shared/bots/personal/deviceAccess'
 import { BOT_GRANT_METHODS, BOT_OFFER_METHODS } from '../../shared/bots/personal/offers'
 import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
@@ -344,6 +344,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BOTS_WORK_METHODS,
   ...BOT_DEVICE_METHODS,
   BOT_OFFERS_SWITCH_METHOD,
+  ...BOTS_FOR_DEVICE_METHODS,
   ...BOT_OFFER_METHODS,
   ...BOT_GRANT_METHODS,
   ...AUTOMATIONS_METHODS,
@@ -4059,7 +4060,7 @@ export function registerGuiIpc(
     warmStartViewListening = true
     ipcMain.on('app:warmStartView', (event) => answerWarmStartView(event))
   }
-  // A Let a device in dialog shows (or stopped showing) an invitation: its requests are answered there.
+  // Add a device shows (or stopped showing) an invitation: its requests are answered there.
   ipcMain.removeAllListeners(INVITE_ASK_IPC.shown)
   ipcMain.on(INVITE_ASK_IPC.shown, (event, payload: unknown) => {
     const { profileId, invitation, shown } = (payload ?? {}) as { profileId?: unknown; invitation?: unknown; shown?: unknown }

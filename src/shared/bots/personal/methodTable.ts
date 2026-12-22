@@ -345,9 +345,13 @@ export const BOT_METHODS = {
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.
   'bots.devices.get': { level: 'full', local: devices(['botId']), remote: reads(['botId']), refs: BY_BOT },
   // 2: `offers: false`, Make private from that device: the bot takes no offered messages here either, closed first.
-  'bots.devices.set': { level: 'full', local: devices(['botId', 'access']), remote: writes(['botId', 'access'], ['offers'], 2), refs: BY_BOT },
+  // 3: `listed`, the devices of the view the choice was made in: nothing of any other device changes.
+  'bots.devices.set': { level: 'full', local: devices(['botId', 'access', 'listed']), remote: writes(['botId', 'access'], ['offers', 'listed'], 3), refs: BY_BOT },
   // Whether the bot takes offered messages (issue #2490): set on its own computer alone, never from another device.
-  'bots.devices.offers': { level: 'local', local: devices(['botId', 'open']), refs: BY_BOT }
+  'bots.devices.offers': { level: 'local', local: devices(['botId', 'open']), refs: BY_BOT },
+  // One device's bots, as one list: set on this computer alone, never from another device.
+  'bots.forDevice.get': { level: 'local', local: devices(['node']), refs: BOT_KEYS },
+  'bots.forDevice.set': { level: 'local', local: devices(['node', 'botIds']), refs: BOT_KEYS }
 } as const satisfies Record<string, BotMethodRow>
 
 type Rows = typeof BOT_METHODS

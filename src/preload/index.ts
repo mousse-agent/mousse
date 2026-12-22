@@ -1984,7 +1984,7 @@ const api = {
     },
     /** The `mousse://pair` link waiting for a window, once (null when none). */
     takePairLink: (): Promise<string | null> => invoke('netEngine:takePairLink'),
-    /** This window's Let a device in dialog shows (or stopped showing) an invitation: no notification for its asks. */
+    /** This window's Add a device shows (or stopped showing) an invitation: no notification for its asks. */
     inviteShown: (profileId: string, invitation: string, shown: boolean): void =>
       ipcRenderer.send('netEngine:inviteShown', { profileId, invitation, shown }),
     /** A notification about a device asking in was clicked: open that profile's Active invites at that request. */
