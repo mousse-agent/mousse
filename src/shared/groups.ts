@@ -283,13 +283,15 @@ export const isGroupMemoryChoice = (id: string): boolean => id.startsWith(GROUP_
  * each time it was switched on (`memory:<account>:<mark>`): what was read under an earlier one stays taken back.
  */
 export const isMemoryChoiceOf = (id: string, choice: string | undefined): boolean => choice !== undefined && (id === choice || id.startsWith(choice + ':'))
+/** `GROUP_TOOL_MEMORY` itself in `off`: every memory choice there is when this is saved, but the one in `on`. */
 export type GroupBotToolsChange = { groupId: string; botId: string; mousseBotId: string; on: string[]; off: string[] }
 export type GroupBotMemoryTarget = { groupId: string; botId: string; mousseBotId: string }
 /** One thing its owner may let a bot use in a Group: only what the bot may already use. */
 export type GroupBotTool = { id: string; kind: 'web' | 'folders' | 'app'; name: string; folders?: string[] }
 /** MMS profile methods for the bindings (local windows only; nothing here reaches the chat Group client). */
 export type GroupBotBindingCalls = {
-  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[] }]
+  /** `memory`: the memory choice of the account signed in now (`GROUP_TOOL_MEMORY`); any other in a binding gives nothing. */
+  'groups.bots.bindings.list': [Record<string, never>, { bindings: GroupBotBindingRecord[]; memory?: string }]
   'groups.bots.bindings.set': [GroupBotBindingRecord, { binding: GroupBotBindingRecord }]
   'groups.bots.bindings.remove': [{ groupId: string; botId: string }, Record<string, never>]
   /** What a bot of this computer could be let use in a Group. */
@@ -298,11 +300,13 @@ export type GroupBotBindingCalls = {
   'groups.bots.bindings.tools.set': [GroupBotToolsChange, { binding: GroupBotBindingRecord }]
   /**
    * The memory choice of a bound bot in that Group: its id for `tools.set` (absent: whose Groups these are is not known
-   * now, so it can't be switched on), and how many notes it keeps of that Group.
+   * now, so it can't be switched on), and how many notes it keeps of that Group
+   * (null: they can't be read now; they can still be deleted, and memory switched off). `unprotected`: this computer has
+   * no OS vault now, so no notes are kept or read.
    */
-  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number }]
-  /** Delete the notes it keeps of that Group. */
-  'groups.bots.bindings.memory.clear': [GroupBotMemoryTarget, Record<string, never>]
+  'groups.bots.bindings.memory': [GroupBotMemoryTarget, { id?: string; notes: number | null; unprotected?: true }]
+  /** Delete the notes it keeps of that Group, of the account `id` was answered for: refused once another is signed in. */
+  'groups.bots.bindings.memory.clear': [GroupBotMemoryTarget & { id: string }, Record<string, never>]
   /** Remove one of your own bots (one this profile runs), then forget its binding. Moderators use `groups.bots.remove`. */
   'groups.bots.own.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
 }
