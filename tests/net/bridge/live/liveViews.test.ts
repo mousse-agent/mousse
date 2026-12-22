@@ -69,6 +69,8 @@ class Device {
   states: LiveState[] = []
   batches: LivePosition[] = []
   told: string[] = []
+  /** Rows it was told are gone and never had. */
+  unknownGone: string[] = []
   private client?: EngineClient
   private online = true
   readonly reader: LiveReader
@@ -100,8 +102,8 @@ class Device {
         const row = data as Shown['rows'][number]
         const at = this.shown!.rows.findIndex((each) => each.id === row.id)
         if (type === 'row.gone') {
-          if (at < 0) throw new Error(`told that ${row.id} is gone, which it never had`)
-          this.shown!.rows.splice(at, 1)
+          if (at < 0) this.unknownGone.push(row.id)
+          else this.shown!.rows.splice(at, 1)
         } else if (at >= 0) this.shown!.rows[at] = row
         else this.shown!.rows.push(row)
       }
@@ -247,8 +249,9 @@ describe('live views', () => {
         world.recheck()
       }]
     ]
-    for (let step = 0; step < 60; step++) {
-      const [name, run] = actions[next(actions.length)]!
+    for (let step = 0; step < 120; step++) {
+      // Mostly rows, so several change between two messages and while a device is away.
+      const [name, run] = actions[next(2) ? next(4) : next(actions.length)]!
       steps.push(name)
       await run()
       // Sometimes many changes in one go, sometimes time for a few messages to cross.
@@ -271,43 +274,109 @@ describe('live views', () => {
     }
   })
 
-  it('continues after a drop with only what changed, and says nothing of a row that came and went meanwhile', async () => {
+  const turns = async (count: number) => {
+    for (let turn = 0; turn < count; turn++) await new Promise((resolve) => setImmediate(resolve))
+  }
+  const until = async (done: () => boolean) => {
+    while (!done()) await turns(1)
+  }
+
+  it.each([
+    ['nothing changed', 0, 0],
+    ['fewer changes than are kept', 3, 0],
+    ['more changes than are kept', 9, 1]
+  ])('comes back after being away, %s', async (_name, changes, fullStates) => {
     const world = setup(1)
     const { owner } = world
     const [device] = world.readers
-    owner.rows.push({ id: 'a', text: 'one' }, { id: 'b', text: 'two' })
+    owner.rows = Array.from({ length: 10 }, (_, at) => ({ id: `r${at}`, text: 'before' }))
     device!.reader.start()
-    await settled(world)
-    const states = owner.fullStates
+    await until(() => device!.reader.state === 'live')
+    const before = owner.fullStates
     device!.setOnline(false)
-    owner.rows[0]!.text = 'changed'
-    owner.put(owner.rows[0]!)
-    owner.put({ id: 'c', text: 'came' }, { born: true })
-    // The device throws if it is told of a row it never had.
-    owner.remove('c')
+    for (const row of owner.rows.slice(0, changes)) {
+      row.text = 'after'
+      owner.put(row)
+    }
     device!.setOnline(true)
-    while (device!.reader.state !== 'live') await new Promise((resolve) => setImmediate(resolve))
-    expect(owner.fullStates).toBe(states)
-    expect(device!.shown!.rows).toEqual([{ id: 'a', text: 'changed' }, { id: 'b', text: 'two' }])
-    expect(device!.reader.error).toBeUndefined()
+    await until(() => device!.reader.state === 'live')
+    expect(owner.fullStates - before).toBe(fullStates)
+    expect(device!.shown).toEqual(owner.full(device!.node))
     device!.reader.close()
   })
 
-  it('ends a view the device may no longer read, and does not ask again until it may', async () => {
+  it('says nothing of a row that came and went while the device was away', async () => {
     const world = setup(1)
+    const { owner } = world
+    const [device] = world.readers
+    owner.rows.push({ id: 'a', text: 'one' })
+    device!.reader.start()
+    await until(() => device!.reader.state === 'live')
+    device!.setOnline(false)
+    owner.put({ id: 'c', text: 'came' }, { born: true })
+    owner.remove('c')
+    device!.setOnline(true)
+    await until(() => device!.reader.state === 'live')
+    expect(device!.shown!.rows).toEqual([{ id: 'a', text: 'one' }])
+    expect(device!.unknownGone).toEqual([])
+    device!.reader.close()
+  })
+
+  it('keeps messages in the order they were written when an earlier one was updated last', async () => {
+    const world = setup(1)
+    const { owner } = world
     const [device] = world.readers
     device!.reader.start()
-    await settled(world)
-    world.refused.add(device!.node)
-    world.recheck()
-    while (device!.reader.state !== 'refused') await new Promise((resolve) => setImmediate(resolve))
-    const batches = device!.batches.length
-    world.owner.setStatus('not for you')
-    world.owner.sink?.notice('n', 'secret.note', {})
-    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve))
-    expect(device!.batches).toHaveLength(batches)
-    expect(device!.told).toEqual([])
-    expect(device!.reader.error?.code).toBe('stream_unknown')
+    await until(() => device!.reader.state === 'live')
+    owner.rows.push({ id: 'first', text: '1' }, { id: 'second', text: '2' })
+    for (const row of [owner.rows[0]!, owner.rows[1]!, owner.rows[0]!]) owner.put(row, { born: true })
+    await until(() => device!.shown!.rows.length === 2)
+    expect(device!.shown!.rows.map((row) => row.id)).toEqual(['first', 'second'])
     device!.reader.close()
+  })
+
+  it('does not go back when the path it moved to starts behind the old one', async () => {
+    const shown: unknown[] = []
+    let say!: (batch: LiveBatch) => void
+    const reader = new LiveReader({
+      online: () => true,
+      open: async (handlers) => {
+        say = handlers.batch
+        return { close: () => undefined }
+      },
+      apply: (batch) => void shown.push('full' in batch ? batch.full : batch.changes.map((change) => change.data))
+    })
+    reader.start()
+    say({ at: { run: 'a', seq: 5 }, full: 'five' })
+    say({ at: { run: 'a', seq: 3 }, changes: [{ type: 'row', data: 'three' }] })
+    say({ at: { run: 'a', seq: 7 }, changes: [{ type: 'row', data: 'seven' }] })
+    expect(shown).toEqual(['five', ['seven']])
+    reader.close()
+  })
+
+  it('ends a view the device may no longer read, at once or with the next change, and does not ask again', async () => {
+    const world = setup(3)
+    const [told, changed, noted] = world.readers
+    for (const device of world.readers) device.reader.start()
+    await until(() => world.readers.every((device) => device.reader.state === 'live'))
+    const batches = world.readers.map((device) => device.batches.length)
+    world.refused.add(told!.node)
+    world.recheck()
+    await until(() => told!.reader.state === 'refused')
+    expect(changed!.reader.state).toBe('live')
+    world.refused.add(changed!.node)
+    world.owner.setStatus('not for you')
+    await until(() => changed!.reader.state === 'refused')
+    batches[2] = noted!.batches.length
+    world.refused.add(noted!.node)
+    world.owner.sink?.notice('n', 'secret.note', {})
+    await until(() => noted!.reader.state === 'refused')
+    await turns(20)
+    for (const [at, device] of world.readers.entries()) {
+      expect(device.batches).toHaveLength(batches[at]!)
+      expect(device.told).toEqual([])
+      expect(device.reader.error?.code).toBe('stream_unknown')
+      device.reader.close()
+    }
   })
 })

@@ -95,9 +95,8 @@ export class ViewStream implements ViewReader {
         return false
       }
     }
-    check()
     const { batch, json } = await view.batch(reader, this.at)
-    // The state may have been read off the event loop: the device's access may have changed meanwhile.
+    // After it is built: the state may have been read off the event loop, and access may have changed meanwhile.
     check()
     if (this.ended) return false
     this.at = batch.at
