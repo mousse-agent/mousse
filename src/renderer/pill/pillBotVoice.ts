@@ -1,3 +1,4 @@
+import { showChatOnly } from '../../shared/chatOnly'
 import { useAppStore } from '../stores/appStore'
 import { useBotsStore } from '../stores/botsStore'
 import { createBotVoiceTarget } from '../voice/botVoiceTarget'
@@ -69,7 +70,7 @@ export function withVoiceToast(target: VoiceTarget, toast: VoiceToastSink): Voic
     if (!current || row.kind === 'tool' || ended.has(row.turnId)) return
     current.turnId ??= row.turnId
     if (row.turnId !== current.turnId) return
-    current.rows.set(row.rowId, row.text)
+    current.rows.set(row.rowId, showChatOnly(row.text, { live: true }))
     toast.reply([...current.rows.values()].filter((text) => text.trim()).join('\n\n'))
   }
   const onTurnEnd = (turnId: string, error?: string) => {

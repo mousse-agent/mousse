@@ -118,6 +118,22 @@ describe('phone speech jobs', () => {
     expect(wav.length).toBe(44 + 4)
   })
 
+  it('answers a chat-only block with no clips, and speaks only what is around one', async () => {
+    const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, options) => { await options.onClip(new Float32Array(4), 24_000) })
+    const fake = fakeDeps({ synthesizeLocal, states: { 'kokoro-82m': { status: 'downloaded' } } })
+    fake.deps.setReadAloudSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' })
+    const speak = (text: string) => runPhoneSpeechJob(job('speak', 'readAloud', { text }), fake.deps, io().io)
+    for (const text of ['```chat-only\nsecret\n```', '~~~~Chat-Only\nsecret\n\n```sh\nsecret\n```\n~~~~\n', '```chat-only\nsecret, not closed']) {
+      expect(await speak(text), text).toEqual({ ok: true, clips: 0 })
+    }
+    expect(synthesizeLocal).not.toHaveBeenCalled()
+    expect(await speak("It's in chat.\n\n```chat-only\nsecret\n```\n\nAnything else?")).toEqual({ ok: true, clips: 1 })
+    expect(synthesizeLocal.mock.calls[0]![1]).toMatch(/^It's in chat\.[^]*Anything else\?$/)
+    expect(synthesizeLocal.mock.calls[0]![1]).not.toMatch(/secret|chat-only/)
+    // Nothing at all to say is still refused, as before.
+    expect(await speak('')).toMatchObject({ ok: false, code: 'invalid' })
+  })
+
   it('stops reading once the phone stops listening', async () => {
     let signal: AbortSignal | undefined
     const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, options) => {

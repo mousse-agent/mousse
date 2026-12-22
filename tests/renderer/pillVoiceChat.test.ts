@@ -346,6 +346,18 @@ describe('a spoken turn', () => {
     expect(bridge.threads.create).not.toHaveBeenCalled()
   })
 
+  it('with a chat-only block shows its text in the toast and never speaks it', async () => {
+    await mount()
+    await startVoice()
+    await say()
+    await vi.waitFor(() => expect(spokenSends()).toHaveLength(1))
+    await bridge.botTurn('run-1')
+    await bridge.botReply('It is in chat.\n\n```chat-only\nDear Sam\n```\n\nOkay?', 'run-1')
+    await vi.waitFor(() => expect(reply()).toBe('It is in chat.\n\nDear Sam\n\nOkay?'))
+    expect(spoken.join('')).toMatch(/^It is in chat\.[^]*Okay\?$/)
+    expect(spoken.join('')).not.toMatch(/Dear Sam|chat-only/)
+  })
+
   it('answers a turn spoken while the last reply still runs once that reply ends', async () => {
     await mount()
     await startVoice()
