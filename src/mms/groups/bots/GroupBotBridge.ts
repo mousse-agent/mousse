@@ -755,6 +755,23 @@ export class GroupBotBridge {
       }
       return undefined
     }
+    /** Whether the bot's record no longer says what waits here, as when its owner had it forget a password. */
+    const takenOut = ({ opId, messageId, memberId, text }: PendingGroupReply): boolean => {
+      let said: ReturnType<NonNullable<GroupBotTurns['said']>>
+      try {
+        said = messageId && memberId ? this.turns.said?.({ groupBotId: binding.botId, groupId: binding.groupId, messageId, memberId }) : undefined
+      } catch {
+        // Not known now: what waits is as it was saved.
+        return false
+      }
+      if (!said || text === undefined) return false
+      const own = opId.startsWith(questionOp('')) ? readGroupQuestion(text)?.question : undefined
+      const suffix = state.questions?.find((q) => questionOp(q.questionId) === opId)?.suffix ?? ''
+      const kept = own && said.question ? groupQuestionOf(said.question) : undefined
+      const asks = kept ? { ...kept, question: `${kept.question}${suffix}` } : own
+      if (own && asks && groupQuestionText(asks) !== groupQuestionText(own)) return true
+      return said.replies.length > 0 && ![...said.replies, ''].some((_, n) => fitted(said.replies.slice(0, n).join('\n\n').trim(), asks) === text)
+    }
     const send = async (reply: PendingGroupReply): Promise<void> => {
       // Never committed so far, so it can still be taken back, until the client is handed it.
       const still = () => {
@@ -777,6 +794,7 @@ export class GroupBotBridge {
       const takenBack = () => (reply.opId.startsWith(settledOp('')) ? undefined : drop(reply.opId))
       if (!still()) return takenBack()
       const { settles } = reply
+      if (takenOut(reply)) return drop(reply.opId)
       let text: string | typeof LOST | undefined = reply.text
       try {
         if (text === undefined && !settles) text = saidAgain(reply)

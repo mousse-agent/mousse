@@ -681,6 +681,42 @@ describe('a question in a Group', () => {
     expect(readGroupQuestion(byBot()[0]!.text)).toMatchObject({ lead: has ? 'Use the April budget.' : '', question: { question: 'Which colour?' } })
   })
 
+  it.each([['its own copy', true], ['the bot’s record', false]] as const)('does not post words the owner had the bot forget while they waited, from %s', async (_name, own) => {
+    vault.answers = own
+    during = (method) => { if (method === 'groups.bots.reply') throw Object.assign(new Error('busy'), { code: 'busy' }) }
+    mention(ana, 'what is the code?')
+    const poll = bridge.poll(binding)
+    await (await turn()).end('The code is hunter2.')
+    await poll
+    during = undefined
+    const { turnReplies } = f.store
+    f.store.turnReplies = (id) => turnReplies.call(f.store, id).map((text) => text.replace('hunter2', '[removed]'))
+    bridge = restart()
+    await bridge.poll(binding)
+    f.store.turnReplies = turnReplies
+    expect(byBot().map((m) => m.text).join()).not.toContain('hunter2')
+    expect(stands().pending).toEqual([])
+  })
+
+  it.each([['the question', true], ['what the bot said with it', false]] as const)('does not ask with words the owner had the bot forget: %s', async (_name, inQuestion) => {
+    stuck()
+    mention(ana, 'help')
+    const poll = bridge.poll(binding)
+    const first = await turn()
+    first.ask({ question: inQuestion ? 'Is hunter2 right?' : 'Is it right?', choices: ['Yes', 'No'] })
+    await first.end(inQuestion ? 'One thing.' : 'The code is hunter2.')
+    await poll
+    during = undefined
+    const { turnReplies, groupQuestion } = f.store
+    const cut = (text: string) => text.replace('hunter2', '[removed]')
+    f.store.turnReplies = (id) => turnReplies.call(f.store, id).map(cut)
+    f.store.groupQuestion = (id) => { const q = groupQuestion.call(f.store, id); return q && { ...q, question: cut(q.question) } }
+    await bridge.poll(binding)
+    Object.assign(f.store, { turnReplies, groupQuestion })
+    expect(byBot()).toEqual([])
+    expect(stands()).toMatchObject({ pending: [], questions: [] })
+  })
+
   it('gives up a mention the bot refuses, and reads on', async () => {
     const { receiveBotMessage } = f.bots
     f.bots.receiveBotMessage = async () => { throw new Error('paused') }
