@@ -3964,6 +3964,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return refuse('bot_dispatch_unknown', 'This run is not a dispatch of a bot activation.')
     if (row.status !== 'running') return refuse('bot_activation_not_running', 'The activation is not running.')
     if (dispatch.startedAt !== null) return refuse('bot_dispatch_started', 'This dispatch already started.')
+    // Never sent with nothing: the Group's mention is taken again (`receiveBotMessage`).
+    if (row.wordsUnreadable?.input || dispatch.wordsUnreadable) {
+      this.failActivation(row, GROUP_WORDS_LOST)
+      return refuse(GROUP_WORDS_LOST, 'What was asked in the Group can’t be read.')
+    }
     const grant = this.store.activeGrant(row.botId)
     // The grant the dispatch was made under must still be the active one.
     if (!grant || grant.digest !== dispatch.policyDigest || grant.digest !== row.grantDigest)
@@ -4195,7 +4200,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(preamble ? { preamble } : {}),
       ...(spoken ? { spoken: true as const } : {}),
       ...(usableToolsHeld ? { usableToolsHeld } : {}),
-      steer: this.steerFor(row, dispatch.n)
+      // A Group turn takes nothing in while it runs: a runtime that starts over for a steer would have no session to go on with.
+      ...(inGroupTurn ? {} : { steer: this.steerFor(row, dispatch.n) })
     }
   }
 
@@ -8669,7 +8675,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         // Kept with the intent, so a resend after a crash sends exactly this.
         send: input.usageRetry
           ? { usageRetry: true }
-          : { ...(previous?.runId ? { continuationOfRunId: previous.runId } : {}), ...(uncertain ? { acknowledgeUncertain: true } : {}), ...(input.turnCap && !input.windowEnd ? { turnCap: true } : {}), ...(input.unanswered ? { unanswered: true } : {}) }
+          : { ...(previous?.runId && (!groupThread || previous.threadId === groupThread) ? { continuationOfRunId: previous.runId } : {}), ...(uncertain ? { acknowledgeUncertain: true } : {}), ...(input.turnCap && !input.windowEnd ? { turnCap: true } : {}), ...(input.unanswered ? { unanswered: true } : {}) }
       }
       this.store.insertDispatch(dispatch)
       if (!readAtStart && !input.usageRetry) for (const answer of answers) this.store.markApplied(answer.id)
@@ -10799,6 +10805,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const row = this.store.activation(String(entry.id))
       if (row) this.postChatDraft(row)
     }
+  }
+
+  /**
+   * Posts what a Group's turn said before Mousse stopped, when the start could not read it (`postMissingReplies`): its
+   * Group asks for it once it can.
+   */
+  private postGroupReplyLeft(row: BotActivationRow): void {
+    if (!isGroupTurnKey(row.idempotencyKey) || row.status !== 'done' || !row.result || this.live.has(row.id)) return
+    const main = this.store.lastMainDispatch(row.id)
+    if (!main?.endedAt || this.pendingReplies.has(`${row.id}:${main.n}`) || this.store.message(`bm_${row.id}_d${main.n}`)) return
+    this.postReply(row, main, row.result, false)
   }
 
   /**
@@ -15873,8 +15890,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const before = this.store.activationByKey(botMessageKey(senderId, input.messageId))
     // A Group's mention whose turn a restart left without its words comes again with them: its turn starts over, unless
     // that already happened once.
-    const again = before && !this.live.has(before.id) && before.autoRestarts < 1 && this.store.groupTurnLost(before) ? before : undefined
-    if (before && !again) return { replayed: true }
+    const again = before && !registry.pausedReason && !this.live.has(before.id) && this.store.groupTurnLost(before) ? before : undefined
+    if (before && !again) {
+      this.postGroupReplyLeft(before)
+      return { replayed: true }
+    }
     const entry = this.entry(input.botId)
     const name = (entry.published ?? entry.draft).name
     if (registry.pausedReason) throw new BotEngineError('bot_paused', `${name} is paused, so it reads no messages now. Nothing was sent: tell your owner instead.`)
@@ -15891,7 +15911,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (again) this.store.dropLostGroupTurn(again, botMessageRowId(senderId, input.messageId))
       const computerVersion = computer ? this.computerVersionOf(input.from.node) : undefined
       const error = this.deliverBotMessageInTx(senderId, input.botId, sender, message, activationId, input.messageId, { device: input.device, ...(computer ? { computer } : {}), ...(computerVersion ? { computerVersion } : {}), ...(webhookRooted ? { webhookRooted: true as const } : {}), ...(ownerBot ? { ownerBot } : {}) })
-      if (!error && again) this.store.setAutoRestarts(activationId, again.autoRestarts + 1)
+      if (!error && again) this.store.markGroupTurnAgain(input.botId, activationId)
       // The sender may be answered through this computer's outbox, for a while (`botOutbox.ts`); never a webhook's chain.
       if (!error && input.replyChannel && !webhookRooted) this.replyRight(input.botId, { messageId: input.messageId, node: input.from.node, botId: input.from.botId, name: input.from.name, at: new Date(this.now()).toISOString() })
       return error

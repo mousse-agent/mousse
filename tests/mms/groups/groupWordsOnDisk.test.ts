@@ -10,9 +10,10 @@ import { createProfileBotMemory } from '../../../src/mms/bots/memory/profileMemo
 import { GROUP_WORDS_LOST } from '../../../src/mms/bots/store/BotStore'
 import { GroupWordsUnreadable } from '../../../src/mms/bots/store/groupWords'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
+import { TurnUnread } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { questionAsksOf } from '../../../src/shared/bots/personal/questions'
 import { osVault } from '../../fixtures/osVault'
-import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
+import { botFixture, createBot, finish, flush, payloadOf, start, type BotFixture } from '../../bots/botFixture'
 
 const hex = (c: string) => c.repeat(32)
 const ASKED = 'canary-asked'
@@ -40,6 +41,8 @@ afterEach(() => f.close())
 const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => { const path = join(dir, name); return statSync(path).isDirectory() ? files(path) : [path] })
 /** Every file of the profile that holds one of `of`, `-wal` files included. */
 const onDisk = (of = words) => files(f.profile).filter((path) => { const bytes = readFileSync(path); return of.some((word) => bytes.includes(word)) })
+/** The rows an earlier version of Mousse reads and acts on. */
+const readByOlder = () => JSON.stringify(['bot_activations', 'bot_dispatches', 'bot_messages'].map((table) => f.store.all(`SELECT * FROM ${table}`)))
 const running = () => f.store.laneActivations(bot, 'chat', ['running'])[0]!
 const mention = (n = '1') => f.bots.receiveBotMessage({ botId: bot, from, message: `Earlier: ${RECENT}. Now: ${ASKED}`, messageId: messageId(n), device: { limit: 'ask' }, origin: 'webhook' })
 async function begin(n = '1') {
@@ -67,7 +70,10 @@ describe('a new Group turn', () => {
     await flush()
     expect(onDisk()).toEqual([])
     await f.restart()
-    expect(turns().said!(asking())).toMatchObject({ reply: `It is ${ANSWER}`, question: { question: `${QUESTION}?` } })
+    expect(turns().said!(asking())).toMatchObject({ replies: [`It is ${ANSWER}`], question: { question: `${QUESTION}?` } })
+    // An earlier version finds no encrypted text to run or to post, only what keeps it silent.
+    expect(readByOlder()).not.toContain('mousse:sealed')
+    expect(readByOlder()).toContain('Reply with exactly [SILENT].')
     expect(f.store.activation(row.id)).toMatchObject({ trigger: { input: expect.stringContaining(ASKED) }, result: `It is ${ANSWER}` })
     expect(f.store.dispatch(row.id, 1)!.prompt.text).toContain(RECENT)
     expect(onDisk()).toEqual([])
@@ -79,7 +85,7 @@ describe('a new Group turn', () => {
     expect(prepared.prompt).toContain(ASKED)
     await finish(f, payload, 'completed', { text: `It is ${ANSWER}` })
     await flush()
-    expect(turns().said!(asking())).toEqual({ reply: `It is ${ANSWER}` })
+    expect(turns().said!(asking())).toEqual({ replies: [`It is ${ANSWER}`] })
     expect(onDisk()).toEqual([])
   })
 
@@ -89,7 +95,7 @@ describe('a new Group turn', () => {
     state.answers = false
     await finish(f, payload, 'completed', { text: `It is ${ANSWER}` })
     await flush()
-    expect(turns().said!(asking())).toEqual({ reply: `It is ${ANSWER}` })
+    expect(turns().said!(asking())).toEqual({ replies: [`It is ${ANSWER}`] })
     expect(onDisk()).toEqual([])
   })
 
@@ -118,7 +124,7 @@ describe('a new Group turn', () => {
     await flush()
     const forgotten = made.memory.forget(bot, { id: saved.id, by: 'owner_ui' })
     if ('error' in forgotten) throw new Error(JSON.stringify(forgotten))
-    expect(turns().said!(asking())!.reply).toBe('It is [removed at your request], as you asked.')
+    expect(turns().said!(asking())!.replies[0]).toBe('It is [removed at your request], as you asked.')
     expect(f.store.activation(row.id)!.result).not.toContain('BlueMoon')
     expect(f.store.activation(row.id)!.trigger).toMatchObject({ input: expect.stringContaining(ASKED) })
   })
@@ -147,9 +153,9 @@ describe('when the words can’t be read after a restart', () => {
     state.answers = false
     await f.restart()
     expect(() => turns().said!(asking())).toThrow(GroupWordsUnreadable)
-    await expect(turns().mention(asking())).rejects.toThrow(GroupWordsUnreadable)
+    await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
     state.answers = true
-    expect(turns().said!(asking())).toEqual({ reply: `It is ${ANSWER}` })
+    expect(turns().said!(asking())).toEqual({ replies: [`It is ${ANSWER}`] })
     expect(await turns().mention(asking())).toEqual({ reply: `It is ${ANSWER}` })
     expect(f.store.listActivations(bot).filter((a) => a.idempotencyKey.startsWith('botmsg:group-'))).toHaveLength(1)
   })
@@ -188,12 +194,115 @@ describe('when the words can’t be read after a restart', () => {
   })
 })
 
+describe('a stop or a vault at a bad moment', () => {
+  const groupTurns = () => f.store.listActivations(bot).filter((a) => a.idempotencyKey.startsWith('botmsg:group-'))
+
+  it('posts an answer that was saved but not yet written to the chat, once the vault is back', async () => {
+    await open()
+    const { row, payload } = await begin()
+    await finish(f, payload, 'completed', { text: ANSWER })
+    await flush()
+    f.store.run("DELETE FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
+    state.answers = false
+    await f.restart()
+    await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
+    state.answers = true
+    expect(await turns().mention(asking())).toEqual({ reply: ANSWER })
+    expect(turns().said!(asking())).toEqual({ replies: [ANSWER] })
+    expect(groupTurns()).toHaveLength(1)
+  })
+
+  it('goes on with a turn an earlier version left on the notices thread, on a thread that keeps no words', async () => {
+    await open()
+    // As that version starts it.
+    const engine = f.bots as unknown as { ensureGroups: unknown; ensureNotices: unknown }
+    engine.ensureGroups = engine.ensureNotices
+    const { row } = await begin()
+    expect(f.store.threadRole(f.store.lastMainDispatch(row.id)!.threadId)).toBe('notices')
+    await f.restart()
+    const next = f.store.lastMainDispatch(row.id)!
+    expect(f.store.threadRole(next.threadId)).toBe('groups')
+    const { payload: again, prepared } = await start(f, row.id, next.n)
+    expect(prepared.prompt).toContain(ASKED)
+    await finish(f, again, 'completed', { text: ANSWER })
+    await flush()
+    expect(turns().said!(asking())).toEqual({ replies: [ANSWER] })
+  })
+
+  it('asks again when only the prompt was lost', async () => {
+    const real = osVault()
+    f = botFixture({ codec: () => ({ ...real, encrypt: (plain) => (plain.includes(':d1"') ? null : real.encrypt(plain)) }) })
+    await f.bots.reconcileOnStartup()
+    bot = (await createBot(f, { name: 'Notes', reply: 'Hello.' })).botId
+    await begin()
+    await f.restart()
+    const answered = turns().mention(asking())
+    await flush()
+    const { payload, prepared } = await start(f, running().id)
+    expect(prepared.prompt).toContain(ASKED)
+    await finish(f, payload, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
+  })
+
+  it('never starts a turn with nothing when the vault goes away before it is sent, and answers it later', async () => {
+    await open()
+    const waits = turns().mention(asking())
+    waits.catch(() => undefined)
+    await flush()
+    const row = running()
+    const payload1 = payloadOf(f, row.id)
+    // What was sealed lately is known without the vault: enough other text pushes it out.
+    const words = (f.store as unknown as { words: { seal(place: string, text: string): string } }).words
+    for (let n = 0; n < 300; n += 1) { state.answers = true; words.seal(`other:${n}`, 'x') }
+    state.answers = false
+    const refused = f.bots.prepare(payload1)
+    expect(refused).toMatchObject({ code: GROUP_WORDS_LOST })
+    await expect(waits).rejects.toThrow(TurnUnread)
+    state.answers = true
+    const answered = turns().mention(asking())
+    await flush()
+    const { payload } = await start(f, running().id)
+    await finish(f, payload, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
+  })
+
+  it('asks the bot again once at most, also when its second answer is lost too', async () => {
+    await open({ protects: false })
+    for (const turn of [1, 2]) {
+      const answered = turns().mention(asking())
+      await flush()
+      const { payload } = await start(f, running().id)
+      await finish(f, payload, 'completed', { text: `${turn} ${ANSWER}` })
+      await answered
+      await f.restart()
+    }
+    expect(await turns().mention(asking())).toEqual({})
+    expect(f.store.laneActivations(bot, 'chat', ['running', 'queued'])).toEqual([])
+  })
+
+  it('waits for a paused bot to be resumed before it asks again', async () => {
+    await open({ protects: false })
+    await begin()
+    await f.restart()
+    f.bots.service.pause(bot)
+    await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
+    f.bots.service.resume(bot)
+    await flush()
+    const answered = turns().mention(asking())
+    await flush()
+    const { payload } = await start(f, running().id)
+    await finish(f, payload, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
+  })
+})
+
 describe('a record an earlier version wrote', () => {
   const ROWS = ['bot_activations', 'bot_dispatches', 'bot_messages', 'bot_memory_state', 'bot_threads'] as const
   const dump = () => Object.fromEntries(ROWS.map((table) => [table, f.store.all(`SELECT rowid AS row, * FROM ${table} WHERE ${table === 'bot_dispatches' ? 'activation_id' : table === 'bot_messages' || table === 'bot_memory_state' ? 'rowid' : table === 'bot_threads' ? 'thread_id' : 'id'} IN (${old[table].map(() => '?').join(',')})`, ...old[table])]))
   let old: Record<(typeof ROWS)[number], Array<string | number>>
-  const OLD = 'legacy-asked'
-  const OLD_ANSWER = 'legacy-answer'
+  let OLD = 'legacy-asked'
+  let OLD_ANSWER = 'legacy-answer'
+  afterEach(() => { OLD = 'legacy-asked'; OLD_ANSWER = 'legacy-answer' })
 
   /** Turns a finished new turn into what the version before this one left: the same rows, with their words as plain text. */
   async function legacy() {
@@ -203,7 +312,8 @@ describe('a record an earlier version wrote', () => {
     const turn = f.store.activation(row.id)!
     const notices = `thread:bot:${bot}:notices`
     f.store.run("INSERT INTO bot_threads(thread_id, bot_id, role, key) VALUES(?, ?, 'home', '@notices')", notices, bot)
-    f.store.run('UPDATE bot_activations SET trigger_json = ?, result = ?, thread_id = ? WHERE id = ?', JSON.stringify({ ...turn.trigger, input: OLD }), OLD_ANSWER, notices, row.id)
+    f.store.run('UPDATE bot_activations SET trigger_json = ?, result = ?, thread_id = ? WHERE id = ?', JSON.stringify({ ...turn.trigger, input: OLD, wordsApart: undefined }), OLD_ANSWER, notices, row.id)
+    f.store.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'group-words:*'", bot)
     f.store.run('UPDATE bot_dispatches SET prompt_json = ?, thread_id = ? WHERE activation_id = ?', JSON.stringify({ text: OLD }), notices, row.id)
     f.store.run("UPDATE bot_messages SET text = CASE WHEN author = 'bot' AND kind = 'text' THEN ? ELSE ? END WHERE activation_id = ? OR id LIKE ?", OLD_ANSWER, OLD, row.id, '%_group-%')
     f.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', bot, `group-question:${row.id}`, JSON.stringify({ question: 'legacy-question?', choices: [], other: true }))
@@ -215,6 +325,17 @@ describe('a record an earlier version wrote', () => {
     return row.id
   }
 
+  it.each(['mousse:unkept:1:example', 'mousse:sealed:1:AAAA', '[Mousse] A newer version of Mousse saved this message'])('stays when what it says looks like Mousse’s own marks: %s', async (text) => {
+    await open()
+    OLD = OLD_ANSWER = text
+    const id = await legacy()
+    const before = dump()
+    await f.restart()
+    expect(await turns().mention(asking('9'))).toMatchObject({ reply: text })
+    expect(f.store.activation(id)).toMatchObject({ trigger: { input: text }, result: text })
+    expect(dump()).toEqual(before)
+  })
+
   it.each([['with a vault', {}], ['with the vault away', { answers: false }], ['without a vault', { protects: false }]] as const)('is read as before and stays as it is, %s, while new turns in the same chat are protected', async (_how, vault) => {
     await open()
     const id = await legacy()
@@ -222,7 +343,7 @@ describe('a record an earlier version wrote', () => {
     expect(old.bot_messages.length).toBeGreaterThan(1)
     Object.assign(state, vault)
     await f.restart()
-    expect(turns().said!(asking('9'))).toMatchObject({ reply: OLD_ANSWER, question: { question: 'legacy-question?' } })
+    expect(turns().said!(asking('9'))).toMatchObject({ replies: [OLD_ANSWER], question: { question: 'legacy-question?' } })
     expect(f.store.activation(id)).toMatchObject({ trigger: { input: OLD }, result: OLD_ANSWER })
     expect(f.store.dispatch(id, 1)!.prompt.text).toBe(OLD)
     // Asked again for it: nothing starts, and nothing of it goes.

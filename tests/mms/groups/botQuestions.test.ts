@@ -899,6 +899,31 @@ describe('a question in a Group', () => {
     expect(step).toBeLessThan(200)
   }, 400_000)
 
+  it.each(['says nothing more', 'fails', 'is interrupted', 'says more once the vault is there'] as const)('asks again for a question a restart without a vault lost, when its turn %s', async (how) => {
+    vault.protects = botVault.protects = false
+    stuck()
+    mention(ana, 'make the poster')
+    const poll = bridge.poll(binding)
+    const first = await turn()
+    expect(first.ask(COLOUR)).toMatchObject({ asked: true })
+    if (how === 'says more once the vault is there') botVault.protects = true
+    await finish(f, first.payload, how === 'fails' ? 'failed' : how === 'is interrupted' ? 'interrupted' : 'completed', how === 'says more once the vault is there' ? { text: 'I can do that.' } : {})
+    await poll
+    expect(stands().pending).toHaveLength(1)
+    await f.restart({ crashed: true })
+    during = undefined
+    bridge = restart()
+    const again = bridge.poll(binding)
+    const next = await turn()
+    expect(next.prepared.prompt).toContain('make the poster')
+    next.ask(COLOUR)
+    await next.end('I can do that.')
+    await again
+    expect(byBot()).toHaveLength(1)
+    expect(asked().question).toMatch(/^Which colour\?/)
+    expect(stands()).toMatchObject({ pending: [], asking: [], questions: [{ channelId: general }] })
+  })
+
   it('waits for its own sealed copy, though the bot’s record of it is lost', async () => {
     stuck()
     await askColour()
