@@ -437,7 +437,7 @@ describe('a bot’s chat', () => {
     await vi.waitFor(() => expect(registry.chats.live(h.node, KEEPER)).toBe(true), soon)
     h.there.post(KEEPER, 3)
     h.there.post(KEEPER, 2, 'edited')
-    h.there.chip(KEEPER, { kind: 'tool', label: 'Reading' } as BotChip)
+    h.there.chip(KEEPER, { icon: 'read', text: 'Reading' })
     h.there.write(KEEPER, 'msg_1', 'The servers')
     await vi.waitFor(() => expect(heard.filter(({ type }) => type === 'bots.reply').map(({ data }) => [data.botId, data.text])).toEqual([[`${h.node}:${KEEPER}`, 'The servers']]), soon)
     expect(heard.some(({ type, data }) => type === 'bots.activity' && data.chip?.label === 'Reading')).toBe(true)
@@ -535,7 +535,7 @@ describe('a bot’s chat', () => {
     expect(h.texts(registry)).toEqual(['message 1', 'message 2'])
     // Asked for again with the next list.
     h.refusedChats.clear()
-    h.there.chip(WRITER, { kind: 'tool', label: 'Writing' } as BotChip)
+    h.there.chip(WRITER, { icon: 'edit', text: 'Writing' })
     await vi.waitFor(() => expect(states.at(-1)).toBe('live'), soon)
   })
 

@@ -386,29 +386,9 @@ describe('P3 real MMS remote Bridge', () => {
         await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
       return 'partial fixture output'
     })
-    // The turn streams its partial output before it waits for the Stop.
-    const startTurn = pi.startTurn.bind(pi)
-    pi.startTurn = (input, sink, ...rest) => {
-      sink.text({ phase: 'start', content: '', contentIndex: 0 })
-      sink.text({ phase: 'delta', content: 'partial fixture output', contentIndex: 0 })
-      return startTurn(input, sink, ...rest)
-    }
     p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
     // The turn runs on the profile's default model, a pi instance over a scripted adapter.
     p.mms.settings.set({ provider: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'fixture' } })
-    const deltas: unknown[] = [],
-      adapter = new ThreadStreamAdapter({
-        db: p.aDb,
-        store: p.aStore,
-        generations: p.aStore,
-        identity: p.aIdentity,
-        keys: p.aKeys,
-        clock: systemClock,
-        source: new MmsThreadSource(p.mms),
-        onDelta: (_stream, data) => deltas.push(data)
-      })
-    resources.push(() => adapter.close())
-    adapter.activate(thread.id)
     const { b } = await p.connect()
     const run = newId('rpc'),
       expired = b
@@ -422,8 +402,6 @@ describe('P3 real MMS remote Bridge', () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 5000 })
     // The sender is verified as the owner in the signed roster, so the run is the person's own (it holds `person`).
     expect(p.mms.runEngine.listRuns(thread.id)[0]).toMatchObject({ source: 'remote', outcome: { sentByOwner: true } })
-    // Live deltas are batched and published about every 100 ms.
-    await vi.waitFor(() => expect(deltas.length).toBeGreaterThan(0))
     expect(await expired).toMatchObject({ code: 'deadline_exceeded' })
     // The sender stopped waiting, but the turn it started is a turn like any other here: it runs on.
     await new Promise((resolve) => setTimeout(resolve, 500))

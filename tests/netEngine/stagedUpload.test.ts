@@ -47,6 +47,7 @@ function pair(
   const stagingOf = () => new RoutedStaging({
     db,
     blobs: {} as never,
+    store: {} as never,
     clock: { now: Date.now, monotonic: options.monotonic ?? (() => performance.now()) },
     folder: join(dir, 'staging'),
     limits: { saveBytes: 2 * P, ...options.limits }
