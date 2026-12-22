@@ -21,8 +21,9 @@ export interface ComposerWorkspace {
   /** With `node`: the project this draft had on this computer, restored when it is picked again. */
   localProjectId?: string
   /**
-   * The computer the chat was set to run on (`''`: this one) when a project it does not have was picked, which moved the
-   * chat to one that has it: Add to machine offers it first. Gone once another project or computer is picked.
+   * The computer the person picked for the chat (`''`: this one) while its project has it run on another, one that has
+   * that project: Add to machine offers it first, and the next project it has goes back to it. Gone once the chat runs
+   * there again, or another computer is picked.
    */
   wantedNode?: string
   /** A private thread (`Thread.localOnly`): it runs on this computer only, so `node` is never set with it. */
@@ -42,13 +43,15 @@ export interface ComposerWorkspace {
   worktreePicked?: true
   /** A model picked for the new chat, applied when a send makes its thread (and remembered for the project). */
   model?: ModelOverride
+  /** `model` was picked while the chat ran on another computer: it is dropped when this one does not offer it. */
+  modelCarried?: true
   /** A permission mode picked for the new chat, applied when a send makes its thread (and remembered for the project). */
   permissionMode?: PermissionMode
 }
 
 /** The draft without the picks made for its chat (after a send applied them, or when its project or computer changes). */
 export function withoutPicks(workspace: ComposerWorkspace): ComposerWorkspace {
-  const { worktreePicked: _checkout, model: _model, permissionMode: _mode, ...rest } = workspace
+  const { worktreePicked: _checkout, model: _model, modelCarried: _carried, permissionMode: _mode, ...rest } = workspace
   return rest
 }
 
@@ -183,6 +186,16 @@ export function workspaceWithPrivate(
   const here = workspace.node ? { ...workspaceOnThisComputer(workspace, localProjects), ...withExpiryOf(workspace) } : workspace
   const withDefault = here.expiryMs === undefined && privateDefaultMs !== undefined ? { expiryMs: privateDefaultMs, expiryFromPrivateDefault: true } : {}
   return { ...here, ...withDefault, localOnly: true }
+}
+
+/** What was chosen for the chat itself, whichever computer runs it: kept when its project is added to another one. */
+export function chatChoicesOf(workspace: ComposerWorkspace): Partial<ComposerWorkspace> {
+  return {
+    ...withExpiryOf(workspace),
+    ...(workspace.worktreePicked ? { worktreePicked: true } : {}),
+    ...(workspace.model ? { model: workspace.model, modelCarried: true } : {}),
+    ...(workspace.permissionMode ? { permissionMode: workspace.permissionMode } : {})
+  }
 }
 
 /** The draft's expiry fields alone. */

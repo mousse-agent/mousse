@@ -4,13 +4,13 @@ import { expiryDurationLabel, expiryShortLabel } from '../../shared/threadExpiry
 import { Check, ChevronDown, Folder, FolderPlus, GitBranch, Incognito, Laptop, Plus, RefreshCw, Search, Server } from '../lib/icons'
 import type { NodeId } from '../../shared/net'
 import type { GitScope, Project } from '../../shared/types'
-import { useMenuKeyboard } from '../hooks/useMenuKeyboard'
+import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import type { Device } from '../lib/netDevices'
 import type { ComposerWorkspace } from '../lib/newThread'
 import { terminalLocations } from '../lib/folderLabel'
 import { groupProjects, type ProjectGroup } from '../lib/projectGroups'
-import { groupUnavailable, newThreadPlace } from '../lib/projectPlace'
+import { groupUnavailable, newThreadPlace, pickedComputer } from '../lib/projectPlace'
 import { localProjectsOf } from '../hooks/useLocalProjects'
 import { folderKey } from '../lib/activeProject'
 import { useGitStatus, type GitStatusView } from '../stores/gitStatusStore'
@@ -86,6 +86,11 @@ function useAnchoredMenu(disabled: boolean, itemCount: number, onOpen?: () => vo
     document.addEventListener('pointerdown', outside)
     return () => document.removeEventListener('pointerdown', outside)
   }, [open, menuStyle.visibility])
+
+  // The focused row can go while the menu is open (a computer's list was read): the keyboard stays in the menu.
+  useEffect(() => {
+    if (open && menuStyle.visibility === 'visible' && document.activeElement === document.body) focusInitialMenuItem(menuRef.current)
+  })
 
   /** Arrow keys on the trigger open the menu on the selected item (Down) or the last one (Up). */
   const triggerKeyDown = (selectedIndex: number) => (event: ReactKeyboardEvent) => {
@@ -194,8 +199,9 @@ export function ComposerProjectPicker({ projects: listed, workspace, disabled, d
               const group = groups.find((candidate) => candidate.id === entry.id)
               const place = group && placeOf(group)
               const unavailable = group && !place ? groupUnavailable(group) : undefined
-              // Picking it moves the chat to another computer, which the row names.
-              const moves = Boolean(place && device && place.node !== workspace.node)
+              // Picking it moves the chat to another computer, which the row names. No project goes to the one picked.
+              const goesTo = entry.id === '' ? pickedComputer(workspace) : place?.node
+              const moves = Boolean(device && (place || entry.id === '') && goesTo !== workspace.node)
               return (
                 <button
                   key={entry.id}
@@ -218,7 +224,7 @@ export function ComposerProjectPicker({ projects: listed, workspace, disabled, d
                   <span className="composer-workspace-project-name">{entry.name}</span>
                   {folders.has(entry.id) && <span className="composer-workspace-project-folder">{folders.get(entry.id)}</span>}
                   {(unavailable || moves) && (
-                    <span className="composer-workspace-menu-note composer-workspace-menu-hint composer-workspace-project-place">{unavailable ?? nameOf(place?.node)}</span>
+                    <span className="composer-workspace-menu-note composer-workspace-menu-hint composer-workspace-project-place">{unavailable ?? nameOf(goesTo)}</span>
                   )}
                   {entry.id === selectedGroup && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>

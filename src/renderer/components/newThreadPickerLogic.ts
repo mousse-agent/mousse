@@ -8,7 +8,10 @@ export interface PickerCard {
   id: string
   /** The project that names the group, and that a star pins. */
   main: Project
-  /** The checkout a thread starts in (`newThreadCheckout`), or the group's first while none can run one. */
+  /**
+   * The checkout a thread starts in: the one last picked for a new thread, else the sidebar's (`newThreadCheckout`), or
+   * the group's first while none can run one.
+   */
   project: Project
   /** "This computer", or the name of the computer that holds `project`. */
   computer: string
@@ -55,15 +58,17 @@ export function pickerSections(
   lastUsed: ReadonlyMap<string, string>,
   computerName: (node: string) => string,
   query: string,
-  on: (project: Project) => boolean = () => true
+  on: (project: Project) => boolean = () => true,
+  /** The project last picked for a new thread. */
+  remembered?: string
 ): PickerSections {
   const nameOf = (project: Project) => (project.node ? computerName(project.node) : 'This computer')
   const cards = groups.flatMap((group): PickerCard[] => {
     const members = group.members.filter((project) => on(project) && matchesQuery(`${group.project.name} ${project.name} ${nameOf(project)} ${project.path}`, query))
     if (members.length === 0) return []
     const shown = { ...group, members }
-    // No computer is picked yet, so the sidebar's rule alone decides.
-    const project = newThreadCheckout(shown, threads) ?? members[0]!
+    const last = members.find((member) => member.id === remembered && !member.offline && !member.notShared)
+    const project = last ?? newThreadCheckout(shown, threads) ?? members[0]!
     return [{
       id: group.id,
       main: group.project,

@@ -32,8 +32,8 @@ const ARROWS: Record<string, GridDirection> = { ArrowLeft: 'left', ArrowRight: '
 
 /**
  * The title bar's New thread: a grid of the projects of every computer, one card each, starred ones first, then by last use. Enter or a
- * click starts a thread in the highlighted project; the project last picked starts highlighted, so ✎ then Enter is the
- * old one-step new thread. A star is the project's pin, the same one the sidebar shows.
+ * click starts a thread in the highlighted project; the project last picked starts highlighted, on the computer it was
+ * picked on, so ✎ then Enter is the old one-step new thread. A star is the project's pin, the same one the sidebar shows.
  */
 export function NewThreadPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
   useCommandOverlay('palette', open)
@@ -64,11 +64,13 @@ function PickerDialog({ closing, onAnimationEnd, onClose }: Pick<DialogExit, 'cl
   const lastUsed = useMemo(() => lastUsedBy(threads, (thread) => thread.projectId), [threads])
   const computerName = (node: string) => byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
   const { groups, groupOf } = useMemo(() => groupProjects(projects), [projects])
+  // As it was when the picker opened: starting a thread changes it, and the cards hold still during the fade.
+  const [remembered] = useState(() => useAppStore.getState().lastNewThreadProjectId ?? undefined)
   const sections = useMemo(
     () => pickerSections(groups, threads, lastUsed, computerName, query,
-      (project) => computer === ALL_COMPUTERS || (computer === THIS_COMPUTER ? !project.node : project.node === computer)),
+      (project) => computer === ALL_COMPUTERS || (computer === THIS_COMPUTER ? !project.node : project.node === computer), remembered),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- computerName reads byNode
-    [groups, threads, lastUsed, byNode, query, computer]
+    [groups, threads, lastUsed, byNode, query, computer, remembered]
   )
   const cards = useMemo(() => [...sections.starred, ...sections.recent], [sections])
 
@@ -76,7 +78,7 @@ function PickerDialog({ closing, onAnimationEnd, onClose }: Pick<DialogExit, 'cl
   const [activeId, setActiveId] = useState<string | null>(() => {
     const first = pickerSections(groups, threads, lastUsed, computerName, '')
     const all = [...first.starred, ...first.recent]
-    return all[initialIndex(all, groupOf.get(useAppStore.getState().lastNewThreadProjectId ?? ''))]?.id ?? null
+    return all[initialIndex(all, groupOf.get(remembered ?? ''))]?.id ?? null
   })
   const found = cards.findIndex((card) => card.id === activeId)
   const active = found >= 0 ? found : 0

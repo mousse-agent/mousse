@@ -154,12 +154,13 @@ import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
 import { newThreadPickFor } from '../lib/newThreadPicks'
-import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, workspacePendingKey, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject, workspaceWithPrivate } from '../lib/newThread'
+import { chatChoicesOf, type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, isThreadTurnActive, workspaceOnOtherComputer, workspacePendingKey, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
-import { addTargets, draftLocalProject, draftProjectPlaces, HERE } from '../lib/addToMachine'
+import { addPlan, addTargets, draftLocalProject, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin, type ProjectGroup } from '../lib/projectGroups'
-import { newThreadPlace, workspaceInProject } from '../lib/projectPlace'
+import { newThreadPlace, workspaceInProject, workspaceWithoutProject } from '../lib/projectPlace'
 import { AddToMachineDialog } from './AddToMachineDialog'
+import { useProjectSource } from '../lib/sourceControl'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
 import { threadRefusal } from '../lib/threadReference'
@@ -516,6 +517,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     () => remoteNode ? pickerProviders(undefined, remoteOptions.providers) : pickerProviders(providerSnapshots, catalog),
     [remoteNode, remoteOptions.providers, providerSnapshots, catalog]
   )
+  // A model picked while the chat ran on another computer stays only while this one offers it.
+  const carriedNotOffered = Boolean(workspace.modelCarried && pickedModel && providers.length > 0 && (remoteNode || providerSnapshots) &&
+    !pickerListsModel(pickedModel, providers))
+  useEffect(() => {
+    if (!carriedNotOffered) return
+    const { model: _model, modelCarried: _carried, ...rest } = workspace
+    setComposerWorkspaceDraft(activeThreadId, rest)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, for the draft that has it
+  }, [carriedNotOffered, activeThreadId])
   const remoteNodeRef = useRef(remoteNode)
   remoteNodeRef.current = remoteNode
   const providersRef = useRef(providers)
@@ -2614,11 +2624,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const placeOfProject = (group: ProjectGroup) => newThreadPlace(group, pane.getState().threads, workspace)
   /** Picks the new chat's project: it stays on its computer when that one has the project, else moves to one that does. */
   const pickToolbarProject = (group: ProjectGroup | undefined) => {
-    if (!group) return pickDraftProject(workspaceWithProject(workspace, undefined, projects))
-    const place = placeOfProject(group)
-    if (!place) return
-    if (place.node !== workspace.node) setSendError(null)
-    pickDraftProject(workspaceInProject(workspace, group, place, projects))
+    const place = group && placeOfProject(group)
+    if (group && !place) return
+    const next = group && place ? workspaceInProject(workspace, group, place, projects) : workspaceWithoutProject(workspace, projects)
+    if (next.node !== workspace.node) setSendError(null)
+    pickDraftProject(next)
   }
 
   /** Remembers where a new chat was picked to run (its computer and project), so the next new thread opens there. */
@@ -2645,7 +2655,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   /** Picks where the new chat runs; the project carries over only if the target lists the same Git repository. */
   const selectRunOnDevice = (node: NodeId | undefined) => {
-    if (node === workspace.node) return
+    if (node === workspace.node) {
+      // Picked by hand now: the chat stays here for the next project too.
+      if (workspace.wantedNode === undefined) return
+      const { wantedNode: _left, ...stays } = workspace
+      setComposerWorkspaceDraft(activeThreadId, stays)
+      return
+    }
     setSendError(null)
     const next = workspaceOnDevice(workspace, projects, node)
     if (!node || !next.projectId) {
@@ -2677,6 +2693,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const wantedTarget = places && workspace.wantedNode !== undefined
     ? addTargets(runOnDevices, places, notSharing, addHere).find((target) => target.node === workspace.wantedNode && !target.reason && !target.projects)
     : undefined
+  // Offered only when it can be added there: a checkout of it that computer lists, or a repository to clone.
+  const wantedSource = useProjectSource(wantedTarget ? draftProject?.id : undefined)
+  const wantedPlan = wantedTarget && draftProject && wantedSource
+    ? addPlan({
+        there: projects.filter((project) => (project.node ?? HERE) === wantedTarget.node),
+        node: wantedTarget.node,
+        from: draftProject,
+        source: { repository: wantedSource.repository ?? projects.find((project) => project.id === draftProject.id)?.repositories?.[0] }
+      })
+    : undefined
+  // A repository that could not be read is still offered: the dialog says why, and reads it again.
+  const canAddToWanted = Boolean(wantedSource?.failed || wantedPlan?.existing || wantedPlan?.clone)
   const unread = useMemo(() => unreadComputers(runOnDevices, computerLists), [runOnDevices, computerLists])
   const draftHere = draftLocalProject(workspace, projects)
   const privateBlocked = workspace.node && workspace.projectId && !draftHere
@@ -2703,14 +2731,16 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!listed) rows.push(project)
     state.setProjects(rows)
     const draft = composerWorkspaceFor(state.composerWorkspaceDrafts[request.threadId ?? '__blank__'], state.threads.find((t) => t.id === request.threadId), rows)
-    const worktreeEnabled = project.threadDefaults?.worktreeEnabled ?? draft.worktreeEnabled
+    // What was chosen for the chat stays; a checkout picked by hand wins over the project's default.
+    const choices = chatChoicesOf(draft)
+    const worktreeEnabled = draft.worktreePicked ? draft.worktreeEnabled : project.threadDefaults?.worktreeEnabled ?? draft.worktreeEnabled
     if (node === HERE) {
-      setComposerWorkspaceDraft(request.threadId, { projectId: project.id, worktreeEnabled, ...(draft.localOnly ? { localOnly: true } : {}) })
+      setComposerWorkspaceDraft(request.threadId, { ...choices, projectId: project.id, worktreeEnabled, ...(draft.localOnly ? { localOnly: true } : {}) })
       return
     }
     // The project here it was added from is remembered, so going back to this computer restores it.
     const local = isQualifiedId(request.projectId) ? {} : { localProjectId: request.projectId }
-    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node as NodeId, project.id), worktreeEnabled, ...local })
+    setComposerWorkspaceDraft(request.threadId, { ...choices, ...workspaceOnOtherComputer(draft, node as NodeId, project.id), worktreeEnabled, ...local })
   }
 
   /** Asks the picked computer to open a folder; resolves with its refusal, if any. */
@@ -2886,7 +2916,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     onRetryProjects: (node) => void retryComputerProjects(node),
     ...(places ? { places } : {}),
     ...(canAddToMachine ? { onAddToMachine: addToMachine } : {}),
-    ...(wantedTarget && draftProject ? { addToWanted: { name: wantedTarget.name, project: draftProject.name, onAdd: addToMachine } } : {})
+    ...(wantedTarget && draftProject && canAddToWanted ? { addToWanted: { name: wantedTarget.name, project: draftProject.name, onAdd: addToMachine } } : {})
   }
 
   handleSendRef.current = handleSend

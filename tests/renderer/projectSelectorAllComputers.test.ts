@@ -2,11 +2,11 @@
 /**
  * Picking a new thread's project with two computers whose project lists overlap: the same projects are listed whichever
  * computer is picked, a pick stays on that computer when it has the project and moves to one that does when it does not,
- * and Add to machine then has the computer that was left already picked. The chat and the New thread picker are mounted
+ * the next project the picked computer has goes back to it, and Add to machine has that computer already picked. The chat and the New thread picker are mounted
  * over a stubbed bridge.
  *
  * Inputs: where the project is (picked computer, another, both, none reachable), which computer is picked, the last
- * chat's computer, Private, and each other computer's list state (ready, loading, failed, refused, offline).
+ * chat's computer, the last pick, the models a computer offers, Private, whether the project can be cloned, and each other computer's list state (ready, loading, failed, refused, offline).
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -15,6 +15,7 @@ import type { ComputerProjectList } from '../../src/shared/bridge/computerProjec
 import type { MousseSettings } from '../../src/shared/settings'
 import type { Project, Thread } from '../../src/shared/types'
 import type { ComposerWorkspace } from '../../src/renderer/lib/newThread'
+import { model, snapshot } from '../providerSnapshotFixture'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -28,6 +29,7 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore } = await import('../../src/renderer/lib/computers')
 const { takeComputerProjects, useComputerProjectsStore } = await import('../../src/renderer/lib/computerProjects')
+const { useProviderSnapshotsStore } = await import('../../src/renderer/lib/providerSnapshots')
 const { groupProjects } = await import('../../src/renderer/lib/projectGroups')
 const { newThreadPlace, workspaceInProject } = await import('../../src/renderer/lib/projectPlace')
 const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
@@ -59,6 +61,10 @@ describe('where a new thread in a picked project runs', () => {
     ['stays on the picked computer when it has it', ALL, 'web', { node: MINI as never }, [], miniWeb.id],
     ['moves here from a computer without it', ALL, 'notes', { node: MINI as never }, [], 'notes'],
     ['moves from here to the computer that has it', ALL, infra.id, {}, [], infra.id],
+    ['goes back to this computer, picked before a move', ALL, 'web', { node: MINI as never, wantedNode: '' }, onMiniLast, 'web'],
+    ['goes back to the other computer, picked before a move', ALL, 'web', { wantedNode: MINI }, [], miniWeb.id],
+    ['stays where it was moved when the picked one lacks it too', ALL, infra.id, { node: MINI as never, wantedNode: TOWER }, [], infra.id],
+    ['is here when private, whatever was picked before', ALL, 'web', { wantedNode: MINI, localOnly: true }, [], 'web'],
     ['leaves a picked computer that is offline', [web, { ...miniWeb, ...offline }], 'web', { node: MINI as never }, [], 'web'],
     ['has nowhere to run while its only computer is offline', [web, { ...infra, ...offline }], infra.id, {}, [], undefined],
     ['has nowhere to run when private and only elsewhere', ALL, infra.id, { localOnly: true }, [], undefined],
@@ -76,13 +82,23 @@ describe('where a new thread in a picked project runs', () => {
     expect(newThreadPlace(group, [started('a', pcInfra.id, now)], {})?.id).toBe(pcInfra.id)
   })
 
-  it('remembers the computer first picked through several moves, until a project it has is picked', () => {
-    const start: ComposerWorkspace = { projectId: 'web', worktreeEnabled: false }
-    const moved = workspaceInProject(start, groupOf(ALL, infra.id), infra, ALL)
-    expect(moved).toMatchObject({ projectId: infra.id, node: MINI, wantedNode: '' })
-    const back = workspaceInProject(moved, groupOf(ALL, 'web'), miniWeb, ALL)
-    expect(back).toMatchObject({ projectId: miniWeb.id, node: MINI, localProjectId: 'web' })
+  it('remembers the computer first picked through several moves, until it runs there again', () => {
+    const pick = (workspace: ComposerWorkspace, id: string, projects = ALL) => {
+      const group = groupOf(projects, id)
+      return workspaceInProject(workspace, group, newThreadPlace(group, [], workspace)!, projects)
+    }
+    const onTower: ComposerWorkspace = { worktreeEnabled: false, node: TOWER as never }
+    const first = pick(onTower, infra.id)
+    expect(first).toMatchObject({ projectId: infra.id, node: MINI, wantedNode: TOWER })
+    const second = pick(first, 'notes')
+    expect(second).toMatchObject({ projectId: 'notes', wantedNode: TOWER })
+    expect(second).not.toHaveProperty('node')
+    const towerWeb = project(`${TOWER}:web`, { node: TOWER, sameAs: 'web' })
+    const back = pick(second, 'web', [...ALL, towerWeb])
+    expect(back).toMatchObject({ projectId: towerWeb.id, node: TOWER, localProjectId: 'web' })
     expect(back).not.toHaveProperty('wantedNode')
+    // Has the project but cannot run it now: still the one picked.
+    expect(pick(second, 'web', [...ALL, { ...towerWeb, offline: true }])).toMatchObject({ projectId: 'web', wantedNode: TOWER })
   })
 })
 
@@ -96,6 +112,8 @@ let root: Root
 let host: HTMLElement
 const requests: Array<{ method: string; params: unknown }> = []
 const created: unknown[][] = []
+/** What a request answers, by method; the others stay pending. */
+let answers: Record<string, unknown> = {}
 
 function stubBridge(): void {
   const pending = () => new Promise(() => undefined)
@@ -113,7 +131,7 @@ function stubBridge(): void {
     platformRequest: section({
       request: (method: string, params: unknown) => {
         requests.push({ method, params })
-        return method === 'sourceControl.projectSource' ? Promise.resolve({ repository: 'acme/infra', branch: 'main' }) : pending()
+        return method in answers ? Promise.resolve(answers[method]) : pending()
       }
     })
   }
@@ -159,6 +177,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView ??= () => {}
   requests.length = 0
   created.length = 0
+  answers = { 'sourceControl.projectSource': { repository: 'acme/infra', branch: 'main' } }
   stubBridge()
   host = document.createElement('div')
   document.body.append(host)
@@ -195,9 +214,84 @@ describe('the composer', () => {
     expect(labelled('Run on').textContent).toBe('Mac mini')
     expect(labelled('Project').textContent).toBe('infra')
     expect(draft()).toMatchObject({ projectId: infra.id, node: MINI })
+    await settle()
     await act(async () => byText('Add to Tower')!.click())
     await settle()
     expect(document.querySelector('[role="dialog"] [aria-label="Computer"]')!.textContent).toContain('Tower')
+  }, 60_000)
+
+  it.each<[string, string, string]>([
+    ['a project it has', 'web', 'webStudio'],
+    ['No project', '', 'No projectStudio']
+  ])('goes back to the computer picked before a move for %s, which the row says', async (_name, id, text) => {
+    await mountChat({ projectId: 'web', worktreeEnabled: false })
+    await openMenu()
+    await act(async () => menuRow(infra.id).click())
+    expect(labelled('Run on').textContent).toBe('Mac mini')
+    await openMenu()
+    expect(menuRow(id).textContent).toBe(text)
+    await act(async () => menuRow(id).click())
+    expect(labelled('Run on').textContent).toBe('Studio')
+    expect(draft().projectId ?? '').toBe(id)
+    expect(draft()).not.toHaveProperty('wantedNode')
+    // The next new thread starts there too.
+    expect(useAppStore.getState().lastNewThreadProjectId).toBe(id || null)
+    expect(useAppStore.getState().lastNewThreadNode).toBeNull()
+  }, 60_000)
+
+  it('stays on the computer it was moved to once that one is picked by hand', async () => {
+    await mountChat({ projectId: 'web', worktreeEnabled: false })
+    await openMenu()
+    await act(async () => menuRow(infra.id).click())
+    await act(async () => labelled('Run on').click())
+    await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="Run on"] [data-node="${MINI}"]`)!.click())
+    expect(byText('Add to Studio')).toBeUndefined()
+    await openMenu()
+    expect(menuRow('web').textContent).toBe('web')
+    await act(async () => menuRow('web').click())
+    expect(draft()).toMatchObject({ projectId: miniWeb.id, node: MINI })
+  }, 60_000)
+
+  it.each<[string, unknown, Partial<Project>, boolean]>([
+    ['has a GitHub remote', { repository: 'acme/infra' }, {}, true],
+    ['has no GitHub remote', {}, {}, false],
+    ['has none, but a repository set for it', {}, { repositories: ['acme/infra'] }, true]
+  ])('offers Add to the computer left when the project %s: %#', async (_name, source, over, offered) => {
+    answers['sourceControl.projectSource'] = source
+    await mountChat({ projectId: 'web', worktreeEnabled: false }, { projects: [web, miniWeb, { ...infra, ...over }] })
+    await openMenu()
+    await act(async () => menuRow(infra.id).click())
+    await settle()
+    expect(requests).toContainEqual({ method: 'sourceControl.projectSource', params: { projectId: infra.id } })
+    expect(Boolean(byText('Add to Studio'))).toBe(offered)
+  }, 60_000)
+
+  it.each<[string, string, boolean]>([
+    ['its model', 'opus', true],
+    ['not a model the computer does not offer', 'gone', false]
+  ])('keeps the archive time and permission mode of the chat when its project is added, and %s', async (_name, picked, kept) => {
+    const cloned = project('infra-here', { name: 'infra', path: '/here/infra' })
+    answers = {
+      ...answers,
+      'sourceControl.status': { providers: [{ id: 'github', state: 'connected' }] },
+      'folders.browse': { path: '/here', parent: '/', folders: [] },
+      'sourceControl.clone': { project: cloned }
+    }
+    await mountChat({ projectId: 'web', worktreeEnabled: false, expiryMs: 3_600_000, expiryStopsRun: true })
+    await openMenu()
+    await act(async () => menuRow(infra.id).click())
+    const chosen = { instanceId: 'claude', llmProvider: 'claude-subscription', model: picked }
+    const snapshots = [snapshot({ models: { entries: [model('opus')], source: 'live' } })]
+    act(() => useProviderSnapshotsStore.setState({ profileId: 'prf_test', scopes: { [`project:${cloned.id}`]: { snapshots, loading: false } } }))
+    act(() => useAppStore.getState().setComposerWorkspaceDraft(DRAFT, { ...draft(), model: chosen, permissionMode: 'auto' as never }))
+    await settle()
+    await act(async () => byText('Add to Studio')!.click())
+    await settle()
+    await act(async () => byText('Clone')!.click())
+    await settle()
+    expect(draft()).toMatchObject({ projectId: cloned.id, expiryMs: 3_600_000, expiryStopsRun: true, permissionMode: 'auto' })
+    expect(draft().model).toEqual(kept ? chosen : undefined)
+    expect(draft().node).toBeUndefined()
   }, 60_000)
 
   it('keeps the project when the computer changes', async () => {
@@ -243,13 +337,28 @@ describe('the composer', () => {
     await act(async () => row.click())
     expect(requests.some(({ method }) => method === 'bridge.computerProjects.retry')).toBe(retries)
   }, 60_000)
+
+  it('keeps the keyboard in the menu when the row that was read again goes', async () => {
+    answers['bridge.computerProjects.retry'] = { computer: { ...READY, revision: 2 } }
+    await mountChat({ projectId: 'web', worktreeEnabled: false }, { list: { node: MINI, kind: 'failed', revision: 1, failure: 'error' } })
+    await openMenu()
+    const row = document.querySelector<HTMLButtonElement>(`[data-unread-node="${MINI}"]`)!
+    row.focus()
+    await act(async () => row.click())
+    await settle()
+    expect(row.isConnected).toBe(false)
+    expect(document.activeElement).toBe(menuRow('web'))
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(menuRows()).toHaveLength(0)
+  }, 60_000)
 })
 
 describe('the New thread picker', () => {
   const cards = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
   const card = (name: string) => cards().find((element) => element.querySelector('.new-thread-picker-name')?.textContent === name)!
-  async function mountPicker(options: Parameters<typeof setUp>[1] & { threads?: Thread[] } = {}): Promise<void> {
+  async function mountPicker(options: Parameters<typeof setUp>[1] & { threads?: Thread[]; remembered?: string } = {}): Promise<void> {
     setUp({ worktreeEnabled: false }, options)
+    if (options.remembered) useAppStore.setState({ lastNewThreadProjectId: options.remembered })
     if (options.threads) useAppStore.setState({ threads: options.threads })
     await act(async () => root.render(createElement(NewThreadPicker, { open: true, onClose: () => undefined })))
   }
@@ -261,6 +370,15 @@ describe('the New thread picker', () => {
     await act(async () => card('web').click())
     await settle()
     expect(useAppStore.getState().lastNewThreadProjectId).toBe(miniWeb.id)
+  })
+
+  it.each<[string, Project[], string]>([
+    ['the computer it was last picked on, before any thread there', ALL, 'Mac mini'],
+    ['another one while that computer is offline', [web, notes, { ...miniWeb, offline: true }], 'This computer']
+  ])('starts highlighted on the last pick, on %s', async (_name, projects, computer) => {
+    await mountPicker({ projects, remembered: miniWeb.id, threads: [started('a', 'web', now)] })
+    expect(card('web').getAttribute('aria-selected')).toBe('true')
+    expect(card('web').textContent).toContain(computer)
   })
 
   it('starts on the computer searched for', async () => {
