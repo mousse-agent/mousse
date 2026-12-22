@@ -36,12 +36,14 @@ export class CodeRevertService {
   /**
    * Takes an older action's code back by the same three-way file merge as Undo (from the action's end snapshot, onto
    * the files as they are, towards its start snapshot). Later work stays unless it overlaps, in which case nothing
-   * changes and the conflicting files are named. No commit is made and HEAD does not move.
+   * changes and the conflicting files are named. No commit is made and HEAD does not move. `reviewed`: see
+   * `RestoreChangeInput`.
    */
   async revertCode(
     actionId: string,
     workspacePath: string,
-    expectedJournalRevision?: number
+    expectedJournalRevision?: number,
+    reviewed?: string
   ): Promise<ThreadAction> {
     return withGitMutationLocks(this.threadDirectory, workspacePath, 'code-revert', async () => {
       new ChangeReceiptService(this.threadDirectory).assertNoPendingOperation()
@@ -61,7 +63,7 @@ export class CodeRevertService {
       // The files as they are now, including edits made since: they are part of the merge, so they stay.
       const ours = await takeSnapshotAsync(workspacePath, { reason: 'before code revert', threadId, operationId })
       const gitNotice = await gitLeftInPlaceNoticeAsync(workspacePath, 'Revert', target, new ThreadWorkspaceManager(this.threadDirectory).branchRecord().renamedTo)
-      const restored = await restoreChangeAsync(workspacePath, { reason: `revert code action ${actionId}`, threadId, operationId, base: target.endSha, ours: ours.sha, theirs: target.startSha, restoredTo: 'at the start of the turn', keep: { owner: this.threadDirectory, action: 'Revert' } }, (expectedTree, expectedExactTree) => {
+      const restored = await restoreChangeAsync(workspacePath, { reason: `revert code action ${actionId}`, threadId, operationId, base: target.endSha, ours: ours.sha, theirs: target.startSha, restoredTo: 'at the start of the turn', keep: { owner: this.threadDirectory, action: 'Revert' }, reviewed }, (expectedTree, expectedExactTree) => {
         const intent: RevertIntent = { target, latest: actions.at(-1), ours: ours.sha, expectedTree, ...(expectedExactTree ? { expectedExactTree } : {}), ...(gitNotice ? { gitNotice } : {}) }
         this.journal.append({ operationId, operationType: 'code-revert', state: 'prepared', expectedPreState: { startSha: ours.sha, actionId }, details: intent })
       })

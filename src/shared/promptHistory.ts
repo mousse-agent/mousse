@@ -3,23 +3,30 @@ import type { ThreadAction } from './threadActions'
 /** `actions.list` with this `view` answers {@link PromptHistory} instead of the whole history. */
 export const PROMPT_HISTORY_VIEW = 'prompts'
 
-/** The turn Undo takes back now, with the files it changed: Undo shows them before it puts them back. */
+/** The turn Undo takes back now. */
 export interface UndoTarget {
   actionId: string
   turnId: string
   messageId: string
   journalGeneration: number
-  /** At most {@link UNDO_FILES_SHOWN}; `moreFiles` counts the rest. Empty when the turn changed no file. */
-  files: Array<{ path: string; change: 'added' | 'changed' | 'deleted' }>
-  moreFiles?: number
 }
 
-const UNDO_FILES_SHOWN = 200
+/**
+ * What an Undo or a code revert answers instead of restoring, until exactly this is confirmed: what it would do to the
+ * files now. Confirming passes `diffSha` back as `reviewedDiffSha`; when the files would change otherwise by then, the
+ * answer is the new list.
+ */
+export interface RestoreReview {
+  requiresReview: true
+  /** What the restore does to each file: it writes one that is gone, writes over one, or deletes one. The first 200. */
+  files: Array<{ path: string; change: 'restored' | 'changed' | 'deleted' }>
+  /** How many files `files` leaves out. */
+  moreFiles?: number
+  diffSha: string
+}
 
-/** The files of an {@link UndoTarget}, from the changes its action recorded. */
-export function undoFilesOf(changedPaths: ThreadAction['changedPaths']): Pick<UndoTarget, 'files' | 'moreFiles'> {
-  const files = changedPaths.slice(0, UNDO_FILES_SHOWN).map(({ path, beforeHash, afterHash }) => ({ path, change: !beforeHash ? 'added' as const : !afterHash ? 'deleted' as const : 'changed' as const }))
-  return { files, ...(changedPaths.length > files.length ? { moreFiles: changedPaths.length - files.length } : {}) }
+export function isRestoreReview(value: unknown): value is RestoreReview {
+  return Boolean(value) && typeof value === 'object' && (value as { requiresReview?: unknown }).requiresReview === true
 }
 
 /**

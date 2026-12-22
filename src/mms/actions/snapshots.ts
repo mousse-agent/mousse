@@ -20,6 +20,7 @@ import { restoreCommandsText, restoreFileCommand, restoreKindOf, restoreShell, t
 import { files as disk, runAsync, step, type Steps } from './steps'
 import type { DiscardGit } from './provenDiscard'
 import { GIT_NULL_DEVICE } from '../git/gitNullDevice'
+import type { RestoreReview } from '../../shared/promptHistory'
 import { retentionWindowText } from '../../shared/undoRetention'
 import { timeGitSync } from '../diagnostics/turnBoundary'
 import { turnBoundaryStep } from '../diagnostics/turnBoundary'
@@ -65,33 +66,39 @@ export interface CoverageGap { path: string; reason: string }
 export function coverageNotice(...lists: Array<CoverageGap[] | undefined>): string | undefined {
   const gaps = [...new Map(lists.flatMap((list) => list ?? []).map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
   if (!gaps.length) return undefined
-  const named = gaps.slice(0, 10).map((gap) => `${gap.path} (${gap.reason})`).join(', ')
-  return `Not covered: ${named}${gaps.length > 10 ? ` and ${gaps.length - 10} more` : ''}.`
+  const named = gaps.slice(0, GAPS_NAMED).map((gap) => `${gap.path} (${gap.reason})`).join(', ')
+  return `Not covered: ${named}${gaps.length > GAPS_NAMED ? ` and ${gaps.length - GAPS_NAMED} more` : ''}.`
 }
+const GAPS_NAMED = 10
 
 /** A filtered file's gap that a later snapshot closes by itself: not checked yet, or not stored yet (`filterVerdicts`). */
 const deferredGap = (gap: CoverageGap): boolean => gap.reason.startsWith('not checked yet') || gap.reason.startsWith('not stored yet')
 
 /**
- * `lists` merged, as an action that took the files from snapshot `from` to `to` names them: a filtered file not checked
- * or stored yet is named only when the action changed it (Git's form or its exact bytes). One it left alone is never
- * written, so naming it says nothing about the action; a repository with thousands of filtered files would otherwise
- * list them all on its first turns.
+ * `lists` merged, as a restore that took the files from snapshot `from` to `to` names them: a filtered file not checked
+ * or stored yet is named only when the restore changed it. One it left alone was never written, so naming it says
+ * nothing about the restore.
  */
 export async function namedGapsAsync(cwd: string, from: string, to: string, ...lists: Array<CoverageGap[] | undefined>): Promise<CoverageGap[]> {
   const gaps = lists.flatMap((list) => list ?? [])
   if (!gaps.some(deferredGap)) return gaps
-  const changed = new Set<string>()
-  const pairs: Array<[string | undefined, string | undefined]> = [[from, to], [await exactTreeOfAsync(cwd, from), await exactTreeOfAsync(cwd, to)]]
-  for (const [a, b] of pairs) {
-    if (!a || !b || a === b) continue
-    // A path only one side has exact bytes of was checked in between, not changed; Git's form says whether it was.
-    const listed = await tryGitAsync(cwd, ['diff-tree', '-r', '-z', '--no-renames', '--name-only', ...(a === from ? [] : ['--diff-filter=MT']), a, b], undefined, LISTING)
-    // When the difference cannot be read, every gap is named.
-    if (!listed.ok) return gaps
-    for (const path of nul(listed.stdout)) changed.add(path)
-  }
+  // Git's form says it all: a file with such a gap has no exact bytes on that side to compare.
+  const listed = await tryGitAsync(cwd, ['diff-tree', '-r', '-z', '--no-renames', '--name-only', from, to], undefined, LISTING)
+  // When the difference cannot be read, every gap is named.
+  if (!listed.ok) return gaps
+  const changed = new Set(nul(listed.stdout))
   return gaps.filter((gap) => !deferredGap(gap) || changed.has(gap.path))
+}
+
+/**
+ * `gaps` as a turn from snapshot `from` to `to` names them. A turn may have changed only the bytes a filter drops, which
+ * nothing shows for a file whose exact bytes one end does not have: it is named too. A repository with thousands of
+ * filtered files has them all unchecked on its first turns, so more than a notice names are one entry with their number.
+ */
+export async function turnGapsAsync(cwd: string, from: string, to: string, gaps: CoverageGap[]): Promise<CoverageGap[]> {
+  const named = new Set(await namedGapsAsync(cwd, from, to, gaps))
+  const unshown = new Set(gaps.filter((gap) => !named.has(gap)).map((gap) => gap.path)).size
+  return unshown <= GAPS_NAMED ? gaps : [{ path: `${unshown.toLocaleString('en-US')} files under a Git filter`, reason: 'not checked yet, so a change to only what the filter drops is not seen' }, ...named]
 }
 const NESTED_WITHOUT_COMMIT = 'nested repository with no commits'
 const UNREADABLE = 'unreadable'
@@ -1653,7 +1660,31 @@ export interface RestoreChangeInput extends SnapshotInput {
   restoredTo?: string
   /** Who keeps bytes on disk that Git would write back in another form (see `moveFilesSteps`). */
   keep?: RestoreKeep
+  /** The digest of the plan the person confirmed: any other plan throws `RestoreReviewRequired`, with nothing written. */
+  reviewed?: string
 }
+
+/** The restore would not do what was confirmed, or nothing was yet: what it would do now. Nothing was changed. */
+export class RestoreReviewRequired extends Error {
+  constructor(readonly review: RestoreReview) {
+    super('The files this restores are not the ones that were confirmed. Nothing was changed.')
+    this.name = 'RestoreReviewRequired'
+  }
+}
+
+/** What a planned restore does to the files (Git's form, exact bytes, and what no snapshot holds in its way), and a digest of exactly that. */
+function* restoreReviewSteps(top: string, ours: string, tree: string, exact: ExactMove | undefined, inTheWay: string[]): Steps<RestoreReview> {
+  const changes = yield* treeChanges(top, ours, tree)
+  const raw = exact ? yield* treeChanges(top, exact.from, exact.to) : new Map<string, [string | undefined, string | undefined]>()
+  const paths = [...new Set([...changes.keys(), ...raw.keys(), ...inTheWay])].sort()
+  const files = paths.slice(0, REVIEW_FILES_SHOWN).map((path) => {
+    const [from, to] = changes.get(path) ?? (raw.has(path) ? raw.get(path)! : [])
+    return { path, change: !to ? 'deleted' as const : from || inTheWay.includes(path) ? 'changed' as const : 'restored' as const }
+  })
+  const diffSha = createHash('sha256').update(JSON.stringify([inTheWay, paths.map((path) => [path, changes.get(path), raw.get(path)])])).digest('hex')
+  return { requiresReview: true, files, ...(paths.length > files.length ? { moreFiles: paths.length - files.length } : {}), diffSha }
+}
+const REVIEW_FILES_SHOWN = 200
 
 /**
  * Brings `theirs` into the worktree by a three-way merge from `base` onto `ours`, which edits to other lines or
@@ -1661,7 +1692,8 @@ export interface RestoreChangeInput extends SnapshotInput {
  * files the merge changes are rewritten, through a temporary private index, and the tree it planned is recorded as a new
  * snapshot, so a file saved meanwhile is an edit made after it and Redo leaves it. It never commits, never moves HEAD and never touches the real index. The caller holds the mutation
  * locks and has just taken `ours`. `planned` is told the tree the files are about to become, before they change,
- * so the caller can write it down for recovery.
+ * so the caller can write it down for recovery. A path that could not be written stays in the recorded result as `ours`
+ * has it, so it is not part of the restore and a Redo leaves it alone.
  */
 export function* restoreChangeSteps(cwd: string, input: RestoreChangeInput, planned?: (tree: string, exactTree?: string) => void): Steps<RestoreResult> {
   const top = yield* topOf(cwd)
@@ -1670,13 +1702,19 @@ export function* restoreChangeSteps(cwd: string, input: RestoreChangeInput, plan
   const ours = yield* treeOfSteps(top, input.ours)
   const { tree, leftAsIs } = yield* leaveUncovered(top, input, ours, merged.tree)
   // Checked before the intent is recorded: a folder that cannot be kept refuses the restore with nothing pending.
-  yield* uncapturedInTheWay(top, ours, tree)
+  const inTheWay = yield* uncapturedInTheWay(top, ours, tree)
   const exact = yield* exactTargetSteps(top, input, ours, tree)
+  if (input.reviewed !== undefined) {
+    const review = yield* restoreReviewSteps(top, ours, tree, exact, inTheWay)
+    if (review.diffSha !== input.reviewed) throw new RestoreReviewRequired(review)
+  }
   planned?.(tree, exact?.to)
   const moved = yield* moveFilesSteps(top, ours, tree, input.operationId, input.keep, exact)
-  const snapshot = yield* plannedSnapshotSteps(top, input.ours, tree, input, exact?.to)
+  const unwritten = (moved.leftAsIs ?? []).map((entry) => entry.path)
+  const end = yield* withPathsOf(top, tree, ours, unwritten)
+  const snapshot = yield* plannedSnapshotSteps(top, input.ours, end, input, exact && (yield* withPathsOf(top, exact.to, exact.from, unwritten)))
   const left = [...leftAsIs, ...(moved.leftAsIs ?? [])]
-  return { snapshot, tree, ...(moved.preserved ? { preserved: moved.preserved } : {}), ...(moved.exact ? { exact: moved.exact } : {}), ...(left.length ? { leftAsIs: left } : {}) }
+  return { snapshot, tree: end, ...(moved.preserved ? { preserved: moved.preserved } : {}), ...(moved.exact ? { exact: moved.exact } : {}), ...(left.length ? { leftAsIs: left } : {}) }
 }
 
 
@@ -1869,18 +1907,25 @@ function* leaveUncovered(top: string, input: RestoreChangeInput, ours: string, m
     else if (current && (yield* disk.exists(join(top, path)))) leftAsIs.push({ path, reason: `not covered now: ${current}` })
   }
   if (!leftAsIs.length) return { tree: merged, leftAsIs }
-  // The kept paths take their entry from `ours` (or none), through a temporary index: nothing on disk changes here.
+  try {
+    return { tree: yield* withPathsOf(top, merged, ours, leftAsIs.map((entry) => entry.path)), leftAsIs }
+  } catch (error) {
+    throw new Error(`The restore would change ${leftAsIs[0]!.path}, which was not recorded, and cannot leave it as it is. Nothing was changed.`, { cause: error })
+  }
+}
+
+/** `tree` with each of `paths` as `source` has it, or without it, through a temporary index: nothing on disk changes. */
+function* withPathsOf(top: string, tree: string, source: string, paths: readonly string[]): Steps<string> {
+  if (!paths.length) return tree
   const temporary = join((yield* privateFiles(top)).directory, `leave-${randomUUID()}.index`)
   const env = { GIT_INDEX_FILE: temporary }
   try {
-    yield* gitStep(top, ['read-tree', merged], env)
-    const kept = new Map((yield* gitStep(top, ['ls-tree', '-r', '-z', ours, '--', ...leftAsIs.map((entry) => entry.path)], undefined, undefined, LISTING)).split('\0').filter(Boolean)
-      .map((line) => { const tab = line.indexOf('\t'); const [mode, , sha] = line.slice(0, tab).split(' '); return [line.slice(tab + 1), `${mode} ${sha}`] as const }))
-    const lines = leftAsIs.map((entry) => `${kept.get(entry.path) ?? `0 ${'0'.repeat(merged.length)}`}\t${entry.path}`)
-    yield* gitStep(top, ['update-index', '--index-info'], env, lines.join('\n') + '\n')
-    return { tree: yield* gitStep(top, ['write-tree'], env), leftAsIs }
-  } catch (error) {
-    throw new Error(`The restore would change ${leftAsIs[0]!.path}, which was not recorded, and cannot leave it as it is. Nothing was changed.`, { cause: error })
+    yield* gitStep(top, ['read-tree', tree], env)
+    // Removals first, so a path that becomes a folder can be added.
+    const kept = yield* entriesAt(top, source, paths)
+    const lines = [...paths.map((path) => `0 ${'0'.repeat(tree.length)}\t${path}`), ...[...kept].map(([path, entry]) => `${entry}\t${path}`)]
+    yield* gitStep(top, ['update-index', '-z', '--index-info'], env, lines.join('\0') + '\0')
+    return yield* gitStep(top, ['write-tree'], env)
   } finally {
     yield* disk.remove(temporary)
   }

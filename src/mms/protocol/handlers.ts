@@ -15,7 +15,7 @@ import { agentMessageWords } from '../../shared/agentMessageWords'
 import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
 import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
-import { PROMPT_HISTORY_VIEW, promptHistoryOf, undoFilesOf } from '../../shared/promptHistory'
+import { isRestoreReview, PROMPT_HISTORY_VIEW, promptHistoryOf, type RestoreReview } from '../../shared/promptHistory'
 import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused } from '../worktree/worktreeLayout'
 import { chooseWorktreeFolder, recordedWorktreePaths, worktreeFolderStatus } from '../worktree/worktreeFolderSetting'
 import { userAction, withGitAccess, withUserRequest, type UserAction } from '../git/gitPolicy'
@@ -42,12 +42,12 @@ import { ARCHIVE_BEFORE_DELETE } from '../lifecycle/threadDelete'
  */
 
 import type { MmsProfileServices } from '../MmsProfileServices'
-import { LocalActionGated, type CommandResult } from '../run/RunEngine'
+import type { CommandResult } from '../run/RunEngine'
 import { canUndoNatively } from '../run/policy/featureGates'
 import type { RunOutcome } from '../run/types'
 import { CommandRejection } from '../run/db/RunStoreError'
 import { EFFECT_PAGE_MAX } from '../run/EffectOutbox'
-import { evaluateRestore, restoreDiff, restoreDiffSha, worktreeClaims, type WorkspaceClaim } from '../run/workspace/restoreSafety'
+import { evaluateRestore, worktreeClaims } from '../run/workspace/restoreSafety'
 import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PROVIDER_TTS_MAX_CHARS } from '../../shared/readAloud'
 import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
@@ -158,6 +158,7 @@ import { runNowRefusal } from '../scheduled/runNowRefusal'
 import { computeNextRun } from '../scheduled/computeNextRun'
 import { BotScheduleError } from '../scheduled/botJobs'
 import { ActionExecutionError, StaleThreadActionRevisionError, ThreadActionService, type RunThreadActionOptions } from '../actions/ThreadActionService'
+import { RestoreReviewRequired } from '../actions/snapshots'
 import { UndoService } from '../actions/UndoService'
 import { UndoRetentionService } from '../actions/UndoRetentionService'
 import { ReceiptRefReleaseService } from '../actions/ReceiptRefReleaseService'
@@ -607,12 +608,12 @@ function rejectUnknownKeys(p: Record<string, unknown>, allowed: readonly string[
 }
 
 /**
- * SPEC §16.3 review confirmation: the SHA-256 of the diff the review response returned. The bare
+ * SPEC §16.3 review confirmation: the digest of the plan the review response returned. The bare
  * `reviewed: true` of earlier versions confirmed no particular diff and is refused.
  */
 function asReviewedDiffSha(p: Record<string, unknown>): string | undefined {
   if (p.reviewed !== undefined)
-    throw new DomainRpcError('invalid_params', 'reviewed is replaced by reviewedDiffSha: pass the diffSha of the diff you reviewed')
+    throw new DomainRpcError('invalid_params', 'reviewed is replaced by reviewedDiffSha: pass the diffSha of the review you confirm')
   const sha = asOptionalString(p.reviewedDiffSha, 64)
   if (sha !== undefined && !/^[0-9a-f]{64}$/.test(sha)) throw new DomainRpcError('invalid_params', 'reviewedDiffSha must be a SHA-256 hex digest')
   return sha
@@ -656,15 +657,6 @@ function queueRpc<T>(run: () => T): T {
   }
 }
 
-/** What a restore that needs review returns instead of restoring (SPEC §16.3). */
-interface RestoreReview {
-  requiresReview: true
-  diff: string
-  /** SHA-256 of `diff`; a reviewed retry passes it back as `reviewedDiffSha`. */
-  diffSha: string
-  actionId?: string
-}
-
 /**
  * A visible message the person sent to start a turn. The answers to an agent's questions are stored as user messages
  * (`questionAnswers`) but shown as a step of the agent's turn, so Undo never names one as the turn's prompt.
@@ -674,85 +666,77 @@ function isTurnPrompt(message: ChatMessage): boolean {
 }
 
 /**
- * SPEC §16.3 restore gate for a file-restoring action: refuses (`workspace_shared`) unless the
- * thread owns its worktree and no other thread's worktree or live working directory overlaps it
- * (the other threads' workspaces are listed once per evaluation, and only when ownership holds);
- * for a provider whose capabilities are unknown, returns the diff to review with its SHA-256 and
- * appends `restore.review_required` — unless `reviewedDiffSha` names exactly the diff a restore
- * would apply now. Null: go ahead.
+ * SPEC §16.3 restore gate for a file-restoring action: refuses (`workspace_shared`) unless the thread owns its worktree
+ * and no other thread's worktree or live working directory overlaps it (the other threads' workspaces are listed once
+ * per evaluation, and only when ownership holds).
  */
-function restoreGate(
-  ctx: HandlerContext,
-  input: { threadId: string; workspace: ThreadWorkspaceMetadata; target: ThreadAction | undefined; kind: 'undo' | 'revert'; reviewedDiffSha?: string }
-): RestoreReview | null {
-  let others: WorkspaceClaim[] | undefined
-  const otherClaims = (): WorkspaceClaim[] => (others ??= [
-    ...worktreeClaims(ctx.mms.threads.listAllThreads().filter((thread) => thread.id !== input.threadId).flatMap((thread) => {
-      try {
-        return [{ threadId: thread.id, threadDirectory: ctx.mms.threads.getThreadDir(thread.id) }]
-      } catch {
-        return []
-      }
-    })),
-    ...ctx.mms.orchestrator.liveWorkspaceClaims(input.threadId)
-  ])
+function restoreGate(ctx: HandlerContext, threadId: string, workspace: ThreadWorkspaceMetadata): void {
   const decision = evaluateRestore({
-    threadId: input.threadId,
-    caps: ctx.mms.orchestrator.capabilitiesForThread(input.threadId),
-    metadata: input.workspace,
-    others: otherClaims
+    threadId,
+    caps: ctx.mms.orchestrator.capabilitiesForThread(threadId),
+    metadata: workspace,
+    others: () => [
+      ...worktreeClaims(ctx.mms.threads.listAllThreads().filter((thread) => thread.id !== threadId).flatMap((thread) => {
+        try {
+          return [{ threadId: thread.id, threadDirectory: ctx.mms.threads.getThreadDir(thread.id) }]
+        } catch {
+          return []
+        }
+      })),
+      ...ctx.mms.orchestrator.liveWorkspaceClaims(threadId)
+    ]
   })
   if (decision.action === 'refuse') throw new DomainRpcError(decision.reason, decision.message, { conflicts: decision.conflicts })
-  if (decision.action === 'proceed') return null
-  const diff = input.target ? restoreDiff(ctx.mms.threads.getThreadDir(input.threadId), input.workspace.worktreePath, input.target.endSha, input.target.startSha) : ''
-  const diffSha = restoreDiffSha(diff)
-  if (input.reviewedDiffSha === diffSha) return null
-  ctx.mms.runEngine.store.appendEvent({
-    threadId: input.threadId,
-    type: 'restore.review_required',
-    payload: {
-      kind: input.kind,
-      actionId: input.target?.id ?? null,
-      mode: decision.mode,
-      diffBytes: Buffer.byteLength(diff),
-      diffSha,
-      ...(input.reviewedDiffSha !== undefined ? { staleReview: true } : {})
-    }
-  })
-  return { requiresReview: true, diff, diffSha, ...(input.target ? { actionId: input.target.id } : {}) }
 }
 
 /**
  * SPEC §16.3: an undo or revert is its own run on the thread (`source: 'undo' | 'revert'`). `gate`
  * runs under the thread's mutex right before the run is created, so no other run starts between
- * the restore-safety check and the restore; a review it returns comes back as `{ review }` with no
- * run. `outcome` is recorded on the completed run.
+ * the restore-safety check and the restore. `outcome` is recorded on the completed run.
  */
 async function localActionRun<T>(
   ctx: HandlerContext,
   threadId: string,
   source: 'undo' | 'revert' | 'clear' | 'compact',
   action: () => Promise<T>,
-  options: { gate?: () => RestoreReview | null; outcome?: RunOutcome } = {}
-): Promise<{ runId: string; result: T } | { review: RestoreReview }> {
+  options: { gate?: () => void; outcome?: RunOutcome } = {}
+): Promise<{ runId: string; result: T }> {
   const busy = new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
   if (ctx.mms.runEngine.getActiveRun(threadId)) throw busy
-  const gate = options.gate
   try {
-    return await ctx.mms.runEngine.runLocalAction({ threadId, source }, action, {
-      outcome: options.outcome,
-      ...(gate ? {
-        gate: () => {
-          const review = gate()
-          if (review) throw new LocalActionGated(review)
-        }
-      } : {})
-    })
+    return await ctx.mms.runEngine.runLocalAction({ threadId, source }, action, options)
   } catch (error) {
-    if (error instanceof LocalActionGated) return { review: error.value as RestoreReview }
     if (error instanceof CommandRejection && error.reason === 'thread_busy') throw busy
     throw error
   }
+}
+
+/**
+ * SPEC §16.3: an undo or revert of files. Asked without a digest, it answers what it would do to the files now, with no
+ * run; the caller confirms by passing that review's digest back. It runs at once when it would change no file.
+ * `restore` runs the action only while its plan has the digest it is given.
+ */
+async function reviewedRestore<T>(
+  ctx: HandlerContext,
+  input: { threadId: string; workspace: ThreadWorkspaceMetadata; source: 'undo' | 'revert'; reviewedDiffSha: string | undefined; outcome?: RunOutcome },
+  restore: (reviewedDiffSha: string) => Promise<T>
+): Promise<{ runId: string; result: T } | RestoreReview> {
+  const gate = () => restoreGate(ctx, input.threadId, input.workspace)
+  const reviewOf = (error: unknown): RestoreReview => {
+    if (error instanceof RestoreReviewRequired) return error.review
+    throw error
+  }
+  let reviewed = input.reviewedDiffSha
+  if (reviewed === undefined) {
+    if (ctx.mms.runEngine.getActiveRun(input.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
+    gate()
+    // No plan has an empty digest, so this only answers with the plan.
+    const review = await restore('').then(() => { throw new Error('A restore ran without its plan.') }, reviewOf)
+    if (review.files.length) return review
+    reviewed = review.diffSha
+  }
+  const confirmed = reviewed
+  return localActionRun(ctx, input.threadId, input.source, () => restore(confirmed), { gate, outcome: input.outcome }).catch(reviewOf)
 }
 
 /** Run-targeted stop/steer (SPEC §6): `ignored` is a valid answer, not an error. */
@@ -5771,7 +5755,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const eligible = !busy && contextMatches && workspaceReady && latest?.conversationStartBoundary !== undefined && latest?.reversible && retained
       const matches = latest && prompt && messages.indexOf(prompt) >= latest.presentationMessageStart && messages.indexOf(prompt) < latest.presentationMessageEnd && prompt.turnId === latest.turnId
       const undoTarget = eligible && matches && latest.state === 'completed'
-        ? { actionId: latest.id, turnId: latest.turnId, messageId: prompt.id, journalGeneration: operation.currentGeneration, ...undoFilesOf(latest.changedPaths) } : undefined
+        ? { actionId: latest.id, turnId: latest.turnId, messageId: prompt.id, journalGeneration: operation.currentGeneration } : undefined
       const receipts = new ChangeReceiptService(operation.threadDirectory).list()
       // Workspace Undo appends a completed compensation; its original becomes undone.
       // Only an Undo receipt offers Redo, not another completed forward/Redo action.
@@ -5912,21 +5896,16 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       const latest = new ThreadActionService(operation.threadDirectory).latest(branchId)
       const reviewedDiffSha = asReviewedDiffSha(p)
-      let gate: (() => RestoreReview | null) | undefined
-      if (latest?.scope !== 'conversation') {
-        if (!workspace || workspace.lifecycle !== 'ready') throw new DomainRpcError('undo_boundary_unavailable', 'This prompt has no eligible recorded Undo boundary.')
-        // SPEC §16.3: files are restored only in an owned, unshared worktree; unknown capabilities review first.
-        gate = () => restoreGate(ctx, { threadId: operation.threadId, workspace, target: latest, kind: 'undo', reviewedDiffSha })
-      }
       // SPEC §13.2: a provider that rolls its own session back would undo natively; none does yet.
       const caps = ctx.mms.orchestrator.capabilitiesForThread(operation.threadId)
-      const undoStrategy = caps && canUndoNatively(caps) ? 'native_rollback' as const : 'checkpoint' as const
-      const ran = await localActionRun(ctx, operation.threadId, 'undo', async () =>
-        latest?.scope === 'conversation'
-          ? new ConversationActionService(operation.threadDirectory).apply(branchId, 'undo', operation.currentGeneration, expectedTurnId, validate, restore)
-          : await new UndoService(operation.threadDirectory).undoLatest(branchId, workspace!.worktreePath, undefined, operation.currentGeneration, restore, 'undo', expectedTurnId, validate),
-      { gate, outcome: { undoStrategy } })
-      if ('review' in ran) return ran.review
+      const outcome = { undoStrategy: caps && canUndoNatively(caps) ? 'native_rollback' as const : 'checkpoint' as const }
+      if (latest?.scope !== 'conversation' && workspace?.lifecycle !== 'ready') throw new DomainRpcError('undo_boundary_unavailable', 'This prompt has no eligible recorded Undo boundary.')
+      const ran = latest?.scope === 'conversation'
+        ? await localActionRun(ctx, operation.threadId, 'undo', async () =>
+          new ConversationActionService(operation.threadDirectory).apply(branchId, 'undo', operation.currentGeneration, expectedTurnId, validate, restore), { outcome })
+        : await reviewedRestore(ctx, { threadId: operation.threadId, workspace: workspace!, source: 'undo', reviewedDiffSha, outcome }, (reviewed) =>
+          new UndoService(operation.threadDirectory).undoLatest(branchId, workspace!.worktreePath, undefined, operation.currentGeneration, restore, 'undo', expectedTurnId, validate, reviewed))
+      if (isRestoreReview(ran)) return ran
       const { runId, result: action } = ran
       ctx.emitEvent?.('actions.updated', { threadId: operation.threadId, action }, operation.threadId)
       return { action, runId }
@@ -5938,12 +5917,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       await ensureWorkspaceMaterialized(ctx, operation.threadId, operation.projectPath)
       const workspace = await new ThreadWorkspaceManager(operation.threadDirectory).loadOrSnapshotAsync()
       if (!workspace || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
-      const target = new ThreadActionService(operation.threadDirectory).get(actionId)
-      const reviewedDiffSha = asReviewedDiffSha(p)
-      const ran = await localActionRun(ctx, operation.threadId, 'revert', () =>
-        new CodeRevertService(operation.threadDirectory).revertCode(actionId, workspace.worktreePath, operation.currentGeneration),
-      { gate: () => restoreGate(ctx, { threadId: operation.threadId, workspace, target, kind: 'revert', reviewedDiffSha }) })
-      if ('review' in ran) return ran.review
+      const ran = await reviewedRestore(ctx, { threadId: operation.threadId, workspace, source: 'revert', reviewedDiffSha: asReviewedDiffSha(p) }, (reviewed) =>
+        new CodeRevertService(operation.threadDirectory).revertCode(actionId, workspace.worktreePath, operation.currentGeneration, reviewed))
+      if (isRestoreReview(ran)) return ran
       const { runId, result: action } = ran
       return { action, runId }
     }

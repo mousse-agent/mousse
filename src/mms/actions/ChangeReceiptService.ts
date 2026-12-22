@@ -112,8 +112,10 @@ export class ChangeReceiptService {
     const workspace = await manager.loadOrSnapshotAsync()
     if (!workspace || await topOf(workspace.worktreePath) !== await topOf(workspacePath)) return
     if (workspace.snapshotSha === snapshot.sha) return
-    if (!workspace.snapshotOnly && workspace.snapshotSha && (await tryGitAsync(workspacePath, ['cat-file', '-e', `${workspace.snapshotSha}^{commit}`])).ok) {
-      const paths = (await changedPathsAsync(workspacePath, workspace.snapshotSha, snapshot.sha)).map((change) => change.path)
+    // Before the first snapshot, the commit the thread began on: the edits a project folder already had are the person's.
+    const before = workspace.snapshotSha ?? workspace.headSha
+    if (!workspace.snapshotOnly && before && (await tryGitAsync(workspacePath, ['cat-file', '-e', `${before}^{commit}`])).ok) {
+      const paths = (await changedPathsAsync(workspacePath, before, snapshot.sha)).map((change) => change.path)
       if (paths.length) this.journal.append({ operationId: randomUUID(), operationType: OUTSIDE_EDITS, state: 'completed', details: { conversationBranchId: workspace.conversationBranchId ?? 'main', paths } satisfies OutsideEdits })
     }
     await gitAsync(workspacePath, ['update-ref', '--no-deref', workspace.retainedRef, snapshot.sha])

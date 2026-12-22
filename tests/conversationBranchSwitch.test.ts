@@ -172,6 +172,46 @@ describe('switching conversation branches', { timeout: 60_000 }, () => {
   })
 })
 
+describe('what a switch keeps for the next one', { timeout: 60_000 }, () => {
+  it('a switch that stopped before its intent was recorded leaves the edit the person’s: a retry brings it along', async () => {
+    const older = await forkedWithEdit()
+    const record = join(f.thread, 'workspace.json')
+    const append = ThreadJournal.prototype.append
+    let stopped = ''
+    vi.spyOn(ThreadJournal.prototype, 'append').mockImplementation(function (this: ThreadJournal, entry: Parameters<ThreadJournal['append']>[0]) {
+      if (entry.operationType === 'conversation-activate' && entry.state === 'prepared' && !stopped) { stopped = readFileSync(record, 'utf8'); throw new Error('stopped') }
+      return append.call(this, entry)
+    })
+    await expect(pressed('Switch conversation branch', () => service.activate(cwd, older.id))).rejects.toThrow('stopped')
+    // As the process left it: nothing after the stop ran.
+    writeFileSync(record, stopped)
+    await pressed('Switch conversation branch', () => service.activate(cwd, older.id))
+    expect(read('agent.txt')).toBe('first turn\n')
+    expect(read('NOTES.txt')).toBe('WIP2 edit before fork\n')
+    expect(tryGitOk('cat-file', '-e', 'refs/mousse/threads/task/main:NOTES.txt')).toBe(false)
+  })
+
+  it('Git’s cleanup keeps the active branch’s own code, so an edit brought along goes on to the next branch', async () => {
+    const older = await forkedWithEdit()
+    await pressed('Switch conversation branch', () => service.activate(cwd, older.id))
+    // The turns' own refs expire with the Undo window.
+    for (const ref of git(cwd, 'for-each-ref', '--format=%(refname)', 'refs/mousse/changes/', 'refs/mousse/preserved/').split('\n')) git(cwd, 'update-ref', '-d', ref)
+    git(cwd, 'reflog', 'expire', '--expire=now', '--all'); git(cwd, 'gc', '-q', '--prune=now')
+    await pressed('Switch conversation branch', () => service.activate(cwd, 'main'))
+    expect(read('NOTES.txt')).toBe('WIP2 edit before fork\n')
+    expect(tryGitOk('cat-file', '-e', `${older.retainedRef}:NOTES.txt`)).toBe(false)
+  })
+
+  it('edits a project folder already had when its thread began are the person’s', async () => {
+    const thread = join(f.root, 'folder-thread')
+    mkdirSync(thread)
+    await new ThreadWorkspaceManager(thread).ensureProjectFolder('folder-task', 'main', f.repo)
+    writeFileSync(join(f.repo, 'value.txt'), 'mine\n')
+    await new ThreadActionService(thread).snapshotStart({ threadId: 'folder-task', workspacePath: f.repo })
+    expect([...new ChangeReceiptService(thread).outsideEdits('main')]).toEqual(['value.txt'])
+  })
+})
+
 describe('a switch that stopped after its intent was recorded', { timeout: 60_000 }, () => {
   /** Stops a switch right after the files were written, before the switch was recorded as done. */
   async function stoppedAfterFiles(target: ConversationBranch): Promise<void> {

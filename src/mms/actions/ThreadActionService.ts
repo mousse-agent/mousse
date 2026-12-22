@@ -15,7 +15,7 @@ import { assertHeldThreadLease, withGitMutationLocks } from './GitOperationCoord
 import { gitWorkCancelled } from '../git/runGitProcess'
 import { IN_PROGRESS_GIT_MARKERS } from '../git/gitMarkers'
 import { changedPathsAsync, git, gitAsync, tryGitAsync } from './git'
-import { coverageNotice, describeGitAsync, namedGapsAsync, readCheckpointSnapshotAsync, releaseCheckpointSnapshotAsync, SnapshotRefusedError, snapshotUncoveredAsync, takeCheckpointSnapshotAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
+import { coverageNotice, describeGitAsync, turnGapsAsync, readCheckpointSnapshotAsync, releaseCheckpointSnapshotAsync, SnapshotRefusedError, snapshotUncoveredAsync, takeCheckpointSnapshotAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
 import { activeHiddenStore } from '../git/hiddenStore'
 import { inThreadSnapshotScope, inThreadSnapshotScopeAsync, setSnapshotsOff } from '../workspace/SnapshotWorkspace'
 import { turnBoundaryStep } from '../diagnostics/turnBoundary'
@@ -504,9 +504,8 @@ export class ThreadActionService {
       if (fromStart.length) snapshot = { ...snapshot, coverageGaps: [...(snapshot.coverageGaps ?? []), ...fromStart] }
     }
     if (snapshot.coverageGaps?.length) {
-      // A filtered file not checked yet is named only when the turn changed it (`namedGapsAsync`).
       const { coverageGaps: _all, ...rest } = snapshot
-      const named = await namedGapsAsync(workspacePath, action.startSha, snapshot.sha, _all)
+      const named = await turnGapsAsync(workspacePath, action.startSha, snapshot.sha, _all)
       snapshot = named.length ? { ...rest, coverageGaps: named } : rest
     }
     const { record, commits } = await describeGitAsync(workspacePath, action.startSha, snapshot)

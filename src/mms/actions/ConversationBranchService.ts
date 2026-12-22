@@ -15,7 +15,7 @@ import { noteThreadBranchChanged } from '../workspace/threadHeads'
 import { ChangeReceiptService } from './ChangeReceiptService'
 import { gitAsync, LISTING, mergeTreesAsync, refuseUnsafeChangesAsync, treeOfAsync, tryGitAsync } from './git'
 import { restoreCommandsText, restoreKindOf } from './restoreCommands'
-import { coverageNotice, exactBytesNotice, exactTreeOfAsync, namedGapsAsync, leftAsIsNotice, moveOutcome, moveProgressAsync, plannedExactAsync, preservedNotice, recoverRestoreSnapshot, restoreChangeAsync, sameTreeAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
+import { coverageNotice, exactBytesNotice, exactTreeOfAsync, namedGapsAsync, leftAsIsNotice, moveOutcome, moveProgressAsync, plannedExactAsync, preservedNotice, recordedSnapshotAsync, recoverRestoreSnapshot, restoreChangeAsync, sameTreeAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
 import { retentionWindowText } from '../../shared/undoRetention'
 import type { RepositoryIdentity } from '../git/RepositoryIdentity'
 import { requireLiveUndoRef } from './undoRefClaims'
@@ -71,7 +71,7 @@ interface SwitchIntent {
   expectedExactTree?: string
   /** The selected branch's own code (its ref when the switch began). */
   own: string
-  /** The code of the branch being left: what it keeps when the switch does not happen. */
+  /** The code of the branch being left, which its ref goes back to. */
   base: string
   restoreContext: boolean
 }
@@ -216,8 +216,6 @@ export class ConversationBranchService {
         expectedPreState: { branchId, leaving, preBranch: await gitAsync(workspacePath, ['branch', '--show-current']), preSha: (await tryGitAsync(workspacePath, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])).stdout }
       })
       let intent: SwitchIntent | undefined
-      // Once the files as they are became the latest snapshot: what the branch being left keeps when the switch does not happen.
-      let staying: { base: string; current: string } | undefined
       try {
         if (leaving === selected.id) {
           // Already active: the files and the record stay as they are.
@@ -236,20 +234,18 @@ export class ConversationBranchService {
         const merged = await mergeTreesAsync(top, base, ours.sha, theirs)
         if ('conflicts' in merged) throw new ConversationSwitchConflictError(merged.conflicts, selected.name, leftName)
         await saveContext?.(leaving)
-        // The branch's ref goes back to its own code, so edits brought along stay out of it; the files as they are now
-        // stay under a ref of this switch for the Undo window.
+        // The files as they are now stay under a ref of this switch for the Undo window. Nothing else is recorded before
+        // the files changed (`settle`), so a switch that stops or fails leaves the thread as it was.
         const current = ours.sha
-        await new ChangeReceiptService(this.threadDirectory).adoptSnapshot(workspacePath, ours)
-        staying = { base, current }
         const keptRef = `refs/mousse/preserved/${operationId}-${current.slice(0, 12)}`
         if (!await sameTreeAsync(workspacePath, base, current)) await gitAsync(workspacePath, ['update-ref', '--no-deref', keptRef, current])
-        if (left) await gitAsync(workspacePath, ['update-ref', '--no-deref', left.retainedRef, base])
         if (added) atomicWriteJsonSync(this.path, branches)
         const restored = await restoreChangeAsync(workspacePath, { reason: `switch to conversation branch ${selected.id}`, threadId, operationId, base, ours: current, theirs, restoredTo: `on ${selected.name}`, keep: { owner: this.threadDirectory, action: 'Switching conversation branches' } }, (expectedTree, expectedExactTree) => {
           intent = { branchId: selected.id, leaving, ours: current, expectedTree, ...(expectedExactTree ? { expectedExactTree } : {}), own: theirs, base, restoreContext: Boolean(restoreContext) }
           this.journal.append({ operationId, operationType: 'conversation-activate', state: 'prepared', expectedPreState: { branchId, leaving, ours: current }, details: intent })
         })
         if ('conflicts' in restored) throw new ConversationSwitchConflictError(restored.conflicts, selected.name, leftName)
+        await this.settle(workspacePath, branches, selected, restored.snapshot, { leaving, base, ours, own: theirs })
         const leftBehind = await this.leftBehind(workspacePath, metadata, leaving, current, restored.tree)
         const notice = [
           leftBehind.length && left ? await this.leftBehindNotice(workspacePath, { paths: leftBehind, target: selected.name, leftName, leftRef: left.retainedRef, base, current, keptRef }) : '',
@@ -257,7 +253,6 @@ export class ConversationBranchService {
           restored.exact ? exactBytesNotice(restored.exact) : '',
           leftAsIsNotice(restored.leftAsIs) ?? '', coverageNotice(await namedGapsAsync(workspacePath, current, restored.snapshot.sha, ours.coverageGaps, restored.snapshot.coverageGaps)) ?? ''
         ].filter(Boolean).join(' ') || undefined
-        await this.settle(workspacePath, branches, selected, restored.snapshot, { branchId: selected.id, snapshotSha: restored.snapshot.sha, own: theirs, at: new Date().toISOString() })
         return this.complete(operationId, selected, restoreContext, restored.snapshot.sha, notice)
       } catch (error) {
         const state = this.journal.latestByOperation().get(operationId)?.state
@@ -274,7 +269,6 @@ export class ConversationBranchService {
           if (!refused && (!progress || moveOutcome(progress) !== 'not-applied')) throw error
           const files = progress?.other.length ? progress.other : named
           this.journal.append({ operationId, operationType: 'conversation-activate', state: 'cancelled', details: { branchId, files, error: message } })
-          this.stayOn(leaving, intent.base, intent.ours)
           if (refused || files.length) throw new ConversationSwitchInterruptedError(files, selected.name)
           throw error
         }
@@ -284,7 +278,6 @@ export class ConversationBranchService {
           state: 'failed',
           details: { branchId, error: error instanceof Error ? error.message : String(error) }
         })
-        if (staying) this.stayOn(leaving, staying.base, staying.current)
         throw error
       }
     }
@@ -335,17 +328,6 @@ export class ConversationBranchService {
   /** Whether an action was recorded on the branch after `at`. */
   private recordedSince(branchId: ConversationBranchId, at: string): boolean {
     return this.actions.list().some((action) => action.conversationBranchId === branchId && action.createdAt > at)
-  }
-
-  /**
-   * A switch that did not happen: the branch being left stays active, with `base` as its own code and the files now
-   * (`current`) as what it holds besides, so the person's edits do not become its own and a retry brings them along.
-   */
-  private stayOn(leaving: ConversationBranchId, base: string, current: string): void {
-    const manager = new ThreadWorkspaceManager(this.threadDirectory)
-    const metadata = manager.load()
-    if (!metadata || (metadata.conversationBranchId ?? FIRST_BRANCH_ID) !== leaving) return
-    atomicWriteJsonSync(manager.workspacePath, { ...metadata, switchedIn: { branchId: leaving, own: base, snapshotSha: current, at: new Date().toISOString() } })
   }
 
   /**
@@ -409,15 +391,24 @@ export class ConversationBranchService {
   /**
    * Records `selected` as the active branch, whose files are `snapshot`. Its ref points at the files it arrived with,
    * as an active branch's ref always points at its latest snapshot (a rebuild of a missing worktree reads it);
-   * `switchedIn` keeps its own code apart until the next record, and leaving puts the ref back on that code.
+   * `switchedIn` keeps its own code apart until the next record, under a ref of its own, and leaving puts the branch's
+   * ref back on that code: here, for the branch being left, whose edits made outside Mousse (`ours`) are journaled as
+   * the person's first. Recovery runs it again.
    */
-  private async settle(workspacePath: string, branches: ConversationBranch[], selected: ConversationBranch, snapshot: Snapshot, switchedIn: SwitchedIn): Promise<void> {
+  private async settle(workspacePath: string, branches: ConversationBranch[], selected: ConversationBranch, snapshot: Snapshot, from: { leaving: ConversationBranchId; base: string; ours: Snapshot; own: string }): Promise<void> {
+    const manager = new ThreadWorkspaceManager(this.threadDirectory)
+    if ((manager.load()?.conversationBranchId ?? FIRST_BRANCH_ID) === from.leaving) {
+      await new ChangeReceiptService(this.threadDirectory).adoptSnapshot(workspacePath, from.ours)
+      const left = branches.find((branch) => branch.id === from.leaving && branch.lifecycle !== 'tombstoned')
+      if (left) await gitAsync(workspacePath, ['update-ref', '--no-deref', left.retainedRef, from.base])
+    }
     for (const branch of branches) if (branch.lifecycle !== 'tombstoned') branch.lifecycle = branch.id === selected.id ? 'active' : 'inactive'
     await gitAsync(workspacePath, ['update-ref', '--no-deref', selected.retainedRef, snapshot.sha])
     atomicWriteJsonSync(this.path, branches)
-    const manager = new ThreadWorkspaceManager(this.threadDirectory)
     const metadata = manager.load()
     if (metadata) {
+      await gitAsync(workspacePath, ['update-ref', '--no-deref', `refs/mousse/threads/${metadata.threadId}/switched-in`, from.own])
+      const switchedIn: SwitchedIn = { branchId: selected.id, snapshotSha: snapshot.sha, own: from.own, at: new Date().toISOString() }
       atomicWriteJsonSync(manager.workspacePath, { ...metadata, conversationBranchId: selected.id, retainedRef: selected.retainedRef, snapshotSha: snapshot.sha, headSha: snapshot.head ?? metadata.headSha, switchedIn, generation: (metadata.generation ?? 0) + 1 })
       noteThreadBranchChanged(metadata.threadId)
     }
@@ -447,11 +438,10 @@ export class ConversationBranchService {
           })
           if (!applied) {
             this.journal.append({ operationId: entry.operationId, operationType: 'conversation-activate', state: 'cancelled', details: { branchId: intent.branchId, recoveredBeforeFiles: true } })
-            this.stayOn(intent.leaving, intent.base, intent.ours)
             continue
           }
           const snapshot = applied.end
-          await this.settle(workspacePath, branches, branch, snapshot, { branchId: branch.id, snapshotSha: snapshot.sha, own: intent.own, at: new Date().toISOString() })
+          await this.settle(workspacePath, branches, branch, snapshot, { leaving: intent.leaving, base: intent.base, ours: await recordedSnapshotAsync(workspacePath, intent.ours), own: intent.own })
           this.journal.append({ operationId: entry.operationId, operationType: 'conversation-activate', state: 'context_pending', details: { branchId: branch.id, snapshotSha: snapshot.sha, restoreContext: intent.restoreContext, recovered: true } })
           if (intent.restoreContext) await restoreContext(branch)
           this.journal.append({ operationId: entry.operationId, operationType: 'conversation-activate', state: 'completed', details: { branchId: branch.id, recovered: true } })

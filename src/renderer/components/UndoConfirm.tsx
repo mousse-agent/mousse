@@ -1,5 +1,5 @@
 import { useRef, type RefObject } from 'react'
-import type { UndoTarget } from '../../shared/promptHistory'
+import type { RestoreReview } from '../../shared/promptHistory'
 import { FileExtIcon } from '../chat/components/agent-elements/icons/file-ext-icon'
 import { splitPath } from './filesSearchState'
 import { CardPopover } from './sideCard/CardPopover'
@@ -9,20 +9,20 @@ import './undoConfirm.css'
 interface UndoConfirmProps {
   open: boolean
   anchorRef: RefObject<HTMLElement | null>
-  target: UndoTarget
+  review: RestoreReview
   onConfirm: () => void
   onClose: () => void
 }
 
-/** Asked at the Undo button before a turn is undone: the files the turn changed, which Undo puts back. */
-export function UndoConfirm({ open, anchorRef, target, onConfirm, onClose }: UndoConfirmProps) {
+/** Asked at the Undo button before a turn is undone: the files Undo would change now, and what it does to each. */
+export function UndoConfirm({ open, anchorRef, review, onConfirm, onClose }: UndoConfirmProps) {
   const confirmRef = useRef<HTMLButtonElement>(null)
-  const count = target.files.length + (target.moreFiles ?? 0)
+  const count = review.files.length + (review.moreFiles ?? 0)
   return (
     <CardPopover open={open} anchorRef={anchorRef} placement="below-end" label="Undo this turn" className="side-card-git-branch-popover" initialFocusRef={confirmRef} sizeKey={count} onClose={onClose}>
-      <p className="side-card-git-branch-message">Undo this turn&rsquo;s changes to {count === 1 ? '1 file' : `${count} files`}?</p>
-      <ul className="undo-confirm-files" tabIndex={0} aria-label="Files this turn changed">
-        {target.files.map(({ path, change }) => {
+      <p className="side-card-git-branch-message">Undo this turn? {count === 1 ? '1 file' : `${count} files`} will change.</p>
+      <ul className="undo-confirm-files" tabIndex={0} aria-label="Files Undo changes">
+        {review.files.map(({ path, change }) => {
           const { dir, name } = splitPath(path)
           return (
             <li key={path} title={path}>
@@ -33,7 +33,7 @@ export function UndoConfirm({ open, anchorRef, target, onConfirm, onClose }: Und
             </li>
           )
         })}
-        {target.moreFiles ? <li className="undo-confirm-more">and {target.moreFiles} more</li> : null}
+        {review.moreFiles ? <li className="undo-confirm-more">and {review.moreFiles} more</li> : null}
       </ul>
       <div className="side-card-git-popover-actions">
         <button type="button" className="side-card-git-submit side-card-git-submit-quiet" onClick={() => { onClose(); anchorRef.current?.focus() }}>

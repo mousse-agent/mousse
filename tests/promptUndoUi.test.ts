@@ -26,7 +26,7 @@ vi.mock('../src/renderer/stores/appStore', () => {
 vi.mock('../src/renderer/hooks/useThreadFreshness', () => ({ useThreadCached: () => false }))
 import { PromptUndoButton, PromptUndoProvider, promptUndoNotice, type PromptUndoState } from '../src/renderer/components/PromptUndoControls'
 
-const target = { actionId: 'action-latest', turnId: 'turn-latest', messageId: 'prompt-latest', journalGeneration: 7, files: [] }
+const target = { actionId: 'action-latest', turnId: 'turn-latest', messageId: 'prompt-latest', journalGeneration: 7 }
 const history = { actions: [], receipts: [], journalGeneration: 7, undoTarget: target }
 /** The toolbar's Undo button for a prompt; undefined when the prompt has none. */
 const undoButton = (messageId: string) => PromptUndoButton({ messageId })?.props.children[0]

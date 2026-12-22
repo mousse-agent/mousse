@@ -18,7 +18,6 @@ import { ConversationBranchService } from '../src/mms/actions/ConversationBranch
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { inHiddenStore } from '../src/mms/git/hiddenStore'
 import { isGitRepository, listChangedFiles, readFileVersions } from '../src/mms/git/reviewDiff'
-import { restoreDiff } from '../src/mms/run/workspace/restoreSafety'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { activeHiddenStore } from '../src/mms/git/hiddenStore'
@@ -576,8 +575,6 @@ describe('a project without Git', () => {
     const versions = await read(() => readFileVersions(scope.cwd, scope.range, 'keep.txt'))
     expect(versions.original).toMatchObject({ content: 'one\ntwo\n' })
     expect(versions.modified).toMatchObject({ content: 'one\ntwo\nthree\n' })
-    // The restore review the gate shows is the same store's diff.
-    expect(restoreDiff(t.directory, work, action.endSha, action.startSha)).toContain('-three')
     // The whole thread, from its first recorded action to the folder now.
     const whole = (await resolveReviewScope(t.directory, { kind: 'thread' }))!
     expect(whole.range.from).toEqual({ kind: 'commit', sha: action.startSha })

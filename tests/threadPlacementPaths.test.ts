@@ -86,7 +86,7 @@ describe('where a thread works', () => {
     expect(workspace === undefined || isProjectFolderWorkspace(workspace)).toBe(true)
     expect(worktrees()).toBe(1)
   }
-  /** Undo of the thread's latest turn, confirming the diff when the provider's containment asks for a review. */
+  /** Undo of the thread's latest turn, confirming the files it would change. */
   const undo = async (threadId: string) => {
     const first = await dispatchMethod(ctx(), 'actions.undoLatest', { threadId }) as { requiresReview?: true; diffSha?: string }
     if (first?.requiresReview) return dispatchMethod(ctx(), 'actions.undoLatest', { threadId, reviewedDiffSha: first.diffSha })

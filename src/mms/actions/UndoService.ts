@@ -84,7 +84,8 @@ export class UndoService {
    * Takes back the latest action's code by a three-way merge of the files (docs/workspace-snapshots.md): from the
    * action's end snapshot, onto the files as they are now, towards its start snapshot. Redo is the same step on the
    * undo's compensation action. Commits, HEAD, branches and the index are never touched, so edits made since the
-   * action survive unless they overlap with it, in which case nothing changes and the files are named.
+   * action survive unless they overlap with it, in which case nothing changes and the files are named. `reviewed`: see
+   * `RestoreChangeInput`.
    */
   async undoLatest(
     branchId: ConversationBranchId,
@@ -94,7 +95,8 @@ export class UndoService {
     restoreContext?: RestoreActionContext,
     kind: 'undo' | 'redo' = 'undo',
     expectedTurnId?: string,
-    validateTarget?: (action: ThreadAction) => void
+    validateTarget?: (action: ThreadAction) => void,
+    reviewed?: string
   ): Promise<ThreadAction> {
     return withGitMutationLocks(this.threadDirectory, workspacePath, kind, async () => {
       const receipts = new ChangeReceiptService(this.threadDirectory)
@@ -127,7 +129,7 @@ export class UndoService {
       const threadId = new ThreadWorkspaceManager(this.threadDirectory).load()?.threadId
       const ours = await takeSnapshotAsync(workspacePath, { reason: `before ${kind}`, threadId, operationId })
       const gitNotice = await gitLeftInPlaceNoticeAsync(workspacePath, label, turnBehind(all, target), this.branchRenamedTo())
-      const restored = await restoreChangeAsync(workspacePath, { reason: `${kind} turn ${target.turnId}`, threadId, operationId, base: target.endSha, ours: ours.sha, theirs: target.startSha, restoredTo: kind === 'redo' ? 'before the Undo' : 'at the start of the turn', keep: { owner: this.threadDirectory, action: label } }, (expectedTree, expectedExactTree) => {
+      const restored = await restoreChangeAsync(workspacePath, { reason: `${kind} turn ${target.turnId}`, threadId, operationId, base: target.endSha, ours: ours.sha, theirs: target.startSha, restoredTo: kind === 'redo' ? 'before the Undo' : 'at the start of the turn', keep: { owner: this.threadDirectory, action: label }, reviewed }, (expectedTree, expectedExactTree) => {
         const intent: UndoIntent = { target, contextAction, kind, compensationId, restoreContext: Boolean(restoreContext), ours: ours.sha, expectedTree, ...(expectedExactTree ? { expectedExactTree } : {}), ...(gitNotice ? { gitNotice } : {}) }
         this.journal.append({ operationId, operationType: kind, state: 'prepared', expectedPreState: { preUndoSha: ours.sha, actionId: target.id }, details: intent })
         target.state = 'undoing'; this.actions.replace(all)

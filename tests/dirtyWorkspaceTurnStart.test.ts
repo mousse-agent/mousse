@@ -100,14 +100,6 @@ describe('a turn that starts in a workspace changed outside Mousse', () => {
     expect(actions.list()).toEqual([])
   })
 
-  it('takes no second snapshot of the same files', async () => {
-    const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
-    userEdits(repo)
-    const first = await actions.snapshotStart(outside(repo))
-    const again = await actions.snapshotStart(outside(repo))
-    expect(again.startSha).toBe(first.startSha)
-  })
-
   it('a merge in progress is recorded with the files, not refused, and HEAD stays where it is', async () => {
     const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
     git(repo, 'switch', '-q', '-c', 'side'); writeFileSync(join(repo, 'value.txt'), 'side\n'); git(repo, 'commit', '-qam', 'side')
