@@ -52,6 +52,11 @@ async function begin(n = '1') {
   return { row, ...(await start(f, row.id)) }
 }
 /** The Group bridge's side: it asks again after a restart, and reads what was said. */
+const ask = (activationId: string) => {
+  const asks = questionAsksOf({ question: `${QUESTION}?`, choices: ['Yes', 'No'] })
+  if ('problem' in asks) throw new Error(asks.problem)
+  expect(f.bots.askOwner(bot, activationId, asks)).toMatchObject({ asked: true })
+}
 const turns = () => engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 })
 const asking = (n = '1') => ({ mousseBotId: bot, groupBotId: hex('b'), groupId: hex('a'), channelId: hex('c'), messageId: hex(n), memberId: hex('e'), text: `Now: ${ASKED}` })
 
@@ -127,6 +132,45 @@ describe('a new Group turn', () => {
     expect(turns().said!(asking())!.replies).toEqual(['It is [removed at your request], as you asked.'])
     expect(f.store.activation(row.id)!.result).not.toContain('BlueMoon')
     expect(f.store.activation(row.id)!.trigger).toMatchObject({ input: expect.stringContaining(ASKED) })
+  })
+
+  it.each([['sealed'], ['mousse'], ['words'], ['unkept:1']])('keeps what it holds whole when a forgotten password reads like Mousse’s own marks: %s', async (secret) => {
+    await open()
+    const made = createProfileBotMemory({ memory: { db: f.store.db, log: () => {} }, journal: { readThread: () => ({ messages: [] }), listThreads: () => [] }, activations: f.store })
+    const saved = made.memory.save(bot, { lane: 'owner_ui', kind: 'owner', text: 'Alarm code', secret })
+    if ('error' in saved) throw new Error(JSON.stringify(saved))
+    const { row, payload } = await begin()
+    ask(row.id)
+    await finish(f, payload, 'completed', { text: `Code ${secret}, ${ANSWER}` })
+    await flush()
+    const forgotten = made.memory.forget(bot, { id: saved.id, by: 'owner_ui' })
+    if ('error' in forgotten) throw new Error(JSON.stringify(forgotten))
+    await f.restart()
+    expect(turns().said!(asking())).toMatchObject({ replies: [`Code [removed at your request], ${ANSWER}`], question: { question: `${QUESTION}?` } })
+    expect(f.store.activation(row.id)!.result).toBe(`Code [removed at your request], ${ANSWER}`)
+  })
+
+  it('gives up words it can’t read when a password is forgotten, so that none comes back with the vault', async () => {
+    await open()
+    const made = createProfileBotMemory({ memory: { db: f.store.db, log: () => {} }, journal: { readThread: () => ({ messages: [] }), listThreads: () => [] }, activations: f.store })
+    const saved = made.memory.save(bot, { lane: 'owner_ui', kind: 'owner', text: 'Wi-Fi password', secret: 'FakeCanary-0052' })
+    if ('error' in saved) throw new Error(JSON.stringify(saved))
+    const { payload } = await begin()
+    await finish(f, payload, 'completed', { text: 'Value FakeCanary-0052' })
+    await flush()
+    state.answers = false
+    await f.restart()
+    const after = createProfileBotMemory({ memory: { db: f.store.db, log: () => {} }, journal: { readThread: () => ({ messages: [] }), listThreads: () => [] }, activations: f.store })
+    expect(after.memory.forget(bot, { id: saved.id, by: 'owner_ui' })).not.toHaveProperty('error')
+    state.answers = true
+    await f.restart()
+    expect(JSON.stringify([turns().said!(asking()) ?? null, f.store.listActivations(bot), f.store.all('SELECT * FROM bot_messages').map((m) => f.store.message(String(m.id)))])).not.toContain('FakeCanary')
+    // The Group still waits for it, so it is asked again, with what the channel holds.
+    const answered = turns().mention(asking())
+    await flush()
+    const { payload: again } = await start(f, running().id)
+    await finish(f, again, 'completed', { text: ANSWER })
+    expect(await answered).toEqual({ reply: ANSWER })
   })
 
   it('is apart from a private notice, which is kept and written as before', async () => {
@@ -210,6 +254,54 @@ describe('a stop or a vault at a bad moment', () => {
     expect(await turns().mention(asking())).toEqual({ reply: ANSWER })
     expect(turns().said!(asking())).toEqual({ replies: [ANSWER] })
     expect(groupTurns()).toHaveLength(1)
+  })
+
+  it.each([['there', true], ['away at first', false]] as const)('writes its answer to the chat again when only the chat’s copy was lost, with the vault %s after the restart', async (_how, there) => {
+    const real = osVault((state = {}))
+    f = botFixture({ codec: () => ({ ...real, encrypt: (plain) => (plain.includes('group-words:message:bm_act') ? null : real.encrypt(plain)) }) })
+    await f.bots.reconcileOnStartup()
+    bot = (await createBot(f, { name: 'Notes', reply: 'Hello.' })).botId
+    const { row, payload } = await begin()
+    await finish(f, payload, 'completed', { text: ANSWER })
+    await flush()
+    state.answers = there
+    await f.restart()
+    if (!there) {
+      expect(() => turns().said!(asking())).toThrow(GroupWordsUnreadable)
+      await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
+      state.answers = true
+    }
+    expect(await turns().mention(asking())).toEqual({ reply: ANSWER })
+    expect(groupTurns().map((turn) => turn.id)).toEqual([row.id])
+  })
+
+  it('waits with an answer that can’t be written to the chat, and posts it once it can', async () => {
+    await open()
+    const waits = turns().mention(asking())
+    waits.catch(() => undefined)
+    await flush()
+    const { payload } = await start(f, running().id)
+    f.store.db.database.exec("CREATE TRIGGER full BEFORE INSERT ON bot_messages WHEN NEW.kind = 'text' BEGIN SELECT RAISE(ABORT, 'full'); END")
+    await finish(f, payload, 'completed', { text: ANSWER })
+    await flush()
+    await expect(waits).rejects.toThrow(TurnUnread)
+    await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
+    f.store.db.database.exec('DROP TRIGGER full')
+    expect(await turns().mention(asking())).toEqual({ reply: ANSWER })
+    expect(groupTurns()).toHaveLength(1)
+  })
+
+  it('saves an answer that came late with its words, or not at all', async () => {
+    await open()
+    const { row, payload } = await begin()
+    await finish(f, payload, 'completed', {})
+    await flush()
+    f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE '%:result' BEGIN SELECT RAISE(ABORT, 'cut'); END")
+    expect(() => f.store.setLateResult(row.id, ANSWER)).toThrow()
+    expect(f.store.get('SELECT result FROM bot_activations WHERE id = ?', row.id)!.result).toBeNull()
+    f.store.db.database.exec('DROP TRIGGER cut')
+    f.store.setLateResult(row.id, ANSWER)
+    expect(f.store.activation(row.id)!.result).toBe(ANSWER)
   })
 
   it('goes on with a turn an earlier version left on the notices thread, on a thread that keeps no words', async () => {

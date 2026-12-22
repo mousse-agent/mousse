@@ -152,6 +152,9 @@ until Mousse restarts.
 - After a restart a reply that can't be read yet waits, and is posted once it can. A turn that a
   restart left without what it was asked, or without its answer, is asked again once, with the
   message from the channel.
+- When its owner has the bot forget a password, it is cut from these words too. Words that can't
+  be read at that moment may hold it, so they are given up; what still waited for them is asked
+  again.
 - A Group turn runs on a thread of its own (`Thread.unwritten`). That thread's file says that a
   message was there, whose and when, never what it said, so search has nothing to find.
 - The program the bot runs on saves no session of a Group turn (`TurnInput.unwritten`):
@@ -161,7 +164,7 @@ until Mousse restarts.
   | Claude Code | `persistSession: false` |
   | Codex | an `ephemeral` thread |
   | Pi | `--no-session`, as every bot turn |
-  | OpenCode | a server of its own for the turn, with its database in memory. It is handed the user's sign-in for the model; one it renews is saved as theirs |
+  | OpenCode | a server of its own for the turn, with its database in memory. It is handed the user's sign-in for the model so that it has no need to renew it; one about to end is renewed there and saved as theirs |
   | Antigravity | **not possible**: `agy` writes `conversations/<session>.db` in its app data and has no switch for it |
 
   Cursor and other ACP agents run no bots. What the model's provider keeps on its servers is not

@@ -15,13 +15,16 @@ export class GroupWordsUnreadable extends Error {
   }
 }
 
+/** Stands for words that are gone for good. */
+export const LOST_WORDS = `${UNKEPT}gone`
+
 export type OpenedWords = { text: string } | { unreadable: 'away' | 'gone' }
 
 /**
  * The words of chat Groups in `bots.db` (issue #3287): on disk only as the OS vault encrypted them, for the place they
  * stand in. Without a vault they are in memory only, and a restart loses them (`gone`). There is no plain form.
  *
- * Forward only: a row an earlier version wrote as plain text reads as it is, and is never written again.
+ * Forward only: what an earlier version wrote as plain text never comes here (`BotStore`).
  */
 export class GroupWords {
   private readonly unkept = new Map<string, string>()
@@ -55,7 +58,8 @@ export class GroupWords {
       const text = this.unkept.get(stored)
       return text === undefined ? { unreadable: 'gone' } : { text }
     }
-    if (!stored.startsWith(SEALED)) return { text: stored }
+    // Never shown for what it is: only what `seal` made is read here.
+    if (!stored.startsWith(SEALED)) return { unreadable: 'gone' }
     const known = this.known.get(stored)
     if (known?.place === place) return { text: known.text }
     try {

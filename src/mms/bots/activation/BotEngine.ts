@@ -8328,6 +8328,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       })
     } catch (error) {
       console.warn('a bot message could not be saved', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+      if (isGroupTurnKey(row.idempotencyKey)) this.unposted.add(row.id)
       if (isJournalFailure(error)) this.journalFailed(row)
     }
   }
@@ -10818,8 +10819,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private postGroupReplyLeft(row: BotActivationRow): void {
     if (!isGroupTurnKey(row.idempotencyKey) || row.status !== 'done' || !row.result || this.live.has(row.id)) return
     const main = this.store.lastMainDispatch(row.id)
-    if (!main?.endedAt || this.pendingReplies.has(`${row.id}:${main.n}`) || this.store.message(`bm_${row.id}_d${main.n}`)) return
+    if (!main?.endedAt || this.pendingReplies.has(`${row.id}:${main.n}`)) return
+    this.store.dropLostReply(row, `bm_${row.id}_d${main.n}`)
+    if (this.store.message(`bm_${row.id}_d${main.n}`)) return
+    this.unposted.delete(row.id)
     this.postReply(row, main, row.result, false)
+  }
+
+  /** Group turns whose answer could not be written to the chat, as with a full disk. The answer is kept with the turn. */
+  private readonly unposted = new Set<string>()
+
+  groupReplyUnposted(activationId: string): boolean {
+    return this.unposted.has(activationId)
   }
 
   /**
@@ -14297,7 +14308,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return { asked: false, text: 'Too many of your questions to this Group still wait to be posted, so it was not asked. Carry on without it: say what you assume, or that you will ask later. You can ask again in a later message.' }
       this.store.saveGroupQuestion(row.botId, row.id, kept)
     }
-    return { asked: true, text: "It is saved, and goes to the channel with your reply, with its buttons. Don't repeat it in your reply; end your turn. The first answer from someone who may mention you starts a new turn." }
+    return { asked: true, text: "It goes to the channel with your reply, with its buttons. Don't repeat it in your reply; end your turn. The first answer from someone who may mention you starts a new turn." }
   }
 
   /**

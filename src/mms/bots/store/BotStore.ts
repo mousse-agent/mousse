@@ -25,7 +25,7 @@ import { BOT_FILE_ACCESS_NONE, type BotFileAccessScope, type BotFileAccessSettin
 import { fileAccessScopeOf } from '../files/fileAccessScope'
 import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import type { SecretCodec } from '../../providers/secretCodec'
-import { GroupWords, GroupWordsUnreadable, isProtectedWords, type OpenedWords } from './groupWords'
+import { GroupWords, GroupWordsUnreadable, LOST_WORDS, isProtectedWords, type OpenedWords } from './groupWords'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -2142,8 +2142,10 @@ export class BotStore {
   setLateResult(id: string, text: string): void {
     const group = this.ofGroup(id)
     if (group && this.wordsAt(group, resultPlace(id))) return
-    const set = this.run("UPDATE bot_activations SET result = ? WHERE id = ? AND status IN ('done', 'paused', 'waiting_grant', 'blocked') AND (result IS NULL OR result = '')", group ? '' : text, id) > 0
-    if (set && group) this.keepWords(group, resultPlace(id), text)
+    this.db.transaction(() => {
+      const set = this.run("UPDATE bot_activations SET result = ? WHERE id = ? AND status IN ('done', 'paused', 'waiting_grant', 'blocked') AND (result IS NULL OR result = '')", group ? '' : text, id) > 0
+      if (set && group) this.keepWords(group, resultPlace(id), text)
+    })
   }
 
   deleteActivation(id: string): void {
@@ -2905,14 +2907,22 @@ export class BotStore {
     const rows = this.all("SELECT id, text FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' AND ask_id IS NULL AND error_json IS NULL ORDER BY seq", activationId)
     const group = this.ofGroup(activationId)
     if (!group) return rows.map((row) => String(row.text))
-    if (!rows.length && this.activation(activationId)?.wordsUnreadable?.result === 'away') throw new GroupWordsUnreadable()
-    return rows.flatMap((row) => {
-      if (row.text) return [String(row.text)]
-      const kept = this.wordsAt(group, messagePlace(String(row.id)))
-      if (kept && 'text' in kept) return [kept.text]
-      if (kept?.unreadable === 'away') throw new GroupWordsUnreadable()
-      // Lost with a restart; without anything kept the row never had words (it held a card, say).
-      return kept ? [] : ['']
+    const said = rows.map((row) => (row.text ? { text: String(row.text) } : this.wordsAt(group, messagePlace(String(row.id))) ?? { text: '' }))
+    if (said.some((words) => 'unreadable' in words && words.unreadable === 'away')) throw new GroupWordsUnreadable()
+    const kept = said.flatMap((words) => ('text' in words ? [words.text] : []))
+    if (kept.length && kept.length === rows.length) return kept
+    // The chat's copy is not there, or lost: the turn's own is written there again (`BotEngine.postGroupReplyLeft`).
+    if (this.activation(activationId)?.wordsUnreadable?.result === 'away') throw new GroupWordsUnreadable()
+    return []
+  }
+
+  /** Takes away the chat row of a Group turn's reply whose words are lost, so that it can be written again. */
+  dropLostReply(row: BotActivationRow, messageId: string): void {
+    const kept = this.wordsAt(row.botId, messagePlace(messageId))
+    if (!kept || 'text' in kept || kept.unreadable !== 'gone') return
+    this.db.transaction(() => {
+      this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, messagePlace(messageId))
+      this.run('DELETE FROM bot_messages WHERE id = ? AND activation_id = ?', messageId, row.id)
     })
   }
 
@@ -2995,15 +3005,17 @@ export class BotStore {
     if (!isGroupTurnKey(row.idempotencyKey) || !isApart(row.trigger) || this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, againPlace(row.id))) return false
     if (row.endReason === GROUP_WORDS_LOST) return true
     if (!row.endedAt) return row.wordsUnreadable?.input !== undefined
+    // What it asked its Group, however it ended and whatever else it said.
+    const asked = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, `group-question:${row.id}`)
+    const words = asked && (JSON.parse(String(asked.value)) as { words?: unknown }).words
+    const question = isProtectedWords(words) ? this.words.open(`group-question:${row.id}`, words) : undefined
+    if (question && 'unreadable' in question && question.unreadable === 'gone') return true
     if (row.status !== 'done') return false
+    // Its own copy of the answer is there: that is written to the chat again.
+    if (row.result || row.wordsUnreadable?.result === 'away') return false
     const said = this.all("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
     const gone = (id: unknown) => { const kept = this.wordsAt(row.botId, messagePlace(String(id))); return kept !== undefined && 'unreadable' in kept && kept.unreadable === 'gone' }
     return said.length ? said.some((message) => gone(message.id)) : row.wordsUnreadable?.result === 'gone'
-  }
-
-  turnLost(activationId: string): boolean {
-    const row = this.activation(activationId)
-    return row !== undefined && this.groupTurnLost(row)
   }
 
   /** Group turn `id` stands in for one that was lost: lost too, it is not asked a third time. */
@@ -3011,14 +3023,20 @@ export class BotStore {
     this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, againPlace(id), '{}')
   }
 
-  /** Runs `cut` over the Group words kept of the bot that can be read now, for a password its owner had it forget. */
+  /** Runs `cut` over the Group words kept of the bot, for a password its owner had it forget. Those that can't be read now are given up. */
   cutGroupWords(botId: string, cut: (text: string) => string): void {
     for (const { key, value } of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB 'draft:*')", botId)) {
       const place = String(key)
       const kept = (JSON.parse(String(value)) as { words?: unknown }).words
-      const opened = isProtectedWords(kept) ? this.words.open(place, kept) : undefined
-      const text = opened && 'text' in opened ? cut(opened.text) : undefined
-      if (text !== undefined && text !== (opened as { text: string }).text) this.keepWords(botId, place, text)
+      if (!isProtectedWords(kept)) continue
+      const opened = this.words.open(place, kept)
+      if ('unreadable' in opened) {
+        // It may hold the password, and nothing could tell later: it goes. What still waited for it is asked again.
+        if (opened.unreadable === 'away') this.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify({ words: LOST_WORDS }), botId, place)
+        continue
+      }
+      const text = cut(opened.text)
+      if (text !== opened.text) this.keepWords(botId, place, text)
     }
   }
 

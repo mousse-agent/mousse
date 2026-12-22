@@ -20,6 +20,8 @@ export interface GroupTurnEngine {
   }): Promise<{ replayed?: true }>
   /** The owner's choices an answer of that turn rests on (`GroupBotBinding.tools`). Throws when that can't be read. */
   groupAnswerNeeds?(activationId: string): readonly string[]
+  /** Whether the turn has an answer that could not be written to the chat: asking again tries once more. */
+  groupReplyUnposted?(activationId: string): boolean
   readonly events: EventEmitter
 }
 export interface GroupTurnStore {
@@ -29,8 +31,8 @@ export interface GroupTurnStore {
   groupQuestion(activationId: string): BotGroupQuestion | undefined
   /** What the turn said, for one that ended before anyone listened (a restart). */
   turnReplies(activationId: string): string[]
-  /** Whether what is kept of the turn is not enough to go on with, so that asking about its message again starts it over. */
-  turnLost?(activationId: string): boolean
+  /** Whether the words of an ended turn are lost for good, as after a restart without an OS vault. The engine starts it again then. */
+  groupTurnLost?(turn: { id: string }): boolean
 }
 
 const who = (memberId: string) => `member ${memberId.slice(0, 8)}`
@@ -76,9 +78,9 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
   return {
     said(input) {
       const turn = store.activationByKey(delivery(input).key)
-      // One that was lost is no record to go on with: the message is read again, and the turn starts over with it.
-      if (!turn || store.turnLost?.(turn.id)) return undefined
+      if (!turn) return undefined
       if (!turn.endedAt) throw new TurnRunning()
+      if (store.groupTurnLost?.(turn)) return undefined
       const question = store.groupQuestion(turn.id)
       return { replies: store.turnReplies(turn.id), ...(question ? { question } : {}) }
     },
@@ -100,7 +102,10 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           stop()
           // It runs from a timer or an event: what can't be read, or what it rests on, is never posted, and never thrown from here.
           try {
-            if (original && !answers.length && store.turnLost?.(original.id)) throw new Error('its words were lost')
+            const turn = original && store.activation(original.id)
+            // Lost while it was waited for: its message starts it again.
+            if (turn && !answers.length && store.groupTurnLost?.(turn)) throw new Error('its words were lost')
+            if (original && !answers.length && engine.groupReplyUnposted?.(original.id)) throw new Error('its answer could not be saved in the chat')
             const question = original && store.groupQuestion(original.id)
             const said = answers.length || !original ? answers : store.turnReplies(original.id)
             const reply = said.join('\n\n').trim()
@@ -131,8 +136,18 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           settle()
         }
         // The answer may be posted before the turn ends or after it, and an end after it may come with no further event.
+        /** Whether the turn has ended. Nothing when that can't be read: it is read again later. */
+        const ended = (): boolean | undefined => {
+          try {
+            return original !== undefined && !!store.activation(original.id)?.endedAt
+          } catch (error) {
+            stop()
+            reject(new TurnUnread(error))
+            return undefined
+          }
+        }
         const settle = () => {
-          if (!original || !store.activation(original.id)?.endedAt) return
+          if (!ended()) return
           if (answers.length) finish()
           else late ??= setTimeout(finish, deps.replyWaitMs ?? REPLY_WAIT_MS)
         }
@@ -141,12 +156,26 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           settle()
         }
         const timer = setTimeout(() => {
-          if (original && store.activation(original.id)?.endedAt) return finish()
+          const over = ended()
+          if (over) return finish()
+          if (over === undefined) return
           stop()
           reject(new TurnRunning())
         }, deps.timeoutMs ?? ANSWER_WAIT_MS)
         engine.events.on('groupMessage', onMessage)
         engine.events.on('changed', onChanged)
+        try {
+          const before = store.activationByKey(key)
+          if (before?.endedAt && !store.groupTurnLost?.(before) && store.turnReplies(before.id).length) {
+            // It ended before this, and its record has what it said: nothing is asked of the engine. Without that, also beside
+            // a question, the engine may still have words to hand over.
+            original = before
+            return settle()
+          }
+        } catch (error) {
+          stop()
+          return reject(new TurnUnread(error))
+        }
         engine
           .receiveBotMessage({
             botId: input.mousseBotId,
@@ -161,13 +190,22 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
             origin: 'webhook'
           })
           .then(() => {
-            original = store.activationByKey(key)
+            try {
+              original = store.activationByKey(key)
+            } catch (error) {
+              throw new TurnUnread(error)
+            }
             if (original) settle()
             else finish()
           })
           .catch((error: unknown) => {
             stop()
-            reject(error)
+            try {
+              // Only without a turn is it the bot's refusal.
+              reject(error instanceof TurnUnread || !store.activationByKey(key) ? error : new TurnUnread(error))
+            } catch (unread) {
+              reject(new TurnUnread(unread))
+            }
           })
       })
     }

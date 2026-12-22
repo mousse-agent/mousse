@@ -297,7 +297,8 @@ const SECRET_MARKS = /\s*(?:\[(?:hidden: [^\]\n]*|held back(?:: looks like a sec
 const KEPT_WORDS: ReadonlyArray<{ table: string; columns: readonly string[]; turn?: true; where?: string }> = [
   { table: 'bot_memories', columns: ['text'] },
   { table: 'bot_messages', columns: ['text', 'cards_json', 'chips_json'] },
-  { table: 'bot_memory_state', columns: ['value'] },
+  // What is encrypted there is cut once opened (`cutGroupWords`).
+  { table: 'bot_memory_state', columns: ['value'], where: `value NOT LIKE '{"words":"mousse:%'` },
   { table: 'bot_activations', columns: ['trigger_json', 'result'] },
   { table: 'bot_dispatches', columns: ['prompt_json'], turn: true },
   { table: 'bot_subagent_runs', columns: ['spec_json'], turn: true },
