@@ -169,7 +169,7 @@ running | finalizing ──usage limit──▶ paused ──resume──▶ int
 
 Extract from `src/mms/net/store/database.ts`:
 - `src/mms/run/db/ProfileDatabase.ts`: `node:sqlite` `DatabaseSync`, `PRAGMA foreign_keys=ON; busy_timeout=5000; journal_mode=WAL; synchronous=FULL`, `quick_check` on open, `BEGIN IMMEDIATE` transactions, nested-transaction depth, `assertSynchronous` (a transaction callback returning a Promise throws), `afterCommit` deferred callbacks, `checkpoint(point)` fault-injection hook, 0o600 perms, symlink refusal.
-- Do **not** import Net's `NetError`; define `RunStoreError` with codes `storage_full | storage_corrupt | stale_write | bad_request | internal`.
+- Do **not** import Net's `NetError`; define `RunStoreError` with codes `storage_full | storage_corrupt | storage_unreadable | stale_write | bad_request | internal`.
 - One connection per profile. Transactions are synchronous and short; provider I/O never runs inside one.
 
 ## 9. Testing

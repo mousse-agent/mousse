@@ -17,7 +17,7 @@ function inside(entry: string, dir: string): boolean {
 
 /**
  * The service outlives the program that started it. When that was a Mousse window or another app
- * packaged as an AppImage (an editor, T3 Code), its search paths point into that app's private
+ * packaged as an AppImage (an editor), its search paths point into that app's private
  * mount, which goes away when the app quits. The dead mount then fails every lookup on PATH with
  * `ENOTCONN` instead of moving on to the next entry, so the service can no longer start `git` or
  * agents, and every send fails. Only the service's own mount (`APPDIR`) lives as long as it does.

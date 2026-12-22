@@ -53,6 +53,7 @@ import { DomainRpcError, type TrustedProfileBinding } from './domainRegistry'
 import type { ProtocolEventRequest } from '../events'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { ProfileError } from '../../shared/profiles/errors'
+import { isProfileRefused } from '../run/db/RunStoreError'
 import { INTEGRATION_CAPABILITY } from '../../shared/integrationPlatform'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import { BROWSER_HOST_CAPABILITY, BROWSER_HOST_CONNECTION_EVENT } from '../../shared/browserHostTransport'
@@ -932,9 +933,6 @@ export class MmsProtocolServer {
         emitToSubscribers(this.ring.push('pty.created', payload, payload.threadId))
       }
     )
-    onEmitter(pty, 'focus-intent', () => {
-      emitToSubscribers(this.ring.push('ui.focus-intent', {}, undefined))
-    })
 
     // Activity + agent/task registry fan-out from multi-tenant runtimes
     const runtimes = services.threadRuntimes
@@ -999,16 +997,6 @@ export class MmsProtocolServer {
             : payload
         emitToSubscribers(
           this.ring.push('agent.spawned', { agent, threadId }, threadId)
-        )
-      }
-    )
-    onOrch(
-      'terminal-activated',
-      (payload: { ptyId: string; threadId?: string }) => {
-        const threadId =
-          payload.threadId ?? services.orchestrator.getBoundThreadId() ?? undefined
-        emitToSubscribers(
-          this.ring.push('terminal.activated', payload, threadId)
         )
       }
     )
@@ -1438,7 +1426,9 @@ export class MmsProtocolServer {
             ? knownAppError({ code: err.code, message, details: { ...err.details, ...(err.pointer ? { pointer: err.pointer } : {}) } }, { category: err.code === 'SETTINGS_UNSUPPORTED' ? 'unsupported' : 'invalid', retryable: err.retryable })
           : err instanceof ProfileError
             ? knownAppError({ code: err.code.toLowerCase(), message, details: err.details }, { category: 'invalid', retryable: false })
-            : normalizeAppError(err, 'handler_error', method))
+            : isProfileRefused(err)
+              ? knownAppError({ code: err.code, message }, { category: 'unavailable', retryable: false })
+              : normalizeAppError(err, 'handler_error', method))
       }
       if (response.error) console.error('MMS request failed', errorDiagnostic(response.error, method))
       this.sendRaw(session, response)

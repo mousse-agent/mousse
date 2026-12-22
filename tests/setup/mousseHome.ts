@@ -4,5 +4,7 @@ import { createIsolatedMousseHome } from './isolatedMousseHome'
 // setupFiles run before test-module imports, so even top-level default service
 // construction cannot accidentally open the developer's credential store.
 const isolation = createIsolatedMousseHome(process.env)
+// A terminal a test opens is a plain shell that keeps no history: what a test types never lands in the person's own.
+if (process.platform !== 'win32') Object.assign(process.env, { SHELL: '/bin/sh', HISTFILE: '/dev/null' })
 beforeEach(() => isolation.ensureDefault())
 afterAll(() => isolation.cleanup())
