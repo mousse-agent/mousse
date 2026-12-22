@@ -172,7 +172,7 @@ import { GroupService } from './groups/GroupService'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
-import { GroupBotBridge, fileBridgeStore } from './groups/bots/GroupBotBridge'
+import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from './groups/bots/GroupBotBridge'
 import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
@@ -1200,7 +1200,7 @@ export class MmsProfileServices {
       // Naming a new bot: one short call on the model its activations would use.
       oneShot: ({ selection, prompt, signal }) => botNameOneShot(harness, { selection, prompt, ...(signal ? { signal } : {}) }),
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
-      instructions: (bot) => botInstructions({ ...bot, homeFolder: homedir() }),
+      instructions: (bot) => botInstructions({ ...bot, ...(bot.inGroup ? {} : { homeFolder: homedir() }) }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
       // No internet: a bot waits instead of failing. One monitor decides for every bot turn, from what their providers
       // send and, only when nothing got through, a DNS lookup and a connection (never a model call).
@@ -4231,6 +4231,12 @@ export class MmsProfileServices {
     }
   }
 
+  private groupBotBridge?: GroupBotBridge
+  /** Before a Group bot is bound: where its channels stand (`GroupBotBridge.note`). */
+  async noteGroupBot(binding: GroupBotBinding): Promise<void> {
+    await this.groupBotBridge?.note(binding)
+  }
+
   private startGroupBotBridge(): void {
     const engine = this.personalBots
     const store = this.personalBotStore
@@ -4250,6 +4256,7 @@ export class MmsProfileServices {
       // Read again before each invocation: a person or binding removed meanwhile never invokes the bot.
       (binding) => bindings().find((b) => b.groupId === binding.groupId && b.botId === binding.botId)
     )
+    this.groupBotBridge = bridge
     const start = () => {
       const runner = new GroupBotRunner({ bridge, bindings, groups: this.groups, log: (message) => console.warn(message) })
       void runner.start()

@@ -106,6 +106,11 @@ export interface CompileInput {
    */
   allSkills?: boolean
   /**
+   * A turn that answers a person in a chat Group (`isGroupTurnKey`): it holds no tool at all, whatever the grant and
+   * `botTools` say, since other people start it and everyone in the channel reads what it says.
+   */
+  inGroup?: true
+  /**
    * The bot tools the thread gets beside its grant (6c-2): `permission_ask` on every bot thread, and
    * `consult` on the activation thread of a bot with context threads. `memory`: the five
    * `memory_*` tools (Bot Phase 1 §5.10), Mousse's file tools (`BOT_FILE_TOOLS`) and the listing of the owner's MCP servers (`mcp_servers`), always on and
@@ -225,6 +230,12 @@ export function systemTempDirs(): string[] {
   return [...new Set(candidates.map(real))]
 }
 
+/** What a Group turn keeps of a grant (`CompileInput.inGroup`): its limits, and no tool. */
+export function groupTurnManifest(manifest: BotManifest): BotManifest {
+  const { extensions: _extensions, ...rest } = manifest
+  return { ...rest, tools: [], appTools: [], mcp: [], skills: [] }
+}
+
 export function compileBotThread(input: CompileInput): CompileResult {
   const narrowed = narrowManifest(input.revision ? intersectManifest(input.revision, input.grant) : input.grant, input.thread.narrow)
   // A tool bots no longer have, still listed by a grant an older build approved, gives nothing. One it names by an old
@@ -234,9 +245,9 @@ export function compileBotThread(input: CompileInput): CompileResult {
   // but what a thread's subagent may use (the owner's threads, the profiler, subagents of its own) and
   // what its work shows and says (cards, and messages to the owner's other bots where its work sends them).
   const subagent = input.botTools?.subagent === true
-  const own = subagent ? undefined : input.botTools
-  const shared = subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots } : own
-  const manifest = subagent ? subagentManifest(held) : own?.frontDesk ? frontDeskManifest(held) : held
+  const own = subagent || input.inGroup ? undefined : input.botTools
+  const shared = input.inGroup ? undefined : subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots } : own
+  const manifest = input.inGroup ? groupTurnManifest(held) : subagent ? subagentManifest(held) : own?.frontDesk ? frontDeskManifest(held) : held
   // Checked again here, so a grant stored before a tool was refused can never widen later.
   const refusedApp = manifest.appTools.find((tool) => !BOT_APP_TOOLS.has(tool) && !BOT_EXTENSION_PANEL_TOOLS.has(tool))
   if (refusedApp !== undefined) return unenforceable(`The Mousse tool ${refusedApp} would reach other threads, act in your name or ask you.`)
@@ -278,8 +289,8 @@ export function compileBotThread(input: CompileInput): CompileResult {
   const quickActions = own?.owner === true
   // Every skill, unless the owner switched skills off for the bot; a thread narrowed to some skills has just those.
   const narrowSkills = input.thread.narrow?.skills
-  const allSkills = input.allSkills === true && !narrowSkills
-  const skills = [...new Set([...manifest.skills, ...(input.allSkills === true && narrowSkills ? narrowSkills : [])])].sort()
+  const allSkills = input.allSkills === true && !narrowSkills && !input.inGroup
+  const skills = [...new Set([...manifest.skills, ...(input.allSkills === true && narrowSkills && !input.inGroup ? narrowSkills : [])])].sort()
   // Connected extensions (opt-in): already narrowed by the revision and the thread (`narrowManifest` only removes).
   const extensions = [...new Set(manifest.extensions ?? [])].sort()
   // Turning automations on (`automation_enable`): only a main turn that may act for the owner (`threads: 'all'`, its start
@@ -316,7 +327,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(own?.memory ? BOT_FILE_TOOLS : []),
     // What runs in its folders, on every turn (chat, work, consults and subagents alike), so it reuses a running server
     // instead of starting another: it only reads.
-    BOT_RUNNING_TOOL,
+    ...(input.inGroup ? [] : [BOT_RUNNING_TOOL]),
     ...(own?.frontDesk ? BOT_WORK_TOOLS.filter((tool) => tool !== 'watch_start' || own.watcherStart === true) : []),
     ...(own?.frontDesk ? [BOT_OWNER_NAME_TOOL] : []),
     ...(own?.viewAttachments ? [BOT_CHAT_ATTACHMENT_TOOL] : []),

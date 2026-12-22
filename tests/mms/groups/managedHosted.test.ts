@@ -1,6 +1,6 @@
 import { createECDH, createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
@@ -48,7 +48,12 @@ type Frame = Record<string, unknown>
 /** A child that answers each request from a script: events first, then the reply. */
 class Child extends EventEmitter {
   requests: Req[] = []
-  constructor(private readonly answer: (req: Req) => { events?: Frame[]; result?: unknown; error?: string }) {
+  constructor(
+    private readonly answer: (req: Req) => { events?: Frame[]; result?: unknown; error?: string },
+    private readonly capabilities = CAPS,
+    /** What an answer waits for, if anything: a promise that never settles is a request never answered. */
+    private readonly before: (op: string) => Promise<unknown> | undefined = () => undefined
+  ) {
     super()
   }
   stdin = new Writable({
@@ -56,8 +61,10 @@ class Child extends EventEmitter {
       const req = JSON.parse(bytes.subarray(5).toString()) as Req
       this.requests.push(req)
       done()
-      queueMicrotask(() => {
-        if (req.op === 'hello') return this.out({ re: req.id, result: { version: req.input.version, capabilities: CAPS } })
+      queueMicrotask(async () => {
+        const wait = this.before(req.op)
+        if (wait) await wait
+        if (req.op === 'hello') return this.out({ re: req.id, result: { version: req.input.version, capabilities: this.capabilities } })
         const { events = [], result, error } = this.answer(req)
         for (const event of events) this.out(event)
         this.out(error ? { re: req.id, error } : { re: req.id, result })
@@ -940,6 +947,13 @@ describe('hosted Groups through the chat Group client (D3)', () => {
         replied = req.input
         return { result: { messageId: 'f'.repeat(32), sequence: '2' } }
       }
+      if (req.op === 'groups.channels.info')
+        return {
+          result: {
+            groupId: GROUP, channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, revision: '1',
+            memberIds: [memberId], botIds: [], canManage: false, adminsOnly: false, muted: false
+          }
+        }
       return { error: 'unsupported' }
     })
 
@@ -1584,5 +1598,481 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await groups.close()
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  // Nightly 368 listed Groups with no enrollment gate, and opening one saved a device key the node never bound. The
+  // client keeps that key and lists the Group as discovered each time the node refuses it.
+  it('hides a refused Group until Plus has let devices enroll on this account, and never hides a joined one', async () => {
+    const joined = {
+      groupId: GROUP,
+      name: 'testmaxx',
+      revision: '1',
+      myMemberId: '7'.repeat(32),
+      role: 'owner',
+      membersCanAddChannels: true,
+      membersCanInvite: true,
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    }
+    const refused = {
+      groupId: 'd'.repeat(32),
+      spaceId: SPACE,
+      name: 'Group 222222',
+      discovered: true,
+      owned: true,
+      epoch: 0,
+      channels: []
+    }
+    const caps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    let enrollment: CborValue | undefined
+    let reachable = true
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-refused-'))
+    dirs.push(dir)
+    const start = () => {
+      const child = new Child((req) => {
+        if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+        if (req.op === 'groups.hosted.sync') return { result: { active: 0, pruned: 0 } }
+        if (req.op === 'groups.list')
+          return req.input.cursor ? { result: { groups: [refused] } } : { result: { groups: [joined], next: GROUP } }
+        return { error: 'unsupported' }
+      }, caps)
+      const groups = new GroupService('p', dir, () => undefined, () => child, () => true, () => true)
+      const transport = {
+        available: async () => true,
+        linked: () => true,
+        account: () => 'acc',
+        post: async () => {
+          if (!reachable) throw new SpacesTransportError('unavailable')
+          const reply = new Map<number, CborValue>([[1, []]])
+          if (enrollment !== undefined) reply.set(3, enrollment)
+          return { status: 200, body: encodeCbor(reply) }
+        }
+      }
+      const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+        generation: 1,
+        issuers: [ISSUER]
+      }))
+      const names = async () => [
+        ...(await groups.call('groups.list', {})).groups,
+        ...(await groups.call('groups.list', { cursor: GROUP })).groups
+      ].map((group) => group.name)
+      const stop = async () => {
+        managed.dispose()
+        await groups.close()
+      }
+      return { child, managed, names, stop }
+    }
+
+    let run = start()
+    // Before Plus has answered, and when it answers without enrollment, only the joined Group is listed.
+    expect(await run.names()).toEqual(['testmaxx'])
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx'])
+    // Nothing is erased: the saved key is what lets this device join later.
+    expect(run.child.ops()).not.toContain('groups.hosted.clear')
+    // Plus lets devices enroll: the Group is offered again.
+    enrollment = 1
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    await run.stop()
+    // That holds across a restart while Plus can't be reached.
+    reachable = false
+    run = start()
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    // Enrollment turned off again: this device may have joined it meanwhile, and a joined Group the node refuses for a
+    // moment looks the same, so it stays listed.
+    reachable = true
+    enrollment = undefined
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    await run.stop()
+  })
+
+  /** A client process holding the account's Groups on `disk`, which outlives it as `client.sqlite` does. */
+  function accountWorld() {
+    const row = (name: string) => ({
+      groupId: createHash('sha256').update(name).digest('hex').slice(0, 32),
+      name,
+      revision: '1',
+      myMemberId: '7'.repeat(32),
+      role: 'owner',
+      membersCanAddChannels: true,
+      membersCanInvite: true,
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    })
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-account-'))
+    dirs.push(dir)
+    pinned(dir, [ISSUER])
+    const world = {
+      disk: ['Private', 'Account A plans'],
+      clear: 'ok' as 'ok' | 'storage_unavailable',
+      /** What each operation's answer waits for. */
+      holds: new Map<string, Promise<unknown>>(),
+      /** How many of the next client processes end at once. */
+      crashes: 0,
+      heads: '0',
+      passes: false,
+      ops: [] as string[],
+      gen: 1,
+      linked: true,
+      row,
+      path: join(dir, 'managed.json'),
+      journal: () => JSON.parse(readFileSync(join(dir, 'managed.json'), 'utf8')) as Record<string, unknown>,
+      start() {
+        const spawn = () => {
+          let killed = false
+          const child = new Child((req) => {
+            if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+            if (req.op === 'groups.hosted.sync') return { result: { active: 0, pruned: 0 } }
+            if (req.op === 'groups.hosted.clear') {
+              if (world.clear !== 'ok') return { error: world.clear }
+              const cleared = world.disk.length - 1
+              world.disk = ['Private']
+              return { result: { cleared } }
+            }
+            if (req.op === 'groups.list') return { result: { groups: world.disk.map(row) } }
+            if (req.op === 'groups.watch')
+              return { result: { groupId: req.input.groupId, channels: [{ channelId: CHANNEL, head: world.heads }] } }
+            if (req.op === 'groups.open' && world.passes)
+              return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
+            return { error: 'unsupported' }
+          }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear', 'groups.watch'], (op) => {
+            if (op !== 'hello') world.ops.push(op)
+            return world.holds.get(op)
+          })
+          if (world.crashes > 0) {
+            world.crashes--
+            queueMicrotask(() => child.emit('close'))
+          }
+          child.kill = vi.fn(() => {
+            if (!killed) queueMicrotask(() => child.emit('close'))
+            return (killed = true)
+          })
+          return child
+        }
+        const groups = new GroupService('p', dir, () => undefined, spawn, () => true, () => true)
+        const transport = {
+          available: async () => true,
+          linked: () => world.linked,
+          account: () => 'acc',
+          linkGeneration: () => world.gen,
+          post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, []]])) })
+        }
+        const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+          generation: 1,
+          issuers: [ISSUER]
+        }))
+        const names = () =>
+          groups.call('groups.list', {}).then(
+            (page) => page.groups.map((group) => group.name),
+            (error: { code?: string }) => error.code
+          )
+        const account = (name?: string) => {
+          world.linked = !!name
+          return managed.onLinkChanged(++world.gen, !!name, name)
+        }
+        const stop = async () => {
+          managed.dispose()
+          await groups.close()
+        }
+        return { groups, managed, names, account, stop }
+      }
+    }
+    return world
+  }
+
+  it.each([
+    ['client', 'account-b'],
+    ['client', undefined],
+    ['Plus', 'account-b']
+  ] as const)(
+    'with every slot waiting on the %s, nothing of the last account is answered once the account is %s',
+    async (held, next) => {
+      const world = accountWorld()
+      const run = world.start()
+      await run.account('account-a')
+      expect(await run.names()).toEqual(['Private', 'Account A plans'])
+      // Eight reads that never end, the most the client takes at once: one it never answers, or a pass Plus never gives.
+      if (held === 'client') world.holds.set('groups.open', new Promise(() => undefined))
+      else {
+        world.passes = true
+        run.groups.setPassBroker(() => new Promise(() => undefined))
+      }
+      const old = Array.from({ length: 8 }, () =>
+        run.groups
+          .call('groups.open', { groupId: world.row('Account A plans').groupId, channelId: CHANNEL })
+          .then(() => 'answered', (error: { code?: string }) => error.code)
+      )
+      await vi.waitFor(() => expect(world.ops.at(-1)).toBe('groups.open'))
+      const changed = run.account(next)
+      // Asked at the very moment of the change, before the clear has run.
+      expect(await run.names()).toEqual(['Private'])
+      await changed
+      if (held === 'client') expect(await Promise.all(old)).toEqual(Array(8).fill('unavailable'))
+      expect(world.disk).toEqual(['Private'])
+      expect(world.journal().clearing).toBeUndefined()
+      await run.stop()
+    }
+  )
+
+  it('answers no Group until a refused clear succeeds, also after a restart', async () => {
+    const world = accountWorld()
+    let run = world.start()
+    await run.account('account-a')
+    world.clear = 'storage_unavailable'
+    await run.account('account-b')
+    expect(await run.names()).toBe('unavailable')
+    expect(await run.managed.sync()).toMatchObject({ synced: false })
+    await run.stop()
+    run = world.start()
+    expect(await run.names()).toBe('unavailable')
+    world.clear = 'ok'
+    expect(await run.names()).toEqual(['Private'])
+    // Done once: what the new account adds is never cleared.
+    world.disk.push('Account B plans')
+    await run.stop()
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private', 'Account B plans'])
+    await run.stop()
+  })
+
+  it('a client that ends before it answers has not cleared anything', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    await run.names()
+    // The process ends, and the next two end too: the clear, and its retry when the new account syncs.
+    ;(run.groups as unknown as { session?: { stop(): void } }).session?.stop()
+    await vi.waitFor(() => expect((run.groups as unknown as { session?: unknown }).session).toBeUndefined())
+    world.crashes = 2
+    await run.account('account-b')
+    expect(world.disk).toContain('Account A plans')
+    expect(await run.names()).toEqual(['Private'])
+    await run.stop()
+  })
+
+  it('clears for another account that is the first one seen after a restart', async () => {
+    const world = accountWorld()
+    let run = world.start()
+    await run.account('account-a')
+    await run.stop()
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private'])
+    world.disk.push('Account B plans')
+    await run.stop()
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private', 'Account B plans'])
+    await run.stop()
+  })
+
+  it('saves whose Groups these are as soon as it can, when it could not at first', async () => {
+    const world = accountWorld()
+    let run = world.start()
+    const block = () => {
+      rmSync(world.path, { recursive: true, force: true })
+      mkdirSync(join(world.path, 'x'), { recursive: true })
+    }
+    await run.names()
+    block()
+    await run.account('account-a')
+    rmSync(world.path, { recursive: true })
+    expect(await run.names()).toEqual(['Private', 'Account A plans'])
+    const saved = readFileSync(world.path)
+    // The switch leaves nothing on disk: the clear fails, and its note can't be saved.
+    block()
+    world.clear = 'storage_unavailable'
+    await run.account('account-b')
+    await run.stop()
+    rmSync(world.path, { recursive: true })
+    writeFileSync(world.path, saved)
+    world.clear = 'ok'
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private'])
+    await run.stop()
+  })
+
+  it('after two quick changes, answers only once the last clear is done', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    const clears = () => world.ops.filter((op) => op === 'groups.hosted.clear').length
+    let first!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (first = resolve)))
+    const b = run.account('account-b')
+    let answered = false
+    const list = run.names().then((names) => ((answered = true), names))
+    await new Promise((resolve) => setImmediate(resolve))
+    const c = run.account('account-c')
+    let second!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (second = resolve)))
+    first()
+    await vi.waitFor(() => expect(clears()).toBe(2))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(answered).toBe(false)
+    expect(world.journal().clearing).toBe(true)
+    second()
+    await Promise.all([b, c])
+    expect(await list).toEqual(['Private'])
+    expect(world.journal().clearing).toBeUndefined()
+    await run.stop()
+  })
+
+  it('a watch that was still starting when the account changed is refused', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    world.heads = '123'
+    let hello!: () => void
+    ;(run.groups as unknown as { session?: { stop(): void } }).session?.stop()
+    await vi.waitFor(() => expect((run.groups as unknown as { session?: unknown }).session).toBeUndefined())
+    world.holds.set('hello', new Promise<void>((resolve) => (hello = resolve)))
+    const watch = run.groups
+      .watch({ groupId: world.row('Account A plans').groupId, channelIds: [CHANNEL] }, 'window', () => undefined)
+      .then((reply) => reply.channels[0].head, (error: { code?: string }) => error.code)
+    const changed = run.account('account-b')
+    hello()
+    expect(await watch).toBe('unavailable')
+    await changed
+    await run.stop()
+  })
+
+  it('a clear that could not be noted as done is not run again, and nothing is answered until it is noted', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    let cleared!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (cleared = resolve)))
+    const changed = run.account('account-b')
+    // A folder in the journal's place: it can't be written.
+    rmSync(world.path)
+    mkdirSync(join(world.path, 'x'), { recursive: true })
+    cleared()
+    await changed
+    expect(await run.names()).toBe('unavailable')
+    // The same account is reported again, by name and without.
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    await run.account('account-b')
+    rmSync(world.path, { recursive: true })
+    expect(await run.names()).toEqual(['Private'])
+    expect(world.ops.filter((op) => op === 'groups.hosted.clear')).toHaveLength(1)
+    await run.stop()
+  })
+
+  it('clears for another account also when Mousse ID named none in between', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    world.linked = true
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    await run.account('account-a')
+    expect(await run.names()).toEqual(['Private', 'Account A plans'])
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private'])
+    await run.stop()
+  })
+
+  it('keeps the Groups and their keys while the same account stays signed in across restarts', async () => {
+    const world = accountWorld()
+    for (let i = 0; i < 2; i++) {
+      const run = world.start()
+      await run.account('account-a')
+      await run.account('account-a')
+      expect(await run.names()).toEqual(['Private', 'Account A plans'])
+      await run.stop()
+    }
+    expect(world.ops).not.toContain('groups.hosted.clear')
+  })
+
+  // Builds before this one let a device join while enrollment was on and kept no note of it.
+  it('after an upgrade, a joined Group the node refuses for a moment comes back by itself, and then is never hidden', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-upgrade-'))
+    dirs.push(dir)
+    pinned(dir, [ISSUER])
+    writeFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations: {}, issuerGeneration: 1 }))
+    const own = {
+      groupId: GROUP,
+      name: 'Plans',
+      revision: '1',
+      myMemberId: '7'.repeat(32),
+      role: 'member',
+      membersCanAddChannels: false,
+      membersCanInvite: false,
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    }
+    const placeholder = { groupId: 'd'.repeat(32), spaceId: SPACE, name: 'Group 222222', discovered: true, owned: false, epoch: 0, channels: [] }
+    let refused = true
+    let omitted = false
+    let lists = 0
+    const changed = vi.fn()
+    const start = () => {
+      const child = new Child((req) => {
+        if (req.op !== 'groups.list') return { result: {} }
+        lists++
+        if (omitted) return { result: { groups: [] } }
+        return refused
+          ? { result: { groups: [placeholder] } }
+          : { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }], result: { groups: [own] } }
+      })
+      const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+      const managed = new ManagedHosted(join(dir, 'managed.json'), helper().transport, groups, dir)
+      return { groups, managed, names: async () => (await groups.call('groups.list', {})).groups.map((g) => g.name) }
+    }
+    try {
+      let run = start()
+      expect(await run.names()).toEqual([])
+      // Still refused at the first look: nothing to show, so the window is left alone.
+      await vi.advanceTimersByTimeAsync(65_000)
+      expect(lists).toBe(2)
+      expect(changed).not.toHaveBeenCalled()
+      // Left out of one list altogether, as the client does when access changes while it reads the Group.
+      omitted = true
+      await vi.advanceTimersByTimeAsync(260_000)
+      expect(lists).toBe(3)
+      omitted = refused = false
+      await vi.advanceTimersByTimeAsync(1_040_000)
+      expect(changed).toHaveBeenCalledTimes(1)
+      expect(await run.names()).toEqual(['Plans'])
+      // From now on it stays, whatever Plus says about enrollment, and after a restart.
+      refused = true
+      expect(await run.names()).toEqual(['Group 222222'])
+      run.managed.dispose()
+      await run.groups.close()
+      run = start()
+      expect(await run.names()).toEqual(['Group 222222'])
+      run.managed.dispose()
+      await run.groups.close()
+      // One that stays refused is looked at ever less often, down to once an hour.
+      writeFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations: {}, issuerGeneration: 1 }))
+      changed.mockClear()
+      run = start()
+      expect(await run.names()).toEqual([])
+      lists = 0
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+      expect(lists).toBeGreaterThan(20)
+      expect(lists).toBeLessThan(30)
+      expect(changed).not.toHaveBeenCalled()
+      run.managed.dispose()
+      await run.groups.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a profile that never used Groups untouched when nobody is signed in', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-unused-'))
+    dirs.push(dir)
+    const start = vi.fn(() => undefined)
+    const groups = new GroupService('p', dir, () => undefined, start, () => true, () => false)
+    const managed = new ManagedHosted(join(dir, 'groups', 'managed.json'), { ...helper().transport, linked: () => false }, groups, dir)
+    await managed.onLinkChanged(0, false, undefined)
+    expect(readdirSync(dir)).toEqual([])
+    expect(start).not.toHaveBeenCalled()
+    managed.dispose()
   })
 })
