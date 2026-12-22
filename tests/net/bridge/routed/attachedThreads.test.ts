@@ -313,12 +313,33 @@ describe('a thread of another computer that was read here before', () => {
 describe('a thread of another computer that cannot be read', () => {
   it('says why at once when its view fails to open, and is read by the next try', async () => {
     const t = setup()
-    t.views.refusals.push(new NetError('rate_limited'))
-    await expect(t.read()).rejects.toMatchObject({ code: 'rate_limited' })
+    t.views.refusals.push(new NetError('internal'))
+    await expect(t.read()).rejects.toMatchObject({ code: 'internal' })
     const reading = t.read()
     await t.turn()
     t.last().full(thread([message('m1')]))
     expect(ids((await reading).messages)).toEqual(['m1'])
+  })
+
+  it('waits for a free place on a busy connection instead of saying busy at once', async () => {
+    const t = setup()
+    t.views.refusals.push(new NetError('rate_limited'), new NetError('rate_limited'))
+    const reading = t.read()
+    await vi.advanceTimersByTimeAsync(3_000)
+    t.last().full(thread([message('m1')]))
+    expect(ids((await reading).messages)).toEqual(['m1'])
+  })
+
+  it('a read made while it is being opened again hears how that goes, not why the time before failed', async () => {
+    const t = setup()
+    t.views.refusals.push(new NetError('internal'))
+    await expect(t.read()).rejects.toMatchObject({ code: 'internal' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    const reading = t.read()
+    await t.turn()
+    t.last().full(thread([message('m1')]))
+    expect(ids((await reading).messages)).toEqual(['m1'])
+    expect(t.views.opened).toHaveLength(1)
   })
 
   it('is gone once its computer says so, with the copy kept of it', async () => {

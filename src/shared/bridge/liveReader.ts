@@ -92,11 +92,15 @@ export class LiveReader {
     this.retry()
   }
 
-  /** Asks again now instead of when the wait is over. Nothing while the view is open, or being opened. */
+  /** Asks again now instead of when the wait is over. Nothing while the view is open. */
   retry(): void {
-    if (this.closed || (!this.timer && this.state !== 'offline' && this.state !== 'refused')) return
-    this.retries = 0
-    this.connect()
+    if (this.closed) return
+    if (this.timer || this.state === 'offline' || this.state === 'refused') {
+      this.retries = 0
+      this.connect()
+    }
+    // It is being asked for already: whoever asks now hears how that goes, not why the time before failed.
+    else if (this.error) this.set(this.state)
   }
 
   /** What is shown no longer stands (it could not be applied): the whole state is asked for. */

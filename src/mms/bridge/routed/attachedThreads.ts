@@ -509,7 +509,10 @@ export class AttachedThreads {
     return { ...(qualifyRoutedResult('thread.snapshot', body, this.context(attachment.node)) as Json), ...marks }
   }
 
-  /** Resolves once the thread is here; rejects as soon as it is known that it cannot be read now. */
+  /**
+   * Resolves once the thread is here; rejects as soon as it is known that it cannot be read now. A busy computer is asked
+   * again meanwhile, as the read beside it is, which says busy when that takes too long.
+   */
   private async firstState(attachment: Attachment): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     let look = (): void => undefined
@@ -518,10 +521,11 @@ export class AttachedThreads {
         look = () => {
           if (attachment.view.ready) resolve()
           else if (attachment.dropped) reject(new DomainRpcError('cancelled', 'The request was cancelled.'))
-          else if (attachment.state === 'offline' || attachment.reader?.error) reject(this.failure(attachment))
+          else if (attachment.state === 'offline' || (attachment.reader?.error && attachment.reader.error.code !== 'rate_limited'))
+            reject(this.failure(attachment))
         }
         timer = setTimeout(
-          () => reject(new DomainRpcError('attach_timeout', 'The thread did not arrive in time.')),
+          () => reject(attachment.reader?.error ? this.failure(attachment) : new DomainRpcError('attach_timeout', 'The thread did not arrive in time.')),
           READY_MS
         )
         attachment.waiting.add(look)
