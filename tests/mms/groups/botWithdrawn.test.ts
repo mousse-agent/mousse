@@ -37,7 +37,7 @@ function setup(what: keyof typeof waits) {
   const store = memoryBridgeStore()
   store.save(bound, {
     cursor: '1', caughtUp: true, handled: [],
-    pending: [{ ...waits[what], channelId, memberId: person, dispatched: false }]
+    pending: [{ ...waits[what], channelId, memberId: person, mousseBotId: 'bot-1', dispatched: false }]
   } as never)
   child.asked = ({ id, op }) => {
     if (op === 'hello') child.say({ re: id, result: { version: 2, capabilities: ['groups.list', 'groups.info', 'groups.channels.info', ...GROUP_BOT_METHODS] } })
@@ -46,24 +46,37 @@ function setup(what: keyof typeof waits) {
     if (op === 'groups.bots.mentions') child.say({ re: id, result: { groupId, botId, start: '1', head: '1', mentions: [] } })
     if (op === 'groups.bots.reply') child.say({ re: id, result: { messageId: hex('d'), sequence: '2' } })
   }
+  const call = groups.call.bind(groups)
+  /** The bridge gave the service its reply to post; the service answered. */
+  const post = { given: false, over: false }
+  groups.call = ((...args: Parameters<typeof call>) => {
+    if (args[0] !== 'groups.bots.reply') return call(...args)
+    post.given = true
+    return call(...args).finally(() => (post.over = true))
+  }) as typeof groups.call
   const bridge = new GroupBotBridge(groups, { mention: async () => ({}) }, store, () => binding)
-  return { child, groups, bridge, bound, store, change: (next: GroupBotBinding | undefined) => void (binding = next) }
+  const handed = async () => {
+    await expect.poll(() => post.given).toBe(true)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  return { child, groups, bridge, bound, store, post, handed, change: (next: GroupBotBinding | undefined) => void (binding = next) }
 }
 const taken = {
   'the person is taken off': (b: GroupBotBinding) => ({ ...b, allowed: [] }),
-  'the bot is unbound': () => undefined
+  'the bot is unbound': () => undefined,
+  'another bot is bound': (b: GroupBotBinding) => ({ ...b, mousseBotId: 'bot-2' })
 } as const
 const cases = (Object.keys(waits) as (keyof typeof waits)[]).flatMap((what) => (Object.keys(taken) as (keyof typeof taken)[]).map((why) => [what, why] as const))
 
 describe('what waits to leave is not written once it was taken back', () => {
   it.each(cases)('%s behind another request, when %s', async (what, why) => {
-    const { child, groups, bridge, bound, store, change } = setup(what)
+    const { child, groups, bridge, bound, store, change, handed } = setup(what)
     await groups.capabilities()
     const other = groups.call('groups.list', {})
     await expect.poll(() => child.requests.at(-1)?.op).toBe('groups.list')
     const poll = bridge.poll(bound)
     // Handed to the service, which holds it until the client answered.
-    await expect.poll(() => store.load(bound).pending[0]?.dispatched).toBe(true)
+    await handed()
     change(taken[why](bound))
     child.say({ re: child.requests.at(-1)!.id, result: { groups: [] } })
     await other
@@ -200,13 +213,12 @@ describe('the channel is read right before each write', () => {
 })
 
 it('keeps a reply that still waited when the client stopped', async () => {
-  const { child, groups, bridge, bound, store } = setup('a reply')
+  const { child, groups, bridge, bound, store, handed } = setup('a reply')
   await groups.capabilities()
   const other = groups.call('groups.list', {}).catch(() => undefined)
   await expect.poll(() => child.requests.at(-1)?.op).toBe('groups.list')
   const poll = bridge.poll(bound).catch(() => undefined)
-  await expect.poll(() => store.load(bound).pending[0]?.dispatched).toBe(true)
-  await new Promise((resolve) => setImmediate(resolve))
+  await handed()
   child.kill()
   await Promise.all([other, poll])
   expect(child.posts()).toEqual([])
@@ -230,10 +242,10 @@ describe('what goes wrong before the reply is written', () => {
   })
 
   it('keeps the reply when the wait for a change of account fails, and sends it once later', async () => {
-    const { child, groups, bridge, bound, store } = setup('a reply')
+    const { child, groups, bridge, bound, store, post } = setup('a reply')
     let failed = false
     groups.setGate(() => {
-      if (failed || !store.load(bound).pending[0]?.dispatched) return undefined
+      if (failed || !post.given) return undefined
       failed = true
       return Promise.reject(new Error('not cleared'))
     })
@@ -248,7 +260,7 @@ describe('what goes wrong before the reply is written', () => {
   })
 
   it('keeps the reply, and ends the poll, when the client breaks as its channel is asked for', async () => {
-    const { child, groups, bridge, bound, store } = setup('a reply')
+    const { child, groups, bridge, bound, store, post } = setup('a reply')
     await groups.capabilities()
     let broke = false
     const write = child.stdin.write.bind(child.stdin) as (bytes: Buffer) => boolean
@@ -261,9 +273,137 @@ describe('what goes wrong before the reply is written', () => {
     }) as never
     const poll = bridge.poll(bound).catch(() => undefined)
     await expect.poll(() => broke).toBe(true)
-    await expect.poll(() => store.load(bound).pending[0]?.dispatched).toBe(false)
+    await expect.poll(() => post.over).toBe(true)
+    expect(store.load(bound).pending).toMatchObject([{ dispatched: false }])
     await groups.close()
     await poll
     expect(child.posts()).toEqual([])
   }, 3_000)
+})
+
+describe('a stop of Mousse', () => {
+  type State = ReturnType<ReturnType<typeof memoryBridgeStore>['load']>
+  type Run = ReturnType<typeof setup>
+  /**
+   * Starts of Mousse over one Group client, which saves each reply it gets, as the real one does before sending it.
+   * `until` says when Mousse stops: only what was saved by then is there at the next start.
+   */
+  function starts(what: keyof typeof waits) {
+    const got = new Map<string, number>()
+    let saved: State | undefined
+    return {
+      posted: () => got.size,
+      times: () => [...got.values()],
+      state: () => saved!,
+      async start(until?: (run: Run, stop: () => void) => void) {
+        const run = setup(what)
+        const { child, groups, bridge, bound, store } = run
+        if (saved) store.save(bound, saved)
+        const answer = child.asked
+        child.asked = (r) => {
+          const opId = String(r.input.opId)
+          if (r.op === 'groups.bots.reply') got.set(opId, (got.get(opId) ?? 0) + 1)
+          if (r.op !== 'groups.bots.reply.status') return answer(r)
+          child.say(got.has(opId) ? { re: r.id, result: { state: 'committed', messageId: hex('d'), sequence: '2' } } : { re: r.id, error: 'unknown_operation' })
+        }
+        let cut: State | undefined
+        until?.(run, () => void (cut ??= store.load(bound)))
+        const poll = bridge.poll(bound).catch(() => undefined)
+        if (until) await expect.poll(() => cut).toBeDefined()
+        else await poll
+        saved = cut ?? store.load(bound)
+        await groups.close()
+      }
+    }
+  }
+  /** Stops when that request reaches the client, which never answers it. */
+  const at = (op: string) => ({ child }: Run, stop: () => void) => {
+    const answer = child.asked
+    child.asked = (r) => (r.op === op ? stop() : answer(r))
+  }
+  /** Refused for want of a pass; stops while it is renewed. */
+  const renewing = ({ child, groups }: Run, stop: () => void) => {
+    const answer = child.asked
+    child.asked = (r) => (r.op === 'groups.bots.reply' ? needsPass(child, r.id) : answer(r))
+    groups.setPassBroker(() => new Promise(() => stop()))
+  }
+  /** Stops with the reply behind another request, before anything of it is written. */
+  const queued = ({ groups }: Run, stop: () => void) => {
+    void groups.call('groups.list', {}).catch(() => undefined)
+    setTimeout(stop, 40)
+  }
+
+  it.each(Object.keys(waits).flatMap((what) => ([['in the queue', queued], ['at its channel read', at('groups.channels.info')], ['at a new pass', renewing]] as const).map(([where, until]) => [what as keyof typeof waits, where, until] as const)))(
+    '%s that waited %s is posted once at last, however often Mousse stopped there', async (what, _where, until) => {
+      const mousse = starts(what)
+      for (let i = 0; i < 3; i++) await mousse.start(until)
+      expect(mousse.posted()).toBe(0)
+      await mousse.start()
+      expect(mousse.times()).toEqual([1])
+      expect(mousse.state().pending).toEqual([])
+    })
+
+  it('never posts again a reply that was written, once the client lost its record of it', async () => {
+    const mousse = starts('a reply')
+    // Posted, but Mousse stopped before the answer. The client's record was pruned, or its storage put back, since.
+    await mousse.start(at('groups.bots.reply'))
+    expect(mousse.state().pending).toMatchObject([{ dispatched: true }])
+    await mousse.start()
+    await mousse.start()
+    expect(mousse.posted()).toBe(0)
+    expect(mousse.state()).toMatchObject({ pending: [], uncertain: [waits['a reply'].opId] })
+  })
+
+  it('does not write a reply it cannot note as written, and posts it once later', async () => {
+    const { child, groups, bridge, bound, store } = setup('a reply')
+    const save = store.save.bind(store)
+    let failed = false
+    store.save = (binding, state) => {
+      if (!failed && state.pending[0]?.dispatched) {
+        failed = true
+        throw new Error('disk full')
+      }
+      save(binding, state)
+    }
+    await bridge.poll(bound)
+    expect(failed).toBe(true)
+    expect(child.posts()).toEqual([])
+    expect(store.load(bound).pending).toMatchObject([{ dispatched: false }])
+    await bridge.poll(bound)
+    await bridge.poll(bound)
+    expect(child.posts()).toHaveLength(1)
+    expect(store.load(bound).pending).toEqual([])
+    await groups.close()
+  })
+
+  it('does not post again what the client got, though Mousse stopped before its answer', async () => {
+    const mousse = starts('a reply')
+    await mousse.start((run, stop) => {
+      const answer = run.child.asked
+      run.child.asked = (r) => {
+        const { say } = run.child
+        if (r.op === 'groups.bots.reply') run.child.say = () => {}
+        answer(r)
+        run.child.say = say
+        if (r.op === 'groups.bots.reply') stop()
+      }
+    })
+    expect(mousse.times()).toEqual([1])
+    await mousse.start()
+    await mousse.start()
+    expect(mousse.times()).toEqual([1])
+    expect(mousse.state().pending).toEqual([])
+  })
+
+  it('keeps what waits when it cannot be saved right then, and posts it once later', async () => {
+    const { child, groups, bridge, bound, store } = setup('a reply')
+    const save = store.save.bind(store)
+    store.save = () => { throw new Error('disk full') }
+    await expect(bridge.poll(bound)).rejects.toThrow('disk full')
+    expect(child.posts()).toEqual([])
+    store.save = save
+    await bridge.poll(bound)
+    expect(child.posts()).toHaveLength(1)
+    await groups.close()
+  })
 })
