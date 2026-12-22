@@ -62,7 +62,7 @@ describe('a new Group turn', () => {
     if ('problem' in asks) throw new Error(asks.problem)
     expect(f.bots.askOwner(bot, row.id, asks)).toMatchObject({ asked: true })
     // A chip of a tool it used, quoting the question.
-    f.chips.set(`${row.id}:d1`, [{ kind: 'tool', label: `Searched for ${ASKED}` } as never])
+    f.chips.set(`${row.id}:d1`, [{ icon: 'web', text: `Searched for ${ASKED}` }])
     await finish(f, payload, 'completed', { text: `It is ${ANSWER}` })
     await flush()
     expect(onDisk()).toEqual([])
