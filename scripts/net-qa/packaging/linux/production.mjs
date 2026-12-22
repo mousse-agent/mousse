@@ -205,9 +205,8 @@ async function launch(i) {
         if (child.exitCode !== null || child.signalCode !== null)
           throw Error('Production daemon exited: ' + log)
         try {
-          return (
-            JSON.parse(readFileSync(join(home(i), 'mms.runtime.json'), 'utf8')).pid === child.pid
-          )
+          const owner = JSON.parse(readFileSync(join(home(i), 'mms.owner.json'), 'utf8'))
+          return owner.pid === child.pid && Boolean(owner.endpoint)
         } catch {
           return false
         }

@@ -1,5 +1,5 @@
 import { requestDaemonShutdown, sendDaemonStop } from '../../cli/daemonShutdown'
-import { canonicalizeHome } from '../../cli/mmsRuntime'
+import { canonicalizeHome } from '../../mms/ownership/MmsOwnerLease'
 import type { GuiMmsController } from './GuiMmsController'
 
 /**
@@ -24,13 +24,11 @@ export async function stopServiceForQuit(
     if (homeDir) {
       const home = canonicalizeHome(homeDir)
       // The service that holds the home now, ready or still starting.
-      const target = await sendDaemonStop(home, { reason: 'gui-quit' })
+      const target = sendDaemonStop(home, 'gui-quit')
       // The service this run started may not hold the home yet. Its token was chosen here, so its
       // stop is waiting for it when it does; a service started by anything else is left alone.
       if (spawnedToken && !(target.kind === 'running' && target.token === spawnedToken)) {
         requestDaemonShutdown(home, spawnedToken, 'gui-quit')
-      } else if (target.kind === 'unreadable') {
-        log('Background service could not be asked to stop: its owner cannot be read')
       }
     }
   } catch (error) {

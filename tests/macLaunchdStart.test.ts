@@ -7,7 +7,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { publishOwnRuntimeRecord } from '../src/cli/mmsRuntime'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
@@ -69,7 +68,6 @@ function mac(opts: {
       await mms.stop().catch(() => undefined)
     })
     mms.getOwnerLease()?.setEndpoint(await server.start())
-    publishOwnRuntimeRecord(home, { ownerToken: token, version: 'test', ownerKind: 'daemon' })
     return true
   }
 
@@ -118,8 +116,9 @@ function mac(opts: {
   const spawned = vi.spyOn(gui as unknown as { spawnDaemon: () => Promise<ChildProcess> }, 'spawnDaemon').mockImplementation(async () => {
     if (late) void late()
     await vi.waitFor(() => expect(!late || existsSync(join(home, 'mms.owner.json'))).toBe(true))
-    const won = await service(`${programOf(app)} (started by the app)`)
-    return { exitCode: won ? null : 1, signalCode: null } as ChildProcess
+    const child = { exitCode: null as number | null, signalCode: null }
+    void service(`${programOf(app)} (started by the app)`).then((won) => { if (!won) child.exitCode = 1 })
+    return child as ChildProcess
   })
   return { gui, spawned, started, plist, own: programOf(app), direct: `${programOf(app)} (started by the app)` }
 }

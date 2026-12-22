@@ -32,7 +32,6 @@ it.skipIf(process.platform === 'win32')(
         entry,
         home,
         repoRoot: root,
-        readiness: 'runtime',
         label: 'Bridge daemon'
       })
       daemons.push(daemon)

@@ -84,7 +84,6 @@ it.skipIf(process.platform === 'win32')(
       const daemon = await startDaemon({
         entry: fault ? faultEntry : entry,
         home,
-        readiness: 'runtime',
         logBytes: 16000,
         label: 'Task-owned archive daemon',
         env: fault
@@ -102,7 +101,6 @@ it.skipIf(process.platform === 'win32')(
         homeDir: homes[0],
         repoRoot: root,
         headless: true,
-        requireOwnership: false
       })
       await seed.net.request('net.init', { listen: true, port: 0 })
       await seed.net.request('net.protect', { passphrase: passphrases[0] })
@@ -246,7 +244,6 @@ it.skipIf(process.platform === 'win32')(
         homeDir: homes[1],
         repoRoot: root,
         headless: true,
-        requireOwnership: false
       })
       await probe.start()
       await probe.net.request('net.unlock', { passphrase: passphrases[1] })

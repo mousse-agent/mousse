@@ -71,7 +71,7 @@ async function profile(options: { native?: boolean } = {}) {
   cleanup.push(() => auth.stop())
   const services = new MmsProfileServices(
     MousseConfigStore.loadProfile(home),
-    { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
+    { homeDir: home, repoRoot: home, headless: true },
     null,
     home,
     {

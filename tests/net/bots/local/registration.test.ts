@@ -22,7 +22,6 @@ async function profile(protect = true) {
     homeDir: home,
     repoRoot: root,
     headless: true,
-    requireOwnership: false
   })
   closes.push(() => main.stop())
   const server = new MmsProtocolServer({ mms: main, ownerToken: 'task-owned-registration' }),

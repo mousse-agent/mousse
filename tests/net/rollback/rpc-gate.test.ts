@@ -20,7 +20,6 @@ async function fixture() {
       homeDir: join(root, name),
       repoRoot: root,
       headless: true,
-      requireOwnership: false
     })
   const target = await create('target')
   cleanup.push(() => target.stop())

@@ -172,7 +172,7 @@ describe('threads.delete', () => {
       const gone = [...folders, ...[child, halfPurged].map((thread) => store.require(thread.id).location), chatOnlyFolder]
       await f.main.stop()
 
-      restarted = await MousseMainService.create({ homeDir: f.home, repoRoot: f.root, requireOwnership: false, headless: true })
+      restarted = await MousseMainService.create({ homeDir: f.home, repoRoot: f.root, headless: true })
       const services = await restarted.getProfileServices(f.alice.id)
       await services.untilStartupLifecycleDone()
       await services.deletesSettled()

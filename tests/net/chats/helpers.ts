@@ -54,7 +54,7 @@ export async function profile(input: { home?: string; profileId?: string; initia
   const botRuns: Array<{ adapter: string; prompt: string; history: string[] }> = [], botRuntimes = new Map<string, ScriptedBotRuntime>()
   const definitions=new Map([['qa-public',definition('PUBLIC')],['qa-private',definition('PRIVATE')]])
   for (const adapter of definitions.keys()) botRuntimes.set(adapter, new ScriptedBotRuntime({ id: adapter, answer: 'LOCAL ONLY ANSWER', profiles: ['chat'], script: async ({ request }) => { botRuns.push({ adapter, prompt: request.prompt, history: services.bots.compartments.history(request.compartment, 100).map(turn => turn.text) }); return 'LOCAL ONLY ANSWER' } }))
-  const services = new MmsProfileServices(MousseConfigStore.loadProfile(home), { homeDir: home, repoRoot: home, headless: true, requireOwnership: false,
+  const services = new MmsProfileServices(MousseConfigStore.loadProfile(home), { homeDir: home, repoRoot: home, headless: true,
     trustedQaBotAdapters:input.native?()=>botRuntimes:undefined }, null, home,
     { providerAuth: auth, domains, installationHome: home, profileId })
   let stopHarness: (() => Promise<void>) | undefined

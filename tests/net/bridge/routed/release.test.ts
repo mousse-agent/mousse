@@ -26,7 +26,6 @@ async function profile() {
     homeDir: home,
     repoRoot: home,
     headless: true,
-    requireOwnership: false
   })
   cleanup.push(
     () => rmSync(home, { recursive: true, force: true }),

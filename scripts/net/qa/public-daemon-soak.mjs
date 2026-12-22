@@ -334,10 +334,8 @@ async function launch(index) {
     () => {
       alive(index)
       try {
-        return (
-          JSON.parse(readFileSync(join(d.home, 'mms.runtime.json'), 'utf8')).pid === child.pid &&
-          JSON.parse(readFileSync(join(d.home, 'mms.owner.json'), 'utf8')).pid === child.pid
-        )
+        const owner = JSON.parse(readFileSync(join(d.home, 'mms.owner.json'), 'utf8'))
+        return owner.pid === child.pid && Boolean(owner.endpoint)
       } catch {
         return false
       }

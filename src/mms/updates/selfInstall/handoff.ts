@@ -2,8 +2,8 @@ import { spawn, type SpawnOptions } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve, win32 } from 'node:path'
-import { resolveRuntimeStatus } from '../../../cli/mmsRuntime'
 import { stopRunningDaemon } from '../../../cli/daemonShutdown'
+import { runningService } from '../../ownership/MmsOwnerLease'
 import { installFolderLockPath, takeOverInstallFolderLock } from '../../../main/updates/installFolderLock'
 import { runCommand } from '../../startup/run'
 import { WINDOWS_TASK_NAME } from '../../startup/windows'
@@ -27,9 +27,8 @@ const LAUNCHD_LABEL = /^[A-Za-z0-9._-]{1,200}$/u
 
 /** The pid of the ready service of `home` and its version; undefined while none is ready. */
 export function readyService(home: string): { pid: number; version?: string } | undefined {
-  const status = resolveRuntimeStatus(home)
-  if (!status.running || !status.record) return undefined
-  return { pid: status.record.pid, version: status.owner?.record?.version ?? status.record.version }
+  const service = runningService(home)
+  return service?.endpoint ? { pid: service.pid, version: service.version } : undefined
 }
 
 /**
@@ -252,9 +251,8 @@ export async function ownSupervisor(home: string, target: InstallTarget, env: No
  * rewrites what `/proc/<pid>/cmdline` shows.
  */
 export async function detectSupervisor(home: string, target?: InstallTarget): Promise<Supervisor> {
-  const status = resolveRuntimeStatus(home)
-  const pid = status.record?.pid ?? status.owner?.record?.pid
-  if (!status.running || !pid) return { kind: 'none' }
+  const pid = runningService(home)?.pid
+  if (!pid) return { kind: 'none' }
   const again: Supervisor = { kind: 'process', args: ['service', 'run', '--home', home] }
   if (process.platform === 'linux') {
     const unit = await systemdUnitByMainPid(pid)
@@ -354,7 +352,6 @@ export function startDetached(command: string, args: string[], options: { env: N
 export async function stopService(home: string): Promise<void> {
   const stopped = await stopRunningDaemon(home, { reason: 'self-update', timeoutMs: STOP_TIMEOUT_MS, intervalMs: POLL_MS })
   if (stopped.kind === 'timeout') throw new Error(`The service (pid ${stopped.pid}) did not stop within ${STOP_TIMEOUT_MS / 1000} s.`)
-  if (stopped.kind === 'unreadable') throw new Error('The service holds the home but its owner cannot be read.')
 }
 
 /** Starts the service of `home` again the way it ran. */

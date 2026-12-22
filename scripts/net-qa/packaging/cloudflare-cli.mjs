@@ -121,7 +121,8 @@ async function launch(index) {
     () => {
       if (child.exitCode !== null || child.signalCode !== null) throw new Error('daemon_exited')
       try {
-        return JSON.parse(readFileSync(join(homes[index], 'mms.runtime.json'))).pid === child.pid
+        const owner = JSON.parse(readFileSync(join(homes[index], 'mms.owner.json')))
+        return owner.pid === child.pid && Boolean(owner.endpoint)
       } catch {
         return false
       }
@@ -533,14 +534,10 @@ try {
     report.error = 'owned_cleanup_failed'
     process.exitCode = 1
   }
-  report.ownedRuntimeRecordsRemoved = homes.every(
-    (home) => !existsSync(join(home, 'mms.runtime.json'))
-  )
   report.ownedOwnerRecordsRemoved = homes.every((home) => !existsSync(join(home, 'mms.owner.json')))
   if (
     report.status === 'completed' &&
-    (!report.ownedRuntimeRecordsRemoved ||
-      !report.ownedOwnerRecordsRemoved ||
+    (!report.ownedOwnerRecordsRemoved ||
       report.stops?.some((entry) => entry.escalated))
   ) {
     report.status = 'failed'

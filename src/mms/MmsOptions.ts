@@ -15,16 +15,11 @@ export interface MmsOptions {
    * Production GUI / service / writable CLI must set this (or accept default 'cli').
    */
   ownerKind?: MmsOwnerKind
-  /**
-   * When false, skip ownership (tests only). Production GUI, service run, and
-   * writable CLI must not silently bypass ownership.
-   */
-  requireOwnership?: boolean
   version?: string
   build?: string
   /**
    * The owner lease's token, when whoever started this daemon chose it, so it can send the daemon a
-   * stop before the lease is written. A new random token when unset.
+   * stop before it holds the home. A new random token when unset.
    */
   ownerToken?: string
   /** Trusted local code supplies immutable definitions and measured runtime

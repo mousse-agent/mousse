@@ -13,7 +13,6 @@ const main = await MousseMainService.create({
   homeDir: home,
   repoRoot: root,
   headless: true,
-  requireOwnership: false
 })
 try {
   if (!main.net.runtime().identity.self()) {

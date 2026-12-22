@@ -43,7 +43,6 @@ it.skipIf(process.platform === 'win32')(
         homeDir: home,
         repoRoot: root,
         headless: true,
-        requireOwnership: false
       })
       await seed.net.request('net.init', { listen: true, port: 0 })
       await seed.net.request('net.protect', { passphrase: 'task-owned-cli-protection' })
@@ -59,7 +58,6 @@ it.skipIf(process.platform === 'win32')(
         entry,
         home,
         repoRoot: root,
-        readiness: 'runtime',
         label: 'Task-owned daemon'
       })
       daemons.push(daemon)

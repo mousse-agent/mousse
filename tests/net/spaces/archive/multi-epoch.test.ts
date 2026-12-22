@@ -17,7 +17,6 @@ it('re-exports and replays original private history across successive composed S
       homeDir: join(root, 'home'),
       repoRoot: root,
       headless: true,
-      requireOwnership: false
     })
   try {
     await main.net.request('net.init', { listen: true, port: 0 })

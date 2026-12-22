@@ -13,8 +13,6 @@ import {
   type NativeBotDefinition
 } from '../../../src/mms/bots/space/runtime'
 import {
-  publishOwnRuntimeRecord,
-  removeOwnRuntimeRecord,
   readStopRequest,
   clearStopRequest
 } from '../../../src/cli/mmsRuntime'
@@ -113,7 +111,6 @@ const mms = await MousseMainService.create({
   repoRoot: project,
   headless: true,
   ownerKind: 'daemon',
-  requireOwnership: true,
   trustedQaBotAdapters: role === 'executor' ? () => new Map([['mousse', scripted]]) : undefined
 })
 await mms.providerAuth.init()
@@ -285,12 +282,7 @@ const server = new MmsProtocolServer({
   ownerToken: token
 })
 const endpoint = await server.start()
-if (!mms.getOwnerLease()!.setEndpoint(endpoint)) throw Error('Owner endpoint publication failed')
-publishOwnRuntimeRecord(home, {
-  ownerToken: token,
-  startedAt: new Date().toISOString(),
-  ownerKind: 'daemon'
-})
+mms.getOwnerLease()!.setEndpoint(endpoint)
 let closing: Promise<void> | undefined
 const subscribed = new Set<StreamId>(),
   pendingSubscriptions = new Map<StreamId, Promise<void>>()
@@ -488,7 +480,6 @@ const shutdown = () =>
     await server.stop()
     // Keep the real owner and stores if a drain fails; never publish a false stop.
     await mms.stop()
-    removeOwnRuntimeRecord(home, token)
     clearStopRequest(home, token)
   })())
 const timer = setInterval(() => {

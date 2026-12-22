@@ -33,23 +33,21 @@ import { ensureWindowsGit, withWindowsGitPath } from './windowsGit'
 import { nativeGitEnvironment, nativeGitInstaller, installNativeGit, type NativeGitInstaller } from './nativeGit'
 import type { GitSetup } from '../../shared/gitSetup'
 import {
-  canonicalizeHome,
   clearStopRequest,
   DAEMON_OWNER_TOKEN_ENV,
-  pollUntilRuntimeReady,
+  pollUntilServiceReady,
   readStopRequest,
-  resolveRuntimeStatus,
   SERVICE_POLL_INTERVAL_MS,
   SERVICE_START_TIMEOUT_MS,
   sleepAsync,
-  writeStopRequest,
-  type MmsRuntimeRecord
+  writeStopRequest
 } from '../../cli/mmsRuntime'
 import {
+  canonicalizeHome,
   createOwnerToken,
-  formatOwnerBusyMessage,
   readOwnerRecord,
-  resolveOwnerStatus,
+  readyService,
+  runningService,
   type MmsOwnerRecord
 } from '../../mms/ownership/MmsOwnerLease'
 import { HELLO_TIMEOUT_CODE, HELLO_TIMEOUT_MS, LocalMmsClient } from '../../mms/protocol/client'
@@ -244,7 +242,6 @@ const LAUNCHD_CHECK_INTERVAL_MS = 500
 /** The service whose handshakes or probes have gone unanswered, every attempt since `since` (`noteUnanswered`). */
 interface UnansweredService {
   token: string
-  processInstanceId: string
   pid: number
   since: number
   attempts: number
@@ -375,6 +372,8 @@ export class GuiMmsController extends EventEmitter {
   private replacing: Promise<void> | null = null
   /** The owner token of the service the last connection attempt went to. */
   private connectingToToken: string | null = null
+  /** The service last given up on (`giveUpOn`): its record no longer counts as a service. */
+  private givenUpToken: string | null = null
   /** Where main writes what happens to its service connections (`<home>/logs/gui-connection.log`). */
   private linkLog: GuiConnectionLogSink | null = null
   /** Windows whose own connection closed without main closing it, waiting to be opened again. */
@@ -562,10 +561,12 @@ export class GuiMmsController extends EventEmitter {
    */
   async restartService(reason: string, identity: string): Promise<boolean> {
     this.assertMayConnect()
-    const asked = await sendDaemonStopTo(this.homeDir, identity, { reason }).catch((error: unknown) => {
+    let asked = false
+    try {
+      asked = sendDaemonStopTo(this.homeDir, identity, reason)
+    } catch (error) {
       this.log('service.restart-stop-failed', { error: describeLinkError(error) })
-      return false
-    })
+    }
     this.log('service.restart', { reason, asked })
     if (!asked) return false
     if (!this.lastHello) await this.start().catch(() => undefined)
@@ -1350,7 +1351,7 @@ export class GuiMmsController extends EventEmitter {
    * (`noteUnanswered`). Meanwhile the windows keep their loading state.
    */
   private async connectToService(): Promise<ProtocolHelloOk> {
-    // Tests may inject endpoint+token without a full runtime publication.
+    // Tests may inject endpoint+token without an owner record.
     const injected = Boolean(this.endpointOverride && this.ownerTokenOverride)
     const leaveBy = Date.now() + EXITING_SERVICE_WAIT_MS
     for (;;) {
@@ -1370,6 +1371,7 @@ export class GuiMmsController extends EventEmitter {
       try {
         const hello = await this.connectOnce()
         this.unanswered = null
+        this.givenUpToken = null
         return hello
       } catch (err) {
         gone = injected ? null : this.unreachableOwner(err)
@@ -1403,25 +1405,23 @@ export class GuiMmsController extends EventEmitter {
    * (`watchLiveness`), when it went to the live service that holds this home (`token`). `startedAt` is when that
    * attempt began. Returns the service once it has left every attempt unanswered for `UNRESPONSIVE_SERVICE_MS`, at
    * least `UNRESPONSIVE_SERVICE_ATTEMPTS` times in a row: it is stuck and is replaced. Anything answered, or a
-   * different service (one that restarted meanwhile has another token and process instance), starts the count again.
+   * different service (one that restarted meanwhile has another token), starts the count again.
    */
   private noteUnanswered(token: string | null, startedAt: number): { owner: MmsOwnerRecord; unanswered: UnansweredService } | null {
     if (!this.mayReplaceService) {
       this.unanswered = null
       return null
     }
-    const status = resolveOwnerStatus(this.homeDir)
-    const owner = status.owned ? status.record : null
+    const owner = runningService(this.homeDir)
     if (!owner || owner.token !== token || canonicalizeHome(owner.home) !== this.homeDir) {
       this.unanswered = null
       return null
     }
     const previous = this.unanswered
-    const same = previous !== null && previous.token === owner.token &&
-      previous.processInstanceId === owner.processInstanceId && previous.pid === owner.pid
+    const same = previous !== null && previous.token === owner.token && previous.pid === owner.pid
     const unanswered: UnansweredService = same
       ? { ...previous, attempts: previous.attempts + 1 }
-      : { token: owner.token, processInstanceId: owner.processInstanceId, pid: owner.pid, since: startedAt, attempts: 1 }
+      : { token: owner.token, pid: owner.pid, since: startedAt, attempts: 1 }
     this.unanswered = unanswered
     if (unanswered.attempts < UNRESPONSIVE_SERVICE_ATTEMPTS || Date.now() - unanswered.since < this.unresponsiveAfterMs) return null
     return { owner, unanswered }
@@ -1521,10 +1521,9 @@ export class GuiMmsController extends EventEmitter {
         }
         ended = true
         endBy = Date.now() + this.unresponsiveStopGraceMs
-        // Only the very process that went unanswered: the lease is re-read, and the pid must still be its pid.
-        const current = resolveOwnerStatus(this.homeDir).record
-        if (current && current.token === owner.token && current.pid === owner.pid &&
-            current.processInstanceId === owner.processInstanceId) {
+        // Only the very process that went unanswered: the record is read again, and the pid must still be its pid.
+        const current = runningService(this.homeDir)
+        if (current && current.token === owner.token && current.pid === owner.pid) {
           this.log('service.ending', { pid: owner.pid })
           await this.endServiceProcess(owner.pid)
         }
@@ -1540,20 +1539,24 @@ export class GuiMmsController extends EventEmitter {
   private unreachableOwner(error: unknown): string | null {
     const code = (error as { code?: unknown } | null)?.code
     if (code !== 'ENOENT' && code !== 'ECONNREFUSED') return null
-    const owner = resolveOwnerStatus(this.homeDir)
     const token = this.connectingToToken
-    return token && owner.owned && owner.record?.token === token ? token : null
+    return token && this.ownerHolds(token) ? token : null
   }
 
-  /** Whether the service with `token` still holds the home. A lease being rewritten counts as held. */
+  /** Whether the service with `token` still holds the home. */
   private ownerHolds(token: string): boolean {
-    const owner = resolveOwnerStatus(this.homeDir)
-    return owner.heldUnreadable || (owner.owned && owner.record?.token === token)
+    return this.serviceNow()?.token === token
+  }
+
+  /** The service that holds the home, ready or still starting, unless it was given up on (`givenUpToken`). */
+  private serviceNow(): MmsOwnerRecord | null {
+    const service = runningService(this.homeDir)
+    return service?.token === this.givenUpToken ? null : service
   }
 
   /**
    * Waits until the service with `token`, which was asked to stop, has let go of the home. The service exits within its
-   * own deadline; one still there at `leaveBy` is reported as unavailable.
+   * own deadline; one still there at `leaveBy` is given up on.
    */
   private async waitForServiceToLeave(token: string, leaveBy: number): Promise<void> {
     this.setState('connecting')
@@ -1562,7 +1565,8 @@ export class GuiMmsController extends EventEmitter {
     while (this.ownerHolds(token)) {
       this.assertMayConnect()
       if (Date.now() >= leaveBy) {
-        throw linkError('service_exiting', 'The previous Mousse service is still shutting down')
+        this.giveUpOn(token)
+        return
       }
       await sleepAsync(SERVICE_POLL_INTERVAL_MS)
     }
@@ -1570,63 +1574,56 @@ export class GuiMmsController extends EventEmitter {
     this.log('service.exited', { waitedMs: Date.now() - since })
   }
 
-  private async ensureDaemonReady(): Promise<MmsRuntimeRecord> {
+  /**
+   * The service with `token` neither serves nor leaves: most likely it ended without a word and another program has its
+   * process id now. The next service is started, and the lock on the home decides whether it may run.
+   */
+  private giveUpOn(token: string): void {
+    this.givenUpToken = token
+    this.log('service.given-up', {})
+  }
+
+  private async ensureDaemonReady(): Promise<void> {
     const leaveBy = Date.now() + EXITING_SERVICE_WAIT_MS
     for (;;) {
-      const runtime = resolveRuntimeStatus(this.homeDir)
-      if (runtime.running && runtime.record) {
-        // A service asked to stop keeps the home and its readiness until it exits: wait for it, then look again.
-        if (!readStopRequest(this.homeDir, runtime.record.token)) {
-          this.setGitSetup(null)
-          return runtime.record
-        }
-        await this.waitForServiceToLeave(runtime.record.token, leaveBy)
+      const service = this.serviceNow()
+      if (!service) return this.startDaemonForHome()
+      const { token } = service
+      // A service asked to stop keeps the home until it exits: wait for it, then look again.
+      if (readStopRequest(this.homeDir, token)) {
+        await this.waitForServiceToLeave(token, leaveBy)
         continue
       }
-
-      const owner = resolveOwnerStatus(this.homeDir)
-      if (owner.owned && owner.record) {
-        const token = owner.record.token
-        if (readStopRequest(this.homeDir, token)) {
-          await this.waitForServiceToLeave(token, leaveBy)
-          continue
-        }
-        // Live owner but no runtime yet — wait for readiness publication. The wait ends early when that owner leaves
-        // or is asked to stop: the next pass waits for it to go, or starts the next service.
-        this.setState('connecting')
-        const stillStarting = (): boolean => this.ownerHolds(token) && !readStopRequest(this.homeDir, token)
-        const record = await pollUntilRuntimeReady(this.homeDir, {
-          timeoutMs: SERVICE_START_TIMEOUT_MS,
-          intervalMs: SERVICE_POLL_INTERVAL_MS,
-          isAborted: () => this.stopWaiting() || !stillStarting()
-        })
-        if (record) return record
-        this.assertMayConnect()
-        if (!stillStarting()) continue
-        throw linkError('service_not_ready',
-          formatOwnerBusyMessage(owner.record, owner.heldUnreadable) +
-            ' (owner live but runtime readiness not published)'
-        )
+      if (service.endpoint) {
+        this.setGitSetup(null)
+        return
       }
-      return this.startDaemonForHome(owner)
+      // Still starting. The wait ends early when that service leaves or is asked to stop: the next pass waits for it to
+      // go, or starts the next service.
+      this.setState('connecting')
+      const stillStarting = (): boolean => this.ownerHolds(token) && !readStopRequest(this.homeDir, token)
+      const ready = await pollUntilServiceReady(this.homeDir, {
+        timeoutMs: SERVICE_START_TIMEOUT_MS,
+        intervalMs: SERVICE_POLL_INTERVAL_MS,
+        isAborted: () => this.stopWaiting() || !stillStarting()
+      })
+      if (ready) return
+      this.assertMayConnect()
+      if (stillStarting()) this.giveUpOn(token)
     }
   }
 
   /** No service holds the home: start one (or wait for the one the dev script runs). */
-  private async startDaemonForHome(owner: ReturnType<typeof resolveOwnerStatus>): Promise<MmsRuntimeRecord> {
-    if (owner.heldUnreadable) {
-      throw linkError('owner_unreadable', formatOwnerBusyMessage(null, true))
-    }
-
+  private async startDaemonForHome(): Promise<void> {
     // Dev script / tests own the daemon: poll until ready, never spawn a second process.
     if (this.disableAutoStart) {
       this.setState('connecting')
-      const record = await pollUntilRuntimeReady(this.homeDir, {
+      const ready = await pollUntilServiceReady(this.homeDir, {
         timeoutMs: SERVICE_START_TIMEOUT_MS,
         intervalMs: SERVICE_POLL_INTERVAL_MS,
         isAborted: () => this.stopWaiting()
       })
-      if (record) return record
+      if (ready) return
       this.assertMayConnect()
       throw linkError(this.managedDaemon ? 'service_not_ready' : 'service_not_running',
         this.managedDaemon
@@ -1638,24 +1635,16 @@ export class GuiMmsController extends EventEmitter {
     this.assertMayConnect()
     this.setState('starting_daemon')
     const unit = this.unitForHome()
-    if (unit) {
-      const viaUnit = await this.startThroughSystemd(unit)
-      if (viaUnit) return viaUnit
-    }
+    if (unit && (await this.startThroughSystemd(unit))) return
     const agent = this.launchdAgentForHome()
-    if (agent) {
-      const viaAgent = await this.startThroughLaunchd(agent)
-      if (viaAgent) return viaAgent
-    }
+    if (agent && (await this.startThroughLaunchd(agent))) return
     const child = await this.spawnDaemon()
-    const record = await this.waitForSpawnedDaemon(child)
-    if (!record) {
+    if (!(await this.waitForSpawnedDaemon(child))) {
       throw linkError('service_start_timeout',
         `MMS daemon failed to become ready within ${GUI_DAEMON_START_TIMEOUT_MS}ms. ` +
           `Startup details were written to ${join(this.homeDir, STARTUP_LOG_FILE)}`
       )
     }
-    return record
   }
 
   /** The systemd user unit, when it runs this home's service (Linux). */
@@ -1682,18 +1671,18 @@ export class GuiMmsController extends EventEmitter {
    * Linux: when the systemd user unit runs this home, the service starts through it. Started by this app instead, it
    * would run with this app's environment (an app relaunched by an update may have lost some of the desktop's
    * variables, and with them the keyring that opens the network key) while the unit, which systemd starts too, fails
-   * on the home being taken. Undefined when there is no such unit, or `systemctl` refused: this app starts it.
+   * on the home being taken. False when `systemctl` refused: this app starts it.
    */
-  private async startThroughSystemd(unit: SystemdService): Promise<MmsRuntimeRecord | undefined> {
+  private async startThroughSystemd(unit: SystemdService): Promise<boolean> {
     const started = await unit.start(this.homeDir)
     this.log('service.systemd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
-    if (!started.ok) return undefined
-    const record = await pollUntilRuntimeReady(this.homeDir, {
+    if (!started.ok) return false
+    const ready = await pollUntilServiceReady(this.homeDir, {
       timeoutMs: GUI_DAEMON_START_TIMEOUT_MS,
       intervalMs: SERVICE_POLL_INTERVAL_MS,
       isAborted: () => this.stopWaiting()
     })
-    if (record) return record
+    if (ready) return true
     this.assertMayConnect()
     throw linkError('service_start_timeout',
       `The Mousse service (systemd unit mousse-mms) did not become ready within ${GUI_DAEMON_START_TIMEOUT_MS}ms. ` +
@@ -1703,28 +1692,27 @@ export class GuiMmsController extends EventEmitter {
 
   /**
    * macOS: when the LaunchAgent plist runs this home, the service starts through launchd instead of spawning a
-   * competing detached child that fights launchd for `mms.owner.json`. Undefined when launchd refused, runs another
+   * detached child that competes with launchd's for the home. False when launchd refused, runs another
    * copy of Mousse, or took the start and runs nothing: this app starts the service itself. Should launchd start one
-   * after all, the home's lease keeps the second out, and that one ends.
+   * after all, the lock on the home keeps the second out, and that one ends.
    */
-  private async startThroughLaunchd(agent: LaunchdService): Promise<MmsRuntimeRecord | undefined> {
+  private async startThroughLaunchd(agent: LaunchdService): Promise<boolean> {
     prepareOwnMacKeychainItem()
     const started = await agent.start(this.homeDir)
     this.log('service.launchd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
-    if (!started.ok) return undefined
+    if (!started.ok) return false
     const deadline = Date.now() + GUI_DAEMON_START_TIMEOUT_MS
     let runningAt = Date.now()
     let checkAt = 0
     while (Date.now() < deadline) {
       this.assertMayConnect()
-      const runtime = resolveRuntimeStatus(this.homeDir)
-      if (runtime.running && runtime.record) return runtime.record
+      if (await readyService(this.homeDir)) return true
       if (Date.now() >= checkAt) {
         checkAt = Date.now() + LAUNCHD_CHECK_INTERVAL_MS
-        if (resolveOwnerStatus(this.homeDir).owned || (await agent.running(this.homeDir))) runningAt = Date.now()
+        if (this.serviceNow() || (await agent.running(this.homeDir))) runningAt = Date.now()
         else if (Date.now() - runningAt >= LAUNCHD_IDLE_LIMIT_MS) {
           this.log('service.launchd-idle', { ms: Date.now() - runningAt })
-          return undefined
+          return false
         }
       }
       await new Promise((resolve) => setTimeout(resolve, SERVICE_POLL_INTERVAL_MS))
@@ -1839,15 +1827,14 @@ export class GuiMmsController extends EventEmitter {
     return child
   }
 
-  private async waitForSpawnedDaemon(child: ChildProcess): Promise<MmsRuntimeRecord | null> {
+  private async waitForSpawnedDaemon(child: ChildProcess): Promise<boolean> {
     const deadline = Date.now() + GUI_DAEMON_START_TIMEOUT_MS
     while (Date.now() < deadline) {
       this.assertMayConnect()
-      const runtime = resolveRuntimeStatus(this.homeDir)
-      if (runtime.running && runtime.record) return runtime.record
+      if (await readyService(this.homeDir)) return true
       const exited = child.exitCode !== null || child.signalCode !== null
       // Another service took the home first (launchd's, started late): that one is about to be ready.
-      if (exited && !resolveOwnerStatus(this.homeDir).owned) {
+      if (exited && !this.serviceNow()) {
         let detail = ''
         try {
           const log = readFileSync(join(this.homeDir, STARTUP_LOG_FILE), 'utf8').trim()
@@ -1862,7 +1849,7 @@ export class GuiMmsController extends EventEmitter {
       }
       await new Promise((resolve) => setTimeout(resolve, SERVICE_POLL_INTERVAL_MS))
     }
-    return null
+    return false
   }
 
   private async connectOnce(): Promise<ProtocolHelloOk> {
