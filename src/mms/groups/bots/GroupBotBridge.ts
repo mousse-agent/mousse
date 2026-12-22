@@ -145,6 +145,8 @@ export function fileBridgeStore(
   const path = (name: string) => join(dir, `${name}.json`)
   /** Values the vault did not take, by binding and ID. */
   const unsealed = new Map<string, unknown>()
+  /** The encrypted form of each value in use, so that a save needs the vault only for a new one. */
+  const known = new Map<string, { plain: string; sealed: string }>()
   const at = (name: string, id: string) => JSON.stringify([name, id])
   function encrypt(plain: string): string | undefined {
     try {
@@ -156,9 +158,11 @@ export function fileBridgeStore(
   }
   /** Encrypts a value for its binding and ID. Undefined when the vault did not take it: it is kept in memory then. */
   function seal(name: string, id: string, value: unknown): string | undefined {
-    const sealed = encrypt(JSON.stringify([name, id, value]))
+    const plain = JSON.stringify([name, id, value])
+    const before = known.get(at(name, id))
+    const sealed = before?.plain === plain ? before.sealed : encrypt(plain)
     if (sealed === undefined) unsealed.set(at(name, id), value)
-    else unsealed.delete(at(name, id))
+    else known.set(at(name, id), { plain, sealed })
     return sealed
   }
   /** The value `seal` kept. Undefined while the vault does not answer, or when it was kept in memory of an earlier run. */
@@ -168,7 +172,9 @@ export function fileBridgeStore(
       const vault = codec()
       const plain = vault.osProtected?.() ? vault.decrypt(Buffer.from(sealed, 'base64')) : null
       const [of, itsId, value] = JSON.parse(plain ?? '[]') as unknown[]
-      return of === name && itsId === id ? value : undefined
+      if (of !== name || itsId !== id) return undefined
+      known.set(at(name, id), { plain: plain!, sealed })
+      return value
     } catch {
       return undefined
     }
@@ -188,8 +194,11 @@ export function fileBridgeStore(
   }
   function write(name: string, state: GroupBotBridgeState) {
     replace(name, { ...state, pending: state.pending.map((p) => sealReply(name, p)) })
-    const pending = new Set(state.pending.map((p) => at(name, p.opId)))
-    for (const id of unsealed.keys()) if ((JSON.parse(id) as string[])[0] === name && !pending.has(id)) unsealed.delete(id)
+    // Only now is it on disk: a value stays in memory until its encrypted form is, or it is not used any more.
+    const used = new Set(state.pending.map((p) => at(name, p.opId)))
+    const gone = (id: string) => (JSON.parse(id) as string[])[0] === name && !used.has(id)
+    for (const id of known.keys()) if (gone(id)) known.delete(id)
+    for (const id of unsealed.keys()) if (gone(id) || known.has(id)) unsealed.delete(id)
   }
   const valid = (state: GroupBotBridgeState | undefined) => Array.isArray(state?.handled) && Array.isArray(state.pending)
   function convertFile(name: string) {
@@ -215,11 +224,12 @@ export function fileBridgeStore(
   }
   /** Files not converted yet, by name. Undefined until the folder was read. */
   let waiting: Set<string> | undefined
+  /** Left by writes cut short: the files they were for are whole. */
+  let leftovers = new Set<string>()
   function convert() {
     if (!waiting) {
       const found = io.list(dir)
-      // Left by a write cut short: the file it was for is whole.
-      for (const file of found) if (file.endsWith('.json.tmp')) io.remove(join(dir, file))
+      leftovers = new Set(found.filter((file) => file.endsWith('.json.tmp')))
       waiting = new Set(found.filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -5)))
     }
     let failed: unknown
@@ -231,10 +241,18 @@ export function fileBridgeStore(
         failed ??= error
       }
     }
+    for (const file of leftovers) {
+      try {
+        io.remove(join(dir, file))
+        leftovers.delete(file)
+      } catch (error) {
+        failed ??= error
+      }
+    }
     if (failed !== undefined) throw failed
   }
   function ready(name: string) {
-    if (waiting && !waiting.has(name)) return
+    if (waiting && !waiting.has(name) && !leftovers.size) return
     try {
       convert()
     } catch (error) {

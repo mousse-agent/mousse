@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -383,6 +383,57 @@ describe('GroupBotBridge: no reply text on disk', () => {
     await new GroupBotBridge(fake.groups, turns(), store()).poll(binding)
     expect(posted(fake).slice(calls)).toEqual([secret])
     expect(store().load(binding).pending).toEqual([])
+  })
+
+  it('loses nothing when the vault comes and goes between saves, or when a file cannot be replaced', () => {
+    const dir = folder()
+    const on = { now: false }
+    let locked = false
+    const files = { rename: (from: string, to: string) => {
+      if (locked) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      renameSync(from, to)
+    } }
+    const store = fileBridgeStore(dir, files, () => vault(on))
+    const afterRestart = () => {
+      on.now = true
+      return fileBridgeStore(dir, {}, () => vault(on)).load(binding).pending.map((p) => p.text)
+    }
+    const state = { handled: [], pending: [reply(false)] }
+    store.save(binding, state)
+    // The vault answers for one read, whose write fails: the text is still in memory.
+    on.now = locked = true
+    expect(() => store.load(binding)).toThrow('EBUSY')
+    on.now = locked = false
+    expect(store.load(binding).pending[0]!.text).toBe(secret)
+    // It answers for one more, and is gone before the next save of what that read gave.
+    on.now = true
+    const read = store.load(binding)
+    on.now = false
+    store.save(binding, { ...read, pending: read.pending.map((p) => ({ ...p, dispatched: true })) })
+    expect(afterRestart()).toEqual([secret])
+    // Saved while it answers, then again without it, from the same state.
+    store.save(binding, { handled: [], pending: [reply(false, 2)] })
+    on.now = false
+    store.save(binding, { handled: ['x'], pending: [reply(true, 2)] })
+    expect(onDisk(dir)).toEqual([])
+    expect(afterRestart()).toEqual([secret])
+  })
+
+  it('lets a leftover file that cannot be deleted stop no bot, and deletes it later', () => {
+    const dir = folder()
+    writeFileSync(join(dir, `gone-${name}.tmp`), secret)
+    writeFileSync(join(dir, name), JSON.stringify({ cursor: '4', handled: [], pending: [reply(false)] }))
+    let locked = true
+    const store = fileBridgeStore(dir, { remove: (path) => {
+      if (locked) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      rmSync(path)
+    } }, () => vault({ now: true }))
+    expect(() => store.convert()).toThrow('EBUSY')
+    expect(store.load(binding)).toMatchObject({ cursor: '4', pending: [{ text: secret }] })
+    expect(onDisk(dir)).toEqual([`gone-${name}.tmp`])
+    locked = false
+    store.load(binding)
+    expect(onDisk(dir)).toEqual([])
   })
 
   it('encrypts what waited in memory once the vault answers', () => {
