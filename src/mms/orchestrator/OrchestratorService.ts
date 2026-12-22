@@ -18441,6 +18441,7 @@ export class OrchestratorService extends EventEmitter {
         images,
         appletInstructions: this.appletStore ? this.appletCatalogue() : undefined,
         headEntryId: turnStartHeadEntryId,
+        ...(opts?.bot?.unwritten ? { unwritten: true as const } : {}),
         priorHistory,
         ...(priorCheckpoint ? { priorCheckpoint } : {}),
         ...(preparedTransfers?.historyHandedOver ? { historyHandedOver: true } : {}),
