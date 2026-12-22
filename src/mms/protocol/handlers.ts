@@ -28,10 +28,9 @@ import type { ProjectIconChoice } from '../../shared/projectIcon'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
-import { assertHeldThreadLease, withGitMutationLocks } from '../actions/GitOperationCoordinator'
-import { tryAcquireExecutionLease, waitAcquireExecutionLease, type ThreadLeaseHandle, heartbeatExecutionLease, releaseExecutionLeaseHandle, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner } from '../queue/ThreadExecutionLease'
+import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
+import { waitAcquireExecutionLease, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
-import { ThreadTerminalWriters } from '../terminals/threadTerminalWriter'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
 import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
 import type { Answerer } from '../run/approvalRights'
@@ -147,7 +146,7 @@ import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { PROJECT_FOLDER_PUBLISH_REASON, PROJECT_FOLDER_REASON, threadPlacement } from '../workspace/threadPlacement'
 import { isProjectFolderWorkspace, ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
-import { settledPreparation } from '../workspace/workspacePreparation'
+import { onWorkspaceSettled, settledPreparation } from '../workspace/workspacePreparation'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { uncommittedLeftBehindNote, WorkspaceResolver } from '../workspace/WorkspaceResolver'
 import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadRecovery } from '../workspace/workspaceRecovery'
@@ -237,9 +236,6 @@ function queueItemForClient<T>(sent: T): T {
   const item = (sent as { queueItem?: { images?: Array<{ name: string; mimeType: string; data?: string }> } } | null)?.queueItem
   return item?.images?.length ? { ...sent, queueItem: withImageBudget([item])[0] } : sent
 }
-
-/** The writer holds of open terminals, one per thread and caller (`pty.create`). */
-const threadTerminalWriters = new ThreadTerminalWriters()
 
 export interface HandlerContext {
   mms: MmsProfileServices
@@ -1453,6 +1449,9 @@ function branchNameSource(ctx: HandlerContext, threadId: string): string | undef
   return first ?? ctx.mms.threads.getThread(threadId)?.name
 }
 
+/** How often the lease is asked for (every 50 ms) while a worktree is made or brought back: two minutes, as a large one can take. */
+const WORKSPACE_WAIT_ATTEMPTS = 2_400
+
 /**
  * Makes sure a thread that works in its own worktree has one before a file write, terminal or Git action uses it.
  * A thread in its project's folder (`threadPlacement`) gets none: those actions run in the project folder.
@@ -1470,10 +1469,20 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
   if (!heldThreadLease) {
     await settledPreparation(directory)
     // Only making, claiming or rebuilding the worktree takes the thread's lease. A thread in its project's folder, or one
-    // whose worktree is ready, is used as it is: a Git action does not wait for a terminal open in the thread, which
-    // holds the lease for as long as it runs.
-    if (await workspaceNeedsWriter(manager, manager.load(), placement)) {
-      const lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace' })
+    // whose worktree is ready, is used as it is.
+    for (;;) {
+      // A turn that just started makes or brings back the worktree itself and holds the lease until it ends: this waits
+      // for the worktree, not for the turn. Listened for before the record is read, so none is missed.
+      const settled = new AbortController()
+      const forget = onWorkspaceSettled(directory, () => settled.abort())
+      let lease: ThreadLeaseHandle
+      try {
+        if (!await workspaceNeedsWriter(manager, manager.load(), placement)) break
+        lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace', signal: settled.signal, maxAttempts: WORKSPACE_WAIT_ATTEMPTS })
+      } catch (error) {
+        if (settled.signal.aborted) continue
+        throw error
+      } finally { forget() }
       try {
         return await ensureOwnedTaskWorkspace(ctx, params, lease)
       } finally {
@@ -1541,7 +1550,7 @@ function worktreeNeedsRestore(manager: ThreadWorkspaceManager, workspace: Thread
 async function workspaceNeedsWriter(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata | undefined, placement: ReturnType<typeof threadPlacement>): Promise<boolean> {
   if (workspace?.prepared) return true
   if (placement === 'project-folder') return false
-  return !workspace || await worktreeNeedsRestore(manager, workspace)
+  return !workspace || workspace.lifecycle === 'provisioning' || Boolean(workspace.rebuilding) || await worktreeNeedsRestore(manager, workspace)
 }
 
 /** Refusals that follow from a thread's worktree being the thread's own. Each has a fixed code the GUI can show copy for. */
@@ -4587,17 +4596,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ctx.mms.threadRuntimes.registerPty(threadId, ptyId)
         return { ptyId, ptys: ctx.mms.ptyManager.list(threadId) }
       }
-      if (directory) await settledPreparation(directory)
       const manager = directory ? new ThreadWorkspaceManager(directory) : undefined
-      // A project terminal cannot bypass a task's writer ownership by naming its checkout.
-      if (!task) for (const candidate of ctx.mms.threads.listAllThreads()) {
-        const owned = new ThreadWorkspaceManager(ctx.mms.threads.getThreadDir(candidate.id)).load()
-        const roots = [owned?.worktreePath, join(ctx.mms.threads.getThreadDir(candidate.id), 'terminal-workspace')].filter((root): root is string => !!root && existsSync(root))
-        for (const root of roots) {
-          try { assertEpisodePath(root, cwd); throw new DomainRpcError('task_terminal_required', 'Use a task-bound terminal for an owned task workspace') }
-          catch (error) { if (String(error).includes('task-bound terminal')) throw error }
-        }
-      }
       const terminalFolder = (metadata: ThreadWorkspaceMetadata | undefined): void => {
         const projectPath = task?.projectId ? resolveThreadProjectPath(ctx.mms.projects, ctx.mms.threads, threadId) : undefined
         if (!metadata) {
@@ -4610,38 +4609,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           cwd = assertEpisodePath(metadata.worktreePath, cwd)
         }
       }
-      // A thread with no project and no workspace has nothing for its terminal to checkpoint or undo: the shell runs in
-      // the thread's scratch folder, so it takes no writer lease. It opens while a turn runs, and a prompt sent while it
-      // stays open runs at once (#1389). Admission still refuses a trashed or deleted thread.
-      const scratchOnly = !!task && !task.projectId && !manager?.load()
-      // The thread's terminals (from this computer, or from one other computer) are one writer under one lease: the
-      // first takes it and starts the terminal turn, the others join, and the last to end checkpoints and releases.
-      const member = directory && !scratchOnly ? await threadTerminalWriters.join(`${resolve(directory)}|${routed ? `node:${routed.node}` : 'local'}`, {
-        acquire: () => tryAcquireExecutionLease(directory, { source: 'task-terminal' }),
-        busy: () => new DomainRpcError('workspace_busy', leaseBusyMessage(readLeaseOwner(getExecutionLeasePath(directory)), 'Task writer is busy; wait for it to finish before opening a terminal')),
-        begin: async (lease) => {
-          if (task?.projectId) await ensureOwnedTaskWorkspace(ctx, { threadId }, lease)
-          const metadata = manager?.load()
-          terminalFolder(metadata)
-          if (!metadata) return async () => undefined
-          const actions = new ThreadActionService(directory)
-          const actionOptions = { threadId, turnId: `terminal:${randomUUID()}`, conversationBranchId: metadata.conversationBranchId, workspacePath: metadata.worktreePath,
-            actor: { kind: 'user' as const }, heldThreadLease: lease, presentationMessageStart: 0, presentationMessageEnd: 0,
-            conversationBoundary: { headEntryId: null },
-            externalEffects: [{ kind: 'unknown' as const, reversible: false as const, description: 'Interactive terminal commands may affect external services or ignored files.' }] }
-          // Edits made outside the terminal are recorded as their own action first; the terminal's action covers only what it changes.
-          const startSha = (await actions.recordOutsideChanges(actionOptions)).startSha
-          // What `beginTurn` checks of the start, read right after the snapshot without blocking; `beginTurn` then runs no Git.
-          const startCheck = await actions.checkTurnStart(actionOptions.workspacePath, startSha)
-          actions.beginTurn(actionOptions, startSha, startCheck)
-          return async (end) => { await actions.checkpointExistingTurn(actionOptions, startSha, end) }
-        },
-        release: (lease) => { releaseExecutionLeaseHandle(lease) },
-        // A terminal joining the hold is admitted like one taking the lease: not while the thread is trashed or deleted.
-        admit: (lease) => withThreadLifecyclePath(directory, 'execution', () => assertHeldThreadLease(directory, lease))
-      }) : undefined
-      let ptyId: string
-      // Sets up the folder and starts the shell; synchronous, so a lease-free terminal runs it inside the admission check.
+      // Sets up the folder and starts the shell; synchronous, so it runs inside the admission check.
       const open = (): string => {
         const metadata = manager?.load()
         terminalFolder(metadata)
@@ -4658,15 +4626,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           mkdirSync(cwd, { recursive: true })
           cwd = assertEpisodePath(directory!, binding.workspaceRelativePath)
         }
-        return ctx.mms.ptyManager.create(agentId, startable(cwd), command, { threadId, env, shellArgs, ...(label ? { label } : {}),
-          ownership: member ? { assert: () => assertHeldThreadLease(directory!, member.lease), heartbeat: () => { heartbeatExecutionLease(member.lease) },
-            settled: () => member.leave() } : undefined
-        })
+        return ctx.mms.ptyManager.create(agentId, startable(cwd), command, { threadId, env, shellArgs, ...(label ? { label } : {}) })
       }
+      // A terminal is the person's own shell: it takes no lease, records no action and never waits for a turn. It waits only
+      // while its thread's folder is being made or brought back, and cleanup keeps the folder from the moment it is asked for.
+      const opened = task ? ctx.mms.ptyManager.opening(threadId) : undefined
+      let ptyId: string
       try {
-        ptyId = scratchOnly ? withThreadLifecyclePath(directory!, 'execution', open) : open()
-        member?.started()
-      } catch (error) { if (member) await member.leave(); throw error }
+        if (task?.projectId) await ensureOwnedTaskWorkspace(ctx, { threadId })
+        // Not while the thread is trashed or deleted.
+        ptyId = directory ? withThreadLifecyclePath(directory, 'execution', open) : open()
+      } finally { opened?.() }
       // A terminal another computer opened is that computer's from the moment it exists.
       routed?.onTerminalCreated?.(ptyId)
       // `__unbound__` is used by project terminals opened without an active

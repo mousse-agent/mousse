@@ -4,9 +4,9 @@ import type { ChatResourceParticipant, ChatSharedFileWriteResult, ChatSharedTerm
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { assertEpisodePath } from '../../agents/WorkspaceAccessPolicy'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
-import { ThreadActionService, type RunThreadActionOptions } from '../../actions/ThreadActionService'
+import { ThreadActionService } from '../../actions/ThreadActionService'
 import { ThreadWorkspaceManager } from '../../workspace/ThreadWorkspaceManager'
-import { heartbeatExecutionLease, releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../queue/ThreadExecutionLease'
+import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../queue/ThreadExecutionLease'
 import { assertHeldThreadLease } from '../../actions/GitOperationCoordinator'
 import { ChatResourceError, ChatResourceService, chatFileRevision, type ChatResourceHost, type TrustedChatResourceBinding } from './ChatResourceService'
 
@@ -58,51 +58,11 @@ export function createMmsChatResourceService(services: MmsProfileServices, resol
       },
       async create(binding, columns, rows) {
         await assertBinding(binding)
-        const directory = services.threads.getThreadDir(binding.threadId)
-        const lease = tryAcquireExecutionLease(directory, { source: 'chat-shared-terminal' })
-        if (!lease) throw new ChatResourceError('workspace_busy', 'The group agent is using the workspace; wait before opening a terminal')
-        let createdId: string | undefined
-        let actions: ThreadActionService | undefined
-        let actionOptions: RunThreadActionOptions | undefined
-        let startSha: string | undefined
-        try {
-          await assertBinding(binding)
-          const metadata = new ThreadWorkspaceManager(directory).load()
-          if (metadata) {
-            actions = new ThreadActionService(directory)
-            const latest = actions.latest(metadata.conversationBranchId)
-            actionOptions = { threadId: binding.threadId, turnId: `chat-terminal:${randomUUID()}`, actor: { kind: 'user' },
-              conversationBranchId: metadata.conversationBranchId, workspacePath: binding.workspaceRoot, heldThreadLease: lease,
-              presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-              conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null },
-              externalEffects: [{ kind: 'unknown', reversible: false, description: 'Shared terminal commands may affect external services or ignored files.' }] }
-            // Edits made outside the terminal are recorded as their own action first; the terminal's action covers only what it changes.
-            startSha = (await actions.recordOutsideChanges(actionOptions)).startSha
-            // What `beginTurn` checks of the start, read right after the snapshot without blocking; `beginTurn` then runs no Git.
-            const startCheck = await actions.checkTurnStart(actionOptions.workspacePath, startSha)
-            actions.beginTurn(actionOptions, startSha, startCheck)
-          }
-          const id = services.ptyManager.create(`chat:${binding.groupId}`, binding.workspaceRoot, undefined, {
-            threadId: binding.threadId,
-            ownership: { assert: () => assertHeldThreadLease(directory, lease), heartbeat: () => { heartbeatExecutionLease(lease) },
-              settled: async () => {
-                try { if (actions && actionOptions && startSha) await actions.checkpointExistingTurn(actionOptions, startSha, 'completed') }
-                finally { releaseExecutionLeaseHandle(lease) }
-              } }
-          })
-          createdId = id
-          services.threadRuntimes.registerPty(binding.threadId, id)
-          dimensions.set(id, { columns, rows })
-          services.ptyManager.resize(id, columns, rows)
-          return terminal(binding, id)
-        } catch (error) {
-          if (createdId) await services.ptyManager.killAndWait(createdId)
-          else {
-            try { if (actions && actionOptions && startSha) await actions.checkpointExistingTurn(actionOptions, startSha, 'failed') }
-            finally { releaseExecutionLeaseHandle(lease) }
-          }
-          throw error
-        }
+        const id = services.ptyManager.create(`chat:${binding.groupId}`, binding.workspaceRoot, undefined, { threadId: binding.threadId })
+        services.threadRuntimes.registerPty(binding.threadId, id)
+        dimensions.set(id, { columns, rows })
+        services.ptyManager.resize(id, columns, rows)
+        return terminal(binding, id)
       },
       async output(binding, id, afterSequence) { await assertBinding(binding); terminal(binding, id); return services.ptyManager.getOutputSince(id, afterSequence) },
       async write(binding, id, data) { await assertBinding(binding); terminal(binding, id); services.ptyManager.write(id, data) },

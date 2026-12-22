@@ -10,7 +10,7 @@ import { assertWorktreeFolderConnected } from '../worktree/worktreeLayout'
 import { noteWorktreeUsed } from '../worktree/WorktreeList'
 import { getMousseHomeDir } from '../data/paths'
 import { forgetRepositoryFacts } from '../git/repositoryFacts'
-import { isPreparing, notePreparationClaim, settledPreparation, startNoteWhenReady } from './workspacePreparation'
+import { isPreparing, notePreparationClaim, settledPreparation, startNoteWhenReady, workspaceSettled } from './workspacePreparation'
 
 /** A thread that records its turns in its folder's hidden store, whatever the folder has become since (`unavailableReason`). */
 export const SNAPSHOT_STORE_REASON = 'snapshot-store'
@@ -92,6 +92,7 @@ export class WorkspaceResolver {
     private readonly takeStorageNote?: () => string | undefined
   ) {}
 
+  /** The folder a turn runs in, made or brought back first when it has to be. A terminal waiting for it goes on after. */
   async resolve(
     mode: ChatMode,
     conversationBranchId = 'main',
@@ -100,6 +101,21 @@ export class WorkspaceResolver {
     /** The thread's first message: a worktree made now is named from it in the background (`ThreadWorkspaceManager.provision`). */
     nameFrom?: string,
     /** Each slow step as it begins (the line under Working names it): checking the worktree, making it, or remaking it. */
+    onStep?: (step: TurnSetupStep) => void
+  ): Promise<WorkspaceExecutionContext> {
+    try {
+      return await this.resolveFolder(mode, conversationBranchId, signal, heldThreadLease, nameFrom, onStep)
+    } finally {
+      workspaceSettled(this.threadDirectory)
+    }
+  }
+
+  private async resolveFolder(
+    mode: ChatMode,
+    conversationBranchId: string,
+    signal?: AbortSignal,
+    heldThreadLease?: ThreadLeaseHandle,
+    nameFrom?: string,
     onStep?: (step: TurnSetupStep) => void
   ): Promise<WorkspaceExecutionContext> {
     const manager = new ThreadWorkspaceManager(this.threadDirectory)
