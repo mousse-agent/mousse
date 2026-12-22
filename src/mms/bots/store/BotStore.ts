@@ -2823,8 +2823,9 @@ export class BotStore {
    */
   saveGroupQuestion(botId: string, activationId: string, question: BotGroupQuestion): void {
     this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `group-question:${activationId}`, JSON.stringify(question))
-    // The bridge reads one soon after its turn ends, or after a restart: far more than can wait are kept.
-    this.run("DELETE FROM bot_memory_state WHERE bot_id = ?1 AND key GLOB 'group-question:*' AND rowid NOT IN (SELECT rowid FROM bot_memory_state WHERE bot_id = ?1 AND key GLOB 'group-question:*' ORDER BY rowid DESC LIMIT 256)", botId)
+    // The bridge may read one long after its turn ended, while its post waits: kept for 30 days, however many there are.
+    const old = new Date(Date.parse(this.now()) - 30 * 86_400_000).toISOString()
+    this.run("DELETE FROM bot_memory_state WHERE bot_id = ?1 AND key GLOB 'group-question:*' AND substr(key, 16) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ?1 AND (ended_at IS NULL OR ended_at > ?2))", botId, old)
   }
 
   groupQuestion(activationId: string): BotGroupQuestion | undefined {
