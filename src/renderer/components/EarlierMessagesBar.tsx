@@ -67,7 +67,8 @@ export function EarlierMessagesBar() {
   const marker = useRef<HTMLSpanElement>(null)
   // A page that failed is not loaded again by scrolling; Retry still loads it.
   const failedAt = useRef<string | null>(null)
-  const loading = useRef(false)
+  // The cursor being loaded. A page for a place the transcript has left is dropped, so it holds up no other one.
+  const loading = useRef<string | null>(null)
   // The reader moved the transcript (wheel, keys, touch, a scrollbar drag) since the last page came in. The view moves
   // by itself when a page comes in, and a move nobody made asks for nothing: one turn of the wheel, one page at most.
   const readerMoved = useRef(false)
@@ -87,19 +88,22 @@ export function EarlierMessagesBar() {
       return list && pane.contains(list) ? list : null
     }
     const load = (): void => {
-      if (loading.current || failedAt.current === earlier.before) return
-      loading.current = true
-      void loadEarlierPage(threadId, earlier.before)
+      const { before } = earlier
+      if (loading.current === before || failedAt.current === before) return
+      loading.current = before
+      void loadEarlierPage(threadId, before)
         .then(() => {
+          if (loading.current !== before) return
           readerMoved.current = false
           setError('')
         })
         .catch((cause: unknown) => {
-          failedAt.current = earlier.before
+          if (loading.current !== before) return
+          failedAt.current = before
           setError(ipcErrorLine(cause) || 'Could not load earlier messages.')
         })
         .finally(() => {
-          loading.current = false
+          if (loading.current === before) loading.current = null
         })
     }
     let lastTop = pane.querySelector<HTMLElement>(LIST)?.scrollTop ?? Number.POSITIVE_INFINITY
@@ -137,17 +141,19 @@ export function EarlierMessagesBar() {
   }, [threadId, earlier])
 
   const retry = () => {
-    if (loading.current || !threadId || !earlier) return
+    if (!threadId || !earlier || loading.current === earlier.before) return
+    const { before } = earlier
     failedAt.current = null
     setError('')
-    loading.current = true
-    void loadEarlierPage(threadId, earlier.before)
+    loading.current = before
+    void loadEarlierPage(threadId, before)
       .catch((cause: unknown) => {
-        failedAt.current = earlier.before
+        if (loading.current !== before) return
+        failedAt.current = before
         setError(ipcErrorLine(cause) || 'Could not load earlier messages.')
       })
       .finally(() => {
-        loading.current = false
+        if (loading.current === before) loading.current = null
       })
   }
   return (

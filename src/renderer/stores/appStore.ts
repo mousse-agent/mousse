@@ -965,24 +965,15 @@ export function reconcileMessageSnapshot(
 }
 
 /**
- * What `held` keeps beside `page`, a long thread's newest part with `earlier` before it, when it does not hold the row
- * the page begins at. Rows that reach up to the page stay (`joined`): with the `left` messages still to load before
- * them, they are all the page leaves out. Rows of an earlier visit that end sooner would leave a hole, so they go:
- * "Load earlier messages" brings them back with the ones between. What arrived since the page was read stays, and so
- * does a prompt sent from here and not saved yet.
+ * What `held` keeps beside `page`, a long thread's newest part that begins at `boundary`. When it does not hold that
+ * row, nothing says its older rows reach up to the page, so they go: "Load earlier messages" brings them back with
+ * whatever lies between. What arrived since the page was read stays, and so does a prompt sent from here and not
+ * saved yet.
  */
-function heldBesidePage(
-  held: ChatMessage[],
-  page: readonly ChatMessage[],
-  earlier: EarlierMessages,
-  left: number
-): { held: ChatMessage[]; joined: boolean } {
+function heldBesidePage(held: ChatMessage[], page: readonly ChatMessage[], boundary: string): ChatMessage[] {
   const first = page[0]
-  const boundary = parseCursor(earlier.before).id
-  if (!first || held.some((message) => message.id === boundary)) return { held, joined: false }
-  const older = new Set(held.filter((message) => message.timestamp < first.timestamp && !message.id.startsWith('optimistic:')))
-  if (older.size > 0 && left + older.size >= earlier.count) return { held, joined: true }
-  return { held: held.filter((message) => !older.has(message)), joined: false }
+  if (!first || held.some((message) => message.id === boundary)) return held
+  return held.filter((message) => message.timestamp >= first.timestamp || message.id.startsWith('optimistic:'))
 }
 
 const workspaceStorage = createJSONStorage(() =>
@@ -1850,9 +1841,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const incoming = Array.isArray(view.messages) ? view.messages : []
       const held = warm ? s.messages.filter((message) => !warm.has(message)) : s.messages
       const boundary = view.earlier ? parseCursor(view.earlier.before).id : undefined
-      const had = s.earlierByThread[view.threadId]
-      const beside = view.earlier ? heldBesidePage(held, incoming, view.earlier, had?.count ?? 0) : { held, joined: false }
-      const reconciled = reconcileMessageSnapshot(beside.held, incoming)
+      const reconciled = reconcileMessageSnapshot(boundary === undefined ? held : heldBesidePage(held, incoming, boundary), incoming)
       const messagesUnchanged = sameMessageSnapshot(s.messages, reconciled)
       // The cache keeps the array the store shows, so an unchanged view never holds a second copy of the transcript.
       const messages = messagesUnchanged ? s.messages : reconciled
@@ -1861,10 +1850,11 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const agents = Array.isArray(view.agents) && !samePlainData(view.agents, s.agents) ? view.agents : s.agents
       const tasks = Array.isArray(view.tasks) && !samePlainData(view.tasks, s.tasks) ? view.tasks : s.tasks
       // A view with older messages left out says so; one without them has the whole transcript.
+      const had = s.earlierByThread[view.threadId]
       // Older messages this window already loaded stay: a view that stops at the same boundary again
       // (a reconnect) does not bring the "load earlier" prompt back for them.
       // This window keeps one message per id (`reconcileMessageSnapshot`), so the boundary is found by the cursor's id.
-      const loadedBeyond = beside.joined || Boolean(had && boundary !== undefined && s.messages.findIndex((message) => message.id === boundary) > 0)
+      const loadedBeyond = Boolean(had && boundary !== undefined && s.messages.findIndex((message) => message.id === boundary) > 0)
       const next = loadedBeyond ? had : view.earlier
       let earlierByThread = s.earlierByThread
       if (had?.before !== next?.before || had?.count !== next?.count) {

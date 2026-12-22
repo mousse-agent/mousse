@@ -4,6 +4,7 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { ChatMessage, ThreadMessagesSnapshot } from '../../src/shared/types'
 import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
 import { PresentationState } from '../../src/main/mms/PresentationState'
+import { messagesBefore } from '../../src/mms/protocol/transcriptPaging'
 
 const message = (id: string, patch: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id, role: 'user', content: id, timestamp: `2026-10-27T10:00:${id.padStart(2, '0').slice(-2)}Z`, ...patch }) as ChatMessage
@@ -69,15 +70,17 @@ describe('the older part of a long thread in the window', () => {
     expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['7', '8', '9', 'optimistic:a'])
   })
 
-  it('keeps the rows being read when a newer page joins on to them while an older one loads', () => {
+  it('reaches every message again when a newest page begins after the rows being read, whatever changed in them', () => {
+    const all = ['1', '2', '3', '4', '6', '7', '8'].map((id) => message(id))
     view([message('3'), message('4'), message('5')], { before: '3', count: 2 })
-    // Nothing is missing between 5 and 6, so 3 to 5 stay and what is still to load is before 3.
-    view([message('6'), message('7')], { before: '6', count: 5 })
-    expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['3', '4', '5', '6', '7'])
-    expect(useAppStore.getState().earlierByThread['nod_a:t']).toEqual({ before: '3', count: 2 })
-    useAppStore.getState().applyEarlierMessages('nod_a:t', '3', [message('1'), message('2')], undefined)
-    expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['1', '2', '3', '4', '5', '6', '7'])
-    expect(useAppStore.getState().earlierByThread['nod_a:t']).toBeUndefined()
+    // A turn's change brings an older row, and 5 was taken back without this window hearing of it: counting rows adds up.
+    useAppStore.setState((s) => ({ messages: [message('2'), ...s.messages] }))
+    view(all.slice(5), { before: '7', count: 5 })
+    for (let left = useAppStore.getState().earlierByThread['nod_a:t']; left; left = useAppStore.getState().earlierByThread['nod_a:t']) {
+      const page = messagesBefore(all, left.before, 2, 1_000_000)!
+      useAppStore.getState().applyEarlierMessages('nod_a:t', left.before, page.messages, page.earlier)
+    }
+    expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(all.map((entry) => entry.id))
   })
 
   it('drops an older page that comes in after the transcript moved on, so nothing between them is lost', () => {
