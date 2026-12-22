@@ -106,7 +106,9 @@
     "tests/resourceLifecycleAcceptanceDaemon.test.ts"
   ],
   "browser": [
+    "tests/applet-pictures-electron.test.ts",
     "tests/chatUndoFullShell.test.ts",
+    "tests/extension-panel-connections-electron.test.ts",
     "tests/gitFoundationFullShell.test.ts",
     "tests/nativeTabs-electron.test.ts",
     "tests/platformMainBundleImports.test.ts",

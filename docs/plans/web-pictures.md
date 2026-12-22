@@ -34,7 +34,7 @@ What an address can give away:
 
 - **The request itself** tells the site this computer's internet address and about when the picture was first shown. It carries no cookies, no referrer and nothing of the owner's, and it is sent once per chat while the copy is kept.
 - **An address an agent builds from private words** can carry them out, as `web_fetch` and a picture in a reply can. Nothing in Mousse can tell such an address from any other, so cards and applets open no new way out, and close none. A bot's instructions tell it never to put anything private into an address it fetches or shows.
-- **What a person types into an applet can't leave.** Every listed picture is read once as the page starts, whatever the page then does, and an address the page puts together is refused. So neither which addresses are asked for nor when depends on anything typed, clicked or saved. A page could also spell words into a name look-up (`<link rel="dns-prefetch">`), past every check on requests: look-ups by hint are off for applet pages.
+- **What a person types into an applet can't leave.** Every listed picture is read once as the page starts, whatever the page then does, and an address the page puts together is refused. So neither which addresses are asked for nor when depends on anything typed, clicked or saved. The page is also served with an empty `Connection-Allowlist`: it names no host the page may connect to.
 
 ## How it was chosen
 
