@@ -1090,9 +1090,11 @@ async function filesRootContext(ctx: HandlerContext, params: Record<string, unkn
 async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, browsedRoot: string | undefined): Promise<{ root: string; folder: string; path: string }> {
   const root = browsedRoot ?? await filesRootContext(ctx, params)
   const folder = await realpathNative(root)
-  const opened = browsedRoot ? undefined : asOptionalString(params.folder, 4096)
+  const opened = asOptionalString(params.folder, 4096)
   if (opened !== undefined && !samePath(opened, folder)) {
-    throw new DomainRpcError('file_folder_changed', 'This thread now works in another folder than the one this file was opened from.')
+    throw new DomainRpcError('file_folder_changed', browsedRoot
+      ? 'This folder now leads somewhere else than when this file was opened.'
+      : 'This thread now works in another folder than the one this file was opened from.')
   }
   // Held inside the folder as the window spells it (a tab names its file by that path); used at its real path.
   return { root, folder, path: requiredContainedPath(ctx, root, params.path) }
@@ -6213,21 +6215,24 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (p.content.length > ROUTED_STAGE_ITEM_BYTES) throw new DomainRpcError('file_too_large', 'This file is too large to save. Nothing was written.')
       const content = p.content
       const revision = asString(p.revision, 'revision', 128)
-      if (!browsedRoot) asString(p.folder, 'folder', 4096)
+      asString(p.folder, 'folder', 4096)
       return await fileCall(ctx, async () => {
-        const { root, path } = await openedFile(ctx, p, browsedRoot)
+        const { root, folder, path } = await openedFile(ctx, p, browsedRoot)
         if (browsedRoot) {
           // A folder the person browsed to is any folder of this computer: Git's own files, the Mousse data
           // folders and the folders of the user's sign-ins and keys are never saved into from there.
-          const refusal = browsedSaveRefusal(resolve(browsedRoot, path), [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()])
+          // Both by the name the person browsed and by the folder it leads to, which is the one written into.
+          const dataFolders = [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()]
+          const refusal = browsedSaveRefusal(resolve(root, path), dataFolders) ?? browsedSaveRefusal(resolve(folder, path), dataFolders)
           if (refusal) throw new DomainRpcError('path_protected', refusal)
         }
         const guard = guardFor(ctx)
-        // The name as it was asked for, not where it leads: the guard checks both, and a protected name can be a link.
-        const asked = asString(p.path, 'path', 4096)
+        // For another computer the name as it was asked for, not where it leads: the guard checks both, and a protected
+        // name can be a link. A window's name may be a full path through a link, so it is taken inside its folder.
+        const name = guard.contained ? asString(p.path, 'path', 4096) : path
         // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
-        await guard.prepare?.(root, asked, 'write').catch(() => undefined)
-        const saved = await ctx.mms.fileService.saveFile(root, asked, content, revision, guard)
+        await guard.prepare?.(folder, name, 'write').catch(() => undefined)
+        const saved = await ctx.mms.fileService.saveFile(folder, name, content, revision, guard)
         ctx.mms.lineEditStats.record('manual', saved.lineEdits)
         return { path, revision: saved.revision }
       })

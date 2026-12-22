@@ -1,6 +1,10 @@
-/** Decide how a polling read may be applied without ever discarding editor bytes. */
-export function reconcileExternalContent(savedContent: string, localContent: string, diskContent: string): 'unchanged' | 'replace' | 'conflict' {
+/**
+ * Decide how a polling read may be applied without ever discarding editor bytes. `sent` is what was sent to be saved with
+ * no answer yet: found on disk, it is this editor's own save (`saved`), and what was typed or undone since is kept.
+ */
+export function reconcileExternalContent(savedContent: string, localContent: string, diskContent: string, sent: readonly string[] = []): 'unchanged' | 'saved' | 'replace' | 'conflict' {
   if (diskContent === savedContent) return 'unchanged'
+  if (sent.includes(diskContent)) return 'saved'
   if (localContent === savedContent) return 'replace'
   return 'conflict'
 }

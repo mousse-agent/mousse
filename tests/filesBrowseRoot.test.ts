@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -53,6 +53,23 @@ describe('a folder the Files panel browses outside the thread', () => {
   })
   const window = () => as('gui')
   const call = (ctx: ReturnType<typeof as>, method: string, params: Record<string, unknown>) => dispatchMethod(ctx as never, method, params)
+
+  it('saves into the folder the file was opened from, and refuses once its name leads to another', async () => {
+    const other = join(base, 'other'), alias = join(base, 'alias')
+    mkdirSync(join(other, 'notes'), { recursive: true })
+    writeFileSync(join(other, 'notes', 'todo.md'), 'buy milk\n')
+    symlinkSync(browsed, alias, 'junction')
+    const file = { root: alias, path: 'notes/todo.md' }
+    const opened = await call(window(), 'files.read', file) as { folder: string; revision: string }
+    expect(opened.folder).toBe(browsed)
+    const { revision } = await call(window(), 'files.save', { ...file, ...opened, content: 'buy tea\n' }) as { revision: string }
+    expect(readFileSync(join(browsed, 'notes', 'todo.md'), 'utf8')).toBe('buy tea\n')
+    writeFileSync(join(other, 'notes', 'todo.md'), 'buy tea\n')
+    rmSync(alias)
+    symlinkSync(other, alias, 'junction')
+    await expect(call(window(), 'files.save', { ...file, folder: opened.folder, revision, content: 'mine\n' })).rejects.toMatchObject({ code: 'file_folder_changed' })
+    for (const folder of [browsed, other]) expect(readFileSync(join(folder, 'notes', 'todo.md'), 'utf8')).toBe('buy tea\n')
+  })
 
   it('is refused to the CLI, to an agent shell and to another computer, for reads and saves alike', async () => {
     for (const ctx of [as('cli'), as('test'), as('unknown'), as('bridge', true), as('gui', true)]) {

@@ -279,7 +279,7 @@ describe('Files panel without an open file', () => {
     expect(disk).toBe('the agent’s')
   })
 
-  it('never saves a discarded edit, though a save of it was on its way and failed', async () => {
+  it('offers to discard an edit only once the save of it has answered, and never saves it after', async () => {
     const threadId = 'discarded-edit'
     threadFolders[threadId] = '/repo'
     useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
@@ -291,6 +291,7 @@ describe('Files panel without an open file', () => {
       if (hold) return new Promise((_done, fail) => { answer = fail })
       return Promise.reject(new Error('The other computer is offline'))
     }
+    const discard = () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Discard edit')
     await mountFiles()
     await act(async () => tree().click())
     await editText('one')
@@ -298,11 +299,59 @@ describe('Files panel without an open file', () => {
     hold = true
     await editText('two')
     for (let i = 0; i < 40 && !answer; i++) await act(async () => { await new Promise((done) => setTimeout(done, 50)) })
-    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Discard edit')!.click())
+    expect(discard()).toBeUndefined()
     await act(async () => answer!(new Error('The other computer is offline')))
+    await act(async () => discard()!.click())
     expect(editor()?.value).toBe('opened')
     await act(async () => { expect(await reloadWindow(vi.fn())).toBe('reloaded') })
     expect(saved).toEqual(['one', 'two'])
+  })
+
+  it.each([
+    ['typed on', 'mine and more', 'the next look'],
+    ['undone', 'opened', 'the next look'],
+    ['typed on', 'mine and more', 'the next save']
+  ])('keeps what was %s after a save whose answer was lost (%s, found by %s)', async (_what, typed, found) => {
+    const threadId = 'lost-answer'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
+    let disk = 'opened', lose = true, looks = found === 'the next look'
+    window.mousse.fs.readFile = async () => {
+      if (!looks && disk !== 'opened') throw new Error('The other computer is offline')
+      return text(disk)
+    }
+    window.mousse.fs.saveFile = async (_path, content, opened) => {
+      if (opened.revision !== disk && content !== disk) { looks = true; throw { code: 'file_changed', message: 'This file changed on disk.' } }
+      disk = content
+      if (lose) throw new Error('The other computer is offline')
+      return { revision: content }
+    }
+    await mountFiles()
+    await act(async () => tree().click())
+    await editText('mine')
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('unsaved') })
+    expect(disk).toBe('mine')
+    lose = false
+    await editText(typed)
+    for (let i = 0; i < 50 && disk !== typed; i++) await act(async () => { await new Promise((done) => setTimeout(done, 100)) })
+    expect([disk, editor()?.value]).toEqual([typed, typed])
+    expect(host.querySelector('.panel-error')).toBeNull()
+  })
+
+  it('shows a file that is not UTF-8 read-only and says why', async () => {
+    const threadId = 'not-utf8'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
+    window.mousse.fs.readFile = async () => ({ ...text('caf\uFFFD'), notUtf8: true as const })
+    const save = vi.fn()
+    window.mousse.fs.saveFile = save
+    await mountFiles()
+    await act(async () => tree().click())
+    expect(host.textContent).toContain('This file is not UTF-8 text, so it is read-only here.')
+    expect(editor()?.readOnly).toBe(true)
+    await editText('changed')
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('reloaded') })
+    expect(save).not.toHaveBeenCalled()
   })
 
   it('offers to give up the edit when the thread moved to another folder', async () => {

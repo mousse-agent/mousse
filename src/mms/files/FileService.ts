@@ -1,15 +1,17 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { constants, realpath } from 'node:fs'
+import { lstatSync, realpath } from 'node:fs'
 import { promisify } from 'node:util'
-import { open, readdir, readFile, stat, lstat, type FileHandle } from 'fs/promises'
+import { open, readdir, readFile, stat, lstat } from 'fs/promises'
 import { posix } from 'path'
 import type { FileAsset, FileEntry, FileText } from '../../shared/types'
 import { MAX_ASSET_BYTES, MAX_VIDEO_ASSET_BYTES } from '../../shared/fileAssets'
 import { ROUTED_STAGE_ITEM_BYTES } from '../../shared/bridge/routed'
 import { countLineEdits } from '../../shared/lineEditStats'
+import { atomicWriteFileAsync } from '../data/AtomicFs'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { SKIP_DIR_NAMES, lexicalGuard, type PathGuard } from './pathGuard'
-import { OTHER_NAMES, PathContainmentError } from './routedGuard'
+import { PathContainmentError } from './realPath'
 
 const nativeRealpath = promisify(realpath.native)
 
@@ -26,6 +28,12 @@ const MAX_READ_BYTES = 512 * 1024
  */
 const EXACT_COUNT_BYTES = 2 * 1024 * 1024
 
+/** The mark some editors put before UTF-8 text. It is not part of the text: a read leaves it out and a save puts it back. */
+const BOM = Buffer.from('\uFEFF', 'utf8')
+
+/** What stays the same as long as nothing wrote to a file or put another in its place. */
+const SAME_FILE = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const
+
 /** The last save asked for, by file, over every profile. */
 const saves = new Map<string, Promise<void>>()
 
@@ -40,8 +48,8 @@ function countNewlines(bytes: Uint8Array): number {
   return count
 }
 
-function countedLineEdits(old: Buffer, bytes: Buffer, content: string): number {
-  if (old.length <= EXACT_COUNT_BYTES && bytes.length <= EXACT_COUNT_BYTES) return countLineEdits(old.toString('utf8'), content)
+function countedLineEdits(old: Buffer, bytes: Buffer): number {
+  if (old.length <= EXACT_COUNT_BYTES && bytes.length <= EXACT_COUNT_BYTES) return countLineEdits(old.toString('utf8'), bytes.toString('utf8'))
   return Math.abs(countNewlines(old) - countNewlines(bytes))
 }
 
@@ -55,13 +63,6 @@ const ASSET_MIME_TYPES: Record<string, string> = {
   avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg',
   mov: 'video/quicktime', m4v: 'video/x-m4v',
   mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg'
-}
-
-/** Writes every byte of `bytes` at the start of the file. */
-async function writeAll(handle: FileHandle, bytes: Buffer): Promise<void> {
-  for (let written = 0; written < bytes.length;) {
-    written += (await handle.write(bytes, written, bytes.length - written, written)).bytesWritten
-  }
 }
 
 /**
@@ -103,7 +104,7 @@ export class FileService {
       throw new Error(`File exceeds ${MAX_READ_BYTES / 1024}KB limit`)
     }
     const bytes = await readFile(absolute)
-    return { content: bytes.toString('utf8'), revision: fileRevision(bytes), ...await fileIdentity(absolute, includeCanonicalPath) }
+    return { content: new TextDecoder().decode(bytes), ...(isUtf8(bytes) ? {} : { notUtf8: true }), revision: fileRevision(bytes), ...await fileIdentity(absolute, includeCanonicalPath) }
   }
 
   /** The asset's file, once the root guard, the size limit and the preview types have passed. */
@@ -148,54 +149,52 @@ export class FileService {
   }
 
   /**
-   * Saves an opened file. Nothing is written unless the file still holds what `revision` says the caller read (or already
-   * holds `content`: a save whose answer was lost). For another computer (`guard.contained`) the opened file must also be
-   * the one the guard resolved, not a link put there since, with a name of its own. Saves to one file take turns, so a
-   * second one sees what the first wrote.
+   * Saves an opened file: the new text goes to a file of its own beside it, which then takes its name, so the file is
+   * never half written. Nothing is written unless the file still holds what `revision` says the caller read; when it
+   * already holds `content` (the answer to an earlier save was lost) it is saved. For another computer
+   * (`guard.contained`) the path must still name the file the guard resolved, not a link put there since. Saves to one
+   * file take turns, so a second one sees what the first wrote.
    */
   async saveFile(root: string, filePath: string, content: string, revision: string, guard: PathGuard = lexicalGuard): Promise<{ revision: string; lineEdits: number }> {
     const { absolute } = guard.resolve(root, filePath, 'write')
-    // One file reached by two paths (a linked folder) is one turn.
+    // The file itself, where a link leads: one file reached by two paths is one turn, and the link stays a link.
     const file = await nativeRealpath(absolute).catch(() => absolute)
-    const saved = (saves.get(file) ?? Promise.resolve()).then(() => this.saveNow(absolute, content, revision, guard))
+    if (guard.contained && file !== absolute)
+      throw new PathContainmentError('path_outside_folder', 'That path changed while it was being saved, so nothing was written.')
+    const saved = (saves.get(file) ?? Promise.resolve()).then(() => this.saveNow(file, content, revision))
     const settled = saved.then(() => undefined, () => undefined)
     saves.set(file, settled)
     void settled.then(() => { if (saves.get(file) === settled) saves.delete(file) })
     return saved
   }
 
-  private async saveNow(absolute: string, content: string, revision: string, guard: PathGuard): Promise<{ revision: string; lineEdits: number }> {
-    const swapped = (): PathContainmentError =>
-      new PathContainmentError('path_outside_folder', 'That path changed while it was being saved, so nothing was written.')
-    let handle: FileHandle
-    try {
-      handle = await open(absolute, constants.O_RDWR | (guard.contained ? constants.O_NOFOLLOW ?? 0 : 0))
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT') throw new DomainRpcError('file_changed', 'This file is no longer on disk.')
-      // A link at the name is refused by the open itself (`O_NOFOLLOW`) where the system has it.
-      if (code === 'ELOOP' && guard.contained) throw swapped()
-      throw error
-    }
-    try {
-      const opened = await handle.stat({ bigint: true })
-      if (guard.contained) {
-        const named = await lstat(absolute, { bigint: true })
-        if (!named.isFile() || named.ino !== opened.ino || named.dev !== opened.dev) throw swapped()
-        if (opened.nlink > 1n) throw new PathContainmentError('path_protected', OTHER_NAMES)
+  private async saveNow(file: string, content: string, revision: string): Promise<{ revision: string; lineEdits: number }> {
+    const changed = (): DomainRpcError => new DomainRpcError('file_changed', 'This file changed on disk.')
+    const opened = await lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      throw error.code === 'ENOENT' ? new DomainRpcError('file_changed', 'This file is no longer on disk.') : error
+    })
+    // Not a plain file, or larger than any save: not the file that was opened, and not worth reading.
+    if (!opened.isFile() || opened.size > BigInt(ROUTED_STAGE_ITEM_BYTES)) throw changed()
+    // Opened for writing too: a file this person may not write is refused, though its folder would let it be replaced.
+    const handle = await open(file, 'r+')
+    const old = await handle.readFile().finally(() => handle.close())
+    const bytes = Buffer.from((old.subarray(0, BOM.length).equals(BOM) ? '\uFEFF' : '') + content, 'utf8')
+    if (old.equals(bytes)) return { revision: fileRevision(bytes), lineEdits: 0 }
+    if (fileRevision(old) !== revision) throw changed()
+    const lineEdits = countedLineEdits(old, bytes)
+    await atomicWriteFileAsync(file, bytes, {
+      mode: Number(opened.mode & 0o7777n),
+      owner: { uid: Number(opened.uid), gid: Number(opened.gid) },
+      shouldCommit: () => {
+        const now = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+        if (!now || SAME_FILE.some((key) => now[key] !== opened[key])) throw changed()
+        return true
       }
-      const changed = (): DomainRpcError => new DomainRpcError('file_changed', 'This file changed on disk.')
-      // Larger than any save: not the file that was opened, and not worth reading.
-      if (opened.size > BigInt(ROUTED_STAGE_ITEM_BYTES)) throw changed()
-      const old = await handle.readFile()
-      const bytes = Buffer.from(content, 'utf8')
-      if (fileRevision(old) !== revision && !old.equals(bytes)) throw changed()
-      const lineEdits = countedLineEdits(old, bytes, content)
-      await handle.truncate(0)
-      await writeAll(handle, bytes)
-      return { revision: fileRevision(bytes), lineEdits }
-    } finally {
-      await handle.close()
-    }
+    }).catch((error: NodeJS.ErrnoException) => {
+      if (error.syscall === 'open' && ['EACCES', 'EPERM', 'EROFS'].includes(error.code ?? ''))
+        throw new DomainRpcError('file_unavailable', 'Mousse may not make files in this folder, and a save needs to. Nothing was written.')
+      throw error
+    })
+    return { revision: fileRevision(bytes), lineEdits }
   }
 }

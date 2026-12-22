@@ -11,7 +11,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { mkdir, open, rename, unlink } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 export interface AtomicWriteOptions {
@@ -21,9 +21,11 @@ export interface AtomicWriteOptions {
   mode?: number
 }
 
-export interface AtomicWriteJsonAsyncOptions extends AtomicWriteOptions {
+export interface AtomicWriteAsyncOptions extends AtomicWriteOptions {
+  /** Who owns the replaced file. The new one is given the same owner and group where this process may. */
+  owner?: { uid: number; gid: number }
   /**
-   * Optional synchronous guard checked immediately before replacing `filePath`.
+   * Optional synchronous guard checked immediately before replacing `filePath`, at every attempt. It may throw.
    * When provided, the check and rename execute in the same event-loop turn via `renameSync`
    * so a synchronous write on the main thread can never be overwritten by a stale async flush.
    */
@@ -136,35 +138,45 @@ export function atomicWriteJsonNoFsyncSync(filePath: string, value: unknown, opt
 export async function atomicWriteJsonAsync(
   filePath: string,
   value: unknown,
-  options: AtomicWriteJsonAsyncOptions = {}
+  options: AtomicWriteAsyncOptions = {}
 ): Promise<void> {
+  await atomicWriteFileAsync(filePath, `${JSON.stringify(value, null, 2)}\n`, options)
+}
+
+/** {@link atomicWriteJsonAsync} for text or bytes. With a `mode`, the file gets exactly that one. */
+export async function atomicWriteFileAsync(
+  filePath: string,
+  value: string | Uint8Array,
+  options: AtomicWriteAsyncOptions = {}
+): Promise<void> {
+  const { owner, mode } = options
   const directory = dirname(filePath)
   await mkdir(directory, { recursive: true })
-  const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+  // Short, so a file whose own name is as long as names may be can still be replaced.
+  const temporary = join(directory, `.${randomUUID()}.tmp`)
   try {
-    const handle = await open(temporary, 'wx', options.mode)
+    const handle = await open(temporary, 'wx', mode)
     try {
-      await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`)
+      await handle.writeFile(value)
+      if (owner) await handle.chown(owner.uid, owner.gid).catch(() => handle.chown(-1, owner.gid)).catch(() => undefined)
+      if (mode !== undefined) await handle.chmod(mode)
       await handle.sync()
     } finally {
       await handle.close()
     }
-    if (options.shouldCommit) {
-      if (!options.shouldCommit()) {
-        await unlink(temporary).catch(() => undefined)
-        return
-      }
-      renameWithRetrySync(temporary, filePath, options)
-    } else {
-      const attempts = process.platform === 'win32' ? Math.max(1, options.maxAttempts ?? 6) : 1
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          await rename(temporary, filePath)
-          break
-        } catch (error) {
-          if (!retryable(error) || attempt + 1 >= attempts) throw error
-          await new Promise((settle) => setTimeout(settle, Math.max(1, options.initialDelayMs ?? 8) * 2 ** attempt))
+    const attempts = process.platform === 'win32' ? Math.max(1, options.maxAttempts ?? 6) : 1
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        if (!options.shouldCommit) await rename(temporary, filePath)
+        else if (options.shouldCommit()) renameSync(temporary, filePath)
+        else {
+          await unlink(temporary).catch(() => undefined)
+          return
         }
+        break
+      } catch (error) {
+        if (!retryable(error) || attempt + 1 >= attempts) throw error
+        await new Promise((settle) => setTimeout(settle, Math.max(1, options.initialDelayMs ?? 8) * 2 ** attempt))
       }
     }
   } catch (error) {

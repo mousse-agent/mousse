@@ -2340,6 +2340,8 @@ export interface FileText {
   /** The folder the file was read in and what it held. A save sends both back, and is refused when either changed. */
   folder: string
   revision: string
+  /** The file is not valid UTF-8, so `content` does not hold all of it: it can be shown, not edited. */
+  notUtf8?: true
   /** Native file spelling, when available from the daemon. */
   canonicalPath?: string
 }
