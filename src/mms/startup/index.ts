@@ -39,7 +39,7 @@ export async function installStartup(opts: {
   environment?: Record<string, string>
   /** Extra arguments after `service run` in the Linux unit's ExecStart. */
   execArguments?: readonly string[]
-}): Promise<void> {
+}): Promise<{ reloadStarted?: true }> {
   const platform = detectPlatform()
   const homeDir = resolveHomeDir(opts.homeDir)
   const cliPath =
@@ -47,9 +47,11 @@ export async function installStartup(opts: {
 
   switch (platform) {
     case 'windows':
-      return installWindowsStartup(cliPath)
+      await installWindowsStartup(cliPath)
+      return {}
     case 'linux-systemd':
-      return installLinuxSystemdStartup(cliPath, homeDir, opts.environment, undefined, opts.execArguments)
+      await installLinuxSystemdStartup(cliPath, homeDir, opts.environment, undefined, opts.execArguments)
+      return {}
     case 'macos':
       return installMacosStartup(cliPath, homeDir)
   }

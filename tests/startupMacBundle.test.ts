@@ -329,23 +329,28 @@ describe('a LaunchAgent that launchd will not start', () => {
 
 describe('reloading the LaunchAgent while its old job is still ending', () => {
   // As on macOS 15: `bootout` returns first, and until the old job has ended `bootstrap` fails and loads nothing.
-  it('the service reloading itself repeats bootstrap until the job loads', async () => {
+  // `worksAt`: the bootstrap that loads the job; it is tried 5 times here instead of 100.
+  it.each([
+    { row: 'repeats bootstrap until the job loads', worksAt: 3, calls: ['bootout', 'bootstrap', 'bootstrap', 'bootstrap'] },
+    { row: 'tries `load -w` when bootstrap never works', worksAt: 99, calls: ['bootout', ...Array<string>(5).fill('bootstrap'), 'load -w'] }
+  ])('the process that reloads the agent $row', async ({ worksAt, calls }) => {
     if (process.platform === 'win32') return
     const { home } = bundle(INFO)
     const log = join(home, 'calls')
     const fake = join(home, 'launchctl')
-    writeFileSync(fake, `#!/bin/sh\necho "$1" >> "${log}"\n[ "$1" = bootstrap ] || exit 0\n[ "$(grep -c bootstrap "${log}")" -ge 3 ] || { echo "${ioError}" >&2; exit 5; }\n`)
+    writeFileSync(fake, `#!/bin/sh\ncase "$1" in load) echo "$1 $2" ;; *) echo "$1" ;; esac >> "${log}"\n[ "$1" = bootstrap ] || exit 0\n[ "$(grep -c bootstrap "${log}")" -ge ${worksAt} ] || { echo "${ioError}" >&2; exit 5; }\n`)
     chmodSync(fake, 0o755)
     const { reloadLaunchAgent: reload } = await vi.importActual<typeof import('../src/mms/startup/macos')>('../src/mms/startup/macos')
     let ended: Promise<number | null> | undefined
     const start = ((cmd: string, args: string[], options: object) => {
-      const child = spawn(cmd, args, { ...options, env: { ...process.env, PATH: `${home}:${process.env.PATH}` } })
+      expect(args.at(-1)).toBe('100')
+      const child = spawn(cmd, [...args.slice(0, -1), '5'], { ...options, env: { ...process.env, PATH: `${home}:${process.env.PATH}` } })
       ended = new Promise((resolve) => child.on('exit', resolve))
       return child
     }) as unknown as typeof spawn
     expect(reload(home, 501, start)).toBe(true)
     expect(await ended).toBe(0)
-    expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['bootout', 'bootstrap', 'bootstrap', 'bootstrap'])
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(calls)
   })
 
   it('the app reloading an old shim job repeats bootstrap, and never kickstarts the job that is ending', async () => {
@@ -415,6 +420,8 @@ describe('installing the login agent while launchd holds one for another program
 
   it("in a terminal of the agent's own service, leaves the reload to a process that outlives it", async () => {
     const saved = process.env.XPC_SERVICE_NAME
+    const savedHome = process.env.HOME
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     process.env.XPC_SERVICE_NAME = 'com.ryspa.mousse.mms'
     const { home } = bundle(INFO)
     const fake = join(home, 'launchctl')
@@ -427,7 +434,23 @@ describe('installing the login agent while launchd holds one for another program
       const { calls } = await install((app) => `${app}/Contents/MacOS/Mousse`, '/Users/alice/other')
       expect(calls).toEqual(['print'])
       await vi.waitFor(() => expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['bootout', 'bootstrap']))
+
+      // The command says that much, and does not ask launchd for a result it cannot have yet.
+      vi.mocked(runCommand).mockClear()
+      vi.mocked(runCommand).mockImplementation(async () => printed('/Applications/Mousse.app/Contents/MacOS/Mousse', '/Users/alice/other'))
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+      process.env.HOME = home
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+      await runCliMain(['service', 'install', '--home', join(home, '.mousse')])
+      const said = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+      stdout.mockRestore()
+      expect(said).toContain('has not finished yet')
+      expect(vi.mocked(runCommand)).toHaveBeenCalledTimes(1)
     } finally {
+      vi.mocked(runCommand).mockImplementation(async () => done)
+      Object.defineProperty(process, 'platform', platform)
+      if (savedHome === undefined) delete process.env.HOME
+      else process.env.HOME = savedHome
       process.env.PATH = path
       if (saved === undefined) delete process.env.XPC_SERVICE_NAME
       else process.env.XPC_SERVICE_NAME = saved

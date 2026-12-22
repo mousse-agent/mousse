@@ -140,13 +140,14 @@ export function buildLaunchctlPrintArgs(uid: number = os.userInfo().uid): string
 /**
  * Writes the login agent and loads it. `homeDir` is Mousse's data directory; the LaunchAgent plist belongs under the
  * user's own home. A job launchd still holds for another program (an app that was moved or deleted) or another data
- * directory is loaded again at once, not at the next login.
+ * directory is loaded again at once, not at the next login. `reloadStarted`: by a process of its own, which may still be
+ * running.
  */
 export async function installMacosStartup(
   cliPath: string,
   homeDir: string,
   userHome: string = os.homedir()
-): Promise<void> {
+): Promise<{ reloadStarted?: true }> {
   const plistPath = getLaunchAgentPath(userHome)
   const launchAgentsDir = path.posix.dirname(plistPath)
   await fs.mkdir(launchAgentsDir, { recursive: true })
@@ -159,19 +160,21 @@ export async function installMacosStartup(
   // The agent's own service never ends itself here: it already runs from this install.
   if (printed?.code === 0 && !launchdPrintRuns(printed.stdout, job) && launchdPrintPid(printed.stdout) !== process.pid) {
     // In a terminal of the agent's service, which the reload ends: a process of its own finishes it.
-    if (process.env.XPC_SERVICE_NAME === MACOS_LABEL ? reloadLaunchAgent(userHome) : (await reloadJob(runCommand, job)).ok) return
+    if (process.env.XPC_SERVICE_NAME === MACOS_LABEL) {
+      if (reloadLaunchAgent(userHome)) return { reloadStarted: true }
+    } else if ((await reloadJob(runCommand, job)).ok) return {}
   }
 
   const bootstrapArgs = buildLaunchctlBootstrapArgs(plistPath)
   const bootstrapResult = await runCommand('launchctl', bootstrapArgs)
   if (bootstrapResult.code === 0) {
-    return
+    return {}
   }
 
   const loadArgs = buildLaunchctlLoadArgs(plistPath)
   const loadResult = await runCommand('launchctl', loadArgs)
   if (loadResult.code === 0) {
-    return
+    return {}
   }
 
   const manualBootstrap = formatManualCommand('launchctl', bootstrapArgs)
@@ -479,7 +482,8 @@ export async function tieLaunchAgentToBundle(
  * Loads the login agent again from its plist, from a process of its own (its own session, so the agent's end does not
  * take it along): `bootout` ends the agent's running service, this one included, and `bootstrap` starts it from the
  * file as it is now, repeated while the old job is still ending (`RELOAD_RETRY_MS`): tried once, it fails and no
- * service runs until the app opens. Returns once that process started; false when it could not.
+ * service runs until the app opens. When it never works, `load -w` is tried, as `installMacosStartup` does. Returns once
+ * that process started; false when it could not.
  */
 export function reloadLaunchAgent(
   userHome: string = os.homedir(),
@@ -493,7 +497,7 @@ export function reloadLaunchAgent(
       [
         '-c',
         'launchctl bootout "$1" >/dev/null 2>&1; n=0; ' +
-          'until launchctl bootstrap "$2" "$3"; do n=$((n+1)); [ "$n" -ge "$4" ] && exit 1; sleep 0.1; done',
+          'until launchctl bootstrap "$2" "$3"; do n=$((n+1)); [ "$n" -ge "$4" ] && exec launchctl load -w "$3"; sleep 0.1; done',
         'sh',
         `${getGuiDomain(uid)}/${MACOS_LABEL}`,
         getGuiDomain(uid),
