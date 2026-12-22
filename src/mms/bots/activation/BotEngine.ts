@@ -3935,7 +3935,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // In a chat Group it is told only of the web, which is all it holds there (`webOnly` below).
     const inGroup = isGroupTurnKey(row.idempotencyKey)
     const held = this.effectiveManifest(row, definition.permissions, grant.manifest)
-    const effective = inGroup ? webOnlyManifest(held) : held
+    // Narrowed first: what the thread leaves out of the web must not come back as Mousse's tool of the same name.
+    const effective = inGroup ? webOnlyManifest(narrowManifest(held, definition.main.narrow)) : held
     const problem = manifestProblem(effective)
     if (problem) return this.block(row, 'bot_permissions_invalid', problem)
     // Work time has no limit: each turn gets the same window, and one that reaches it goes on in a fresh turn.
@@ -4451,7 +4452,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!permissions?.subagent) {
       try {
         const look = normalizeBotLook(words.look)
-        identity = botIdentityLine(look, this.facePictureOf(definition.id, look))
+        // Its picture is named by its path on this computer, which a Group has no use for.
+        identity = botIdentityLine(look, permissions?.inGroup ? undefined : this.facePictureOf(definition.id, look))
       } catch {
         identity = undefined
       }

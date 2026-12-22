@@ -7,7 +7,10 @@
  * - [SILENT], or failed: nothing to post, and the next mention is not held up
  * Who and where: an allowed person and one who is not, two channels, a history that cannot be read, no connection.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BotFacePictures } from '../../../src/mms/bots/facePicture'
+import { faceLookKey, normalizeBotLook } from '../../../src/shared/bots/personal/look'
+import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { GROUP_BOT_METHODS, type BotMention } from '../../../src/shared/groups'
 import { GroupBotBridge, memoryBridgeStore, type GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
@@ -160,6 +163,29 @@ describe('a Group mention', () => {
     const { prepared } = await start(f, own.id)
     expect(prepared.policy.tools!.allow).toContain('permission_ask')
     expect(prepared.instructions).toContain('shell:true files:true')
+  })
+
+  it("never gets back a web tool its owner took from the bot's main thread, nor names a file on this computer", async () => {
+    // The web held as a runtime's own tools only, and one of them left out of the main thread.
+    const current = f.host.definitions.revision(binding.mousseBotId, f.store.registry(binding.mousseBotId)!.revision!)!
+    const permissions = { ...current.permissions, tools: ['web_search', 'web_fetch'] as typeof current.permissions.tools, appTools: [] }
+    const main = { ...current.main, narrow: { tools: ['web_fetch'] as typeof current.permissions.tools } }
+    f.store.setPublished(binding.mousseBotId, f.host.definitions.publishRevision({ ...current, permissions, main }).revision!)
+    f.store.approve(binding.mousseBotId, botManifestDigest(permissions), permissions)
+    f.host.instructions = (bot) => `identity: ${bot.identity}`
+    const face = vi.spyOn(BotFacePictures.prototype, 'current').mockReturnValue({ path: '/home/someone/face.png', key: faceLookKey(normalizeBotLook(current.look)) })
+    try {
+      feed.push(mentionOf(1))
+      const poll = bridge.poll(binding)
+      const turn = await groupTurn()
+      expect(turn.prepared.policy.tools!.allow).toEqual(['web_fetch'])
+      expect(turn.prepared.instructions).toContain('identity: ')
+      expect(turn.prepared.instructions).not.toContain('someone')
+      await finish(f, turn.payload, 'completed', { text: 'Done.' })
+      await poll
+    } finally {
+      face.mockRestore()
+    }
   })
 
   it('takes in no other message while it runs, and joins no other turn', async () => {
