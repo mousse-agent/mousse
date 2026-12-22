@@ -1428,6 +1428,9 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
       // Rect-based so nested `relative` wrappers / transforms can't skew it.
       const measured = (id: string) => {
         const target = content.querySelector(`[data-prompt-id="${escapeId(id)}"]`);
+        // A turn skipped while a divider is dragged (`skipTurnsOutOfSight`) keeps its last offset: reading it here would
+        // lay it out. The drag's end resizes the content, which places every tick again.
+        if (target?.checkVisibility?.({ contentVisibilityAuto: true }) === false) return undefined;
         return target instanceof HTMLElement
           ? target.getBoundingClientRect().top - containerRect.top + container.scrollTop
           : undefined;
