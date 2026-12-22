@@ -270,7 +270,7 @@ describe('a question in a Group', () => {
     expect(turns()).toHaveLength(1)
     if (lost) await bridge.poll(binding)
     // Far below other messages it still counts.
-    for (let i = 0; i < 30; i++) post({ channelId: general, memberId: eve, text: `chat ${i}` })
+    for (let i = 0; i < 1300; i++) post({ channelId: general, memberId: eve, text: `chat ${i}` })
     answer(ben, 'Blue')
     await carryOn()
     expect(settled()).toEqual([{ question: 'Which colour?', words: 'Answered by Ben: Blue' }])

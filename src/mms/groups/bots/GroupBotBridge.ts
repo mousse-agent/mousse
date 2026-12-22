@@ -370,11 +370,11 @@ export class GroupBotBridge {
   /** Whether the question was in its channel before that place: words sent earlier may read like an answer to it. */
   private async askedBefore({ groupId, botId }: GroupBotBinding, question: OpenGroupQuestion, sequence: string): Promise<boolean> {
     if (question.at) return BigInt(question.at) < BigInt(sequence)
-    // It is not known where it was posted: the channel tells, back to what it was asked about.
-    for (let before = sequence, n = 0; n < CATCH_UP_PAGES && BigInt(before) > BigInt(question.since); n++) {
+    // It is not known where it was posted: the channel tells, however far back, up to what it was asked about.
+    for (let before = sequence; BigInt(before) > BigInt(question.since); ) {
       const { messages } = await this.groups.call('groups.history', { groupId, channelId: question.channelId, before })
       if (messages.some((m) => m.botId === botId && readGroupQuestion(m.text)?.question.question === question.question)) return true
-      if (!messages.length) return false
+      if (!messages.length || BigInt(messages[0]!.sequence) >= BigInt(before)) return false
       before = messages[0]!.sequence
     }
     return false
