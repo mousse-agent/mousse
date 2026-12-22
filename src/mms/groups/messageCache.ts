@@ -63,11 +63,14 @@ export class GroupMessageCache {
   setAccount(account: string | null | undefined): void {
     const next =
       account === undefined ? undefined : account === null ? LOCAL : createHash('sha256').update(account).digest('hex').slice(0, 32)
-    if (next === this.account && (this.certain || next === undefined)) return
-    if (next !== this.account) {
-      if (this.account !== LOCAL) this.access.clear()
-      this.onForgotten({})
+    if (next === this.account) {
+      // Still the same: what is kept stays, and from now on nobody else's files do.
+      this.certain = next !== undefined
+      if (next !== undefined) this.vault.claim(next)
+      return
     }
+    if (this.account !== LOCAL) this.access.clear()
+    this.onForgotten({})
     this.epoch++
     this.account = next
     this.certain = next !== undefined
@@ -232,12 +235,16 @@ export class GroupMessageCache {
       meta,
       days: access.info?.retentionDays ?? same?.days ?? 0,
       keptUntil: now + KEEP_DAYS * DAY_MS,
-      seen: seenSince(joined ? same : undefined, history.head, messages, now),
+      seen: seenSince(same, history.head, now),
       head: history.head,
       ...(history.floor ? { floor: history.floor } : {}),
       ...people(access.info ?? same, messages),
       messages
     }
+    // The server removed more. This answer reaches one window; another may still show those, also when they are not kept
+    // here any more.
+    if (same && BigInt(history.floor ?? '0') > BigInt(same.floor ?? '0'))
+      this.onForgotten({ groupId, channelId, before: String(BigInt(history.floor!) + 1n) })
     const entries = this.load()
     entries.delete(keyOf(groupId, channelId))
     for (const entry of [...entries.values()].slice(0, Math.max(0, entries.size + 1 - CACHED_CHANNELS))) {
@@ -323,15 +330,21 @@ function within(entry: CachedChannel, now: number): CachedChannel | undefined {
   return messages.length ? { ...entry, ...people(entry, messages), seen: entry.seen.slice(first), messages } : undefined
 }
 
-/** Marks messages after the ones kept before as read now, to the hour. Older pages are as old as what follows them. */
-function seenSince(before: CachedChannel | undefined, head: string, messages: GroupPage['messages'], now: number) {
+/** Kept low, so the marks never outgrow the messages. */
+const SEEN_MARKS = 256
+
+/**
+ * Marks messages after the ones kept before as read now, to the hour. Older pages are as old as what follows them. The
+ * marks of messages no longer kept stay until their time is over: a window may still show those.
+ */
+function seenSince(before: CachedChannel | undefined, head: string, now: number) {
   if (!before) return [{ from: '0', at: now }]
   const seen = [...before.seen]
   if (BigInt(head) > BigInt(before.head) && now - seen.at(-1)!.at >= HOUR_MS)
     seen.push({ from: String(BigInt(before.head) + 1n), at: now })
-  // Only the marks of messages still kept.
-  const start = BigInt(messages[0]?.sequence ?? head)
-  const marks = seen.filter((mark, i) => BigInt(mark.from) <= BigInt(head) && !(seen[i + 1] && BigInt(seen[i + 1].from) <= start))
+  const marks = seen.filter((mark) => BigInt(mark.from) <= BigInt(head))
+  // Without the second one, its messages count from the first one's time: they go sooner, never later.
+  while (marks.length > SEEN_MARKS) marks.splice(1, 1)
   // A server restored to before every message still marked: what it has is at least as old as those.
   return marks.length ? marks : [{ from: '0', at: seen[0].at }]
 }

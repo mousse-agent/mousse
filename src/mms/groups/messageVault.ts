@@ -68,6 +68,7 @@ export class MessageVault {
   /** Whether the text is on disk now, encrypted. Never while another account's files are here. */
   write(account: string, id: string, text: string): boolean {
     this.open()
+    if (this.key && !this.protectedNow()) this.destroy()
     if (!this.key && !this.create(account)) return false
     if (this.owner !== account) return false
     try {
@@ -127,6 +128,15 @@ export class MessageVault {
       // Destroyed below, like any other key that does not open.
     }
     if (this.names().length) this.destroy()
+  }
+
+  /** The OS vault can go while Mousse runs, such as a keyring that stops. */
+  private protectedNow(): boolean {
+    try {
+      return this.codec().osProtected?.() === true
+    } catch {
+      return false
+    }
   }
 
   private create(account: string): boolean {

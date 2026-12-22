@@ -742,6 +742,77 @@ describe('kept Group messages', () => {
     expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL })
   })
 
+  it('leave the disk with the next message when the OS vault goes while Mousse runs, and stay in memory', async () => {
+    const s = server(), state = { protected: true }
+    const app = await readAll(s, { codec: osVault('me', state) })
+    expect(present()).toHaveLength(3)
+    state.protected = false
+    written.length = 0
+    s.messages.get(`${G}/${GENERAL}`)!.push('m4')
+    await app.read(GENERAL, G, '3')
+    expect([existsSync(join(home, 'cache', 'key')), present(), written]).toEqual([false, [], []])
+    expect([app.texts(), app.texts(DESIGN)]).toEqual([['m1', 'm2', 'm3', 'm4'], ['d1', 'd2']])
+    // Back again: the next message is kept on disk with a new key.
+    state.protected = true
+    s.messages.get(`${G}/${GENERAL}`)!.push('m5')
+    await app.read(GENERAL, G, '4')
+    expect(filesOf(G, GENERAL)).toHaveLength(1)
+  })
+
+  it.each<[string, () => SecretCodec]>([['on disk', () => osVault()], ['in memory only', () => osVault('me', { protected: false })]])(
+    'stay, and stay watched, when Mousse ID first says that nobody is signed in: %s',
+    async (_name, codec) => {
+      const s = server()
+      s.retentionDays = 1
+      let now = Date.now()
+      const app = await readAll(s, { codec: codec(), now: () => now })
+      app.cache.setAccount(null)
+      expect([app.texts(), app.told]).toEqual([['m1', 'm2', 'm3'], []])
+      now += DAY
+      app.cache.sweep()
+      expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL })
+    }
+  )
+
+  it('tell every window at once which messages the server removed', async () => {
+    const s = server()
+    const app = await readAll(s)
+    s.floor = 2
+    await app.read(GENERAL, G, '3')
+    expect(app.told).toEqual([{ groupId: G, channelId: GENERAL, before: '3' }])
+    await app.read(GENERAL, G, '3')
+    expect(app.told).toHaveLength(1)
+  })
+
+  it('tell every window of a removal, also of messages a long gap replaced here', async () => {
+    const s = server()
+    const app = await readAll(s)
+    s.messages.set(`${G}/${GENERAL}`, s.texts(30))
+    await app.read()
+    expect(app.told).toEqual([])
+    s.floor = 3
+    await app.read(GENERAL, G, '30')
+    await app.read(GENERAL, G, '30')
+    expect(app.told).toEqual([{ groupId: G, channelId: GENERAL, before: '4' }])
+    expect(app.texts()).toEqual(s.texts(30).slice(18))
+  })
+
+  it('are still watched for a window that shows them after a long gap replaced them', async () => {
+    const s = server()
+    s.retentionDays = 1
+    let now = Date.now()
+    const app = await readAll(s, { now: () => now })
+    now += DAY / 2
+    s.messages.set(`${G}/${GENERAL}`, s.texts(30))
+    await app.read()
+    expect(app.texts()).toEqual(s.texts(30).slice(18))
+    now += DAY / 2
+    app.cache.sweep()
+    // Messages 1 to 3 are not kept any more, and their day is over on every screen.
+    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '19' })
+    expect(app.texts()).toEqual(s.texts(30).slice(18))
+  })
+
   it.each<[string, () => SecretCodec]>([
     ['no OS vault', () => osVault('me', { protected: false })],
     ['another OS account or computer', () => osVault('someone else')]
