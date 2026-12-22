@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
-import { GROUP_SEND_MENTIONS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
+import { joinGroupHistory, type GroupHistory } from '../../shared/groupHistory'
+import { GROUP_CACHED, GROUP_SEND_MENTIONS, GROUP_TRANSFER_METHODS, isGroupMessageText } from '../../shared/groups'
 import type {
+  GroupCachedInput,
+  GroupCachedReply,
+  GroupForgotten,
+  GroupInfo,
+  GroupPage,
   GroupCalls,
   GroupCapabilities,
   GroupCreationAdapter,
@@ -28,8 +34,16 @@ import { offersServers, serverCreation } from './serverGroupCreation'
 import { hostedCreation } from './hostedGroupCreation'
 import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
 
-type Calls = GroupCalls & HostedGroupCalls & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
+type Calls = GroupCalls & HostedGroupCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] } & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
 
+/** The messages shown for one channel, with the people and bots that wrote them. */
+export type ShownHistory = GroupHistory & Pick<GroupInfo, 'members' | 'bots'>
+/** Where a scrolled-up reader is: the first message in sight and its distance from the top. */
+export type ReadingPlace = { messageId: string; offset: number }
+/** Channels whose messages a window keeps, so switching back shows them at once. */
+const SHOWN_CHANNELS = 20
+/** Older pages read to close a gap before starting over at the latest messages. */
+const GAP_PAGES = 4
 // Each profile attachment owns its own store. Display names and revisions can change.
 const channelKey = (group: GroupSummary, channelId: string) =>
   JSON.stringify([group.groupId, channelId, group.myMemberId])
@@ -38,13 +52,16 @@ const state = useGroupsStore.getState
 const offline = () => Object.assign(new Error(), { code: 'offline' })
 
 function conversation(
-  call: <M extends GroupMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>,
+  call: <M extends GroupMethod | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
   includeMeta: () => boolean = () => false,
   online: () => boolean = () => true,
+  readsOlder: () => boolean = () => false,
   parked?: ParkedMessages
 ) {
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
+    // The messages of the channels shown lately, least recently first.
+    history: new Map<string, ShownHistory>(),
     // Live-arrived mention IDs per channel and message sequence, with the ID of the message they were verified
     // against (bounded to 240 per channel).
     liveMentions: new Map<string, Map<string, { messageId: string; mentions: readonly string[] }>>(),
@@ -53,12 +70,124 @@ function conversation(
     // `full`: the client already watches as many Groups as it can.
     live: 'off' as 'off' | 'on' | 'reconnecting' | 'full'
   }))
+  function show(id: string, history: GroupHistory, { members, bots }: Pick<GroupInfo, 'members' | 'bots'>) {
+    const next = new Map(store.getState().history)
+    next.delete(id)
+    next.set(id, { head: history.head, floor: history.floor, messages: history.messages, members, bots })
+    while (next.size > SHOWN_CHANNELS) next.delete(next.keys().next().value!)
+    store.setState({ history: next })
+  }
+  // The view whose messages were last read to the end: a gap in it is one the reader saw open.
+  let caughtUp: GroupView | undefined
+  // The reader's place in the channel last shown, kept while its view is read again.
+  let place: { target: object; at: ReadingPlace } | undefined
   function invalidate() {
     store.setState((s) => ({ revision: s.revision + 1 }))
   }
   function current(view: GroupView): boolean {
     const s = state()
     return s.view === view && s.online && s.chat?.store === store
+  }
+  const restoring = new Map<string, Promise<void>>()
+  // Losses of access or of the account so far: of all Groups, of a Group, or of a channel.
+  const losses = new Map<string, number>()
+  const scopeOf = (groupId = '', channelId = '') => JSON.stringify([groupId, channelId])
+  const lose = (groupId?: string, channelId?: string) => {
+    const at = scopeOf(groupId, channelId)
+    losses.set(at, (losses.get(at) ?? 0) + 1)
+  }
+  /** Changes when this channel is lost, so nothing asked for before that is shown. Losing another one changes nothing. */
+  const holds = (groupId: string, channelId: string) =>
+    [scopeOf(), scopeOf(groupId), scopeOf(groupId, channelId)].map((at) => losses.get(at) ?? 0).join()
+  /** Shows what this computer kept of a listed channel while its details and new messages are read. */
+  function restore(group: GroupSummary, channelId: string): Promise<void> {
+    const id = channelKey(group, channelId)
+    if (store.getState().history.has(id)) return Promise.resolve()
+    const running = restoring.get(id) ?? fetchKept(group, channelId, id).finally(() => restoring.delete(id))
+    restoring.set(id, running)
+    return running
+  }
+  function forgetHistory(id?: string) {
+    const history = new Map(id === undefined ? [] : store.getState().history)
+    if (id !== undefined) history.delete(id)
+    store.setState({ history })
+  }
+  async function fetchKept(group: GroupSummary, channelId: string, id: string) {
+    const input = { groupId: group.groupId, channelId, ...(includeMeta() ? { includeMeta: true as const } : {}) }
+    // An older service keeps nothing, and a failure here is not one of the Group: its own reads say what is wrong.
+    const before = holds(group.groupId, channelId)
+    const page = await call(GROUP_CACHED, input).then((reply) => reply?.page, () => null)
+    const s = state()
+    const listed = s.groups.find((g) => g.groupId === group.groupId)
+    if (
+      !page ||
+      before !== holds(group.groupId, channelId) ||
+      s.chat?.store !== store ||
+      s.target?.groupId !== group.groupId ||
+      s.target.channelId !== channelId ||
+      page.groupId !== group.groupId ||
+      page.channelId !== channelId ||
+      page.myMemberId !== listed?.myMemberId ||
+      channelKey(listed, channelId) !== id ||
+      !listed.channels.some((c) => c.channelId === channelId) ||
+      store.getState().history.has(id)
+    )
+      return
+    show(id, page, page)
+  }
+  function markRead(page: GroupPage) {
+    const { groupId, channelId } = page
+    if (
+      page.maxRead !== undefined ||
+      state().groups.some(
+        (g) =>
+          g.groupId === groupId && g.channels.some((c) => c.channelId === channelId && c.unread)
+      )
+    ) {
+      useGroupsStore.setState({
+        groups: state().groups.map((g) =>
+          g.groupId !== groupId
+            ? g
+            : {
+                ...g,
+                channels: g.channels.map((c) => {
+                  if (c.channelId !== channelId) return c
+                  const maxRead =
+                    page.maxRead !== undefined &&
+                    (c.maxRead === undefined || BigInt(page.maxRead) > BigInt(c.maxRead))
+                      ? page.maxRead
+                      : c.maxRead
+                  return { ...c, unread: 0, ...(maxRead !== undefined ? { maxRead } : {}) }
+                })
+              }
+        )
+      })
+    }
+  }
+  /**
+   * One request of a read that began at `since`. Once access or the account is lost that read shows nothing more and
+   * asks for nothing more, whether its last request was answered or failed.
+   */
+  async function ask<M extends 'groups.open' | 'groups.history'>(view: GroupView, method: M, input: Calls[M][0], since: string) {
+    const stopped = () => !current(view) || since !== holds(view.group.groupId, view.channel.channelId)
+    if (stopped()) throw offline()
+    const page = await call(method, input)
+    if (stopped()) throw offline()
+    return page
+  }
+  async function read(view: GroupView, since: string, after?: string) {
+    const groupId = view.group.groupId,
+      channelId = view.channel.channelId
+    const page = await ask(view, 'groups.open', {
+      groupId,
+      channelId,
+      ...(after === undefined ? {} : { after }),
+      ...(includeMeta() ? { includeMeta: true } : {})
+    }, since)
+    if (page.groupId !== groupId || page.channelId !== channelId) throw offline()
+    outbox.read(key(view), page.head)
+    markRead(page)
+    return page
   }
   const outbox = createGroupOutbox({
     online,
@@ -82,7 +211,14 @@ function conversation(
     store,
     outbox,
     key,
+    channelKey,
     invalidate,
+    place: () => (place && place.target === state().target ? place.at : undefined),
+    keepPlace(at: ReadingPlace | undefined) {
+      const target = state().target
+      place = at && target ? { target, at } : undefined
+    },
+    restore,
     edit(view: GroupView, text: string) {
       const id = key(view)
       if (
@@ -95,24 +231,30 @@ function conversation(
       else drafts.delete(id)
       store.setState({ drafts })
     },
-    forgetDrafts(group?: GroupSummary, channelId?: string) {
+    /** Access or posting rights were lost. Without posting rights alone (`keepHistory`) the messages stay readable. */
+    forgetDrafts(group?: GroupSummary, channelId?: string, keepHistory = false) {
+      if (!keepHistory) lose(group?.groupId, channelId)
       const drafts = new Map(store.getState().drafts)
+      const history = new Map(store.getState().history)
       const liveMentions = new Map(store.getState().liveMentions)
       if (!group) {
         drafts.clear()
+        history.clear()
         liveMentions.clear()
       } else if (channelId) {
         const k = channelKey(group, channelId)
         drafts.delete(k)
+        if (!keepHistory) history.delete(k)
         liveMentions.delete(k)
       } else {
         for (const channel of group.channels) {
           const k = channelKey(group, channel.channelId)
           drafts.delete(k)
+          history.delete(k)
           liveMentions.delete(k)
         }
       }
-      store.setState({ drafts, liveMentions })
+      store.setState({ drafts, history, liveMentions })
     },
     recordMentions(
       group: GroupSummary,
@@ -130,58 +272,109 @@ function conversation(
       liveMentions.set(id, entries)
       store.setState({ liveMentions })
     },
+    /** The server says these messages cannot be read: they are not shown beside that error. */
+    forgetHistory: (view: GroupView) => forgetHistory(key(view)),
+    /** Another account signed in, or out: nothing read before is shown again. */
+    forgetAllHistory() {
+      lose()
+      forgetHistory()
+    },
+    /** MMS deleted what it kept, for whichever window lost access or because its time was over. */
+    forgotten({ groupId, channelId, before }: GroupForgotten) {
+      const about = (id: string) => {
+        const [group, channel] = JSON.parse(id) as string[]
+        return (groupId ?? group) === group && (channelId ?? channel) === channel
+      }
+      lose(groupId, channelId)
+      store.setState((s) => ({
+        history: new Map(
+          [...s.history].flatMap(([id, shown]) => {
+            if (!about(id)) return [[id, shown] as const]
+            const messages = before ? shown.messages.filter((m) => BigInt(m.sequence) >= BigInt(before)) : []
+            return messages.length ? [[id, { ...shown, messages }] as const] : []
+          })
+        )
+      }))
+      // The open channel asks the server what it may still show. While its own leave is being settled it stays as it is.
+      const view = state().view
+      if (view && about(key(view)) && state().departure?.view.group.groupId !== view.group.groupId)
+        invalidate()
+    },
+    /** Access to the Group was lost while its own leave is still being settled. */
+    forgetGroupHistory(groupId: string) {
+      lose(groupId)
+      store.setState((s) => ({ history: new Map([...s.history].filter(([id]) => JSON.parse(id)[0] !== groupId)) }))
+    },
     reconcile(groups: GroupSummary[]) {
       const allowed = new Set(
         groups.flatMap((g) => g.channels.map((c) => channelKey(g, c.channelId)))
       )
       outbox.listed(allowed)
-      const { drafts, liveMentions } = store.getState()
-      if (!drafts.size && !liveMentions.size) return
+      const { drafts, history, liveMentions } = store.getState()
+      if (!drafts.size && !history.size && !liveMentions.size) return
       store.setState({
         drafts: new Map([...drafts].filter(([id]) => allowed.has(id))),
+        history: new Map([...history].filter(([id]) => allowed.has(id))),
         liveMentions: new Map([...liveMentions].filter(([id]) => allowed.has(id)))
       })
     },
-    async open(view: GroupView, after?: string) {
-      if (!current(view)) throw offline()
-      const groupId = view.group.groupId,
-        channelId = view.channel.channelId
-      const page = await call('groups.open', {
-        groupId,
-        channelId,
-        ...(after === undefined ? {} : { after }),
-        ...(includeMeta() ? { includeMeta: true } : {})
-      })
-      if (!current(view) || page.groupId !== groupId || page.channelId !== channelId)
-        throw offline()
-      outbox.read(key(view), page.head)
-      if (
-        page.maxRead !== undefined ||
-        state().groups.some(
-          (g) =>
-            g.groupId === groupId && g.channels.some((c) => c.channelId === channelId && c.unread)
-        )
-      ) {
-        useGroupsStore.setState({
-          groups: state().groups.map((g) =>
-            g.groupId !== groupId
-              ? g
-              : {
-                  ...g,
-                  channels: g.channels.map((c) => {
-                    if (c.channelId !== channelId) return c
-                    const maxRead =
-                      page.maxRead !== undefined &&
-                      (c.maxRead === undefined || BigInt(page.maxRead) > BigInt(c.maxRead))
-                        ? page.maxRead
-                        : c.maxRead
-                    return { ...c, unread: 0, ...(maxRead !== undefined ? { maxRead } : {}) }
-                  })
-                }
-          )
-        })
+    /**
+     * Reads what is new since the messages shown, and joins it to them. `latest` starts over at the latest messages.
+     * Fails with `limit` when messages the reader had open cannot be joined to the new ones: they stay as they are.
+     */
+    async open(view: GroupView, latest = false) {
+      const id = key(view)
+      const since = holds(view.group.groupId, view.channel.channelId)
+      if (!latest && !store.getState().history.has(id)) await restore(view.group, view.channel.channelId)
+      const known = latest ? undefined : store.getState().history.get(id)
+      // The first read of a view asks for the last kept message once more: one that is not the same means the server
+      // was restored from a backup and went on differently.
+      const last = caughtUp === view ? undefined : known?.messages.at(-1)
+      // Another read may have shown more meanwhile, or this one did: whichever reaches further is the newer one.
+      const extend = (history: GroupHistory) => {
+        const shown = store.getState().history.get(id)
+        const further = !!shown && BigInt(shown.head) > BigInt(history.head)
+        const joined = shown && (further ? joinGroupHistory(history, shown) : joinGroupHistory(shown, history))
+        show(id, joined ?? history, view.group)
       }
-      return page
+      let page: GroupPage
+      try {
+        page = await read(view, since, last ? String(BigInt(last.sequence) - 1n) : known?.head)
+        if (last && BigInt(last.sequence) > BigInt(page.floor ?? '0') && page.messages[0]?.messageId !== last.messageId)
+          throw Object.assign(new Error(), { code: 'invalid_request' })
+        if (latest) show(id, page, view.group)
+        else extend(page)
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code
+        // `limit`: more is new than one page holds. `invalid_request`: the server is behind what is shown (restored
+        // from a backup) or differs from it, so what is shown is not its history any more.
+        if (!known || (code !== 'limit' && code !== 'invalid_request')) throw error
+        const open = code === 'limit' && caughtUp === view
+        if (open && !readsOlder()) throw error
+        page = await read(view, since)
+        let recent: GroupHistory = page
+        // Messages being read stay in place until the gap is closed. A channel just opened shows the latest at once.
+        if (!open) show(id, joinGroupHistory(known, page) ?? page, view.group)
+        const joined = () => !!joinGroupHistory(known, recent)
+        for (let n = 0; code === 'limit' && n < GAP_PAGES && readsOlder() && !joined() && recent.messages.length; n++) {
+          const older = await ask(view, 'groups.history', {
+            groupId: page.groupId,
+            channelId: page.channelId,
+            before: recent.messages[0].sequence,
+            ...(includeMeta() ? { includeMeta: true } : {})
+          }, since).catch((failed: { code?: string } | null) => {
+            if (failed?.code === 'access_denied' || failed?.code === 'offline') throw failed
+          })
+          const longer = older?.messages.length ? joinGroupHistory(older, recent) : null
+          if (!longer) break
+          recent = longer
+          if (!open) extend(recent)
+        }
+        const whole = joinGroupHistory(known, recent)
+        if (whole) extend(whole)
+        else if (open) throw error
+      }
+      caughtUp = view
     },
     /** Shows the message in the channel at once and empties the draft; the outbox delivers it in the background. */
     send(view: GroupView, text: string, mentions: readonly string[] = []) {
@@ -305,7 +498,8 @@ export function profileGroups(profile: string) {
   }
   let botLook = false
   let messageMeta = false
-  const chat = conversation(call, () => messageMeta, () => current() && ready, parked.get(profile))
+  let olderPages = false
+  const chat = conversation(call, () => messageMeta, () => current() && ready, () => olderPages, parked.get(profile))
   parked.delete(profile)
   // Closing would lose a message on its way: say so once, then let the person close anyway.
   let warnedAt = 0
@@ -491,8 +685,8 @@ export function profileGroups(profile: string) {
       covered = null
       chat.store.setState({ live: 'off' })
       // A leave or delete of this Group is unconfirmed: losing access is expected, and its own receipt read,
-      // not this event, settles it. Keep the view and the Check again state.
-      if (state().departure?.view.group.groupId === event.groupId) return
+      // not this event, settles it. Keep the view and the Check again state, without the messages.
+      if (state().departure?.view.group.groupId === event.groupId) return chat.forgetGroupHistory(event.groupId)
       // Removed from the Group: close it the way a denied read does.
       const group = state().groups.find((g) => g.groupId === event.groupId)
       if (group) chat.forgetDrafts(group)
@@ -532,6 +726,7 @@ export function profileGroups(profile: string) {
     port.botOps = ['groups.bots.register', 'groups.bots.remove', 'groups.commands.status'].every(has)
     botLook = has('groups.bots.look')
     messageMeta = has('groups.messages.meta')
+    olderPages = has('groups.history')
     port.botLook = botLook && has('groups.commands.status')
     if (port.botLook) port['groups.bots.look'] = (input) => call('groups.bots.look', input)
     else delete port['groups.bots.look']
@@ -636,6 +831,7 @@ export function profileGroups(profile: string) {
             creation: port.creation ? { port: port.creation, scope: port.creation.recoveryScope } : null
           })
         } else {
+          chat.forgetAllHistory()
           // Nothing written under the last account goes out before the Groups of this one are listed.
           chat.outbox.interrupt()
           // MMS clears an account that left. Here the helper may only be restarting.
@@ -653,6 +849,8 @@ export function profileGroups(profile: string) {
     first = undefined
     probing = false
     ready = up
+    // What was deleted while the service was away was not told: show what it still keeps.
+    chat.forgetAllHistory()
     // The service or its client restarted: watch again once the Group shows.
     if (watching) unwatch()
     chat.outbox.interrupt()
@@ -680,6 +878,9 @@ export function profileGroups(profile: string) {
     app?.onServiceConnectionChanged?.((s) => connection(s === 'ready')),
     app?.onWindowReconnected?.(() => connection(true)),
     chats?.onGroupWatch?.(changed),
+    chats?.onGroupsForgotten?.((what) => {
+      if (current() && what.profileId === profile) chat.forgotten(what)
+    }),
     useGroupsStore.subscribe(follow),
     chats?.onGroupsChanged?.((change) => {
       if (!current() || change.profileId !== profile || !notify) return

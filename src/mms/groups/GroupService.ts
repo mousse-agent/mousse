@@ -1,6 +1,8 @@
 import {
   GROUP_SEND_MENTIONS,
   GROUP_WATCH,
+  type GroupCachedInput,
+  type GroupCachedReply,
   type GroupCalls,
   type GroupSummary,
   type GroupCapability,
@@ -11,7 +13,8 @@ import {
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
-import { chatMethods, methods, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
+import type { GroupMessageCache } from './messageCache'
+import { chatMethods, methods, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
 
@@ -605,6 +608,7 @@ export class GroupService {
     const slots = this.slots
     slots.active++
     const cancel = () => session.stop()
+    const since = this.messages?.epoch ?? 0
 
     signal?.addEventListener('abort', cancel)
     const allowEnrolledHandle =
@@ -627,10 +631,15 @@ export class GroupService {
           else this.discoveredIds.delete(group.groupId)
         }
       }
+      this.remember((messages) => messages.answered(method, input as GroupCalls[M][0], result, since))
       // Opening history advances the local read position.
       if (method === 'groups.send' || method === 'groups.open')
         this.changed(method === 'groups.send' ? 'send' : 'open')
       return result
+    } catch (error) {
+      if (error instanceof DomainRpcError && error.code === 'access_denied')
+        this.remember((messages) => messages.refused(method, input))
+      throw error
     } finally {
       signal?.removeEventListener('abort', cancel)
       slots.active--
@@ -776,6 +785,7 @@ export class GroupService {
     const { event, watchId } = parsed
     const watch = this.watches.get(event.groupId)
     if (!watch || watch.session !== session) return true
+    if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
     // Another watch of this Group (an old one ending): not this one's.
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
     if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
@@ -977,6 +987,32 @@ export class GroupService {
         throw failure(error.code)
       }
     }
+  }
+
+  private messages?: GroupMessageCache
+  /** Where the messages windows read are kept for the next open. Without it nothing is kept. */
+  setMessageCache(cache: GroupMessageCache) {
+    this.messages = cache
+  }
+
+  /** A fault in what is kept never fails the Group's own request: all of it is deleted, and nothing more is kept until Mousse restarts. */
+  private remember(tell: (messages: GroupMessageCache) => void) {
+    if (!this.messages) return
+    try {
+      tell(this.messages)
+    } catch (error) {
+      const faulty = this.messages
+      this.messages = undefined
+      console.warn('[groups] stopped keeping messages', { code: (error as { code?: string }).code ?? (error as Error).name })
+      faulty.wipe()
+    }
+  }
+
+  /** The kept messages of a channel, at once: the client is not asked, and nothing is marked read. */
+  cached(input: GroupCachedInput): GroupCachedReply {
+    if (this.disposed) throw failure()
+    if (!validCachedInput(input)) throw failure('invalid_params')
+    return { page: this.messages?.read(input.groupId, input.channelId, !!input.includeMeta) ?? null }
   }
 
   /** Every operation the client listed, for MMS's own hosted Group work. Empty when it cannot start. */

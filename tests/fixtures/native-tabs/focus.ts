@@ -3,14 +3,16 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { app, BrowserWindow } from 'electron'
 import { NativeTabs } from '../../../src/main/browser/NativeTabs'
+import { BROWSER_HOST_MAX_PAGE_TEXT_CHARS } from '../../../src/shared/browserHostTransport'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
 /**
  * Where the keyboard is in a hidden tab (`NativeTabs.focus`): the field's kind only, a generation that rises with each
- * focus change and each new document, and text typed for one generation refused whole once focus moved on.
+ * focus change and each new document, and text typed for one generation refused whole once focus moved on. What a page
+ * read shows of a password: one a person or agent typed, never a saved one Mousse typed.
  */
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendSwitch('ozone-platform', 'x11')
+if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 /**
@@ -108,10 +110,39 @@ app.whenReady().then(async () => {
   const pageOrigin = new URL(url).origin
   const signIn = (text: string, origin: string) => tabs.input(id, tabs.documentVersion(id), { kind: 'text', text }, undefined, undefined, origin)
   const refused = (error: { code?: string }) => error.code === 'sign_in_refused'
+  const read = async () => (await tabs.readText(id))!.text
+  assert.match(await read(), /\[abc\]/)
   await tab.executeJavaScript(`document.getElementById('pass').value = ''`)
   await focusOn('pass')
   await signIn('pw-1', pageOrigin)
   assert.deepEqual(await values(), ['', 'pw-1'])
+  // No read of this page shows it, nor any part of it the page put elsewhere: what is typed here reads as hidden.
+  await tab.executeJavaScript(`document.getElementById('name').value = 'pw-'; document.getElementById('rich').textContent = 'w-1'`)
+  assert.match(await read(), /epsilon\n\[hidden\] \[hidden\] \[ \] \[hidden\]$/)
+  // Nor does another tab of the site that kept it, where the cut would leave part of it either. Other fields read there.
+  const twin = tabs.open({ profileId: 'one', threadId: 'bot-home', session: { kind: 'bot', botId: 'helper' } })
+  const twinLoaded = once(tabs.contents(twin), 'did-finish-load')
+  tabs.navigate(twin, url)
+  await twinLoaded
+  await tabs.contents(twin).executeJavaScript(`document.getElementById('pass').value = 'pw-'; document.getElementById('notes').value = 'pw-1'
+    document.getElementById('name').value = 'Gate 6'; document.getElementById('rich').innerHTML = 'so p<b>w-1</b>'
+    document.body.append(Object.assign(document.createElementNS('urn:x', 'SELECT'), { textContent: 'no real list' }))`)
+  assert.match((await tabs.readText(twin))!.text, /\[Gate 6\] \[hidden\] \[••••\] \[ \]\nso ••••\nno real list$/)
+  await tabs.contents(twin).executeJavaScript(`document.body.textContent = 'x'.repeat(${BROWSER_HOST_MAX_PAGE_TEXT_CHARS - 3}) + 'pw-1'`)
+  assert.deepEqual(await tabs.readText(twin), { text: 'x'.repeat(BROWSER_HOST_MAX_PAGE_TEXT_CHARS - 3) + '•••', truncated: true })
+  // On another site the same words are nothing secret.
+  const elsewhere = once(tabs.contents(twin), 'did-finish-load')
+  tabs.navigate(twin, url.replace('127.0.0.1', 'localhost'))
+  await elsewhere
+  await tabs.contents(twin).executeJavaScript(`document.getElementById('pass').value = 'my pw-1'`)
+  assert.match((await tabs.readText(twin))!.text, /epsilon\n\[my pw-1\] \[ \]/)
+  tabs.close(twin)
+  await tab.executeJavaScript(`document.getElementById('name').value = ''; document.getElementById('rich').textContent = ''`)
+  await tabs.input(id, tabs.documentVersion(id), { kind: 'key', key: 'Backspace' })
+  for (let tries = 0; tries < 50 && (await values())[1] !== 'pw-'; tries++) await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(await values(), ['', 'pw-'])
+  assert.doesNotMatch(await read(), /pw-/)
+  await tab.executeJavaScript(`document.getElementById('pass').value = 'pw-1'`)
   await focusOn('name')
   await assert.rejects(signIn('pw-2', pageOrigin), refused)
   await focusOn('pass')
@@ -293,6 +324,59 @@ app.whenReady().then(async () => {
   tabs.input = input
   assert.equal(letGoSent.length, 1, 'nothing more once nothing is pressed')
 
+  // A read made while a saved password is being typed shows no part of it, on a page no password was typed in before:
+  // where the field takes only some of it and the page copies that, and where the keyboard left a frame of another site for the page.
+  let during = ''
+  await load()
+  await tab.executeJavaScript(`document.getElementById('pass').maxLength = 2
+    document.getElementById('pass').oninput = (event) => { document.getElementById('name').value = event.target.value }; 0`)
+  await focusOn('pass')
+  typeOnce(async () => {}, async () => {
+    assert.deepEqual(await values(), ['zq', 'zq'])
+    during = await read()
+  })
+  await assert.rejects(signIn('zq-9', pageOrigin), refused)
+  assert.match(during, /epsilon\n\[hidden\] \[hidden\] \[ \]/)
+  during = ''
+  await load()
+  await tab.executeJavaScript(`document.getElementById('name').maxLength = 2
+    document.getElementById('name').oninput = () => { document.getElementById('words').textContent = 'the page shows zq-8' }; 0`)
+  await focusInOther('other-pass')
+  tab.debugger.sendCommand = async (method: string, params?: object) => {
+    tab.debugger.sendCommand = sendCommand
+    await focusOn('name')
+    const done = await sendCommand(method, params)
+    for (let tries = 0; tries < 50 && (await values())[0] !== 'zq'; tries++) await new Promise((resolve) => setTimeout(resolve, 10))
+    during = await read()
+    return done
+  }
+  await assert.rejects(signIn('zq-8', otherOrigin), refused)
+  assert.match(during, /^the page shows ••••\n\[hidden\] \[ \]/)
+
+  // Nor does a read of another tab that began before the typing, when the site puts the password there meanwhile.
+  await load()
+  await focusOn('pass')
+  const watching = tabs.open({ profileId: 'one', threadId: 'bot-home', session: { kind: 'bot', botId: 'helper' } })
+  const watched = tabs.contents(watching)
+  const watchedLoaded = once(watched, 'did-finish-load')
+  tabs.navigate(watching, url)
+  await watchedLoaded
+  const runScript = watched.executeJavaScriptInIsolatedWorld.bind(watched)
+  watched.executeJavaScriptInIsolatedWorld = async (...args) => {
+    watched.executeJavaScriptInIsolatedWorld = runScript
+    await signIn('later  5', pageOrigin)
+    await watched.executeJavaScript(`document.getElementById('notes').value = 'later  5'; document.getElementById('rich').textContent = 'so later  5'`)
+    return runScript(...args)
+  }
+  // Page text is read with its spaces collapsed, what a field holds as typed: both are dotted out.
+  assert.match((await tabs.readText(watching))!.text, /epsilon\n\[•{8}\] \[ \]\nso •{7}$/)
+  // The start of one at the end stays when the page ends there, and is dotted out where the read stopped at its node limit.
+  await watched.executeJavaScript(`document.body.replaceChildren('see you later')`)
+  assert.deepEqual(await tabs.readText(watching), { text: 'see you later', truncated: false })
+  await watched.executeJavaScript(`document.body.replaceChildren(...Array.from({ length: 3998 }, () => document.createComment('')), 'see you later', '  5')`)
+  assert.deepEqual(await tabs.readText(watching), { text: 'see you •••••', truncated: true })
+  tabs.close(watching)
+
   // Enter in a frame of another site sends its form to the top page: it landed, so it is no failure.
   const sent = once(tab, 'did-finish-load')
   await focusInOther('other-search')
@@ -307,6 +391,9 @@ app.whenReady().then(async () => {
   const after = (await tabs.focus(id))!
   assert.equal(after.kind, 'text')
   assert.ok(after.generation > before.generation)
+  // It reads what is typed again too.
+  await tabs.input(id, tabs.documentVersion(id), { kind: 'text', text: 'Gate 6' }, undefined, after.generation)
+  assert.match(await read(), /\[Gate 6\]/)
 
   tabs.close(id)
   site.close()

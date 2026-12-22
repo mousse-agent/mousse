@@ -56,6 +56,22 @@ export type GroupPage = Channel & {
     mentions?: string[]
   }[]
 }
+/** Reads the messages of a channel this computer kept from earlier reads (MMS only; the Group's client is not asked). */
+export const GROUP_CACHED = 'groups.cached'
+export type GroupCachedInput = Channel & { includeMeta?: true }
+/** The kept messages, and the people and bots that wrote them. */
+export type GroupCachedPage = Pick<GroupPage, 'groupId' | 'channelId' | 'head' | 'floor' | 'messages'> & {
+  myMemberId: string
+  members: GroupInfo['members']
+  bots: GroupInfo['bots']
+}
+/** `null` when nothing is kept, or this run of Mousse has not yet read that the Group and channel are still open to it. */
+export type GroupCachedReply = { page: GroupCachedPage | null }
+/**
+ * Kept messages MMS deleted, so every window drops them too: of one channel, of a Group (no `channelId`) or all (no
+ * `groupId`). `before`: only the messages before this sequence, which are past the Group's retention.
+ */
+export type GroupForgotten = { groupId?: string; channelId?: string; before?: string }
 const maxGroupMessageBytes = 16 * 1024
 const groupTextEncoder = new TextEncoder()
 export const groupMessageTooLong = (text: string) =>

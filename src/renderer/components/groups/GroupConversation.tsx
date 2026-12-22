@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
-import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage } from '../../../shared/groups'
+import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSummary } from '../../../shared/groups'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
-import type { ProfileChat } from '../../stores/profileGroups'
+import type { ProfileChat, ShownHistory } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, clampBotTools, ReplyButton, SendingIcon, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
@@ -53,7 +53,7 @@ function MentionChips({
   botLooks
 }: {
   mentions: readonly string[]
-  group: GroupInfo
+  group: Pick<GroupInfo, 'members' | 'bots'>
   botLooks?: ReadonlyMap<string, BotLook>
 }) {
   if (!mentions.length) return null
@@ -128,7 +128,7 @@ function GroupMessageRow({
 }: {
   groupId: string
   channelId: string
-  group: GroupInfo
+  group: Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
   message: GroupDisplayMessage
   mentions?: readonly string[]
   botLooks?: ReadonlyMap<string, BotLook>
@@ -453,29 +453,231 @@ function GroupChatComposer({
   )
 }
 
+const NONE: readonly Outgoing[] = []
 /** While a channel has no live updates, it is read again this often. */
 const POLL_MS = 10_000
 const READ_RETRY_MS = [1000, 2000, 4000, 8000, 15_000, 30_000]
 /** A reader this close to the end is reading the latest messages: new ones scroll into view. */
 const AT_END_PX = 24
 
+type TranscriptChannel = { groupId: string; channelId: string; name: string; myMemberId: string }
+
 /**
- * The channel's messages, kept up to date without being asked: one read at a time, again after a change, after a
- * failure (waiting longer each time), and every few seconds while live updates do not cover the channel.
+ * A channel's messages. It follows the latest message only while the reader is at the end (or just sent one here);
+ * otherwise the message they are reading stays where it is, also when older ones are added or removed above it.
  */
-function useChannelMessages(chat: ProfileChat, view: GroupView) {
-  const [messages, setMessages] = useState<GroupDisplayMessage[]>([])
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [errorMessage, setErrorMessage] = useState('Could not load messages.')
+function GroupTranscript({
+  chat,
+  chatKey,
+  channel,
+  history,
+  botLooks,
+  mentionsOf,
+  busy,
+  empty,
+  onReply
+}: {
+  chat: ProfileChat
+  chatKey: string
+  channel: TranscriptChannel
+  history: ShownHistory | undefined
+  botLooks?: ReadonlyMap<string, BotLook>
+  mentionsOf?: (message: GroupDisplayMessage) => readonly string[] | undefined
+  busy?: boolean
+  empty?: boolean
+  onReply?: (sender: string, text: string) => void
+}) {
+  const log = useRef<HTMLDivElement>(null)
+  const place = useRef(chat.place())
+  useReclampOpenTools(log)
+  const messages = history?.messages
+  const outgoing = useStore(chat.outbox.store, (s) => s.channels.get(chatKey) ?? NONE)
+  const written = useStore(chat.outbox.store, (s) => s.written)
+  const visible = useMemo(
+    () =>
+      groupTimeline<GroupDisplayMessage>(messages ?? [], outgoing, written, channel.myMemberId).filter(
+        (r) => !isTransferControlMessage(r.message.text)
+      ),
+    [messages, outgoing, written, channel.myMemberId]
+  )
+  const newest = visible.at(-1)
+  const sending = newest?.outgoing?.state === 'queued' ? newest.key : undefined
+  const followed = useRef(sending)
+  const head = history?.head
+  // Once the server's copies are on screen the ones written here are done.
+  useEffect(() => {
+    if (head !== undefined) chat.outbox.settle(chatKey, head)
+  }, [chat, chatKey, head, outgoing])
+  useLayoutEffect(() => {
+    const view = log.current
+    if (!view) return
+    // A message sent from this window is followed to the end once. One's own from another device is like any other.
+    if (sending && sending !== followed.current) chat.keepPlace((place.current = undefined))
+    followed.current = sending
+    const reading = place.current
+    if (!reading) view.scrollTop = view.scrollHeight
+    else {
+      const row = view.querySelector<HTMLElement>(`[data-row="${CSS.escape(reading.messageId)}"]`)
+      if (row) view.scrollTop += row.getBoundingClientRect().top - view.getBoundingClientRect().top - reading.offset
+    }
+  }, [visible, sending, chat])
+  const onScroll = () => {
+    const view = log.current!
+    const top = view.getBoundingClientRect().top
+    const row =
+      view.scrollHeight - view.scrollTop - view.clientHeight <= AT_END_PX
+        ? undefined
+        : [...view.querySelectorAll<HTMLElement>('[data-row]')].find((r) => r.getBoundingClientRect().bottom > top)
+    place.current = row && { messageId: row.dataset.row!, offset: row.getBoundingClientRect().top - top }
+    chat.keepPlace(place.current)
+  }
   // Retention removed messages before the first one shown here.
-  const [removed, setRemoved] = useState(false)
-  const head = useRef<string | undefined>(undefined)
+  const removed = history?.floor !== undefined && history.floor !== '0'
+  return (
+    <div
+      ref={log}
+      className="chat-transcript group-transcript"
+      role="log"
+      aria-label={'#' + channel.name + ' messages'}
+      aria-busy={busy || undefined}
+      onScroll={onScroll}
+    >
+      {removed && <p className="chat-start-hint">Older messages were removed.</p>}
+      {empty && !visible.length && !removed && <p className="chat-start-hint">No messages yet.</p>}
+      {visible.map(({ key: rowKey, message, mentions: carried, outgoing: unconfirmed }, index) => {
+          const senderKey = groupSenderKey(message)
+          const starts = index === 0 || groupSenderKey(visible[index - 1]!.message) !== senderKey
+          const ends = index === visible.length - 1 || groupSenderKey(visible[index + 1]!.message) !== senderKey
+          return (
+            <GroupMessageRow
+              key={rowKey}
+              rowKey={rowKey}
+              outgoing={unconfirmed}
+              chat={chat}
+              chatKey={chatKey}
+              groupId={channel.groupId}
+              channelId={channel.channelId}
+              group={{ myMemberId: channel.myMemberId, members: history?.members ?? [], bots: history?.bots ?? [] }}
+              message={message}
+              mentions={carried ?? mentionsOf?.(message)}
+              botLooks={botLooks}
+              starts={starts}
+              ends={ends}
+              canReply={!!onReply}
+              onReply={onReply ?? ignoreReply}
+            />
+          )
+        })}
+    </div>
+  )
+}
+const ignoreReply = () => {}
+
+/** Why the open channel could not be read again, above the messages it keeps showing. */
+export function ChannelErrorBar({
+  error,
+  retrying,
+  onRetry
+}: {
+  error: { message: string; retryable: boolean; retryAfterMs?: number }
+  retrying: boolean
+  onRetry: () => void
+}) {
+  return (
+    <div className="group-history-actions" role={retrying ? 'status' : 'alert'}>
+      <span>{error.message}</span>
+      {retrying && (
+        <span>
+          {error.retryAfterMs ? `Retrying in ${Math.max(1, Math.ceil(error.retryAfterMs / 1000))}s…` : 'Retrying…'}
+        </span>
+      )}
+      {error.retryable && (
+        <button className="settings-btn" onClick={onRetry}>
+          Retry
+        </button>
+      )}
+    </div>
+  )
+}
+
+const noField = () => null
+/**
+ * The messages this computer kept of a listed channel, shown while its details are read. Nothing can be sent or
+ * changed until the server answered; `fallback` shows when nothing is kept.
+ */
+export function GroupChannelPreview({
+  chat,
+  group,
+  channel,
+  notice,
+  fallback
+}: {
+  chat: ProfileChat
+  group: GroupSummary
+  channel: GroupSummary['channels'][number]
+  notice?: ReactNode
+  fallback: ReactNode
+}) {
+  const id = chat.channelKey(group, channel.channelId)
+  const history = useStore(chat.store, (s) => s.history.get(id))
+  const draft = useStore(chat.store, (s) => s.drafts.get(id)) ?? ''
+  useEffect(() => {
+    void chat.restore(group, channel.channelId)
+    // Each open of a channel asks once; a refreshed list row is the same channel.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat, id])
+  if (!history) return fallback
+  return (
+    <>
+      {notice}
+      <GroupTranscript
+        chat={chat}
+        chatKey={id}
+        channel={{ groupId: group.groupId, channelId: channel.channelId, name: channel.name, myMemberId: group.myMemberId }}
+        history={history}
+        busy
+      />
+      <div className="chat-input-area group-input-area">
+        <BotComposer
+          field={noField}
+          input={draft}
+          onInputChange={ignoreReply}
+          placeholder={'Message #' + channel.name}
+          disabled
+          allowAttachments={false}
+          onSend={ignoreReply}
+        />
+      </div>
+    </>
+  )
+}
+
+export function GroupConversation({
+  chat,
+  view,
+  botLooks
+}: {
+  chat: ProfileChat
+  view: GroupView
+  botLooks?: ReadonlyMap<string, BotLook>
+}) {
+  const { channel, group } = view
+  const id = chat.key(view)
+  const canPost = !channel.adminsOnly || group.role !== 'member'
+  const live = useStore(chat.store, (s) => s.live)
+  const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(id))
+  const history = useStore(chat.store, (s) => s.history.get(id))
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(history ? 'ready' : 'loading')
+  const [errorMessage, setErrorMessage] = useState('Could not load messages.')
+  const composerArea = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let live = true
     let reading = false
     let again = false
     let failures = 0
+    // More is new than can be joined to what is shown: the next read starts over at the latest messages.
+    let latest = false
     let timer: ReturnType<typeof setTimeout> | undefined
     // Read as soon as the window shows again.
     let due = false
@@ -493,26 +695,13 @@ function useChannelMessages(chat: ProfileChat, view: GroupView) {
       }
       clearTimeout(timer)
       reading = true
-      const after = head.current
-      void chat.open(view, after).then(
-        (page) => {
+      const startOver = latest
+      latest = false
+      const shown = !startOver && chat.store.getState().history.has(id)
+      void chat.open(view, startOver).then(
+        () => {
           if (!live) return
           failures = 0
-          head.current = page.head
-          // Retention removed everything up to the floor: drop those rows from what is shown too,
-          // on the first read and on every later one, and say that older messages were removed.
-          const floor = page.floor ? BigInt(page.floor) : 0n
-          if (floor) setRemoved(true)
-          else if (after === undefined) setRemoved(false)
-          const kept = (rows: GroupPage['messages']) =>
-            floor ? rows.filter((m) => BigInt(m.sequence) > floor) : rows
-          setMessages((previous) =>
-            after === undefined
-              ? kept(page.messages)
-              : page.messages.length || floor
-                ? kept([...previous, ...page.messages]).slice(-240)
-                : previous
-          )
           setStatus('ready')
           if (chat.store.getState().live !== 'on') later(POLL_MS)
         },
@@ -525,16 +714,12 @@ function useChannelMessages(chat: ProfileChat, view: GroupView) {
             void groups.refresh()
             return
           }
-          if (error?.code === 'limit' && after !== undefined) {
-            // More is new than one page holds: start over at the latest messages.
-            head.current = undefined
+          if (error?.code === 'limit' && shown) {
+            latest = true
             again = true
             return
           }
-          if (!TRANSIENT_OPEN_ERRORS.has(error?.code)) {
-            head.current = undefined
-            setMessages([])
-          }
+          if (!TRANSIENT_OPEN_ERRORS.has(error?.code)) chat.forgetHistory(view)
           setErrorMessage(openErrorMessage(error?.code))
           setStatus('error')
           later(READ_RETRY_MS[Math.min(failures++, READ_RETRY_MS.length - 1)]!)
@@ -546,13 +731,13 @@ function useChannelMessages(chat: ProfileChat, view: GroupView) {
         read()
       })
     }
-    const shown = () => {
+    const visible = () => {
       if (document.visibilityState === 'hidden' || !due) return
       due = false
       read()
     }
     read()
-    document.addEventListener('visibilitychange', shown)
+    document.addEventListener('visibilitychange', visible)
     const stop = chat.store.subscribe((now, before) => {
       if (now.revision !== before.revision) read()
       else if (now.live !== 'on' && before.live === 'on') later(POLL_MS)
@@ -560,84 +745,11 @@ function useChannelMessages(chat: ProfileChat, view: GroupView) {
     return () => {
       live = false
       clearTimeout(timer)
-      document.removeEventListener('visibilitychange', shown)
+      document.removeEventListener('visibilitychange', visible)
       stop()
     }
-  }, [chat, view])
-  return { messages, status, errorMessage, removed, head }
-}
-
-/**
- * Follows the latest message while the reader is at the end, or just sent one. Otherwise the message they are reading
- * stays where it is, whatever is added or removed around it.
- */
-function useReadingPlace(rows: readonly { key: string; outgoing?: Outgoing }[]) {
-  const log = useRef<HTMLDivElement>(null)
-  const place = useRef<{ key: string; offset: number } | undefined>(undefined)
-  const last = rows.at(-1)
-  const written = last?.outgoing?.state === 'queued' ? last.key : undefined
-  const followed = useRef(written)
-  useLayoutEffect(() => {
-    const view = log.current
-    if (!view) return
-    if (written && written !== followed.current) place.current = undefined
-    followed.current = written
-    const reading = place.current
-    if (!reading) {
-      view.scrollTop = view.scrollHeight
-      return
-    }
-    const row = view.querySelector(`[data-row="${CSS.escape(reading.key)}"]`)
-    if (row) view.scrollTop += row.getBoundingClientRect().top - view.getBoundingClientRect().top - reading.offset
-  }, [rows, written])
-  const onScroll = () => {
-    const view = log.current
-    if (!view) return
-    const top = view.getBoundingClientRect().top
-    const row =
-      view.scrollHeight - view.scrollTop - view.clientHeight <= AT_END_PX
-        ? undefined
-        : [...view.querySelectorAll<HTMLElement>('[data-row]')].find((r) => r.getBoundingClientRect().bottom > top)
-    place.current = row && { key: row.dataset.row!, offset: row.getBoundingClientRect().top - top }
-  }
-  return { log, onScroll }
-}
-
-const NONE: readonly Outgoing[] = []
-
-export function GroupConversation({
-  chat,
-  view,
-  botLooks
-}: {
-  chat: ProfileChat
-  view: GroupView
-  botLooks?: ReadonlyMap<string, BotLook>
-}) {
-  const { channel, group } = view
-  const id = chat.key(view)
-  const canPost = !channel.adminsOnly || group.role !== 'member'
-  const live = useStore(chat.store, (s) => s.live)
-  const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(id))
-  const outgoing = useStore(chat.outbox.store, (s) => s.channels.get(id) ?? NONE)
-  const written = useStore(chat.outbox.store, (s) => s.written)
-  const { messages, status, errorMessage, removed, head } = useChannelMessages(chat, view)
-  const rows = useMemo(
-    () =>
-      groupTimeline<GroupDisplayMessage>(messages, outgoing, written, group.myMemberId).filter(
-        (row) => !isTransferControlMessage(row.message.text)
-      ),
-    [messages, outgoing, written, group.myMemberId]
-  )
-  const composerArea = useRef<HTMLDivElement>(null)
-  const { log, onScroll } = useReadingPlace(rows)
-  useReclampOpenTools(log)
-  // Once the server's copies are on screen the ones written here are done.
-  useEffect(() => {
-    if (head.current !== undefined) chat.outbox.settle(id, head.current)
-  }, [chat, id, messages, outgoing, head])
+  }, [chat, view, id])
   const handleReply = (sender: string, text: string) => {
-    if (!canPost) return
     const quote = formatReplyQuote(sender, text)
     const current = chat.store.getState().drafts.get(id) ?? ''
     const next = current.trim() ? `${quote}${current}` : quote
@@ -651,47 +763,20 @@ export function GroupConversation({
   }
   return (
     <>
-      <div
-        ref={log}
-        className="chat-transcript group-transcript"
-        role="log"
-        aria-label={'#' + channel.name + ' messages'}
-        onScroll={onScroll}
-      >
-        {removed && <p className="chat-start-hint">Older messages were removed.</p>}
-        {!rows.length && status === 'ready' && !removed && (
-          <p className="chat-start-hint">No messages yet.</p>
-        )}
-        {rows.map(({ key: rowKey, message, mentions: carried, outgoing: unconfirmed }, index) => {
-          const senderKey = groupSenderKey(message)
-          const starts = index === 0 || groupSenderKey(rows[index - 1]!.message) !== senderKey
-          const ends =
-            index === rows.length - 1 || groupSenderKey(rows[index + 1]!.message) !== senderKey
-          // Only the message the mentions were verified against: a sequence alone may name another message.
+      <GroupTranscript
+        chat={chat}
+        chatKey={id}
+        channel={{ groupId: group.groupId, channelId: channel.channelId, name: channel.name, myMemberId: group.myMemberId }}
+        history={history && { ...history, members: group.members, bots: group.bots }}
+        botLooks={botLooks}
+        // Only the message the mentions were verified against: a sequence alone may name another message.
+        mentionsOf={(message) => {
           const marked = liveMentions?.get(message.sequence)
-          const mentions =
-            carried ?? (marked?.messageId === message.messageId ? marked.mentions : undefined)
-          return (
-            <GroupMessageRow
-              key={rowKey}
-              rowKey={rowKey}
-              outgoing={unconfirmed}
-              chat={chat}
-              chatKey={id}
-              groupId={group.groupId}
-              channelId={channel.channelId}
-              group={group}
-              message={message}
-              mentions={mentions}
-              botLooks={botLooks}
-              starts={starts}
-              ends={ends}
-              canReply={canPost}
-              onReply={handleReply}
-            />
-          )
-        })}
-      </div>
+          return message.mentions ?? (marked?.messageId === message.messageId ? marked.mentions : undefined)
+        }}
+        empty={status === 'ready' && !!history}
+        onReply={canPost ? handleReply : undefined}
+      />
       {(status !== 'ready' || live === 'reconnecting' || live === 'full') && (
         <div className="group-history-actions">
           {status === 'error' && <span role="alert">{errorMessage} Trying again…</span>}

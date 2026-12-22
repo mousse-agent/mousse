@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
-import type { GroupSend, GroupCalls, GroupMethod, GroupWatchEvent } from '../../src/shared/groups'
+import type { HostedGroupsState, GroupCachedPage, GroupForgotten, GroupSend, GroupCalls, GroupMethod, GroupWatchEvent } from '../../src/shared/groups'
 import { GROUP_CHAT_METHODS } from '../../src/shared/groups'
 import { atlas, creationChoices } from '../fixtures/groups/atlas'
 import { enableJoin, exampleInvite } from '../fixtures/groups/join'
@@ -97,7 +97,14 @@ afterEach(() => {
 
 const joinRequest = { requestId: 'r'.repeat(32), displayName: 'Sam', comparison: 'abcd1234ef56', expires: 4e12 }
 function profileClient(capabilities?: readonly string[], hostedIds: readonly string[] = [],
-  options: { watch?: boolean; full?: boolean; covers?: string[] } = {}
+  options: {
+    watch?: boolean
+    full?: boolean
+    covers?: string[]
+    kept?: (input: { groupId: string; channelId: string }) => Promise<GroupCachedPage | null>
+    history?: (input: { before: string }) => Promise<unknown>
+    hosted?: () => HostedGroupsState
+  } = {}
 ) {
   const invite = vi.fn(api.enableInvitations())
   const pending = vi.fn(async (input: { groupId: string }) => ({
@@ -119,11 +126,13 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   const listeners = new Set<(state: string) => void>()
   let pushed: ((event: GroupWatchEvent) => void) | undefined
   let changed: ((change: { profileId: string; reason: 'send' | 'disconnect' }) => void) | undefined
+  const accounts = new Set<(change: object) => void>()
+  let forgotten: ((what: GroupForgotten & { profileId: string }) => void) | undefined
   const open = vi.fn(async (input: { groupId: string; channelId: string; after?: string }) => ({
     groupId: input.groupId,
     channelId: input.channelId,
-    head: input.after ?? '1',
-    messages: input.after
+    head: Number(input.after ?? 0) > 1 ? input.after! : '1',
+    messages: Number(input.after ?? 0) > 0
       ? []
       : [
           {
@@ -154,6 +163,9 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       return { groupId: watch.groupId, channels: ids.map((channelId) => ({ channelId, head: '2' })) }
     }
     if (live === 'groups.unwatch') return {}
+    if (live === 'groups.cached' && options.kept) return { page: await options.kept(input as never) }
+    if (live === 'groups.history' && options.history) return options.history(input as never)
+    if (live === 'groups.hosted.state' && options.hosted) return options.hosted()
     if (live === 'net.status') return OLDER_SPACES_OFF
     switch (method) {
       case 'groups.list': {
@@ -200,11 +212,23 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
           pushed = undefined
         }
       },
+      onGroupsForgotten: (fn: typeof forgotten) => {
+        forgotten = fn
+        return () => {
+          forgotten = undefined
+        }
+      },
       onGroupsChanged: (fn: typeof changed) => {
         changed = fn
         return () => {
           changed = undefined
         }
+      }
+    },
+    netEngine: {
+      onChanged: (fn: (change: object) => void) => {
+        accounts.add(fn)
+        return () => accounts.delete(fn)
       }
     },
     app: {
@@ -229,6 +253,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       act(async () => {
         pushed?.(event)
       }),
+    forget: (what: GroupForgotten) => act(async () => forgotten?.({ ...what, profileId: useGroupsStore.getState().profile! })),
+    accountChanged: () => act(async () => accounts.forEach((fn) => fn({}))),
     disconnect: (profileId: string) =>
       act(async () => {
         changed?.({ profileId, reason: 'disconnect' })
@@ -3786,8 +3812,10 @@ it('keeps a pending leave recoverable when the watch says access was lost', asyn
   await click('Group info for Atlas')
   await click('Leave Group')
   await click('Confirm leaving Atlas')
+  expect(document.body.textContent).toContain('Notes for design')
   await push({ groupId: 'atlas', reason: 'ended', error: 'access_denied' })
   expect(document.body.textContent).toContain("Can't confirm yet")
+  expect(document.body.textContent).not.toContain('Notes for design')
   status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '9' } }))
   await click('Check again')
   expect(leave).toHaveBeenCalledOnce()
@@ -3927,3 +3955,366 @@ it('shows inactive bots as Inactive and excludes them from @mentions and adding 
   expect(accessDialog.textContent).not.toContain('OldBot')
 })
 
+// Kept messages: what a channel shows before and while the server answers.
+const row = (n: number, text = 'Message ' + n) => ({ messageId: 'm' + n, memberId: 'jo', sequence: String(n), text })
+const rows = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => row(from + i))
+const kept = (messages: ReturnType<typeof rows>, more: Partial<GroupCachedPage> = {}): GroupCachedPage => ({
+  groupId: 'atlas', channelId: 'design', myMemberId: 'mina', head: messages.at(-1)!.sequence, messages,
+  members: [{ memberId: 'jo', name: 'Jo', role: 'member' }], bots: [], ...more
+})
+const pageOf = (messages: ReturnType<typeof rows>, more: object = {}) =>
+  ({ groupId: 'atlas', channelId: 'design', head: messages.at(-1)?.sequence ?? '0', messages, ...more })
+/** Answers reads of #design by the server's own paging rules, over messages 1 to `head()`. */
+const serves = (head: () => number, floor = 0) => async ({ after }: { after?: string }) => {
+  const from = after === undefined ? Math.max(floor, head() - 12) : Math.max(floor, Number(after))
+  if (from > head()) throw { code: 'invalid_request' }
+  if (head() - from > 12) throw { code: 'limit' }
+  return { ...pageOf(rows(from + 1, head())), head: String(head()), ...(floor ? { floor: String(floor) } : {}) } as never
+}
+const olderThan = (head: () => number) => async ({ before }: { before: string }) =>
+  pageOf(rows(Math.max(1, Number(before) - 12), Number(before) - 1), { head: String(head()) })
+/** Every read asked only for what followed messages already here. */
+const onlyNew = (open: { mock: { calls: { after?: string }[][] } }) => open.mock.calls.length > 0 && open.mock.calls.every(([input]) => input.after !== undefined)
+const shown = () => [...host.querySelectorAll('[data-message-id]')].map((m) => Number(m.getAttribute('data-message-id')!.slice(1)))
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+/** A reply that waits until it is let go. */
+function held<T>() {
+  let release!: (value: T) => void, refuse!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => ((release = done), (refuse = fail)))
+  return { promise, release: (value: T) => act(async () => release(value)), refuse: (error: unknown) => act(async () => refuse(error)) }
+}
+async function openDesign() {
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+}
+
+it('shows kept messages while a slow server answers, then only adds what is new', async () => {
+  const { open, send } = profileClient(undefined, [], { kept: async () => kept(rows(1, 3)) })
+  const detail = held<void>(), page = held<ReturnType<typeof pageOf>>()
+  const info = api['groups.info']
+  vi.spyOn(api, 'groups.info').mockImplementation(async (input) => (await detail.promise, info(input)))
+  open.mockImplementation(() => page.promise as never)
+  await openDesign()
+  // After a restart, with neither the Group's details nor its messages answered yet.
+  expect(shown()).toEqual([1, 2, 3])
+  expect(host.querySelector('[role="log"]')!.textContent).toContain('Jo')
+  // Nothing can be sent before the server said this member may still post.
+  expect(document.body.querySelector('textarea')?.disabled).toBe(true)
+  expect(open).not.toHaveBeenCalled()
+  await detail.release()
+  expect(shown()).toEqual([1, 2, 3])
+  expect(onlyNew(open)).toBe(true)
+  await page.release(pageOf(rows(3, 5)))
+  expect(shown()).toEqual([1, 2, 3, 4, 5])
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('shows each channel at once when switching back, and reads only what came after', async () => {
+  const { open } = profileClient()
+  await openDesign()
+  await click('Open #general')
+  expect(host.textContent).toContain('Notes for general')
+  const details = held<never>()
+  vi.spyOn(api, 'groups.info').mockImplementationOnce(() => details.promise)
+  open.mockClear()
+  await click('Open #design')
+  expect(host.textContent).toContain('Notes for design')
+  expect(host.textContent).not.toContain('Notes for general')
+  expect(open).not.toHaveBeenCalled()
+  await click('Open #general')
+  expect(open.mock.calls).toHaveLength(1)
+  expect(onlyNew(open)).toBe(true)
+})
+
+it('never shows kept messages in another channel, or ones kept for another member', async () => {
+  const late = held<GroupCachedPage | null>()
+  const { open } = profileClient(undefined, [], {
+    kept: ({ channelId }) => (channelId === 'design' ? late.promise : Promise.resolve(kept(rows(7, 8), { channelId, myMemberId: 'jo' })))
+  })
+  open.mockImplementation(() => new Promise(() => {}))
+  await openDesign()
+  await click('Open #general')
+  await late.release(kept(rows(1, 3)))
+  expect(shown()).toEqual([])
+})
+
+it.each<[string, number[], { history?: number; without?: boolean }]>([
+  ['closes the gap with older pages', range(1, 40), {}],
+  ['starts at the latest messages when the gap is too long', range(141, 200), { history: 200 }],
+  ['starts at the latest messages when the client has no older pages', range(29, 40), { without: true }]
+])('after more new messages than one page holds: %s', async (_name, expected, { history = 40, without }) => {
+  const { open } = profileClient(without ? undefined : ['groups.history'], [], {
+    kept: async () => kept(rows(1, 5)),
+    history: olderThan(() => history)
+  })
+  open.mockImplementation(serves(() => history))
+  await openDesign()
+  expect(shown()).toEqual(expected)
+  expect(find('Show latest')).toBeUndefined()
+  expect(document.body.querySelector('textarea')?.disabled).toBe(false)
+})
+
+it.each([[36, true], [90, false]])('while a channel is open, %i missed messages are joined or offered: joined %s', async (missed, joined) => {
+  const last = 3 + missed
+  let head = 3
+  const { open, push } = profileClient(['groups.history'], [], { watch: true, kept: async () => kept(rows(1, 3)), history: olderThan(() => head) })
+  open.mockImplementation(serves(() => head))
+  await openDesign()
+  await settle()
+  head = last
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: String(last) })
+  await settle()
+  // Too many to join: it starts over at the latest messages, without asking.
+  expect(shown()).toEqual(joined ? range(1, last) : range(last - 11, last))
+  expect(find('Show latest')).toBeUndefined()
+})
+
+it.each<[string, Parameters<typeof serves>, number[]]>([
+  ['what retention removed since', [() => 3, 2], [3]],
+  ['what a restored server no longer has', [() => 2], [1, 2]]
+])('drops %s from the kept messages', async (_name, server, expected) => {
+  const { open } = profileClient(undefined, [], { kept: async () => kept(rows(1, 3)) })
+  open.mockImplementation(serves(...server))
+  await openDesign()
+  expect(shown()).toEqual(expected)
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('starts over when a restored server went on with other messages', async () => {
+  const { open } = profileClient(undefined, [], { kept: async () => kept(rows(1, 8)) })
+  // Restored to message 6, then four others were sent: 7 and 8 here are not 7 and 8 there.
+  const now = [...rows(5, 6), ...rows(7, 10).map((m) => ({ ...m, messageId: 'm' + (Number(m.sequence) + 100) }))]
+  open.mockImplementation(async ({ after }) => pageOf(now.filter((m) => Number(m.sequence) > Number(after ?? 4))) as never)
+  await openDesign()
+  expect(shown()).toEqual([5, 6, 107, 108, 109, 110])
+})
+
+it('reads only what is new when the details arrive before the kept messages', async () => {
+  const late = held<GroupCachedPage | null>()
+  const { open } = profileClient(undefined, [], { kept: () => late.promise })
+  open.mockImplementation(serves(() => 5))
+  await openDesign()
+  expect(open).not.toHaveBeenCalled()
+  await late.release(kept(rows(1, 3)))
+  await settle()
+  expect(shown()).toEqual(range(1, 5))
+  expect(onlyNew(open)).toBe(true)
+})
+
+it('takes messages off screen for good when another account signs in, also from a Group that stays', async () => {
+  let account = 'one'
+  const late = held<GroupCachedPage | null>()
+  let slow = false
+  const { open, accountChanged } = profileClient(undefined, [], {
+    hosted: () => ({ available: true, linked: true, recoveryScope: account, displayName: 'Mina' }) as HostedGroupsState,
+    kept: () => {
+      if (!slow) return Promise.resolve(null)
+      slow = false
+      return late.promise
+    }
+  })
+  await openDesign()
+  expect(host.textContent).toContain('Notes for design')
+  vi.spyOn(api, 'groups.info').mockImplementation(() => new Promise(() => {}))
+  open.mockImplementation(() => new Promise(() => {}))
+  slow = true
+  await click('Open #general')
+  account = 'two'
+  await accountChanged()
+  await settle()
+  expect(host.textContent).not.toContain('Notes for general')
+  // Asked for as the first account, answered after the second signed in.
+  await click('Open #general')
+  await late.release(kept(rows(1, 3), { channelId: 'general' }))
+  expect(shown()).toEqual([])
+  await click('Open #design')
+  expect(host.textContent).not.toContain('Notes for design')
+  expect(useGroupsStore.getState().chat!.store.getState().history.size).toBeLessThanOrEqual(1)
+})
+
+it.each(['the account changes', 'access is lost while a leave is unconfirmed'])('shows nothing from a read answered after %s', async (when) => {
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
+  const answer = held<never>()
+  const { open, push, leave, forget } = profileClient(management, [], { watch: true })
+  await openDesign()
+  await settle()
+  open.mockImplementation(() => new Promise(() => {}))
+  open.mockImplementationOnce(() => answer.promise)
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2' })
+  // MMS tells the window before the window itself finds another account.
+  if (when === 'the account changes') await forget({})
+  else {
+    leave.mockRejectedValueOnce(Object.assign(new Error(), { code: 'uncertain' }))
+    await click('Group info for Atlas')
+    await click('Leave Group')
+    await click('Confirm leaving Atlas')
+    await push({ groupId: 'atlas', reason: 'ended', error: 'access_denied' })
+  }
+  await answer.release(pageOf(rows(2, 2)) as never)
+  expect(shown()).toEqual([])
+  expect(useGroupsStore.getState().chat!.store.getState().history.size).toBe(0)
+})
+
+it('rebuilds nothing of the last account from a read that fails after the account changed', async () => {
+  const answer = held<never>()
+  const { open, push, forget } = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  open.mockImplementation(() => new Promise(() => {}))
+  open.mockImplementationOnce(() => answer.promise)
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2' })
+  await forget({})
+  open.mockClear()
+  // The one failure a read goes on from by itself: it would join the new answer to what it still holds.
+  await answer.refuse({ code: 'invalid_request' })
+  // Only a new read, which knows nothing of what was shown before.
+  expect(open.mock.calls).toEqual([[{ groupId: 'atlas', channelId: 'design' }]])
+  expect(shown()).toEqual([])
+})
+
+it('drops messages another window was refused, even while the server does not answer here', async () => {
+  const late = held<GroupCachedPage | null>()
+  const { forget } = profileClient(undefined, [], { kept: () => late.promise })
+  vi.spyOn(api, 'groups.info').mockImplementation(() => new Promise(() => {}))
+  await openDesign()
+  await forget({ groupId: 'atlas' })
+  // Asked for before the refusal, answered after it.
+  await late.release(kept(rows(1, 3)))
+  expect(shown()).toEqual([])
+})
+
+it('goes on reading a channel while another one is forgotten', async () => {
+  const answer = held<never>()
+  const { open, forget } = profileClient()
+  open.mockImplementation(() => answer.promise)
+  await openDesign()
+  await forget({ groupId: 'atlas', channelId: 'general' })
+  await forget({ groupId: 'second' })
+  await answer.release(pageOf(rows(1, 3)) as never)
+  expect(shown()).toEqual([1, 2, 3])
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+  expect(open).toHaveBeenCalledOnce()
+})
+
+it.each<[string, GroupForgotten, number[]]>([
+  ['the refused channel', { groupId: 'atlas', channelId: 'design' }, []],
+  ['everything', {}, []],
+  ['messages past the retention', { groupId: 'atlas', channelId: 'design', before: '3' }, [3]],
+  ['another channel', { groupId: 'atlas', channelId: 'general' }, [1, 2, 3]],
+  ['another Group', { groupId: 'second' }, [1, 2, 3]]
+])('drops %s from a channel left on screen, and asks the server again', async (_name, what, expected) => {
+  const { open, forget } = profileClient(undefined, [], { kept: async () => null })
+  open.mockImplementation(async () => pageOf(rows(1, 3)) as never)
+  await openDesign()
+  expect(shown()).toEqual([1, 2, 3])
+  open.mockClear()
+  open.mockImplementation(() => new Promise(() => {}))
+  await forget(what)
+  expect(shown()).toEqual(expected)
+  expect(open).toHaveBeenCalledTimes(expected.length === 3 ? 0 : 1)
+})
+
+it('keeps the reader in place for a message of theirs from another device, not for one sent here', async () => {
+  const mine = (n: number) => ({ ...row(n), memberId: 'mina' })
+  let all = rows(1, 3)
+  const { open, push, send } = profileClient(undefined, [], { watch: true, kept: async () => kept(rows(1, 3)) })
+  open.mockImplementation(async ({ after }) => pageOf(all.filter((m) => Number(m.sequence) > Number(after ?? 0)), { head: String(all.length) }) as never)
+  await openDesign()
+  await settle()
+  const chat = useGroupsStore.getState().chat!
+  // jsdom has no layout: scroll by telling the list how tall it is.
+  const list = host.querySelector<HTMLElement>('.group-transcript')!
+  Object.defineProperties(list, { scrollHeight: { value: 900 }, clientHeight: { value: 100 } })
+  list.querySelector('[data-message-id]')!.getBoundingClientRect = () => ({ top: 5, bottom: 20 }) as DOMRect
+  await act(async () => void list.dispatchEvent(new Event('scroll')))
+  expect(chat.place()).toMatchObject({ messageId: 'm1' })
+  all = [...all, mine(4)]
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '4' })
+  expect(shown()).toEqual([1, 2, 3, 4])
+  expect(chat.place()).toMatchObject({ messageId: 'm1' })
+  send.mockImplementationOnce(async (input) => {
+    all = [...all, mine(5)]
+    return { groupId: input.groupId, channelId: input.channelId, clientMessageId: input.clientMessageId, messageId: 'm5', sequence: '5' }
+  })
+  await composeMessage('Mine')
+  await settle()
+  expect(shown()).toEqual([1, 2, 3, 4, 5])
+  expect(chat.place()).toBeUndefined()
+})
+
+it.each(['details', 'messages', 'list'])('takes kept messages off screen when the %s are refused', async (by) => {
+  const { open } = profileClient(undefined, [], { kept: async () => (denied ? null : kept(rows(1, 3))) })
+  let denied = false
+  const answer = held<never>()
+  const refused = { code: 'access_denied' }
+  if (by === 'messages') open.mockImplementation(() => answer.promise)
+  else vi.spyOn(api, 'groups.info').mockImplementation(() => answer.promise)
+  await openDesign()
+  expect(shown()).toEqual([1, 2, 3])
+  denied = true
+  if (by === 'list') {
+    api.group.channels.shift()
+    await click('Refresh Groups')
+  } else await answer.refuse(refused)
+  await settle()
+  expect(shown()).toEqual([])
+  expect(host.textContent).not.toContain('Message 1')
+  if (by === 'list') return
+  // Opened again while the server is silent: nothing of what was refused comes back.
+  vi.spyOn(api, 'groups.info').mockImplementation(() => new Promise(() => {}))
+  await click('Open #design')
+  expect(shown()).toEqual([])
+})
+
+it('drops kept messages that arrive after their channel was refused', async () => {
+  const late = held<GroupCachedPage | null>()
+  let asked = 0
+  profileClient(undefined, [], { kept: async ({ channelId }) => (channelId === 'design' && !asked++ ? late.promise : null) })
+  const detail = api['groups.channels.info']
+  vi.spyOn(api, 'groups.channels.info').mockImplementation(async (input) => {
+    if (input.channelId === 'design') throw { code: 'access_denied' }
+    return detail(input)
+  })
+  await openDesign()
+  await settle()
+  expect(host.textContent).toContain('Notes for general')
+  await late.release(kept(rows(1, 3)))
+  for (const silent of ['groups.info', 'groups.channels.info'] as const)
+    vi.spyOn(api, silent).mockImplementation(() => new Promise(() => {}))
+  await click('Open #design')
+  expect(shown()).toEqual([])
+})
+
+it('keeps the messages of a channel where only admins can post', async () => {
+  api.group.myMemberId = 'jo'
+  api.group.role = 'member'
+  const detail = api['groups.channels.info']
+  vi.spyOn(api, 'groups.channels.info').mockImplementation(async (input) => ({ ...(await detail(input)), adminsOnly: true }))
+  const { open } = profileClient(undefined, [], { kept: async () => kept(rows(1, 3), { myMemberId: 'jo' }) })
+  open.mockImplementation(serves(() => 3))
+  await openDesign()
+  expect(onlyNew(open)).toBe(true)
+  expect(shown()).toEqual([1, 2, 3])
+})
+
+it('says why a channel cannot be read above its kept messages', async () => {
+  profileClient(undefined, [], { kept: async () => kept(rows(1, 3)) })
+  vi.spyOn(api, 'groups.info').mockRejectedValue({ code: 'timeout' })
+  await openDesign()
+  expect(shown()).toEqual([1, 2, 3])
+  expect(host.querySelector('.group-history-actions')?.textContent).toContain("Could not reach this Group's server")
+  expect(find('Retry')).toBeTruthy()
+  expect(document.body.querySelector('textarea')?.disabled).toBe(true)
+})
+
+it('adds a live message once when two reads bring it', async () => {
+  const { open, push } = profileClient(undefined, [], { watch: true, kept: async () => kept(rows(1, 3)) })
+  open.mockImplementation(async ({ after }) => pageOf(Number(after) < 4 ? rows(Number(after) + 1, 4) : [], { head: '4' }) as never)
+  await openDesign()
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '4' })
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '4' })
+  await settle()
+  expect(shown()).toEqual([1, 2, 3, 4])
+})

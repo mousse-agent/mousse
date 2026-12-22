@@ -21,6 +21,19 @@ this adapter.
 - When more is new than one page holds, the channel starts over at the latest page.
 - New messages scroll into view only at the end of the channel, or after sending one.
   Otherwise the message being read stays in place.
+- A channel opened for the first time shows the latest page of up to 12 messages.
+  Opened again, also after a restart, it shows the messages this computer kept at
+  once and reads only what came after them. Nothing can be sent until the server
+  answered. **Refresh messages** checks for newer messages after the last confirmed
+  sequence. A channel keeps up to 240 messages. Older history cannot be requested
+  through this interface.
+- More new messages than one page holds are read as up to four older pages. If that
+  does not close the gap, a channel just opened starts over at the latest page. In
+  one already being read the existing messages stay visible, and **Show latest**
+  explicitly starts over.
+- The message being read stays in place when others arrive or are removed. New
+  messages scroll into view only at the end of the channel, or after sending one
+  from this window.
 - Send plain text with Enter or the send button. Shift+Enter adds a line break.
   Messages must fit in 16 KiB of UTF-8 and contain at least one character
   outside Unicode White_Space. Valid text is sent without trimming or normalization.
@@ -54,6 +67,56 @@ this adapter.
   until this window is back in the profile. After 30 seconds they need **Retry**.
 - The Group's client (mousse-spaces) keeps its own copy of each message it is given, so
   that a repeated ID gets the first receipt. This copy is on disk in the profile.
+
+## Messages kept on this computer
+
+`GroupMessageCache` (`src/mms/groups/messageCache.ts`) keeps what `groups.open` and
+`groups.history` answered in the profile's `groups/message-cache` folder, and
+`groups.cached` reads it for a local window without asking the Group's client.
+
+- It answers only for a Group and channel the server listed for this member since
+  Mousse started. So a channel shows nothing until the list was read once. A list that
+  fails later changes nothing.
+- A refused list, Group, channel or read, a Group or channel missing from a complete
+  list, leaving, and losing access while live all delete the files. Signing in, out of, or into another Mousse Plus
+  account destroys the key and every file. Every window of the profile then drops the
+  messages too, and an open channel asks the server again. So it is when the server says
+  that its retention removed some. An answer to an earlier call brings nothing back.
+- It keeps 40 channels, and of each the newest messages: 240, or as many as fit in
+  256 KiB. The names and the encryption come on top, and the newest message is always kept.
+- The first read of a channel asks for the last kept message once more. When it is not
+  the same one, the server was restored from a backup and the kept messages are
+  replaced.
+- On disk everything is encrypted (`MessageVault`): AES-256-GCM with a random key, each
+  file bound to its account and name. The OS vault seals that key (DPAPI on Windows,
+  Keychain on macOS, the keyring on Linux, through Electron's `safeStorage`). File names
+  are keyed hashes. The folder is also private to this OS account. A copy or
+  backup of the profile folder and other OS accounts cannot read the messages. A program
+  running as the same OS account can, because the vault answers it too.
+- Without an OS vault nothing is written, what is there is deleted, and messages are kept
+  in memory only until Mousse's service stops. It is asked before every write, so this
+  also holds when the vault goes while Mousse runs, from the next write on. That is so on Linux without a keyring, in
+  an unsigned Mac build, and when the service runs outside Electron.
+- Files of an earlier build that were not encrypted are deleted when the service starts,
+  never read. A damaged, changed or swapped file does not open and is deleted.
+- A device that is offline when it loses access deletes its messages once it is told.
+
+The longest a message stays, on disk and on screen:
+
+| When | Limit |
+|---|---|
+| Mousse runs, the Group has a retention | That retention, counted from when this computer first read the message, and up to 10 minutes more |
+| Mousse runs, the Group keeps messages forever | 30 days after the channel was last read, and up to 10 minutes more. A channel read more often keeps its newest messages |
+| The message was already old when first read | Longer than the server keeps it, by at most its age at that time and 10 minutes. A later read removes it sooner when the server says it is gone |
+| Mousse is closed | An expired message stays on disk until 10 minutes after Mousse next starts. It is not shown |
+| Another program holds the file open | Emptied at once, or else made unreadable at once by replacing the key. Only when the key file cannot be replaced either does it stay readable to this OS account, until the next try: every 10 minutes, or the next start |
+| There is no OS vault, or a file cannot be written | Never on disk. In memory and on screen under the limits above, and gone when the service stops |
+
+The server sends no message times, so only the next read says exactly what its
+retention removed. Messages read within an hour of each other count from the first of
+them. A channel's 30 days are written once a day, so they can end up to a day early.
+When something in the cache itself fails, all of it is deleted and nothing more is kept
+until Mousse restarts.
 
 ## Checking the integration
 
