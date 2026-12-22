@@ -606,8 +606,9 @@ export class GroupBotBridge {
           if (error instanceof DamagedState) continue
           throw error
         }
-        this.store.save(binding, without(before, mousseBotId, cut))
+        // Also when this save fails: without an OS vault the store's memory may have the new words already.
         undo.push(() => this.store.save(binding, before))
+        this.store.save(binding, without(before, mousseBotId, cut))
       }
     } catch (error) {
       // Then nothing is forgotten, here as in the bot's record.
@@ -817,17 +818,19 @@ export class GroupBotBridge {
       const undo = () => {
         cuts.splice(cuts.findIndex((one) => one.cut === cut), 1)
         state = before
+        save()
       }
       try {
         save()
       } catch (error) {
-        undo()
+        try {
+          undo()
+        } catch {
+          // The disk still has what it had, and the store's memory has it again.
+        }
         throw error
       }
-      return () => {
-        undo()
-        save()
-      }
+      return undo
     })
     const offered = await this.groups.capabilities()
     if (!NEEDED.every((op) => offered.includes(op))) return 'unsupported'
