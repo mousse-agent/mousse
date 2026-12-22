@@ -367,7 +367,6 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
       title="Invite people"
       className="group-dialog group-invitation"
       onClose={close}
-      keepOnBackdrop
       footer={
         <>
           <button className="settings-btn" onClick={close}>

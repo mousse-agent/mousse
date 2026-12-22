@@ -1,3 +1,4 @@
+import { modalBackdrop } from '../lib/modalBackdrop'
 import { coverMotion } from '../lib/offscreenMotion'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { create } from 'zustand'
@@ -378,10 +379,10 @@ function NewProjectPanel() {
 
   let position = 0
   return (
-    <div ref={coverMotion} className="ui-modal-overlay thread-search-overlay new-project-overlay" onClick={close} role="presentation">
+    <div ref={coverMotion} className="ui-modal-overlay thread-search-overlay new-project-overlay" {...modalBackdrop} role="presentation">
       <div
         className="ui-modal-surface thread-search-dialog new-project-dialog"
-        onClick={(event) => event.stopPropagation()}
+        tabIndex={-1}
         onKeyDown={onKeyDown}
         role="dialog"
         aria-modal="true"
