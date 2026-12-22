@@ -59,16 +59,6 @@ export interface HeldAttachments {
 const NUMBERED_IMAGE = /^image-(\d{1,6})\.[a-z0-9]+$/i
 
 /**
- * The files of a paste or drop: every file, not only images. An image pasted without a usable name (a screenshot's
- * `image.png`, a `blob`) is named by its place among the message's images, `image-<n>.<extension>`, after the images
- * `held` and never a number a held name has. Another file pasted without a name is named `paste-<time>.<extension>`.
- * Text alone gives none.
- */
-export function collectFilesFromDataTransfer(data: DataTransfer | null, held: HeldAttachments = { images: 0, names: [] }): File[] {
-  return nameDataTransferFiles(dataTransferFiles(data), held)
-}
-
-/**
  * The files of a paste or drop as they come, before any is named. A picture copied as an image comes as a bitmap the
  * window encodes as PNG (`image.png`, `isBitmapStandIn`); when the clipboard also carries the picture's own file, that
  * file is the picture and the bitmap is left out.
@@ -147,10 +137,6 @@ function pasteExtension(type: string): string {
 const unnamed = (file: File): boolean => !file.name || file.name === 'image.png' || file.name === 'blob'
 
 const pastedType = (file: File): string => file.type || (file.name === 'image.png' ? 'image/png' : '')
-
-export function imagePayloadToDataUrl(image: ImageAttachmentPayload): string {
-  return `data:${image.mimeType};base64,${image.data}`
-}
 
 /** Rebuild a paste-able File from a persisted image payload (queue → composer editing). */
 export function imagePayloadToFile(image: ImageAttachmentPayload): File {

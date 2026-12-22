@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { atomicWriteJsonAsync } from '../data/AtomicFs'
 import { getMousseHomeDir } from '../data/paths'
 import { runReadOnlyGitAsync } from '../git/readOnlyGit'
+import { canonicalPathSync, pathWithin } from '../lifecycle/canonicalPath'
 import { chosenFolderHolding, folderConnectedReadOnly, worktreeRegistrationOf } from './worktreeLayout'
 
 /**
@@ -408,6 +409,16 @@ export class WorktreeList {
   /** Why any live profile uses the folder at `path` that no record names (a folder Mousse did not make), or undefined. */
   pathInUse(path: string): string | undefined {
     return this.inUse({ schemaVersion: 1, id: '', path, repositoryId: '', branch: '', owner: { kind: 'folder', profileId: '', threadId: '', name: '' }, lastUsedAt: new Date(0).toISOString(), keepReady: false, state: { kind: 'live' } })
+  }
+
+  /**
+   * Whether `folder` is in a worktree being deleted now. A delete says so on its record before it looks for what uses
+   * the folder ({@link inUse}), so what starts there right after this answers is always seen by one or the other. The
+   * folder it is moved to before its files go counts too.
+   */
+  leaving(folder: string): boolean {
+    const at = canonicalPathSync(folder)
+    return [...this.byId.values()].some(({ path, state }) => state.kind === 'sweeping' && [path, state.aside].some((root) => pathWithin(canonicalPathSync(root), at)))
   }
 
   /** The worktree at `path` is on `branch` now (Mousse renamed the branch it made). */

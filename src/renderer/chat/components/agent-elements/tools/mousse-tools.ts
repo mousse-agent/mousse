@@ -167,7 +167,6 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   // A bot's settings
   consult: ["ask", "a context thread"],
   use_model: ["change", "the model"],
-  set_depth: ["change", "how deeply it thinks"],
   set_profile: ["update", "its profile"],
   // Skills, automations and quick actions
   skill_list: ["list", "skills in Mousse"],

@@ -1,6 +1,6 @@
 import { describePermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 
-export { EXECUTABLE_JOB_FIELDS, isExecutableJobEdit, isWorkflowPrompt } from '../../shared/jobPermissionEdit'
+export { isExecutableJobEdit, isWorkflowPrompt } from '../../shared/jobPermissionEdit'
 
 /** The permission fields of a job. A stored value that is not a mode (a corrupted file) reads as `ask`. */
 export interface JobPermissionFields {

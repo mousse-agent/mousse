@@ -28,8 +28,6 @@ export interface StreamingLlmToolEvent extends LlmToolEvent {
   parentCallId?: string
 }
 
-export type LlmToolEventHandler = (event: StreamingLlmToolEvent) => void
-
 export interface StreamingLlmThinkingEvent {
   phase: 'start' | 'delta' | 'complete'
   content: string

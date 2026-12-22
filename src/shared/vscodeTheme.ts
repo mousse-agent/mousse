@@ -11,11 +11,6 @@ export interface VsCodeTokenColor {
   }
 }
 
-export interface VsCodeTheme {
-  colors: VsCodeThemeColors
-  tokenColors: VsCodeTokenColor[]
-}
-
 export const BLACKSPHERE_COLORS: VsCodeThemeColors = {
   "activityBar.activeBackground": "#000000",
   "activityBar.background": "#000000",

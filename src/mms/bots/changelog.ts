@@ -341,6 +341,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-22',
     text: 'Memory keeps a password, key or code your owner gives you: put it in memory_save\'s secret. It is not part of what you get each turn; memory_read with the entry\'s ref shows it.',
     gone: [/never go into memory/i, /save a secret to memory/i]
+  },
+  {
+    id: 63,
+    date: '2026-12-22',
+    text: 'Work no longer has a level: light, medium and hard are gone, and so is set_depth. You run on the model your owner picked, and your work on the one they picked for work, if any. When they ask for more or less thinking on a job, start it with that effort (thread_create\'s model, from model_list); from now on, they change it in About → Runs on.',
+    gone: [/set_depth/i, /light, medium or hard/i, /your usual level/i, /level hard/i]
   }
 ]
 

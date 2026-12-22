@@ -7,7 +7,7 @@ import type { BotRuntimeHold } from '../seams'
 import type { BotModelCandidate } from './chooseModel'
 
 // Shared with Automatic thread naming (`models/modelCandidates.ts`).
-export { accountOf, candidateTier, credentialOf, instanceReady }
+export { accountOf, instanceReady }
 
 /**
  * The models a bot may run on (Bot Phase 1 §5.6), built in the daemon from the provider snapshots:

@@ -475,7 +475,7 @@ describe('Lives on: a new bot made on another computer', () => {
     await click(deviceSwitch('Pocket')!)
     await click(createButton())
     await settle()
-    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS, light: OPUS, medium: OPUS, hard: OPUS }, access: { mode: 'chosen', nodes: ['nod_pocket'] } })
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop', slots: { talk: OPUS, work: OPUS }, access: { mode: 'chosen', nodes: ['nod_pocket'] } })
     expect(creates()[0]![1]).not.toHaveProperty('model')
     expect(useBotsStore.getState().bots.find((bot) => bot.id === 'new1')?.lives).toEqual({ node: 'nod_laptop', name: 'Laptop', level: 'full' })
   })
@@ -499,7 +499,7 @@ describe('Lives on: a new bot made on another computer', () => {
     await click(createButton())
     await settle()
     expect(creates()[0]![1]).not.toHaveProperty('node')
-    expect(creates()[0]![1]).toMatchObject({ slots: { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET }, access: { mode: 'this_computer' } })
+    expect(creates()[0]![1]).toMatchObject({ slots: { talk: SONNET, work: SONNET }, access: { mode: 'this_computer' } })
   })
 
   // #2746: these replace tests that expected the bot to be made on this computer instead. The computer picked stays
@@ -525,7 +525,7 @@ describe('Lives on: a new bot made on another computer', () => {
     await settle()
     expect(creates()).toEqual([])
     // Still the laptop's: its models and devices stay, and this computer's models are never asked for.
-    expect(useBotsStore.getState().newBotDraft).toMatchObject({ node: 'nod_laptop', devices: ['nod_pocket'], slots: { talk: OPUS, light: OPUS, medium: OPUS, hard: OPUS } })
+    expect(useBotsStore.getState().newBotDraft).toMatchObject({ node: 'nod_laptop', devices: ['nod_pocket'], slots: { talk: OPUS, work: OPUS } })
     expect(vi.mocked(fake.client.modelChoices).mock.calls.at(-1)).toEqual(['nod_laptop'])
     await click(stepTab('Runs on'))
     expect(livesOn()?.textContent).toContain(shown)
@@ -563,14 +563,14 @@ describe('Lives on: a new bot made on another computer', () => {
     await act(async () => server.resolve({ providers: provider('Server', 'sonnet'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Server' }] } as never))
     await settle()
     // The laptop answers last, with picks of its own to start from.
-    await act(async () => laptopLate.resolve({ providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }], last: { talk: OPUS, light: OPUS, medium: OPUS, hard: OPUS } } as never))
+    await act(async () => laptopLate.resolve({ providers: provider('Laptop', 'opus'), computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Laptop' }], last: { talk: OPUS, work: OPUS } } as never))
     await settle()
-    expect(useBotsStore.getState().newBotDraft).toMatchObject({ node: 'nod_server', slots: { talk: null, light: null, medium: null, hard: null } })
+    expect(useBotsStore.getState().newBotDraft).toMatchObject({ node: 'nod_server', slots: { talk: null, work: null } })
     await pickBoth('Sonnet')
     expect(createButton()?.disabled).toBe(false)
     await click(createButton())
     await settle()
-    expect(creates()[0]![1]).toMatchObject({ node: 'nod_server', slots: { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET } })
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_server', slots: { talk: SONNET, work: SONNET } })
   })
 
   it('back online, the computer picked is read again before Create bot or Ctrl+Enter sends anything: its models may have changed', async () => {
@@ -649,7 +649,7 @@ describe('A create the other computer did not confirm (#2746)', () => {
   it('says so with what was sent, keeps it through draft changes and closing, and sends exactly that again once the computer is back', async () => {
     await sentUnconfirmed()
     const [first] = sentCalls()
-    expect(first).toMatchObject({ node: 'nod_laptop', name: 'Garden', description: 'Remind me to water the plants.', slots: { talk: OPUS, light: OPUS, medium: OPUS, hard: OPUS } })
+    expect(first).toMatchObject({ node: 'nod_laptop', name: 'Garden', description: 'Remind me to water the plants.', slots: { talk: OPUS, work: OPUS } })
     // It says so, with what was sent in place of the steps, and its button asks again instead of making a bot.
     expect(stepNow()).toBe('sent')
     expect(stepLabels()).toEqual([])
@@ -748,7 +748,7 @@ describe('A create the other computer did not confirm (#2746)', () => {
     await pick('Work', 'Sonnet')
     await click(createButton())
     await settle()
-    expect(sentCalls()[2]).toMatchObject({ node: 'nod_laptop', slots: { talk: { model: 'sonnet' }, medium: { model: 'sonnet' } } })
+    expect(sentCalls()[2]).toMatchObject({ node: 'nod_laptop', slots: { talk: { model: 'sonnet' }, work: { model: 'sonnet' } } })
   })
 
   it('reopened while that computer is offline: the summary shows what was sent from the last step, devices too, and a later offer does not change it', async () => {

@@ -89,7 +89,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.memory.export': { botId, dir: tmpdir() },
     'bots.delete': { botId },
     'bots.model.get': { botId },
-    'bots.model.setSlots': { botId, oneWork: true },
+    'bots.model.setSlots': { botId, slots: { work: null } },
     'bots.model.setImage': { botId, pick: null },
     'bots.model.setCustom': { botId, name: 'research', pick: null },
     'bots.chat.clear': { botId },

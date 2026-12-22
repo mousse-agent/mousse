@@ -523,7 +523,7 @@ describe('the gateway holds a bot on any runtime that says it can', () => {
       models: () => [{ id: 'opencode/big-pickle', label: 'Big Pickle', source: 'runtime', capabilities: { efforts: [], images: false }, hidden: false, favorite: false } as never],
       hold: { canHoldBot: (instanceId, policy, model) => harness.canHoldBot(instanceId, policy, model) }
     })
-    expect(await resolver.resolve({ botId: 'b', pick: { instanceId: 'opencode:opencode', model: 'opencode/big-pickle' }, depth: 'normal', policy: botPolicy })).toMatchObject({ selection: { instanceId: 'opencode:opencode', model: 'opencode/big-pickle' } })
+    expect(await resolver.resolve({ botId: 'b', pick: { instanceId: 'opencode:opencode', model: 'opencode/big-pickle' }, policy: botPolicy })).toMatchObject({ selection: { instanceId: 'opencode:opencode', model: 'opencode/big-pickle' } })
   })
 
   it('a runtime registered with bot approvals holds a bot whatever it is called; one that approves tools itself does not', () => {

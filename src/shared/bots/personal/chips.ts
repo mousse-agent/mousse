@@ -39,7 +39,7 @@ export interface BotChipCall {
 /** What a call does, for its words and how it rolls up. */
 type ChipKind =
   | 'search' | 'fetch' | 'service_read' | 'browse' | 'read' | 'change' | 'save' | 'draft' | 'lookback' | 'consult' | 'skill' | 'tool' | 'mcp' | 'schedules'
-  | 'schedule' | 'unschedule' | 'remember' | 'forget' | 'depth' | 'profile' | 'model'
+  | 'schedule' | 'unschedule' | 'remember' | 'forget' | 'profile' | 'model'
   | 'work' | 'work_stop' | 'work_note' | 'remind' | 'unremind' | 'work_look' | 'wake' | 'watch' | 'unwatch' | 'bot_send' | 'bot_look'
   | 'threads_look' | 'profiler' | 'themes_look' | 'theme' | 'voice_look' | 'voice' | 'voice_end' | 'thread_wait' | 'thread_start' | 'thread_send' | 'thread_stop' | 'thread_archive' | 'thread_hide' | 'picture'
   | 'thread_steer' | 'thread_fork' | 'thread_merge' | 'approval' | 'queue' | 'jobs' | 'secret' | 'secret_run' | 'quick_action'
@@ -160,8 +160,6 @@ function classifyFile(tool: string, input: unknown, ctx: BotChipContext): Classi
     : { kind: 'read', icon: 'read', live: 'reading files', ...(detail ? { detail } : {}) }
 }
 
-const DEPTH_WORDS: Record<string, string> = { deep: 'taking more time', quick: 'going quicker', normal: 'back to the usual pace' }
-
 function classify(name: string, input: unknown, ctx: BotChipContext): Classified | null {
   // A call an older activation recorded under a tool's old name reads as the tool it was renamed to; a bot's own tool
   // that became a variant of a thread tool (`work_start`) keeps its own words.
@@ -206,10 +204,6 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
     case 'bot_schedule_list': return { kind: 'schedules', icon: 'schedule', live: 'checking its schedules' }
     case 'memory_save': return { kind: 'remember', icon: 'memory', live: 'remembering' }
     case 'memory_forget': return { kind: 'forget', icon: 'memory', live: 'forgetting' }
-    case 'set_depth': {
-      const words = DEPTH_WORDS[String(args.depth)]
-      return words ? { kind: 'depth', icon: 'think', live: words } : null
-    }
     case 'set_profile': return { kind: 'profile', icon: 'name', live: 'updating its profile' }
     case 'save_owner_name': return { kind: 'profile', icon: 'name', live: 'saving your name' }
     // `use_model` (#673): the owner sees the change, never the model's name (About → Runs on names it).
@@ -523,7 +517,6 @@ function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified
       const done = all.filter((call) => succeeded(call.result)).length
       return done ? chip(done === 1 ? 'removed a schedule' : `removed ${done} schedules`) : null
     }
-    case 'depth': return chip(calls[n - 1]!.live)
     default: return null
   }
 }

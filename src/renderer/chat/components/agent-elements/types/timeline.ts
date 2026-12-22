@@ -54,5 +54,3 @@ export type TimelineStep =
       type: "pause";
       duration: number;
     };
-
-export type Turn = { userStep?: TimelineStep; steps: TimelineStep[] };
