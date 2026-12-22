@@ -71,7 +71,7 @@ describe('removing Direct QUIC', () => {
   afterAll(() => fabric.close(), 120_000)
 
   it('is refused without a relay route, as the helper refuses it', async () => {
-    await expect(g.dispatch('netEngine.address.add', { node: hOnG, address: 'quic' }, true)).rejects.toThrow(/through a relay/)
+    await expect(g.dispatch('netEngine.address.add', { node: hOnG, address: 'quic' }, true)).rejects.toThrow(/needs a relay/)
     expect(device()?.addresses ?? []).not.toContain('quic://direct')
   }, 60_000)
 

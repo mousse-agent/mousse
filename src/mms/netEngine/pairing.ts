@@ -24,7 +24,8 @@ import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
-import { approvedHints, loopbackClass, offersRelay, ownerRoutes, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
+import { approvedHints, loopbackClass, ownerRoutes, pairbackRoutes, privateRoute, splitPairback } from './routes'
+import { allowedWays } from './deviceWays'
 import type { EngineSessions } from './sessions'
 import type { EngineConnection } from './session/transport'
 import {
@@ -1232,18 +1233,12 @@ export class EnginePairing {
     // So does the grant of the pairing the other side ended, whose row this one took up.
     await this.finishOldGrant(row.localId)
     const role = this.roleOf(row.localId)
-    // The host may reach this computer over the ways the pairback offers it (sent once this grant is made), and the
-    // relays this computer's helper offers it.
     const fields = {
       identity: row.endpoint,
       name: row.name,
       ...(row.receipt ? { receipt: row.receipt } : {}),
       ...(role ? { role } : {}),
-      ways: pairbackWays(
-        pairbackRoutes(this.helper().info, row.share ?? []),
-        // A helper without relays refuses the list: it offers none.
-        offersRelay(await this.helper().request('relay.list').catch(() => undefined))
-      )
+      ways: allowedWays(row.waysOff)
     }
     let answer: Record<string, unknown>
     try {
@@ -3138,11 +3133,13 @@ export class EnginePairing {
     )
     if (held?.source === 'account') throw new NetError('peer_offline', "Networking hasn't applied it yet. Retrying.")
     const role = this.roleOf(node)
+    // A grant has one way at least; one that is off is taken away again as it is listed.
+    const ways = allowedWays(row.waysOff)
     const answer = held ?? (await helper.request('grant.add', {
       identity: row.endpoint,
       name: grantName(row.name, shortName(row.endpoint)),
       ...(role ? { role } : {}),
-      ways: ownWays(row)
+      ways: ways.length ? ways : ['lan']
     }))
     this.alive()
     if (typeof answer.grant !== 'number' && typeof answer.grant !== 'string') throw new NetError('internal', 'The helper named no grant.')
@@ -3433,13 +3430,6 @@ const isForgotten = (error: unknown): boolean => helperCode(error) === 'forgotte
 const isJoinEnded = (error: unknown): boolean => {
   const code = helperCode(error)
   return code !== undefined && code !== 'no_route' && LINK_ENDED.has(code)
-}
-
-/** The ways a hand-made pairing's own grant had, but those turned off since; never listed, the same network only. */
-function ownWays(row: EnginePeerRow): GrantWay[] {
-  const had = row.ownWays?.length ? row.ownWays : (['lan'] as GrantWay[])
-  const on = had.filter((way) => way === 'quic' || !row.waysOff?.[way])
-  return on.length ? on : had.slice(0, 1)
 }
 
 const removedWhileJoining = (): NetError => new NetError('cancelled', 'Removed while joining.')

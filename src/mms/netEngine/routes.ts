@@ -1,4 +1,4 @@
-import { GRANT_WAYS, isNetEngineWay, type GrantWay, type NetEngineJoinHint } from '../../shared/netEngine/local'
+import { isNetEngineWay, type NetEngineJoinHint } from '../../shared/netEngine/local'
 import {
   automaticRoute,
   isLoopbackIp,
@@ -93,33 +93,6 @@ export function pairbackRoutes(info: Record<string, unknown>, share: readonly st
     if (parsed && (parsed.kind === 'tcp' || parsed.kind === 'wss')) push(route)
   }
   return out.slice(0, PAIRBACK_MAX_ROUTES)
-}
-
-/**
- * The ways the computer this one pairs back with may use to reach it (its grant's ways): the class of each route the
- * pairback offers, and the same network, where it finds this computer by itself. Relays are not pairback routes: the
- * helper offers this computer's relays to its peers itself (its relay info), which dial them, so `relay` comes with
- * them, and Direct QUIC, punched through a relay connection, only with a relay.
- */
-export function pairbackWays(routes: readonly string[], relay: boolean): GrantWay[] {
-  const ways = new Set<GrantWay>(['lan'])
-  for (const route of routes) {
-    const parsed = parseRoute(route)
-    if (!parsed) continue
-    const cls = automatic(route) ? 'lan' : (loopbackClass(route) ?? routeClass(parsed))
-    if (cls !== 'forbidden') ways.add(cls)
-  }
-  if (relay) ways.add('relay').add('quic')
-  return GRANT_WAYS.filter((way) => ways.has(way))
-}
-
-/**
- * Whether this computer offers a relay to its peers now, as its helper's `relay.list` says: one of its own relays (the
- * relay info lists each one set up, whatever its state), or a Mousse relay its account manages.
- */
-export function offersRelay(list: Record<string, unknown> | undefined): boolean {
-  const any = (value: unknown): boolean => Array.isArray(value) && value.length > 0
-  return any(list?.relays) || any(list?.managed_relays)
 }
 
 /**

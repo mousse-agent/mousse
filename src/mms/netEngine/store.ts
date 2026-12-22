@@ -192,8 +192,6 @@ export interface EnginePeerRow {
    * again under that binding, until it is paired by hand.
    */
   keptOut?: string
-  /** The ways the grant of a hand-made pairing let the device in over, as last listed: what `regrant` gives back. */
-  ownWays?: GrantWay[]
   /**
    * The account's grant, which stood in for this hand-made pairing's own, is gone: the pairing's own is made again,
    * at the access and over the ways it had. Set until the helper made it.
@@ -308,7 +306,6 @@ export type EnginePeerChange = Partial<
   ended?: EngineEnded | null
   telling?: number | null
   keptOut?: string | null
-  ownWays?: GrantWay[] | null
   regrant?: true | null
 }
 
@@ -348,12 +345,11 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   ended: 'ended',
   telling: 'telling',
   keptOut: 'kept_out',
-  ownWays: 'own_ways',
   regrant: 'regrant'
 }
 
 /** Columns kept as JSON text; an empty list or object is stored as NULL. */
-const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'ssh', 'link', 'proofRefused', 'waysOff', 'ended', 'ownWays'])
+const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'ssh', 'link', 'proofRefused', 'waysOff', 'ended'])
 
 /** A change's value as its column stores it. */
 function columnValue(key: keyof EnginePeerChange, value: unknown): string | null {
@@ -396,7 +392,6 @@ const ADDED_COLUMNS = [
   'ended',
   'telling',
   'kept_out',
-  'own_ways',
   'regrant'
 ]
 
@@ -1168,7 +1163,7 @@ export class DeviceRegistry {
       this.dropRows(localId, true, true)
       this.db.database
         .prepare(
-          "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,offered=NULL,share=NULL,ways_off=NULL,not_accepted=NULL,in_unused=NULL,ways=NULL,one_way=NULL,stopped_using=NULL,out_ended=NULL,proof_refused=NULL,own_ways=NULL,regrant=NULL,addresses=NULL,ssh=NULL,telling=NULL WHERE local_id=? AND state='removing'"
+          "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,offered=NULL,share=NULL,ways_off=NULL,not_accepted=NULL,in_unused=NULL,ways=NULL,one_way=NULL,stopped_using=NULL,out_ended=NULL,proof_refused=NULL,regrant=NULL,addresses=NULL,ssh=NULL,telling=NULL WHERE local_id=? AND state='removing'"
         )
         .run(localId)
     })
@@ -1418,7 +1413,6 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     retired = readRetired(row.retired),
     waysOff = readWaysOff(row.ways_off),
     ended = readEnded(row.ended),
-    ownWays = readOwnWays(row.own_ways),
     proofRefused = readProofRefused(row.proof_refused)
   return {
     localId: row.local_id as NodeId,
@@ -1457,7 +1451,6 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(ended ? { ended } : {}),
     ...(typeof row.telling === 'string' ? { telling: Number(row.telling) } : {}),
     ...(typeof row.kept_out === 'string' ? { keptOut: row.kept_out } : {}),
-    ...(ownWays ? { ownWays } : {}),
     ...(row.regrant === 'true' ? { regrant: true } : {}),
     ...(retired ? { retired } : {}),
     ...(proofRefused ? { proofRefused } : {})
@@ -1476,14 +1469,6 @@ function readEnded(value: unknown): EngineEnded | undefined {
   } catch {
     // Unreadable, but the pairing did end.
     return { at: 0, why: 'removed_there' }
-  }
-}
-
-function readOwnWays(value: unknown): GrantWay[] | undefined {
-  try {
-    return typeof value === 'string' ? grantWays(JSON.parse(value)) : undefined
-  } catch {
-    return undefined
   }
 }
 

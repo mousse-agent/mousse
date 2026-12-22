@@ -14,6 +14,7 @@
  * - `net-engine ssh` never starts a daemon;
  * - nothing the run starts listens outside loopback (after each case, as the OS reports it; `listened_off_loopback`).
  */
+import { GRANT_WAYS } from '../../../src/shared/netEngine/local'
 import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { runNetEngineCommand } from '../../../src/cli/commands/netEngineSsh'
@@ -160,8 +161,10 @@ describe('phase1b.ssh-add-app', () => {
       }, 30_000)
     )
     await step('two_way', async () => expect(await grantsAt(a.endpoint, b.endpoint)).toEqual([]))
-    // B lets A in over its SSH route only.
-    expect((await grantsAt(b.endpoint, a.endpoint)).map((grant) => grant.ways)).toEqual([['ssh']])
+    // Added over SSH, A may come in by every way B has on, like any paired device.
+    await eventually(async () =>
+      expect((await grantsAt(b.endpoint, a.endpoint)).map((grant) => grant.ways)).toEqual([[...GRANT_WAYS]])
+    )
     await step('ssh_row_pairback', async () => {
       await new Promise((resolve) => setTimeout(resolve, 1_000))
       expect(fabric.crossed.slice(from).filter((row) => row.header.t === 'pairback')).toEqual([])

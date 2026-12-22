@@ -575,7 +575,7 @@ function wireCode(code: string): string {
 }
 
 /** What a person reads for each of the helper's own error codes. */
-const HELPER_TEXT: Record<string, string> = {
+const HELPER_TEXT: Partial<Record<string, string>> = {
   account_off: 'Sign in to Mousse ID first.',
   attempts_exhausted: 'No tries left. Ask for a new link or code.',
   bad_code: "That code isn't right.",
@@ -610,24 +610,22 @@ const HELPER_TEXT: Record<string, string> = {
   timeout: 'The other device took too long to answer.',
   unreachable: "Couldn't reach the other device."
 }
+/** The same for a code the app has no words of its own for. */
 const HELPER_FAILED = "Networking couldn't do that. Try again."
-
-/** What a person reads for a helper's error the app has no words of its own for: a sentence, never a bare code. */
-function helperText(code: string, reason: string | undefined): string {
-  if (Object.hasOwn(HELPER_TEXT, code)) return HELPER_TEXT[code]!
-  return reason && /\s/.test(reason.trim()) ? reason : HELPER_FAILED
-}
 
 /**
  * A helper's error reply as a Net error: its code when the app knows it, with its reason; `details.helper` is the
- * helper's code and `details.why` the cause it named (a dial's SSH refusal, say).
+ * helper's code and `details.why` the cause it named (a dial's SSH refusal, say). What the helper says of a code the
+ * app doesn't know is for the log (`details.said`), never a message a person reads.
  */
 function helperError(code: string, reason?: string, why?: string, more: Record<string, unknown> = {}): NetError {
   const cause = { ...(why ? { why } : {}), ...more }
   try {
     return new NetError(code as never, undefined, { details: { ...(reason ? { reason } : {}), helper: code, ...cause } })
   } catch {
-    return new NetError('internal', helperText(code, reason), { details: { reason: code, helper: code, ...cause } })
+    return new NetError('internal', Object.hasOwn(HELPER_TEXT, code) ? HELPER_TEXT[code]! : HELPER_FAILED, {
+      details: { reason: code, helper: code, ...(reason ? { said: reason } : {}), ...cause }
+    })
   }
 }
 

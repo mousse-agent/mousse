@@ -39,11 +39,6 @@ export class EngineGrantWays {
     return ways
   }
 
-  /** `grant`'s ways as last listed, asking for nothing. */
-  known(grant: string): GrantWay[] | undefined {
-    return this.ways.get(grant)
-  }
-
   /** The helper stopped or another took over: what the last one listed is forgotten. */
   reset(): void {
     this.ways = new Map()

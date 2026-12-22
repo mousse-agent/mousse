@@ -2375,6 +2375,7 @@ export class FakeHelper {
           return reply()
         }
         case 'peer.addresses.set': {
+          if (!this.network.peersOf(this.identity).includes(String(message.identity))) return reply({ error: 'no_peer' })
           if (this.network.minor >= 1) {
             // As a 1.1 helper: every owner kind, each an `owner` approval; those no longer listed lose theirs.
             const entries = message.routes as unknown[]

@@ -17,7 +17,6 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.retry',
   'netEngine.route.choose',
   // Which ways one device may use to reach this computer (its grant's ways)
-  'netEngine.grant.setWays',
   'netEngine.remove',
   'netEngine.address.add',
   'netEngine.plus.signIn',
@@ -691,7 +690,6 @@ export const isNetEngineWay = (value: unknown): value is NetEngineWay =>
  */
 export const GRANT_WAYS = ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] as const
 export type GrantWay = (typeof GRANT_WAYS)[number]
-export const isGrantWay = (value: unknown): value is GrantWay => (GRANT_WAYS as readonly unknown[]).includes(value)
 
 /**
  * A way between this computer and one device, as its Devices page lists it. Direct QUIC is not one: it is punched
