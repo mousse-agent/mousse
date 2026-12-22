@@ -3121,7 +3121,11 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       changedThere: (node) => {
         this.accessSaid.set(node, (this.accessSaid.get(node) ?? 0) + 1)
-        void this.accessThere(node)
+        void this.accessThere(node).then((there) => {
+          // Turned off and on there, the connection stayed up: nothing else says that its threads can be read again.
+          if (there.state === 'known' && !there.access.blocked && this.started?.sessions === sessions)
+            this.options.bridge()?.peerServes(node)
+        })
         this.changed()
       },
       endedThere: (node) => pairing.endedThere(node),

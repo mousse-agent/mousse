@@ -1276,13 +1276,19 @@ export class BridgeProfileService {
       this.hub
         .reconnect(node)
         .catch(() => undefined)
-        .then(() => {
-          this.router.nodeOnline(node)
-          this.lists.nodeOnline(node)
-          this.remoteBots.nodeOnline(node)
-          this.peers.changed()
-        })
+        .then(() => this.peerServes(node))
     )
+  }
+  /**
+   * That computer serves this one: it is back online, or it lets this one in again over a connection that stayed up.
+   * What was refused or lost meanwhile (a thread in view, the lists, its bots) is read again; what still runs is left.
+   */
+  peerServes(node: NodeId): void {
+    if (this.stopped || !this.bridgeOn()) return
+    this.router.nodeOnline(node)
+    this.lists.nodeOnline(node)
+    this.remoteBots.nodeOnline(node)
+    this.peers.changed()
   }
   /** An engine pairing's last client closed. */
   peerOffline(node: NodeId): void {

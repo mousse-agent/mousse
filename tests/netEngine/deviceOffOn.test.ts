@@ -5,6 +5,8 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
+import { accessPreset } from '../../src/shared/net/accessPresets'
+import { qualifyId } from '../../src/shared/threadRef'
 import type { BotsForDeviceView } from '../../src/shared/bots/personal/deviceAccess'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { Fabric, eventually, type Computer } from './checks/harness'
@@ -89,6 +91,45 @@ describe('a device turned off and on again', () => {
     await fabric.connect(laptop, host)
     await eventually(async () => expect(await bothSides()).toEqual(before))
   }, 120_000)
+
+  it('a thread open on the other computer goes on by itself once the device is on again', async () => {
+    const owner = await computer('open-owner')
+    const laptop = await computer('open-laptop')
+    const { callerOnOwner: node, ownerOnCaller: host } = await fabric.pair(owner, laptop)
+    await owner.dispatch('bridge.policy', { node, ...accessPreset('work').fields }, true)
+    await fabric.connect(laptop, host)
+    const threadId = owner.mms.threads.createThread('Open').id
+    const open = qualifyId(host, threadId)
+    const say = (content: string) => {
+      const row = { id: newId('rpc'), role: 'assistant', content, timestamp: new Date().toISOString() }
+      owner.mms.orchestrator.getOrCreateSession(threadId).messages.push(row as never)
+      owner.mms.orchestrator.emit('thread-message', { threadId, message: row })
+    }
+    /** What the laptop's windows were told about the open thread, from `since` on. */
+    const told = (type: string, since: number) => laptop.events.slice(since).filter((event) => event.type === type && event.data?.threadId === open)
+    const stale = () => told('thread.freshness', 0).at(-1)?.data.cached === true
+
+    await laptop.dispatch('threads.focus', { threadId: open })
+    await laptop.dispatch('thread.snapshot', { threadId: open })
+    const { connection } = laptop.mms.netEngine.client(host)
+    say('Before')
+    await eventually(() => expect(JSON.stringify(laptop.events)).toContain('Before'))
+
+    await owner.dispatch('bridge.policy', { node, blocked: true }, true)
+    await eventually(() => expect(stale()).toBe(true))
+    say('While off')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(JSON.stringify(laptop.events)).not.toContain('While off')
+
+    // Nobody touches the laptop: no window reads the thread, and its connection never closed.
+    await owner.dispatch('bridge.policy', { node, blocked: false }, true)
+    await eventually(() => expect(stale()).toBe(false))
+    say('After')
+    await eventually(() => expect(JSON.stringify(laptop.events)).toContain('After'))
+    expect(laptop.mms.netEngine.client(host).connection === connection && connection.isOpen()).toBe(true)
+    const shown = (await laptop.dispatch('thread.snapshot', { threadId: open })) as { messages: Array<{ content: string }> }
+    expect(shown.messages.map((row) => row.content)).toEqual(['Before', 'While off', 'After'])
+  }, 60_000)
 
   it('a phone keeps that its bots were picked', async () => {
     const owner = await computer('switch-phone-owner')

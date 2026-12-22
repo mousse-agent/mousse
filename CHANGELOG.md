@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pairing a device again right after you removed it, or after a restart, no longer hangs or leaves only one of the two connected.
 - Adding a device is one page: the code to scan is already there, and a link, an address or an SSH name from the other computer goes in the same box.
 - Changing what a device may do here now applies at once, without the device dropping off and coming back.
+- When Mousse opens on a thread of another computer, that thread now keeps updating. Before, it could stop after ten minutes, or after the other computer was away, until you opened it again.
 - If you lower a device's access, turn it off or remove it while its threads still run here, Mousse asks before it changes anything.
 - What needs you in Devices, such as a device asking to connect or one to pair again, is listed at the top in plain words with its button.
 - Turn on Tailscale or a tunnel on two paired computers and they now use it by themselves. A device is no longer held to the way it was paired over, and nobody types an address.
