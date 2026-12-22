@@ -364,11 +364,17 @@ app.whenReady().then(async () => {
   const runScript = watched.executeJavaScriptInIsolatedWorld.bind(watched)
   watched.executeJavaScriptInIsolatedWorld = async (...args) => {
     watched.executeJavaScriptInIsolatedWorld = runScript
-    await signIn('later-5', pageOrigin)
-    await watched.executeJavaScript(`document.getElementById('notes').value = 'later-5'`)
+    await signIn('later  5', pageOrigin)
+    await watched.executeJavaScript(`document.getElementById('notes').value = 'later  5'; document.getElementById('rich').textContent = 'so later  5'`)
     return runScript(...args)
   }
-  assert.match((await tabs.readText(watching))!.text, /epsilon\n\[•••••••\] \[ \]/)
+  // Page text is read with its spaces collapsed, what a field holds as typed: both are dotted out.
+  assert.match((await tabs.readText(watching))!.text, /epsilon\n\[•{8}\] \[ \]\nso •{7}$/)
+  // The start of one at the end stays when the page ends there, and is dotted out where the read stopped at its node limit.
+  await watched.executeJavaScript(`document.body.replaceChildren('see you later')`)
+  assert.deepEqual(await tabs.readText(watching), { text: 'see you later', truncated: false })
+  await watched.executeJavaScript(`document.body.replaceChildren(...Array.from({ length: 3998 }, () => document.createComment('')), 'see you later', '  5')`)
+  assert.deepEqual(await tabs.readText(watching), { text: 'see you •••••', truncated: true })
   tabs.close(watching)
 
   // Enter in a frame of another site sends its form to the top page: it landed, so it is no failure.

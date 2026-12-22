@@ -446,6 +446,23 @@ const siteOf = (page: WebContents): string => {
   }
 }
 
+/** Finds `text` with any run of spaces for its own: page text is read with its spaces collapsed. */
+const spacedPattern = (text: string): string =>
+  text.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+
+/** `text` with `password` dotted out, and when the read was `cut` short, also the start of it that the text ends with. */
+function dotOut(text: string, password: string, cut: boolean): string {
+  const dots = (found: string): string => '•'.repeat(found.length)
+  const whole = password.trim()
+  if (!whole) return text
+  const shown = text.replace(new RegExp(spacedPattern(whole), 'g'), dots)
+  for (let length = whole.length - 1; cut && length > 0; length--) {
+    const start = new RegExp(`${spacedPattern(whole.slice(0, length))}$`)
+    if (start.test(shown)) return shown.replace(start, dots)
+  }
+  return shown
+}
+
 const hostOf = (origin: string): string => {
   try {
     return new URL(origin).host || 'another page'
@@ -910,7 +927,7 @@ export class NativeTabs {
       ]) as { text?: unknown; truncated?: unknown } | undefined
       if (!result || this.tabs.get(id) !== tab || tab.documentVersion !== version || typeof result.text !== 'string') return undefined
       // Looked up again: one may have been typed in another tab meanwhile.
-      const text = saved().reduce((shown, each) => shown.replaceAll(each, '•'.repeat(each.length)), result.text)
+      const text = saved().reduce((shown, each) => dotOut(shown, each, result.truncated === true), result.text)
         .slice(0, BROWSER_HOST_MAX_PAGE_TEXT_CHARS)
       const truncated = result.truncated === true || result.text.length > BROWSER_HOST_MAX_PAGE_TEXT_CHARS
       return { text, truncated }
