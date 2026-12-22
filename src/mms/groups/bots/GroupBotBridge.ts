@@ -1,5 +1,20 @@
+import { createHash, randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import { dirname, join } from 'node:path'
+import type { BotGroupQuestion } from '../../../shared/bots/personal/questions'
+import {
+  answersQuestion,
+  ASKED,
+  askedAs,
+  botWordsAlone,
+  groupQuestionOf,
+  groupQuestionText,
+  groupSettlementText,
+  readGroupAnswer,
+  readGroupQuestion,
+  type GroupAnswer,
+  type GroupQuestion
+} from '../../../shared/groupQuestions'
 import { groupMessageTooLong, isGroupMessageText, type BotMention, type GroupCalls, type GroupMethod } from '../../../shared/groups'
 import type { GroupSendGuard } from '../GroupService'
 
@@ -25,6 +40,10 @@ import type { GroupSendGuard } from '../GroupService'
  * - Who may mention the bot, and which channels it is in, are read again for each mention, and before its answer is
  *   posted. The answer waits its turn, and maybe for a new pass, after that: they are read once more right before each
  *   write. Once written, it can't be taken back.
+ * - A bot may ask the channel a question (`shared/groupQuestions`). It is kept as open before it is posted, and an answer
+ *   is a mention that quotes it. The same words are never asked twice in a channel, so a quote is of one question only. Answers are taken one at a time in the order the server gave them, and the first valid one
+ *   counts, for everyone: from a person who may mention the bot and is in the channel when it is read here, not when it was
+ *   written. That it counted, and the turn that carries on with it, are saved together, so a stop loses neither.
  * - Keys never pass through here: the client keeps them.
  */
 
@@ -52,12 +71,42 @@ export interface PendingGroupReply {
   again?: true
   /**
    * The local bot whose words these are: dropped once another is bound. Older states lack it (and often who asked), so
-   * nothing tells whether they may still go out: they are dropped too.
+   * nothing tells whether they may still go out: they are dropped too. Absent as well for a settlement, which is
+   * Mousse's own word: it goes out whoever is bound.
    */
   mousseBotId?: string
 }
 
+/** A question the bot asked a channel, open until an answer counts. */
+export interface OpenGroupQuestion extends GroupQuestion {
+  /** Names its posts here (`opId`); never in the channel. */
+  questionId: string
+  /** The local bot that asked: another one bound since never answers for it. */
+  mousseBotId: string
+  channelId: string
+  /** The message it was asking about, and where the question itself stands once that is known (sequences). */
+  since: string
+  at?: string
+  /** Who the bot was answering when it asked, and what they wrote. */
+  asker: string
+  asked: string
+}
+
+/** An answer that counted, until the bot has carried on with it. */
+export interface AnsweredGroupQuestion {
+  question: OpenGroupQuestion
+  answer: string
+  memberId: string
+  messageId: string
+  sequence: string
+}
+
 export interface GroupBotBridgeState {
+  /** Open questions, oldest first (bounded). */
+  questions?: OpenGroupQuestion[]
+  answered?: AnsweredGroupQuestion[]
+  /** How many questions each channel had, and which (`wordsKey`, bounded), so none there reads like an earlier one. */
+  asked?: Record<string, { count: number; keys: string[] }>
   /** The last mention cursor handled. */
   cursor?: string
   /** Until the feed was read once: the last message of each of the bot's channels when it was added, by channel ID. */
@@ -91,7 +140,9 @@ export interface GroupBotTurns {
     text: string
     /** The channel's messages before the mention, oldest first (read-only, at most a page). */
     recent?: { memberId: string; text: string }[]
-  }): Promise<{ reply?: string }>
+    /** `text` answers this question the bot asked while it helped `asker`, who wrote `asked`. */
+    answering?: { question: string; asker: string; asked: string }
+  }): Promise<{ reply?: string; question?: BotGroupQuestion }>
 }
 
 /** What the bridge needs of the chat Group client (`GroupService`). */
@@ -111,6 +162,10 @@ export interface GroupBotClient {
 const NEEDED = ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status'] as const
 /** Recent handled message IDs, and uncertain opIds, kept beyond the cursor. */
 const KEPT = 256
+/** Open questions kept per bot; the oldest is closed when there are more. */
+const OPEN_QUESTIONS = 16
+/** How much is kept of what a question was asked for, in characters. */
+const ASKED_CHARS = 4000
 /** What finding mentions in the channels' history needs. Without it only the feed is read. */
 const CATCH_UP = ['groups.info', 'groups.channels.info', 'groups.history', 'groups.messages.meta'] as const
 /** History pages (12 messages each) read back per channel for the mentions made before the first read. */
@@ -195,14 +250,33 @@ export function fileBridgeStore(dir: string, files: Partial<BridgeFiles> = {}) {
   } satisfies GroupBotBridgeStore & { prune(active: readonly GroupBotBinding[]): void }
 }
 
-/** A Group message holds at most 16 KiB: cut a longer answer at a code point. Undefined when nothing is left to post. */
-function fitted(text: string): string | undefined {
+/**
+ * A Group message holds at most 16 KiB: cut a longer answer at a code point. Undefined when nothing is left to post.
+ * `asks`: the question the message ends with, which is never cut.
+ */
+function fitted(text: string, asks?: GroupQuestion): string | undefined {
   const points = Array.from(text.trim())
+  const message = (end: number) => {
+    const words = points.slice(0, end).join('').trimEnd()
+    // With a question, Mousse's own comes last and is the one read, whatever the words hold.
+    return asks ? groupQuestionText(asks, words) : botWordsAlone(words)
+  }
   let end = points.length
-  while (end > 0 && groupMessageTooLong(points.slice(0, end).join(''))) end = Math.floor(end * 0.9)
-  const out = points.slice(0, end).join('')
+  while (end > 0 && groupMessageTooLong(message(end))) end = Math.floor(end * 0.9)
+  const out = message(end)
   return isGroupMessageText(out) ? out : undefined
 }
+
+const questionOp = (questionId: string) => `group-question-${questionId}`
+const settledOp = (questionId: string) => `group-settled-${questionId}`
+/** Tells a question's words again without keeping them. */
+const wordsKey = (channelId: string, words: string) => createHash('sha256').update(`${channelId}\n${words}`).digest('hex').slice(0, 32)
+const closing = ({ questionId, question, channelId }: OpenGroupQuestion): PendingGroupReply => ({
+  opId: settledOp(questionId),
+  channelId,
+  text: groupSettlementText({ question }),
+  dispatched: false
+})
 
 /** The client refused with `access_denied`: the bot is gone, or only for now (`removed` tells). */
 class Denied extends Error {
@@ -278,6 +352,26 @@ export class GroupBotBridge {
     }
   }
 
+  /** That person, if they are in the channel now: who left it, or the Group, answers nothing there any more. */
+  private async reader(groupId: string, channelId: string, memberId: string): Promise<{ name: string } | undefined> {
+    const channel = await this.groups.call('groups.channels.info', { groupId, channelId })
+    if (!channel.isGeneral && !channel.memberIds.includes(memberId)) return undefined
+    return (await this.groups.call('groups.info', { groupId })).members.find((member) => member.memberId === memberId)
+  }
+
+  /** Whether the question was in its channel before that place: words sent earlier may read like an answer to it. */
+  private async askedBefore({ groupId, botId }: GroupBotBinding, question: OpenGroupQuestion, sequence: string): Promise<boolean> {
+    if (question.at) return BigInt(question.at) < BigInt(sequence)
+    // It is not known where it was posted: the channel tells, however far back, up to what it was asked about.
+    for (let before = sequence; BigInt(before) > BigInt(question.since); ) {
+      const { messages } = await this.groups.call('groups.history', { groupId, channelId: question.channelId, before })
+      if (messages.some((m) => m.botId === botId && BigInt(m.sequence) > BigInt(question.since) && readGroupQuestion(m.text)?.question.question === question.question)) return true
+      if (!messages.length || BigInt(messages[0]!.sequence) >= BigInt(before)) return false
+      before = messages[0]!.sequence
+    }
+    return false
+  }
+
   /** Whether a refused reply is worth sending again: false once the bot left the channel, or only admins post there. */
   private async mayPost(binding: GroupBotBinding, channelId: string): Promise<boolean> {
     try {
@@ -348,11 +442,31 @@ export class GroupBotBridge {
       state = { ...state, pending: state.pending.filter((p) => p.opId !== opId) }
       save()
     }
+    /** Posted: a question then has its place in the channel, and only what comes after it is an answer. */
+    const arrived = (opId: string, at: string) => {
+      state = { ...state, questions: state.questions?.map((q) => (questionOp(q.questionId) === opId ? { ...q, at } : q)) }
+      done(opId)
+    }
+    /** Never posted: a question nobody saw is not open either. */
+    const drop = (opId: string) => {
+      state = { ...state, questions: state.questions?.filter((q) => questionOp(q.questionId) !== opId) }
+      done(opId)
+    }
+    /** Whether that person may have this bot answer now: read again after every wait. */
+    const entitled = (memberId: string) => {
+      const now = this.current ? this.current(binding) : binding
+      return now?.mousseBotId === binding.mousseBotId && now.allowed.includes(memberId)
+    }
+    /** Another local bot was bound meanwhile: the rest of the feed is for its own poll. */
+    const replaced = () => {
+      const now = this.current ? this.current(binding) : binding
+      return now !== undefined && now.mousseBotId !== binding.mousseBotId
+    }
     const send = async (reply: PendingGroupReply) => {
       // Never committed so far, so it can still be taken back, until the client is handed it.
       const still = () => {
         const now = this.current ? this.current(binding) : binding
-        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && reply.mousseBotId === now.mousseBotId
+        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && (reply.opId.startsWith(settledOp('')) || reply.mousseBotId === now.mousseBotId)
       }
       const mark = (dispatched: boolean, saved = true) => {
         const before = state
@@ -366,7 +480,7 @@ export class GroupBotBridge {
           throw error
         }
       }
-      if (!still()) return done(reply.opId)
+      if (!still()) return drop(reply.opId)
       const inChannel: GroupSendGuard<'groups.channels.info'>['first'] = {
         method: 'groups.channels.info',
         input: { groupId: binding.groupId, channelId: reply.channelId },
@@ -374,16 +488,17 @@ export class GroupBotBridge {
       }
       // Known never to have committed: a stop while it waits now leaves it to be sent.
       if (reply.dispatched) mark(false)
+      let sequence: string
       try {
-        await this.groups.call('groups.bots.reply', {
+        ;({ sequence } = await this.groups.call('groups.bots.reply', {
           groupId: binding.groupId,
           botId: binding.botId,
           opId: reply.opId,
           channelId: reply.channelId,
           text: reply.text
-        }, undefined, false, { still, written: mark, ...(offered.includes('groups.channels.info') ? { first: inChannel } : {}) })
+        }, undefined, false, { still, written: mark, ...(offered.includes('groups.channels.info') ? { first: inChannel } : {}) }))
       } catch (error) {
-        if (codeOf(error) === 'withdrawn') return done(reply.opId)
+        if (codeOf(error) === 'withdrawn') return drop(reply.opId)
         const unsent = (error as { unsent?: unknown } | null)?.unsent === true
         const denied = codeOf(error) === 'access_denied'
         // `busy`: this app or the client had no room for it. The client keeps each opId, so a second send never posts twice.
@@ -391,7 +506,11 @@ export class GroupBotBridge {
           // It never committed: sent later with the same opId, unless this bot may not post there now.
           mark(false)
           if (denied && (await this.removed(binding))) throw new Denied()
-          if ((denied || (unsent && codeOf(error) === 'not_found')) && !(await this.mayPost(binding, reply.channelId))) return done(reply.opId)
+          // A settlement waits while only admins may post: the question would stay open for everyone.
+          if ((denied || (unsent && codeOf(error) === 'not_found')) && !(await this.mayPost(binding, reply.channelId))) {
+            const waits = reply.opId.startsWith(settledOp('')) && (await this.inChannel(binding, reply.channelId).catch(() => true))
+            if (!waits) return drop(reply.opId)
+          }
           return
         }
         // Uncertain: kept as pending and read back with reply.status on the next poll.
@@ -402,14 +521,100 @@ export class GroupBotBridge {
         if (!MAYBE_UNSAVED.has(codeOf(error)) || reply.dispatched || reply.again) return
         const { groupId, botId } = binding
         const found = await this.groups.call('groups.bots.reply.status', { groupId, botId, opId: reply.opId }).then(
-          ({ state }) => state,
+          (status) => status,
           (refusal: unknown) => (codeOf(refusal) === 'unknown_operation' ? 'unsaved' : undefined)
         )
-        if (found === 'unsaved' || found === 'not_committed') mark(false, found !== 'unsaved')
-        else if (found) done(reply.opId)
+        if (found === 'unsaved') mark(false, false)
+        else if (found?.state === 'not_committed') mark(false)
+        else if (found) arrived(reply.opId, found.sequence)
         return
       }
-      done(reply.opId)
+      arrived(reply.opId, sequence)
+    }
+
+    /** Asks the bot, and posts what it says: an answer, or a question to the channel. */
+    const ask = async (
+      mention: Omit<Mentioned, 'cursor'>,
+      asker: { memberId: string; asked: string },
+      recent: { memberId: string; text: string }[],
+      answered?: AnsweredGroupQuestion
+    ) => {
+      const settle = () => {
+        if (answered) state = { ...state, answered: state.answered?.filter((a) => a.messageId !== answered.messageId) }
+        save()
+      }
+      // Taken off, or another bot bound, while the channel was read: nothing is asked.
+      if (!entitled(mention.memberId)) return settle()
+      const { reply, question } = await this.turns.mention({
+        mousseBotId: binding.mousseBotId,
+        groupBotId: binding.botId,
+        groupId: binding.groupId,
+        channelId: mention.channelId,
+        messageId: mention.messageId,
+        memberId: mention.memberId,
+        text: mention.text,
+        ...(recent.length ? { recent } : {}),
+        ...(answered ? { answering: { question: answered.question.question, asker: asker.memberId, asked: answered.question.asked } } : {})
+      })
+      const asks = question && groupQuestionOf(question)
+      const before = state.asked?.[mention.channelId] ?? { count: 0, keys: [] }
+      const keyed = (words: string) => wordsKey(mention.channelId, words)
+      const open = asks && { ...asks, question: askedAs(asks.question, before.count, (words) => before.keys.includes(keyed(words))), since: mention.sequence, questionId: randomUUID().replaceAll('-', ''), mousseBotId: binding.mousseBotId, channelId: mention.channelId, asker: asker.memberId, asked: asker.asked }
+      const text = fitted(reply ?? '', open)
+      // Unbound, or this person no longer allowed, while the bot was answering: nothing is posted.
+      if (!text || !entitled(mention.memberId)) return settle()
+      const pending: PendingGroupReply = {
+        opId: open ? questionOp(open.questionId) : `group-reply-${mention.messageId}`,
+        channelId: mention.channelId,
+        memberId: mention.memberId,
+        mousseBotId: binding.mousseBotId,
+        text,
+        dispatched: false
+      }
+      const questions = open ? [...(state.questions ?? []), open] : state.questions
+      const closed = (questions?.slice(0, -OPEN_QUESTIONS) ?? []).map(closing)
+      // In one save: carried on with, and what it said.
+      state = { ...state, ...(questions ? { questions: questions.slice(-OPEN_QUESTIONS) } : {}), ...(open ? { asked: { ...state.asked, [open.channelId]: { count: before.count + 1, keys: [...before.keys, keyed(open.question)].slice(-ASKED) } } } : {}), pending: [...state.pending, pending, ...closed] }
+      settle()
+      for (const next of [pending, ...closed]) await send(next)
+    }
+    /** The channel's messages before one, as the bot may read them now; undefined once it is not in the channel. */
+    const before = async (channelId: string, sequence: string) => {
+      const recent = await this.groups
+        .call('groups.history', { groupId: binding.groupId, channelId, before: BigInt(sequence).toString() })
+        .then((page) => page.messages.map((m) => ({ memberId: m.memberId, text: m.text })))
+        .catch(() => [])
+      // It is taken already: when that can't be told now, the bot is asked without them, never dropped.
+      const still = recent.length ? await this.inChannel(binding, channelId).catch(() => undefined) : true
+      return still === false ? undefined : still ? recent : []
+    }
+    /** The first turn that could not be started: its answer is kept, and the rest is read before it is told. */
+    let unstarted: { error: unknown } | undefined
+    /** Carry on with an answer that counted. */
+    const resume = async (answered: AnsweredGroupQuestion) => {
+      const { question, answer, memberId, messageId, sequence } = answered
+      try {
+        const recent = entitled(memberId) ? await before(question.channelId, sequence) : undefined
+        // The history alone doesn't tell: one that can't be read may be the channel's own refusal.
+        if (!recent || !(await this.inChannel(binding, question.channelId))) {
+          state = { ...state, answered: state.answered?.filter((a) => a.messageId !== messageId) }
+          return save()
+        }
+        const asked = `${question.asked}\n\nYou then asked: ${question.question}\nAnswer: ${answer}`
+        // Its turn is keyed by the answer's message, so starting it again after a restart never runs it twice.
+        await ask({ channelId: question.channelId, messageId, memberId, sequence, text: answer }, { memberId: question.asker, asked: asked.slice(-ASKED_CHARS) }, recent, answered)
+      } catch (error) {
+        if (error instanceof Denied) throw error
+        unstarted ??= { error }
+      }
+    }
+    /** Who gave an answer, if it counts now. A failure leaves it for the next read. */
+    const counts = async (question: OpenGroupQuestion, answer: GroupAnswer, { memberId, sequence }: Mentioned) => {
+      if (!answersQuestion(question, answer) || !entitled(memberId) || !offered.includes('groups.channels.info')) return undefined
+      const person = (await this.inChannel(binding, question.channelId)) ? await this.reader(binding.groupId, question.channelId, memberId) : undefined
+      if (!person || !(await this.askedBefore(binding, question, sequence))) return undefined
+      // Read again last: taken off meanwhile, it no longer counts.
+      return entitled(memberId) ? person : undefined
     }
 
     try {
@@ -432,12 +637,31 @@ export class GroupBotBridge {
           status = 'forgotten'
         }
         if (status === 'forgotten') {
-          // The client no longer has its receipt: it may have been posted. Never sent again.
+          // The client no longer has its receipt: it may have been posted. Never sent again. A question stays open, as an
+          // answer to it shows that it arrived.
           state = { ...state, uncertain: [...(state.uncertain ?? []), reply.opId].slice(-KEPT) }
           done(reply.opId)
         } else if (status.state === 'not_committed') await send(reply)
-        else done(reply.opId)
+        else arrived(reply.opId, status.sequence)
       }
+
+      // This poll waited while its own bot was replaced: nothing here is for it to close or carry on.
+      if (replaced()) return 'ok'
+      // Another bot bound since: what the last one asked is closed, and it carries on with nothing.
+      const stale = (state.questions ?? []).filter((q) => q.mousseBotId !== binding.mousseBotId).map(closing)
+      if (stale.length || state.answered?.some((a) => a.question.mousseBotId !== binding.mousseBotId)) {
+        state = {
+          ...state,
+          questions: state.questions?.filter((q) => q.mousseBotId === binding.mousseBotId),
+          answered: state.answered?.filter((a) => a.question.mousseBotId === binding.mousseBotId),
+          pending: [...state.pending, ...stale]
+        }
+        save()
+        for (const next of stale) await send(next)
+      }
+
+      // Answers that counted before a stop, or whose turn could not be started.
+      for (const answered of [...(state.answered ?? [])]) await resume(answered)
 
       // Noted before the first read is tried, and kept: that read may only work much later.
       const first = !state.caughtUp && state.cursor === undefined
@@ -461,10 +685,40 @@ export class GroupBotBridge {
       const missed = first && state.since ? await this.missed(binding, state.since) : []
       for (const mention of [...missed, ...page.mentions]) {
         const seen = state.handled.includes(mention.messageId)
+        const answer = readGroupAnswer(mention.text)
+        if (answer && !seen && state.asked?.[mention.channelId]?.keys.includes(wordsKey(mention.channelId, answer.question))) {
+          // An answer is never a mention to reply to: one that is late, or not theirs to give, only moves the feed on.
+          const question = state.questions?.find((q) => q.question === answer.question && q.channelId === mention.channelId)
+          const person = question && (await counts(question, answer, mention))
+          const taken = person && question
+          const { memberId, messageId, sequence } = mention
+          const settled: PendingGroupReply | undefined = taken && {
+            opId: settledOp(taken.questionId),
+            channelId: taken.channelId,
+            text: groupSettlementText({ question: taken.question, by: { name: person?.name, answer: answer.answer } }),
+            dispatched: false
+          }
+          const answered = taken && { question: taken, answer: answer.answer, memberId, messageId, sequence }
+          if (replaced()) return 'ok'
+          // In one save: read, no longer open, and to be told and carried on with. An answered question did arrive.
+          state = {
+            ...state,
+            ...(mention.cursor ? { cursor: mention.cursor } : {}),
+            handled: [...state.handled, messageId].slice(-KEPT),
+            ...(answered && settled
+              ? { questions: state.questions?.filter((q) => q !== taken), answered: [...(state.answered ?? []), answered], pending: [...state.pending.filter((p) => p.opId !== questionOp(answered.question.questionId)), settled] }
+              : {})
+          }
+          save()
+          if (settled) await send(settled)
+          if (answered) await resume(answered)
+          continue
+        }
         // The page may be minutes old, as each turn takes its time. A failure here leaves the mention for the next read.
         const checks = offered.includes('groups.channels.info')
         const wanted = (this.current ? this.current(binding) : binding)?.allowed.includes(mention.memberId)
         const reads = seen || !checks || !wanted || (await this.inChannel(binding, mention.channelId))
+        if (replaced()) return 'ok'
         // Marked handled before the bot is asked: a stop now loses this mention rather than running it twice.
         state = {
           ...state,
@@ -479,49 +733,17 @@ export class GroupBotBridge {
         if (!reads || !now.allowed.includes(mention.memberId)) continue
         // The channel's recent messages, read without moving the read position: the turn's only context besides the mention.
         // Read as the owner: used only if the bot is still in the channel after it was read.
-        let recent = !checks ? [] : await this.groups
-          .call('groups.history', {
-            groupId: binding.groupId,
-            channelId: mention.channelId,
-            before: (BigInt(mention.sequence)).toString()
-          })
-          .then((page) => page.messages.map((m) => ({ memberId: m.memberId, text: m.text })))
-          .catch(() => [])
-        // The mention is taken already: when that can't be told now, it is asked without them, never dropped.
-        const still = recent.length ? await this.inChannel(binding, mention.channelId).catch(() => undefined) : true
-        if (still === false) continue
-        if (!still) recent = []
-        const { reply } = await this.turns.mention({
-          mousseBotId: binding.mousseBotId,
-          groupBotId: binding.botId,
-          groupId: binding.groupId,
-          channelId: mention.channelId,
-          messageId: mention.messageId,
-          memberId: mention.memberId,
-          text: mention.text,
-          ...(recent.length ? { recent } : {})
-        })
-        const text = fitted(reply ?? '')
-        // Unbound, or this person no longer allowed, while the bot was answering: nothing is posted.
-        const after = this.current ? this.current(binding) : binding
-        if (!text || !after?.allowed.includes(mention.memberId)) continue
-        const pending: PendingGroupReply = {
-          opId: `group-reply-${mention.messageId}`,
-          channelId: mention.channelId,
-          memberId: mention.memberId,
-          mousseBotId: binding.mousseBotId,
-          text,
-          dispatched: false
-        }
-        state = { ...state, pending: [...state.pending, pending] }
-        save()
-        await send(pending)
+        const recent = checks ? await before(mention.channelId, mention.sequence) : []
+        if (!recent) continue
+        await ask(mention, { memberId: mention.memberId, asked: mention.text.slice(0, ASKED_CHARS) }, recent)
       }
       if (first) {
         const { since: _since, ...rest } = state
         state = { ...rest, caughtUp: true }
         save()
       }
+      // Tried again later, less and less often; everything else was read meanwhile.
+      if (unstarted) throw unstarted.error
       return 'ok'
     } catch (error) {
       if (error instanceof Denied && (await this.removed(binding))) return revoke()
