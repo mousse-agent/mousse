@@ -23,7 +23,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { readRecordedCheckoutHead, recordCheckoutIdentity } from './checkoutIdentity'
 import { ThreadJournal, type ThreadJournalRecord } from '../data/ThreadJournal'
 import { getMousseHomeDir } from '../data/paths'
-import { assertWorktreeFolderConnected, chosenFolderHolding, chosenWorktreeFolder, defaultWorktreeBase, folderConnected, notConnectedPlacementNote, placeThreadWorktree, worktreeRegistrationOf, worktreeRegistrationOfSync } from '../worktree/worktreeLayout'
+import { assertWorktreeFolderConnected, chosenFolderHolding, chosenWorktreeFolder, defaultWorktreeBase, folderConnected, notConnectedPlacementNote, placeThreadWorktree, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import { acquireRepositoryLease, RepositoryLeaseBusyError, type RepositoryLeaseHandle } from '../git/RepositoryLease'
 import { resolveRepositoryIdentity, resolveRepositoryIdentityAsync, type RepositoryIdentity } from '../git/RepositoryIdentity'
 import { requireForkCheckpoint, readForkCheckpointPin } from './forkCheckpointPin'
@@ -1424,28 +1424,6 @@ export class ThreadWorkspaceManager {
     return this.journal.unsettled().some((entry) => ['prepared', 'git_applied', 'context_pending', 'recovery_required'].includes(entry.state) && entry.operationType !== 'publish' && !settlesItself(entry.operationType) && !inFlight?.(entry))
   }
 
-  /**
-   * {@link verify}, blocking: only for the chat workspace check that the synchronous chat and browser APIs make
-   * (`AgentChatService.workspace`). Everything else uses `verify`.
-   */
-  verifySync(metadata = this.load()): ThreadWorkspaceMetadata {
-    if (!metadata) throw new Error('Thread workspace metadata is missing')
-    if (metadata.lifecycle === 'provisioning') return metadata
-    if (this.rebuildUnfinished(metadata)) return { ...metadata, lifecycle: 'missing' as const, lastVerifiedAt: new Date().toISOString() }
-    if (!existsSync(metadata.worktreePath)) return { ...metadata, lifecycle: 'missing' as const, lastVerifiedAt: new Date().toISOString() }
-    if (!isProjectFolderWorkspace(metadata) && chosenFolderHolding(metadata.worktreePath) && 'problem' in worktreeRegistrationOfSync(metadata.worktreePath)) {
-      return { ...metadata, lifecycle: 'recovery_required' as const, lastVerifiedAt: new Date().toISOString() }
-    }
-    try {
-      gitSync(metadata.worktreePath, ['rev-parse', '--show-toplevel'])
-      if (this.hasPendingOperation()) throw new Error('A Mousse operation is waiting for recovery.')
-      let headSha: string
-      try { headSha = gitSync(metadata.worktreePath, ['rev-parse', 'HEAD']) || metadata.headSha } catch (error) { rethrowGitPolicyError(error); headSha = metadata.headSha }
-      return { ...metadata, lifecycle: 'ready' as const, headSha, lastVerifiedAt: new Date().toISOString() }
-    } catch {
-      return { ...metadata, lifecycle: 'recovery_required' as const, lastVerifiedAt: new Date().toISOString() }
-    }
-  }
 
   /** Reads the worktree with Git and async calls, never blocking the daemon. */
   /**

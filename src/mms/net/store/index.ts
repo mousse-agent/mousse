@@ -5,9 +5,7 @@ import { SqliteStreamStore } from './streams'
 import type { MetaSnapshotValidator } from './streams'
 import { SqliteOutbox } from './outbox'
 import { SqliteExecutionLedger } from './executions'
-import { SqliteBudgetLedger } from './budgets'
 import { FileBlobStore } from './blobs'
-import { SqliteQuotaRateLedger } from './limits'
 
 export interface SqliteNetStoreOptions extends DatabaseOptions {
   validateMetaSnapshot?: MetaSnapshotValidator
@@ -23,9 +21,7 @@ export class SqliteNetStore {
   readonly streams: SqliteStreamStore
   readonly outbox: SqliteOutbox
   readonly executions: SqliteExecutionLedger
-  readonly budgets: SqliteBudgetLedger
   readonly blobs: FileBlobStore
-  readonly limits: SqliteQuotaRateLedger
   private readonly owner: NetDatabase
   constructor(options: SqliteNetStoreOptions) {
     this.owner = new NetDatabase(options)
@@ -37,8 +33,6 @@ export class SqliteNetStore {
     )
     this.outbox = new SqliteOutbox(this.owner)
     this.executions = new SqliteExecutionLedger(this.owner)
-    this.budgets = new SqliteBudgetLedger(this.owner)
-    this.limits = new SqliteQuotaRateLedger(this.owner)
     try {
       this.blobs = new FileBlobStore(this.owner)
     } catch (error) {
@@ -63,10 +57,7 @@ export { SqliteStreamStore } from './streams'
 export type { MetaSnapshotValidator } from './streams'
 export { SqliteOutbox } from './outbox'
 export { SqliteExecutionLedger } from './executions'
-export { SqliteBudgetLedger } from './budgets'
 export { FileBlobStore } from './blobs'
-export { SqliteQuotaRateLedger } from './limits'
-export type { StorageLimitScope } from './limits'
 export { SqliteBridgeAudit } from './audit'
 export type { BridgeAuditEntry, BridgeReadTotal } from './audit'
 export { SqliteNodePolicy } from './nodePolicy'

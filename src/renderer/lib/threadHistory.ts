@@ -9,8 +9,8 @@ import { confirmNavigation } from '../services/navigationGuards'
 import { selectThread } from './threadActions'
 
 /**
- * The window's thread history, like a browser's: every thread (and Automations or Usage page, bot's chat
- * or Chats conversation) opened in this window, in order, and where in that list the window is. Back and forward walk it; opening
+ * The window's thread history, like a browser's: every thread (and Automations or Usage page, or bot's
+ * chat) opened in this window, in order, and where in that list the window is. Back and forward walk it; opening
  * another one after going back drops what was ahead. Kept per window and never saved.
  */
 export interface ThreadHistory {
@@ -78,11 +78,6 @@ export const useThreadHistoryStore = create<ThreadHistoryState>((set) => ({
   reset: () => set(EMPTY_THREAD_HISTORY)
 }))
 
-/** The thread ids the Chats tab owns: they live in Chats, not in the thread history. */
-function chatThreadIds(): Set<string> {
-  return new Set(useChatsStore.getState().snapshot.chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : [])))
-}
-
 /**
  * The pages that open over the workspace and count as places in the history, as entries `page:<name>`.
  * Settings is not one: it has its own Back and makes the rest of the window inert.
@@ -104,19 +99,12 @@ function shownPage(state: Pick<ReturnType<typeof useAppStore.getState>, 'schedul
   return page === 'automations' || page === 'usage' ? page : null
 }
 
-/**
- * A bot's chat or a Chats conversation, as a history entry: `bot:<id>` or `chat:<id>`. A Chats
- * conversation's own thread is never an entry; its `chat:` entry stands for it.
- */
-export type ChatsPlace = { kind: 'bot' | 'chat'; id: string }
+/** A bot's chat, as a history entry: `bot:<id>`. */
 const BOT_ENTRY = 'bot:'
-const CHAT_ENTRY = 'chat:'
 
-/** The bot's chat or Chats conversation a history entry stands for, or null. */
-export function chatsPlace(entry: string): ChatsPlace | null {
-  if (entry.startsWith(BOT_ENTRY)) return { kind: 'bot', id: entry.slice(BOT_ENTRY.length) }
-  if (entry.startsWith(CHAT_ENTRY)) return { kind: 'chat', id: entry.slice(CHAT_ENTRY.length) }
-  return null
+/** The bot whose chat a history entry stands for, or null. */
+function botOf(entry: string): string | null {
+  return entry.startsWith(BOT_ENTRY) ? entry.slice(BOT_ENTRY.length) : null
 }
 
 type AppState = ReturnType<typeof useAppStore.getState>
@@ -125,44 +113,34 @@ type ChatsState = ReturnType<typeof useChatsStore.getState>
 /** The entry for what the Chats workspace shows, or null while the window shows something else (or nothing there). */
 function shownChatsEntry(
   app: Pick<AppState, 'sidebarMode' | 'scheduledOpen' | 'usageOpen' | 'settingsOpen'>,
-  chats: Pick<ChatsState, 'activeBotId' | 'activeChatId'>
+  chats: Pick<ChatsState, 'activeBotId'>
 ): string | null {
   if (app.sidebarMode !== 'chats' || shownPage(app)) return null
-  if (chats.activeBotId) return BOT_ENTRY + chats.activeBotId
-  if (chats.activeChatId) return CHAT_ENTRY + chats.activeChatId
-  return null
+  return chats.activeBotId ? BOT_ENTRY + chats.activeBotId : null
 }
 
-/** The name a bot's chat or Chats conversation shows in the history list, or undefined for other entries. */
-export function chatsPlaceTitle(entry: string): string | undefined {
-  const place = chatsPlace(entry)
-  if (!place) return undefined
-  const name = place.kind === 'bot'
-    ? useBotsStore.getState().bots.find((bot) => bot.id === place.id)?.name
-    : useChatsStore.getState().snapshot.chats.find((chat) => chat.id === place.id)?.name
-  return name?.trim() || (place.kind === 'bot' ? 'Bot' : 'Chat')
+/** The name a bot's chat shows in the history list, or undefined for other entries. */
+export function botEntryTitle(entry: string): string | undefined {
+  const botId = botOf(entry)
+  if (botId === null) return undefined
+  return useBotsStore.getState().bots.find((bot) => bot.id === botId)?.name.trim() || 'Bot'
 }
 
-/** `openableThread` against the current store; a page can always be opened again, a bot or chat while it is listed. */
+/** `openableThread` against the current store; a page can always be opened again, a bot while it is listed. */
 export function canOpenFromHistory(entry: string): boolean {
   if (historyPage(entry)) return true
-  const place = chatsPlace(entry)
-  if (place?.kind === 'bot') return useBotsStore.getState().bots.some((bot) => bot.id === place.id)
-  if (place?.kind === 'chat') return useChatsStore.getState().snapshot.chats.some((chat) => chat.id === place.id)
-  if (chatThreadIds().has(entry)) return false
+  const botId = botOf(entry)
+  if (botId !== null) return useBotsStore.getState().bots.some((bot) => bot.id === botId)
   return openableThread(useAppStore.getState().threads.find((thread) => thread.id === entry))
 }
 
-/** Opens a bot's chat or Chats conversation, closing a page that covers the workspace once it has opened. */
-async function openChatsPlace(place: ChatsPlace): Promise<void> {
+/** Opens a bot's chat, closing a page that covers the workspace once it has opened. */
+async function openBotEntry(botId: string): Promise<void> {
   const chats = useChatsStore.getState()
-  // openBot/openChat skip their guard for the place already selected; a page about to be closed still needs it.
-  const selected = place.kind === 'bot' ? chats.activeBotId === place.id : chats.activeChatId === place.id
-  if (selected && shownPage(useAppStore.getState()) && !await confirmNavigation()) return
-  if (place.kind === 'bot') await chats.openBot(place.id)
-  else await chats.openChat(place.id)
-  const now = useChatsStore.getState()
-  if ((place.kind === 'bot' ? now.activeBotId : now.activeChatId) !== place.id) return
+  // openBot skips its guard for the bot already selected; a page about to be closed still needs it.
+  if (chats.activeBotId === botId && shownPage(useAppStore.getState()) && !await confirmNavigation()) return
+  await chats.openBot(botId)
+  if (useChatsStore.getState().activeBotId !== botId) return
   const app = useAppStore.getState()
   app.setScheduledOpen(false)
   app.setUsageOpen(false)
@@ -178,20 +156,20 @@ export async function goToHistoryIndex(index: number): Promise<void> {
   if (entry === undefined || index === store.index) return
   const from = store.index
   const page = historyPage(entry)
-  const place = chatsPlace(entry)
+  const botId = botOf(entry)
   // Moved first, so the switch below is read as a step through the history, not a new visit.
   useThreadHistoryStore.setState({ index })
   const outer = steppingTo
   steppingTo = entry
   try {
     if (page) await openRailPage(page)
-    else if (place) await openChatsPlace(place)
+    else if (botId !== null) await openBotEntry(botId)
     else await selectThread(entry)
   } finally {
     steppingTo = outer
     const state = useAppStore.getState()
     const arrived = page ? shownPage(state) === page
-      : place ? shownChatsEntry(state, useChatsStore.getState()) === entry
+      : botId !== null ? shownChatsEntry(state, useChatsStore.getState()) === entry
       : state.activeThreadId === entry && shownPage(state) === null && state.sidebarMode === 'projects'
     if (!arrived && useThreadHistoryStore.getState().index === index) useThreadHistoryStore.setState({ index: from })
   }
@@ -204,8 +182,8 @@ export function stepHistory(direction: 1 | -1): Promise<void> {
 }
 
 /**
- * Keeps the history in step with the window: every thread it opens is a visit, except a Chats
- * conversation's own thread, and so are Automations, Usage, a bot's chat and a Chats conversation.
+ * Keeps the history in step with the window: every thread it opens is a visit, and so are Automations,
+ * Usage and a bot's chat.
  * Leaving one of those pages, or Chats, for the thread workspace is a visit to the thread it shows,
  * unless another thread is being opened (that one is the visit). A profile switch starts a new history.
  * Returns what stops it.
@@ -218,8 +196,7 @@ export function trackThreadHistory(): () => void {
     useThreadHistoryStore.getState().visit(entry)
   }
   const record = (threadId: string | null) => {
-    if (!threadId || chatThreadIds().has(threadId)) return
-    visit(threadId)
+    if (threadId) visit(threadId)
   }
   const initial = useAppStore.getState()
   const initialPage = shownPage(initial)

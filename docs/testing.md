@@ -57,11 +57,11 @@ Tests check behaviour. They do not measure frame rates, frame timing, motion, th
 
 Some tests are the only place a real boundary is exercised. Shrink their fixtures, do not delete them, and do not replace the boundary with a fake:
 
-- **Process death and recovery:** `net/chats/{crash,tasks,device}`, `net/store/crash`, `net/bots/local/registration-crash`, `net/spaces/host/process`, `net/spaces/private/tls`, `net/spaces/archive/private-rotation`, `net/identity/keyStore`, `net/enrollment/enrollment`, `net/bridge/dispatch/service`, `net/bridge/remote/remote`, `platformWorkflowDaemonCrash`, `platformWorkflowDurabilityMatrix` and `platformWorkflowSubworkflowRecovery` (the real-kill rows), `platformProfileMigrationCrash`, `platformUnixSocketRecovery`, `platformProcessLifecycle`, `platformManagedBrowserDrain`, `run/daemonEpoch`, `run/runEngineBoot`, `resourceLifecycleAcceptanceDaemon`.
-- **The bundled CLI against a real daemon, one per feature:** `net/daemon`, `net/spaces/daemon`, `net/spaces/archive/daemon`, `net/bridge/daemon`, `net/bots/local/daemon`, `net/bots/daemon/reader`, `net/cli/authority-daemon`, `net/cli/relay`, `net/rollback/daemon`, `net/cutover/control`, `platformWorkflowCli`.
-- **Real Electron:** `net/chats/gui-electron` (the only preload isolation test), `net/chats/gui-renderer-lifecycle`, `renderer/*-electron`, `chatUndoFullShell`, `gitFoundationFullShell`, `resourceLifecycleFullShell`, `platformMainBundleImports`.
+- **Process death and recovery:** `net/store/crash`, `net/identity/keyStore`, `net/enrollment/enrollment`, `net/bridge/dispatch/service`, `net/bridge/remote/remote`, `platformWorkflowDaemonCrash`, `platformWorkflowDurabilityMatrix` and `platformWorkflowSubworkflowRecovery` (the real-kill rows), `platformProfileMigrationCrash`, `platformUnixSocketRecovery`, `platformProcessLifecycle`, `platformManagedBrowserDrain`, `run/daemonEpoch`, `run/runEngineBoot`, `resourceLifecycleAcceptanceDaemon`.
+- **The bundled CLI against a real daemon, one per feature:** `net/daemon`, `net/bridge/daemon`, `net/cli/authority-daemon`, `net/cli/relay`, `net/rollback/daemon`, `net/cutover/control`, `platformWorkflowCli`.
+- **Real Electron:** `preloadIsolation-electron` (the only preload isolation test), `renderer/*-electron`, `chatUndoFullShell`, `gitFoundationFullShell`, `resourceLifecycleFullShell`, `platformMainBundleImports`.
 - **Real TLS and sockets:** `net/link/{secureChannel,mux}`, `net/transports/*`, `net/relay/accounting`, `net/sync/integration`, `net/plus/hosted-tls`, `mmsProtocolServer`, `platformMcpLifecycleDrain`.
-- **Real SQLite and the native reader:** `net/store/{store,crash}`, `net/bots/runtime/nativeReader`, `net/bots/permissions/foreign-reader`, `net/chats/approvals`.
+- **Real SQLite:** `net/store/{store,crash}`.
 - **Real Chrome, where the platform allows it:** `platformBrowserWorker.*`, `platformManagedBrowserDrain`, `platformMainBrowserE2E`, `platformScheduledBrowserE2E`.
 - **Named in the Windows CI job** (`.github/workflows/ci.yml`): moving or deleting one of those files silently removes it from that job.
 

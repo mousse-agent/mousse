@@ -1,12 +1,15 @@
 import { exportAppletHtml } from '../../shared/appletExport'
+import { appletWebPictures, readAppletPictures, type AppletPicture } from '../../shared/appletPictures'
+import { imageTypeOfBytes } from '../../shared/replyImages'
 import { BrowserWindow, dialog, type IpcMainInvokeEvent, type WebContents, type WebPreferences } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import type { GuiMmsController } from '../mms/GuiMmsController'
 import type { AppletBundle } from '../../shared/applets'
 import type { AppletBotRef, AppletIdentity, AppletUiEvent } from '../../shared/appletRuntime'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
+import { readAssetInPieces, type AssetPiece } from '../ipc/assetPieces'
 import { AppletRuntimeManager, AppletSlotsBusyError } from './AppletRuntimeManager'
 import { logWarn } from '../../mms/log/diag'
 
@@ -62,6 +65,20 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     return{bundle:opened.bundle,state:opened.state,...(opened.readOnly?{readOnly:true as const}:{})}
   }
   const threadParams=(id:AppletIdentity)=>({threadId:id.threadId,appletId:id.appletId,revisionId:id.revisionId})
+  /**
+   * The pictures from the web an applet shows, and how one is read: by the service of the computer that has its thread,
+   * or, for a bot of another computer, through the message that shows the applet (its copy is kept on this computer).
+   */
+  const picturesOf=(own:Owner,id:AppletIdentity,source:AppletBundle['source'])=>({
+    addresses:appletWebPictures(source),
+    read:async(src:string):Promise<AppletPicture>=>{
+      if(!id.bot)return readAssetInPieces((offset,length)=>gui.request<AssetPiece>('applets.picture',{...threadParams(id),profileId:own.profileId,src,offset,length}))
+      const copy=await gui.request<{path:string}>('bots.remote.webPicture',{profileId:own.profileId,botId:id.bot.botId,messageId:id.bot.messageId,src})
+      const data=new Uint8Array(await readFile(copy.path)),mimeType=imageTypeOfBytes(data)
+      if(!mimeType)throw new Error('Not a picture.')
+      return{data,mimeType}
+    }
+  })
   function owner(event:IpcMainInvokeEvent):Owner {
     const win=allowedWindows().find(candidate=>candidate&&!candidate.isDestroyed()&&candidate.webContents===event.sender)
     if(!win||event.senderFrame!==event.sender.mainFrame)throw new Error('Applet access requires the owning Mousse window.')
@@ -118,7 +135,7 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     const runtimeId=randomUUID();own.entries.set(runtimeId,{...id,...(loaded.readOnly?{readOnly:true as const}:{})})
     const host=raw.host==='panel'?'panel':'transcript'
     // The same sandboxed page as every applet, whichever computer its source came from.
-    try{return{runtimeId,src:own.manager.mount({runtimeId,host,threadId:id.threadId,revisionId:id.revisionId,source:loaded.bundle.source,state,appearance}),...(loaded.readOnly?{readOnly:true as const}:{})}}
+    try{return{runtimeId,src:own.manager.mount({runtimeId,host,threadId:id.threadId,revisionId:id.revisionId,source:loaded.bundle.source,state,appearance,pictures:picturesOf(own,id,loaded.bundle.source)}),...(loaded.readOnly?{readOnly:true as const}:{})}}
     catch(error){own.entries.delete(runtimeId);if(error instanceof AppletSlotsBusyError)return{busy:true};throw error}
   })
   register('applets:appearance',async(event,input)=>{
@@ -153,7 +170,9 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
       if(owners.get(event.sender.id)!==own)throw new Error('Profile changed during export.')
       await writeFile(selection.filePath,image.toPNG())
     }else if(format==='html'){
-      const content=exportAppletHtml(bundle.source,raw.appearance===undefined?undefined:validateAppletAppearance(raw.appearance))
+      const pictures=picturesOf(own,id,bundle.source),inside=new Map<string,string>()
+      for(const[address,read]of readAppletPictures(pictures.addresses,pictures.read)){const picture=await read;if(picture)inside.set(address,`data:${picture.mimeType};base64,${Buffer.from(picture.data).toString('base64')}`)}
+      const content=exportAppletHtml(bundle.source,raw.appearance===undefined?undefined:validateAppletAppearance(raw.appearance),address=>inside.get(address))
       if(owners.get(event.sender.id)!==own)throw new Error('Profile changed during export.')
       await writeFile(selection.filePath,content,'utf8')
     }else{

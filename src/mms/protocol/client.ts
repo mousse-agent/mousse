@@ -129,7 +129,6 @@ export const SHARED_READ_METHODS: ReadonlySet<string> = new Set([
   'agentDefinitions.list',
   'bridge.editorAsks',
   'capabilities',
-  'chats.snapshot',
   'files.root',
   'git.branches',
   'git.changes',

@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { inflateSync } from 'node:zlib'
@@ -83,6 +83,23 @@ it('names what overflows, what a script broke, what never runs and what is stret
   expect(report).toMatch(/! overflow-x @all: table#costs \d+px wide, \d+px past the right edge/)
   expect(report).toMatch(/! error @all: .*null/i)
   expect(report).toContain('onclick never runs')
+}, 60_000)
+
+it('draws the pictures from the web it is handed, and names each one that could not be read once, with why', async () => {
+  // A real 1×1 PNG.
+  const path = join(directory, 'picture.png')
+  writeFileSync(path, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+  const shown = 'https://pictures.invalid/shown.png'
+  const gone = 'https://pictures.invalid/gone.png'
+  const outcome = await service.preview({
+    source: { html: `<h2>Trip</h2><img src="${shown}" width="40" height="40"><img src="${gone}" width="40" height="40"><img src="${gone}" width="60" height="60">`, css: '', js: '' },
+    frames: ['chat'],
+    pictures: [{ address: shown, path, mimeType: 'image/png' }]
+  })
+  if ('unavailable' in outcome) throw new Error(outcome.unavailable)
+  const report = formatAppletPreview(outcome.result, { theme: 'dark', missing: new Map([[gone, 'The site has no such picture.']]) })
+  expect(report).toContain('flags: 1')
+  expect(report).toContain(`The site has no such picture. ${gone}`)
 }, 60_000)
 
 it('returns a screenshot of one frame only when asked, and a panel frame keeps its stage height', async () => {

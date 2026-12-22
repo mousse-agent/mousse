@@ -125,15 +125,9 @@ html:not(.platform-darwin) .app {
 .app .chats-sidebar-content { padding: 0 4px 8px; }
 .app .chat-section-heading { margin: 8px 6px 6px; }
 .app .chats-sidebar-content .chat-avatar { width: 28px; height: 28px; border-radius: 7px; font-size: 12px; }
-.app .chat-list-row { gap: 8px; padding: 6px; border-radius: 5px; }
-.app .chat-list-row.active { background: rgba(var(--accent-rgb), 0.07); }
-.app .chat-list-text { gap: 2px; }
 .app .chat-empty-hint { margin: 0 6px 8px; }
-.app .chat-recent-section { margin-top: 8px; }
 .app .chat-conversation-header { gap: 8px; padding: 10px 14px; }
 .app .chat-conversation-header h1 { font-size: 14px; margin-bottom: 2px; }
-.app .chat-resource-header { padding: 10px; }
-.app .chat-resource-tabs { padding: 5px; gap: 3px; }
 
 
 .app .threads-sidebar-scroll {

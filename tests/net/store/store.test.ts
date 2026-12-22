@@ -586,7 +586,7 @@ describe('durable stream storage', () => {
   })
 })
 
-describe('execution/outbox/accounting transaction composition', () => {
+describe('execution/outbox transaction composition', () => {
   it('rolls back the whole admission, including notifications, when outbox fails', () => {
     const f = fixture()
     let failed = false
@@ -598,7 +598,6 @@ describe('execution/outbox/accounting transaction composition', () => {
       }
     })
     store.streams.createStream(f.descriptor, 1)
-    store.budgets.setDailyBudget(f.bot, f.space, 100)
     let notifications = 0
     store.outbox.onChanged(() => notifications++)
     const rec = f.record(1)
@@ -606,18 +605,15 @@ describe('execution/outbox/accounting transaction composition', () => {
     const key = f.key()
     failed = true
     expect(() =>
-      store.executions.admit(key, hash, f.clock.now(), (execution) => {
-        store.budgets.reserve(f.bot, f.space, execution.id, 100, f.clock.now())
+      store.executions.admit(key, hash, f.clock.now(), () => {
         store.outbox.enqueue({ id, stream: f.descriptor.id, envelope: rec.envelope, sig: rec.sig })
       })
     ).toThrow('injected receipt failure')
     expect(store.executions.find(key)).toBeUndefined()
-    expect(store.budgets.remaining(f.bot, f.space, f.clock.now())).toBe(100)
     expect(store.outbox.get(id)).toBeUndefined()
     expect(notifications).toBe(0)
     failed = false
-    const admitted = store.executions.admit(key, hash, f.clock.now(), (execution) => {
-      store.budgets.reserve(f.bot, f.space, execution.id, 100, f.clock.now())
+    const admitted = store.executions.admit(key, hash, f.clock.now(), () => {
       store.outbox.enqueue({ id, stream: f.descriptor.id, envelope: rec.envelope, sig: rec.sig })
     })
     expect(admitted.kind).toBe('admitted')
@@ -626,7 +622,6 @@ describe('execution/outbox/accounting transaction composition', () => {
       throw new Error('duplicate side effect')
     })
     expect(duplicate.record.id).toBe(admitted.record.id)
-    expect(store.budgets.remaining(f.bot, f.space, f.clock.now())).toBe(0)
   })
   it('keeps outbox ambiguity and terminal positions through restart and forbids conflicting outcomes', () => {
     const f = fixture()
@@ -653,69 +648,18 @@ describe('execution/outbox/accounting transaction composition', () => {
     )
     expect(restarted.outbox.due(f.descriptor.id)).toEqual([])
   })
-  it('concurrent connections cannot reserve more daily funds than configured', () => {
-    const path = fresh()
-    const f = fixture()
-    const a = open(path, { clock: f.clock })
-    const b = open(path, { clock: f.clock })
-    a.budgets.setDailyBudget(f.bot, f.space, 100)
-    a.executions.admit(f.key(), hash, f.clock.now(), (r) =>
-      a.budgets.reserve(f.bot, f.space, r.id, 60, f.clock.now())
-    )
-    const key = f.key()
-    expect(() =>
-      b.executions.admit(key, hash, f.clock.now(), (r) =>
-        b.budgets.reserve(f.bot, f.space, r.id, 60, f.clock.now())
-      )
-    ).toThrowError(expect.objectContaining({ code: 'budget_exhausted' }))
-    expect(b.executions.find(key)).toBeUndefined()
-    expect(a.budgets.remaining(f.bot, f.space, f.clock.now())).toBe(40)
-  })
-  it('holds unknown provider charges, settles idempotently, and preserves admission-day accounting', () => {
-    const path = fresh()
-    const f = fixture()
-    const store = open(path, { clock: f.clock })
-    store.budgets.setDailyBudget(f.bot, f.space, 100)
-    const run = store.executions.admit(f.key(), hash, f.clock.now(), (r) =>
-      store.budgets.reserve(f.bot, f.space, r.id, 100, f.clock.now())
-    ).record
-    store.executions.transition(run.id, 'running', f.clock.now())
-    store.budgets.authorizeCall(run.id, 'first', 60)
-    expect(() => store.budgets.authorizeCall(run.id, 'second', 41)).toThrowError(
-      expect.objectContaining({ code: 'budget_exhausted' })
-    )
-    expect(() => store.budgets.settle(run.id, 20)).toThrowError(
-      expect.objectContaining({ code: 'outcome_uncertain' })
-    )
-    store.close()
-    const restarted = open(path, { clock: f.clock })
-    const recovered = restarted.executions.recoverAfterRestart(f.clock.now())
-    expect(recovered[0].state).toBe('uncertain')
-    expect(restarted.budgets.remaining(f.bot, f.space, f.clock.now())).toBe(0)
-    f.setNow(86_400_000 + 1)
-    expect(restarted.budgets.remaining(f.bot, f.space, f.clock.now())).toBe(100)
-    restarted.budgets.settleCall(run.id, 'first', 20)
-    restarted.budgets.settleCall(run.id, 'first', 20)
-    restarted.budgets.settle(run.id, 20)
-    restarted.budgets.settle(run.id, 20)
-    expect(restarted.budgets.remaining(f.bot, f.space, 1_000_000)).toBe(80)
-    expect(() => restarted.budgets.settle(run.id, 21)).toThrowError(
-      expect.objectContaining({ code: 'conflict' })
-    )
-    expect(() => restarted.executions.transition(run.id, 'running', f.clock.now())).toThrowError(
-      expect.objectContaining({ code: 'conflict' })
-    )
-  })
-  it('atomically couples restart and completion with accounting/receipt callbacks', () => {
+  it('atomically couples restart and completion with receipt callbacks', () => {
     const f = fixture()
     const store = open(fresh(), { clock: f.clock })
-    store.budgets.setDailyBudget(f.bot, f.space, 100)
-    const accepted = store.executions.admit(f.key(), hash, f.clock.now(), (r) =>
-      store.budgets.reserve(f.bot, f.space, r.id, 40, f.clock.now())
-    ).record
-    const running = store.executions.admit(f.key(), hash, f.clock.now(), (r) =>
-      store.budgets.reserve(f.bot, f.space, r.id, 60, f.clock.now())
-    ).record
+    store.streams.createStream(f.descriptor, 1)
+    const enqueue = (seq: number) => {
+      const rec = f.record(seq)
+      const id = decodeEnvelope(rec.envelope).envelope.id
+      store.outbox.enqueue({ id, stream: f.descriptor.id, envelope: rec.envelope, sig: rec.sig })
+      return id
+    }
+    const accepted = store.executions.admit(f.key(), hash, f.clock.now()).record
+    const running = store.executions.admit(f.key(), hash, f.clock.now()).record
     store.executions.transition(running.id, 'running', f.clock.now())
     expect(() =>
       store.executions.transition(
@@ -723,64 +667,47 @@ describe('execution/outbox/accounting transaction composition', () => {
         'completed',
         f.clock.now(),
         { result: { text: 'done' } },
-        (r) => {
-          store.budgets.settle(r.id, 20)
+        () => {
+          enqueue(1)
           throw new Error('receipt failure')
         }
       )
     ).toThrow('receipt failure')
     expect(store.executions.get(running.id)?.state).toBe('running')
-    expect(store.budgets.remaining(f.bot, f.space, f.clock.now())).toBe(0)
+    expect(store.outbox.due(f.descriptor.id)).toEqual([])
+    const receipts: string[] = []
     const changes = store.executions.recoverAfterRestart(f.clock.now(), (r) => {
-      if (r.state === 'failed') store.budgets.settle(r.id, 0)
+      if (r.state === 'failed') receipts.push(enqueue(2))
     })
     expect(changes.map((r) => r.state).sort()).toEqual(['failed', 'uncertain'])
     expect(store.executions.get(accepted.id)?.error?.code).toBe('not_started')
-    expect(store.budgets.remaining(f.bot, f.space, f.clock.now())).toBe(40)
+    expect(store.outbox.due(f.descriptor.id).map((r) => r.id)).toEqual(receipts)
+    expect(() => store.executions.transition(running.id, 'running', f.clock.now())).toThrowError(
+      expect.objectContaining({ code: 'conflict' })
+    )
     expect(
       store.executions.recoverAfterRestart(f.clock.now(), () => {
         throw new Error('must not repeat')
       })
     ).toEqual([])
   })
-  it('transfers complete stopped outcomes and accounting without double charging', () => {
+  it('transfers complete stopped outcomes, and a repeated transfer changes nothing', () => {
     const f = fixture()
     const source = open(fresh(), { clock: f.clock })
-    source.budgets.setDailyBudget(f.bot, f.space, 100)
-    const settled = source.executions.admit(f.key(), hash, f.clock.now(), (r) =>
-      source.budgets.reserve(f.bot, f.space, r.id, 40, f.clock.now())
-    ).record
+    const settled = source.executions.admit(f.key(), hash, f.clock.now()).record
     source.executions.transition(settled.id, 'running', f.clock.now())
-    source.executions.transition(
-      settled.id,
-      'completed',
-      f.clock.now(),
-      { result: { text: 'done' } },
-      (r) => source.budgets.settle(r.id, 20)
-    )
-    const pending = source.executions.admit(f.key(), hash, f.clock.now(), (r) =>
-      source.budgets.reserve(f.bot, f.space, r.id, 60, f.clock.now())
-    ).record
+    source.executions.transition(settled.id, 'completed', f.clock.now(), {
+      result: { text: 'done' }
+    })
+    const pending = source.executions.admit(f.key(), hash, f.clock.now()).record
     source.executions.transition(pending.id, 'running', f.clock.now())
-    source.budgets.authorizeCall(pending.id, 'pending', 20)
     source.executions.transition(pending.id, 'uncertain', f.clock.now())
     const ledger = source.executions.exportFor(f.bot)
-    const accounting = source.budgets.exportFor(f.bot)
     const destination = open(fresh(), { clock: f.clock })
-    destination.transaction(() => {
-      destination.executions.importFor(f.bot, ledger)
-      destination.budgets.importFor(f.bot, accounting)
-    })
-    destination.transaction(() => {
-      destination.executions.importFor(f.bot, ledger)
-      destination.budgets.importFor(f.bot, accounting)
-    })
+    destination.executions.importFor(f.bot, ledger)
+    destination.executions.importFor(f.bot, ledger)
     expect(destination.executions.get(settled.id)?.result).toEqual({ text: 'done' })
-    expect(destination.budgets.remaining(f.bot, f.space, f.clock.now())).toBe(20)
-    expect(destination.budgets.exportFor(f.bot)).toEqual(accounting)
-    expect(() => destination.budgets.importFor(f.bot, { ...accounting, daily: [] })).toThrowError(
-      expect.objectContaining({ code: 'conflict' })
-    )
+    expect(destination.executions.exportFor(f.bot)).toEqual(ledger)
   })
   it('atomically deduplicates expired markers and rejects swallowed nested failures', () => {
     const f = fixture()
@@ -794,7 +721,9 @@ describe('execution/outbox/accounting transaction composition', () => {
     expect(() =>
       store.executions.admit(second, hash, 2, () => {
         try {
-          store.budgets.reserve(f.bot, f.space, newId('execution'), 5, 2)
+          store.transaction(() => {
+            throw new Error('nested failure')
+          })
         } catch {
           /* must still doom outer txn */
         }

@@ -1025,6 +1025,25 @@ async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, ide
 }
 
 /**
+ * A piece (`offset`, `length`) of the picture from the web at `address`, fetched and kept for this thread by this
+ * service. The caller has proved that something the thread shows names that address as a picture.
+ */
+async function threadWebPicture(ctx: HandlerContext, threadId: string, address: string, p: Record<string, unknown>): Promise<{ mimeType: string; size: number; offset: number; data: string }> {
+  const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
+  const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
+  let kept
+  try {
+    kept = await ctx.mms.webPictures.get({ kind: 'thread', id: threadId }, address)
+  } catch (error) {
+    if (error instanceof WebPictureError) throw new DomainRpcError('web_picture_failed', error.message, { reason: `web_${error.code}` })
+    throw error
+  }
+  if (offset > kept.size) throw new DomainRpcError('invalid_params', 'offset is outside the picture.')
+  const piece = await ctx.mms.webPictures.readPiece(kept, offset, length)
+  return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
+}
+
+/**
  * A thread's stored reply (an assistant message), from the loaded session or else from the thread's database; refused
  * for a thread that is not (or no longer) there. Undefined for a message that is gone or is not a reply.
  */
@@ -2882,17 +2901,30 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'applets.get':
     case 'applets.state.get':
     case 'applets.state.save':
-    case 'applets.export': {
+    case 'applets.export':
+    case 'applets.picture': {
       if (!isObject(params)) throw new Error('Expected applet request.')
       if (params.profileId !== undefined && params.profileId !== ctx.mms.profileId) throw new Error('Applet profile binding changed.')
-      const allowed = new Set(['profileId', 'threadId', 'appletId', 'revisionId', ...(method === 'applets.state.save' ? ['state'] : []), ...(method === 'applets.export' ? ['format','appearance'] : [])])
+      const allowed = new Set(['profileId', 'threadId', 'appletId', 'revisionId', ...(method === 'applets.state.save' ? ['state'] : []), ...(method === 'applets.export' ? ['format','appearance'] : []), ...(method === 'applets.picture' ? ['src', 'offset', 'length'] : [])])
       if (Object.keys(params).some(key => !allowed.has(key))) throw new Error('Unexpected applet request field.')
       const threadId = asString(params.threadId, 'threadId', 160)
       const appletId = asString(params.appletId, 'appletId', 80)
       const revisionId = asString(params.revisionId, 'revisionId', 80)
-      const messages = ctx.mms.threads.loadThreadData(threadId).messages
-      const visible = messages.some(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming && message.presentationParts?.some(part => part.type === 'applet' && part.reference.appletId === appletId && part.reference.revisionId === revisionId))
-      if (!visible) throw new DomainRpcError('applet_unavailable', 'Applet is not available in this conversation.')
+      const checkShown = () => {
+        const messages = ctx.mms.threads.loadThreadData(threadId).messages
+        const visible = messages.some(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming && message.presentationParts?.some(part => part.type === 'applet' && part.reference.appletId === appletId && part.reference.revisionId === revisionId))
+        if (!visible) throw new DomainRpcError('applet_unavailable', 'Applet is not available in this conversation.')
+      }
+      checkShown()
+      if (method === 'applets.picture') {
+        // Only an address this applet's own source writes out as a picture, never one a window or a page makes up.
+        const address = webImageAddress(asString(params.src, 'src', 8192))
+        if (!address || !ctx.mms.applets.webPictures(threadId, appletId, revisionId).includes(address)) throw new DomainRpcError('image_not_found', 'That applet shows no such picture.')
+        const piece = await threadWebPicture(ctx, threadId, address, params)
+        // Checked again once it is read, so a thread cleared meanwhile hands nothing over.
+        checkShown()
+        return piece
+      }
       if (method === 'applets.get') return ctx.mms.applets.load(threadId, appletId, revisionId)
       if (method === 'applets.state.get') return {state: ctx.mms.applets.loadState(threadId, appletId, revisionId)}
       if (method === 'applets.state.save') {
@@ -3606,18 +3638,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           if (!address) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
           return address
         }
-        const address = await shown()
-        let kept
-        try {
-          kept = await ctx.mms.webPictures.get({ kind: 'thread', id: threadId }, address)
-        } catch (error) {
-          if (error instanceof WebPictureError) throw new DomainRpcError('web_picture_failed', error.message, { reason: `web_${error.code}` })
-          throw error
-        }
-        if (offset > kept.size) throw new DomainRpcError('invalid_params', 'offset is outside the picture.')
-        const piece = await ctx.mms.webPictures.readPiece(kept, offset, length)
+        const piece = await threadWebPicture(ctx, threadId, await shown(), p)
         await shown()
-        return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
+        return piece
       }
       const unloaded = !ctx.mms.orchestrator.hasSession(threadId)
       const reply = unloaded
