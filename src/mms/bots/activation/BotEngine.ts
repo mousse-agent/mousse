@@ -16,7 +16,7 @@ import { BotTellings } from '../chat/BotTellings'
 import { BotTypingHolds } from '../chat/typingHolds'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotPromptProfile } from '../../../shared/bots/personal/catalogue'
-import { GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_WEB, type GroupBotTool } from '../../../shared/groups'
+import { GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isMemoryChoiceOf, type GroupBotTool } from '../../../shared/groups'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { type TellMe } from '../../../shared/types'
 import { tellingClass } from '../chat/telling'
@@ -180,7 +180,7 @@ import { shortModelName } from '../../../shared/modelNames'
 import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
 import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
-import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, parseMemoryRef } from '../../../shared/bots/personal/memory'
+import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, GROUP_MEMORY_TOOLS, parseMemoryRef } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkStarted } from '../seams'
 import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, NOTICES_THREAD_KEY } from '../store/BotStore'
@@ -400,6 +400,8 @@ export interface BotEngineHost {
   profileHome: string
   /** What the owner lets this bot use now when that person mentions it in that Group (`GroupBotTool` ids). Absent: nothing. */
   groupTools?(turn: { groupId: string; groupBotId: string; memberId: string; mousseBotId: string }): readonly string[]
+  /** The bot's notes of each chat Group, and whose Groups these are now (absent: not known, so no memory there). */
+  groupNotes?: { account(): string | undefined; purge(botId: string): void }
   /** The pictures from the web the bots' chats show, kept by the profile's service; their copies go with a chat. */
   webPictures?(): WebPictures
   /** The applets the bots' chats show, for the pictures from the web in them. */
@@ -1841,6 +1843,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Its definition and files first: a failure leaves the purge unfinished, and the next sweep tries again.
     this.host.definitions.remove(botId)
     rmSync(this.filesFolder(botId), { recursive: true, force: true })
+    this.host.groupNotes?.purge(botId)
     // Its schedules in the shared store go first: a purge stopped after this leaves nothing that runs.
     this.host.schedules?.removeAll(botId)
     this.store.db.transaction(() => {
@@ -1944,6 +1947,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     await this.host.memory?.purge(botId)
     this.host.definitions.remove(botId)
     rmSync(this.filesFolder(botId), { recursive: true, force: true })
+    this.host.groupNotes?.purge(botId)
     this.host.schedules?.removeAll(botId)
     try { this.host.deviceAccess?.forget(botId) } catch { /* best-effort */ }
     this.store.db.transaction(() => {
@@ -1977,6 +1981,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try { await this.host.browser?.forgetBot(botId) } catch { /* best-effort */ }
     this.host.definitions.remove(botId)
     rmSync(this.filesFolder(botId), { recursive: true, force: true })
+    this.host.groupNotes?.purge(botId)
     this.host.schedules?.removeAll(botId)
     this.store.db.transaction(() => {
       this.store.deleteMessages(botId)
@@ -4639,8 +4644,42 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return {
       web: chosen.includes(GROUP_TOOL_WEB),
       folders: chosen.includes(GROUP_TOOL_FOLDERS),
-      app: (pair) => chosen.includes(GROUP_TOOL_APP + pair.serverId) && this.appToolReads(row.botId, pair)
+      app: (pair) => chosen.includes(GROUP_TOOL_APP + pair.serverId) && this.appToolReads(row.botId, pair),
+      memory: this.groupMemoryChoice(chosen)
     }
+  }
+
+  /** The owner's memory choice among `chosen`, while whoever switched it on is still the one signed in. */
+  private groupMemoryChoice(chosen: readonly string[]): string | undefined {
+    const account = this.host.groupNotes?.account()
+    return account === undefined ? undefined : chosen.find((id) => isMemoryChoiceOf(id, GROUP_TOOL_MEMORY + account))
+  }
+
+  /** Whether a Group turn may use the bot's memory there now (its pack says which). */
+  groupMemoryOn(activationId: string): boolean {
+    const row = this.store.activation(activationId)
+    return row !== undefined && isGroupTurnKey(row.idempotencyKey) && this.groupTurnTools(row).memory !== undefined
+  }
+
+  /**
+   * Whose notes the thread's turn may use now, read at each call; undefined outside a Group, and once it is off. That the
+   * turn used them is saved first: when it can't be, this throws and no memory is read.
+   */
+  groupMemoryTurn(threadId: string): { botId: string; account: string; groupId: string } | undefined {
+    const at = this.activationOf(threadId)
+    const row = at && this.store.activation(at.activationId)
+    const turn = row && groupTurnOf(row.idempotencyKey)
+    const choice = row && turn && row.status === 'running' ? this.groupTurnTools(row).memory : undefined
+    if (!row || !turn || !choice) return undefined
+    const account = this.host.groupNotes!.account()!
+    this.store.markGroupMemory(row.botId, row.id, choice)
+    return { botId: row.botId, account, groupId: turn.groupId }
+  }
+
+  /** Every choice an answer rests on, also after a restart: with one taken back before it is posted, it is not posted. Throws when that can't be read. */
+  groupAnswerNeeds(activationId: string): readonly string[] {
+    const row = this.store.activation(activationId)
+    return row ? this.store.groupMemoryMarks(row.botId, row.id) : []
   }
 
   /** Whether the app itself says the tool only reads (never guessed from its name), and it does not ask the owner first. */
@@ -4655,7 +4694,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const chosen = this.groupTurnTools(row)
     if (call.kind === 'app') {
       const tool = botGrantTool(call.tool)
-      return (chosen.web && BOT_WEB_TOOLS.has(tool)) || (chosen.folders && GROUP_FOLDER_TOOLS.includes(tool))
+      return (chosen.web && BOT_WEB_TOOLS.has(tool)) || (chosen.folders && GROUP_FOLDER_TOOLS.includes(tool)) || (chosen.memory !== undefined && (GROUP_MEMORY_TOOLS as readonly string[]).includes(tool))
     }
     if (call.kind !== 'mcp') return false
     const grant = this.store.activeGrant(row.botId)
