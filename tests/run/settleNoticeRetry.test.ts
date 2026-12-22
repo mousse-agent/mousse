@@ -183,10 +183,11 @@ describe('a settle notice whose delivery failed is tried again', () => {
     })
     const { service: s } = make(deliver)
     endedWatch(s)
-    // The profile database keeps a checkpoint timer of its own.
+    // The open database keeps a timer of its own.
     const before = vi.getTimerCount()
     s.start()
     expect(s.pendingRetries()).toHaveLength(1)
+    expect(vi.getTimerCount()).toBeGreaterThan(before)
     s.stop()
     expect(s.pendingRetries()).toEqual([])
     expect(vi.getTimerCount()).toBe(before)

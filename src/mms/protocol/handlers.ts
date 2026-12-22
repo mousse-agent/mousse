@@ -174,7 +174,6 @@ import { IndexLockedError, leftAsItIsText } from '../actions/provenDiscard'
 import { getMousseHomeDir } from '../data/paths'
 import { usageHistoryReader } from '../usageHistory/usageHistoryReader'
 import { nameUsageProjects, projectRepositoryKeys } from '../usageHistory/usageProjects'
-import { antigravityThreadsForSessions } from '../harness/acp/presets/antigravity/AntigravityProviderService'
 import { USAGE_AGENT_LABELS, USAGE_HISTORY_RANGES, type UsageAgentId } from '../../shared/usageHistory'
 import { abortKeptNotice, keepCopy, keepExistingCommit, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
 import { takeSnapshotAsync } from '../actions/snapshots'
@@ -5347,20 +5346,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const visibleHistory = { ...history }
       delete visibleHistory.localProjectSessions
       if (!connectionIsLocal(ctx.connection)) return { ...visibleHistory, sources: history.sources.map((source) => ({ ...source, path: '' })), projects: [], topSessions: [] }
-      const threadsFor = (ids: string[]) => {
-        let map: Map<string, string>
-        try {
-          map = ctx.mms.runEngine.store.threadsForSessions(ids)
-        } catch {
-          map = new Map()
-        }
-        for (const [sessionId, threadId] of antigravityThreadsForSessions(ctx.mms.getProfileHomeDir(), ids)) {
-          if (!map.has(sessionId)) map.set(sessionId, threadId)
-        }
-        return map
-      }
       const projects = ctx.mms.projects.listProjects()
-      return nameUsageProjects(history, projects, await projectRepositoryKeys(projects), threadsFor, (id) => ctx.mms.threads.getThread(id))
+      return nameUsageProjects(history, projects, await projectRepositoryKeys(projects), (ids) => ctx.mms.threadsForSessions(ids), (id) => ctx.mms.threads.getThread(id))
     }
     case 'providers.getUsageFor': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')

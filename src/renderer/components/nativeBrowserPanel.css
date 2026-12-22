@@ -300,7 +300,7 @@
   font-weight: 600;
   white-space: nowrap;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
-  animation: native-browser-call 1.4s ease-out infinite;
+  animation: native-browser-call 1.4s steps(21, jump-none) infinite;
 }
 
 @keyframes native-browser-call {

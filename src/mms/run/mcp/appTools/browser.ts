@@ -67,7 +67,7 @@ const REQUEST_HUMAN_SCHEMA: JsonSchema = {
       type: 'string',
       minLength: 1,
       maxLength: BROWSER_TAB_ASK_MAX_LENGTH,
-      description: 'Short plain request telling the person what to do in this tab (e.g. "Solve the captcha" or "Approve the 2FA prompt").'
+      description: 'Short plain request telling the person what to do in this tab.'
     }
   },
   required: ['reason'],
@@ -213,7 +213,7 @@ export function browserTools(host: AppToolHost): MousseTool[] {
     },
     {
       name: 'browser_act',
-      description: 'One action in a tab you hold (default your current tab), measured against your latest browser_observe picture: click, scroll, type or key. Never repeat an action that was refused; observe the tab again first.',
+      description: 'One action in a tab you hold (default your current tab), measured against your latest browser_observe picture: click, scroll, type or key.',
       inputSchema: ACT_SCHEMA,
       access: 'actsAsCaller',
       class: 'mutation',
@@ -226,7 +226,7 @@ export function browserTools(host: AppToolHost): MousseTool[] {
     },
     {
       name: 'browser_request_human',
-      description: 'Asks a person to perform a step in a browser tab (such as a captcha, checkbox, or 2FA prompt). The tab shows your request and stays open for them until they hand it back, then this call returns. Observe the tab again after it resumes.',
+      description: 'Asks a person to do something in a browser tab. The tab shows your request and stays open for them until they hand it back, then this call returns. Observe the tab again after it resumes.',
       inputSchema: REQUEST_HUMAN_SCHEMA,
       access: 'actsAsCaller',
       class: 'mutation',

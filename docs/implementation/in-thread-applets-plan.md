@@ -78,7 +78,7 @@ HTML is a document fragment. Mousse owns the surrounding document, security poli
 Provisional, configurable limits:
 
 - 512 KiB combined source and data.
-- Three applets per assistant response.
+- Ten applets per assistant response.
 - Bounded title, description, and saved interaction state.
 - No remote dependencies, arbitrary imports, or package installation.
 - Ordinary JavaScript, CSS, inline SVG, and canvas support.

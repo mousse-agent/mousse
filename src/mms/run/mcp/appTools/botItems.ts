@@ -33,12 +33,12 @@ export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
   },
   item_save: {
     name: 'item_save',
-    description: 'Update an existing item. Use its saved ask or item ID for owner work. For a separate promise, give its chat source. done means merged or shipped.',
+    description: 'Update an existing item. Use its saved ask or item ID for owner work. For a separate promise, give its chat source. For code, done means merged or shipped.',
     parameters: Type.Object({
       id: Type.Optional(Type.String({ description: 'The item to change (i12).' })),
       ask: Type.Optional(Type.String({ description: 'The saved ask for the item you want to update.' })),
       text: Type.Optional(Type.String({ description: `What was asked or promised: one line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters, absolute dates. Needed to add one.` })),
-      state: Type.Optional(Type.Union(BOT_ITEM_STATES.map((state) => Type.Literal(state)), { description: 'Its stage: todo (default), investigating, building, in_dev (built, awaits review), approved, waiting (on your owner), done (merged or shipped), dropped.' })),
+      state: Type.Optional(Type.Union(BOT_ITEM_STATES.map((state) => Type.Literal(state)), { description: 'Its stage: todo (default), investigating, building, in_dev (built, awaits review), approved, waiting (on your owner), done (for code: merged or shipped), dropped.' })),
       note: Type.Optional(Type.String({ description: `Where it is now, one line of at most ${MAX_BOT_ITEM_NOTE_CHARS} characters: "built, in the dev app, not shipped". Empty clears it.` })),
       links: Type.Optional(Type.Array(Type.String(), { description: `Links to add (at most ${MAX_BOT_ITEM_LINKS} total per item, each at most ${MAX_BOT_ITEM_LINK_CHARS} characters): a thread, a pull request, a page, a file.` })),
       source: Type.Optional(Type.String({ description: 'The chat row a separate promise comes from, if it has one (j123; owner_msg, bot_msg, ask or run_report).' }))

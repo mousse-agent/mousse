@@ -256,11 +256,15 @@ async function restart(): Promise<void> {
   const adapter = new KillAdapter()
   const d = daemon(2, adapter)
   const { id } = JSON.parse(readFileSync(marker('thread.json'), 'utf-8')) as { id: string }
-  /** For each turn told of the restart: whether the line that says so was on disk when its provider started. */
-  const noteSaved: boolean[] = []
+  /** For each turn told of the restart: whether the lines that say so were on disk when its provider started. */
+  const noteSaved: Array<{ note: boolean; continuing: boolean }> = []
   adapter.started = (input) => {
-    if (input.prompt.includes('The Mousse daemon restarted'))
-      noteSaved.push(d.store.loadThreadData(id).messages.some((message) => message.role === 'system' && message.content.startsWith('The Mousse daemon restarted')))
+    if (!input.prompt.includes('The Mousse daemon restarted')) return
+    const saved = d.store.loadThreadData(id).messages.filter((message) => message.role === 'system').map((message) => message.content)
+    noteSaved.push({
+      note: saved.some((line) => line.startsWith('The Mousse daemon restarted')),
+      continuing: saved.some((line) => line.startsWith('Continuing run'))
+    })
   }
   // Run reconciliation and then the profile's startup queue recovery, with fresh question callbacks.
   const repairs = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools }).runOnce()

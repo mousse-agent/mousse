@@ -480,8 +480,8 @@ export class AutomationDrafts {
     return this.deps.get(draftId)!
   }
 
-  /** `automation_ask`: one open question under the draft, with quick answers. A new one replaces the last. */
-  ask(args: Record<string, unknown>, author: DraftAuthor): { draftId: string } {
+  /** `automation_ask`: one open question under the draft, with quick answers. A new one replaces the last, and `replaced` tells the asker which. */
+  ask(args: Record<string, unknown>, author: DraftAuthor): { draftId: string; replaced?: string } {
     const draftId = text(args.draftId, 'draftId', 256)
     const job = this.draftJob(draftId)
     if (job.draft!.botId !== author.botId) fail(`No draft ${draftId}.`)
@@ -491,7 +491,7 @@ export class AutomationDrafts {
     const answers = options.filter((option): option is string => typeof option === 'string' && option.trim() !== '').map((option) => option.trim().slice(0, MAX_OPTION)).slice(0, MAX_OPTIONS)
     this.deps.update(job.id, { draft: { ...job.draft!, ask: { question, options: answers, at: this.now().toISOString() } } })
     this.deps.changed?.()
-    return { draftId: job.id }
+    return { draftId: job.id, ...(job.draft!.ask ? { replaced: job.draft!.ask.question } : {}) }
   }
 
   /** The person answered the open question (the answer goes to the manager as a message). */

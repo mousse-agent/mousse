@@ -127,7 +127,7 @@ const whatYouMayDo: SectionBuilder = (facts) => {
     lines: [
       `Allowed: ${yes.length ? yes.join(', ') : 'nothing beyond your own tools'}`,
       ...(no.length ? [`Not allowed (ask with permission_ask when your owner wants it): ${no.join(', ')}`] : []),
-      ...(switchedOff.length ? [`Switched off by your owner (never ask): ${switchedOff.join(', ')}`] : []),
+      ...(switchedOff.length ? [`Switched off by your owner: ${switchedOff.join(', ')}`] : []),
       'Always yours: your files folder, your memory, your schedules and reminders, and your own tools.'
     ]
   }

@@ -83,7 +83,9 @@ describe('automation drafts', () => {
     expect(stored.permissionMode).toBe('accept_edits')
     expect(() => drafts.turnOn(saved.draftId)).toThrow('Which project should it run in?')
 
-    drafts.ask({ draftId: saved.draftId, question: 'Which project?', options: ['mousse', 'other', '', 'x', 'y'] }, { managerThreadId: 'manager' })
+    expect(drafts.ask({ draftId: saved.draftId, question: 'How often?' }, { managerThreadId: 'manager' })).toEqual({ draftId: saved.draftId })
+    // The card shows one question, so the asker is told which open one this took the place of.
+    expect(drafts.ask({ draftId: saved.draftId, question: 'Which project?', options: ['mousse', 'other', '', 'x', 'y'] }, { managerThreadId: 'manager' })).toEqual({ draftId: saved.draftId, replaced: 'How often?' })
     expect(service.getJob(saved.draftId)!.draft!.ask).toMatchObject({ question: 'Which project?', options: ['mousse', 'other', 'x', 'y'] })
     drafts.answered(saved.draftId)
     expect(service.getJob(saved.draftId)!.draft!.ask).toBeUndefined()
