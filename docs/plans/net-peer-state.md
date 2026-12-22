@@ -34,6 +34,7 @@ These replace anything below, and in the older account design, that says otherwi
   - A device paired by hand may be reached over the relay it names, without a question, because pairing it was the decision. That relay is used for that device only, and dialled only when no direct way answers. This computer registers only at its own relays, so knowing several devices with a relay each costs nothing while idle.
   - Turning the relay way off for a device stops this, and a new offer doesn't turn it on again.
 - **D8. A way is on or off for both directions.** Neither side uses a way that is off, on connections either of them made (mousse-net #172). There is no state for "off in one direction".
+  - Every way a computer has on is open to every device paired with it, except the ones turned off for that device. The way a device was paired over is not a limit on it, so adding Tailscale later just works.
 - **D9. Devices pair once more after this update, and only after this one.** The old records are not carried over. The app says so in one sentence and shows what to do; devices on Mousse ID come back by signing in. From then on the stored format has a version, and every later update carries it over.
 - **D10. A state nobody can reach is not built.** Every state on the page has a way in and a way out that a person can take.
 - **D11. Pairing never asks about bots.**

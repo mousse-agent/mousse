@@ -1,6 +1,6 @@
 import type { NodeId } from '../../shared/net'
 import { NetError } from '../../shared/net/errors'
-import { DEVICE_WAYS, grantWays, type DeviceWay, type GrantWay } from '../../shared/netEngine/local'
+import { DEVICE_WAYS, GRANT_WAYS, grantWays, type DeviceWay, type GrantWay } from '../../shared/netEngine/local'
 import { QUIC_ROUTE, parseRoute, relayDestination, routeClass, storedRoute, storedRoutes } from '../../shared/netEngine/routes'
 import type { EngineGrantWays } from './grantWays'
 import { helperCode } from './helper/appChannel'
@@ -15,8 +15,10 @@ export interface DeviceWaysPort {
   helper(): EngineHelper | undefined
   grants: EngineGrantWays
   relays(): RelayView | null | undefined
-  /** Whether a connection with the device runs over the same network now. */
-  onLan(node: NodeId): boolean
+  /** The way the connection with the device runs over now. */
+  live(node: NodeId): DeviceWay | undefined
+  /** The ways this computer can be reached by now, whoever comes. */
+  ready(): Promise<ReadonlySet<GrantWay>>
   setAddresses(row: EnginePeerRow, addresses: string[]): Promise<void>
   dial(row: EnginePeerRow): void
   changed(): void
@@ -34,6 +36,13 @@ const CLOSED: GrantWay[] = ['quic']
 /** A grant's ways that let its device in: Direct QUIC does nothing without a relay. */
 export const openWays = (ways: readonly GrantWay[]): GrantWay[] =>
   ways.includes('relay') ? [...ways] : ways.filter((way) => way !== 'quic')
+
+/**
+ * The ways a device let in here may come over: every one, less those its owner turned off. The only thing kept is what
+ * is off, so a device never stays on just the way it was paired over. What this computer listens on is the outer limit.
+ */
+export const allowedWays = (off: EnginePeerRow['waysOff']): GrantWay[] =>
+  GRANT_WAYS.filter((way) => !DEVICE_WAYS.some((item) => off?.[item] && covered(item).includes(way)))
 
 /** The way a route belongs to; undefined for one that can't be dialled. */
 export function wayOfRoute(route: string): DeviceWay | undefined {
@@ -94,11 +103,13 @@ export class DeviceWays {
     if (way && row.waysOff?.[way]) throw refused('way_off', `That way is turned off for ${row.name}. Turn it on first.`)
   }
 
-  /** Finishes changes cut short, and takes away again what came back of a way that is off. */
+  /** Finishes changes cut short, takes away again what came back of a way that is off, and opens every other way. */
   enforce(): void {
     const peers = this.port.peers()
     if (!peers || !this.port.helper()) return
-    for (const { localId, waysOff } of peers.all())
+    for (const row of peers.all()) {
+      const { localId, waysOff } = row
+      if (this.narrow(row)) void this.turn(localId, () => this.widen(localId)).catch(() => this.retryLater())
       for (const way of DEVICE_WAYS) {
         const off = waysOff?.[way]
         if (!off || !(off.pending || this.back(localId, way))) continue
@@ -110,6 +121,19 @@ export class DeviceWays {
           else if (now.pending || this.back(localId, way)) await this.takeAway(row, way, await this.held(row))
         }).catch(() => this.retryLater())
       }
+    }
+  }
+
+  /** Whether the helper lets the device in over fewer ways than it may use: a grant starts with its invitation's one. */
+  private narrow(row: EnginePeerRow): boolean {
+    if (!isServingState(row.state) || !row.grant || row.source === 'account') return false
+    const listed = this.port.grants.of(row.grant)
+    return !!listed && allowedWays(row.waysOff).some((way) => !listed.includes(way))
+  }
+
+  private async widen(node: NodeId): Promise<void> {
+    const row = this.row(node)
+    if (row && this.narrow(row)) await this.port.grants.set(row.grant, allowedWays(row.waysOff))
   }
 
   stop(): void {
@@ -125,10 +149,12 @@ export class DeviceWays {
         'lan_automatic',
         `This computer looks for ${row.name} on the same network by itself, so that can't be turned off yet.`
       )
-    const held = await this.held(row)
-    const on = new Set<DeviceWay>(openWays(held.grant).filter((item): item is DeviceWay => item !== 'quic'))
+    const [held, ready] = await Promise.all([this.held(row), this.port.ready()])
+    // It may come in by a way this computer isn't set up for, but nothing connects over that one.
+    const on = new Set<DeviceWay>(openWays(held.grant).filter((item): item is DeviceWay => item !== 'quic' && ready.has(item)))
     for (const [item, routes] of held.routes) if (dialled(routes)) on.add(item)
-    if (uses(row) && this.port.onLan(row.localId)) on.add('lan')
+    const live = this.port.live(row.localId)
+    if (live) on.add(live)
     if (!force && on.has(way) && on.size === 1)
       throw refused('last_way', `That is the only way ${row.name} and this computer reach each other.`)
     try {

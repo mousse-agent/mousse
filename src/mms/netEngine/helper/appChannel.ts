@@ -576,14 +576,15 @@ function wireCode(code: string): string {
 
 /**
  * A helper's error reply as a Net error: its code when the app knows it, with its reason; `details.helper` is the
- * helper's code and `details.why` the cause it named (a dial's SSH refusal, say).
+ * helper's code and `details.why` the cause it named (a dial's SSH refusal, say). What the helper says of a code the
+ * app doesn't know is for the log (`details.said`), never a message a person reads.
  */
 function helperError(code: string, reason?: string, why?: string, more: Record<string, unknown> = {}): NetError {
   const cause = { ...(why ? { why } : {}), ...more }
   try {
     return new NetError(code as never, undefined, { details: { ...(reason ? { reason } : {}), helper: code, ...cause } })
   } catch {
-    return new NetError('internal', reason, { details: { reason: code, helper: code, ...cause } })
+    return new NetError('internal', undefined, { details: { reason: code, helper: code, ...(reason ? { said: reason } : {}), ...cause } })
   }
 }
 

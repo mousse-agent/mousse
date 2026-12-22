@@ -335,7 +335,16 @@ export class NetEngineService implements EngineDirectoryPort {
     helper: () => this.helper,
     grants: this.grantWays,
     relays: () => this.relayView,
-    onLan: (node) => deviceRoute(this.started?.sessions.inUse(node)?.route) === 'lan',
+    live: (node) => {
+      const way = deviceRoute(this.started?.sessions.inUse(node)?.route)
+      return way === 'quic' ? 'relay' : way
+    },
+    ready: async () =>
+      // A helper that can't say is taken as reachable by every way: the last one is then never found by mistake.
+      this.waysAvailable().then(
+        (ways) => new Set(ways.filter(({ state }) => state === 'ready').map(({ way }) => way)),
+        () => new Set(GRANT_WAYS)
+      ),
     setAddresses: (row, addresses) => this.setAddresses(row, addresses),
     dial: (row) => {
       if (directionOf(row) !== 'in' && !this.started?.sessions.online(row.localId))
@@ -2072,10 +2081,13 @@ export class NetEngineService implements EngineDirectoryPort {
       })
     const helper = this.helper
     if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
+    const set = () => helper.request('peer.addresses.set', { identity: row.endpoint, routes: ownerRoutes(row, addresses) })
     try {
-      await helper.request('peer.addresses.set', {
-        identity: row.endpoint,
-        routes: ownerRoutes(row, addresses)
+      await set().catch(async (error) => {
+        // It was only let in here until now, so the helper has nothing to dial it by.
+        if (helperCode(error) !== 'no_peer') throw error
+        await helper.request('peer.add', { identity: row.endpoint, name: row.name, routes: [] })
+        await set()
       })
     } catch (error) {
       throw addressError(error)
@@ -2933,7 +2945,11 @@ export class NetEngineService implements EngineDirectoryPort {
       // Over the other computer's own connection: this computer holds no address of it.
       dial: async (node) => {
         const row = peers.serving(node)
-        if (row && this.helper && !sessions.online(node)) await this.helper.dial(row.endpoint, row.localId)
+        const helper = this.helper
+        if (!row || !helper) return
+        // The helper knows it only as a device let in here: from now on this computer looks for it too.
+        await helper.request('peer.add', { identity: row.endpoint, name: row.name, routes: [] })
+        if (!sessions.online(node)) await helper.dial(row.endpoint, row.localId)
       },
       served: async (node) => {
         const row = peers.serving(node)
@@ -3591,20 +3607,6 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * Lets a device that uses this computer reach it over `ways` only (Routes in Settings → Devices): its grant's ways
-   * at the helper, which closes its live connections over a way turned off. Its Direct QUIC needs its relay.
-   */
-  async setGrantWays(node: NodeId, ways: GrantWay[]): Promise<void> {
-    const row = this.require().peers.serving(node)
-    if (!row?.grant) throw new NetError('bad_request', "It doesn't use this computer.", { details: { reason: 'no_grant' } })
-    if (ways.some((way) => way !== 'quic' && row.waysOff?.[way]))
-      throw new NetError('bad_request', `That way is turned off for ${row.name}. Turn it on first.`, {
-        details: { reason: 'way_off' }
-      })
-    await this.grantWays.set(row.grant, GRANT_WAYS.filter((way) => ways.includes(way)))
-  }
-
-  /**
    * One whole way to a device (Same network, Tailscale, a tunnel, SSH, a relay) on or off, in both directions: its way
    * in, and every route this computer dials it on. The last one is turned off only with `force`.
    */
@@ -4117,6 +4119,8 @@ function addressError(error: unknown): unknown {
   const code = helperCode(error)
   if (code === 'bad_route' || code === 'forbidden_address')
     return new NetError('bad_request', "That address can't be dialled.", { details: { reason: code } })
+  if (code === 'needs_relay')
+    return new NetError('bad_request', 'Direct QUIC needs a relay. Add one first.', { details: { reason: code, helper: code } })
   return error
 }
 

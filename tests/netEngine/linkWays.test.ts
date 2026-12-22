@@ -1,9 +1,11 @@
 /**
  * One way to a device on or off (`netEngine.way.set`): off takes it away in both directions, on brings back what that
- * took, the last one goes only when forced, and nothing brings a way back that the owner turned off.
+ * took, the last one goes only when forced, and nothing brings a way back that the owner turned off. Every way that is
+ * not off is open to the device, whichever one it was paired over.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
+import { GRANT_WAYS, type GrantWay } from '../../src/shared/netEngine/local'
 import type { EnginePeerChange, EnginePeerStore } from '../../src/mms/netEngine/store'
 import type { FakeRelays } from './fakeHelper'
 import { eventually as waitFor, type Computer } from './checks/harness'
@@ -21,6 +23,8 @@ const TAILNET = 'tcp://100.101.7.9:47100'
 const TUNNEL = 'wss://studio.example.com:443/mousse-net/1'
 const RELAY = 'relay://relay.example.net:443'
 const QUIC = 'quic://direct'
+/** Every way a device may come in by, less `off`. */
+const allBut = (...off: GrantWay[]) => GRANT_WAYS.filter((way) => !off.includes(way))
 
 describe('one way to a device', () => {
   const fabric = fabricOf()
@@ -45,7 +49,10 @@ describe('one way to a device', () => {
       a = await computer(fabric, `${name}-a`)
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(b, a)
     await eventually(() => expect(device(a, ownerOnCaller)?.state).toBe('connected'))
-    await eventually(() => expect(device(a, ownerOnCaller)?.inbound?.ways).toContain('lan'))
+    await eventually(() => {
+      expect(letIn(a, b)).toEqual(allBut())
+      expect(letIn(b, a)).toEqual(allBut())
+    })
     return { a, b, bOnA: ownerOnCaller, aOnB: callerOnOwner }
   }
   /** A relay `a` reaches `b` through, allowed already, and `a`'s own. */
@@ -63,18 +70,17 @@ describe('one way to a device', () => {
 
   it('turns Tailscale off in both directions, and on again as it was', async () => {
     const { a, b, bOnA } = await pair('tail')
-    await a.dispatch('netEngine.grant.setWays', { node: bOnA, ways: ['lan', 'tailnet'] }, true)
     await add(a, bOnA, TAILNET)
     await add(a, bOnA, TUNNEL)
     const seen = await way(a, bOnA, 'tailnet', false)
     expect(seen.devices.find((row: { node: string }) => row.node === bOnA).waysOff).toEqual(['tailnet'])
-    expect(letIn(a, b)).toEqual(['lan'])
+    expect(letIn(a, b)).toEqual(allBut('tailnet'))
     expect(routes(a, b).owner).toEqual([TUNNEL])
     expect(routes(a, b).removed.has(TAILNET)).toBe(true)
     expect(device(a, bOnA)?.addresses).toEqual([TUNNEL])
-    expect(device(a, bOnA)?.inbound?.ways).toEqual(['lan'])
+    expect(device(a, bOnA)?.inbound?.ways).toEqual(allBut('tailnet'))
     await way(a, bOnA, 'tailnet', true)
-    expect(letIn(a, b)).toEqual(['lan', 'tailnet'])
+    expect(letIn(a, b)).toEqual(allBut())
     expect(routes(a, b).owner.sort()).toEqual([TAILNET, TUNNEL].sort())
     expect(routes(a, b).removed.has(TAILNET)).toBe(false)
     expect(device(a, bOnA)?.waysOff).toBeUndefined()
@@ -98,11 +104,10 @@ describe('one way to a device', () => {
     const relays = relay(a, b)
     await fabric.restartEngine(a)
     await eventually(() => expect(device(a, bOnA)?.relay?.allowed).toEqual([RELAY]))
-    await a.dispatch('netEngine.grant.setWays', { node: bOnA, ways: ['lan', 'relay', 'quic'] }, true)
     await add(a, bOnA, 'quic')
     const route = () => (relays.peers.get(b.endpoint) as { routes: Array<{ approved: boolean }> }).routes[0]!
     await way(a, bOnA, 'relay', false)
-    expect(letIn(a, b)).toEqual(['lan'])
+    expect(letIn(a, b)).toEqual(allBut('relay', 'quic'))
     expect(route().approved).toBe(false)
     expect(routes(a, b).removed.has(QUIC)).toBe(true)
     expect(device(a, bOnA)?.relay).toBeUndefined()
@@ -115,7 +120,7 @@ describe('one way to a device', () => {
       details: { reason: 'way_off' }
     })
     await way(a, bOnA, 'relay', true)
-    expect(letIn(a, b)).toEqual(['lan', 'quic', 'relay'])
+    expect(letIn(a, b)).toEqual(allBut())
     expect(route().approved).toBe(true)
     expect(routes(a, b).owner).toEqual([QUIC])
     expect(device(a, bOnA)?.waysOff).toBeUndefined()
@@ -151,14 +156,18 @@ describe('one way to a device', () => {
     const b = await computer(fabric, 'last-b'),
       a = await computer(fabric, 'last-a')
     const { callerOnOwner } = await fabric.pair(a, b, { back: false })
-    await a.dispatch('netEngine.grant.setWays', { node: callerOnOwner, ways: ['lan'] }, true)
+    await eventually(() => expect(letIn(a, b)).toEqual(allBut()))
+    // `a` is set up for the same network alone, so that is the last one, whatever else `b` may use.
     await expect(way(a, callerOnOwner, 'lan', false)).rejects.toMatchObject({ details: { reason: 'last_way' } })
-    expect(letIn(a, b)).toEqual(['lan'])
+    expect(letIn(a, b)).toEqual(allBut())
     expect(device(a, callerOnOwner)?.waysOff).toBeUndefined()
+    // Forced, it goes; the others stay open to it, for when this computer is set up for one.
     await way(a, callerOnOwner, 'lan', false, true)
+    expect(letIn(a, b)).toEqual(allBut('lan'))
+    for (const item of ['tailnet', 'public', 'tunnel', 'ssh', 'relay']) await way(a, callerOnOwner, item, false, true)
     // The helper keeps no empty list: Direct QUIC opens nothing without a relay.
     expect(letIn(a, b)).toEqual(['quic'])
-    expect(device(a, callerOnOwner)).toMatchObject({ waysOff: ['lan'], inbound: { ways: [] } })
+    expect(device(a, callerOnOwner)?.inbound?.ways).toEqual([])
     await way(a, callerOnOwner, 'lan', true)
     expect(letIn(a, b)).toEqual(['lan'])
   }, 60_000)
@@ -174,7 +183,6 @@ describe('one way to a device', () => {
   it('is not off until all of it is, and finishes by itself, also after a restart', async () => {
     const { a, b, bOnA } = await pair('cut')
     await add(a, bOnA, TAILNET)
-    await a.dispatch('netEngine.grant.setWays', { node: bOnA, ways: ['lan', 'tailnet'] }, true)
     a.fake!.refuse('peer.route.remove', 'store_failed')
     await expect(way(a, bOnA, 'tailnet', false)).rejects.toBeTruthy()
     expect(device(a, bOnA)?.waysOff).toBeUndefined()
@@ -182,7 +190,7 @@ describe('one way to a device', () => {
       eventually(() => {
         expect(device(a, bOnA)?.waysOff).toEqual(['tailnet'])
         expect(routes(a, b).removed.has(TAILNET)).toBe(true)
-        expect(letIn(a, b)).toEqual(['lan'])
+        expect(letIn(a, b)).toEqual(allBut('tailnet'))
       })
     await isOff()
     await way(a, bOnA, 'tailnet', true)
@@ -194,51 +202,55 @@ describe('one way to a device', () => {
     change(a, bOnA, { waysOff: { tailnet: { grant: ['tailnet'], addresses: [TAILNET], pending: 'on' } } })
     await fabric.restartEngine(a)
     await eventually(() => expect(device(a, bOnA)?.waysOff).toBeUndefined())
-    expect(letIn(a, b)).toEqual(['lan', 'tailnet'])
+    expect(letIn(a, b)).toEqual(allBut())
     expect(routes(a, b).owner).toEqual([TAILNET])
   }, 60_000)
 
   it('stays off when it can’t come back whole', async () => {
     const { a, b, bOnA } = await pair('half')
     await add(a, bOnA, TAILNET)
-    await a.dispatch('netEngine.grant.setWays', { node: bOnA, ways: ['lan', 'tailnet'] }, true)
     await way(a, bOnA, 'tailnet', false)
     a.fake!.refuse('grant.set_ways', 'store_failed')
     await expect(way(a, bOnA, 'tailnet', true)).rejects.toBeTruthy()
     await eventually(() => {
       expect(device(a, bOnA)?.waysOff).toEqual(['tailnet'])
       expect(routes(a, b).removed.has(TAILNET)).toBe(true)
-      expect(letIn(a, b)).toEqual(['lan'])
+      expect(letIn(a, b)).toEqual(allBut('tailnet'))
     })
   }, 60_000)
 
   it('keeps a way off that a new grant or an offered address would open', async () => {
     const { a, b, bOnA } = await pair('again')
-    await a.dispatch('netEngine.grant.setWays', { node: bOnA, ways: ['lan', 'tailnet'] }, true)
     await way(a, bOnA, 'tailnet', false)
     const grant = fabric.network.grantsAt(a.endpoint).find((item) => item.caller === b.endpoint)!
-    fabric.network.setWays(a.endpoint, Number(grant.grant), grant.revision, ['lan', 'tailnet'])
+    fabric.network.setWays(a.endpoint, Number(grant.grant), grant.revision, allBut())
     change(a, bOnA, { offered: [TAILNET] })
     a.fake!.emit({ ev: 'grant.ways_changed', grant: Number(grant.grant) })
     await eventually(() => {
-      expect(letIn(a, b)).toEqual(['lan'])
+      expect(letIn(a, b)).toEqual(allBut('tailnet'))
       expect(device(a, bOnA)?.offered).toBeUndefined()
     })
     await expect(add(a, bOnA, TAILNET)).rejects.toMatchObject({ details: { reason: 'way_off' } })
-    await expect(
-      a.dispatch('netEngine.grant.setWays', { node: bOnA, ways: ['lan', 'tailnet'] }, true)
-    ).rejects.toMatchObject({ details: { reason: 'way_off' } })
     await way(a, bOnA, 'tailnet', true)
     expect(device(a, bOnA)?.offered).toEqual([TAILNET])
   }, 60_000)
 
-  it('turns on a way that was never recorded as off, for the device to come in by', async () => {
-    const { a, b, bOnA } = await pair('plain')
-    await a.dispatch('netEngine.grant.setWays', { node: bOnA, ways: ['lan'] }, true)
-    await way(a, bOnA, 'relay', true)
-    expect(letIn(a, b)).toEqual(['lan', 'quic', 'relay'])
-    await sleep(50)
-    expect(stored(a, bOnA)?.waysOff).toBeUndefined()
+  it('opens every way again to a device whose grant names only one, but none that is off', async () => {
+    const { a, b, bOnA } = await pair('narrow')
+    await way(a, bOnA, 'tunnel', false)
+    // As an earlier version left it: only the way its invitation named.
+    const grant = fabric.network.grantsAt(a.endpoint).find((item) => item.caller === b.endpoint)!
+    fabric.network.setWays(a.endpoint, Number(grant.grant), grant.revision, ['lan'])
+    await fabric.restartEngine(a)
+    await eventually(() => expect(letIn(a, b)).toEqual(allBut('tunnel')))
+  }, 60_000)
+
+  it('adds an address of a device its helper holds nothing to reach by', async () => {
+    const { a, b, bOnA } = await pair('unknown')
+    fabric.network.forget(a.endpoint, b.endpoint)
+    await add(a, bOnA, TAILNET)
+    expect(routes(a, b).owner).toEqual([TAILNET])
+    expect(device(a, bOnA)?.addresses).toEqual([TAILNET])
   }, 60_000)
 
   it('takes only a known way, on or off', async () => {

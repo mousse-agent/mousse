@@ -7,9 +7,7 @@ import { isPermissionMode } from '../../shared/permissionMode'
 import {
   DEVICE_WAYS,
   DIRECT_ADDRESS_MAX,
-  GRANT_WAYS,
   isDeviceWay,
-  isGrantWay,
   isNetEngineWay,
   NET_ENGINE_LOCAL_METHODS,
   NET_ENGINE_WAYS,
@@ -31,7 +29,6 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.plus.setPicture': ['id'],
   'netEngine.retry': ['node'],
   'netEngine.route.choose': ['node', 'key'],
-  'netEngine.grant.setWays': ['node'],
   'netEngine.remove': ['node'],
   'netEngine.address.add': ['node', 'address'],
   'netEngine.removeEverywhere.plan': ['node'],
@@ -166,14 +163,6 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
   // Every invitation names the one way its device may use to reach this computer.
   if (method === 'netEngine.invite' && !isNetEngineWay(fields.way))
     throw new DomainRpcError('bad_request', `${method} needs way, one of ${NET_ENGINE_WAYS.join(', ')}`)
-  if (
-    method === 'netEngine.grant.setWays' &&
-    (!Array.isArray(fields.ways) ||
-      !fields.ways.length ||
-      !fields.ways.every(isGrantWay) ||
-      new Set(fields.ways).size !== fields.ways.length)
-  )
-    throw new DomainRpcError('bad_request', `${method} needs ways, one or more of ${GRANT_WAYS.join(', ')}, each once`)
   if (method === 'netEngine.way.set' && !isDeviceWay(fields.way))
     throw new DomainRpcError('bad_request', `${method} needs way, one of ${DEVICE_WAYS.join(', ')}`)
   if (method === 'netEngine.way.set' && typeof fields.on !== 'boolean')
@@ -340,9 +329,6 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.route.choose':
               await engine.chooseRoute(p.node, p.key)
-              return engine.status()
-            case 'netEngine.grant.setWays':
-              await engine.setGrantWays(p.node, p.ways)
               return engine.status()
             case 'netEngine.way.set':
               await engine.setWay(p.node, p.way, p.on, p.force === true)

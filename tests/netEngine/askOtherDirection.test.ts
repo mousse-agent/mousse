@@ -149,8 +149,6 @@ describe('asking for the other direction of a one-way pairing', () => {
       // View and chat: not an owner here, so no device list and no removals.
       expect(granted).toMatchObject({ name: ownerName, role: 'view' })
       expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(true)
-      // No peer record: the caller is used over its own connection.
-      expect(fabric.network.peersOf(owner.endpoint)).not.toContain(caller.endpoint)
     }
     expect(rowFor(caller, owner)?.state).toBe('connected')
     expect(rowFor(caller, owner)?.ways).toBeUndefined()
@@ -168,6 +166,13 @@ describe('asking for the other direction of a one-way pairing', () => {
     expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ blocked: false })
     // The owner works on the caller over the caller's own connection: it dials nothing.
     expect(dials).toEqual([])
+    // Its helper knows the caller as a device to reach from now on, so a way to it can be added here too.
+    if (!REAL_HELPER) {
+      const address = 'tcp://100.101.7.9:47100'
+      expect(fabric.network.peersOf(owner.endpoint)).toContain(caller.endpoint)
+      await owner.dispatch('netEngine.address.add', { node: callerOnOwner, address }, true)
+      expect(device(owner, callerOnOwner)?.addresses).toEqual([address])
+    }
 
     // Either direction is still removed on its own: the owner stops using the caller, the caller still uses it.
     await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'out' }, true)

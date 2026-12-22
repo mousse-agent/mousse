@@ -21,7 +21,8 @@ import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
-import { approvedHints, loopbackClass, offersRelay, ownerRoutes, pairbackRoutes, pairbackWays, privateRoute, splitPairback } from './routes'
+import { approvedHints, loopbackClass, ownerRoutes, pairbackRoutes, privateRoute, splitPairback } from './routes'
+import { allowedWays } from './deviceWays'
 import type { EngineSessions } from './sessions'
 import {
   accountReservation,
@@ -1177,18 +1178,12 @@ export class EnginePairing {
     for (const old of this.port.peers.inState('replaced'))
       if (old.endpoint === row.endpoint) await this.finishReplaced(old)
     const role = this.roleOf(row.localId)
-    // The host may reach this computer over the ways the pairback offers it (sent once this grant is made), and the
-    // relays this computer's helper offers it.
     const fields = {
       identity: row.endpoint,
       name: row.name,
       ...(row.receipt ? { receipt: row.receipt } : {}),
       ...(role ? { role } : {}),
-      ways: pairbackWays(
-        pairbackRoutes(this.helper().info, row.share ?? []),
-        // A helper without relays refuses the list: it offers none.
-        offersRelay(await this.helper().request('relay.list').catch(() => undefined))
-      )
+      ways: allowedWays(row.waysOff)
     }
     let answer: Record<string, unknown>
     try {
