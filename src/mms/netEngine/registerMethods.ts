@@ -160,7 +160,7 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     (String(fields.address).length > DIRECT_ADDRESS_MAX || String(fields.code).length > 64)
   )
     throw new DomainRpcError('bad_request', `${method}: address or code too long`)
-  // Every invitation names the one way its device may use to reach this computer.
+  // Every invitation names the one way its device comes in by to pair.
   if (method === 'netEngine.invite' && !isNetEngineWay(fields.way))
     throw new DomainRpcError('bad_request', `${method} needs way, one of ${NET_ENGINE_WAYS.join(', ')}`)
   if (method === 'netEngine.way.set' && !isDeviceWay(fields.way))

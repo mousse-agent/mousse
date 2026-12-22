@@ -58,6 +58,7 @@ import type {
   BridgeAccessThere,
   BridgeNodeConnection,
   BridgeNodePolicy,
+  BridgeReach,
   BotLevel,
   EditorProbeResult,
   NetInitInput,
@@ -793,7 +794,11 @@ export class NetService {
           return params
         },
         // An engine pairing reaches it only through `authorizeEngine` (a live owner grant, the allowlist, the policy).
-        handle: async (_params, context) => this.accessMine(context.caller)
+        handle: async (_params, { caller }) => {
+          const access = this.accessMine(caller)
+          const reach = isEngineCaller(caller) && !access.blocked ? await this.engineReach?.(caller.node) : undefined
+          return { ...access, ...(reach ? { reach } : {}) }
+        }
       })
       // The id was loaded at startup; a `net.db` made just now is where it is recorded.
       try {
@@ -1500,6 +1505,11 @@ export class NetService {
   /** The engine service's policy for its callers on this runtime's dispatcher; unset, engine callers are refused. */
   setEngineAuthorizer(authorize: NetService['engineAuthorizer']): void {
     this.engineAuthorizer = authorize
+  }
+  /** How one of the engine's pairings may dial this computer now, while its service runs. */
+  private engineReach?: (node: NodeId) => Promise<BridgeReach | undefined>
+  setEngineReach(reach: NetService['engineReach']): void {
+    this.engineReach = reach
   }
   /**
    * The engine's editor tunnels (Phase 1b §9.2), while its service runs: an editor connection to one of its pairings

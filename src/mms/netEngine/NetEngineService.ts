@@ -16,7 +16,7 @@ import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { NetError } from '../../shared/net/errors'
 import { newId, type BlobId, type NodeCapability, type NodeId, type StoredRecord, type StreamId } from '../../shared/net'
-import type { BridgeAccessThere, BridgeNodePolicy } from '../../shared/net/local'
+import type { BridgeAccessThere, BridgeNodePolicy, BridgeReach } from '../../shared/net/local'
 import { methodAccess } from '../../shared/net/accessClasses'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
 import { isBotStreamKind, THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
@@ -79,7 +79,7 @@ import { ACCESS_CHANGES_FEATURE, type EngineConnection, type EngineStream } from
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper, deviceRoute, isDirectClient } from './helper/connections'
 import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
-import { DeviceWays, openWays } from './deviceWays'
+import { DeviceWays, openWays, reaches } from './deviceWays'
 import { EngineGrantWays } from './grantWays'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
@@ -1513,6 +1513,18 @@ export class NetEngineService implements EngineDirectoryPort {
     })
   }
 
+  /** What `node` hears of how it may dial this computer: the addresses of the ways that are on for it, and those off. */
+  private async reachFor(node: NodeId): Promise<BridgeReach | undefined> {
+    const row = this.started?.peers.serving(node)
+    if (!row) return undefined
+    const off = this.deviceWays.off(row)
+    const ways = await this.waysAvailable().catch(() => undefined)
+    return ways && {
+      addresses: ways.filter(({ way, state }) => state === 'ready' && reaches(way) && !off.includes(way)).flatMap(({ routes }) => routes),
+      off
+    }
+  }
+
   /**
    * A pasted or scanned link, read without a byte on the network (`join.check`): which computer, and which of its
    * routes this computer could use.
@@ -2007,6 +2019,11 @@ export class NetEngineService implements EngineDirectoryPort {
     this.refuseCutOff(node)
     const helper = this.helper
     if (!helper) throw new NetError('peer_offline', 'Turn networking on first.')
+    // It would be back with the next thing the device says.
+    if (row.reach?.addresses.includes(destination))
+      throw new NetError('bad_request', `${row.name} gives this address itself. Turn that way off for it instead.`, {
+        details: { reason: 'said_there' }
+      })
     // A relay (a Mousse relay by its opaque key) must be one this pairing's relays offer, as Stop using checks.
     const relay = relayDestination(destination) ? this.relayRoute(node, destination).parsed.destination : undefined
     const target = relay ?? destination
@@ -2084,8 +2101,9 @@ export class NetEngineService implements EngineDirectoryPort {
     const set = () => helper.request('peer.addresses.set', { identity: row.endpoint, routes: ownerRoutes(row, addresses) })
     try {
       await set().catch(async (error) => {
-        // It was only let in here until now, so the helper has nothing to dial it by.
-        if (helperCode(error) !== 'no_peer') throw error
+        // It was only let in here until now, so the helper has nothing to dial it by. The account's link to a computer
+        // never gets a record of its own: that would outlive the link.
+        if (helperCode(error) !== 'no_peer' || row.computerBinding) throw error
         await helper.request('peer.add', { identity: row.endpoint, name: row.name, routes: [] })
         await set()
       })
@@ -2373,6 +2391,7 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(rttMs !== undefined ? { rttMs } : {}),
           ...(directMisses.length ? { directMisses } : {}),
           ...(row.offered?.length ? { offered: row.offered } : {}),
+          ...(row.reach ? { reach: row.reach } : {}),
           ...(ssh ? { source: 'ssh' as const } : {}),
           ...(started.pairing.linkUnfinished(node) || sshOpen
             ? {
@@ -2557,6 +2576,7 @@ export class NetEngineService implements EngineDirectoryPort {
     try {
       // Each open access exchange says what this computer grants the other one now, when that changed.
       this.started?.access.refresh()
+      this.deviceWays.settle()
     } catch {
       // Said again on the next change.
     }
@@ -2745,6 +2765,7 @@ export class NetEngineService implements EngineDirectoryPort {
           void this.askPeerInfo(node)
           pairing.clientReady(node)
           access.ensure(node)
+          void this.accessThere(node)
           // A: its first live connection to B confirms an SSH add (1b §3.4 step 6).
           // Stopping: the store is closed, and nothing is written.
           const row = liveRow(node)
@@ -2946,7 +2967,7 @@ export class NetEngineService implements EngineDirectoryPort {
       dial: async (node) => {
         const row = peers.serving(node)
         const helper = this.helper
-        if (!row || !helper) return
+        if (!row || row.computerBinding || !helper) return
         // The helper knows it only as a device let in here: from now on this computer looks for it too.
         await helper.request('peer.add', { identity: row.endpoint, name: row.name, routes: [] })
         if (!sessions.online(node)) await helper.dial(row.endpoint, row.localId)
@@ -2960,6 +2981,7 @@ export class NetEngineService implements EngineDirectoryPort {
         if (row) this.helper?.dropCallBack(row.endpoint)
         sessions.closeClients(node, 'peer_forgotten')
       },
+      changedThere: (node) => void this.accessThere(node),
       endedThere: (node) => pairing.endedThere(node),
       checkpoint: (step) => pairing.checkpoint(step),
       changed: () => this.changed()
@@ -3000,6 +3022,7 @@ export class NetEngineService implements EngineDirectoryPort {
     net.setEngineAuthorizer((method, caller, capability) =>
       this.authorizeEngine(method, caller, capability)
     )
+    net.setEngineReach((node) => this.reachFor(node))
     net.setEngineEditor({
       owns: (node) => this.started?.editor === editor && !!peers.get(node),
       computers: () => (this.started?.editor === editor ? this.editorComputers() : []),
@@ -3222,6 +3245,7 @@ export class NetEngineService implements EngineDirectoryPort {
     started.roles.stop()
     for (const release of started.release.splice(0)) release()
     this.options.net.setEngineEditor(undefined)
+    this.options.net.setEngineReach(undefined)
     // An ordinary end (a quit, a restart): editor servers keep running, as when an SSH server restarts.
     started.editor.tunnels.endAll('net_off', false)
     // Browser tabs of other computers' threads lose their proxies; a window asks for new ones when it needs them.
@@ -3612,7 +3636,13 @@ export class NetEngineService implements EngineDirectoryPort {
    */
   async setWay(node: NodeId, way: DeviceWay, on: boolean, force = false): Promise<void> {
     this.require()
-    await this.deviceWays.set(node, way, on, force)
+    try {
+      await this.deviceWays.set(node, way, on, force)
+    } finally {
+      // It hears where it may reach this computer now: a phone asks again, and so does a computer.
+      this.started?.sessions.accessChanged(node)
+      this.started?.access.reachChanged(node)
+    }
   }
 
   async chooseRoute(node: NodeId, key: string): Promise<void> {
@@ -3825,11 +3855,15 @@ export class NetEngineService implements EngineDirectoryPort {
   }
   /** `bridge.access.there` for a pairing: what that computer lets this one do there now, over the connection that is up. */
   async accessThere(node: NodeId): Promise<BridgeAccessThere> {
-    const sessions = this.started?.sessions
-    return askAccessThere(async (method, params, options) => {
-      if (!sessions) throw new NetError('peer_offline')
-      return sessions.client(node).rpc(method, params, options)
+    const started = this.started
+    const there = await askAccessThere(async (method, params, options) => {
+      if (!started) throw new NetError('peer_offline')
+      return started.sessions.client(node).rpc(method, params, options)
     })
+    const reach = there.state === 'known' ? there.access.reach : undefined
+    // One that can't be taken in now is taken in with the next answer.
+    if (reach && this.started === started) void this.deviceWays.learn(node, reach).catch(() => undefined)
+    return there
   }
   /**
    * The one status gate of a call to a pairing (`RoutedClient.reach`/`explain`), for what this service sends itself.

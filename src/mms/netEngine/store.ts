@@ -1,4 +1,6 @@
 import { computerIdOf } from '../identity/computer'
+import type { BridgeReach } from '../../shared/net/local'
+import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId, type StreamId } from '../../shared/net'
 import { parsePrivateKey } from '../bridge/remote/privateStreams'
@@ -116,6 +118,11 @@ export interface EnginePeerRow {
   share?: string[]
   /** Host: routes the other computer offered in pairback outside the automatic rule, dialled only after Use. */
   offered?: string[]
+  /**
+   * How the device last said it can be reached. Its addresses of ways that are on are among `addresses`; any other
+   * address there is one the owner typed.
+   */
+  reach?: BridgeReach
   /** The SSH add's journal (§3.4), on rows with `source: "ssh"`. */
   ssh?: EngineSshJournal
   /** The Send link this computer consented to join (1b §5.3), while its outcome is open and until pairback. */
@@ -254,6 +261,7 @@ export type EnginePeerChange = Partial<
   approved?: string[] | null
   share?: string[] | null
   offered?: string[] | null
+  reach?: BridgeReach | null
   ssh?: EngineSshJournal | null
   link?: EngineLink | null
   ways?: EngineWays | null
@@ -289,6 +297,7 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   approved: 'approved',
   share: 'share',
   offered: 'offered',
+  reach: 'reach',
   ssh: 'ssh',
   link: 'link',
   ways: 'ways',
@@ -307,7 +316,7 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
 }
 
 /** Columns kept as JSON text; an empty list or object is stored as NULL. */
-const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'ssh', 'link', 'proofRefused', 'waysOff'])
+const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'reach', 'ssh', 'link', 'proofRefused', 'waysOff'])
 
 /** A change's value as its column stores it. */
 function columnValue(key: keyof EnginePeerChange, value: unknown): string | null {
@@ -346,7 +355,8 @@ const ADDED_COLUMNS = [
   'in_unused',
   'forgetting',
   'account_grant',
-  'ways_off'
+  'ways_off',
+  'reach'
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
@@ -1218,6 +1228,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     approved = readAddresses(row.approved),
     share = readAddresses(row.share),
     offered = readAddresses(row.offered),
+    reach = readReach(parsed(row.reach)),
     ssh = readJournal(row.ssh),
     link = readLink(row.link),
     retired = readRetired(row.retired),
@@ -1245,6 +1256,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(approved.length ? { approved } : {}),
     ...(share.length ? { share } : {}),
     ...(offered.length ? { offered } : {}),
+    ...(reach ? { reach } : {}),
     ...(ssh ? { ssh } : {}),
     ...(link ? { link } : {}),
     ...(row.ways === 'in' || row.ways === 'out' ? { ways: row.ways } : {}),
@@ -1259,6 +1271,15 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(waysOff ? { waysOff } : {}),
     ...(retired ? { retired } : {}),
     ...(proofRefused ? { proofRefused } : {})
+  }
+}
+
+function parsed(value: unknown): unknown {
+  if (typeof value !== 'string') return undefined
+  try {
+    return JSON.parse(value)
+  } catch {
+    return undefined
   }
 }
 

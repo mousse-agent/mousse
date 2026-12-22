@@ -400,6 +400,8 @@ export interface NetEngineDevice {
   }
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
   offered?: string[]
+  /** How it last said it can be reached: addresses among `addresses` that nobody typed, and the ways it turned off. */
+  reach?: import('../net/local').BridgeReach
   /** Its SSH route as the owner typed it (`user@host` or an alias), when one was set up for it over SSH. */
   ssh?: string
   /** The address the helper dials that SSH route by (`ssh://mousse-<route id>`), as `routeAddress` names it. */
