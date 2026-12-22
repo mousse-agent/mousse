@@ -87,10 +87,6 @@ html:not(.platform-darwin) .app {
 .app .threads-sidebar-section-archived { margin-top: 8px; }
 .app .threads-sidebar-empty { padding: 5px 7px; font-size: 12px; }
 .app .threads-sidebar-show-more { min-height: 26px; padding: 4px 7px; font-size: 12px; }
-.app .threads-sidebar-recent { margin-top: 10px; padding-top: 4px; }
-.app .threads-sidebar-recent-heading { padding: 6px 14px; }
-.app .threads-sidebar-device { gap: 8px; margin: 6px 8px 8px; padding: 7px 8px; border-radius: 7px; }
-.app .threads-sidebar-device-text { gap: 1px; }
 .app .threads-sidebar-device-name { font-size: 12px; }
 
 .app .main-area > .header {
@@ -104,8 +100,6 @@ html:not(.platform-darwin) .app {
 }
 
 .app .sidebar > .header { padding: 4px 8px; }
-.app .header-actions { gap: 4px; }
-.app .header-actions .icon-btn-ghost { width: 28px; height: 28px; border-radius: 5px; }
 .app .main-view-tab { min-height: 28px; padding: 0; gap: 0; border-radius: 5px; font-size: 12px; }
 .app .main-view-tab-select { padding: 5px 7px 5px 9px; gap: 5px; }
 .app .main-view-tab:not(:has(.main-view-tab-close)) .main-view-tab-select { padding-right: 9px; }
@@ -126,8 +120,6 @@ html:not(.platform-darwin) .app {
 .app .file-tree-root-label { padding: 4px 10px 5px; }
 .app .file-tree-row { min-height: 26px; padding-block: 3px; }
 .app .git-section-title { padding: 6px 10px 4px; }
-.app .git-file-row { min-height: 28px; }
-.app .git-file-select { padding: 4px 10px; gap: 6px; }
 
 /* Agent chat lists share the same density without changing the transcript. */
 .app .chats-sidebar-content { padding: 0 4px 8px; }

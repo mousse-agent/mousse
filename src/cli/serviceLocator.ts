@@ -3,28 +3,6 @@
  * Does NOT construct MousseMainService — daemon ownership lives in daemonOwner.ts.
  */
 
-export type {
-  MmsOptions,
-  MousseConf,
-  MousseConfigStore,
-  SettingsStore,
-  LoginSession,
-  ProviderAuthService,
-  ProjectManager,
-  ThreadDataStore,
-  OrchestratorService,
-  ScheduledJobService,
-  AgentRegistry,
-  TaskQueue,
-  MmsEvent,
-  MmsEventChannel,
-  MmsEventBus,
-  MousseMainService,
-  MousseMainServiceModule,
-  StartupPlatform,
-  MmsStartupModule
-} from './contract'
-
 import type { MmsStartupModule } from './contract'
 
 export async function loadMmsStartup(): Promise<MmsStartupModule> {

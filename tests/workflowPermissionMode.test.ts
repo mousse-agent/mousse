@@ -19,7 +19,7 @@ import type { WorkflowBundle } from '../src/shared/workflows'
 import { workflowApprovalEffects } from '../src/shared/workflows/permissionMode'
 import type { PermissionMode } from '../src/shared/permissionMode'
 import type { ScheduledJob } from '../src/shared/types'
-import { createWorkflowDefinitionsClient } from '../src/renderer/services/workflowDefinitionsClient'
+import { createWorkflowDefinitionsClient } from './fixtures/agent-platform/workflowDefinitionsClient'
 
 const roots: string[] = []
 afterEach(() => {

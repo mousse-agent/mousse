@@ -382,7 +382,3 @@ export class AgentExecutionService {
     }
   }
 }
-
-export function createAgentExecutionService(bindings: AgentExecutionBindings): AgentExecutionService {
-  return new AgentExecutionService(bindings)
-}

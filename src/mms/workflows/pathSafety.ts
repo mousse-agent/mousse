@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs'
-import { isAbsolute, join, normalize, posix, sep, win32 } from 'node:path'
+import { isAbsolute, join, normalize, sep } from 'node:path'
 import {
   WORKFLOW_MAX_PATH_COMPONENT_LENGTH,
   WORKFLOW_MAX_PATH_DEPTH,
@@ -98,16 +98,6 @@ export function checkBundleRelativePath(input: string): RelativePathCheck {
 
 export function posixJoin(root: string, relativePath: string): string {
   return join(root, ...relativePath.split('/'))
-}
-
-export function toPosixRelative(from: string, target: string): string {
-  const rel = posix.normalize(target.replace(/\\/g, '/'))
-  const base = posix.normalize(from.replace(/\\/g, '/'))
-  let out = posix.relative(base, rel)
-  if (sep === win32.sep) {
-    out = out.replace(/\\/g, '/')
-  }
-  return out
 }
 
 export interface ContainedPathResult {

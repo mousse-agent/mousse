@@ -6,7 +6,6 @@ import {
   WORKFLOW_MAX_BUNDLE_BYTES,
   WORKFLOW_MAX_COMPRESSION_RATIO,
   WORKFLOW_MAX_IMPORT_ENTRIES,
-  WorkflowArchiveUnsupportedError,
   type WorkflowBundle
 } from '../../shared/workflows'
 import { writeWorkflowDirectory } from './bundleIo'
@@ -28,17 +27,6 @@ export interface WorkflowArchiveExtractResult {
 export interface WorkflowArchiveImporter {
   readonly format: string
   extractToStaging(archivePath: string, stagingDir: string): Promise<WorkflowArchiveExtractResult>
-}
-
-/** Explicit "not configured" adapter for tests; production registry uses fflate. */
-export class ZipArchiveImportNotConfigured implements WorkflowArchiveImporter {
-  readonly format = 'application/zip'
-
-  async extractToStaging(_archivePath: string, _stagingDir: string): Promise<WorkflowArchiveExtractResult> {
-    throw new WorkflowArchiveUnsupportedError(
-      'ZIP import adapter is not configured on this registry instance. Use FflateZipArchiveImporter or directory import.'
-    )
-  }
 }
 
 const MAX_ZIP_COMPRESSED = WORKFLOW_MAX_BUNDLE_BYTES

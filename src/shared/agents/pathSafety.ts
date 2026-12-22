@@ -61,12 +61,3 @@ export function assertBundleSize(files: Record<string, string>): void {
     }
   }
 }
-
-export function isSafeRelativeRoot(root: string, candidate: string): boolean {
-  const normalizedRoot = root.replace(/\\/g, '/').replace(/\/+$/, '')
-  const normalizedCandidate = candidate.replace(/\\/g, '/').replace(/\/+$/, '')
-  return (
-    normalizedCandidate === normalizedRoot ||
-    normalizedCandidate.startsWith(`${normalizedRoot}/`)
-  )
-}

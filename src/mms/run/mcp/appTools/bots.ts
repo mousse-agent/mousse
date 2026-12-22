@@ -3,8 +3,8 @@ import { guardPackText, MEMORY_SECRET_MARKER } from '../../../bots/memory/guard'
 import { createHash } from 'node:crypto'
 import type { Tool } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
-import { BOT_DEPTHS, BOT_WORK_LEVELS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotDepth, type BotLane, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule, type BotWorkLevel } from '../../../../shared/bots/personal/definition'
-import { entriesOf, modelsNamedBy, namedOn, ownerNamesModel, pickReasonText, pickSourceOf, plainLabel, workLevelOf, type BotModelRows, type NamedModel } from '../../../../shared/bots/personal/modelSlots'
+import { MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotLane, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../../../shared/bots/personal/definition'
+import { entriesOf, modelsNamedBy, namedOn, ownerNamesModel, pickReasonText, plainLabel, type BotModelRows } from '../../../../shared/bots/personal/modelSlots'
 import type { BotModelOption, BotWorkChoices } from '../../../../shared/bots/personal/methods'
 import { BOT_CARD_TOOL, BOT_IMAGE_TOOL, BOT_MCP_LIST_TOOL, BOT_OWNER_NAME_TOOL, BOT_PROFILE_TOOL, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL } from '../../../../shared/bots/personal/manifest'
 import type { BotSubagentView } from '../../../../shared/bots/personal/authority'
@@ -37,11 +37,10 @@ import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../../shared/bots/personal/catal
  * - `bot_schedule_add`, `bot_schedule_remove`, `bot_schedule_list` keep the bot's own schedules (in
  *   `bots.db`; the job scheduler's tools already own the `schedule_*` names);
  * - `set_profile` renames it or changes its description or its look, and `get_profile` reads its whole profile;
- * - `set_depth` and `use_model` change how much time it takes and, in words the owner used, its
- *   model (#673: a level, and a pick among the Runs on choices); a model change shows as a chip
- *   and on About → Runs on, and never names the model in the chat.
+ * - `use_model` changes its model, in words the owner used (#673: a pick among the Runs on choices); the change shows as
+ *   a chip and on About → Runs on, and never names the model in the chat.
  * The bot and the lane always come from the engine (`BotToolHost.activationOf`), never from
- * arguments. An unattended run may look at its schedules and change its depth for itself, but only
+ * arguments. An unattended run may look at its schedules and change its model for itself, but only
  * the owner's chat changes the bot for good.
  */
 
@@ -209,16 +208,8 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_PROFILE_TOOL,
-    description: 'Your own profile: who you are (name, description, look and the path of your face picture), how you run (your models and level), what you can reach (devices, MCP servers, the names of keys and secrets you were given) and what you may do. Read it when your owner asks about you, or before you use your picture.',
+    description: 'Your own profile: who you are (name, description, look and the path of your face picture), how you run (your models), what you can reach (devices, MCP servers, the names of keys and secrets you were given) and what you may do. Read it when your owner asks about you, or before you use your picture.',
     parameters: Type.Object({})
-  },
-  {
-    name: 'set_depth',
-    description: 'Take more time to think (deep), be quicker (quick) or go back to normal. now: this conversation, or the rest of this run. always: from now on, which is also the level of work, scheduled runs and reminders that name none. Use it when the owner asks you to think harder or be faster. Its answer says whether anything changed: the owner may have set a model and reasoning level that stay as they are.',
-    parameters: Type.Object({
-      depth: Type.Union(BOT_DEPTHS.map((depth) => Type.Literal(depth))),
-      scope: SCOPE
-    })
   },
   {
     name: 'use_model',
@@ -237,18 +228,17 @@ export const BOT_TOOLS: Tool[] = [
       brief: Type.String({ description: 'The whole task, standing on its own.' }),
       ask: Type.Optional(Type.String({ description: 'The saved ask this work is for; left out, Mousse saves one.' })),
       retryFrom: Type.Optional(Type.String({ description: 'The previous attempt ID when the owner asks to retry after it ended.' })),
-      level: Type.Optional(Type.Union(BOT_WORK_LEVELS.map((level) => Type.Literal(level)), { description: 'How hard it is: light for a quick lookup or a small routine job, medium for most work, hard for research, a long or difficult problem, or when the owner asks you to think harder. Left out: your usual level.' })),
       model: Type.Optional(Type.Object({
         instanceId: Type.String({ description: 'The entry\'s instanceId from model_list.' }),
         model: Type.String({ description: 'The model\'s id from model_list.' }),
-        effort: Type.Optional(Type.String({ description: 'One of that model\'s reasoning levels from model_list, when the owner asked for one. Left out: the model\'s default.' }))
-      }, { description: 'Only when the owner, in their message, asked for this work to run on a particular model: that model, from model_list. It is for this work only; never pick one yourself. Left out: your usual model for the level.' })),
+        effort: Type.Optional(Type.String({ description: 'One of that model\'s reasoning levels from model_list, when the owner asked for one, or for more or less thinking. Left out: the model\'s default.' }))
+      }, { description: 'Only when the owner, in their message, asked for this work to run on a particular model, or with more or less thinking: a model from model_list, your usual one for work unless they named another. It is for this work only; never pick one yourself. Left out: your usual model for work.' })),
       slot: Type.Optional(Type.String({ description: 'A custom slot of the owner\'s whose name or description matches this job; it runs on that slot\'s model.' }))
     })
   },
   {
     name: 'model_list',
-    description: 'The models your owner has that work can run on, by provider entry, with each model\'s reasoning levels; the entries your work can\'t run on, and why; and the models your work usually runs on. In the chat: use it when the owner asks for a piece of work on a particular model ("do this one with Opus"), to find the one they mean, then pass it to thread_create (kind "subagent") as model; if you can\'t tell which one they mean, ask them. In your work: pick a model for a subagent from it (thread_create\'s model).',
+    description: 'The models your owner has that work can run on, by provider entry, with each model\'s reasoning levels; the entries your work can\'t run on, and why; and the model your work usually runs on. In the chat: use it when the owner asks for a piece of work on a particular model ("do this one with Opus") or with more or less thinking, to find the one they mean, then pass it to thread_create (kind "subagent") as model; if you can\'t tell which one they mean, ask them. In your work: pick a model for a subagent from it (thread_create\'s model).',
     parameters: Type.Object({})
   },
   {
@@ -459,7 +449,7 @@ const CONSULT_ANSWER_CHARS = 16_000
 export interface BotAppToolDeps {
   /** The engine's side (WP2). */
   host: BotToolHost
-  /** Outcome chips: new schedules, renames, depth. */
+  /** Outcome chips: new schedules, renames, a new model. */
   activity?: BotActivitySink
   /**
    * `use_model`: the same choices the picker offers (`BotModelChooser.pickable`), each with its entry's sign-in now,
@@ -518,7 +508,7 @@ function lookChange(value: unknown): Partial<BotLook> | string {
 
 /**
  * `model_list`' answer: each entry the bot's work can run on, its models and their reasoning levels, in the order Runs
- * on lists them; the owner's other entries with why work can't run there; and the bot's Work rows by name.
+ * on lists them; the owner's other entries with why work can't run there; and the model its work runs on, by name.
  */
 export function workModelListing(choices: BotWorkChoices, rows: BotModelSlots): Record<string, unknown> {
   const entries = new Map<string, { entry: string; instanceId: string; models: Array<Record<string, unknown>> }>()
@@ -528,15 +518,13 @@ export function workModelListing(choices: BotWorkChoices, rows: BotModelSlots): 
     entry.models.push({ model: option.model, name: modelName(option), ...(option.efforts.length ? { efforts: option.efforts } : {}), ...(also.length ? { also } : {}) })
     entries.set(option.instanceId, entry)
   }
-  const named = pickName(choices)
-  const usual = (key: BotWorkLevel) => named(rows[pickSourceOf(rows, key) ?? key])
   return {
     entries: [...entries.values()],
     ...(choices.unavailable.length ? { cantRunWork: choices.unavailable.map((entry) => ({ entry: entry.entry, instanceId: entry.instanceId, why: pickReasonText(entry.reason) })) } : {}),
-    // A Work row left unpicked runs on the row it borrows from (Medium work's, else Talk's model).
-    usualWork: { light: usual('light'), medium: usual('medium'), hard: usual('hard') },
+    // Work left unpicked runs on Talk's model.
+    usualWork: pickName(choices)(rows.work ?? rows.talk),
     note: entries.size
-      ? 'Use one only when the owner asks for it for a piece of work: pass its instanceId, model and (if they asked for one) effort to thread_create (kind "subagent") as model. It is for that work only. If the owner names an entry under cantRunWork, tell them plainly why it can\'t run your work.'
+      ? 'Use one only when the owner asks for it, or for more or less thinking, for a piece of work: pass its instanceId, model and (if they asked for one) effort to thread_create (kind "subagent") as model. It is for that work only. If the owner names an entry under cantRunWork, tell them plainly why it can\'t run your work.'
       : 'Your owner has no model your work can run on here other than through Runs on. Tell them plainly.'
   }
 }
@@ -581,39 +569,31 @@ const OWNER_MODEL_ONLY = 'Only the owner can ask for a model for a piece of work
 export const USE_MODEL_REFUSED = 'Nothing changed. Ask the owner to pick the model in About → Runs on.'
 
 /**
- * The model the owner's own message names for `use_model` (#673), on the rows it would go on, or undefined (refused).
+ * The model the owner's own message names for `use_model` (#673), on the entry it would run on, or undefined (refused).
  *
  * - `always` (`rows`: Talk, Work or both): the message holds a full name of exactly one offered model, as whole words:
  *   its name as the picker shows it ("Opus 5.5"), its own name or its id. A family word ("opus"), a bare number and
- *   generic words ("pro", "mini", "default") never do. Offered on one entry: every row goes there. Offered on two:
- *   each row stays on the entry it is on, when that entry offers it; otherwise it is refused.
+ *   generic words ("pro", "mini", "default") never do. Offered on two entries, it stays on the entry the bot is on now
+ *   (Work's for work, else Talk's), when that one offers it; otherwise it is refused.
  * - `now` (this chat, Talk's row): a full name as above, kept on Talk's entry when two entries offer it; or else a
  *   family word, as a whole word, when it names exactly one model among the choices on Talk's entry (all choices
  *   while Talk has no pick on an entry).
  */
-export function ownerModelChoice(owner: string, options: readonly BotModelOption[], scope: 'now' | 'always', rows: BotModelRows, current: BotModelSlots): Partial<Record<BotModelSlotKey, BotModelOption>> | undefined {
+export function ownerModelChoice(owner: string, options: readonly BotModelOption[], scope: 'now' | 'always', rows: BotModelRows, current: BotModelSlots): BotModelOption | undefined {
   if (!owner.trim() || !options.length) return undefined
-  const keys: BotModelSlotKey[] = scope === 'now' ? ['talk'] : rows === 'talk' ? ['talk'] : rows === 'work' ? ['light', 'medium', 'hard'] : ['talk', 'light', 'medium', 'hard']
-  const place = (named: NamedModel<BotModelOption>): Partial<Record<BotModelSlotKey, BotModelOption>> | undefined => {
-    const entries = entriesOf(named)
-    const placed: Partial<Record<BotModelSlotKey, BotModelOption>> = {}
-    for (const key of keys) {
-      const onRow = current[key]?.instanceId
-      const option = entries.length === 1 ? namedOn(named, entries[0]!) : onRow ? namedOn(named, onRow) : undefined
-      if (!option) return undefined
-      placed[key] = option
-    }
-    return placed
-  }
   const full = modelsNamedBy(owner, options, shortModelName)
   if (full.length > 1) return undefined
-  if (full.length === 1) return place(full[0]!)
+  if (full.length === 1) {
+    const entries = entriesOf(full[0]!)
+    const on = (scope === 'always' && rows === 'work' ? current.work : null) ?? current.talk
+    return entries.length === 1 ? namedOn(full[0]!, entries[0]!) : on?.instanceId ? namedOn(full[0]!, on.instanceId) : undefined
+  }
   if (scope === 'always') return undefined
   const entry = current.talk?.instanceId
   const pool = entry ? options.filter((option) => option.instanceId === entry) : options
   const family = modelsNamedBy(owner, pool, shortModelName, true)
   if (family.length !== 1 || family[0]!.options.length !== 1) return undefined
-  return { talk: family[0]!.options[0]! }
+  return family[0]!.options[0]!
 }
 
 const NOT_A_BOT = 'Only a bot can use this.'
@@ -1003,37 +983,6 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         return { text: botProfileText(facts, pickName(choices)) }
       }
     }),
-    ownTool(byName.get('set_depth')!, deps, {
-      class: 'mutation',
-      describe: () => 'Change how much time to take',
-      handler: async (args, ctx) => {
-        const call = botCall(deps, ctx)
-        if (isOutcome(call)) return call
-        const depth = args.depth as BotDepth
-        if (!BOT_DEPTHS.includes(depth)) return error('depth is quick, normal or deep.')
-        const scope = args.scope === 'always' ? 'always' : args.scope === 'now' ? 'now' : undefined
-        if (!scope) return error('scope is now or always.')
-        if (scope === 'always' && call.lane !== 'chat') return error(OWNER_ONLY)
-        let changed: boolean
-        try {
-          changed = call.deps.host.setModel(call.botId, call.activationId, scope, { depth }).changed
-        } catch (failure) {
-          return error(failure instanceof Error ? failure.message : String(failure))
-        }
-        // A model the owner picked keeps its reasoning level at any depth (#673): say so rather than promise more time.
-        if (!changed) {
-          const note = scope === 'now'
-            ? (call.lane === 'chat'
-              ? 'Nothing changes here: the owner set the model and how long it thinks for this chat in Runs on. Don\'t say you\'ll take more or less time. For a job that needs more thought, start work with level hard; for a quick one, level light.'
-              : 'Nothing changes: this run is already on the model the owner set for that level. Carry on.')
-            : 'Saved, but nothing changes now: your work runs on the same model and reasoning level either way, as the owner set them in Runs on. Don\'t say you\'ll take more or less time; tell them plainly they can set a model for each kind of work there.'
-          return json({ ok: true as const, changed: false, note })
-        }
-        const result = { ok: true as const, note: scope === 'now' ? 'Mousse continues your turn with the new depth right after this. Carry on where you left off.' : 'Saved: your next conversations and runs use it.' }
-        call.deps.activity?.onAppResult(call.activity, 'set_depth', result)
-        return json(result)
-      }
-    }),
     ownTool(byName.get('work_start')!, deps, {
       class: 'mutation',
       describe: () => 'Start work',
@@ -1043,8 +992,6 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const brief = typeof args.brief === 'string' ? args.brief.trim().slice(0, MAX_WORK_BRIEF_CHARS) : ''
         if (!brief) return error('Work needs a brief that stands on its own.')
         const title = typeof args.title === 'string' ? args.title : ''
-        const level = workLevelOf(args.level)
-        if (args.level !== undefined && !level) return error('level is light, medium or hard.')
         // A model for this work alone, one of the choices now: in a chat turn the owner's own message started, or a turn
         // that carries on their request (a wake, a notice, work, a schedule: `mayPickWorkModel`). Outside input (another
         // bot's message, a webhook request) never moves work to another model.
@@ -1066,13 +1013,13 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         // MCP assigns fresh call ids, and a restarted chat gets a new dispatch. Request identity belongs to the
         // whole chat activation instead; include every choice that can change which work the owner asked for.
         const requestKey = createHash('sha256').update(JSON.stringify([
-          title, brief, level ?? null,
+          title, brief,
           model ? [model.pick.instanceId, model.pick.model, model.pick.effort ?? null] : null,
           slot ?? null
         ])).digest('hex')
         try {
           const host = call.deps.host
-          const request = { title, brief, ...(level ? { level } : {}), ...(model ? { model } : {}), ...(slot !== undefined ? { slot } : {}) }
+          const request = { title, brief, ...(model ? { model } : {}), ...(slot !== undefined ? { slot } : {}) }
           const launch = host.ownerAsks?.reserve(call.botId, call.activationId, ctx.caller.threadId, {
             kind: 'work', destination: 'bot', payload: request,
             ask: typeof args.ask === 'string' ? args.ask : undefined,
@@ -1670,14 +1617,12 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const options = call.deps.models ? await call.deps.models.pickable().catch(() => []) : []
         const host = call.deps.host
         const current = host.rows(call.botId)
-        const chosen = ownerModelChoice(host.ownerWords(call.botId, call.activationId), options, scope, rows, current)
+        const named = ownerModelChoice(host.ownerWords(call.botId, call.activationId), options, scope, rows, current)
         // The bot's own words must name the same model: it never points the owner's words at another one.
-        const named = chosen && Object.values(chosen)[0]
-        if (!chosen || !named || ![named.label, shortModelName(named.label), named.model, ...(named.names ?? [])].some((name) => ownerNamesModel(name, [model])))
+        if (!named || ![named.label, shortModelName(named.label), named.model, ...(named.names ?? [])].some((name) => ownerNamesModel(name, [model])))
           return json({ ok: false, reason: USE_MODEL_REFUSED })
         try {
-          if (scope === 'now') host.setModel(call.botId, call.activationId, 'now', { pick: stamp(named) })
-          else host.setModel(call.botId, call.activationId, 'always', { slots: Object.fromEntries(Object.entries(chosen).map(([key, option]) => [key, stamp(option)])) })
+          host.setModel(call.botId, call.activationId, scope, { pick: stamp(named), ...(scope === 'always' ? { rows } : {}) })
         } catch (failure) {
           return error(failure instanceof Error ? failure.message : String(failure))
         }

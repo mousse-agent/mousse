@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import type { BotThreadRole } from '../../shared/bots/personal/authority'
-import type { CredentialKind, InstanceSnapshot } from '../../shared/harness/status'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../shared/harness/tools'
 import type { Enforceability, HarnessCaps, HarnessError, RunPolicy, TurnOrigin } from '../../shared/harness/types'
 import { stableStringify } from '../run/json'
@@ -234,15 +233,6 @@ function deepFreeze<T>(value: T): T {
 /** SHA-256 (hex) of a policy's canonical JSON (keys sorted, absent members dropped). */
 export function policyDigest(policy: RunPolicy): string {
   return createHash('sha256').update(stableStringify(policy)).digest('hex')
-}
-
-/**
- * What an instance runs on, for the approval dialog's "Runs on" line and, later, the API-key rule
- * for bots that serve other people. Only a signed-in instance has a kind; the driver tells it from
- * what it already knows (`AuthReading.credential`), never from another check.
- */
-export function credentialKind(snapshot: Pick<InstanceSnapshot, 'auth'>): CredentialKind {
-  return snapshot.auth.state === 'signed_in' ? snapshot.auth.credential ?? 'unknown' : 'unknown'
 }
 
 /**

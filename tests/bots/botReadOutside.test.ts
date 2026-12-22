@@ -600,7 +600,7 @@ describe('what counts as reading something from outside', () => {
     const t = await setup()
     const definitions = f.host.definitions
     const current = definitions.revision(t.botId, f.store.registry(t.botId)!.revision!)!
-    f.store.setPublished(t.botId, definitions.publishRevision({ ...current, context: [{ key: 'docs', title: 'Docs expert', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto', depth: 'normal' } }] }).revision!)
+    f.store.setPublished(t.botId, definitions.publishRevision({ ...current, context: [{ key: 'docs', title: 'Docs expert', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto' } }] }).revision!)
     const turn = await t.says()
     expect(turn.prepared.authority.check(app('consult', { context: 'docs', question: 'Which door?' }))).toEqual({ ok: true })
     expect(mark(turn)).toBe(true)
