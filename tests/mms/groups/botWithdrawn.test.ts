@@ -354,13 +354,13 @@ describe('a stop of Mousse', () => {
     expect(mousse.state()).toMatchObject({ pending: [], uncertain: [waits['a reply'].opId] })
   })
 
-  it('is posted once later when the client could not connect, so never saved it', async () => {
+  it.each(['unavailable', 'storage_unavailable', 'trust_failed', 'update_required'])('is posted once later when the client answers %s and never saved it', async (error) => {
     const mousse = starts('a reply')
     let refused = 0
     await mousse.start(({ child, store, bound }, stop) => {
       const answer = child.asked
       child.asked = (r) => {
-        if (r.op === 'groups.bots.reply') return void (refused++, child.say({ re: r.id, error: 'unavailable' }))
+        if (r.op === 'groups.bots.reply') return void (refused++, child.say({ re: r.id, error }))
         if (r.op === 'groups.bots.mentions' && !store.load(bound).pending[0]?.dispatched) stop()
         answer(r)
       }
@@ -369,6 +369,38 @@ describe('a stop of Mousse', () => {
     expect(mousse.state().pending).toMatchObject([{ dispatched: false }])
     await mousse.start()
     expect(mousse.times()).toEqual([1])
+  })
+
+  it('is not posted again when an old reply was posted at last and its record went with that', async () => {
+    const { child, groups, bridge, bound, store } = setup('a reply')
+    store.save(bound, { ...store.load(bound), pending: [{ ...store.load(bound).pending[0]!, dispatched: true }] })
+    const answer = child.asked
+    child.asked = (r) => {
+      // Saved long ago and never posted, so it is sent. The client forgets the oldest first, and its answer is lost.
+      if (r.op === 'groups.bots.reply.status') return child.say(child.posts().length ? { re: r.id, error: 'unknown_operation' } : { re: r.id, result: { state: 'not_committed', messageId: hex('d') } })
+      if (r.op === 'groups.bots.reply') return child.say({ re: r.id, error: 'unavailable' })
+      answer(r)
+    }
+    for (let i = 0; i < 3; i++) await bridge.poll(bound)
+    expect(child.posts()).toHaveLength(1)
+    expect(store.load(bound)).toMatchObject({ pending: [], uncertain: [waits['a reply'].opId] })
+    await groups.close()
+  })
+
+  it('keeps in mind that the client saved it, when it says at once that it was not posted', async () => {
+    const { child, groups, bridge, bound, store } = setup('a reply')
+    const answer = child.asked
+    child.asked = (r) => {
+      if (r.op === 'groups.bots.reply.status') return child.say(child.posts().length > 1 ? { re: r.id, error: 'unknown_operation' } : { re: r.id, result: { state: 'not_committed', messageId: hex('d') } })
+      if (r.op === 'groups.bots.reply') return child.say({ re: r.id, error: 'unavailable' })
+      answer(r)
+    }
+    await bridge.poll(bound)
+    expect(store.load(bound).pending).toMatchObject([{ dispatched: false, again: true }])
+    for (let i = 0; i < 3; i++) await bridge.poll(bound)
+    expect(child.posts()).toHaveLength(2)
+    expect(store.load(bound)).toMatchObject({ pending: [], uncertain: [waits['a reply'].opId] })
+    await groups.close()
   })
 
   it('does not write a reply it cannot note as written, and posts it once later', async () => {
