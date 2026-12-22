@@ -197,8 +197,8 @@ function listed(node: object, path: string[]): BotSetting[] {
 }
 
 const SHORTCUT = 'shortcuts.'
-/** The keys that answer an agent's permission request, or start a recording. */
-const OWNER_KEYS: ReadonlySet<CommandId> = new Set(['approval.allow', 'approval.deny', 'pill.meetingNotes'])
+/** The keys that answer an agent's permission request, or turn on the microphone. */
+const OWNER_KEYS: ReadonlySet<CommandId> = new Set(['approval.allow', 'approval.deny', 'composer.dictate', 'pill.voiceChat', 'pill.dictate', 'pill.meetingNotes'])
 
 /** Every setting a bot may change or tell, the shortcuts last. */
 export const BOT_SETTINGS: readonly BotSetting[] = [

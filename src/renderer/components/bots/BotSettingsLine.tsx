@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { BotSettingsCard } from '../../../shared/bots/personal/cards'
+import { settingsUndoneText, type BotSettingsCard } from '../../../shared/bots/personal/cards'
 import { useBotsStore } from '../../stores/botsStore'
 
 /** The changes a line shows before it folds the rest behind "N more". */
@@ -19,7 +19,7 @@ export function BotSettingsLine({ botId, id, card, away }: { botId: string; id: 
     setUndoing(false)
   }
   const more = shown.length < card.changes.length && <button type="button" onClick={() => setOpen(true)}>{card.changes.length - shown.length} more</button>
-  const action = card.undone ? <span role="status">Undone</span>
+  const action = card.undone ? <span role="status">{settingsUndoneText(card)}</span>
     : card.undo && !away && <button type="button" disabled={undoing} title={`Put back what ${card.changes.length === 1 ? 'it was' : 'they were'}`} onClick={() => void undo()}>Undo</button>
   return <div className="bot-system-line bot-settings-line" role="note" aria-label="Settings changed" data-message-id={id}>
     <div>

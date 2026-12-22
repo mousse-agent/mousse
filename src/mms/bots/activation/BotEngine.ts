@@ -623,6 +623,8 @@ export interface BotEngineHost {
   instructions?(bot: { name: string; description: string; filesFolder?: string; fileAccess?: string; inGroup?: { folders: readonly string[] }; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string; systemText?: BotSystemText }): string
   /** The provider family of an instance in plain words ("Claude"), never a model. */
   providerLabel?(instanceId: string): string
+  /** An account or API by the name Settings shows, which tells two of one provider apart. Undefined when it is not listed. */
+  entryLabel?(instanceId: string): string | undefined
   /** The models the owner may pick by hand in About and on the create row (#673): each entry's models, with their reasoning levels. */
   modelOptions?(): Promise<BotModelOption[]>
   /** The app's model listing (`harness.llmProviders`), which Runs on narrows to `modelOptions` for the model picker. */
@@ -685,6 +687,9 @@ export const BOT_ASK_NOT_YET_TEXT = "Don't ask for permissions yet: the owner ha
 
 /** What `settings_set` is answered with for a model by its name alone, in a turn that asks the owner first. */
 const SETTINGS_MODEL_BY_ID_TEXT = 'Give the model as {instanceId, model}, by their ids from model_list. Nothing was changed.'
+
+/** What `settings_set` is answered with when its changes came to wait for the owner after the call began. */
+const SETTINGS_ASK_AGAIN_TEXT = 'Nothing was changed: this needs your owner\'s OK now. Call settings_set again to ask for it.'
 
 /** What a Group turn is told of a tool it does not hold there. */
 export const BOT_GROUP_LACKS_TEXT = "You can't use this when you answer in a chat Group. Don't try it again: answer from what you know and the messages you were given."
@@ -1404,7 +1409,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       defaultItems: botId => this.defaultItems(botId),
       aloneAsk: (botId, activationId, request) => this.alone.pending(botId, activationId, request),
       passwordFor: (botId, id) => host.memory?.passwordFor(botId, id),
-      entryName: (instanceId) => host.providerLabel?.(instanceId),
+      entryName: (instanceId) => host.entryLabel?.(instanceId) ?? host.providerLabel?.(instanceId),
       botName: (botId) => this.botName(botId),
       store: host.store,
       ...(host.journal ? { journal: host.journal } : {}),
@@ -13618,10 +13623,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     cards: {
       show: (botId, activationId, card) => this.showCard(botId, activationId, card)
     },
-    settingsChanged: (activationId, changed, before) => {
+    settingsHeld: (activationId, changes) => {
+      const ask = this.settingsAsk(activationId, { kind: 'app', tool: BOT_SETTINGS_SET_TOOL, args: { changes } })
+      return ask && ('refused' in ask ? ask.refused : SETTINGS_ASK_AGAIN_TEXT)
+    },
+    settingsChanged: (activationId, changed, undo) => {
       const row = this.store.activation(activationId)
       try {
-        if (row) this.chat.settingsChanged(row, changed, before)
+        if (row) this.chat.settingsChanged(row, changed, undo)
       } catch (error) {
         console.warn('the line about a changed setting could not be posted', { activationId, error: error instanceof Error ? error.message : String(error) })
       }

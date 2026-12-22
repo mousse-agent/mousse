@@ -296,7 +296,7 @@ describe('personal bot transfer engine', () => {
     // Settings of Mousse it changed there, with how Undo puts them back there.
     src.fixture.store.insertMessage({
       id: 'bm_settings_1', botId, at: '2026-11-07T09:06:10.000Z', author: 'bot', kind: 'notice', text: '', chips: [], askId: null, error: null, activationId: null, attachments: null, clientRequestId: null, replyTo: null,
-      cards: [{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }], before: { 'appearance.animationSpeed': 'normal' } }]
+      cards: [{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }], kept: { 'appearance.animationSpeed': { from: 'normal', to: 'fast' } } }]
     })
     expect(src.fixture.bots.chat.toMessage(src.fixture.store.message('bm_settings_1')!).cards).toEqual([expect.objectContaining({ undo: true })])
     src.fixture.store.setOwnerReaction('msg-bot-1', '🔥', '2026-11-07T09:06:30.000Z')
@@ -351,7 +351,14 @@ describe('personal bot transfer engine', () => {
     notices(src.fixture)
 
     // 7. Execute transfer Source -> Target
-    const { committed, finalized } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_fullroundtrip01')
+    let lineSent: { cards: Array<Record<string, unknown>> } | undefined
+    const { committed, finalized } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_fullroundtrip01', { rewrite: (bundle) => {
+      const line = (bundle.messages as Array<{ id: string; cards: Array<Record<string, unknown>> }>).find((message) => message.id === 'bm_settings_1')!
+      lineSent = structuredClone(line)
+      // One that names them all the same is not believed.
+      line.cards[0]!.kept = { 'appearance.animationSpeed': { from: 'normal', to: 'fast' } }
+      return bundle
+    } })
     expect(committed.imported).toBe(true)
     expect(committed.modelsNeedPick).toBeUndefined()
     expect(finalized.retired).toBe(true)
@@ -382,7 +389,8 @@ describe('personal bot transfer engine', () => {
     const dstFiles = dst.fixture.bots.filesFolder(botId)
     expect(transferredOwner?.attachments?.[0]?.path).toBe(join(dstFiles, 'notes', 'reading-list.md'))
     expect(transferredBot?.reaction).toBe('🔥')
-    // The line stays; Undo does not write that computer's old settings here.
+    // The line stays; that computer's old settings never leave it, and Undo does not write them here.
+    expect(lineSent!.cards).toEqual([{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }] }])
     expect(dstChat.find((m) => m.id === 'bm_settings_1')?.cards).toEqual([{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }] }])
     expect(dst.fixture.store.registry(botId)?.readSeq).toBe(transferredBot?.seq)
 

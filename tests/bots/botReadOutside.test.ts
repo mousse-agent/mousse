@@ -393,7 +393,7 @@ describe('a change of Mousse\'s settings', () => {
     const t = await setup()
     const turn = await t.says()
     const id = turn.payload.activationId
-    const line = (turnId = id) => f.bots.tools.settingsChanged!(turnId, [{ setting: { ...botSetting('appearance.renderMath')!, kind: { type: 'switch' } }, from: true, to: false }], { 'appearance.renderMath': true })
+    const line = (turnId = id) => f.bots.tools.settingsChanged!(turnId, [{ setting: { ...botSetting('appearance.renderMath')!, kind: { type: 'switch' } }, from: true, to: false }], { 'appearance.renderMath': { from: true, to: false } })
     // One made before it read anything uses up no Allow.
     line()
     f.clock.now += 1000
@@ -407,6 +407,25 @@ describe('a change of Mousse\'s settings', () => {
     expect(asked(on, FAST)).toBe('asks')
     f.clock.now += 1000
     expect(asked(await t.taps(on, 'allow'), FAST)).toBe('runs')
+  })
+
+  it('is looked at again as it is saved: what the turn read, or a save of the same Allow, since the call began', async () => {
+    const t = await setup()
+    const turn = await t.says()
+    const held = (on: Turn, changes: unknown = FAST) => f.bots.tools.settingsHeld!(on.payload.activationId, changes)
+    expect(asked(turn, FAST)).toBe('runs')
+    expect(held(turn)).toBeUndefined()
+    turn.prepared.authority.check(WEB)
+    const again = "Nothing was changed: this needs your owner's OK now. Call settings_set again to ask for it."
+    expect(held(turn)).toBe(again)
+    expect(held(turn, { 'title.model': 'opus' })).toBe('Give the model as {instanceId, model}, by their ids from model_list. Nothing was changed.')
+    expect(f.store.openAsks(t.botId)).toEqual([])
+    asked(turn, FAST)
+    const on = await t.taps(turn, 'allow')
+    // Two calls begun together on one Allow: the second finds it used.
+    expect([asked(on, FAST), asked(on, FAST), held(on)]).toEqual(['runs', 'runs', undefined])
+    f.bots.tools.settingsChanged!(on.payload.activationId, [{ setting: { ...botSetting('appearance.renderMath')!, kind: { type: 'switch' } }, from: true, to: false }], { 'appearance.renderMath': { from: true, to: false } })
+    expect(held(on)).toBe(again)
   })
 
   it('takes a model by its entry and id, so the card names the account it runs on', async () => {

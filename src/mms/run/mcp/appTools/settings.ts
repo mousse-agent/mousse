@@ -10,6 +10,7 @@ import {
   type SettingKind,
   type SettingModelValue
 } from '../../../../shared/bots/personal/mousseSettings'
+import type { BotSettingsUndo } from '../../../../shared/bots/personal/cards'
 import { BOT_SETTINGS_READ_TOOL, BOT_SETTINGS_SET_TOOL } from '../../../../shared/bots/personal/manifest'
 import { modelsNamedBy, ownerNamesModel, plainLabel } from '../../../../shared/bots/personal/modelSlots'
 import { findConflicts, getCommand, type ShortcutOverrides } from '../../../../shared/commands'
@@ -75,10 +76,18 @@ function kept(setting: BotSetting, settings: MousseSettings, platform: string): 
   return setting.id === ACCENT ? accent(settingValue(setting, settings, platform), settings) : settingValue(setting, settings, platform)
 }
 
+/** An accent, and the owner's theme it is kept in when it is that theme's own. */
+interface Accent { color: unknown; theme?: string }
+
 /** A theme with an accent of its own shows that one, so that one is changed, as Settings does. */
-function accent(color: unknown, settings: MousseSettings): { color: unknown; theme?: string } {
+function accent(color: unknown, settings: MousseSettings): Accent {
   const theme = activeUserTheme(settings.appearance)
   return { color, ...(theme?.accent ? { theme: theme.id } : {}) }
+}
+
+/** The accent kept now where `at` is, whatever theme is on. */
+function accentOf({ theme }: Accent, { appearance }: MousseSettings): Accent {
+  return theme ? { color: appearance.userThemes.find((each) => each.id === theme)?.accent, theme } : { color: appearance.accentColor }
 }
 
 /** `value` at `id` of a settings update, over what the update holds already. */
@@ -98,7 +107,7 @@ function updateOf(values: Record<string, unknown>, settings: MousseSettings): Mo
     if (kind.type === 'shortcut') put(patch, [...(getCommand(kind.command).scope === 'global' ? ['pill'] : []), 'shortcuts', kind.command], value)
     else if (kind.type === 'model') put(patch, [section(setting)], value)
     else if (id === ACCENT) {
-      const { color, theme } = value as { color: string; theme?: string }
+      const { color, theme } = value as Accent & { color: string }
       if (theme) put(patch, ['appearance', 'userThemes'], settings.appearance.userThemes.map((each) => (each.id === theme ? { ...each, accent: color } : each)))
       else put(patch, id.split('.'), color)
     } else put(patch, id.split('.'), value)
@@ -106,9 +115,22 @@ function updateOf(values: Record<string, unknown>, settings: MousseSettings): Mo
   return patch as MousseSettingsUpdate
 }
 
-/** The owner's Undo (`bots.settings.undo`): what a bot changed holds again what it held `before`. */
-export function putSettingsBack(before: Record<string, unknown>, tools: Pick<SettingsToolHost, 'get' | 'set'>): void {
-  tools.set(updateOf(before, tools.get()))
+/**
+ * The owner's Undo (`bots.settings.undo`): each setting a bot changed holds again what it held before, unless it was
+ * changed since. Returns the names of those.
+ */
+export function putSettingsBack(undo: BotSettingsUndo, tools: Pick<SettingsToolHost, 'get' | 'set'>, platform: string = process.platform): string[] {
+  const settings = tools.get()
+  const left: string[] = []
+  const back: Record<string, unknown> = {}
+  for (const [id, { from, to }] of Object.entries(undo)) {
+    const setting = botSetting(id)
+    if (!setting?.kind) continue
+    if (JSON.stringify(id === ACCENT ? accentOf(to as Accent, settings) : kept(setting, settings, platform)) === JSON.stringify(to)) back[id] = from
+    else left.push(setting.name)
+  }
+  if (Object.keys(back).length) tools.set(updateOf(back, settings))
+  return left
 }
 
 /** What `value` names, looked up: a model with its entry, or a bot. */
@@ -203,15 +225,18 @@ export function settingsTools(host: AppToolHost, bots?: () => BotAppToolDeps | u
         try {
           const values: Record<string, unknown> = {}
           for (const change of changes) values[change.setting.id] = await lookedUp(change, tools)
-          // Everything is looked up: from here on nothing else can change a setting before this is saved.
+          const turn = bots?.()?.host
+          const activationId = turn?.activationOf(ctx.caller.threadId)?.activationId
+          // Everything is looked up: from here on nothing else can change a setting before this is saved. What the turn read,
+          // or another call made of the same Allow, while this one looked: the owner is asked again.
+          const held = activationId ? turn!.settingsHeld?.(activationId, args.changes) : undefined
+          if (held) return { text: held, isError: true }
           const before = tools.get()
           if (ACCENT in values) values[ACCENT] = accent(values[ACCENT], before)
           const now = tools.set(updateOf(values, before))
           const all = changes.map(({ setting }): SettingChanged => ({ setting, from: settingValue(setting, before, platform), to: settingValue(setting, now, platform) }))
           const changed = all.filter(({ from, to }) => JSON.stringify(from) !== JSON.stringify(to))
-          const turn = bots?.()?.host
-          const activationId = turn?.activationOf(ctx.caller.threadId)?.activationId
-          if (activationId && changed.length) turn!.settingsChanged?.(activationId, changed, Object.fromEntries(changed.map(({ setting }) => [setting.id, kept(setting, before, platform)])))
+          if (activationId && changed.length) turn!.settingsChanged?.(activationId, changed, Object.fromEntries(changed.map(({ setting }) => [setting.id, { from: kept(setting, before, platform), to: kept(setting, now, platform) }])))
           const notes = sharedKeys(changes, now.shortcuts, platform)
           return json({ changed: all.map(({ setting, from, to }) => ({ setting: setting.id, name: setting.name, before: from, now: to })), ...(notes.length ? { notes } : {}) })
         } catch (error) {

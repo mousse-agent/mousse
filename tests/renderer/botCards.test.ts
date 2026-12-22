@@ -139,6 +139,13 @@ describe('cards in the bot chat', () => {
       expect(line('c2').querySelector('[role="status"]')?.textContent).toBe('Undone')
     })
 
+    it('says what Undo left alone', async () => {
+      const two = [change('Render math'), change('Reply previews')]
+      await open([settings(2, { changes: two, undo: undefined, undone: true, left: ['Reply previews'] }), settings(3, { undo: undefined, undone: true, left: ['Render math'] })])
+      expect(line('c2').querySelector('[role="status"]')?.textContent).toBe('Undone, except what changed since: Reply previews')
+      expect(line('c3').textContent).toBe('Render math: on → off · Not undone: changed since')
+    })
+
     it('keeps Undo when it could not go back, and the chat says why', async () => {
       await open([settings(2, {})])
       vi.mocked(fake.client.undoSettings).mockRejectedValueOnce(new Error('Stop the meeting recording first.'))

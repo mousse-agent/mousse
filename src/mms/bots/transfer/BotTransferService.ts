@@ -15,7 +15,7 @@ import {
   writeSync
 } from 'node:fs'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
-import type { BotCard } from '../../../shared/bots/personal/cards'
+import { withoutSettingsUndo, type BotCard } from '../../../shared/bots/personal/cards'
 import { offerCardFor } from '../../../shared/bots/personal/offers'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import {
@@ -671,6 +671,7 @@ export class BotTransferService {
               // An offered message (`bot_offer`) leaves without the device it was for: it names a device as this
               // computer knows it, and moved, it waits for no Send anywhere.
               if (card.type === 'offer') return offerCardFor(card, undefined)
+              if (card.type === 'settings') return withoutSettingsUndo(card)
               if (card.type !== 'gallery') return card
               return {
                 ...card,
@@ -1277,7 +1278,7 @@ export class BotTransferService {
           const cards = row.cards
             ? row.cards.map((card) => {
                 // Undo would write the settings of the computer the bot comes from.
-                if (card.type === 'settings') return { type: card.type, changes: card.changes, ...(card.undone ? { undone: true as const } : {}) }
+                if (card.type === 'settings') return withoutSettingsUndo(card)
                 if (card.type !== 'gallery') return card
                 return {
                   ...card,

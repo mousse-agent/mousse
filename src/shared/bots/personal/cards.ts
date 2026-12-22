@@ -93,10 +93,26 @@ export interface BotSettingsCard {
   undo?: true
   /** They did. */
   undone?: true
+  /** The settings that Undo left alone, by name: each was changed again after the bot changed it. */
+  left?: string[]
 }
 
-/** As `bots.db` keeps it: with what each setting held before, by its id, for as long as Undo can put it back. */
-export interface BotKeptSettingsCard extends Omit<BotSettingsCard, 'undo'> { before?: Record<string, unknown> }
+/** What Undo goes by, by setting id: what each held before (`from`) and what the bot gave it (`to`). */
+export type BotSettingsUndo = Record<string, { from: unknown; to: unknown }>
+
+/** As `bots.db` keeps it: with what Undo goes by, for as long as it can. It stays on this computer. */
+export interface BotKeptSettingsCard extends Omit<BotSettingsCard, 'undo'> { kept?: BotSettingsUndo }
+
+/** A settings line as another computer or a window may have it: without what Undo goes by. */
+export function withoutSettingsUndo({ type, changes, undone, left }: BotKeptSettingsCard): Omit<BotSettingsCard, 'undo'> {
+  return { type, changes, ...(undone ? { undone } : {}), ...(left ? { left } : {}) }
+}
+
+/** What an undone line says of its Undo. */
+export function settingsUndoneText({ changes, left = [] }: Pick<BotSettingsCard, 'changes' | 'left'>): string {
+  if (!left.length) return 'Undone'
+  return left.length === changes.length ? 'Not undone: changed since' : `Undone, except what changed since: ${left.join(', ')}`
+}
 
 /**
  * A card as the bot made it, or Mousse for it, and `bots.db` keeps it (`bot_messages.cards_json`). An offer
@@ -263,9 +279,9 @@ export function keptCardOf(value: unknown): BotCard | undefined {
   if (given?.type === 'watcher_result') return typeof given.watcherId === 'string' && given.watcherId ? { type: 'watcher_result', watcherId: given.watcherId } : undefined
   if (given?.type === 'offer') return keptOfferOf(given)
   if (given?.type === 'settings') {
-    const { changes, before, undone } = given
+    const { changes, kept, undone, left } = given
     if (!Array.isArray(changes) || !changes.every((change) => record(change) && [change.name, change.from, change.to].every((word) => typeof word === 'string'))) return undefined
-    return { type: 'settings', changes, ...(record(before) ? { before: record(before)! } : {}), ...(undone === true ? { undone } : {}) }
+    return { type: 'settings', changes, ...(record(kept) ? { kept: record(kept) as BotSettingsUndo } : {}), ...(undone === true ? { undone } : {}), ...(Array.isArray(left) && left.every((name) => typeof name === 'string') ? { left } : {}) }
   }
   // The command sandbox's card (`botSandboxCard`): Mousse's only, never the bot's (`show_card` refuses the type).
   if (given?.type === 'sandbox') {
@@ -345,7 +361,7 @@ export function plainCard(card: WordedCard): string {
   if (card.type === 'watcher_result') return ''
   if (card.type === 'watcher') return `Background: ${card.title} · ${oneLine(card.command).slice(0, 300)}`
   if (card.type === 'sandbox') return plainSandboxCard(card)
-  if (card.type === 'settings') return [...card.changes.map((change) => `${change.name}: ${change.from} → ${change.to}`), ...(card.undone ? ['Undone'] : [])].join('\n')
+  if (card.type === 'settings') return [...card.changes.map((change) => `${change.name}: ${change.from} → ${change.to}`), ...(card.undone ? [settingsUndoneText(card)] : [])].join('\n')
   if (card.type === 'offer') return plainOffer(card)
   const head = 'title' in card && card.title ? [card.title] : []
   if (card.type === 'facts') return [...head, ...card.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')

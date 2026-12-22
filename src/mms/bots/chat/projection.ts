@@ -27,7 +27,7 @@ import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
 import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
-import { cardFileName, galleryPictureName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type BotCard, type BotChatCard, type BotSettingsUndo, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { webImageAddress } from '../../../shared/replyImages'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
@@ -202,8 +202,7 @@ function chatCards(cards: readonly BotCard[] | undefined, watcher: (id: string) 
       return result ? [result] : []
     }
     if (card.type === 'settings') {
-      const { before, ...shown } = card
-      return [{ ...shown, ...(before ? { undo: true as const } : {}) }]
+      return [{ ...withoutSettingsUndo(card), ...(card.kept ? { undo: true as const } : {}) }]
     }
     if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => {
       const web = webImageAddress(file.path)
@@ -756,12 +755,12 @@ export class BotChatProjection {
   private readonly nameOf = (of: 'entry' | 'bot', id: string): string | undefined => (of === 'entry' ? this.options.entryName?.(id) : this.options.botName?.(id))
 
   /**
-   * Mousse's line under a turn that changed settings: each one, what it was and what it is now, with Undo. `before`: how to
-   * put them back.
+   * Mousse's line under a turn that changed settings: each one, what it was and what it is now, with Undo. `kept`: what that
+   * goes by.
    */
-  settingsChanged(turn: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, changed: readonly SettingChanged[], before: Record<string, unknown>): void {
+  settingsChanged(turn: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, changed: readonly SettingChanged[], kept: BotSettingsUndo): void {
     const words = (kind: SettingKind, value: unknown) => settingValueText(kind, value, process.platform, this.nameOf)
-    const card: BotCard = { type: 'settings', changes: changed.map(({ setting, from, to }) => ({ name: setting.name, from: words(setting.kind, from), to: words(setting.kind, to) })), before }
+    const card: BotCard = { type: 'settings', changes: changed.map(({ setting, from, to }) => ({ name: setting.name, from: words(setting.kind, from), to: words(setting.kind, to) })), kept }
     this.post({ id: `${SETTINGS_LINE_PREFIX}${randomUUID()}`, botId: turn.botId, author: 'bot', kind: 'notice', text: '', cards: [card], quiet: true, lane: turn.lane, activationId: turn.id })
   }
 

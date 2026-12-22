@@ -12,7 +12,7 @@
  * - Who asks: a chat turn, work, a consult, a subagent, a chat Group, a thread's own agent.
  * - What stops a save: a meeting that records; a theme edited while the models are looked up.
  * - Mousse's line about a change, and what its Undo puts back: each setting, a model with its level and name, a theme's
- *   own accent, a theme gone since.
+ *   own accent, a theme gone since, what was changed again since.
  * - What a bot reads, over a profile with an API key, a server's token and an account's address in it.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -24,8 +24,9 @@ import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { putSettingsBack } from '../../src/mms/run/mcp/appTools/settings'
-import { settingsToolHost } from '../../src/mms/settings/saveSettings'
+import { entryLabel, settingsToolHost } from '../../src/mms/settings/saveSettings'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
+import type { BotSettingsUndo } from '../../src/shared/bots/personal/cards'
 import { BOT_SETTINGS_TOOLS, botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { BOT_SETTINGS, settingChanges, settingValue, settingValueText, type SettingChanged, type SettingKind } from '../../src/shared/bots/personal/mousseSettings'
 import { COMMANDS, defaultBindingFor } from '../../src/shared/commands'
@@ -56,7 +57,7 @@ const TOLD = [
   'integrations.mcp.enabled', 'integrations.skills.enabled', 'integrations.tools.enabled',
   'permissions.defaultMode', 'pill.meeting.sources',
   'runs.goalTurnLimit', 'runs.newThreadWorktree', 'runs.resumeAfterRestart', 'runs.resumeAfterUsageLimit', 'runs.usageLimitPauseCap',
-  'shortcuts.approval.allow', 'shortcuts.approval.deny', 'shortcuts.pill.meetingNotes', 'title.prompt'
+  'shortcuts.approval.allow', 'shortcuts.approval.deny', 'shortcuts.composer.dictate', 'shortcuts.pill.dictate', 'shortcuts.pill.meetingNotes', 'shortcuts.pill.voiceChat', 'title.prompt'
 ]
 
 const model = (id: string, label: string, title: 'held' | 'unavailable' = 'held') => ({ id, label, efforts: ['low', 'high'], title: { state: title } })
@@ -68,7 +69,7 @@ const PROVIDERS = [
 
 const changeable = BOT_SETTINGS.filter((setting) => setting.kind)
 /** The shortcuts only the owner sets: they answer an agent's permission request, or start a recording. */
-const OWNER_KEYS = ['shortcuts.approval.allow', 'shortcuts.approval.deny', 'shortcuts.pill.meetingNotes']
+const OWNER_KEYS = ['shortcuts.approval.allow', 'shortcuts.approval.deny', 'shortcuts.composer.dictate', 'shortcuts.pill.voiceChat', 'shortcuts.pill.dictate', 'shortcuts.pill.meetingNotes']
 const SHORTCUTS = COMMANDS.filter((command) => !command.fixed && !OWNER_KEYS.includes(`shortcuts.${command.id}`))
 
 /** Another value the setting takes than `now`. */
@@ -103,7 +104,8 @@ describe('a bot\'s settings tools', () => {
     const told: MousseSettings[] = []
     let recording = false
     let looking = async () => {}
-    const lines: Array<{ changed: string[]; before: Record<string, unknown> }> = []
+    const lines: Array<{ changed: string[]; undo: BotSettingsUndo }> = []
+    let held: string | undefined
     const words = ({ setting, from, to }: SettingChanged) => `${setting.name}: ${[from, to].map((value) => settingValueText(setting.kind, value, process.platform, (_of, id) => `«${id}»`)).join(' → ')}`
     const host = settingsToolHost({
       settings,
@@ -132,9 +134,10 @@ describe('a bot\'s settings tools', () => {
     const fake = fakeAppToolHost({ settings: () => host, botRole: (id) => (id === 'home' && !options.thread ? role : undefined), permissionModeFor: () => 'ask' })
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host, { bots: () => ({ host: {
       activationOf: () => ({ botId: 'bot-1', activationId: 'act-1', lane: 'chat', role }),
-      settingsChanged: (activationId: string, changed: readonly SettingChanged[], before: Record<string, unknown>) => {
+      settingsHeld: (activationId: string, changes: unknown) => (expect([activationId, typeof changes]).toEqual(['act-1', 'object']), held),
+      settingsChanged: (activationId: string, changed: readonly SettingChanged[], undo: BotSettingsUndo) => {
         expect(activationId).toBe('act-1')
-        lines.push({ changed: changed.map(words), before })
+        lines.push({ changed: changed.map(words), undo })
       }
     } as never }) })
     turns.register(appTurn({ threadId: 'home', runId: run.runId, approvals: 'never', ...(options.thread ? {} : { bot: authority }), ...(role === 'subagent' ? { subagent: true } : {}) }))
@@ -160,7 +163,7 @@ describe('a bot\'s settings tools', () => {
       return text
     }
     const listed = () => registry.listForThread('home', run.runId).map((tool) => tool.name).filter((name) => name.startsWith('settings_')).sort()
-    return { settings, told, call, answers, set, refused, listed, record: (on: boolean) => { recording = on }, whileLooking: (then: () => void) => { looking = async () => then() }, lines, undo: (line = lines.at(-1)!) => putSettingsBack(JSON.parse(JSON.stringify(line.before)), host) }
+    return { settings, told, call, answers, set, refused, listed, record: (on: boolean) => { recording = on }, whileLooking: (then: () => void) => { looking = async () => then() }, hold: (words: string) => { held = words }, lines, undo: (line = lines.at(-1)!) => putSettingsBack(JSON.parse(JSON.stringify(line.undo)), host) }
   }
 
   describe('what a bot may change', () => {
@@ -190,7 +193,7 @@ describe('a bot\'s settings tools', () => {
       }
     })
 
-    it('has every shortcut a person can change but the ones that answer an agent\'s permission request or start a recording', () => {
+    it('has every shortcut a person can change but the ones that answer an agent\'s permission request or turn on the microphone', () => {
       const all = COMMANDS.filter((command) => !command.fixed).map((command) => `shortcuts.${command.id}`)
       expect(all).toEqual(expect.arrayContaining(OWNER_KEYS))
       expect(changeable.filter((setting) => setting.kind!.type === 'shortcut').map((setting) => setting.id)).toEqual(all.filter((id) => !OWNER_KEYS.includes(id)))
@@ -207,7 +210,7 @@ describe('a bot\'s settings tools', () => {
       expect(changed, setting.id).toEqual([{ setting: setting.id, name: setting.name, before, now: value }])
       expect(t.told.at(-1), setting.id).toEqual(t.settings.get())
       expect(t.lines.at(-1)!.changed, setting.id).toEqual([expect.stringMatching(/^.+: .+ → .+$/)])
-      t.undo()
+      expect(t.undo(), setting.id).toEqual([])
       expect(settingValue(setting, t.settings.get(), process.platform), setting.id).toEqual(before)
       expect(t.told.at(-1), setting.id).toEqual(t.settings.get())
     }
@@ -395,17 +398,53 @@ describe('a bot\'s settings tools', () => {
       expect(t.settings.get().provider).toMatchObject({ model: 'retired', name: 'Old One' })
     })
 
+    it('names two accounts of one provider apart, by the names Settings shows', () => {
+      const name = (id: string) => entryLabel({ harness: { listedLlmProviders: () => PROVIDERS } } as never, id)
+      expect([name('claude'), name('claude_2'), name('gone')]).toEqual([...['claude', 'claude_2'].map((id) => PROVIDERS.find((entry) => entry.instanceId === id)!.label), undefined])
+      expect(name('claude')).not.toBe(name('claude_2'))
+      expect(entryLabel({ harness: undefined } as never, 'claude')).toBeUndefined()
+    })
+
+    it('has an Undo that leaves alone what was changed since, names it, and puts back the rest', async () => {
+      const t = await world()
+      const values = () => [t.settings.get().appearance.animationSpeed, t.settings.get().appearance.chatWidth]
+      await t.set({ 'appearance.animationSpeed': 'fast', 'appearance.chatWidth': 'full' })
+      t.settings.set({ appearance: { animationSpeed: 'off' } })
+      expect(t.undo()).toEqual(['Animation speed'])
+      expect(values()).toEqual(['off', 'normal'])
+      // Both changed since: nothing is saved.
+      const saved = t.told.length
+      expect(t.undo()).toEqual(['Animation speed', 'Chat width'])
+      expect([values(), t.told.length]).toEqual([['off', 'normal'], saved])
+    })
+
+    it.each([
+      ['the level of a model', { 'provider.model': { instanceId: 'claude', model: 'haiku' } }, { provider: { effort: 'high' } }, 'Default model'],
+      ['an accent', { 'appearance.accentColor': '#abcdef' }, { appearance: { accentColor: '#123456' } }, 'Accent color'],
+      ['a shortcut', { 'shortcuts.thread.new': 'CommandOrControl+Alt+Shift+F9' }, { shortcuts: { 'thread.new': 'CommandOrControl+Alt+Shift+F8' } }, 'Shortcut: New thread']
+    ] as const)('has an Undo that sees %s was changed since', async (_name, changes, later, name) => {
+      const t = await world()
+      await t.set(changes)
+      t.settings.set(later as never)
+      const kept = t.settings.get()
+      expect(t.undo()).toEqual([name])
+      expect(t.settings.get()).toEqual(kept)
+    })
+
     it('puts the accent back on the theme it was taken from, whatever theme is on by then, and nowhere once that theme is gone', async () => {
       const t = await world()
       const theme = (id: string, accent: string) => ({ id, name: id, base: 'dark' as const, colors: {}, css: '', accent })
       t.settings.set({ appearance: { userThemes: [theme('user-one', '#aa0000'), theme('user-two', '#00aa00')], userTheme: 'user-one', accentColor: '#0000aa' } })
       await t.set({ 'appearance.accentColor': '#abcdef' })
       t.settings.set({ appearance: { userTheme: 'user-two' } })
-      t.undo()
+      expect(t.undo()).toEqual([])
       const accents = () => t.settings.get().appearance.userThemes.map((each) => [each.id, each.accent])
       expect(accents()).toEqual([['user-one', '#aa0000'], ['user-two', '#00aa00']])
+      t.settings.set({ appearance: { userThemes: [theme('user-one', '#cc0000'), theme('user-two', '#00aa00')] } })
+      expect(t.undo()).toEqual(['Accent color'])
+      expect(accents()).toEqual([['user-one', '#cc0000'], ['user-two', '#00aa00']])
       t.settings.set({ appearance: { userThemes: [theme('user-two', '#00aa00')] } })
-      t.undo()
+      expect(t.undo()).toEqual(['Accent color'])
       expect(accents()).toEqual([['user-two', '#00aa00']])
       expect(t.settings.get().appearance.accentColor).toBe('#0000aa')
     })
@@ -417,6 +456,13 @@ describe('a bot\'s settings tools', () => {
       expect(() => t.undo()).toThrow('Stop the meeting recording first')
       expect(t.settings.get().pill?.enabled).toBe(true)
     })
+  })
+
+  it('saves nothing when the change came to wait for the owner while it looked a model up', async () => {
+    const t = await world()
+    t.whileLooking(() => t.hold('Ask first.'))
+    expect(await t.refused({ 'appearance.animationSpeed': 'fast', 'botModel.model': 'sol' })).toBe('Ask first.')
+    expect(t.lines).toEqual([])
   })
 
   it('keeps an edit of the theme made while it looked a model up', async () => {

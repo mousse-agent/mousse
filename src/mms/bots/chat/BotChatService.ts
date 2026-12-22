@@ -17,7 +17,7 @@ import { waitsOnOwner, withAppletNames, type BotChatApplet, type BotChatMessage,
 import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
-import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
+import { plainCards, withoutSettingsUndo, type BotCard, type BotSettingsUndo } from '../../../shared/bots/personal/cards'
 import { cardWebPictures } from '../../../shared/bots/personal/cardHtml'
 import { BOT_THREADS_PERMISSION, botExtensionIdValid, botGrantTool, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
 
@@ -1552,9 +1552,9 @@ export class BotChatService {
   }
 
   /** Puts settings back as a bot found them (`putSettingsBack`), set once the profile has opened its settings. */
-  private putSettingsBack?: (before: Record<string, unknown>) => void
+  private putSettingsBack?: (undo: BotSettingsUndo) => string[]
 
-  setSettingsUndo(putBack: (before: Record<string, unknown>) => void): void {
+  setSettingsUndo(putBack: (undo: BotSettingsUndo) => string[]): void {
     this.putSettingsBack = putBack
   }
 
@@ -1564,11 +1564,10 @@ export class BotChatService {
     const row = this.store.message(messageId)
     const card = row?.botId === botId ? row.cards?.find((each) => each.type === 'settings') : undefined
     if (!card) throw new BotEngineError('message_not_found', 'This bot has no such message.')
-    const { before, ...shown } = card
-    if (before) {
+    if (card.kept) {
       if (!this.putSettingsBack) throw new BotEngineError('settings_unavailable', 'Settings are not available here.')
-      this.putSettingsBack(before)
-      this.store.setMessageCards(messageId, [{ ...shown, undone: true }])
+      const left = this.putSettingsBack(card.kept)
+      this.store.setMessageCards(messageId, [{ ...withoutSettingsUndo(card), undone: true, ...(left.length ? { left } : {}) }])
     }
     return { message: this.engine.chat.republish(messageId)! }
   }

@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { botSetting, type SettingChanged } from '../../src/shared/bots/personal/mousseSettings'
+import type { BotSettingsUndo } from '../../src/shared/bots/personal/cards'
+import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
+import { validateRemoteBotParams } from '../../src/mms/bridge/remote/RemoteBots'
+import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 /**
@@ -8,8 +13,9 @@ import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } 
  *
  * Inputs:
  * - The turn that changed them: a chat turn, before its reply; work.
+ * - Who presses Undo: a window, the command line, another device with its router's mark and without.
  * - One setting, several; a value with a name of its own (a model's account, a bot).
- * - Undo: once, twice, one Settings refuses, another bot's line, a message with no such line, with no settings to write.
+ * - Undo: once, twice, one or all changed since, one Settings refuses, another bot's line, a message with no such line, with no settings to write.
  */
 
 let f: BotFixture
@@ -20,7 +26,9 @@ const SPEED = changed('appearance.animationSpeed', 'normal', 'fast')
 
 async function setup() {
   f = botFixture()
-  f.host.providerLabel = (id: string) => ({ claude: 'Claude Code', claude_2: 'Studio' })[id]
+  // Two accounts of one provider: only the name Settings shows tells them apart.
+  f.host.providerLabel = () => 'Claude'
+  f.host.entryLabel = (id: string) => ({ claude: 'Claude Code', claude_2: 'Studio' })[id]
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello', name: 'Alpha' })
   const says = async () => {
@@ -28,11 +36,13 @@ async function setup() {
     await flush()
     return start(f, f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey.startsWith('chat:'))!.id)
   }
-  const put: Array<Record<string, unknown>> = []
-  f.bots.service.setSettingsUndo((before) => void put.push(before))
-  const change = (activationId: string, all: SettingChanged[] = [SPEED]) => f.bots.tools.settingsChanged!(activationId, all, Object.fromEntries(all.map(({ setting, from }) => [setting.id, from])))
+  const put: BotSettingsUndo[] = []
+  /** The settings Undo finds changed since. */
+  const since: string[] = []
+  f.bots.service.setSettingsUndo((undo) => (put.push(undo), since))
+  const change = (activationId: string, all: SettingChanged[] = [SPEED]) => f.bots.tools.settingsChanged!(activationId, all, Object.fromEntries(all.map(({ setting, from, to }) => [setting.id, { from, to }])))
   const line = () => chatOf(f, botId).filter((message) => message.id.startsWith('bm_settings_')).at(-1)!
-  return { botId, says, put, change, line }
+  return { botId, says, put, since, change, line }
 }
 
 describe('Mousse\'s line about settings a bot changed', () => {
@@ -47,7 +57,7 @@ describe('Mousse\'s line about settings a bot changed', () => {
       cards: [{ type: 'settings', undo: true, changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }, { name: 'Render math', from: 'on', to: 'off' }] }]
     })
     // How Undo puts them back stays here.
-    expect(line!.cards![0]).not.toHaveProperty('before')
+    expect(line!.cards![0]).not.toHaveProperty('kept')
     expect(reply).toMatchObject({ kind: 'text', text: 'It is faster now.' })
     expect(f.journal.filter((row) => row.sourceKey === `bm:${line!.id}`)).toEqual([expect.objectContaining({ kind: 'notice', lane: 'chat', who: 'mousse', text: 'Animation speed: normal → fast\nRender math: on → off' })])
   })
@@ -56,10 +66,12 @@ describe('Mousse\'s line about settings a bot changed', () => {
     const t = await setup()
     t.change((await t.says()).payload.activationId, [
       changed('provider.model', { instanceId: 'claude', model: 'haiku' }, { instanceId: 'claude_2', model: 'opus', effort: 'high' }),
+      changed('title.model', 'automatic', { instanceId: 'gone', model: 'haiku' }),
       changed('pill.botId', null, t.botId), changed('shortcuts.palette.open', 'CommandOrControl+K', null)
     ])
     expect((t.line().cards![0] as { changes: unknown[] }).changes).toEqual([
       { name: 'Default model', from: expect.stringMatching(/haiku.*, Claude Code$/i), to: expect.stringMatching(/opus.*, high, Studio$/i) },
+      { name: 'Thread titles', from: 'automatic', to: expect.stringMatching(/haiku.*, Claude$/i) },
       { name: 'Bot for the pill', from: 'the built-in bot', to: 'Alpha' },
       { name: expect.stringMatching(/^Shortcut: /), from: expect.stringMatching(/K$/), to: 'none' }
     ])
@@ -87,8 +99,19 @@ describe('Undo', () => {
     expect(undo(t.botId, id).cards).toEqual([{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }], undone: true }])
     expect(seen).toContainEqual(expect.objectContaining({ message: expect.objectContaining({ id, cards: [expect.objectContaining({ undone: true })] }) }))
     undo(t.botId, id)
-    expect(t.put).toEqual([{ 'appearance.animationSpeed': 'normal' }])
+    expect(t.put).toEqual([{ 'appearance.animationSpeed': { from: 'normal', to: 'fast' } }])
     expect(t.line()).toMatchObject({ text: 'Animation speed: normal → fast\nUndone' })
+  })
+
+  it.each([
+    [['Render math'], 'Undone, except what changed since: Render math'],
+    [['Animation speed', 'Render math'], 'Not undone: changed since']
+  ])('says what it left alone: %j', async (left, words) => {
+    const t = await setup()
+    t.change((await t.says()).payload.activationId, [SPEED, changed('appearance.renderMath', true, false)])
+    t.since.push(...left)
+    expect(undo(t.botId, t.line().id).cards).toEqual([expect.objectContaining({ undone: true, left })])
+    expect(t.line().text.split('\n').at(-1)).toBe(words)
   })
 
   it('stays when Settings refuses it, so it can be pressed again', async () => {
@@ -97,6 +120,20 @@ describe('Undo', () => {
     f.bots.service.setSettingsUndo(() => { throw new Error('Stop the meeting recording first.') })
     expect(() => undo(t.botId, t.line().id)).toThrow('Stop the meeting recording first.')
     expect(t.line().cards).toEqual([expect.objectContaining({ undo: true })])
+  })
+
+  it('is a person\'s at a Mousse window: no command line, and no other device\'s call without its router\'s mark', async () => {
+    const t = await setup()
+    t.change((await t.says()).payload.activationId)
+    const params = { botId: t.botId, messageId: t.line().id }
+    const domains = new DomainHandlerRegistry()
+    registerPersonalBotMethods(domains, () => f.bots.service)
+    const from = (clientType: string) => ({ connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>(), clientType } }) as unknown as HandlerContext
+    await expect(domains.dispatch(from('cli'), 'bots.settings.undo', params)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(() => validateRemoteBotParams('bots.settings.undo', { ...params, window: 'agent' })).toThrow('Only a person at a Mousse window undoes this.')
+    expect(validateRemoteBotParams('bots.settings.undo', { ...params, window: 'person' })).toMatchObject(params)
+    expect(t.put).toEqual([])
+    expect(await domains.dispatch(from('gui'), 'bots.settings.undo', params)).toMatchObject({ message: { cards: [{ undone: true }] } })
   })
 
   it('is of that bot\'s own line alone', async () => {

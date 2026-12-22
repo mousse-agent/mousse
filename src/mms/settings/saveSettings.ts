@@ -18,6 +18,11 @@ export function saveSettings(mms: Saves, partial: MousseSettingsUpdate): MousseS
   return mms.settings.set(partial)
 }
 
+/** What the settings tools call an account or API (`SettingModelOption.entry`): the name Settings shows. */
+export function entryLabel(mms: Pick<MmsProfileServices, 'harness'>, instanceId: string): string | undefined {
+  return mms.harness?.listedLlmProviders({ kind: 'device' }).find((entry) => entry.instanceId === instanceId)?.label
+}
+
 /** The profile's settings as a bot's `settings_read` and `settings_set` reach them. `saved` tells every window. */
 export function settingsToolHost(mms: Saves & Pick<MmsProfileServices, 'botModels' | 'personalBots'>, saved: (settings: MousseSettings) => void): SettingsToolHost {
   return {
