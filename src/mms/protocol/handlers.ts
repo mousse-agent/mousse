@@ -173,7 +173,8 @@ import { discardPendingChangesAsync, gitAsync as workspaceGitAsync } from '../ac
 import { IndexLockedError, leftAsItIsText } from '../actions/provenDiscard'
 import { getMousseHomeDir } from '../data/paths'
 import { usageHistoryReader } from '../usageHistory/usageHistoryReader'
-import { nameUsageProjects } from '../usageHistory/usageProjects'
+import { nameUsageProjects, projectRepositoryKeys } from '../usageHistory/usageProjects'
+import { antigravityThreadsForSessions } from '../harness/acp/presets/antigravity/AntigravityProviderService'
 import { USAGE_AGENT_LABELS, USAGE_HISTORY_RANGES, type UsageAgentId } from '../../shared/usageHistory'
 import { abortKeptNotice, keepCopy, keepExistingCommit, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
 import { takeSnapshotAsync } from '../actions/snapshots'
@@ -5343,7 +5344,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const agent = typeof p.agent === 'string' && Object.hasOwn(USAGE_AGENT_LABELS, p.agent) ? p.agent as UsageAgentId : undefined
       const history = await usageHistoryReader(ctx.mms.getHomeDir()).history({ range, ...(timeZone ? { timeZone } : {}), ...(agent ? { agent } : {}) })
       // Folders, projects and sessions stay on this computer: another one gets the totals only.
-      if (!connectionIsLocal(ctx.connection)) return { ...history, sources: history.sources.map((source) => ({ ...source, path: '' })), projects: [], topSessions: [] }
+      const visibleHistory = { ...history }
+      delete visibleHistory.localProjectSessions
+      if (!connectionIsLocal(ctx.connection)) return { ...visibleHistory, sources: history.sources.map((source) => ({ ...source, path: '' })), projects: [], topSessions: [] }
       const threadsFor = (ids: string[]) => {
         let map: Map<string, string>
         try {
@@ -5351,12 +5354,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         } catch {
           map = new Map()
         }
-        for (const [sessionId, threadId] of ctx.mms.antigravity?.threadsForSessions(ids) ?? []) {
+        for (const [sessionId, threadId] of antigravityThreadsForSessions(ctx.mms.getProfileHomeDir(), ids)) {
           if (!map.has(sessionId)) map.set(sessionId, threadId)
         }
         return map
       }
-      return nameUsageProjects(history, ctx.mms.projects.listProjects(), threadsFor, (id) => ctx.mms.threads.getThread(id)?.name)
+      const projects = ctx.mms.projects.listProjects()
+      return nameUsageProjects(history, projects, await projectRepositoryKeys(projects), threadsFor, (id) => ctx.mms.threads.getThread(id))
     }
     case 'providers.getUsageFor': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')
