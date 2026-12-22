@@ -105,7 +105,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
   const openTabMenu = (key: string, anchor: HTMLElement, x: number, y: number) => {
     menuTabKey.current = key
     menuAnchor.current = anchor
-    setMenuPosition({ top: Math.max(8, Math.min(y, window.innerHeight - 176)), left: Math.max(8, Math.min(x, window.innerWidth - 168)) })
+    setMenuPosition({ top: Math.max(8, Math.min(y, window.innerHeight - 176)), left: Math.max(8, Math.min(x, window.innerWidth - 200)) })
     setOpenMenu('tab')
   }
 
@@ -261,7 +261,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
       </div>}
       {openMenu && createPortal(
         <div ref={menuRef} className="surface-menu-popover" role="menu" aria-label={openMenu === 'add' ? 'Add panel' : 'Panel tab actions'}
-          style={{ position: 'fixed', ...menuPosition, ...(openMenu === 'tab' ? { minWidth: 160 } : {}) }} onKeyDown={onMenuKeyDown}>
+          style={{ position: 'fixed', ...menuPosition, ...(openMenu === 'tab' ? { minWidth: 180 } : {}) }} onKeyDown={onMenuKeyDown}>
           {openMenu === 'add' ? menu?.(() => setOpenMenu(null)) : <>
             <button type="button" role="menuitem" className="surface-menu-row" onClick={() => onMenuTab(closeFocused)}>
               <span className="surface-menu-row-label"><X size={16} strokeWidth={1.8} />Close tab</span>
