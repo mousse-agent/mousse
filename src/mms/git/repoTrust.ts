@@ -41,11 +41,6 @@ function trustPathFor(canonicalCommonDir: string): string {
   return join(getMousseHomeDir(), 'git-trust', `${digest}.json`)
 }
 
-/** The record for `commonDir`, or null when there is none (or it cannot be read). */
-export function readRepoTrust(commonDir: string): RepoTrustRecord | null {
-  return readRepoTrustAt(repoTrustPath(commonDir))
-}
-
 /** The record kept at `path` ({@link repoTrustPath}), or null when there is none (or it cannot be read). */
 export function readRepoTrustAt(path: string): RepoTrustRecord | null {
   if (!existsSync(path)) return null

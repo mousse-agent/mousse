@@ -207,13 +207,6 @@ export function managedLauncherFor(execPath: string, version: string, userHome: 
   return detected.ok ? detected.install.launcher : undefined
 }
 
-/** The version the launcher starts now. */
-export function launcherVersion(install: LinuxInstall): string | undefined {
-  const text = readSmall(install.launcher)
-  const target = text ? launcherTarget(text) : undefined
-  return target ? basename(target.directory) : undefined
-}
-
 // ---------------------------------------------------------------------------- journal
 
 export type SwitchKind = 'update' | 'rollback'

@@ -3,7 +3,7 @@ import { WEEKDAY_NAMES } from '../../../shared/scheduleLabel'
 import type { JobSchedule } from '../../../shared/types'
 
 // Moved to `src/shared/scheduleLabel.ts` so bots word schedules the same way; re-exported here.
-export { clockText, describeSchedule, describeScheduleLong, humanCron, parseSimpleCron, relativeWhen, type SimpleCron } from '../../../shared/scheduleLabel'
+export { describeScheduleLong, parseSimpleCron } from '../../../shared/scheduleLabel'
 
 export const WEEKDAY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [1, 2, 3, 4, 5, 6, 0].map((day) => ({ value: String(day), label: WEEKDAY_NAMES[day] }))
 

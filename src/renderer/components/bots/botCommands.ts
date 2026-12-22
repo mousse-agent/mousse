@@ -9,9 +9,9 @@ import { secformSuggestion } from '../../../shared/composerCommands'
  * typed (`botCommandSuggestions`). The store runs them (`botsStore.runCommand`).
  */
 
-/** A base slot as the owner names it: Talk, the work rows (Work is all three), and Images. */
-export type BotBaseSlot = 'talk' | 'work' | 'light' | 'medium' | 'hard' | 'images'
-export const BOT_BASE_SLOTS: readonly BotBaseSlot[] = ['talk', 'work', 'light', 'medium', 'hard', 'images']
+/** A base slot as the owner names it: Talk, Work and Images. */
+export type BotBaseSlot = 'talk' | 'work' | 'images'
+export const BOT_BASE_SLOTS: readonly BotBaseSlot[] = ['talk', 'work', 'images']
 
 export type BotCommand =
   | { kind: 'clear' | 'stop' | 'status' | 'pause' | 'resume' | 'memory' | 'reset' | 'model-list' }
@@ -20,6 +20,7 @@ export type BotCommand =
   | { kind: 'forget'; history: boolean }
   /** `slot`: lower case; a base slot or a custom one. `description`: everything after the model, for a custom slot. */
   | { kind: 'model-set'; slot: string; model: string; description?: string }
+  /** A custom slot is removed; `work` goes back to Talk's model. */
   | { kind: 'model-off'; slot: string }
   /** A command written the wrong way: `text` is the one line that says how. */
   | { kind: 'invalid'; text: string }
@@ -97,7 +98,7 @@ function parseModel(rest: string): BotCommand {
   const description = afterSlot.slice(model.length).trim().replace(/\s+/g, ' ')
   if (model.toLowerCase() === 'off') {
     if (description) return { kind: 'invalid', text: MODEL_USAGE }
-    return baseSlotOf(slot) ? { kind: 'invalid', text: `${slot} is a base slot; it can't be removed.` } : { kind: 'model-off', slot }
+    return slot !== 'work' && baseSlotOf(slot) ? { kind: 'invalid', text: `${slot} is a base slot; it can't be removed.` } : { kind: 'model-off', slot }
   }
   if (description && baseSlotOf(slot)) return { kind: 'invalid', text: 'Only a custom slot takes a description.' }
   if (description.length > MAX_BOT_CUSTOM_SLOT_DESCRIPTION) return { kind: 'invalid', text: `Keep the description under ${MAX_BOT_CUSTOM_SLOT_DESCRIPTION} characters.` }
@@ -154,7 +155,7 @@ export const MAX_MODEL_SUGGESTIONS = 40
 
 /**
  * The composer's rows while a command is typed at the start of the box: the commands that start with what is typed;
- * after `/model `, the slots; after a slot, its models (and `off` for a custom slot). Empty for anything else.
+ * after `/model `, the slots; after a slot, its models (and `off` for a custom slot and Work). Empty for anything else.
  */
 export function botCommandSuggestions(input: string, context: BotCommandContext = {}): BotCommandSuggestion[] {
   if (!input.startsWith('/') || input.includes('\n')) return []
@@ -185,9 +186,7 @@ function slotSuggestions(typed: string, context: BotCommandContext): BotCommandS
 
 function baseSlotAbout(name: BotBaseSlot): string {
   if (name === 'talk') return 'Chat replies'
-  if (name === 'work') return 'All work'
-  if (name === 'images') return 'Pictures'
-  return `${name[0]!.toUpperCase()}${name.slice(1)} work`
+  return name === 'work' ? 'Its work' : 'Pictures'
 }
 
 function modelSuggestions(slotWord: string, typed: string, context: BotCommandContext): BotCommandSuggestion[] {
@@ -197,7 +196,7 @@ function modelSuggestions(slotWord: string, typed: string, context: BotCommandCo
   const custom = !base
   const existing = custom && (context.custom ?? []).some((entry) => entry.name === slot)
   const rows: BotCommandSuggestion[] = []
-  if (existing && 'off'.startsWith(typed)) rows.push({ key: 'off', label: 'off', description: 'Remove this slot', fill: `/model ${slot} off`, complete: true })
+  if ((existing || base === 'work') && 'off'.startsWith(typed)) rows.push({ key: 'off', label: 'off', description: existing ? 'Remove this slot' : 'Same as talk', fill: `/model ${slot} off`, complete: true })
   for (const provider of (base === 'images' ? context.imageProviders : context.providers) ?? []) {
     if (!provider.instanceId) continue
     for (const model of provider.models) {

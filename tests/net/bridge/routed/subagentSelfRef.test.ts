@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
 import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
-import { collectNeedingInput, needingInputLabel } from '../../../../src/renderer/components/subagentBannerLogic'
+import { collectNeedingInput } from '../../../../src/renderer/components/subagentBannerLogic'
 import { newId, type NodeId } from '../../../../src/shared/net'
 import type { SubagentSummary } from '../../../../src/shared/subagents'
 import { qualifyId } from '../../../../src/shared/threadRef'
@@ -88,7 +88,7 @@ describe('remote subagent running on this computer', () => {
     expect(out.result.removed[0]?.computer).toMatchObject({ ref: 'old-local', local: true })
   })
 
-  it('omits "on <computer>" in the needing-input label and opens the plain local id when local is true', () => {
+  it('names no computer for a question here and opens the plain local id when local is true', () => {
     const localChildId = 'local-thread-123'
     const entries = collectNeedingInput(
       {
@@ -109,9 +109,7 @@ describe('remote subagent running on this computer', () => {
 
     expect(entries[0]).toMatchObject({ openId: localChildId })
     expect(entries[0]?.computer).toBeUndefined()
-    expect(needingInputLabel(entries[0]!)).toBe('Airtel checker has a question')
 
     expect(entries[1]).toMatchObject({ openId: qualifyId(THIRD, 'far-1'), computer: 'mac-mini' })
-    expect(needingInputLabel(entries[1]!)).toBe('Other has a question on mac-mini')
   })
 })

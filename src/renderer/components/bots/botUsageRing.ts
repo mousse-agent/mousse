@@ -10,7 +10,7 @@ import { activeAccountsLabel } from '../UsageAccountsView'
  * are used; no ring never stands for 100%. A bot of another computer is told by its computer (`remoteUsageReading`).
  */
 
-export { CLAUDE_USAGE_ID, limitApplies, nextReading, usageLimits, type BotUsageLimit } from '../../../shared/bots/personal/talkUsage'
+export { CLAUDE_USAGE_ID, nextReading } from '../../../shared/bots/personal/talkUsage'
 
 /** When a limit resets, in words: the time today ("3:40 PM"), else the day ("Mon"). */
 export function resetWords(resetsAt: string, now: number): string | undefined {

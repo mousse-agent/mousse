@@ -1,4 +1,3 @@
-import { timingSafeEqual } from 'crypto'
 import type { IncomingHttpHeaders, IncomingMessage } from 'http'
 
 /**
@@ -93,19 +92,6 @@ export function readBodyBytes(
       })
     }
   })
-}
-
-export function isJsonContentType(value: string | undefined): boolean {
-  if (!value) return false
-  return value.split(';')[0].trim().toLowerCase() === 'application/json'
-}
-
-/** Constant-time equality for two secrets of any length (a length mismatch is not secret here). */
-export function secretsMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided)
-  const b = Buffer.from(expected)
-  if (a.length !== b.length) return false
-  return timingSafeEqual(a, b)
 }
 
 /** A request a web page sent: browsers add `Origin`, and `Sec-Fetch-Site` unless the request came from outside a page. */

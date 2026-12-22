@@ -94,16 +94,6 @@ const PULL_REQUEST_FIELDS = 'number,title,url,state,isDraft,statusCheckRollup,is
 const PULL_REQUEST_CANDIDATES = 10
 
 /**
- * Parses `gh pr list --json …` output, newest first: the newest pull request from this
- * repository (a fork's branch can share the name), 'empty' for none, or null when unreadable.
- */
-export function parsePullRequestList(stdout: string): GitPullRequestInfo | 'empty' | null {
-  const all = parseOwnPullRequests(stdout)
-  if (!all) return null
-  return all[0] ?? 'empty'
-}
-
-/**
  * Every pull request of this repository in `gh pr list --json …` output (a fork's branch can share the name), in
  * gh's order (newest first); null when unreadable.
  */

@@ -204,14 +204,6 @@ export interface ExtensionPanelOpenResult {
   pending: boolean
 }
 
-export interface ExtensionPanelEventInput {
-  panelId: string
-  sessionKey: string
-  event: string
-  payload?: unknown
-  snapshot?: unknown
-}
-
 /** Bytes of a value as JSON, or Infinity when it is not plain JSON. */
 export function jsonBytes(value: unknown): number {
   if (value === undefined) return 0

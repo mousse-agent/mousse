@@ -143,12 +143,6 @@ export function currentGraphicalSession(now: number = Date.now()): Promise<Graph
   return reading
 }
 
-/** Test seam: forget the shared reading. */
-export function resetGraphicalSession(): void {
-  shared = undefined
-  unavailable = false
-}
-
 /**
  * The daemon's own environment brought to the current session, then the session: everything Mousse
  * starts afterwards from `process.env` (terminals, servers, new agent homes) gets the display.

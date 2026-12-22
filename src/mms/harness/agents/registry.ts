@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { RESERVED_AGENT_IDS, reservedAgentMessage, type RegistryAgentView, type RegistryChecksum } from '../../../shared/harness/types'
 
-export { RESERVED_AGENT_IDS, reservedAgentMessage }
+export { RESERVED_AGENT_IDS }
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import { HOME_VARIABLES, isInheritedCredential } from '../env'
 import { ICON_MAX_BYTES, RegistryIconCache, registryIconSource, registryIconUrl, sanitizeRegistrySvg, type IconOutcome, type IconView } from './registryIcons'

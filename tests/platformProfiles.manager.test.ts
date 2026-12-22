@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ProfileRevisionConflictError } from '../src/shared/profiles/errors'
-import { FIXTURE_PROFILE_A_ID } from '../src/shared/profiles'
-import { createInstallationPaths, ProfileManager } from '../src/mms/profiles'
+import { FIXTURE_PROFILE_A_ID } from '../src/shared/profiles/fixtures'
+import { createInstallationPaths } from '../src/mms/profiles/paths'
+import { ProfileManager } from '../src/mms/profiles/ProfileManager'
 
 const tempDirs: string[] = []
 

@@ -45,10 +45,6 @@ export function getManagedMcpArchivePath(profileRoot: string): string {
   return join(getManagedIntegrationsRoot(profileRoot), 'state', 'mcp-archive.json')
 }
 
-export function getManagedMcpStateDir(profileRoot: string): string {
-  return join(getManagedIntegrationsRoot(profileRoot), 'state')
-}
-
 export function getManagedMcpOAuthDir(profileRoot: string): string {
   return join(profileRoot, 'secrets', 'mcp-oauth')
 }
@@ -111,15 +107,6 @@ export interface NativeMcpConfigDescriptor {
   profileId?: string
   projectId?: string
   managed: boolean
-}
-
-export function getNativeSkillRoots(
-  context: IntegrationRuntimeContext,
-  projectPath?: string
-): NativeSkillRootDescriptor[] {
-  const project = projectPath ?? context.projectPath
-  return getNativeSkillRootCandidates(context, project, project ? getProjectIdentity(project) : undefined)
-    .map(({ owner, label, ...root }) => ({ ...root, path: assertOwnedPath(owner, root.path, label) }))
 }
 
 export function getNativeSkillRootCandidates(

@@ -29,11 +29,6 @@ export function missingPlaceholder(kind: 'base64' | 'text', hash: string): strin
 
 const MISSING_PATTERN = /^\[attachment unavailable: blob (base64|text):([a-f0-9]{64})\]$/
 
-/** True for the placeholder of a missing blob (what an image's data holds when its bytes are gone). */
-export function isMissingPlaceholder(value: unknown): boolean {
-  return typeof value === 'string' && MISSING_PATTERN.test(value)
-}
-
 export type BlobKey = string | number
 export interface BlobPath { v: 1; path: BlobKey[]; sha256: string; bytes: number; kind: 'base64' | 'text' }
 export interface BlobData { sha256: string; kind: 'base64' | 'text'; data: string }

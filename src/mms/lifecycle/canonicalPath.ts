@@ -1,5 +1,5 @@
 import { realpath as realpathCallback, realpathSync } from 'node:fs'
-import { access, lstat, readdir, readFile } from 'node:fs/promises'
+import { access, lstat, readFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -83,23 +83,4 @@ export async function gitCommonDirAsync(checkout: string): Promise<string | unde
     if (!await access(common).then(() => true, () => false)) return undefined
     return await canonicalPathAsync(common)
   } catch { return undefined }
-}
-
-/**
- * The real paths of the worktrees a repository registers (`<common>/worktrees/<name>/gitdir`), there or not. A worktree whose
- * own `.git` link is stale (the repository moved and it was not repaired) is still registered here, and the next
- * `git worktree repair` in this repository links it back, so it belongs to this repository. Reads without blocking.
- */
-export async function registeredWorktreesAsync(commonDir: string): Promise<string[]> {
-  const root = join(commonDir, 'worktrees')
-  let names: string[]
-  try { names = await readdir(root) } catch { return [] }
-  const paths: string[] = []
-  for (const name of names.slice(0, 4096)) {
-    try {
-      const gitFile = (await readFile(join(root, name, 'gitdir'), 'utf8')).trim()
-      if (gitFile) paths.push(await canonicalPathAsync(dirname(resolve(root, name, gitFile))))
-    } catch { /* Not a worktree registration. */ }
-  }
-  return paths
 }

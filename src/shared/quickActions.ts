@@ -21,8 +21,6 @@ export interface ProjectQuickActionsSnapshot {
   actions: ProjectQuickAction[]
 }
 
-export const QUICK_ACTION_KINDS: readonly QuickActionKind[] = ['send-current', 'send-new-chat', 'bash']
-
 export function isValidQuickActionKind(value: unknown): value is QuickActionKind {
   return value === 'send-current' || value === 'send-new-chat' || value === 'bash'
 }

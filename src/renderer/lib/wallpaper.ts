@@ -4,7 +4,6 @@ import {
   bucketForDisplay,
   copyLongEdge,
   WALLPAPER_UPLOAD_MAX_BYTES,
-  type StoredWallpaperInfo,
   type WallpaperBucket,
   type WallpaperPieceResult
 } from '../../shared/themes/wallpaperImage'
@@ -401,8 +400,6 @@ export async function wallpaperForExport(profileId: string, id: string): Promise
   }).catch(() => null))
   return blob ? base64(new Uint8Array(await blob.arrayBuffer())) : null
 }
-
-export type { StoredWallpaperInfo }
 
 /** The layer as it is now, outside React (tests). */
 export function wallpaperLayerNow(): WallpaperLayer | null {

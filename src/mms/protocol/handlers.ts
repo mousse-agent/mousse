@@ -356,8 +356,8 @@ async function threadAnswerBot(ctx: HandlerContext, answer: NonNullable<ReturnTy
     if (!bot) throw new DomainRpcError('bot_not_found', 'No bot with that id on this computer.')
     return bot
   }
-  const { pick, depth } = turnModelOf(definition().main, { lane: 'chat', trigger: { kind: 'manual', input: '' } })
-  const resolved = await ctx.mms.botModels.resolve({ botId: answer.botId, pick, depth, policy: REPRESENTATIVE_BOT_POLICY })
+  const { pick } = turnModelOf(definition().main, { lane: 'chat', trigger: { kind: 'manual', input: '' } })
+  const resolved = await ctx.mms.botModels.resolve({ botId: answer.botId, pick, policy: REPRESENTATIVE_BOT_POLICY })
   const bot = definition()
   if ('problem' in resolved && pick) {
     const message = resolved.problem === 'pick_unavailable' && resolved.missed

@@ -40,7 +40,7 @@ export function showFirst<T>(items: readonly T[], shown: number): { items: reado
 // Comment text
 // ---------------------------------------------------------------------------------------------
 
-export { safeWebUrl, stripHtmlComments }
+export { safeWebUrl }
 
 /**
  * An image address the panel draws inline: GitHub's own attachment and image hosts over https only. An outside image
@@ -430,11 +430,6 @@ export function viewedPullRequestPanelState(
     return { kind: 'error', message: entry.error, number }
   }
   return { kind: 'loading' }
-}
-
-/** First seven characters of a commit id. */
-export function shortSha(sha: string): string {
-  return sha.slice(0, 7)
 }
 
 export type PullRequestBadge = { label: 'Open' | 'Draft' | 'Merged' | 'Closed'; tone: PullRequestPanelTone }
