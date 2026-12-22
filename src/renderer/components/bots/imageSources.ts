@@ -1,5 +1,6 @@
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
+import { showChatOnly } from '../../../shared/chatOnly'
 import { isImageFile, localImagePath, markdownImages } from '../../../shared/replyImages'
 
 export { isImageFile, SHOWN_IMAGE_TYPES } from '../../../shared/replyImages'
@@ -77,7 +78,7 @@ export function botChatImages(
     }
   }
   const fromText = (message: BotChatMessage) => {
-    for (const { src, alt } of markdownImages(message.text)) {
+    for (const { src, alt } of markdownImages(message.author === 'bot' ? showChatOnly(message.text) : message.text)) {
       const source = botImageSource(src)
       if (source.kind === 'data') images.push({ id: source.url, url: source.url, filename: alt })
       else if (source.kind === 'web') {

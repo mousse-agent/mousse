@@ -8,6 +8,7 @@ import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import { presenceWaitsForInternet, type BotPresence } from '../../../shared/bots/personal/presence'
+import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
 
 /**
@@ -178,7 +179,7 @@ export function awayGroup(rows: BotChatRow[], away: BotAwaySpan | undefined): { 
 
 /** An update's line in "While you were away": its opening line, which a report writes to stand on its own. */
 export function awayLine(message: Pick<BotChatMessage, 'text' | 'plainFrom' | 'attachments'>): string {
-  const words = (message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/```[\s\S]*?(```|$)/g, '\n')
+  const words = showChatOnly(message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/```[\s\S]*?(```|$)/g, '\n')
   const first = words.split('\n').map((line) => replyPreviewText(line, 140)).find(Boolean)
   return first ?? (message.attachments?.length ? (message.attachments.length === 1 ? 'Sent a file' : `Sent ${message.attachments.length} files`) : 'An update')
 }

@@ -40,6 +40,14 @@ describe("a bot's pictures from the web", () => {
     expect(asked).toEqual([])
   })
 
+  it('hands over one shown in a chat-only block, which the chat draws as the reply\'s own text', async () => {
+    const { f, asked } = await setUp()
+    const { botId } = await createBot(f, { reply: `It's in chat.\n\n\`\`\`chat-only\n![x](${TOWER})\n\`\`\`` })
+    const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
+    expect(await failure(f.bots.service.webPicture(botId, message.id, TOWER, 0, 1024))).toBe('ok')
+    expect(asked).toEqual([TOWER])
+  })
+
   it("refuses a picture in the owner's words, a message of another bot, and another bot's message here", async () => {
     const { f, asked } = await setUp()
     const { botId } = await createBot(f, { reply: `![x](${TOWER})` })

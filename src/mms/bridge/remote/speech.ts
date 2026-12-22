@@ -159,7 +159,7 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
       exactKeys(p, ['text'], ['speed'])
       if (
         typeof p.text !== 'string' ||
-        !p.text.trim() ||
+        !p.text ||
         Buffer.byteLength(p.text, 'utf8') > PHONE_SPEECH_MAX_TEXT_BYTES
       )
         bad()

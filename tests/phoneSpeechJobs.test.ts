@@ -5,6 +5,7 @@ import type { ReadAloudSelection } from '../src/shared/readAloud'
 import type { LlmProviderOption } from '../src/shared/settings'
 import { PHONE_SPEECH_AUDIO_PART_BYTES, type PhoneSpeechAudioPart, type SpeechJobInput } from '../src/shared/speechRelay'
 import { base64ToBytes, bytesToBase64, encodeWav } from '../src/renderer/speechRelay/audioEncoding'
+import { markdownToSpeechText } from '../src/renderer/readAloud/speechText'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../src/renderer/speechRelay/phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from '../src/renderer/speechRelay/startPhoneSpeechHost'
 import { SpeechRelay } from '../src/mms/speech/SpeechRelay'
@@ -116,6 +117,25 @@ describe('phone speech jobs', () => {
     const wav = base64ToBytes(parts[3].data)
     expect(new TextDecoder().decode(wav.subarray(0, 4))).toBe('RIFF')
     expect(wav.length).toBe(44 + 4)
+  })
+
+  it('answers a piece with no words to say (a chat-only block, what one leaves, a rule, an emoji) with no clips, and speaks only what is around one', async () => {
+    const synthesizeLocal = vi.fn<PhoneSpeechDeps['synthesizeLocal']>(async (_modelId, _text, options) => { await options.onClip(new Float32Array(4), 24_000) })
+    const fake = fakeDeps({ synthesizeLocal, states: { 'kokoro-82m': { status: 'downloaded' } } })
+    fake.deps.setReadAloudSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' })
+    const speak = (text: string) => runPhoneSpeechJob(job('speak', 'readAloud', { text }), fake.deps, io().io)
+    for (const text of ['```chat-only\nsecret\n```', '~~~~Chat-Only\nsecret\n\n```sh\nsecret\n```\n~~~~\n', '```chat-only\nsecret, not closed', '\n<!-- -->\n\n', '\n\n', '---', '\u{1F44D}']) {
+      expect(await speak(text), text).toEqual({ ok: true, clips: 0 })
+    }
+    expect(synthesizeLocal).not.toHaveBeenCalled()
+    expect(await speak("It's in chat.\n\n```chat-only\nsecret\n```\n\nAnything else?")).toEqual({ ok: true, clips: 1 })
+    expect(synthesizeLocal.mock.calls[0]![1]).toMatch(/^It's in chat\.[^]*Anything else\?$/)
+    expect(synthesizeLocal.mock.calls[0]![1]).not.toMatch(/secret|chat-only/)
+    // A whole reply with a rule on each side of its block: only the words around them are said.
+    expect(await speak("It's in chat.\n\n---\n\n```chat-only\nsecret\n```\n\n---\n\nAnything else?")).toEqual({ ok: true, clips: 1 })
+    expect(markdownToSpeechText(synthesizeLocal.mock.calls[1]![1]).replace(/\s+/g, ' ')).toBe("It's in chat. Anything else?")
+    // Empty text is still refused, as before.
+    expect(await speak('')).toMatchObject({ ok: false, code: 'invalid' })
   })
 
   it('stops reading once the phone stops listening', async () => {

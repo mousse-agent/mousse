@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 import type { LightboxImage } from "./image-lightbox";
 import { handedFilesOf, type HandedFile } from "../../../../shared/handedFiles";
+import { showChatOnly } from "../../../../shared/chatOnly";
 import { markdownImages } from "../../../../shared/replyImages";
 
 export { markdownImages };
@@ -111,7 +112,7 @@ export function collectThreadImages(
       images.push(...userMessageImages(message));
     } else if (message.role === "assistant") {
       for (const part of message.parts ?? []) {
-        if (part.type === "text" && typeof part.text === "string") images.push(...markdownLightboxImages(part.text, resolve, message.id));
+        if (part.type === "text" && typeof part.text === "string") images.push(...markdownLightboxImages(showChatOnly(part.text), resolve, message.id));
         else if (part.type === "data-handed-files") {
           for (const file of handedFilesOf((part as { data?: unknown }).data)) {
             const url = file.type === "image" ? attached(file) : undefined;

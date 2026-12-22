@@ -123,6 +123,11 @@ export interface FrontMdns {
   close(): void
 }
 
+export interface LanHealthLink {
+  link: string
+  code: string
+}
+
 interface Listening {
   server: Server
   sockets: Set<Socket>
@@ -157,6 +162,7 @@ export class LanFront {
   /** Events that came before `attach`. */
   private early: Record<string, unknown>[] = []
   private closed = false
+  private readonly blockedLinks = new Map<string, string>()
   /** Plans apply one at a time, in order. */
   private planning: Promise<void> = Promise.resolve()
 
@@ -164,9 +170,11 @@ export class LanFront {
     private readonly options: {
       log: (line: string) => void
       /** Made on the first advertise or browse only: LAN off never opens a multicast socket. */
-      makeMdns: () => FrontMdns
+      makeMdns: (onSendStatus?: (status: { link: string; ok: boolean; code?: string }) => void) => FrontMdns
       /** Routes, unbound and port, as `front.bound` answered. */
       onBound?: (answer: Record<string, unknown>) => void
+      /** Called whenever the set of links failing with EHOSTUNREACH changes. */
+      onLanHealth?: (blockedLinks: LanHealthLink[]) => void
       helperAlive?: () => Promise<boolean>
       /** This computer's own addresses (tests); `ownAddresses` by default. */
       ownAddresses?: () => Set<string>
@@ -218,6 +226,31 @@ export class LanFront {
     for (const addr of [...this.listening.keys()]) this.stop(addr)
     this.mdns?.close()
     this.mdns = undefined
+    if (this.blockedLinks.size > 0) {
+      this.blockedLinks.clear()
+      this.options.onLanHealth?.([])
+    }
+  }
+
+  private ensureMdns(): FrontMdns {
+    this.mdns ??= this.options.makeMdns((status) => {
+      if (this.closed) return
+      const prev = this.blockedLinks.get(status.link)
+      if (!status.ok && status.code === 'EHOSTUNREACH') {
+        if (prev === status.code) return
+        this.blockedLinks.set(status.link, status.code)
+      } else if (prev !== undefined) {
+        this.blockedLinks.delete(status.link)
+      } else {
+        return
+      }
+      this.options.onLanHealth?.(
+        [...this.blockedLinks.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([link, code]) => ({ link, code }))
+      )
+    })
+    return this.mdns
   }
 
   private event(event: Record<string, unknown>): void {
@@ -261,8 +294,7 @@ export class LanFront {
         : undefined
     if (!live && !this.advertised) return
     try {
-      this.mdns ??= this.options.makeMdns()
-      this.mdns.advertise(live)
+      this.ensureMdns().advertise(live)
       this.advertised = Boolean(live)
     } catch (error) {
       this.options.log(`LAN front: mDNS could not start: ${(error as Error).message}`)
@@ -272,9 +304,8 @@ export class LanFront {
   private async browse(id: number, waitMs: number): Promise<void> {
     let addrs: string[] = []
     try {
-      this.mdns ??= this.options.makeMdns()
       // Answered a little before the helper stops waiting.
-      const found = await this.mdns.browse(Math.max(100, waitMs - 100))
+      const found = await this.ensureMdns().browse(Math.max(100, waitMs - 100))
       const port = this.info?.listenPort
       // This computer's own record is in what the browse heard: a dial to it only fails the pin check. Another
       // profile here listens on another port, so it stays.
