@@ -393,14 +393,15 @@ describe('a change of Mousse\'s settings', () => {
     const t = await setup()
     const turn = await t.says()
     const id = turn.payload.activationId
-    const line = () => f.bots.tools.settingsChanged!(id, [{ setting: { ...botSetting('appearance.renderMath')!, kind: { type: 'switch' } }, from: true, to: false }], { 'appearance.renderMath': true })
+    const line = (turnId = id) => f.bots.tools.settingsChanged!(turnId, [{ setting: { ...botSetting('appearance.renderMath')!, kind: { type: 'switch' } }, from: true, to: false }], { 'appearance.renderMath': true })
     // One made before it read anything uses up no Allow.
     line()
     f.clock.now += 1000
     turn.prepared.authority.check(WEB)
     asked(turn, FAST)
     const on = await t.taps(turn, 'allow')
-    // Looking twice at a call before it is made, or a save that failed, uses up nothing either.
+    // Looking twice at a call before it is made, a save that failed, or a change another turn made uses up nothing either.
+    line(f.store.listActivations(t.botId).find((row) => row.id !== id)!.id)
     expect([asked(on, FAST), asked(on, FAST)]).toEqual(['runs', 'runs'])
     line()
     expect(asked(on, FAST)).toBe('asks')

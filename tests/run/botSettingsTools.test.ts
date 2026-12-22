@@ -29,7 +29,7 @@ import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import { BOT_SETTINGS_TOOLS, botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { BOT_SETTINGS, settingChanges, settingValue, settingValueText, type SettingChanged, type SettingKind } from '../../src/shared/bots/personal/mousseSettings'
 import { COMMANDS, defaultBindingFor } from '../../src/shared/commands'
-import { getDefaultSettings, type LlmProviderOption, type MousseSettings } from '../../src/shared/settings'
+import { getDefaultSettings, threadNotificationChannels, type LlmProviderOption, type MousseSettings } from '../../src/shared/settings'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -108,7 +108,7 @@ describe('a bot\'s settings tools', () => {
     const host = settingsToolHost({
       settings,
       meetings: { isActive: () => recording },
-      harness: { listedLlmProviders: () => PROVIDERS, modelName: (_: string, id: string) => `Name of ${id}` },
+      harness: { listedLlmProviders: () => PROVIDERS, modelName: (_: string, id: string) => (id === 'retired' ? undefined : `Name of ${id}`) },
       botModels: { pickable: async () => (await looking(), [{ instanceId: 'codex', entry: 'Codex', model: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', efforts: [], names: ['sol'] }, { instanceId: 'claude', entry: 'Claude Code', model: 'haiku', label: 'Haiku 5.5', efforts: [] }]) },
       personalBots: { list: () => [{ id: 'bot-1', name: 'Alpha' }, { id: 'bot-2', name: 'Beta' }, { id: 'bot-3', name: 'Twin' }, { id: 'bot-4', name: 'twin' }] }
     } as never, (saved) => told.push(saved))
@@ -228,6 +228,17 @@ describe('a bot\'s settings tools', () => {
     expect(shortcuts.yourOwnerChanges.map((row: { setting: string }) => row.setting)).toEqual(OWNER_KEYS)
     expect((await t.answers('settings_read', { group: 'speech' }))).toEqual({ settings: [expect.objectContaining({ setting: 'speech.speed' })] })
     expect((await t.call('settings_read', { group: 'secrets' })).error).toBe(true)
+  })
+
+  it('reads a sound or notice never chosen as the app plays it', async () => {
+    const t = await world()
+    const sounds = async () => (await t.answers('settings_read', { group: 'notifications' })).settings.filter((row: { setting: string }) => /^notifications\.events\.completed\./.test(row.setting)).map((row: { value: unknown }) => row.value)
+    const played = () => Object.values(threadNotificationChannels(t.settings.get().notifications, 'completed'))
+    const first = await sounds()
+    expect([...first].sort()).toEqual(played().sort())
+    t.settings.set({ notifications: { threadCompletionSound: !t.settings.get().notifications.threadCompletionSound } })
+    expect(await sounds()).not.toEqual(first)
+    expect((await sounds()).sort()).toEqual(played().sort())
   })
 
   it('refuses every closed setting and the ones only the owner changes, and saves nothing', async () => {
@@ -377,6 +388,11 @@ describe('a bot\'s settings tools', () => {
       ])
       t.undo()
       expect([t.settings.get().provider, t.settings.get().title, t.settings.get().botModel]).toEqual([was.provider, was.title, was.botModel])
+      // One no account lists any more keeps the name it was chosen by.
+      t.settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude', model: 'retired', name: 'Old One' } })
+      await t.set({ 'provider.model': 'haiku' })
+      t.undo()
+      expect(t.settings.get().provider).toMatchObject({ model: 'retired', name: 'Old One' })
     })
 
     it('puts the accent back on the theme it was taken from, whatever theme is on by then, and nowhere once that theme is gone', async () => {
