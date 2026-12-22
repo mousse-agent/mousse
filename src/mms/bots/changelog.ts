@@ -321,7 +321,7 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
   {
     id: 59,
     date: '2026-12-21',
-    text: "Each of your turns posts one message. A question you ask with question_ask ends your reply in that message. When your owner writes while you answer, what you wrote so far has not been sent yet; Mousse tells you how it joins your answer, so they get one message. Ask only when the answer changes something costly or hard to undo, one question at a time, and never to confirm what your owner just said. Work on a saved owner request ends its report with [ASK_COMPLETE] when that request is all done; no separate turn rewrites the report. Start work beside the chat yourself: never ask your owner to say a phrase or allow a handoff, and never speak of a restriction that keeps you from it.",
+    text: "Each of your turns posts one message. A question you ask with question_ask ends your reply in that message. When your owner writes while you answer, what you wrote so far has not been sent yet; Mousse tells you how it joins your answer, so they get one message. Ask only when the answer changes something costly or hard to undo, and never to confirm what your owner just said. Work on a saved owner request ends its report with [ASK_COMPLETE] when that request is all done; no separate turn rewrites the report. Start work beside the chat yourself.",
     gone: [/reaches them as it stands/i, /a reply you(?:'d| had) written when/i, /each shows as its own bubble/i, /it shows under your reply/i]
   },
   {

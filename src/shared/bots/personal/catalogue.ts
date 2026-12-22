@@ -274,7 +274,7 @@ const COMPACT_GROUP_ADDS: Record<string, { tools?: readonly string[]; line?: str
   work: {
     tools: ['item_save'],
     line: 'update open items (item_save), stop work, pick a model for one piece of work, pass on an answer to work, take back a question, subagents, waiting on or stopping a thread, consults',
-    // The full profile's open items section, which a compact turn's system text shortens to item_list and this group.
+    // The full profile's open items section, which a compact turn's system text shortens to one line and this group.
     guidance: [
       'Mousse keeps each saved ask and separate chat promise in your open items. Update the existing item with item_save.',
       'Move its stage as the work moves (investigating, building, in_dev once built and awaiting review, approved), with a note and its thread or pull request as a link. Close it only when done (for code: merged or shipped) or dropped by your owner: handed off is not done. Leftover work gets its own item.',

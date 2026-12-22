@@ -26,7 +26,7 @@ import { RemoteThreadRefusal } from '../../src/mms/orchestrator/RemoteLaunchedTh
 
 const NOW = '2026-11-13T10:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
-const SWITCHED_OFF_TEXT = 'Your owner has switched that off for now. Do not ask for it. Carry on without it and say what you skipped.'
+const SWITCHED_OFF_TEXT = 'Your owner has switched that off for now. Carry on without it and say what you skipped.'
 
 describe('a message a person sent (what answers a plan review, and what the Automation manager takes as the request)', () => {
   const user = (patch: Partial<ChatMessage>): ChatMessage => ({ id: 'm', role: 'user', content: 'Change step 1.', timestamp: NOW, ...patch }) as ChatMessage

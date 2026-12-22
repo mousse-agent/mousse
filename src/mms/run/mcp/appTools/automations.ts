@@ -155,7 +155,7 @@ export function automationTools(host: AppToolHost): MousseTool[] {
     {
       ...common,
       name: 'automation_ask',
-      description: 'Ask the person one short question under a draft, with up to 4 quick answers. Their answer comes back as a message.',
+      description: 'Ask the person one short question under a draft, with up to 4 quick answers. Their answer comes back as a message. A draft shows one question; replaced names an open one this took the place of.',
       inputSchema: {
         type: 'object',
         properties: { draftId: { type: 'string' }, question: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, maxItems: 4 } },

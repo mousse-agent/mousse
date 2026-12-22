@@ -413,15 +413,13 @@ export function compactBotPowerNotes(off?: BotSwitchedOff): string {
 }
 
 /**
- * A compact turn's list of what its owner allows now: what it has, what it may ask for, then what its owner switched off.
- * In the chat, what work holds is for its work.
+ * A compact turn's list of what its owner allows now: what it has, then what it may ask for. A power switched off is in
+ * neither (the turn's switched-off note names it). In the chat, what work holds is for its work.
  */
 export function compactBotAllowedText(allowed: BotAllowed, lane: BotLane, browserOffline?: boolean): string {
   const off = (which: keyof BotSwitchedOff) => allowed.off?.[which] === true
   const yes: string[] = []
   const no: string[] = []
-  const names: Record<keyof BotSwitchedOff, string> = { shell: 'commands', browser: 'the browser', threads: "your owner's threads", computer: 'apps on this computer', skills: 'skills', automation: 'automation', mcp: 'MCP' }
-  const switchedOff = (Object.keys(names) as Array<keyof BotSwitchedOff>).filter(off).map((which) => names[which])
   const sort = (power: BotNamedPower, has: boolean | undefined, words: string) => { if (!off(power)) (has ? yes : no).push(words) }
   if (allowed.web) yes.push('web')
   sort('shell', allowed.shell, allowed.shell && allowed.fullCommands ? 'commands (any, without asking)' : 'commands')
@@ -432,7 +430,7 @@ export function compactBotAllowedText(allowed: BotAllowed, lane: BotLane, browse
   if (!off('automation') && allowed.automation.length) yes.push(allowed.automation.includes(BOT_AUTOMATION_ENABLE_TOOL) ? 'automation (drafts, turning on)' : 'automation drafts')
   if (!off('mcp') && allowed.mcp?.length) yes.push(`MCP: ${allowed.mcp.join(', ')}`)
   if (allowed.images) yes.push('pictures (make_image)')
-  const lines = ['What your owner allows now (it replaces anything said earlier)', `- Yes: ${yes.join(', ') || 'nothing more'}`, ...(no.length ? [`- No (ask first): ${no.join(', ')}`] : []), ...(switchedOff.length ? [`- Switched off by your owner for now: ${switchedOff.join(', ')}`] : [])]
+  const lines = ['What your owner allows now (it replaces anything said earlier)', `- Yes: ${yes.join(', ') || 'nothing more'}`, ...(no.length ? [`- No (ask first): ${no.join(', ')}`] : [])]
   if (allowed.sandboxLine && allowed.shell && !off('shell')) lines.push(allowed.sandboxLine)
   if (lane === 'chat') lines.push(`In the chat, ${workKinds(allowed.off, [], 'apps')} are for your work.`)
   if (lane === 'chat' && !off('threads')) lines.push(`A job in one of your owner's projects goes to a thread there: thread_create kind "thread" with its projectId from thread_list.${allowed.threads ? '' : ' Ask for "use your threads" first.'}`)
