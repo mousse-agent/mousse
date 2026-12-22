@@ -185,23 +185,27 @@ export async function readSealedSignIn(database: string | undefined, id: string)
 /** OpenCode's database in memory: it writes no session, and holds none of the user's sign-ins. */
 export const OPENCODE_MEMORY_ENV: Readonly<Record<string, string>> = Object.freeze({ OPENCODE_DB: ':memory:' })
 
-/** An account sign-in good for at least this long is handed over so that it is not renewed (`handSignIn`). */
-const LASTS_A_TURN_MS = 15 * 60_000
+/** An account sign-in is renewed by a server in memory only once it has less than this left. */
+const RENEW_BEFORE_MS = 60_000
 const NOT_RENEWED_MS = 24 * 60 * 60_000
 
 /** A sign-in handed to a server with its database in memory, and how a renewal gets back to the user. */
 export interface HandedSignIn {
-  /** Saves a renewal as the user's, if there is one. Calls run one after the other; what could not be saved is tried again by the next. */
-  takeBack(): Promise<void>
+  /**
+   * Saves a renewal as the user's, if there is one. False while one could not be read or saved: the next call tries again.
+   * A call made while another is on its way joins it.
+   */
+  takeBack(): Promise<boolean>
 }
 
 /**
  * Hands the user's sign-in for `integrationID` to such a server. One the user has only in variables is in the server's
  * environment already.
  *
- * Renewing an account sign-in retires the user's own, and what a server in memory renewed is gone with it. So one that
- * lasts for a turn is handed over as if it lasted a day, and is not renewed. Only one about to end is renewed there, and
- * taken back; it is not handed over at all while the user's database takes no write.
+ * Renewing an account sign-in retires the user's own, and what a server in memory renewed is gone with it. So the server
+ * is told that it lasts for a day, and does not renew it. Shortly before it really ends, `takeBack` gives the server the
+ * user's sign-in as it is by then: their own OpenCode may have renewed it, else this server does, and it is taken back.
+ * Nothing is handed over while the user's database takes no write.
  */
 export async function handSignIn(client: OpencodeClient, database: string | undefined, integrationID: string, label: string, instanceId: string, signal?: AbortSignal): Promise<HandedSignIn | undefined> {
   const stored = await readOpencodeSignIn(database, integrationID)
@@ -211,23 +215,43 @@ export async function handSignIn(client: OpencodeClient, database: string | unde
     return undefined
   }
   await checkSignInWritable(database, stored.id)
-  let theirs = stored
-  const { expires } = stored.value
-  const lasts = typeof expires === 'number' && expires > Date.now() + LASTS_A_TURN_MS
-  let there: Record<string, unknown> = lasts ? { ...stored.value, expires: Math.max(expires, Date.now() + NOT_RENEWED_MS) } : stored.value
-  await client.request('POST', '/api/credential', { body: { id: stored.id, integrationID, value: there }, ...(signal ? { signal } : {}) })
-  const read = async (): Promise<void> => {
-    const listed = await client.data('GET', '/api/credential', { signal: AbortSignal.timeout(5_000) })
-    const row = (Array.isArray(listed) ? listed : []).find((entry) => isRecord(entry) && entry.id === stored.id) as Record<string, unknown> | undefined
-    const now = isRecord(row?.value) ? row.value : undefined
-    if (!now || sameSignIn(now, there)) return
-    if (!await saveRenewal(label, instanceId, database, theirs, now)) return
-    there = now
-    // The next renewal goes over this one, which is the user's row now.
-    theirs = { ...theirs, raw: JSON.stringify(now), value: now }
+  /** The user's row, what the server holds of it and under which id, and when the server gets the real one. */
+  const give = async (row: typeof stored, stop?: AbortSignal) => {
+    const { expires } = row.value
+    const lasts = typeof expires === 'number' && expires > Date.now() + RENEW_BEFORE_MS
+    const value = lasts ? { ...row.value, expires: Math.max(expires, Date.now() + NOT_RENEWED_MS) } : row.value
+    const made = await client.data('POST', '/api/credential', { body: { integrationID, value }, ...(stop ? { signal: stop } : {}) })
+    const id = isRecord(made) && typeof made.id === 'string' ? made.id : undefined
+    if (!id) throw new Error('OpenCode did not say which sign-in it took.')
+    return { row, id, value: value as Record<string, unknown>, until: lasts ? expires - RENEW_BEFORE_MS : undefined }
   }
-  let last: Promise<void> = Promise.resolve()
-  return { takeBack: () => (last = last.catch(() => undefined).then(read)) }
+  let given = await give(stored, signal)
+  const read = async (): Promise<boolean> => {
+    if (given.until !== undefined && Date.now() >= given.until) {
+      const now = await readOpencodeSignIn(database, integrationID)
+      if (now?.kind === 'oauth') {
+        const before = given.id
+        // The new one first: the server is never without.
+        given = await give(now, AbortSignal.timeout(5_000))
+        await client.request('DELETE', `/api/credential/${encodeURIComponent(before)}`, { signal: AbortSignal.timeout(5_000) })
+      }
+    }
+    const listed = await client.data('GET', '/api/credential', { signal: AbortSignal.timeout(5_000) })
+    const row = (Array.isArray(listed) ? listed : []).find((entry) => isRecord(entry) && entry.id === given.id) as Record<string, unknown> | undefined
+    const now = isRecord(row?.value) ? row.value : undefined
+    if (!now || sameSignIn(now, given.value)) return true
+    if (!await saveRenewal(label, instanceId, database, given.row, now)) return false
+    // The next renewal goes over this one, which is the user's row now.
+    given = { ...given, value: now, until: undefined, row: { ...given.row, raw: JSON.stringify(now), value: now } }
+    return true
+  }
+  let running: Promise<boolean> | undefined
+  return {
+    takeBack: () => (running ??= read().catch((error: unknown) => {
+      console.warn(`[opencode] ${label}'s sign-in could not be read back from a Group turn.`, { instanceId, error: error instanceof Error ? error.message : String(error) })
+      return false
+    }).finally(() => { running = undefined }))
+  }
 }
 
 /** JSON with its keys sorted, so two values compare by content. */
