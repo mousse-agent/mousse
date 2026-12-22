@@ -122,7 +122,7 @@ import { threadTaggableBots } from '../lib/composerBotChips'
 import { retryComputerProjects, useComputerProjects } from '../lib/computerProjects'
 import { useRunOnDevices } from '../hooks/useRunOnDevices'
 import { readComputerModels, useComputerComposerOptions } from '../lib/computerModels'
-import { localDeviceName, runOnLabel, unreadComputers } from './sideCard/deviceMenu'
+import { canMoveTo, localDeviceName, runOnLabel, unreadComputers } from './sideCard/deviceMenu'
 import { ComputerNotice, composerFailure, type ComposerFailure } from './ComputerNotice'
 import { ThreadComputerBar } from './ThreadComputerBar'
 import { ThreadOpeningView, useOpenFailedShown } from './ThreadOpening'
@@ -133,7 +133,7 @@ import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, mi
 import { isOutcomeUncertain, nextChanceOn, settleUncertainSend } from '../lib/uncertainSend'
 import { isSendCancelled, reconnectGaveUp, sendWhileReconnecting } from '../lib/reconnectingSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
-import { composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
+import { awaitsFirstCheck, composerAutoModel, composerSelection, DEVICE_SCOPE, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
 import { lastTurnFailedFixably, remoteRollbackCalls, remoteRollbackSnapshot } from '../lib/remoteProviderRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
@@ -158,7 +158,7 @@ import { chatChoicesOf, type ComposerWorkspace, composerWorkspaceFor, isComposer
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addPlan, addTargets, draftLocalProject, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin, type ProjectGroup } from '../lib/projectGroups'
-import { newThreadPlace, workspaceInProject, workspaceWithoutProject } from '../lib/projectPlace'
+import { newThreadPlace, placeWithoutProject, workspaceInProject, workspaceStaying, workspaceWithoutProject } from '../lib/projectPlace'
 import { AddToMachineDialog } from './AddToMachineDialog'
 import { useProjectSource } from '../lib/sourceControl'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
@@ -517,9 +517,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     () => remoteNode ? pickerProviders(undefined, remoteOptions.providers) : pickerProviders(providerSnapshots, catalog),
     [remoteNode, remoteOptions.providers, providerSnapshots, catalog]
   )
-  // A model picked while the chat ran on another computer stays only while this one offers it.
+  // A model picked while the chat ran on another computer stays only while this one offers it, once what its provider offers is known.
   const carriedNotOffered = Boolean(workspace.modelCarried && pickedModel && providers.length > 0 && (remoteNode || providerSnapshots) &&
-    !pickerListsModel(pickedModel, providers))
+    !pickerListsModel(pickedModel, providers) && (remoteNode || !awaitsFirstCheck(pickedModel.instanceId, providerSnapshots)))
   useEffect(() => {
     if (!carriedNotOffered) return
     const { model: _model, modelCarried: _carried, ...rest } = workspace
@@ -2626,7 +2626,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const pickToolbarProject = (group: ProjectGroup | undefined) => {
     const place = group && placeOfProject(group)
     if (group && !place) return
-    const next = group && place ? workspaceInProject(workspace, group, place, projects) : workspaceWithoutProject(workspace, projects)
+    const next = group && place ? workspaceInProject(workspace, group, place, projects)
+      : workspaceWithoutProject(workspace, placeWithoutProject(workspace, (node) => canMoveTo(runOnDevices, notSharing, node)), projects)
     if (next.node !== workspace.node) setSendError(null)
     pickDraftProject(next)
   }
@@ -2658,8 +2659,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (node === workspace.node) {
       // Picked by hand now: the chat stays here for the next project too.
       if (workspace.wantedNode === undefined) return
-      const { wantedNode: _left, ...stays } = workspace
-      setComposerWorkspaceDraft(activeThreadId, stays)
+      setComposerWorkspaceDraft(activeThreadId, workspaceStaying(workspace))
       return
     }
     setSendError(null)

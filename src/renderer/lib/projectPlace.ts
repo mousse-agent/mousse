@@ -52,9 +52,27 @@ export function workspaceInProject(
   }
 }
 
-/** The draft after picking No project: any computer can run it, so it goes back to the one the person picked. */
-export function workspaceWithoutProject(workspace: ComposerWorkspace, projects: ProjectChoices): ComposerWorkspace {
+/**
+ * Where a new thread without a project runs: back on the computer the person picked while that one can run it
+ * (`canRun`, asked of other computers only), else where it is now.
+ */
+export function placeWithoutProject(
+  workspace: Pick<ComposerWorkspace, 'node' | 'wantedNode' | 'localOnly'>,
+  canRun: (node: NodeId) => boolean
+): NodeId | undefined {
+  const picked = pickedComputer(workspace)
+  return !picked || canRun(picked) ? picked : workspace.node
+}
+
+/** The draft after picking No project, on the computer `placeWithoutProject` names; the one picked stays remembered while that is another. */
+export function workspaceWithoutProject(workspace: ComposerWorkspace, node: NodeId | undefined, projects: ProjectChoices): ComposerWorkspace {
   const { node: _node, ...rest } = workspaceWithProject(workspace, undefined, projects)
-  const node = pickedComputer(workspace)
-  return node ? { ...rest, node } : rest
+  const wanted = workspace.wantedNode ?? workspace.node ?? HERE
+  return { ...rest, ...(node ? { node } : {}), ...((node ?? HERE) === wanted ? {} : { wantedNode: wanted }) }
+}
+
+/** The draft once the computer it runs on is picked by hand: it stays there for the next project too. */
+export function workspaceStaying(workspace: ComposerWorkspace): ComposerWorkspace {
+  const { wantedNode: _left, ...stays } = workspace
+  return stays
 }

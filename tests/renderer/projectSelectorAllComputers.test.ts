@@ -6,7 +6,8 @@
  * over a stubbed bridge.
  *
  * Inputs: where the project is (picked computer, another, both, none reachable), which computer is picked, the last
- * chat's computer, the last pick, the models a computer offers, Private, whether the project can be cloned, and each other computer's list state (ready, loading, failed, refused, offline).
+ * chat's computer, the last pick, whether the computer picked can still run a chat (connected, offline, removed, not
+ * sharing), the models a computer offers and whether they are all read, Private, whether the project can be cloned, and each other computer's list state (ready, loading, failed, refused, offline).
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -33,6 +34,7 @@ const { useProviderSnapshotsStore } = await import('../../src/renderer/lib/provi
 const { groupProjects } = await import('../../src/renderer/lib/projectGroups')
 const { newThreadPlace, workspaceInProject } = await import('../../src/renderer/lib/projectPlace')
 const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+const { DeviceSection } = await import('../../src/renderer/components/sideCard/DeviceSection')
 const { NewThreadPicker } = await import('../../src/renderer/components/NewThreadPicker')
 
 const MINI = 'nod_0123456789abcdefghjkmnpqrs'
@@ -144,7 +146,7 @@ const settle = async () => { for (let i = 0; i < 12; i++) await act(async () => 
 const DRAFT = 'draft-1'
 const READY: ComputerProjectList = { node: MINI, kind: 'ready', revision: 1, live: true }
 
-function setUp(workspace: ComposerWorkspace, options: { projects?: Project[]; list?: ComputerProjectList; online?: boolean } = {}): void {
+function setUp(workspace: ComposerWorkspace, options: { projects?: Project[]; list?: ComputerProjectList; online?: boolean; removed?: boolean } = {}): void {
   const online = options.online ?? true
   const draft: Thread = { id: DRAFT, name: 'New thread', createdAt: now, updatedAt: now, order: 0 }
   useAppStore.setState({
@@ -154,7 +156,8 @@ function setUp(workspace: ComposerWorkspace, options: { projects?: Project[]; li
     composerWorkspaceDrafts: { [DRAFT]: workspace }
   } as never)
   const computer = (node: string, name: string, online: boolean) => ({ node, name, caps: ['read', 'chat', 'write'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: online ? 'open' : 'closed' })
-  useComputersStore.setState({ loaded: true, routed: true, byNode: { [MINI]: { node: MINI, name: 'Mac mini', online }, [TOWER]: { node: TOWER, name: 'Tower', online: true } }, devices: [computer(MINI, 'Mac mini', online), computer(TOWER, 'Tower', true)] } as never)
+  useComputersStore.setState({ loaded: true, routed: true, byNode: { [MINI]: { node: MINI, name: 'Mac mini', online }, [TOWER]: { node: TOWER, name: 'Tower', online: true } }, devices: [...(options.removed ? [] : [computer(MINI, 'Mac mini', online)]), computer(TOWER, 'Tower', true)] } as never)
+  useProviderSnapshotsStore.setState({ scopes: {} })
   useComputerProjectsStore.setState({ service: 'unknown', lists: {}, byNode: {}, retrying: {} })
   takeComputerProjects([options.list ?? READY, { ...READY, node: TOWER }])
 }
@@ -239,12 +242,42 @@ describe('the composer', () => {
     expect(useAppStore.getState().lastNewThreadNode).toBeNull()
   }, 60_000)
 
-  it('stays on the computer it was moved to once that one is picked by hand', async () => {
-    await mountChat({ projectId: 'web', worktreeEnabled: false })
+  it.each<[string, Parameters<typeof setUp>[1]]>([
+    ['offline', { projects: [web, notes, { ...miniWeb, offline: true }], online: false }],
+    ['removed', { projects: [web, notes], removed: true }],
+    ['not sharing', { projects: [web, notes, { ...miniWeb, notShared: true }] }]
+  ])('No project stays on the computer a project moved to while the one picked before is %s', async (_name, options) => {
+    await mountChat({ worktreeEnabled: false, node: MINI as never }, options)
+    await openMenu()
+    await act(async () => menuRow('web').click())
+    expect(labelled('Run on').textContent).toBe('Studio')
+    await openMenu()
+    // The row names a computer only when picking it moves the chat.
+    expect(menuRow('').textContent).toBe('No project')
+    await act(async () => menuRow('').click())
+    expect(labelled('Run on').textContent).toBe('Studio')
+    expect(draft().projectId).toBeUndefined()
+    expect(draft().node).toBeUndefined()
+    expect(useAppStore.getState().lastNewThreadNode).toBeNull()
+  }, 60_000)
+
+  it.each<[string, () => Promise<void>]>([
+    ['the composer', async () => {
+      await act(async () => labelled('Run on').click())
+      await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="Run on"] [data-node="${MINI}"]`)!.click())
+    }],
+    ['the side card', async () => {
+      await act(async () => document.querySelector<HTMLButtonElement>('.side-card-device-button')!.click())
+      const rows = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Run on and workspace"] [role="menuitemradio"]')]
+      await act(async () => rows.find((row) => row.textContent === 'Mac mini')!.click())
+    }]
+  ])('stays on the computer it was moved to once that one is picked by hand in %s', async (_name, pickMini) => {
+    setUp({ projectId: 'web', worktreeEnabled: false })
+    await act(async () => root.render(createElement('div', null, createElement(OrchestratorChat), createElement(DeviceSection, { threadId: DRAFT, projectId: null }))))
+    await settle()
     await openMenu()
     await act(async () => menuRow(infra.id).click())
-    await act(async () => labelled('Run on').click())
-    await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="Run on"] [data-node="${MINI}"]`)!.click())
+    await pickMini()
     expect(byText('Add to Studio')).toBeUndefined()
     await openMenu()
     expect(menuRow('web').textContent).toBe('web')
@@ -292,6 +325,23 @@ describe('the composer', () => {
     expect(draft()).toMatchObject({ projectId: cloned.id, expiryMs: 3_600_000, expiryStopsRun: true, permissionMode: 'auto' })
     expect(draft().model).toEqual(kept ? chosen : undefined)
     expect(draft().node).toBeUndefined()
+  }, 60_000)
+
+  it.each<[string, string, boolean]>([
+    ['keeps it when the provider turns out to offer it', 'opus', true],
+    ['drops it when the provider turns out not to', 'gone', false]
+  ])('waits for the first check of a carried model’s provider, and %s', async (_name, picked, kept) => {
+    const chosen = { instanceId: 'claude', llmProvider: 'claude-subscription', model: picked }
+    const list = (snapshots: unknown[]) => act(async () => useProviderSnapshotsStore.setState({ profileId: 'prf_test', scopes: { 'project:web': { snapshots, loading: false } } } as never))
+    // Another provider's check ended first: the service sends the whole list with this one still unchecked.
+    const other = snapshot({ instanceId: 'codex', driver: 'codex', displayName: 'Codex', models: { entries: [model('gpt')], source: 'live' } })
+    await mountChat({ projectId: 'web', worktreeEnabled: false, model: chosen, modelCarried: true })
+    await list([snapshot({ auth: { state: 'unknown' }, checkedAt: undefined, lastGoodAt: undefined }), other])
+    await settle()
+    expect(draft().model).toEqual(chosen)
+    await list([snapshot({ models: { entries: [model('opus')], source: 'live' } }), other])
+    await settle()
+    expect(draft().model).toEqual(kept ? chosen : undefined)
   }, 60_000)
 
   it('keeps the project when the computer changes', async () => {
@@ -350,6 +400,16 @@ describe('the composer', () => {
     expect(document.activeElement).toBe(menuRow('web'))
     await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(menuRows()).toHaveLength(0)
+  }, 60_000)
+
+  it('leaves focus on the page when the row it left is still listed', async () => {
+    await mountChat({ projectId: 'web', worktreeEnabled: false })
+    await openMenu()
+    act(() => menuRow('notes').focus())
+    act(() => menuRow('notes').blur())
+    await act(async () => useAppStore.setState({ projects: [...ALL, project('later')] }))
+    expect(menuRow('later')).toBeDefined()
+    expect(document.activeElement).toBe(document.body)
   }, 60_000)
 })
 

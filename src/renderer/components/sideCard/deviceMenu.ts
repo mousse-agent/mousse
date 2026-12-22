@@ -113,6 +113,11 @@ export function buildRunOnOptions(input: {
   ]
 }
 
+/** Whether a chat can be moved to another computer now: the Run on menu offers it (connected, sharing, allowed). */
+export function canMoveTo(devices: readonly Device[], notSharing: ReadonlySet<string> | undefined, node: NodeId): boolean {
+  return buildRunOnOptions({ localName: '', devices, notSharing }).some((option) => option.id === node && !option.disabled)
+}
+
 /** Show Run on when there is another computer to list or the draft already names one. */
 export function canPickComputer(devices: readonly Device[], node: NodeId | undefined): boolean {
   return Boolean(node) || connectedRemoteDevices(devices).length > 0 || devices.some(isOfflineRemoteComputer)

@@ -10,11 +10,11 @@ import type { Device } from '../lib/netDevices'
 import type { ComposerWorkspace } from '../lib/newThread'
 import { terminalLocations } from '../lib/folderLabel'
 import { groupProjects, type ProjectGroup } from '../lib/projectGroups'
-import { groupUnavailable, newThreadPlace, pickedComputer } from '../lib/projectPlace'
+import { groupUnavailable, newThreadPlace, placeWithoutProject } from '../lib/projectPlace'
 import { localProjectsOf } from '../hooks/useLocalProjects'
 import { folderKey } from '../lib/activeProject'
 import { useGitStatus, type GitStatusView } from '../stores/gitStatusStore'
-import { LOCAL_RUN_ON_ID, canPickComputer, menuRowLabel, runOnLabel, runOnRows, type UnreadComputer } from './sideCard/deviceMenu'
+import { LOCAL_RUN_ON_ID, canMoveTo, canPickComputer, menuRowLabel, runOnLabel, runOnRows, type UnreadComputer } from './sideCard/deviceMenu'
 import type { DraftProjectPlaces } from '../lib/addToMachine'
 import { Spinner } from './ui/Spinner'
 import { RemoteProjectDialog } from './RemoteProjectDialog'
@@ -62,6 +62,7 @@ function useAnchoredMenu(disabled: boolean, itemCount: number, onOpen?: () => vo
   const menuRef = useRef<HTMLDivElement>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
   const initialFocusRef = useRef(0)
+  const focusedRowRef = useRef<Element | null>(null)
   const menuId = useId()
   const open = menuOpen && !disabled
   const menuStyle = useFloatingPosition({ open, anchorRef: triggerRef, contentRef: menuRef, placement: 'below-start', deps: [itemCount] })
@@ -78,18 +79,24 @@ function useAnchoredMenu(disabled: boolean, itemCount: number, onOpen?: () => vo
 
   useEffect(() => {
     if (!open) return
+    const focused = (event: FocusEvent) => { focusedRowRef.current = event.target as Element }
+    document.addEventListener('focusin', focused)
     if (menuStyle.visibility === 'visible') itemRefs.current[initialFocusRef.current]?.focus()
     const outside = (event: PointerEvent) => {
       const target = event.target as Node
       if (!menuRef.current?.contains(target) && !triggerRef.current?.contains(target)) setMenuOpen(false)
     }
     document.addEventListener('pointerdown', outside)
-    return () => document.removeEventListener('pointerdown', outside)
+    return () => {
+      document.removeEventListener('focusin', focused)
+      document.removeEventListener('pointerdown', outside)
+    }
   }, [open, menuStyle.visibility])
 
   // The focused row can go while the menu is open (a computer's list was read): the keyboard stays in the menu.
+  // Focus that left a row still listed is left alone.
   useEffect(() => {
-    if (open && menuStyle.visibility === 'visible' && document.activeElement === document.body) focusInitialMenuItem(menuRef.current)
+    if (open && menuStyle.visibility === 'visible' && document.activeElement === document.body && focusedRowRef.current?.isConnected === false) focusInitialMenuItem(menuRef.current)
   })
 
   /** Arrow keys on the trigger open the menu on the selected item (Down) or the last one (Up). */
@@ -164,6 +171,7 @@ export function ComposerProjectPicker({ projects: listed, workspace, disabled, d
   const unread = (!workspace.localOnly && device?.unread) || []
   const menu = useAnchoredMenu(disabled || opening, choices.length + unread.length + 1, device?.onRefresh)
   const nameOf = (node: string | undefined) => device ? runOnLabel(device.localName, device.devices, node as NodeId | undefined) : ''
+  const withoutProject = placeWithoutProject(workspace, (node) => Boolean(device && canMoveTo(device.devices, device.notSharing, node)))
   // Two projects of one name are told apart by their folders.
   const folders = useMemo(() => sameNamePaths(groups.map((group) => group.project)), [groups])
 
@@ -199,8 +207,8 @@ export function ComposerProjectPicker({ projects: listed, workspace, disabled, d
               const group = groups.find((candidate) => candidate.id === entry.id)
               const place = group && placeOf(group)
               const unavailable = group && !place ? groupUnavailable(group) : undefined
-              // Picking it moves the chat to another computer, which the row names. No project goes to the one picked.
-              const goesTo = entry.id === '' ? pickedComputer(workspace) : place?.node
+              // Picking it moves the chat to another computer, which the row names.
+              const goesTo = entry.id === '' ? withoutProject : place?.node
               const moves = Boolean(device && (place || entry.id === '') && goesTo !== workspace.node)
               return (
                 <button
