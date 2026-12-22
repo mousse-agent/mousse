@@ -143,9 +143,9 @@ export function fileBridgeStore(
 ) {
   const io: BridgeFiles = { ...nodeFiles, ...files }
   const path = (name: string) => join(dir, `${name}.json`)
-  /** Texts the vault did not take, by binding and opId. */
-  const unsealed = new Map<string, string>()
-  const at = (name: string, opId: string) => JSON.stringify([name, opId])
+  /** Values the vault did not take, by binding and ID. */
+  const unsealed = new Map<string, unknown>()
+  const at = (name: string, id: string) => JSON.stringify([name, id])
   function encrypt(plain: string): string | undefined {
     try {
       const vault = codec()
@@ -154,34 +154,40 @@ export function fileBridgeStore(
       return undefined
     }
   }
-  function seal(name: string, { text, sealed, ...reply }: PendingGroupReply): PendingGroupReply {
-    // The text of an opId never changes, so what is encrypted stays as it is.
-    if (sealed !== undefined || text === undefined) return { ...reply, ...(sealed === undefined ? {} : { sealed }) }
-    const taken = encrypt(JSON.stringify([name, reply.opId, text]))
-    if (taken === undefined) unsealed.set(at(name, reply.opId), text)
-    else unsealed.delete(at(name, reply.opId))
-    return { ...reply, ...(taken === undefined ? {} : { sealed: taken }) }
+  /** Encrypts a value for its binding and ID. Undefined when the vault did not take it: it is kept in memory then. */
+  function seal(name: string, id: string, value: unknown): string | undefined {
+    const sealed = encrypt(JSON.stringify([name, id, value]))
+    if (sealed === undefined) unsealed.set(at(name, id), value)
+    else unsealed.delete(at(name, id))
+    return sealed
   }
-  function open(name: string, reply: PendingGroupReply): PendingGroupReply {
-    if (reply.sealed === undefined) {
-      const text = unsealed.get(at(name, reply.opId))
-      return text === undefined ? reply : { ...reply, text }
-    }
+  /** The value `seal` kept. Undefined while the vault does not answer, or when it was kept in memory of an earlier run. */
+  function open(name: string, id: string, sealed: string | undefined): unknown {
+    if (sealed === undefined) return unsealed.get(at(name, id))
     try {
       const vault = codec()
-      const plain = vault.osProtected?.() ? vault.decrypt(Buffer.from(reply.sealed, 'base64')) : null
-      const [of, opId, text] = JSON.parse(plain ?? '[]') as unknown[]
-      return of === name && opId === reply.opId && typeof text === 'string' ? { ...reply, text } : reply
+      const plain = vault.osProtected?.() ? vault.decrypt(Buffer.from(sealed, 'base64')) : null
+      const [of, itsId, value] = JSON.parse(plain ?? '[]') as unknown[]
+      return of === name && itsId === id ? value : undefined
     } catch {
-      return reply
+      return undefined
     }
+  }
+  function sealReply(name: string, { text, sealed, ...reply }: PendingGroupReply): PendingGroupReply {
+    // The text of an opId never changes, so what is encrypted stays as it is, also while the vault does not answer.
+    const kept = sealed ?? (text === undefined ? undefined : seal(name, reply.opId, text))
+    return { ...reply, ...(kept === undefined ? {} : { sealed: kept }) }
+  }
+  function openReply(name: string, reply: PendingGroupReply): PendingGroupReply {
+    const text = open(name, reply.opId, reply.sealed)
+    return typeof text === 'string' ? { ...reply, text } : reply
   }
   function replace(name: string, data: unknown) {
     io.writeFile(`${path(name)}.tmp`, JSON.stringify(data))
     io.rename(`${path(name)}.tmp`, path(name))
   }
   function write(name: string, state: GroupBotBridgeState) {
-    replace(name, { ...state, pending: state.pending.map((p) => seal(name, p)) })
+    replace(name, { ...state, pending: state.pending.map((p) => sealReply(name, p)) })
     const pending = new Set(state.pending.map((p) => at(name, p.opId)))
     for (const id of unsealed.keys()) if ((JSON.parse(id) as string[])[0] === name && !pending.has(id)) unsealed.delete(id)
   }
@@ -250,7 +256,7 @@ export function fileBridgeStore(
       }
       const state = JSON.parse(text) as GroupBotBridgeState
       if (!valid(state)) throw new Error('Unreadable bot bridge state')
-      const opened = { ...state, pending: state.pending.map((p) => open(name, p)) }
+      const opened = { ...state, pending: state.pending.map((p) => openReply(name, p)) }
       // The vault answers again: what waited in memory goes to disk, encrypted.
       if (opened.pending.some((p) => p.sealed === undefined && p.text !== undefined) && encrypt(name) !== undefined) write(name, opened)
       return opened
