@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Plus, X, type Globe } from '../lib/icons'
+import { CircleX, Plus, RotateCcwArrow, SquareX, X, type Globe } from '../lib/icons'
 import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 
 /**
@@ -45,13 +45,18 @@ export interface PanelStripTab {
  * next once it is gone (a close the target must confirm first included); + opens the target's menu, which Escape, a
  * press outside or a window resize dismisses.
  */
-export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, onClose, onCloseAll, menu, className, active = true }: {
+export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, onClose, onCloseAll, onCloseOthers, onReopen, menu, className, active = true }: {
   tabs: readonly T[]
   /** The strip's accessible name. */
   label: string
   onSelect(tab: T): void
   onClose(tab: T): void
+  /** Closes every tab. With it, a tab has a right-click menu. */
   onCloseAll?: () => void
+  /** Closes every tab but this one. */
+  onCloseOthers?: (tab: T) => void
+  /** Opens the tab closed last again; absent while there is none. */
+  onReopen?: () => void
   /** The + menu's rows; `close` dismisses the menu. None: no + button. */
   menu?: (close: () => void) => ReactNode
   className?: string
@@ -61,6 +66,8 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
   const [openMenu, setOpenMenu] = useState<'add' | 'tab' | null>(null)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
   const menuAnchor = useRef<HTMLElement | null>(null)
+  /** The tab whose menu is open. */
+  const menuTabKey = useRef<string | null>(null)
   const addRef = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLElement>(null)
   // The tab being closed while focus was in it: once it is gone, focus goes to the tab shown next.
@@ -95,9 +102,10 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
     }
   }, [openMenu, closeMenu])
 
-  const openTabMenu = (anchor: HTMLElement, x: number, y: number) => {
+  const openTabMenu = (key: string, anchor: HTMLElement, x: number, y: number) => {
+    menuTabKey.current = key
     menuAnchor.current = anchor
-    setMenuPosition({ top: Math.max(8, Math.min(y, window.innerHeight - 52)), left: Math.max(8, Math.min(x, window.innerWidth - 168)) })
+    setMenuPosition({ top: Math.max(8, Math.min(y, window.innerHeight - 176)), left: Math.max(8, Math.min(x, window.innerWidth - 200)) })
     setOpenMenu('tab')
   }
 
@@ -108,6 +116,12 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
   const closeFocused = (tab: T) => {
     closingKey.current = tab.key
     onClose(tab)
+  }
+  /** Runs a menu row on the tab the menu opened on, which may have closed by itself meanwhile. */
+  const onMenuTab = (run: (tab: T) => void) => {
+    closeMenu()
+    const tab = tabs.find((entry) => entry.key === menuTabKey.current)
+    if (tab?.closable) run(tab)
   }
   const itemKeys = tabs.map((tab) => tab.key).join('\n')
 
@@ -139,7 +153,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
     if (onCloseAll && tabs[index]!.closable && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
       event.preventDefault()
       const bounds = event.currentTarget.getBoundingClientRect()
-      openTabMenu(event.currentTarget, bounds.left, bounds.bottom + 4)
+      openTabMenu(tabs[index]!.key, event.currentTarget, bounds.left, bounds.bottom + 4)
       return
     }
     const last = tabs.length - 1
@@ -183,7 +197,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
               if (!anchor) return
               event.preventDefault()
               event.stopPropagation()
-              openTabMenu(anchor, event.clientX, event.clientY)
+              openTabMenu(tab.key, anchor, event.clientX, event.clientY)
             } : undefined}
           >
             <button
@@ -247,12 +261,24 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
       </div>}
       {openMenu && createPortal(
         <div ref={menuRef} className="surface-menu-popover" role="menu" aria-label={openMenu === 'add' ? 'Add panel' : 'Panel tab actions'}
-          style={{ position: 'fixed', ...menuPosition, ...(openMenu === 'tab' ? { minWidth: 160 } : {}) }} onKeyDown={onMenuKeyDown}>
-          {openMenu === 'add' ? menu?.(() => setOpenMenu(null)) : (
-            <button type="button" role="menuitem" className="surface-menu-row" onClick={() => { closeMenu(); onCloseAll?.() }}>
-              <span className="surface-menu-row-label"><X size={16} strokeWidth={1.8} />Close all</span>
+          style={{ position: 'fixed', ...menuPosition, ...(openMenu === 'tab' ? { minWidth: 180 } : {}) }} onKeyDown={onMenuKeyDown}>
+          {openMenu === 'add' ? menu?.(() => setOpenMenu(null)) : <>
+            <button type="button" role="menuitem" className="surface-menu-row" onClick={() => onMenuTab(closeFocused)}>
+              <span className="surface-menu-row-label"><X size={16} strokeWidth={1.8} />Close tab</span>
             </button>
-          )}
+            {onCloseOthers && tabs.length > 1 && <button type="button" role="menuitem" className="surface-menu-row" onClick={() => onMenuTab(onCloseOthers)}>
+              <span className="surface-menu-row-label"><CircleX size={16} strokeWidth={1.8} />Close others</span>
+            </button>}
+            <button type="button" role="menuitem" className="surface-menu-row" onClick={() => { closeMenu(); onCloseAll?.() }}>
+              <span className="surface-menu-row-label"><SquareX size={16} strokeWidth={1.8} />Close all</span>
+            </button>
+            {onReopen && <>
+              <div className="surface-menu-separator" role="separator" />
+              <button type="button" role="menuitem" className="surface-menu-row" onClick={() => { closeMenu(); onReopen() }}>
+                <span className="surface-menu-row-label"><RotateCcwArrow size={16} strokeWidth={1.8} />Reopen closed tab</span>
+              </button>
+            </>}
+          </>}
         </div>,
         document.body
       )}
