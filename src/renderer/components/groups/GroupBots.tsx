@@ -9,6 +9,7 @@ import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { buildGroupBotLooks } from './groupBotLooks'
 import { RosterAvatar } from './GroupEditors'
+import { GroupBotToolsDialog } from './GroupBotToolsDialog'
 
 type Request = (method: string, input: unknown) => Promise<unknown>
 type Member = GroupView['group']['members'][number]
@@ -98,6 +99,7 @@ export function GroupBots({
   const [loaded, setLoaded] = useState(false)
   const [form, setForm] = useState<BotForm | null>(null)
   const [confirmRemove, setConfirmRemove] = useState<GroupBot | null>(null)
+  const [toolsOf, setToolsOf] = useState<{ entry: GroupBot; bound: GroupBotBindingRecord } | null>(null)
   const [memberQuery, setMemberQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [alert, setAlert] = useState<string | null>(null)
@@ -123,6 +125,7 @@ export function GroupBots({
     setLoaded(false)
     setForm(null)
     setConfirmRemove(null)
+    setToolsOf(null)
     setMemberQuery('')
     setDialogError(null)
     setAlert(null)
@@ -436,15 +439,29 @@ export function GroupBots({
               <div className="group-bot-actions">
                 {!entry.inactive &&
                   (bound ? (
-                    <button
-                      type="button"
-                      className="settings-btn"
-                      aria-label={'Who can mention ' + entry.name}
-                      disabled={busy || !online}
-                      onClick={() => openPermissions(entry, bound)}
-                    >
-                      Who can mention
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="settings-btn"
+                        aria-label={'Who can mention ' + entry.name}
+                        disabled={busy || !online}
+                        onClick={() => openPermissions(entry, bound)}
+                      >
+                        People
+                      </button>
+                      <button
+                        type="button"
+                        className="settings-btn"
+                        aria-label={'Tools for ' + entry.name}
+                        disabled={busy || !online}
+                        onClick={() => {
+                          setAlert(null)
+                          setToolsOf({ entry, bound })
+                        }}
+                      >
+                        Tools{bound.tools?.length ? ` · ${bound.tools.length}` : ''}
+                      </button>
+                    </>
                   ) : (
                     loaded &&
                     localBots.length > 0 && (
@@ -566,6 +583,20 @@ export function GroupBots({
           </Modal>,
           document.body
         )}
+      {toolsOf && (
+        <GroupBotToolsDialog
+          name={toolsOf.entry.name}
+          groupName={group.name}
+          bound={toolsOf.bound}
+          online={online}
+          request={request}
+          onClose={() => setToolsOf(null)}
+          onSaved={() => {
+            setToolsOf(null)
+            void load().catch(() => setAlert('Could not read your bots here.'))
+          }}
+        />
+      )}
       {confirmRemove &&
         createPortal(
           <Modal

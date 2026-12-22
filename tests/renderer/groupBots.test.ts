@@ -57,7 +57,7 @@ function server() {
       view.group.bots.push({ ...bot, ownerMemberId: me, online: false }),
     splice: (_from: number) => void (view.group.bots = [])
   }
-  const bindings: { groupId: string; botId: string; mousseBotId: string; allowed: string[] }[] = []
+  const bindings: { groupId: string; botId: string; mousseBotId: string; allowed: string[]; tools?: string[] }[] = []
   let registerFails: string | undefined
   let bindingFails: string | undefined
   let committed = false
@@ -86,6 +86,8 @@ function server() {
         }
         bindings.splice(0, bindings.length, input as never)
         return { binding: input }
+      case 'groups.bots.bindings.tools':
+        return { tools: [{ id: 'web', kind: 'web', name: 'Web' }, { id: 'app:mail', kind: 'app', name: 'Mail' }] }
       case 'groups.bots.own.remove':
         runs.splice(0)
         return { revision: '6' }
@@ -648,4 +650,24 @@ it('shows an inactive own bot as Inactive with Remove only', async () => {
   expect(button('Set up Helper')).toBeUndefined()
   expect(button('Who can mention Helper')).toBeUndefined()
   expect(button('Remove Helper')).toBeTruthy()
+})
+
+it('shares no tool until its owner switches it on, and saving tools never brings back a person taken off meanwhile', async () => {
+  const s = server()
+  view.group.bots.push({ botId, name: 'Helper', ownerMemberId: me, online: true })
+  s.bindings.push({ groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me, jo] })
+  act(() => root.render(createElement(GroupBots, { view, localBots, onChanged: () => {}, request: s.request } as never)))
+  await flush()
+  await click('Tools for Helper')
+  await flush()
+  expect(['Web', 'Mail'].map((name) => toggle(name).getAttribute('aria-checked'))).toEqual(['false', 'false'])
+  await clickSwitch('Mail')
+  // Another window takes Jo off while this one is open.
+  s.bindings[0].allowed = [me]
+  await click('Save')
+  await flush()
+  expect(s.bindings).toEqual([{ groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me], tools: ['app:mail'] }])
+  await click('Tools for Helper')
+  await flush()
+  expect(['Web', 'Mail'].map((name) => toggle(name).getAttribute('aria-checked'))).toEqual(['false', 'true'])
 })
