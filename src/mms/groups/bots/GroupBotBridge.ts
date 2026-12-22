@@ -100,8 +100,8 @@ const CATCH_UP = ['groups.info', 'groups.channels.info', 'groups.history', 'grou
 const CATCH_UP_PAGES = 100
 /** A `before` past every message: the newest page. */
 const NEWEST = '9223372036854775807'
-/** Failures that pass: tried again. After any other, a channel is left out of the catch-up. */
-const TRANSIENT = new Set<unknown>(['unavailable', 'busy', 'uncertain', 'pass_required', 'pass_expired', 'pass_invalid', undefined])
+/** The failures that are a channel's own, so the catch-up goes on without it. Any other says nothing of it: tried again. */
+const CHANNEL_CLOSED = new Set<unknown>(['access_denied', 'not_found', 'unsupported', 'update_required'])
 
 const key = (binding: GroupBotBinding) => `${binding.groupId}-${binding.botId}`
 const empty = (): GroupBotBridgeState => ({ handled: [], pending: [] })
@@ -242,7 +242,7 @@ export class GroupBotBridge {
 
   /** Returns when the failure is that channel's own; throws when it may pass. A Group that can't be read either proves nothing. */
   private async leaveOut(groupId: string, error: unknown): Promise<void> {
-    if (TRANSIENT.has(codeOf(error))) throw error
+    if (!CHANNEL_CLOSED.has(codeOf(error))) throw error
     if (codeOf(error) === 'access_denied') await this.groups.call('groups.info', { groupId })
   }
 

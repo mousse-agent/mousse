@@ -421,6 +421,23 @@ describe('GroupBotBridge: mentions before the first read', () => {
     expect(g.replies.map((r) => r.text)).toEqual(['answer to right after'])
   })
 
+  it.each(['storage_unavailable', 'trust_failed', 'busy', 'a code of a later client'])(
+    'notes nothing when a channel fails with %s, so that no mention there is missed',
+    async (code) => {
+      const g = group()
+      const store = memoryBridgeStore()
+      const bridge = new GroupBotBridge(g.groups, turns(), store)
+      g.historyRefused = code
+      await expect(bridge.note(binding)).rejects.toMatchObject({ code })
+      expect(store.load(binding).since).toBeUndefined()
+      g.historyRefused = undefined
+      await bridge.note(binding)
+      g.say('hello', at)
+      await bridge.poll(binding)
+      expect(g.replies.map((r) => r.text)).toEqual(['answer to hello'])
+    }
+  )
+
   it('asks nobody again when the first catch-up is cut short', async () => {
     const g = group()
     const store = memoryBridgeStore()
