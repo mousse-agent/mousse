@@ -105,7 +105,7 @@ function fakeExtensions(installed: ExtensionSummary[]) {
     setSecret: vi.fn(),
     deleteSecret: vi.fn(),
     pickLocalPackage: vi.fn(async () => null),
-    panel: { listSessions: vi.fn(async () => []), open: vi.fn(), close: vi.fn(), attach: vi.fn(), detach: vi.fn(), visible: vi.fn(), appearance: vi.fn() },
+    panel: { listSessions: vi.fn(async () => ({ sessions: [] })), open: vi.fn(), close: vi.fn(), attach: vi.fn(), detach: vi.fn(), visible: vi.fn(), appearance: vi.fn() },
     onChanged: vi.fn(() => () => undefined),
     onPanelCommand: vi.fn(() => () => undefined),
     onPanelEvent: vi.fn(() => () => undefined),
