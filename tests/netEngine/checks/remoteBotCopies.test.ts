@@ -1,9 +1,9 @@
 /**
  * The bots of another computer on the viewing computer, over two real daemons paired through the engine: the viewer
- * lists the owner's bot under a qualified id from the owner's bots feed, fills the copy of its chat from its stream
- * (display-only notes never written), keeps both while the owner is out of reach, and loses both, on disk too, when
- * the owner takes the bot from its Devices or sets the viewer's bot level to Off. "Work on threads" stays off on the
- * owner throughout. The same rules with a scripted Bridge are `tests/net/bridge/routed/remoteBotRegistry.test.ts`.
+ * lists the owner's bot under a qualified id, fills the copy of its chat while it is open (display-only notes never
+ * written), keeps both while the owner is out of reach and catches up after, and loses both, on disk too, when the
+ * owner takes the bot from its Devices or sets the viewer's bot level to Off. "Work on threads" stays off on the owner
+ * throughout. The same rules with a scripted Bridge are `tests/net/bridge/routed/remoteBotRegistry.test.ts`.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
@@ -30,20 +30,10 @@ describe('bots of another computer on the viewing computer', () => {
       store.close()
     }
   }
-  /** The viewer's Bridge copies of the owner's bot streams (the bots feed and each chat), in its `net.db`. */
-  const streamCopies = (): string[] =>
-    (viewer.mms.net.runtime().db.database
-      .prepare("SELECT entity FROM net_bridge_hub_threads WHERE target=? AND entity LIKE 'private:mousse:bot%'")
-      .all(ownerOnViewer) as Array<{ entity: string }>)
-      .map((row) => row.entity)
-      .sort()
-  const say = (botId: string, seq: number, text: string) =>
-    owner.mms.personalBots!.events.emit('message', {
-      botId,
-      message: { id: `bm_${botId}_${seq}`, seq, at: new Date().toISOString(), author: 'bot', kind: 'reply', text, chips: [] },
-      botName: 'bot',
-      quiet: false
-    })
+  const say = (botId: string, text: string) => owner.mms.personalBots!.chat.post({ botId, author: 'bot', kind: 'text', text })
+  const texts = (botId: string) => registry().chats.messages(ownerOnViewer, botId).map((message) => message.text)
+  const live = (botId: string) =>
+    vi.waitFor(() => expect(registry().chats.live(ownerOnViewer, botId)).toBe(true), { timeout: 30_000 })
 
   beforeAll(async () => {
     owner = await fabric.computer('owner')
@@ -68,9 +58,10 @@ describe('bots of another computer on the viewing computer', () => {
     await vi.waitFor(() => expect(listed().sort()).toEqual([[`${ownerOnViewer}:${keeper}`, false], [`${ownerOnViewer}:${writer}`, false]].sort()), { timeout: 30_000 })
 
     const notes: string[] = []
-    await registry().chats.open(ownerOnViewer, keeper, { delta: (type) => notes.push(type) })
-    say(keeper, 1, 'The servers are up.')
-    await vi.waitFor(() => expect(registry().chats.messages(ownerOnViewer, keeper).map((message) => message.text)).toContain('The servers are up.'), { timeout: 20_000 })
+    registry().chats.open(ownerOnViewer, keeper, { delta: (type) => notes.push(type) })
+    await live(keeper)
+    say(keeper, 'The servers are up.')
+    await vi.waitFor(() => expect(texts(keeper)).toContain('The servers are up.'), { timeout: 20_000 })
     const before = registry().chats.messages(ownerOnViewer, keeper)
     owner.mms.personalBots!.events.emit('activity', { botId: keeper, activationId: 'act_copies', chip: { kind: 'tool', label: 'Reading the logs' } })
     await vi.waitFor(() => expect(notes).toContain('bots.activity'), { timeout: 20_000 })
@@ -83,29 +74,59 @@ describe('bots of another computer on the viewing computer', () => {
     expect(disk().feeds.flat().sort()).toEqual([keeper, writer].sort())
     expect(disk().chats).toEqual([[keeper, before.length]])
     expect(registry().chats.messages(ownerOnViewer, keeper)).toEqual(before)
+    say(keeper, 'One went down meanwhile.')
 
-    // Back: listed live again.
+    // Back: listed live again, and the open chat has what was said meanwhile, once.
     await fabric.back(owner)
     await fabric.connect(viewer, ownerOnViewer)
     await vi.waitFor(() => expect(listed().every(([, offline]) => !offline)).toBe(true), { timeout: 30_000 })
+    await vi.waitFor(() => expect(texts(keeper)).toEqual([...before.map((message) => message.text), 'One went down meanwhile.']), { timeout: 30_000 })
+  }, 180_000)
+
+  it('shows a reply being written when the owner went out of reach in the middle of it, and never its older text after the message', async () => {
+    await live(keeper)
+    const home = owner.mms.personalBots!.service.get(keeper).summary.homeThreadId!
+    const write = (content: string) =>
+      owner.mms.orchestrator.emit('thread-message-updated', { threadId: home, message: { id: 'm_reply_copies', role: 'assistant', content, hidden: false } } as never)
+    const writing = () => registry().chats.writing(ownerOnViewer, keeper).map((reply) => reply.text)
+    const heard: string[] = []
+    const watcher = registry().chats.open(ownerOnViewer, keeper, {
+      delta: (type, data) => type === 'bots.reply' && heard.push((data as { text?: string }).text ?? ''),
+      message: (message) => heard.push(`message: ${message.text}`)
+    })
+    write('Restarting')
+    await vi.waitFor(() => expect(writing()).toEqual(['Restarting']), { timeout: 20_000 })
+
+    await fabric.away(owner)
+    await vi.waitFor(() => expect(registry().chats.live(ownerOnViewer, keeper)).toBe(false), { timeout: 30_000 })
+    write('Restarting the second server')
+    await fabric.back(owner)
+    await fabric.connect(viewer, ownerOnViewer)
+    await vi.waitFor(() => expect(writing()).toEqual(['Restarting the second server']), { timeout: 30_000 })
+
+    say(keeper, 'Both servers are up.')
+    await vi.waitFor(() => expect(heard).toContain('message: Both servers are up.'), { timeout: 20_000 })
+    expect(writing()).toEqual([])
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(heard.at(-1)).toBe('message: Both servers are up.')
+    watcher.close()
   }, 180_000)
 
   it('loses a bot the owner takes from its Devices: row and chat copy, on disk too', async () => {
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, writer)).toBeDefined(), { timeout: 30_000 })
-    await registry().chats.open(ownerOnViewer, writer)
-    say(writer, 1, 'A draft is ready.')
+    registry().chats.open(ownerOnViewer, writer)
+    await live(writer)
+    say(writer, 'A draft is ready.')
     await vi.waitFor(() => expect(disk().chats.map(([bot]) => bot)).toContain(writer), { timeout: 20_000 })
-    await vi.waitFor(() => expect(streamCopies()).toContain(`private:mousse:bot:${writer}`), { timeout: 20_000 })
 
     owner.mms.botDeviceAccess.set(writer, { mode: 'chosen', nodes: [] })
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, writer)).toBeUndefined(), { timeout: 30_000 })
     expect(registry().chats.messages(ownerOnViewer, writer)).toEqual([])
     expect(disk().feeds.flat()).toEqual([keeper])
     expect(disk().chats.map(([bot]) => bot)).toEqual([keeper])
-    await vi.waitFor(() => expect(streamCopies()).not.toContain(`private:mousse:bot:${writer}`), { timeout: 20_000 })
   }, 120_000)
 
-  it('loses every bot of the owner when its bot level for the viewer goes to Off: rows, chat copies and stream copies', async () => {
+  it('loses every bot of the owner when its bot level for the viewer goes to Off: rows and chat copies', async () => {
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)?.offline).toBeUndefined(), { timeout: 30_000 })
     expect(disk().chats.map(([bot]) => bot)).toEqual([keeper])
 
@@ -113,7 +134,6 @@ describe('bots of another computer on the viewing computer', () => {
     await vi.waitFor(() => expect(registry().rows()).toEqual([]), { timeout: 30_000 })
     expect(registry().chats.messages(ownerOnViewer, keeper)).toEqual([])
     expect(disk()).toEqual({ feeds: [], chats: [] })
-    await vi.waitFor(() => expect(streamCopies()).toEqual([]), { timeout: 20_000 })
   }, 120_000)
 })
 
@@ -143,13 +163,7 @@ describe('bots of a computer whose pairing no longer accepts the viewing compute
 
   it('loses them when the owner removes the pairing: not kept as offline', async () => {
     await vi.waitFor(() => expect(registry().rows().map((row) => [row.botId, row.offline])).toEqual([[keeper, undefined]]), { timeout: 30_000 })
-    await registry().chats.open(ownerOnViewer, keeper)
-    owner.mms.personalBots!.events.emit('message', {
-      botId: keeper,
-      message: { id: 'bm_removed_1', seq: 1, at: new Date().toISOString(), author: 'bot', kind: 'reply', text: 'The servers are up.', chips: [] },
-      botName: 'bot',
-      quiet: false
-    })
+    registry().chats.open(ownerOnViewer, keeper)
     const store = () => new SqliteRemoteBots(registry().copyPath)
     const chats = () => {
       const opened = store()
@@ -171,12 +185,5 @@ describe('bots of a computer whose pairing no longer accepts the viewing compute
     } finally {
       opened.close()
     }
-    await vi.waitFor(
-      () =>
-        expect(
-          viewer.mms.net.runtime().db.database.prepare("SELECT entity FROM net_bridge_hub_threads WHERE target=? AND entity LIKE 'private:mousse:bot%'").all(ownerOnViewer)
-        ).toEqual([]),
-      { timeout: 20_000 }
-    )
   }, 180_000)
 })
