@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { newId, type NodeId } from '../../src/shared/net'
-import type { BotDeviceAccess, BotsForDeviceView } from '../../src/shared/bots/personal/deviceAccess'
+import type { BotDeviceAccess, BotDevicesView, BotsForDeviceView } from '../../src/shared/bots/personal/deviceAccess'
 import { Fabric, approveAll, eventually, rowFor, type Computer } from './checks/harness'
 
 let made = 0
@@ -167,16 +167,14 @@ describe('a bot on every device', () => {
     identity.issueNodeDelegation({ node, keys: (await computer(`${name}-keys`)).mms.net.runtime().keys.nodeKeys(), name, caps: ['read'] })
     return node
   }
-  /** While `during` runs, the owner's signed roster can't be read; the pairings still can. */
+  /** While `during` runs, the owner's signed roster can't be read, and nothing says so; the pairings still can. */
   async function rosterUnread(owner: Computer, during: () => Promise<void> | void) {
     const unread = vi.spyOn(owner.mms.net.runtime().identity, 'roster').mockReturnValue(undefined)
     try {
-      owner.mms.peers.changed()
       await during()
     } finally {
       unread.mockRestore()
     }
-    owner.mms.peers.changed()
   }
   const storedFor = (owner: Computer, botId: string) => (JSON.parse(readFileSync(owner.mms.botDeviceAccess.path, 'utf8')) as { bots: Record<string, unknown> }).bots[botId]
 
@@ -188,6 +186,8 @@ describe('a bot on every device', () => {
     owner.mms.peers.changed()
     expect(storedFor(owner, ids.Shared)).toEqual({ mode: 'every_device', except: [tablet] })
     await rosterUnread(owner, () => {
+      // A device comes or goes meanwhile: the devices are looked at again.
+      owner.mms.peers.changed()
       expect(storedFor(owner, ids.Shared)).toEqual({ mode: 'every_device', except: [tablet] })
     })
     expect(owner.mms.botReach!.canReach(ids.Shared, tablet)).toBe(false)
@@ -195,6 +195,78 @@ describe('a bot on every device', () => {
     owner.mms.peers.changed()
     expect(storedFor(owner, ids.Shared)).toEqual({ mode: 'every_device' })
   }, 60_000)
+
+  /** About's Devices, and a choice saved from it as the page saves one: with the devices it showed. */
+  const viewOf = (owner: Computer, botId: string) => owner.dispatch('bots.devices.get', { botId }, true) as Promise<BotDevicesView>
+  const saveFrom = (owner: Computer, botId: string, view: BotDevicesView, access: BotDeviceAccess) =>
+    owner.dispatch('bots.devices.set', { botId, access, listed: view.devices.map((device) => device.node) }, true)
+
+  it('a choice saved from a page that could not list a device changes nothing of it, though it is listed again by then', async () => {
+    const { owner, ids } = await ownerWith('stale-owner', { Shared: { mode: 'every_device' }, Picked: { mode: 'this_computer' } })
+    const laptop = await pair(owner, await computer('stale-laptop'.padEnd(23, '-')))
+    const tablet = await pair(owner, await computer('stale-tablet'.padEnd(23, '-')))
+    await setFor(owner, laptop.node, [ids.Picked])
+    await owner.mms.netEngine.stop()
+    const [shared, picked] = [await viewOf(owner, ids.Shared), await viewOf(owner, ids.Picked)]
+    expect([shared.devices, picked.devices]).toEqual([[], []])
+    await owner.mms.netEngine.enable()
+    await saveFrom(owner, ids.Shared, shared, { mode: 'every_device' })
+    await saveFrom(owner, ids.Picked, picked, { mode: 'chosen', nodes: [tablet.node] })
+    const reach = owner.mms.botReach!
+    expect([reach.canReach(ids.Shared, laptop.node), reach.canReach(ids.Shared, tablet.node)]).toEqual([false, true])
+    expect([reach.canReach(ids.Picked, laptop.node), reach.canReach(ids.Picked, tablet.node)]).toEqual([true, true])
+    // Listed, it is the owner's word again.
+    await saveFrom(owner, ids.Picked, await viewOf(owner, ids.Picked), { mode: 'chosen', nodes: [tablet.node] })
+    expect(reach.canReach(ids.Picked, laptop.node)).toBe(false)
+  }, 60_000)
+
+  it('a device blocked while its own change of a bot\'s devices runs saves nothing from then on', async () => {
+    const { owner, ids } = await ownerWith('race-owner', { Shared: { mode: 'every_device' } })
+    const laptop = await computer('race-laptop'.padEnd(23, '-'))
+    const { node, host } = await pair(owner, laptop)
+    const tablet = await pair(owner, await computer('race-tablet'.padEnd(23, '-')))
+    await owner.dispatch('bridge.policy', { node, bots: 'full' }, true)
+    const read = owner.mms.botReach!.devices
+    let whenBlocked: unknown
+    const ran = vi.spyOn(owner.mms.botDeviceAccess, 'set')
+    // The owner blocks it while its call reads the devices.
+    vi.spyOn(owner.mms.botReach!, 'devices').mockImplementation(async (prefer) => {
+      if (prefer === node && !whenBlocked) {
+        owner.mms.net.runtime().policy.set(node, { blocked: true })
+        whenBlocked = storedFor(owner, ids.Shared)
+      }
+      return read(prefer)
+    })
+    await laptop.mms.netEngine.client(host).rpc('bots.devices.set', { botId: ids.Shared, access: { mode: 'every_device', except: [tablet.node] } }, { id: newId('rpc'), idem: newId('rpc'), deadlineMs: 10_000 }).catch(() => undefined)
+    // It was let in and ran: the block found it at work.
+    expect(whenBlocked).toBeDefined()
+    expect(ran).toHaveBeenCalledTimes(1)
+    expect(storedFor(owner, ids.Shared)).toEqual(whenBlocked)
+  }, 60_000)
+
+  it('with networking off, a device still paired loses nothing it sent, and one left out or picked stays so', async () => {
+    const { owner, ids } = await ownerWith('asleep-owner', { Shared: { mode: 'every_device' }, Picked: { mode: 'this_computer' }, Other: { mode: 'every_device' } })
+    const laptop = await computer('asleep-laptop'.padEnd(23, '-'))
+    const { node, host } = await pair(owner, laptop)
+    await setFor(owner, node, [ids.Shared, ids.Picked])
+    await owner.dispatch('bridge.policy', { node, bots: 'full' }, true)
+    const call = (method: string, params: Record<string, unknown>) => laptop.mms.netEngine.client(host).rpc(method, params, { id: newId('rpc'), idem: newId('rpc'), deadlineMs: 10_000 }) as Promise<Record<string, unknown>>
+    const data = Buffer.from('notes')
+    const staged: string[] = []
+    for (const botId of [ids.Shared, ids.Picked])
+      staged.push((await call('bots.stage', { botId, clientRequestId: `asleep-stage-${botId}`, offset: 0, dataB64: data.toString('base64'), name: 'notes.txt', size: data.length })).stage as string)
+    const withdraw = vi.spyOn(owner.mms.personalBots!.service, 'withdrawQueued')
+    await owner.mms.netEngine.stop()
+    // What reaches what changes meanwhile, so what each device sent is looked at again.
+    await owner.dispatch('bots.devices.set', { botId: ids.Other, access: { mode: 'this_computer' } }, true)
+    const lost = withdraw.mock.calls.at(-1)![0]
+    expect([lost(ids.Shared, node), lost(ids.Picked, node)]).toEqual([false, false])
+    expect([owner.mms.botReach!.canReach(ids.Picked, node), owner.mms.botReach!.canReach(ids.Other, node)]).toEqual([true, false])
+    await fabric.back(owner)
+    await fabric.connect(laptop, host)
+    for (const [index, botId] of [ids.Shared, ids.Picked].entries())
+      await call('bots.chat.send', { botId, text: 'Here', clientRequestId: `asleep-${index}`, staged: [staged[index]] })
+  }, 90_000)
 
   it('All my devices, saved again while a device left out is not listed, keeps that device out', async () => {
     const { owner, ids } = await ownerWith('unlisted-owner', { Shared: { mode: 'every_device' } })
@@ -205,7 +277,7 @@ describe('a bot on every device', () => {
     await owner.mms.netEngine.enable()
     expect(owner.mms.botReach!.canReach(ids.Shared, laptop.node)).toBe(false)
     // Listed again, the same choice lets it in: the owner sees it was left out.
-    await owner.dispatch('bots.devices.set', { botId: ids.Shared, access: { mode: 'every_device' } }, true)
+    await saveFrom(owner, ids.Shared, await viewOf(owner, ids.Shared), { mode: 'every_device' })
     expect(owner.mms.botReach!.canReach(ids.Shared, laptop.node)).toBe(true)
   }, 60_000)
 
@@ -216,30 +288,29 @@ describe('a bot on every device', () => {
     const policy = owner.mms.net.runtime().policy
     for (const node of [laptop.node, tablet]) policy.set(node, { maxPermissionMode: 'full' })
     const withdraw = vi.spyOn(owner.mms.personalBots!.service, 'withdrawQueued')
-    const lost = (node: NodeId) => withdraw.mock.calls.at(-1)![0](ids.Shared, node)
+    // As the service asks it at each change; asked again later, nothing having changed.
+    policy.set(tablet, { terminal: true })
+    const asked = withdraw.mock.calls.at(-1)![0]
     const mode = (node: NodeId) => owner.mms.scheduled.permissionRequestNow({ permissionMode: 'full', permissionCeiling: 'full', heldTo: { botId: ids.Shared, node, limit: 'full' } })
-    owner.mms.peers.changed()
     expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'full'])
     await rosterUnread(owner, () => {
       // The pairing is one of the owner's devices either way.
       expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'ask'])
       expect(owner.mms.botReach!.canReach(ids.Shared, tablet)).toBe(false)
-      expect([lost(laptop.node), lost(tablet)]).toEqual([false, false])
+      expect([asked(ids.Shared, laptop.node), asked(ids.Shared, tablet)]).toEqual([false, false])
     })
     expect(mode(tablet)).toBe('full')
-    // With the engine stopped too, nothing says which devices are the owner's.
+    // With the engine stopped too, the pairing is still kept, so it is still known; the roster's device is not.
     await owner.mms.netEngine.stop()
     await rosterUnread(owner, () => {
-      expect([mode(laptop.node), mode(tablet)]).toEqual(['ask', 'ask'])
-      expect([lost(laptop.node), lost(tablet)]).toEqual([false, false])
+      expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'ask'])
+      expect([asked(ids.Shared, laptop.node), asked(ids.Shared, tablet)]).toEqual([false, false])
     })
     await owner.mms.netEngine.enable()
-    owner.mms.peers.changed()
     expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'full'])
     owner.mms.net.runtime().identity.revoke(tablet)
-    owner.mms.peers.changed()
     expect(mode(tablet)).toBe('ask')
-    expect(lost(tablet)).toBe(true)
+    expect(withdraw.mock.calls.at(-1)![0](ids.Shared, tablet)).toBe(true)
   }, 60_000)
 
   it('a stop between a device\'s list and its level leaves it at Off with the new list', async () => {

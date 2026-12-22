@@ -3,6 +3,8 @@ import { isId } from '../../shared/net/ids'
 import {
   botDeviceAccessProblem,
   devicesNamed,
+  devicesShown,
+  listedDevicesProblem,
   withDevicesNamed,
   type BotDeviceAccess,
   type BotDeviceChoice,
@@ -56,13 +58,14 @@ export async function botDevicesView(source: Pick<BotDevicesSource, 'store' | 'd
 
 /**
  * Saves a bot's Devices choice (the bot is known to be there): a device it names must still be on the account, when the
- * account's devices can be read now. `invalid_params` otherwise. One left out that is not listed now stays left out.
+ * account's devices can be read now. `invalid_params` otherwise. `listed`: the devices the owner was shown; nothing of
+ * any other device changes, whatever can be read by now.
  */
-export async function setBotDevices(source: Pick<BotDevicesSource, 'store' | 'devices' | 'changed'>, botId: string, access: BotDeviceAccess): Promise<void> {
+export async function setBotDevices(source: Pick<BotDevicesSource, 'store' | 'devices' | 'changed'>, botId: string, access: BotDeviceAccess, listed?: readonly string[]): Promise<void> {
   const devices = await source.devices().catch(() => undefined)
   const known = new Set(devices?.map((device) => device.node))
   if (devices && devicesNamed(access).some((node) => !known.has(node))) throw new DomainRpcError('invalid_params', 'One of those devices is no longer on your account.')
-  source.store.set(botId, access, known)
+  source.store.set(botId, access, devicesShown(access, listed))
   source.changed?.(botId)
 }
 
@@ -114,7 +117,7 @@ function validate(method: BotDeviceLocalMethod, value: unknown): Record<string, 
   }
   if (!isBotId(p.botId)) throw new DomainRpcError('invalid_params', 'A bot id is required')
   if (method === 'bots.devices.set') {
-    const problem = botDeviceAccessProblem(p.access)
+    const problem = botDeviceAccessProblem(p.access) ?? listedDevicesProblem(p.listed)
     if (problem) throw new DomainRpcError('invalid_params', problem)
   }
   if (method === 'bots.devices.offers' && typeof p.open !== 'boolean') throw new DomainRpcError('invalid_params', 'open is true or false')
@@ -151,7 +154,7 @@ export function registerBotDeviceMethods(
           const source = sources.bot
           const botId = params.botId as string
           source.assertBot(botId)
-          if (method === 'bots.devices.set') await setBotDevices(source, botId, params.access as BotDeviceAccess)
+          if (method === 'bots.devices.set') await setBotDevices(source, botId, params.access as BotDeviceAccess, params.listed as string[] | undefined)
           if (method === 'bots.devices.offers') {
             if (!source.offers) throw new DomainRpcError('bots_unavailable', 'Offered messages are unavailable in this profile.')
             source.offers.set(botId, params.open as boolean)

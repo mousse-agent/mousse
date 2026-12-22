@@ -107,6 +107,8 @@ export type RemoteBotReach = (typeof REMOTE_BOT_REACH)[number]
 
 /** Most devices one bot's list holds. */
 export const MAX_BOT_DEVICES = 64
+/** Most devices a save says it was shown: more than one list holds, as a view lists every device there is. */
+export const MAX_LISTED_DEVICES = 1024
 
 /**
  * Why another device's device choice was refused by the bot's computer before anything ran there. Only the reason
@@ -135,6 +137,22 @@ export function botDeviceAccessProblem(value: unknown, validDevice: (node: unkno
   if (!Array.isArray(nodes) || nodes.length > MAX_BOT_DEVICES || new Set(nodes).size !== nodes.length || nodes.some((node) => !validDevice(node)))
     return `Chosen devices are up to ${MAX_BOT_DEVICES} distinct device ids.`
   return undefined
+}
+
+/** Why `value` is not the devices a view listed (`bots.devices.set`'s `listed`), or undefined when it is. */
+export function listedDevicesProblem(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > MAX_LISTED_DEVICES || new Set(value).size !== value.length || value.some((node) => !isId('node', node)))
+    return `The devices listed are up to ${MAX_LISTED_DEVICES} distinct device ids.`
+  return undefined
+}
+
+/**
+ * The devices a save says its owner was shown (`BotDeviceAccessStore.set`). A save that doesn't say was shown none, as far
+ * as the devices left out of every device go: they stay left out. Its picks are taken as they are.
+ */
+export function devicesShown(access: BotDeviceAccess, listed: readonly string[] | undefined): ReadonlySet<string> | undefined {
+  return listed || access.mode === 'every_device' ? new Set(listed) : undefined
 }
 
 /** Whether `node`, one of the owner's other devices, may reach a bot with this choice (the device's own switch aside). */
@@ -215,7 +233,11 @@ export interface BotsForDeviceView {
 
 export interface BotDeviceApi {
   'bots.devices.get': { params: { botId: string }; result: BotDevicesView }
-  'bots.devices.set': { params: { botId: string; access: BotDeviceAccess }; result: BotDevicesView }
+  /**
+   * `listed`: the devices of the view the choice was made in. The save changes nothing of a device that was not among
+   * them, so one that could not be listed then is neither let in nor dropped by it.
+   */
+  'bots.devices.set': { params: { botId: string; access: BotDeviceAccess; listed?: string[] }; result: BotDevicesView }
   /** Opens or closes the bot to offered messages (`BotDevicesView.offers`): this computer's window and command line only. */
   'bots.devices.offers': { params: { botId: string; open: boolean }; result: BotDevicesView }
   'bots.forDevice.get': { params: { node: string }; result: BotsForDeviceView }
