@@ -27,6 +27,8 @@ export function ThereCard({
   const page = usePage()
   const { name, phone, node, outside } = view
   const there = useAccessThere(!phone && outside === 'on' && view.online ? node : undefined, view.online, `${view.engine?.accessSaid} ${view.engine?.listsError}`)
+  // Just let in and not connected yet: whether it is a phone or a computer is for it to say.
+  const unmet = !phone && outside === 'never' && !view.platform && !view.version
   const words = accessThereWords(there)
   const off = offThere(there)
   const bots = useBotsStore((state) => state.bots.filter((bot) => bot.lives?.node === node).length)
@@ -49,7 +51,7 @@ export function ThereCard({
       )}
     </>
   ) : (
-    <span title={view.versionDetail}>{[view.platform, view.version && `Mousse ${view.version}`].filter(Boolean).join(' · ') || (phone ? 'Phone' : 'Computer')}</span>
+    <span title={view.versionDetail}>{[view.platform, view.version && `Mousse ${view.version}`].filter(Boolean).join(' · ') || (phone ? 'Phone' : unmet ? 'Not connected yet' : 'Computer')}</span>
   )
   return (
     <section className="dp-card" aria-label={phone ? name : `What you can do on ${name}`} data-device-node={node}>
@@ -76,7 +78,7 @@ export function ThereCard({
       </CardHead>
       {phone ? (
         <p className="dp-muted">Nothing to use on a phone.</p>
-      ) : (
+      ) : unmet ? null : (
         <>
           <Line
             big

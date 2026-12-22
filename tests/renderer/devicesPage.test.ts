@@ -268,6 +268,16 @@ describe('Add a device', () => {
     expect(pill('Laptop')?.getAttribute('aria-pressed')).toBe('true')
   })
 
+  it('says of a device that never connected neither that it is a computer nor that you could use it', async () => {
+    const d = daemon({ devices: [device({ node: 'n9', name: 'Pixel', direction: 'in', online: false })] })
+    await page()
+    const there = () => text(document.querySelector('[aria-label="What you can do on Pixel"], section[aria-label="Pixel"]'))
+    expect(there()).toContain('Not connected yet')
+    expect(there()).not.toMatch(/Computer|You can use it|asked first/)
+    await d.change({ devices: [device({ node: 'n9', name: 'Pixel', direction: 'in', deviceKind: 'phone' })] })
+    expect(there()).toContain('Nothing to use on a phone.')
+  })
+
   it('ends the codes it only showed once a device is in, and keeps one that was copied', async () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => undefined } })
     const code: NetEngineInvite = { invitation: 'inv-code', kind: 'ip', way: 'lan', expiresAt: soon() }
