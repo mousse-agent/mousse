@@ -41,7 +41,7 @@ export async function installMmsStartup(opts: {
   homeDir: string
   environment?: Record<string, string>
   execArguments?: readonly string[]
-}): Promise<void> {
+}): Promise<{ reloadStarted?: true }> {
   const startup = await loadMmsStartup()
   return startup.installStartup(opts)
 }

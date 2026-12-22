@@ -455,6 +455,21 @@ jobs:
       # The release helper of the engine commit the app pins (phase1b.desktop-builds).
       - name: Check the package carries the network helper of the pinned engine commit
         run: node scripts/check-packaged-net-helper.mjs "$(echo release/mac*/Mousse.app)"
+      - name: Check the network helper signing identity and minimal entitlements
+        run: |
+          helper="$(echo release/mac*/Mousse.app)/Contents/Resources/net-helper/mousse-helper"
+          info=$(codesign -dv --verbose=4 "$helper" 2>&1)
+          echo "$info"
+          # Pinned to preserve existing Developer ID "Mousse Net" legacy Keychain ACLs across updates.
+          echo "$info" | grep -q '^Identifier=mousse-helper$'
+          ents=$(codesign -d --entitlements - --xml "$helper" 2>&1 || true)
+          echo "$ents"
+          for banned in allow-jit allow-unsigned-executable-memory disable-library-validation device.audio-input device.camera; do
+            if echo "$ents" | grep -q "$banned"; then
+              echo "mousse-helper unexpectedly carries entitlement: $banned"
+              exit 1
+            fi
+          done
       # In-app updates download the zip (and only its changed blocks, from the .blockmap). latest-mac.yml goes to
       # the mac-feed job, which writes the feed the release carries; it is not a release file itself, so its
       # artifact is not named mousse-*.
