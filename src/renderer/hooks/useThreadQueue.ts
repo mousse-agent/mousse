@@ -271,7 +271,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   // A failed load is never shown: the last list stays, and the load keeps retrying quietly with
   // backoff until it succeeds or is superseded. Only the first failure of a streak is logged.
   // Resolves with the list it showed, or undefined when something newer took its place.
-  const loadQueue = useCallback(async (id: string): Promise<QueuedMessage[] | undefined> => {
+  const loadQueue = useCallback(async (id: string, onList?: (list: QueuedMessage[]) => void): Promise<QueuedMessage[] | undefined> => {
     // A load for a thread no longer shown must not supersede the shown thread's load.
     if (threadIdRef.current !== id) return
     const generation = ++loadGeneration.current
@@ -282,6 +282,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
         if (!current()) return
         loggedLoadFailure.current = false
         rememberQueue(id, list)
+        onList?.(list)
         setItems(list)
         setItemsThread(id)
         return list
@@ -335,6 +336,21 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
     // The notice says what happened; an error about the same message (its edit refused) adds nothing.
     if (thread === threadIdRef.current) setError(null)
   }, [])
+
+  // Rendered with the new list, so the message is never missing from both the queue and the transcript.
+  const holdStarting = useCallback((id: string, next: QueuedMessage[]) => {
+    const left = itemsThreadRef.current === id ? startingItem(listedRef.current, next, (itemId) => removing.current.has(itemId)) : null
+    if (left) setStarting({ item: left, promptId: lastPromptIdRef.current })
+  }, [])
+  // The end of a reply settles its steers and starts the next message. The update that says so can be lost on its way
+  // from another computer, and nothing else would take those rows away: a list that still has some is read again.
+  const reply = useRef({ threadId, takesSteer: replyTakesSteer })
+  useEffect(() => {
+    const before = reply.current
+    reply.current = { threadId, takesSteer: replyTakesSteer }
+    if (!threadId || before.threadId !== threadId || !before.takesSteer || replyTakesSteer || !listedRef.current.length) return
+    void loadQueue(threadId, (list) => holdStarting(threadId, list))
+  }, [threadId, replyTakesSteer, loadQueue, holdStarting])
 
   const arrived = useRef(arrivedInThread)
   arrived.current = arrivedInThread
@@ -423,11 +439,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       }
       settled = true
       loadGeneration.current += 1
-      // Rendered with the new list, so the message is never missing from both the queue and the transcript.
-      const left = itemsThreadRef.current === updatedId
-        ? startingItem(listedRef.current, next, (id) => removing.current.has(id))
-        : null
-      if (left) setStarting({ item: left, promptId: lastPromptIdRef.current })
+      holdStarting(updatedId, next)
       setItems(next)
       setItemsThread(updatedId)
     })
@@ -456,7 +468,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       if (retryTimer.current !== null) window.clearTimeout(retryTimer.current)
       retryTimer.current = null
     }
-  }, [threadId, sidePanel, loadQueue, reconcileEdit, rememberQueue])
+  }, [threadId, sidePanel, loadQueue, reconcileEdit, rememberQueue, holdStarting])
 
   useEffect(() => {
     if (threadId && itemsThread === threadId) reconcileEdit(threadId, items)

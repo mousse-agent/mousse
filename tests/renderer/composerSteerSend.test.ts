@@ -829,6 +829,22 @@ describe('follow-ups while switching between starting threads', () => {
         expect(composerInput().value).toBe('')
       })
 
+      it('a message still queued when its send is answered leaves the queue when the reply ends', async () => {
+        const w = await answerWith(held())
+        let list = [held()]
+        window.mousse.queue.list = async () => list
+        await stream()
+        await w.reply()
+        await settle()
+        // The reply reads it and ends; only the update that says it left the queue is lost.
+        list = []
+        await useStore((store) => store.addMessage(saved))
+        await useStore((store) => store.setTurnState({ threadId: remote, phase: 'completed', turnId: 'run-r', updatedAt: now }))
+        await settle()
+        expect(rows()).toHaveLength(0)
+        expect(composerInput().value).toBe('')
+      })
+
       it('a message whose transcript row is late too shows until the thread is read again, then once, there', async () => {
         const w = await answerWith(held())
         let read!: () => void
