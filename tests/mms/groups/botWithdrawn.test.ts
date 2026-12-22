@@ -212,3 +212,58 @@ it('keeps a reply that still waited when the client stopped', async () => {
   expect(child.posts()).toEqual([])
   expect(store.load(bound).pending).toMatchObject([{ dispatched: false }])
 })
+
+describe('what goes wrong before the reply is written', () => {
+  it.each(['says no', 'cannot tell'])('drops the reply for good when the check %s only as its channel is read', async (how) => {
+    const { child, groups, bound, store } = setup('a reply')
+    let asked = 0
+    const bridge = new GroupBotBridge(groups, { mention: async () => ({}) }, store, () => {
+      if (++asked !== 2) return bound
+      if (how === 'says no') return undefined
+      throw new Error('unreadable')
+    })
+    await bridge.poll(bound)
+    await bridge.poll(bound)
+    expect(child.posts()).toEqual([])
+    expect(store.load(bound).pending).toEqual([])
+    await groups.close()
+  })
+
+  it('keeps the reply when the wait for a change of account fails, and sends it once later', async () => {
+    const { child, groups, bridge, bound, store } = setup('a reply')
+    let failed = false
+    groups.setGate(() => {
+      if (failed || !store.load(bound).pending[0]?.dispatched) return undefined
+      failed = true
+      return Promise.reject(new Error('not cleared'))
+    })
+    await bridge.poll(bound)
+    expect(child.posts()).toEqual([])
+    expect(store.load(bound)).toMatchObject({ pending: [{ dispatched: false }] })
+    await bridge.poll(bound)
+    await bridge.poll(bound)
+    expect(child.posts()).toHaveLength(1)
+    expect(store.load(bound).pending).toEqual([])
+    await groups.close()
+  })
+
+  it('keeps the reply, and ends the poll, when the client breaks as its channel is asked for', async () => {
+    const { child, groups, bridge, bound, store } = setup('a reply')
+    await groups.capabilities()
+    let broke = false
+    const write = child.stdin.write.bind(child.stdin) as (bytes: Buffer) => boolean
+    child.stdin.write = ((bytes: Buffer) => {
+      if (bytes.includes('groups.channels.info')) {
+        broke = true
+        throw new Error('broken pipe')
+      }
+      return write(bytes)
+    }) as never
+    const poll = bridge.poll(bound).catch(() => undefined)
+    await expect.poll(() => broke).toBe(true)
+    await expect.poll(() => store.load(bound).pending[0]?.dispatched).toBe(false)
+    await groups.close()
+    await poll
+    expect(child.posts()).toEqual([])
+  }, 3_000)
+})
