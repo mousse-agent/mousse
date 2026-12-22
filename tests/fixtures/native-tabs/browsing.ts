@@ -117,7 +117,9 @@ app.whenReady().then(async () => {
   const added = events.find((event) => event.kind === 'chat')!
   assert.match(added.text, /`button` element on .*#buy.*\n> Buy now$/)
   const size = nativeImage.createFromBuffer(Buffer.from(added.picture!.data)).getSize()
-  assert.deepEqual([size.width, size.height], [200, 40])
+  // The picture has the screen's own pixels, so a scaled screen gives a larger one.
+  const scale = await nested.executeJavaScript('devicePixelRatio') as number
+  assert.deepEqual([size.width, size.height], [Math.round(200 * scale), Math.round(40 * scale)])
 
   // Picking: the page never gets the click, and works again afterwards. Escape ends it with nothing.
   events.length = 0
