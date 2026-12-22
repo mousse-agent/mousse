@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
 - A bot's cards and any applet can now show pictures from the web.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
+- Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - Undo now shows which files it will change before it does anything, and its button no longer goes missing after a quick reply.
@@ -395,6 +396,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Mousse ID picture or username changed elsewhere now shows as soon as you press Refresh in Settings, and a picture that failed to load tries again when you are back online.
 - Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 - A terminal closed right after it opened no longer takes 7.5 seconds to end now and then.
+- On a Mac with Apple's own Git, messages and Git actions now start a little sooner.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
