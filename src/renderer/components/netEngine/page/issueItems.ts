@@ -172,6 +172,18 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
   for (const conflict of status.computerConflicts ?? [])
     if (!shown.has(conflict.refused))
       items.push({ id: `conflict-${conflict.refused}`, order: 1, title: `Two computers say they are ${conflict.name}`, buttons: [] })
+  for (const { node, name, why } of status.ended ?? [])
+    items.push({
+      id: `ended-${node}`,
+      order: 2,
+      title: why === 'removed_there' ? `${name} removed this computer` : `${name} signed out of your Mousse ID`,
+      text: why === 'removed_there' ? 'Pair again if you still use it. Its settings are kept.' : 'It comes back when it signs in again, or pair it by hand.',
+      buttons: [
+        // Without a device, Add a device is already open under this.
+        ...(views.length ? [{ label: 'Pair again', quiet: true, run: page.pair }] : []),
+        { label: 'OK', run: () => void page.act('netEngine.ended.dismiss', { node }) }
+      ]
+    })
   for (const ask of status.removalAsks ?? []) {
     const answer = (yes: boolean) =>
       void page.act('netEngine.removeEverywhere.answer', { identity: ask.identity, host: ask.host, grant: ask.grant, yes })
