@@ -20,6 +20,10 @@ import {
 } from '../../src/mms/extensions/ExtensionPanelSessionService'
 import { McpManager, type InjectedMcpClient, type McpClientFactory, withExtensionSessionMeta, EXTENSION_SESSION_META_KEY } from '../../src/mms/integrations/mcp/McpManager'
 import { extensionPanelTools } from '../../src/mms/run/mcp/appTools/extensions'
+import { registerPanelMethods } from '../../src/mms/extensions/registerPanelMethods'
+import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../src/mms/protocol/handlers'
+import { useExtensionsStore } from '../../src/renderer/stores/extensionsStore'
 import type { ExtensionSummonablePanel, ExtensionToolHost } from '../../src/mms/run/mcp/appTools/host'
 import { settingsStore, testServerConfig } from '../fixtures/agent-platform/integrations/helpers'
 
@@ -182,6 +186,42 @@ describe('extension panel sessions', () => {
       await panels.flush()
       expect(await panels.deleteOwnerSessions('thread', 't1')).toBe(1)
       expect((await panels.listSessions()).map((session) => session.key.scopeId)).toEqual(['t2'])
+    })
+  })
+
+  describe('the window', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
+    })
+
+    it('shows a panel it opens and drops one it closes, by the service\'s own answers', async () => {
+      const domains = new DomainHandlerRegistry()
+      registerPanelMethods(domains, async () => ({ panels, media }))
+      const context = {
+        connection: {
+          id: 'w', clientType: 'gui', capabilities: new Set(), binding: { profileId: 'p1', epoch: 3 }, lifetime: new AbortController().signal,
+          emitConnectionEvent: async (type: string, data: never) => { if (type === 'extension.panelCommand') useExtensionsStore.getState().handlePanelCommand(data) }
+        }
+      } as unknown as HandlerContext
+      const call = (method: string) => (params: unknown) => domains.dispatch(context, `extensions.panel.${method}`, params)
+      vi.stubGlobal('window', { mousse: { extensions: { panel: { listSessions: call('listSessions'), open: call('open'), close: call('close') } } } })
+      const store = useExtensionsStore.getState
+      const shown = () => store().openSessions.map((session) => session.sessionKey)
+
+      await store().openPanel({ extensionId: EXT, panelId: 'studio', ownerKind: 'thread', ownerId: 't1' })
+      const studio = `${EXT}/studio/thread:t1`
+      expect(shown()).toEqual([studio])
+      expect(store().activePanelSessionByOwner).toEqual({ 'thread:t1': studio })
+
+      await store().closePanel(studio)
+      expect(shown()).toEqual([])
+      expect(await panels.listSessions()).toEqual([])
+
+      // Opened without switching to it.
+      await store().openPanel({ extensionId: EXT, panelId: 'studio', ownerKind: 'thread', ownerId: 't1', focus: false })
+      expect(shown()).toEqual([studio])
+      expect(store().activePanelSessionByOwner).toEqual({})
     })
   })
 
