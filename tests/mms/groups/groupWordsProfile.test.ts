@@ -160,4 +160,22 @@ describe('when the owner has the bot forget a password', () => {
     expect(said('4')).toEqual(['The code is [removed at your request].'])
     expect(JSON.stringify(bridgeStore().load(binding()))).not.toContain('canary')
   })
+
+  it('is not forgotten by halves either when the bot’s own record fails after the post was saved without it', async () => {
+    const id = remember()
+    await waits('5')
+    const before = bridgeStore().load(binding())
+    store.db.database.exec("CREATE TRIGGER late BEFORE INSERT ON bot_journal WHEN NEW.kind = 'redaction' BEGIN SELECT RAISE(ABORT, 'late'); END")
+    try {
+      expect(() => bots.host.memory.forget('inv', id)).toThrow()
+    } finally {
+      store.db.database.exec('DROP TRIGGER late')
+    }
+    expect(said('5')).toEqual([`The code is ${PASSWORD}.`])
+    expect(bridgeStore().load(binding()).pending).toMatchObject([{ opId: 'post-5', text: before.pending[0].text }])
+    expect(bridgeStore().load(binding()).pending[0].cut).toBeUndefined()
+    bots.host.memory.forget('inv', id)
+    expect(said('5')).toEqual(['The code is [removed at your request].'])
+    expect(JSON.stringify(bridgeStore().load(binding()))).not.toContain('canary')
+  })
 })

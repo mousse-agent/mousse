@@ -588,10 +588,20 @@ export class GroupBotBridge {
 
   /**
    * Takes what an owner had that bot forget out of all that is kept here for it, also of a post on its way: one that is
-   * not written yet is not written with it. Throws when that can't be saved.
+   * not written yet is not written with it. Throws when that can't be saved. Returns what puts it back, for when the
+   * bot's record can't forget it after all.
    */
-  forget(mousseBotId: string, cut: Cut): void {
+  forget(mousseBotId: string, cut: Cut): () => void {
     const undo: (() => void)[] = []
+    const putBack = () => {
+      for (const back of undo) {
+        try {
+          back()
+        } catch {
+          // It keeps less than it could.
+        }
+      }
+    }
     try {
       for (const binding of this.store.kept()) {
         const working = this.working.get(key(binding))
@@ -612,15 +622,10 @@ export class GroupBotBridge {
       }
     } catch (error) {
       // Then nothing is forgotten, here as in the bot's record.
-      for (const back of undo) {
-        try {
-          back()
-        } catch {
-          // It keeps less than it could.
-        }
-      }
+      putBack()
       throw error
     }
+    return putBack
   }
 
   /** Read one bound bot's new mentions and answer them. */

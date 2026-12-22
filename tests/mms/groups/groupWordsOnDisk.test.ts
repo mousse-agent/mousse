@@ -454,6 +454,23 @@ describe('a stop or a vault at a bad moment', () => {
     expect(JSON.stringify([await turns().mention(asking()), f.store.activation(row.id)!.result])).not.toContain('half of an ans')
   })
 
+  it.each([['is forgotten', false], ['is not, as that failed', true]] as const)('answers without a password that %s while the answer could not be saved', async (_what, fails) => {
+    await open()
+    const { payload } = await begin()
+    await ended(payload)
+    f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE 'group-words:%' BEGIN SELECT RAISE(ABORT, 'cut'); END")
+    f.bots.settle(payload, { text: 'The code is hunter2.' })
+    await flush()
+    f.store.db.database.exec('DROP TRIGGER cut')
+    const forget = () => f.store.db.transaction(() => {
+      f.store.cutGroupWords(bot, (text) => text.replaceAll('hunter2', '[removed]'))
+      if (fails) throw new Error('late')
+    })
+    if (fails) expect(forget).toThrow('late')
+    else forget()
+    expect(await turns().mention(asking())).toEqual({ reply: fails ? 'The code is hunter2.' : 'The code is [removed].' })
+  })
+
   it('knows that a turn said nothing, also when that could not be saved at first', async () => {
     await open()
     const { payload } = await begin()

@@ -3042,11 +3042,20 @@ export class BotStore {
     this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, againPlace(id), '{}')
   }
 
-  /** Told of each such cut, in its transaction: a failure undoes it (the Group bridge keeps words of its own, `GroupBotBridge.forget`). */
-  onGroupWordsCut?: (botId: string, cut: (text: string) => string) => void
+  /**
+   * Told of each such cut, in its transaction: a failure undoes it (the Group bridge keeps words of its own,
+   * `GroupBotBridge.forget`). Returns what takes its part back, run when that transaction fails later.
+   */
+  onGroupWordsCut?: (botId: string, cut: (text: string) => string) => () => void
+  /** The same for the answers the engine still has to save (`BotEngine.cutUnsavedWords`). */
+  cutUnsavedGroupWords?: (botId: string, cut: (text: string) => string) => () => void
 
   /** Runs `cut` over the Group words kept of the bot, for a password its owner had it forget. Those that can't be read now are given up. */
   cutGroupWords(botId: string, cut: (text: string) => string): void {
+    this.db.transaction(() => this.cutGroupWordsInTx(botId, cut))
+  }
+
+  private cutGroupWordsInTx(botId: string, cut: (text: string) => string): void {
     for (const { key, value } of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB 'draft:*')", botId)) {
       const place = String(key)
       const kept = (JSON.parse(String(value)) as { words?: unknown }).words
@@ -3061,7 +3070,10 @@ export class BotStore {
       const text = place.startsWith(GROUP_WORDS_PREFIX) ? cut(opened.text) : cutJson(opened.text, cut)
       if (text !== opened.text) this.keepWords(botId, place, text)
     }
-    this.onGroupWordsCut?.(botId, cut)
+    for (const told of [this.cutUnsavedGroupWords, this.onGroupWordsCut]) {
+      const undo = told?.(botId, cut)
+      if (undo) this.db.onRollback(undo)
+    }
   }
 
   /** Takes a lost Group turn away with its mention's row, so that the mention can be taken again under its key. */
