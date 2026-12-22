@@ -223,7 +223,7 @@ describe('activation and dispatch', () => {
     if ('refused' in prepared) throw new Error(prepared.refused)
     // The memory tools and the listing of the owner's MCP servers are every bot's, beside its grant (Bot Phase 1 §5.10);
     // a run also splits its job among subagents, on models from model_list, and reads the rest of its tools from its catalogue.
-    expect(prepared.policy).toMatchObject({ tools: { allow: ['permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS, ...BOT_FILE_TOOLS, 'mcp_servers', 'get_profile', 'files_attach', 'preview_applet', 'publish_applet', 'read', 'read_applet', 'report_bug', 'running_list', 'show_card', ...BOT_SUBAGENT_TOOLS, 'tool_catalogue', 'model_list', 'remind', 'watch_start', ...EVERY_BOT_WORK].sort() }, budget: { maxTurns: 5, maxWallMs: BOT_TURN_WINDOW_MS } })
+    expect(prepared.policy).toMatchObject({ tools: { allow: ['permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS, ...BOT_FILE_TOOLS, 'mcp_servers', 'get_profile', 'files_attach', 'make_image', 'preview_applet', 'publish_applet', 'read', 'read_applet', 'report_bug', 'running_list', 'show_card', ...BOT_SUBAGENT_TOOLS, 'tool_catalogue', 'model_list', 'remind', 'watch_start', ...EVERY_BOT_WORK].sort() }, budget: { maxTurns: 5, maxWallMs: BOT_TURN_WINDOW_MS } })
     expect(store.counters(activation.id).activeMs).toBe(BOT_TURN_WINDOW_MS)
     // An ungranted tool in a run is refused and asked for once (Bot Phase 1 §5.4); the run goes on.
     expect(prepared.authority.check({ kind: 'builtin', tool: 'search', nativeName: 'grep', args: { path: root } })).toMatchObject({ ok: false, refused: { askId: expect.stringMatching(/^esc_/) } })
