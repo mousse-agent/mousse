@@ -1,0 +1,133 @@
+/**
+ * One table over every way a link can be made and end: paired by hand, by the Mousse ID account, or both; removed here,
+ * removed there, or not; blocked here or not; the other computer reachable or off meanwhile. Each case says what BOTH
+ * computers list, that nothing brings the removed device back, and that pairing the two again always leaves one entry on
+ * each side that works in both directions.
+ */
+import { afterAll, describe, expect, it, vi } from 'vitest'
+import type { NodeId } from '../../src/shared/net'
+import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
+import { computer, fabricOf, sleep } from './linkStateKit'
+
+vi.hoisted(() => {
+  Object.assign(process.env, {
+    MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '100',
+    MOUSSE_NET_ENGINE_ROW_STUCK_MS: '2000',
+    MOUSSE_NET_ENGINE_TELL_REMOVED_MS: '200'
+  })
+})
+
+const eventually = (check: () => void | Promise<void>) => waitFor(check, 15_000)
+
+type Made = 'by hand' | 'by Mousse ID' | 'by both'
+type Ended = 'here' | 'there' | 'not'
+interface Expected {
+  /** What `here` and `there` list once both are on again: the device, or that the other one removed it, or nothing. */
+  here: 'device' | 'removed_there' | 'nothing'
+  there: 'device' | 'removed_there' | 'nothing'
+  /** The access of `there` at `here` after pairing again by hand: what it had, or a new device's. */
+  access: 'kept' | 'new'
+}
+/** How it was made, whether it is blocked and whether the other one was reachable never change what is listed. */
+const EXPECTED: Record<Ended, Expected> = {
+  here: { here: 'nothing', there: 'removed_there', access: 'new' },
+  there: { here: 'removed_there', there: 'nothing', access: 'kept' },
+  not: { here: 'device', there: 'device', access: 'new' }
+}
+
+const CASES = (['by hand', 'by Mousse ID', 'by both'] as Made[]).flatMap((made) =>
+  (['here', 'there', 'not'] as Ended[]).flatMap((ended) =>
+    [false, true].flatMap((blocked) =>
+      [true, false].map((reachable) => ({
+        made,
+        ended,
+        blocked,
+        reachable,
+        name: `paired ${made}, removed ${ended}${blocked ? ', blocked' : ''}, the other one ${reachable ? 'reachable' : 'off'}`
+      }))
+    )
+  )
+)
+
+describe('every way a link is made and ends', () => {
+  const fabric = fabricOf()
+  fabric.network.features!.push('account-computers')
+  fabric.network.strict = true
+  afterAll(() => fabric.close(), 60_000)
+
+  let grants = 9_500
+  /** Both helpers let the other in on the Mousse ID account's list, and their services read it. */
+  function account(...both: [Computer, Computer]): void {
+    for (const [host, caller] of [both, [both[1], both[0]] as const]) {
+      const grant = (grants += 1)
+      fabric.network.accountGrants.add(String(grant))
+      fabric.network.computerBindings.set(String(grant), Buffer.from(caller.name).toString('hex').padEnd(64, 'a').slice(0, 64))
+      fabric.network.grant(host.endpoint, caller.endpoint, grant, 'work')
+    }
+    listAgain(...both)
+  }
+  const listAgain = (...both: Computer[]) => both.forEach((on) => on.fake!.emit({ ev: 'account' }))
+  const listed = (on: Computer) => {
+    const { devices, ended } = on.mms.netEngine.status()
+    if (devices.length + (ended?.length ?? 0) > 1) return `${devices.length} devices and ${ended?.length ?? 0} ended`
+    return devices.length ? 'device' : (ended?.[0]?.why ?? 'nothing')
+  }
+  const policy = (on: Computer, node: NodeId) => on.mms.net.runtime().policy.get(node)
+
+  for (const { name, made, ended, blocked, reachable } of CASES) it.concurrent(name, async () => {
+    const id = `${made.slice(3, 9)}-${ended}-${blocked}-${reachable}`.replace(/ /g, '')
+    const [here, there] = await Promise.all([computer(fabric, `h-${id}`), computer(fabric, `t-${id}`)])
+    if (made !== 'by Mousse ID') await fabric.pair(there!, here!)
+    if (made !== 'by hand') account(here!, there!)
+    await eventually(() => {
+      for (const [on, other] of [[here!, there!], [there!, here!]] as const) {
+        const row = rowFor(on, other)
+        expect(row?.state).toBe('connected')
+        if (made === 'by Mousse ID') expect(row?.computerBinding).toBeTruthy()
+        if (made === 'by both') expect(row?.accountGrant).toBeTruthy()
+        expect(on.mms.netEngine.status().devices).toHaveLength(1)
+      }
+    })
+    const node = rowFor(here!, there!)!.localId
+    here!.mms.net.runtime().policy.set(node, { terminal: true, bots: 'full', blocked })
+
+    // What ends it, with the other computer off or not. Then both are on.
+    const [remover, other] = ended === 'here' ? [here!, there!] : [there!, here!]
+    if (!reachable) await fabric.away(other)
+    if (ended !== 'not') {
+      await remover.dispatch('netEngine.remove', { node: rowFor(remover, other)!.localId }, true)
+      expect(remover.mms.netEngine.status().devices).toEqual([])
+    }
+    if (!reachable) await fabric.back(other)
+    const want = EXPECTED[ended]
+    const asExpected = () => {
+      expect({ here: listed(here!), there: listed(there!) }).toEqual({ here: want.here, there: want.there })
+    }
+    await eventually(asExpected)
+    if (ended === 'not') expect(policy(here!, node)).toMatchObject({ blocked, terminal: true })
+
+    // The account that still lists both, and a restart, bring nothing back.
+    listAgain(here!, there!)
+    await Promise.all([fabric.restartEngine(here!), fabric.restartEngine(there!)])
+    listAgain(here!, there!)
+    await sleep(400)
+    asExpected()
+
+    // Pairing again leaves one entry on each side, not blocked, and it works in both directions.
+    await fabric.pair(there!, here!)
+    await eventually(async () => {
+      for (const [on, to] of [[here!, there!], [there!, here!]] as const) {
+        expect(listed(on)).toBe('device')
+        const device = on.mms.netEngine.status().devices[0]!
+        expect(device.direction).toBeUndefined()
+        expect(policy(on, device.node as NodeId).blocked).toBe(false)
+        await fabric.connect(on, rowFor(on, to)!.localId)
+      }
+    })
+    const again = rowFor(here!, there!)!.localId
+    expect(again === node).toBe(want.access === 'kept')
+    expect(policy(here!, again).terminal).toBe(want.access === 'kept')
+    for (const [on, to] of [[here!, there!], [there!, here!]] as const)
+      expect(await on.dispatch('projects.open', { node: rowFor(on, to)!.localId, path: fabric.folder() })).toBeTruthy()
+  }, 60_000)
+})

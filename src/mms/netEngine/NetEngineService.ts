@@ -27,6 +27,7 @@ import {
   type DeviceWay,
   type GrantWay,
   type NetEngineDevice,
+  type NetEngineEnded,
   type NetEngineInbound,
   type NetEngineJoinCheck,
   type NetEngineJoinPreview,
@@ -243,6 +244,9 @@ const policyView = (policy: NodePolicy): BridgeNodePolicy => ({
  * calls. It runs on the profile's net runtime (`net.db`, the dispatcher, the stream store) without v1's transports,
  * so remote threads and terminals work with v1 networking off.
  */
+/** A pairing the other side ended: no device any more, whether or not what it left here is gone yet. */
+const isEnded = (row: EnginePeerRow): boolean => !!row.ended && (row.state === 'ended' || row.state === 'removing')
+
 /**
  * A device with no connection left to this computer (`serving` false; another still open keeps everything): its views
  * of the bots' and threads' browsers end, and a tab it took over goes back to its bot or agent at once, not when the
@@ -328,7 +332,10 @@ export class NetEngineService implements EngineDirectoryPort {
   private readonly grantWays: EngineGrantWays = new EngineGrantWays({
     helper: () => this.helper,
     changed: () => this.changed(),
-    listed: () => this.deviceWays.enforce()
+    listed: () => {
+      this.keepOwnWays()
+      this.deviceWays.enforce()
+    }
   })
   private readonly deviceWays: DeviceWays = new DeviceWays({
     peers: () => this.started?.peers,
@@ -602,6 +609,8 @@ export class NetEngineService implements EngineDirectoryPort {
       atomicWriteJsonSync(this.automaticComputersPath, { on })
       // Fence existing sessions synchronously. A pending list also rechecks the setting at projection.
       const started = this.started
+      // Turned on again: every computer of the account is asked for, those removed earlier too.
+      if (on) started?.peers.clearKeptOut()
       if (!on && started) {
         for (const row of started.peers.all()) {
           if (!isServingState(row.state)) continue
@@ -739,6 +748,7 @@ export class NetEngineService implements EngineDirectoryPort {
           }
         : {}),
       devices: this.devices(),
+      ...(this.endedPairings().length ? { ended: this.endedPairings() } : {}),
       ...(this.helper?.has('account-computers') ? { automaticComputers: this.automaticComputers() } : {}),
       ...(this.computerConflicts().length ? { computerConflicts: this.computerConflicts() } : {}),
       ...this.resetLoses(),
@@ -1644,6 +1654,8 @@ export class NetEngineService implements EngineDirectoryPort {
       changed: () => this.changed(),
       now: () => Date.now() / 1000,
       exclusive: (endpoint, work) => (this.sshHost ? this.sshHost.locked(endpoint, work) : work()),
+      settled: async (endpoint) => this.started?.pairing.settled(endpoint),
+      unblock: (node) => this.unblock(node),
       joined: (row) => {
         this.started?.pairing.unpark(row.localId)
         if (!this.started?.sessions.online(row.localId))
@@ -1705,10 +1717,11 @@ export class NetEngineService implements EngineDirectoryPort {
       if (!this.helper) throw new NetError('peer_offline', 'Networking is starting.')
       return this.helper
     }
-    // Added over SSH from the other computer, by a person signed in to this one: that way is on again.
+    // Added over SSH from the other computer, by a person signed in to this one: that way is on again, and no block stays.
     const sshOn = (row: EnginePeerRow): void => {
       const { ssh: off, ...waysOff } = row.waysOff ?? {}
       if (off) started.peers.update(row.localId, { waysOff })
+      if (started.rt.policy.isBlocked(row.localId)) started.rt.policy.set(row.localId, { blocked: false })
     }
     return {
       identity: String(this.helper?.info.identity ?? ''),
@@ -1730,6 +1743,7 @@ export class NetEngineService implements EngineDirectoryPort {
         // Only the overwrite control reaches here with a row for A: it is lost, as an overwrite would lose it.
         const earlier = started.peers.byEndpoint(request.joiner)
         if (earlier) started.peers.prune(earlier.localId)
+        started.pairing.forgetOwed(request.joiner)
         const row = started.peers.add({
           endpoint: request.joiner,
           fingerprint: fingerprintOf(request.joiner),
@@ -1743,13 +1757,14 @@ export class NetEngineService implements EngineDirectoryPort {
         })
         // A computer that added this one over SSH starts at Full control (its grant is `owner`); a later change of
         // its level moves its role like any other row's. Saved before the grant, so the role is never the wider.
-        started.rt.policy.set(row.localId, accessPreset('full').fields)
+        started.rt.policy.set(row.localId, { ...accessPreset('full').fields, blocked: false })
         this.helper?.claim(request.joiner)
         this.changed()
         return row.localId
       },
       grantAdd: async (request) => {
         const row = started.peers.byEndpoint(request.joiner)
+        if (row) await started.pairing.finishOldGrant(row.localId)
         // The computer that added this one over SSH reaches it over its SSH route only.
         const answer = await helper().request('grant.add', {
           identity: request.joiner,
@@ -1946,14 +1961,14 @@ export class NetEngineService implements EngineDirectoryPort {
   device(node: NodeId): { identity: string; name: string } {
     const row = this.require()
       .peers.all()
-      .find((r) => r.localId === node && r.state !== 'removed')
+      .find((r) => r.localId === node && r.state !== 'removed' && !isEnded(r))
     if (!row) throw new NetError('bad_request', 'No such device.')
     return { identity: row.endpoint, name: row.name }
   }
 
   /** A paired computer's name by its endpoint id. */
   private peerName(identity: string): string | undefined {
-    return this.started?.peers.all().find((r) => r.endpoint === identity && r.state !== 'removed')
+    return this.started?.peers.all().find((r) => r.endpoint === identity && r.state !== 'removed' && !isEnded(r))
       ?.name
   }
 
@@ -2248,6 +2263,53 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
+  /** The pairings the other side ended that the owner has not dismissed, newest first. */
+  private endedPairings(): NetEngineEnded[] {
+    return (this.started?.peers.all() ?? [])
+      .flatMap((row) =>
+        isEnded(row) && !row.ended!.dismissed
+          ? [{ node: row.localId, name: this.options.nickname?.(row.localId) ?? row.name, at: row.ended!.at, why: row.ended!.why }]
+          : []
+      )
+      .sort((a, b) => b.at - a.at)
+  }
+
+  /** The owner read that the other side ended the pairing `node`: it is said no more. What was kept for it stays. */
+  dismissEnded(node: NodeId): void {
+    const { peers } = this.require()
+    const row = peers.get(node)
+    if (!row || !isEnded(row) || row.ended!.dismissed) return
+    peers.update(node, { ended: { ...row.ended!, dismissed: true } })
+    this.changed()
+  }
+
+  /**
+   * Remove: this computer and the device use each other no more, whichever way it was added. One paired before this
+   * networking is revoked there.
+   */
+  async removeDevice(node: NodeId): Promise<void> {
+    if (this.isEngine(node)) return this.require().pairing.remove(node)
+    await this.options.net.request('bridge.revoke', { node })
+  }
+
+  /** The ways each hand-made pairing's own grant has, kept for when the account's grant that took its place goes. */
+  private keepOwnWays(): void {
+    const peers = this.started?.peers
+    if (!peers) return
+    for (const row of peers.all()) {
+      if (!isServingState(row.state) || !row.grant || row.accountGrant || row.source === 'account' || row.phoneBots) continue
+      const ways = this.grantWays.known(row.grant)
+      if (ways && ways.join() !== row.ownWays?.join()) peers.update(row.localId, { ownWays: ways })
+    }
+  }
+
+  private unblock(node: NodeId): void {
+    const started = this.started
+    if (!started?.rt.policy.isBlocked(node)) return
+    started.rt.policy.set(node, { blocked: false })
+    void started.roles.follow(node)
+  }
+
   private devices(): NetEngineDevice[] {
     const started = this.started
     if (!started) return []
@@ -2272,6 +2334,7 @@ export class NetEngineService implements EngineDirectoryPort {
         (row) =>
           row.state !== 'removed' &&
           row.state !== 'replaced' &&
+          !isEnded(row) &&
           !(row.state === 'key_replaced' && pairedAgain.has(row.endpoint))
       )
       .map((row): NetEngineDevice => {
@@ -2874,7 +2937,9 @@ export class NetEngineService implements EngineDirectoryPort {
         rt.policy.set(node, access)
       },
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
-      fromAccount: (row) => row.source === 'account',
+      // A Mousse ID computer is the account's too, but Remove keeps it out here (`keptOut`).
+      fromAccount: (row) => row.source === 'account' && !row.computerBinding,
+      unblock: (node) => this.unblock(node),
       // A row that became a Plus computer's: its managed relay may now be allowed without asking.
       grantsReconciled: () => this.autoAllowRelays(),
       automaticComputers: () => this.automaticComputers(),
@@ -2981,6 +3046,7 @@ export class NetEngineService implements EngineDirectoryPort {
         sessions.closeClients(node, 'peer_forgotten')
       },
       endedThere: (node) => pairing.endedThere(node),
+      removedThere: (node, after) => pairing.endedByOther(node, 'removed_there', after),
       checkpoint: (step) => pairing.checkpoint(step),
       changed: () => this.changed()
     })
@@ -3390,6 +3456,9 @@ export class NetEngineService implements EngineDirectoryPort {
         hasAlternates: identity => started.peers.all().filter(row => row.endpoint === identity && isServingState(row.state)).length > 1,
         byIdentity: (identity, grant, requested) => {
           const row = started.peers.connectionPeer(identity, grant, requested)
+          // A device removed here that has not heard so: only this computer's own connection to it, to say so.
+          const owed = row || grant !== undefined ? undefined : started.peers.toldNext(identity)
+          if (owed) return { node: owed.localId, grant: '', endpoint: owed.endpoint }
           // A joiner's connection waits until `join` answered and `joined` is written (§5.1 step 4).
           if (!row || row.state === 'consented' || (grant !== undefined && grant !== row.grant)) return undefined
           // A computer only let in is not used from here: no client of it rides its connections.
@@ -3691,6 +3760,8 @@ export class NetEngineService implements EngineDirectoryPort {
   attach(connection: EngineConnection): Promise<void> {
     const started = this.require()
     const row = started.peers.serving(connection.peer)
+    const telling = row ? undefined : started.pairing.tellRemoved(connection)
+    if (telling) return telling
     if (!row || (row.phoneBots && connection.direction === 'outbound')) {
       connection.close('unknown_peer')
       return Promise.reject(new NetError('revoked'))

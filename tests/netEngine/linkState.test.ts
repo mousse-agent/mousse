@@ -3,6 +3,7 @@
  * whole pairing, keeps it across restarts, and nothing it hears ever grants anything.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import type { NodeId } from '../../src/shared/net'
 import { linkState } from '../../src/shared/netEngine/deviceState'
 import { type Fabric, eventually, type Computer } from './checks/harness'
 import { computer, device, fabricOf, sleep, stored } from './linkStateKit'
@@ -13,6 +14,12 @@ vi.hoisted(() => {
     MOUSSE_NET_ENGINE_ROW_STUCK_MS: '300'
   })
 })
+
+/** `on` lists nothing of `node` and says once that it was removed there. */
+const ended = (on: Computer, node: NodeId) => {
+  expect(device(on, node)).toBeUndefined()
+  expect(on.mms.netEngine.status().ended).toMatchObject([{ node, why: 'removed_there' }])
+}
 
 /** `caller` uses `owner` and does not let it in. */
 async function oneWay(fabric: Fabric, owner: Computer, caller: Computer) {
@@ -25,25 +32,33 @@ describe('both sides know how a pairing ended', () => {
   const fabric = fabricOf()
   afterAll(() => fabric.close(), 60_000)
 
-  it('keeps "it removed this computer" across a restart while that computer is away', async () => {
+  it('takes a device that removed this computer off the list, and says so across a restart until it is dismissed', async () => {
     const owner = await computer(fabric, 'kept-owner'),
       caller = await computer(fabric, 'kept-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
     await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
-    await eventually(() => expect(device(caller, ownerOnCaller)?.notAccepted).toBe(true))
+    await eventually(() => ended(caller, ownerOnCaller))
     await fabric.away(owner)
     await fabric.restartEngine(caller)
-    expect(device(caller, ownerOnCaller)?.notAccepted).toBe(true)
-    expect(linkState(device(caller, ownerOnCaller)!)).toEqual({ kind: 'pair_again', why: 'removed_there' })
+    ended(caller, ownerOnCaller)
+    expect(caller.mms.netEngine.status().ended![0]).toMatchObject({ name: 'kept-owner computer', at: expect.any(Number) })
+    await caller.dispatch('netEngine.ended.dismiss', { node: ownerOnCaller }, true)
+    expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
+    await fabric.restartEngine(caller)
+    expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
   }, 60_000)
 
-  it('clears it once paired again, with one row left', async () => {
+  it('brings the same row back once paired again, with its access and nickname, and one row on each side', async () => {
     const owner = await computer(fabric, 'again-owner'),
       caller = await computer(fabric, 'again-caller')
     const first = await fabric.pair(owner, caller)
+    caller.mms.net.runtime().policy.set(first.ownerOnCaller, { terminal: true, bots: 'full' })
     await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
-    await eventually(() => expect(device(caller, first.ownerOnCaller)?.notAccepted).toBe(true))
+    await eventually(() => ended(caller, first.ownerOnCaller))
     const again = await fabric.pair(owner, caller)
+    expect(again.ownerOnCaller).toBe(first.ownerOnCaller)
+    expect(caller.mms.netEngine.status().ended ?? []).toEqual([])
+    expect(caller.mms.net.runtime().policy.get(again.ownerOnCaller)).toMatchObject({ terminal: true, bots: 'full' })
     expect(device(caller, again.ownerOnCaller)).toMatchObject({ state: 'connected' })
     expect(device(caller, again.ownerOnCaller)?.notAccepted).toBeUndefined()
     expect(caller.mms.netEngine.status().devices).toHaveLength(1)
@@ -109,7 +124,39 @@ describe('both sides know how a pairing ended', () => {
     await eventually(() => expect(device(owner, callerOnOwner)?.other).toEqual({ offer: 'ask' }))
     // The caller only uses the owner: with its Remove, nothing on the owner's side would ever fail.
     await caller.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
-    await eventually(() => expect(device(owner, callerOnOwner)?.notAccepted).toBe(true))
+    await eventually(() => ended(owner, callerOnOwner))
+  }, 60_000)
+
+  it('removes a device that only uses this computer whole when that one direction is ended, as a phone has', async () => {
+    const owner = await computer(fabric, 'whole-owner')
+    const caller = await computer(fabric, 'whole-caller')
+    const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
+    // It is told over its own connection: this computer has none to it.
+    await eventually(() => expect(device(owner, callerOnOwner)?.other).toEqual({ offer: 'ask' }))
+    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'in' }, true)
+    expect(device(owner, callerOnOwner)).toBeUndefined()
+    expect(owner.mms.netEngine.status().ended ?? []).toEqual([])
+    await eventually(() => ended(caller, ownerOnCaller))
+  }, 60_000)
+
+  it('removes a device of the networking before this one with the same Remove', async () => {
+    const owner = await computer(fabric, 'old-owner')
+    const net = (owner.mms.netEngine as unknown as { options: { net: { request(method: string, params: unknown): Promise<unknown> } } }).options.net
+    const asked = vi.spyOn(net, 'request').mockResolvedValue({})
+    try {
+      await owner.dispatch('netEngine.remove', { node: 'nod_' + '2'.repeat(26) }, true)
+      expect(asked).toHaveBeenCalledWith('bridge.revoke', { node: 'nod_' + '2'.repeat(26) })
+    } finally {
+      asked.mockRestore()
+    }
+  }, 60_000)
+
+  it.each(['pairing_failed', 'a_code_nobody_knows'])('says what went wrong in a sentence, not as "%s"', async (code) => {
+    const owner = await computer(fabric, `says-${code.length}`)
+    owner.fake!.refuse('invite.create', code)
+    const error = await owner.dispatch('netEngine.invite', { way: 'lan' }, true).then(() => undefined, (e: Error) => e)
+    expect(error?.message).toMatch(/^\S+ \S+/)
+    expect(error?.message).not.toContain('_')
   }, 60_000)
 
   it('never grants or starts using anything on what a message says', async () => {

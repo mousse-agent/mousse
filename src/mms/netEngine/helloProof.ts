@@ -30,6 +30,11 @@ export function helloProofPort(options: {
   now?(): number
 }): HelloProofPort {
   const computers = new EngineComputers(options.peers)
+  /** A removed pairing whose computer is still to hear so: its hello proves who hears it, and pins nothing. */
+  const told = (pairing: NodeId): EnginePeerRow | undefined => {
+    const row = options.peers.get(pairing)
+    return row?.state === 'removed' && row.telling !== undefined ? row : undefined
+  }
   return {
     self: () => {
       const computer = options.identity.id()
@@ -39,7 +44,7 @@ export function helloProofPort(options: {
     },
     endpoint: () => options.endpoint(),
     row: (pairing) => {
-      const row = options.peers.serving(pairing)
+      const row = options.peers.serving(pairing) ?? told(pairing)
       if (!row) return undefined
       // Both directions must keep proving the pinned key, including a direct pairing
       // that arrived after the automatic one. Never downgrade it to a plain hello.
@@ -50,6 +55,7 @@ export function helloProofPort(options: {
       return { ownEnrollment: row.ownEnrollment, ...(row.computerBinding ? { required: true } : {}), ...(pinned ? { pinned } : {}) }
     },
     proven: (pairing, computer, name) => {
+      if (told(pairing)) return undefined
       const seen = { name: name ?? '', at: options.now?.() ?? Date.now() }
       // That computer paired again from a new endpoint (its network key was lost): the new pairing retires the old
       // row, which is not connected now, and takes the computer, in one write.
