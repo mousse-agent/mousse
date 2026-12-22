@@ -253,6 +253,59 @@ describe('one way to a device', () => {
     expect(device(a, bOnA)?.addresses).toEqual([TAILNET])
   }, 60_000)
 
+  /** What `on` can be reached at, as its helper says. */
+  const reachable = (on: Computer, tailnet?: string, tunnel?: string) =>
+    fabric.network.ways.set(on.endpoint, [
+      { way: 'lan', state: 'ready', routes: ['tcp://192.168.64.200:47100'] },
+      { way: 'public', state: 'off', reason: 'not_configured', routes: ['tcp://93.184.216.34:47100'] },
+      { way: 'tailnet', state: tailnet ? 'ready' : 'off', routes: tailnet ? [tailnet] : [] },
+      { way: 'tunnel', state: tunnel ? 'ready' : 'off', routes: tunnel ? [tunnel] : [] }
+    ])
+
+  it('dials a device where it says it can be reached, with nobody asked, as long as it says so', async () => {
+    const b = await computer(fabric, 'learn-b'),
+      a = await computer(fabric, 'learn-a')
+    reachable(b, TAILNET, TUNNEL)
+    const { ownerOnCaller: bOnA } = await fabric.pair(b, a)
+    const holds = (...addresses: string[]) =>
+      eventually(() => {
+        expect(device(a, bOnA)?.addresses ?? []).toEqual(addresses)
+        expect(routes(a, b).owner).toEqual(addresses)
+      })
+    await holds(TAILNET, TUNNEL)
+    // Its Tailscale address changed, and its tunnel is gone; what the owner typed here stays.
+    await add(a, bOnA, 'tcp://93.184.216.35:47100')
+    const next = 'tcp://100.101.7.10:47100'
+    reachable(b, next)
+    await fabric.restartEngine(a)
+    await holds('tcp://93.184.216.35:47100', next)
+  }, 60_000)
+
+  it('drops a way at once on the other computer too, and brings it back there', async () => {
+    const b = await computer(fabric, 'told-b'),
+      a = await computer(fabric, 'told-a')
+    reachable(b, TAILNET)
+    reachable(a, 'tcp://100.101.7.8:47100')
+    const { callerOnOwner: aOnB, ownerOnCaller: bOnA } = await fabric.pair(b, a)
+    const both = (onA: string[], onB: string[]) =>
+      eventually(() => {
+        expect(device(a, bOnA)?.addresses ?? []).toEqual(onA)
+        expect(device(b, aOnB)?.addresses ?? []).toEqual(onB)
+      })
+    await both([TAILNET], ['tcp://100.101.7.8:47100'])
+    await way(a, bOnA, 'tailnet', false)
+    await both([], [])
+    await eventually(() => expect(device(b, aOnB)?.reach?.off).toEqual(['tailnet']))
+    // It moved while the way was off here: the new address is the one used after.
+    const moved = 'tcp://100.101.7.11:47100'
+    reachable(b, moved)
+    await a.mms.netEngine.accessThere(bOnA)
+    await eventually(() => expect(device(a, bOnA)?.reach?.addresses).toEqual([moved]))
+    expect(device(a, bOnA)?.addresses).toBeUndefined()
+    await way(a, bOnA, 'tailnet', true)
+    await both([moved], ['tcp://100.101.7.8:47100'])
+  }, 60_000)
+
   it('takes only a known way, on or off', async () => {
     const { a, bOnA } = await pair('fields')
     for (const fields of [{ way: 'quic', on: false }, { way: 'lan' }, { way: 'lan', on: 'no' }, { way: 'tailnet', on: false, force: 1 }, {}])

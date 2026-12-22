@@ -6,6 +6,7 @@ import type { Route } from './identity'
 import type { KeystoreState, RosterState } from './identity'
 import type { NetErrorCode } from './errors'
 import type { TunnelFailure, TunnelPath } from './tunnel'
+import type { DeviceWay } from '../netEngine/local'
 
 export const NET_LOCAL_CAPABILITY = 'net.v1'
 export const NET_LOCAL_METHODS = [
@@ -216,6 +217,15 @@ export interface BridgeAccessMine {
   bots: BotLevel
   maxPermissionMode: PermissionMode
   agentReach: AgentReach
+  /** For a device paired by the network engine. */
+  reach?: BridgeReach
+}
+/** How the caller may dial the computer that answers, now. */
+export interface BridgeReach {
+  /** Its own addresses for the ways that need one: Tailscale, a public address, a tunnel. */
+  addresses: string[]
+  /** The ways its owner turned off for the caller. */
+  off: DeviceWay[]
 }
 /**
  * `bridge.access.there { node }`: `bridge.access.mine` asked of `node`. `not_connected`: that computer has not connected

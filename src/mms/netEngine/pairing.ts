@@ -2556,6 +2556,7 @@ export class EnginePairing {
         ...new Set([keep, ...others].flatMap((row) => row[key] ?? []))
       ]
       const addresses = list('addresses')
+      const told = [keep, ...others].find((row) => row.reach)?.reach
       const waysOff: EngineWaysOff = Object.assign({}, ...rows.map((row) => row.waysOff ?? {}))
       this.port.mergeAccess?.(
         (letIn.length ? letIn : [keep]).map((row) => row.localId),
@@ -2577,6 +2578,7 @@ export class EnginePairing {
           ...(routes.length && !keep.ssh?.routeId ? { ssh: routes[0]! } : {}),
           approved: list('approved').filter((route) => !addresses.includes(route)),
           offered: list('offered').filter((route) => !addresses.includes(route)),
+          ...(told ? { reach: told } : {}),
           waysOff,
           ...(using.length ? USED_AGAIN : {}),
           notAccepted: using.length && using.every((row) => row.notAccepted) ? true : null,
@@ -3059,6 +3061,7 @@ export class EnginePairing {
       outEnded: null,
       notAccepted: null,
       offered: null,
+      reach: null,
       approved: null,
       share: null,
       link: null,

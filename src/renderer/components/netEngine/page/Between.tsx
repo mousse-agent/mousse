@@ -14,7 +14,7 @@ const HERE_ANCHOR: Partial<Record<DeviceWay, string>> = { relay: 'devices-own-re
 
 /** What a way that needs typing asks for. */
 const FORM: Partial<Record<DeviceWay, { ask: string; placeholder: string }>> = {
-  tailnet: { ask: 'Its Tailscale address', placeholder: '100.101.7.2' },
+  tailnet: { ask: 'Its Tailscale address', placeholder: '100.101.7.2:47100' },
   public: { ask: 'Its public address', placeholder: '203.0.113.7:47100' },
   tunnel: { ask: 'Its tunnel link', placeholder: 'https://…' }
 }

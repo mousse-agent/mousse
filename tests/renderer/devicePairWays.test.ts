@@ -4,7 +4,7 @@
  * address is. A wrong answer here tells the owner something works that doesn't, or asks them to remove the wrong one.
  */
 import { describe, expect, it } from 'vitest'
-import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
+import type { DeviceWay, NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import { accessChange } from '../../src/renderer/components/netEngine/page/accessWords'
 import { deviceIssues, oldCopies } from '../../src/renderer/components/netEngine/page/deviceIssues'
@@ -110,6 +110,13 @@ describe('what can be added', () => {
     expect(how(device({ route: 'lan' }), status())).toMatchObject({ relay: 'here' })
     const offered = device({ route: 'lan', relay: { allowed: [], offered: [OWN], kinds: { [OWN]: 'other' } } as never })
     expect(waysToAdd(offered, status()).find(({ way }) => way === 'relay')).toMatchObject({ how: 'offered', relay: OWN, ownRelay: true })
+  })
+
+  it('asks nobody to type an address for a way that is off on the device', () => {
+    const add = (off: DeviceWay[]) =>
+      Object.fromEntries(waysToAdd(device({ route: 'lan', reach: { addresses: [], off } }), signedIn).map((way) => [way.way, way]))
+    expect(add([])).toMatchObject({ tailnet: { how: 'none', note: 'Off on Studio' }, public: { how: 'form' } })
+    expect(add(['tunnel']).tunnel).toMatchObject({ how: 'none', note: 'Turned off on Studio' })
   })
 
   it('a phone never gets SSH', () => {

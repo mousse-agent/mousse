@@ -66,14 +66,19 @@ function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean): 
   const check = device.routeChoice?.checks.find((item) => item.key === route.key)
   const live = route.state === 'in use'
   const parked = way === 'ssh' && !live && device.sshParked
-  const state = parked ? 'failed' : outboundState(route, check, up)
+  const tried = parked ? 'failed' : outboundState(route, check, up)
+  // An address the device gave by itself may be out of reach from here: nobody set it up, so nothing is broken.
+  const away = tried === 'failed' && !!device.reach?.addresses.includes(route.key)
+  const state = away ? 'idle' : tried
   const why = parked
     ? SSH_WHY[parked]
     : state === 'failed'
       ? check?.refused
         ? `${device.name} doesn’t allow it`
         : 'Couldn’t connect'
-      : check?.notFound && !live
+      : away
+        ? 'Can’t be reached from here now'
+        : check?.notFound && !live
         ? 'Not on this network now'
         : undefined
   const address = outboundAddress(route, way, device)
@@ -160,7 +165,8 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
       ...relayWho(device, status),
       ...(device.relay?.limit && relay.state !== 'live' ? { state: 'failed' as const, why: 'The relay is full' } : {})
     })
-  const off = new Set(device.waysOff ?? [])
+  // Off on either side is off for both.
+  const off = new Set([...(device.waysOff ?? []), ...(device.reach?.off ?? [])])
   return DEVICE_WAYS.flatMap((way) => {
     const found = best.get(way)
     if (!found || off.has(way)) return []
@@ -196,7 +202,9 @@ const FORM_NOTE: Partial<Record<DeviceWay, string>> = {
   ssh: 'Needs your login there'
 }
 
-/** The ways that aren't in use with `device` yet, the ones that can be added first, each with what it needs. */
+/**
+ * The ways that aren't in use with `device` yet, the ones that can be added first, each with what it needs.
+ */
 export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | undefined): WayToAdd[] {
   const has = new Set(pairWays(device, status).map((way) => way.way))
   const off = new Set(device.waysOff ?? [])
@@ -212,6 +220,7 @@ export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | und
       { way, name: WAY_NAME[way], how, note, ...extra }
     ]
     if (off.has(way)) return item('on', 'Turn back on')
+    if (device.reach?.off.includes(way)) return item('none', `Turned off on ${device.name}`)
     if (way === 'relay') {
       // Never asked about: a relay it named is there to add, and says whose it is.
       const [relay] = device.relay?.offered ?? []
@@ -230,6 +239,8 @@ export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | und
         ? item('here', way === 'lan' || way === 'tailnet' ? 'Off on this computer' : 'Not set up on this computer')
         : []
     if (offered.has(way)) return item('offered', 'Ready to add')
+    // It listens on Tailscale only while that is on there, so typing its address would not help.
+    if (device.reach && way === 'tailnet') return item('none', `Off on ${device.name}`)
     if (way === 'lan') return item('here', 'Off on this computer')
     return item('form', FORM_NOTE[way]!)
   })

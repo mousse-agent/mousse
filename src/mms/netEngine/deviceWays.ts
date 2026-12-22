@@ -1,5 +1,6 @@
 import type { NodeId } from '../../shared/net'
 import { NetError } from '../../shared/net/errors'
+import type { BridgeReach } from '../../shared/net/local'
 import { DEVICE_WAYS, GRANT_WAYS, grantWays, type DeviceWay, type GrantWay } from '../../shared/netEngine/local'
 import { QUIC_ROUTE, parseRoute, relayDestination, routeClass, storedRoute, storedRoutes } from '../../shared/netEngine/routes'
 import type { EngineGrantWays } from './grantWays'
@@ -71,6 +72,8 @@ interface Held {
  */
 export class DeviceWays {
   private readonly turns = new Map<NodeId, Promise<unknown>>()
+  /** Where a device said it can be reached before its pairing was done. */
+  private readonly said = new Map<NodeId, BridgeReach>()
   private timer?: ReturnType<typeof setTimeout>
 
   constructor(private readonly port: DeviceWaysPort) {}
@@ -101,6 +104,41 @@ export class DeviceWays {
   refuseOff(row: EnginePeerRow, route: string): void {
     const way = wayOfRoute(route)
     if (way && row.waysOff?.[way]) throw refused('way_off', `That way is turned off for ${row.name}. Turn it on first.`)
+  }
+
+  /**
+   * Takes in where a device says it can be reached now, whenever it says so: this computer dials it there, with nobody
+   * asked, and drops an address it no longer has. An address the owner typed stays, and a way that is off stays off.
+   */
+  learn(node: NodeId, said: BridgeReach): Promise<void> {
+    return this.turn(node, async () => {
+      const row = this.row(node)
+      // Its pairing still runs: taken in once that is done (`settle`).
+      if (row && row.state !== 'connected') return void this.said.set(node, said)
+      this.said.delete(node)
+      if (!row || !uses(row) || !this.port.helper()) return
+      const reach = { addresses: said.addresses.filter((route) => reaches(wayOfRoute(route))), off: said.off }
+      // The account's link to a computer has no record of its own to add an address to.
+      if (!row.computerBinding) {
+        const typed = (row.addresses ?? []).filter((route) => ![row.reach, reach].some((known) => known?.addresses.includes(route)))
+        const room = Math.max(0, engineLimits().maxManualAddresses - typed.length)
+        const addresses = [...typed, ...reach.addresses.filter((route) => !row.waysOff?.[wayOfRoute(route)!]).slice(0, room)]
+        if (!same(addresses, row.addresses ?? [])) await this.port.setAddresses(row, addresses)
+      }
+      if (row.reach && same(row.reach.addresses, reach.addresses) && same(row.reach.off, reach.off)) return
+      this.port.peers()!.update(node, { reach })
+      this.port.changed()
+    })
+  }
+
+  /** Takes in what a device said while its pairing still ran, once that is done. */
+  settle(): void {
+    for (const [node, said] of this.said) {
+      const row = this.row(node)
+      if (row && row.state !== 'connected') continue
+      this.said.delete(node)
+      if (row) void this.learn(node, said).catch(() => undefined)
+    }
   }
 
   /** Finishes changes cut short, takes away again what came back of a way that is off, and opens every other way. */
@@ -171,7 +209,9 @@ export class DeviceWays {
     const before = row.waysOff
     const routes: EngineWayOff = (way !== 'lan' && held.routes.get(way)) || {}
     const grant = held.grant.filter((item) => covered(way).includes(item) && held.grant.includes(way))
-    const record = merged(before?.[way], { ...routes, ...(grant.length ? { grant } : {}) })
+    // What the device says itself is not kept here: it may have changed by the time the way is on again.
+    const typed = routes.addresses?.filter((route) => !row.reach?.addresses.includes(route))
+    const record = merged(before?.[way], { ...routes, addresses: typed, ...(grant.length ? { grant } : {}) })
     peers.update(row.localId, { waysOff: { ...before, [way]: { ...record, pending: 'off' } } })
     if (row.grant && grant.length) {
       const left = held.grant.filter((item) => !grant.includes(item))
@@ -255,7 +295,8 @@ export class DeviceWays {
       const relay = this.port.relays()?.peers.get(row.endpoint.toLowerCase())?.routes.find((item) => item.destination === destination)
       if (relay) Object.assign(relay, { approved: true, source: 'manifest' })
     }
-    const routes = [...(record.addresses ?? []), ...(record.approved ?? [])]
+    const said = (row.reach?.addresses ?? []).filter((route) => wayOfRoute(route) === way)
+    const routes = [...(record.addresses ?? []), ...(record.approved ?? []), ...said]
     if (!routes.length && !record.ssh) return
     const now = this.row(row.localId)
     if (!now) return
@@ -357,6 +398,9 @@ export class DeviceWays {
   }
 }
 
+/** The ways a device names an address for. The same network and a relay find each other without one. */
+export const reaches = (way: DeviceWay | undefined): boolean => way === 'tailnet' || way === 'public' || way === 'tunnel'
+const same = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((item) => b.includes(item))
 /** Whether this computer dials the device. */
 const uses = (row: EnginePeerRow): boolean => directionOf(row) !== 'in'
 const settled = (off: EngineWayOff | undefined): boolean => !!off && !off.pending

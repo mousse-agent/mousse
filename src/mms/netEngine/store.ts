@@ -1,4 +1,6 @@
 import { computerIdOf } from '../identity/computer'
+import type { BridgeReach } from '../../shared/net/local'
+import { readReach } from '../../shared/netEngine/reach'
 import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId, type StreamId } from '../../shared/net'
 import { parsePrivateKey } from '../bridge/remote/privateStreams'
@@ -130,6 +132,11 @@ export interface EnginePeerRow {
   share?: string[]
   /** Host: routes the other computer offered in pairback outside the automatic rule, dialled only after Use. */
   offered?: string[]
+  /**
+   * How the device last said it can be reached. Its addresses of ways that are on are among `addresses`; any other
+   * address there is one the owner typed.
+   */
+  reach?: BridgeReach
   /** The SSH add's journal (§3.4), on rows with `source: "ssh"`. */
   ssh?: EngineSshJournal
   /** The Send link this computer consented to join (1b §5.3), while its outcome is open and until pairback. */
@@ -288,6 +295,7 @@ export type EnginePeerChange = Partial<
   approved?: string[] | null
   share?: string[] | null
   offered?: string[] | null
+  reach?: BridgeReach | null
   ssh?: EngineSshJournal | null
   link?: EngineLink | null
   ways?: EngineWays | null
@@ -327,6 +335,7 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   approved: 'approved',
   share: 'share',
   offered: 'offered',
+  reach: 'reach',
   ssh: 'ssh',
   link: 'link',
   ways: 'ways',
@@ -349,7 +358,7 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
 }
 
 /** Columns kept as JSON text; an empty list or object is stored as NULL. */
-const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'ssh', 'link', 'proofRefused', 'waysOff', 'ended'])
+const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'reach', 'ssh', 'link', 'proofRefused', 'waysOff', 'ended'])
 
 /** A change's value as its column stores it. */
 function columnValue(key: keyof EnginePeerChange, value: unknown): string | null {
@@ -389,6 +398,7 @@ const ADDED_COLUMNS = [
   'forgetting',
   'account_grant',
   'ways_off',
+  'reach',
   'ended',
   'telling',
   'kept_out',
@@ -1163,7 +1173,7 @@ export class DeviceRegistry {
       this.dropRows(localId, true, true)
       this.db.database
         .prepare(
-          "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,offered=NULL,share=NULL,ways_off=NULL,not_accepted=NULL,in_unused=NULL,ways=NULL,one_way=NULL,stopped_using=NULL,out_ended=NULL,proof_refused=NULL,regrant=NULL,addresses=NULL,ssh=NULL,telling=NULL WHERE local_id=? AND state='removing'"
+          "UPDATE net_engine_peers SET state='ended',grant='',revoking=NULL,forgetting=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,approved=NULL,offered=NULL,share=NULL,ways_off=NULL,not_accepted=NULL,in_unused=NULL,ways=NULL,one_way=NULL,stopped_using=NULL,out_ended=NULL,proof_refused=NULL,regrant=NULL,addresses=NULL,reach=NULL,ssh=NULL,telling=NULL WHERE local_id=? AND state='removing'"
         )
         .run(localId)
     })
@@ -1408,6 +1418,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     approved = readAddresses(row.approved),
     share = readAddresses(row.share),
     offered = readAddresses(row.offered),
+    reach = readReach(parsed(row.reach)),
     ssh = readJournal(row.ssh),
     link = readLink(row.link),
     retired = readRetired(row.retired),
@@ -1436,6 +1447,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(approved.length ? { approved } : {}),
     ...(share.length ? { share } : {}),
     ...(offered.length ? { offered } : {}),
+    ...(reach ? { reach } : {}),
     ...(ssh ? { ssh } : {}),
     ...(link ? { link } : {}),
     ...(row.ways === 'in' || row.ways === 'out' ? { ways: row.ways } : {}),
@@ -1469,6 +1481,15 @@ function readEnded(value: unknown): EngineEnded | undefined {
   } catch {
     // Unreadable, but the pairing did end.
     return { at: 0, why: 'removed_there' }
+  }
+}
+
+function parsed(value: unknown): unknown {
+  if (typeof value !== 'string') return undefined
+  try {
+    return JSON.parse(value)
+  } catch {
+    return undefined
   }
 }
 

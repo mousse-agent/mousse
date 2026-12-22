@@ -46,6 +46,8 @@ export interface EngineAccessPort {
    * connections waits for `after`, so the answer to what it said still goes out.
    */
   removedThere(node: NodeId, after: Promise<void>): void
+  /** What `node` lets this computer do there, or where it can be reached, changed: it is asked again. */
+  changedThere(node: NodeId): void
   /** A test's crash point (`EnginePairing.checkpoint`). */
   checkpoint(step: PairingStep): void
   changed(): void
@@ -233,6 +235,11 @@ export class EngineAccess {
     }
   }
 
+  /** Where `node` may reach this computer changed: it asks again. */
+  reachChanged(node: NodeId): void {
+    if (!this.stopped) this.send(node, { t: 'access.changed' })
+  }
+
   /** Whether this computer lets `node` use it now, or does again once its helper made the grant (`regrant`). */
   private grants(row: EnginePeerRow | undefined): boolean {
     return !!row && row.state === 'connected' && (!!row.grant || !!row.regrant) && !row.revoking
@@ -334,6 +341,9 @@ export class EngineAccess {
           (header.decision === 'allow' || header.decision === 'not_now')
         )
           this.answered(node, header.id, header.decision)
+        return
+      case 'access.changed':
+        this.port.changedThere(node)
         return
       case 'access.state':
         if (

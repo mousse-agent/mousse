@@ -27,7 +27,7 @@ import { NET_ENGINE_HELP } from '../help'
 export type NetEngineCliRequest =
   | { kind: 'status' }
   | { kind: 'devices' }
-  /** `way`: the one way the device may use to reach this computer. */
+  /** `way`: the way the device comes in by to pair. */
   | { kind: 'invite'; way: NetEngineWay }
   /** `both`: the other computer may use this one too (Connect's "Also let"); unset pairs one way. */
   | { kind: 'join'; ticket: string; yes: boolean; both: boolean }
@@ -107,7 +107,7 @@ export function prepareNetEngineCommand(args: ParsedArgs): NetEngineCliRequest {
       none()
       // A link with a six-digit code is no longer made: the code belongs only to Pair with IP.
       if (args.flags.has('link')) invalid('net-engine invite no longer makes a link with a code. Run it without --link.')
-      // The device may reach this computer over this way only, until its Routes in Settings allow more.
+      // It names where the device finds this computer now. Once paired it may use every way that is on.
       const way = args.flags.get('way')
       if (!isNetEngineWay(way)) invalid(`net-engine invite needs --way, one of ${NET_ENGINE_WAYS.join(', ')}.`)
       return { kind: 'invite', way }
