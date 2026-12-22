@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NetService, type NetRuntime } from '../../src/mms/net/NetService'
-import { NodeStreamAuthority } from '../../src/mms/net/sync/nodeAuthority'
+import { REFUSES_STREAMS } from './streamAuthority'
 import { systemClock } from '../../src/mms/net/clock'
 import { SpaceProfileService } from '../../src/mms/spaces/SpaceProfileService'
 import type { Clock } from '../../src/mms/net/contracts'
@@ -41,7 +41,7 @@ const spaceProfiles = new Map<NetService, SpaceProfileService>()
 function composeSpaces(net: NetService, rt: NetRuntime) {
   const spaces = new SpaceProfileService({ runtime: rt, net })
   spaceProfiles.set(net, spaces)
-  return spaces.composition(new NodeStreamAuthority(rt.identity, spaces.store, rt.blobs, systemClock))
+  return spaces.composition(REFUSES_STREAMS)
 }
 async function computer(name: string, options: { spaces?: boolean } = {}) {
   const path = directory(),

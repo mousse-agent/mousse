@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NetService } from '../../../../src/mms/net/NetService'
-import { NodeStreamAuthority } from '../../../../src/mms/net/sync/nodeAuthority'
+import { REFUSES_STREAMS } from '../../streamAuthority'
 import { systemClock } from '../../../../src/mms/net/clock'
 import { SpaceProfileService } from '../../../../src/mms/spaces/SpaceProfileService'
 import { SpaceCurrentIdentity } from '../../../../src/mms/spaces/SpaceCurrentIdentity'
@@ -23,9 +23,7 @@ export function profile(clock = systemClock) {
         session: (space) => spaces.session(space)
       })
       spaces.options.spaceIdentity = current.source
-      return spaces.composition(
-        new NodeStreamAuthority(runtime.identity, spaces.store, runtime.blobs, systemClock)
-      )
+      return spaces.composition(REFUSES_STREAMS)
     }
   })
   cleanup.push(

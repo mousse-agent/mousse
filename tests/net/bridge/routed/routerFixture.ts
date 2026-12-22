@@ -10,7 +10,6 @@ import { join } from 'node:path'
 import { expect, onTestFinished, vi } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
-import type { ThreadStreamAdapter } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
 import type { RoutedClient, RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
@@ -101,7 +100,7 @@ export async function linked({ startDaemons = false } = {}) {
     events.push(event)
   }) as (data: unknown) => void)
 
-  const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes; threads: ThreadStreamAdapter }
+  const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes }
   const router = (caller.bridge as unknown as { router: ThreadRouter }).router
   const client = (): RoutedClient => router.client
   /**

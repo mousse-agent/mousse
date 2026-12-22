@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
+import { ownStream } from '../../streamAuthority'
 import { cleanup, peer, profile, signed } from '../host/helpers'
 import { SpaceArchiveHost } from '../../../../src/mms/spaces/archive/SpaceArchiveHost'
 import { readVerifiedSpaceArchive } from '../../../../src/mms/spaces/archive/verify'
@@ -18,11 +19,9 @@ async function fixture() {
   const other = p.host.create({ name: 'Unrelated Space' }),
     unrelated = p.host.createChannel(other.space, 'private project')
   p.host.post(unrelated, 'must not export')
-  const bridge = newId('stream')
-  p.store.createStream(
-    { id: bridge, kind: 'node.thread', authority: peer(p).node, createdAt: p.clock.now() },
-    1
-  )
+  const answer = ownStream(peer(p).node, peer(p).user, newId('node')),
+    bridge = answer.id
+  p.store.createStream(answer, 1)
   p.store.appendAsAuthority(
     bridge,
     signed(p, bridge, 'message.posted', { text: 'Bridge excluded' }, { metaEpoch: 1, metaSeq: 0 })

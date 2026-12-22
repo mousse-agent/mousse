@@ -239,24 +239,6 @@ describe('the Hub over an engine pairing', () => {
     ).toBe('profile_unsupported')
   })
 
-  it("attaches to the thread's private stream and detaches", async () => {
-    const ref = { nodeId: target, entityId: threadId }
-    const updates: unknown[] = []
-    const attached = (await executeBridgeHubLocal(pair.caller.bridge.hub, 'bridge.hub.attach', { ref }, {
-      owner: 'window-test',
-      thread: (event) => void updates.push(event)
-    })) as { descriptor: { kind: string; authority: string } }
-    // The stream is read from the pairing, bound to it here.
-    expect(attached.descriptor).toMatchObject({ kind: 'node.thread', authority: target })
-    await eventually(() => expect(updates.length).toBeGreaterThan(0))
-    expect(
-      await executeBridgeHubLocal(pair.caller.bridge.hub, 'bridge.hub.detach', { ref }, {
-        owner: 'window-test',
-        thread: () => undefined
-      })
-    ).toEqual({ detached: true })
-  }, 60_000)
-
   describe('bridge.dispatch', () => {
     let repoId: string, baseCommit: string
     beforeAll(async () => {

@@ -30,7 +30,7 @@ import type { DomainConnectionContext } from '../../src/mms/protocol/domainRegis
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
 import { GIT_OPERATIONS_CAPABILITY } from '../../src/mms/protocol/types'
 import { routedNetMethod } from '../../src/shared/bridge/routed'
-import { newId, type NodeId, type RpcId, type StoredRecord, type StreamDescriptor } from '../../src/shared/net'
+import { newId, type BlobId, type NodeId, type RpcId, type StoredRecord, type StreamDescriptor } from '../../src/shared/net'
 import { NetError } from '../../src/shared/net/errors'
 import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
 import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
@@ -89,7 +89,7 @@ describe('Bridge over an engine session, v1 off', () => {
   let listedId: string
   let ownerHome: string
   /** The private stream of a large answer to the caller. */
-  let answerStream: StreamDescriptor['id']
+  let answerStream: StreamDescriptor['id'], answerBlob: BlobId
 
   async function connect(): Promise<void> {
     link = fakeLink({ ownerOnCaller, callerOnOwner, grant, endpoint: 'caller.test:7000', crossed })
@@ -289,7 +289,8 @@ describe('Bridge over an engine session, v1 off', () => {
       expect(batches.filter((m) => m.header.full)).toHaveLength(1)
       expect(batches.length).toBeGreaterThan(1)
       // Nothing of it is written on either computer.
-      for (const mms of [owner, caller]) expect(JSON.stringify(mms.bridge.threads.store.listStreams())).not.toContain(threadId)
+      for (const mms of [owner, caller])
+        expect(JSON.stringify(mms.net.runtime().db.database.prepare('SELECT * FROM net_streams').all())).not.toContain(threadId)
     })
 
     it('brings only what it missed when the link comes back', async () => {
@@ -450,21 +451,21 @@ describe('Bridge over an engine session, v1 off', () => {
         .slice(from)
         .find((row) => row.header.t === 'result' && (row.header.result as { kind?: string })?.kind)
       expect((reply?.header.result as { kind?: string } | undefined)?.kind).toBe('bridge.artifact.result.v1')
-      expect(steps).toContain('caller mousse.sub subscribe')
+      // Read at once and kept nowhere here.
       expect(steps.some((line) => line.startsWith('caller mousse.blob'))).toBe(true)
-      // Stored under the pairing and bound to it, as the Hub's streams are.
       const descriptor = (reply!.header.result as { descriptor: StreamDescriptor }).descriptor
       answerStream = descriptor.id
-      expect(caller.bridge.threads.store.getStream(descriptor.id)?.authority).toBe(ownerOnCaller)
+      answerBlob = (reply!.header.result as { artifact: { blob: BlobId } }).artifact.blob
+      expect(caller.net.runtime().db.database.prepare('SELECT id FROM net_streams WHERE id=?').get(descriptor.id)).toBeUndefined()
     }, 60_000)
   })
 
-  it('refuses a second paired reader a private stream it is not the reader of', async () => {
+  it('refuses a second paired reader an answer it is not the reader of', async () => {
     const other = await secondCaller('other')
-    const channel = new Channel(other.outbound.open('mousse.sub'))
+    const channel = new Channel(other.outbound.open('mousse.blob'))
     const answer = new Promise<Record<string, unknown>>((resolve) => channel.onMessage((m) => resolve(m.header)))
-    channel.send({ t: 'subscribe', stream: answerStream, after: { epoch: 0, seq: 0 } })
-    expect(await answer).toMatchObject({ t: 'end', error: { code: 'policy_denied' } })
+    channel.send({ t: 'get', stream: answerStream, blob: answerBlob })
+    expect(await answer).toMatchObject({ t: 'error', error: { code: 'forbidden' } })
     other.cut()
   })
 
@@ -596,27 +597,14 @@ describe('Bridge over an engine session, v1 off', () => {
     }
     const list = [...fields].sort()
     // Pinned: a new node, reader or stream field on the link is a review decision, made here. The owner's local id
-    // for the caller (the reader of its private streams) crosses only as an artifact's caller, and the caller's local
-    // id for the owner never crosses.
+    // for the caller crosses only as an artifact's caller, and the caller's local id for the owner never crosses. Live
+    // views name no node and no stream.
     expect(list).toEqual([
       'caller mousse.blob get stream = stream',
-      // The bots feed and a bot's chat, on streams of their own beside thread sharing: the same stream fields as `mousse.sub`.
-      'caller mousse.botsub subscribe after.stream = stream',
-      'caller mousse.botsub subscribe stream = stream',
-      'caller mousse.sub subscribe after.stream = stream',
-      'caller mousse.sub subscribe stream = stream',
-      'owner mousse.botrpc result result.descriptor.authority = ownerSelf',
-      'owner mousse.botrpc result result.descriptor.id = stream',
-      'owner mousse.botsub records <part> = ownerSelf',
       'owner mousse.rpc result result.artifact.stream = stream',
       'owner mousse.rpc result result.descriptor.artifact.caller = callerOnOwner',
       'owner mousse.rpc result result.descriptor.authority = ownerSelf',
-      'owner mousse.rpc result result.descriptor.id = stream',
-      'owner mousse.rpc result result.result.descriptor.authority = ownerSelf',
-      'owner mousse.rpc result result.result.descriptor.id = stream',
-      'owner mousse.rpc result result.result.streamHead.stream = stream',
-      'owner mousse.sub records <part> = ownerSelf',
-      'owner mousse.sub snapshot <part> = ownerSelf'
+      'owner mousse.rpc result result.descriptor.id = stream'
     ])
   })
 

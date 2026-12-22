@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
-import { NodeStreamAuthority } from '../../../src/mms/net/sync/nodeAuthority'
+import { REFUSES_STREAMS } from '../streamAuthority'
 import { systemClock } from '../../../src/mms/net/clock'
 import { SpaceProfileService } from '../../../src/mms/spaces/SpaceProfileService'
 import { SpaceCurrentIdentity } from '../../../src/mms/spaces/SpaceCurrentIdentity'
@@ -42,9 +42,7 @@ async function owner() {
         session: (space) => spaces.session(space),
         retainHistoryRoster: (signed) => spaces.evidence.retain(signed)
       })
-      const composition = spaces.composition(
-        new NodeStreamAuthority(runtime.identity, spaces.store, runtime.blobs, clock)
-      )
+      const composition = spaces.composition(REFUSES_STREAMS)
       return {
         ...composition,
         close: async () => {

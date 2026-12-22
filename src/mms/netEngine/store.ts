@@ -999,7 +999,7 @@ export class DeviceRegistry {
  * Deletes a stream and what is stored under it (its generations and records, event ids, blob references and
  * outbox), inside the caller's transaction. Blobs nothing references any more go with the next blob collection.
  */
-export function dropStream(db: NetDatabase, stream: string): void {
+function dropStream(db: NetDatabase, stream: string): void {
   const database = db.database
   database.prepare('DELETE FROM net_blob_refs WHERE stream=?').run(stream)
   database.prepare('DELETE FROM net_event_ids WHERE stream=?').run(stream)

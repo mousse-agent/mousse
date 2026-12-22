@@ -2,7 +2,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { NetError, newId, type NodeId, type StreamId } from '../../src/shared/net'
+import { NetError, newId, type NetErrorCode, type NodeId } from '../../src/shared/net'
+import { LiveView, LIVE_VIEW_LIMITS, type LiveSink } from '../../src/mms/bridge/live/LiveView'
+import { ViewStream } from '../../src/mms/bridge/live/ViewStream'
 import { encodeMessage, type EngineMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost, type EngineHostPort } from '../../src/mms/netEngine/session/host'
 import { Channel, type EngineLabel, type EngineStream } from '../../src/mms/netEngine/session/transport'
@@ -10,21 +12,21 @@ import { ROUTED_METHODS } from '../../src/shared/bridge/routed'
 import { validateRoutedParams } from '../../src/mms/bridge/routed/OwnerRoutes'
 import { remoteBotMethods, type RemoteBotsPort } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
+import type { LivePosition, LiveSubject } from '../../src/shared/bridge/live'
 import { fakeLink, helloFirst } from './fakeLink'
 
 type Header = EngineMessage['header']
-type Delta = { stream: StreamId; data: unknown; key?: string }
+type Change = { key: string; type: string; data: unknown }
 type Vector = { name: string; label: EngineLabel; fixture?: {
-  info?: 'stream' | 'poll'
-  rpcError?: { code: 'forbidden' }
-  denyRead?: boolean
+  /** The view the computer serves: its state, what changed before the device asked, or why the device may not read it. */
+  view?: { full: unknown; before?: Change[]; denied?: NetErrorCode }
   answered?: boolean
   approvalTooHigh?: boolean
   botFace?: 'saved' | 'missing'
   /** The computer holds one paged reply for the caller, `rpl-held`: `{"ok":true,"result":"hi"}`. */
   heldReply?: boolean
 } } & (
-  | { steps: ({ send: Header } | { receive: Header; partsHex?: string[] } | { publishDelta: Delta })[] }
+  | { steps: ({ send: Header } | { receive: Header; partsHex?: string[] } | { change: Change } | { notice: Change })[] }
   | { rawHeader: Header; reset: string }
 )
 
@@ -35,11 +37,9 @@ const vectors = JSON.parse(readFileSync(new URL('./fixtures/app-session.json', i
   cases: Vector[]
 }
 
-const head = { epoch: 1, seq: 0 }
 const results: Record<string, unknown> = {
   'routed.threads.list': { threads: [] },
   'routed.projects.list': { projects: [] },
-  'routed.stream.open': { descriptor: { id: 'str_00000000000000000000000001' }, kind: 'lists', subject: 'mousse:lists', head },
   'routed.orchestrator.sendAccepted': { accepted: true },
   'bots.chat.send': { message: { id: 'bot-message-1', text: 'Hello' } },
   'routed.thread.messages': { messages: [] },
@@ -68,10 +68,8 @@ async function replay(vector: Vector): Promise<void> {
   }
   const dispatch = vi.fn(async (method: string, params: unknown, _idem: unknown, context: RpcContext) => {
     const fixture = vector.fixture
-    if (fixture?.rpcError) throw new NetError(fixture.rpcError.code)
     if (method === 'net.info') {
-      const routed = { 'threads.list': 1, 'projects.list': 1, ...(fixture?.info === 'stream' ? { 'stream.open': 1 } : {}) }
-      return { v: 1, version: '1.2.3', platform: 'win32', arch: 'x64', protoMinor: 3, routed }
+      return { v: 1, version: '1.2.3', platform: 'win32', arch: 'x64', protoMinor: 3, routed: { 'threads.list': 1, 'projects.list': 1 } }
     }
     if (method === 'routed.orchestrator.send')
       validateRoutedParams('orchestrator.send', ROUTED_METHODS['orchestrator.send']!, params)
@@ -92,28 +90,31 @@ async function replay(vector: Vector): Promise<void> {
     if (!Object.hasOwn(results, method)) throw new Error(`Unknown fixture method ${method}`)
     return { ok: true, result: results[method] }
   })
-  const host = new EngineHost(link.inbound, {
+  const served = vector.fixture?.view
+  let sink!: LiveSink
+  const view = new LiveView({ watch: (to) => ((sink = to), () => undefined), full: () => served?.full }, LIVE_VIEW_LIMITS)
+  // Every vector's history has this name.
+  Object.assign(view, { run: 'run-1' })
+  for (const { key, type, data } of served?.before ?? []) sink.change(key, type, data)
+  new EngineHost(link.inbound, {
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => 100,
     name: () => 'Desktop',
     calledBy,
     isPhone: () => vector.fixture?.botFace !== undefined,
-    assertReadable: () => {
-      if (vector.fixture?.denyRead) throw new NetError('forbidden')
-    },
-    store: {
-      head: () => head,
-      snapshotReason: (_stream: string, cursor: typeof head) => cursor.epoch === 0 ? 'epochChanged' : undefined,
-      openSnapshot: () => ({
-        target: head,
-        next: () => ({
-          done: true,
-          records: [{ ...head, recvTs: 10, envelope: Buffer.from('{}'), sig: Buffer.from([1, 2]) }]
-        }),
-        close: () => undefined
-      })
-    },
+    ...(served
+      ? {
+          view: async (_who: unknown, channel: Channel, _subject: LiveSubject, after: LivePosition | undefined, current: () => void) => {
+            const check = (): void => {
+              current()
+              if (served.denied) throw new NetError(served.denied)
+            }
+            check()
+            new ViewStream({ view, channel, reader: caller, ...(after ? { after } : {}), check, gone: () => undefined }).start()
+          }
+        }
+      : {}),
     rpc: { dispatch },
     ...(vector.fixture?.heldReply
       ? { heldReply: (who: { node: NodeId }, id: string) => (who.node === caller && id === 'rpl-held' ? { bytes: Buffer.from('{"ok":true,"result":"hi"}'), check: () => undefined, release: () => undefined } : undefined) }
@@ -147,10 +148,9 @@ async function replay(vector: Vector): Promise<void> {
         const frame = encodeMessage(step.send)
         stream.write(frame.subarray(0, 2))
         stream.write(frame.subarray(2))
-      } else if ('publishDelta' in step) {
-        const { stream, data, key } = step.publishDelta
-        host.publishDelta(stream, data, key)
-      } else {
+      } else if ('change' in step) sink.change(step.change.key, step.change.type, step.change.data)
+      else if ('notice' in step) sink.notice(step.notice.key, step.notice.type, step.notice.data)
+      else {
         const index = count++
         await vi.waitFor(() => expect(received[index]).toBeDefined())
         expect(received[index].header).toEqual(step.receive)
@@ -162,7 +162,7 @@ async function replay(vector: Vector): Promise<void> {
       await vi.waitFor(() => expect(ended).toHaveBeenCalledExactlyOnceWith(undefined))
       expect(received).toHaveLength(count)
       const refused = vector.steps.some((step) => 'receive' in step && step.receive.t === 'error')
-      const dispatchRefusal = vector.fixture?.rpcError || vector.fixture?.botFace || (
+      const dispatchRefusal = vector.fixture?.botFace || (
         call.send.method === 'routed.orchestrator.send' && call.send.params &&
         Object.hasOwn(call.send.params, 'attachments')
       )
@@ -180,6 +180,7 @@ async function replay(vector: Vector): Promise<void> {
     }
   } finally {
     link.cut()
+    view.close()
     if (files) rmSync(files, { recursive: true, force: true })
   }
 }

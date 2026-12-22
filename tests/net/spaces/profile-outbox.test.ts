@@ -3,8 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
-import { NodeStreamAuthority } from '../../../src/mms/net/sync/nodeAuthority'
-import { systemClock } from '../../../src/mms/net/clock'
+import { REFUSES_STREAMS } from '../streamAuthority'
 import { SpaceProfileService } from '../../../src/mms/spaces/SpaceProfileService'
 import { canonicalJson } from '../../../src/mms/net/sync/codec'
 import { verifyDocument } from '../../../src/mms/net/identity/crypto'
@@ -24,9 +23,7 @@ async function fixture() {
     profileDir: path,
     composeRuntime: (runtime) => {
       spaces = new SpaceProfileService({ runtime, net })
-      return spaces.composition(
-        new NodeStreamAuthority(runtime.identity, spaces.store, runtime.blobs, systemClock)
-      )
+      return spaces.composition(REFUSES_STREAMS)
     }
   })
   await net.request('net.init', { listen: true })

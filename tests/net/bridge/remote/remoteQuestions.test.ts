@@ -10,13 +10,12 @@ import { FileBlobStore } from '../../../../src/mms/net/store/blobs'
 import { SqliteExecutionLedger } from '../../../../src/mms/net/store/executions'
 import { DurableRpcDispatcher } from '../../../../src/mms/net/sync/rpcDispatcher'
 import { NetSyncSession } from '../../../../src/mms/net/sync/session'
-import { NodeStreamAuthority } from '../../../../src/mms/net/sync/nodeAuthority'
 import { openSecureChannel } from '../../../../src/mms/net/link/secureChannel'
 import { fingerprint } from '../../../../src/mms/net/link/selfSignedCert'
-import type { Clock, StreamStore } from '../../../../src/mms/net/contracts'
 import { systemClock } from '../../../../src/mms/net/clock'
-import { RemoteApi, MmsRemoteBackend, ThreadStreamAdapter, type ThreadSourceEvent, type ThreadSourcePort } from '../../../../src/mms/bridge/remote'
+import { RemoteApi, MmsRemoteBackend } from '../../../../src/mms/bridge/remote'
 import { newId, type NodeDelegation } from '../../../../src/shared/net'
+import { REFUSES_STREAMS } from '../../streamAuthority'
 import { memoryPair } from '../../harness/MemoryTransport'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import { PI, piAdapter } from '../../../run/phase6Fixture'
@@ -85,11 +84,7 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write'], h
     api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
   api.register(dispatcher)
   resources.push(() => api.close())
-  async function connect(
-    store: StreamStore = aStore,
-    presence = false,
-    latestDeltas?: ConstructorParameters<typeof NetSyncSession>[0]['latestDeltas']
-  ) {
+  async function connect() {
     const transport = memoryPair(),
       [aChannel, bChannel] = await Promise.all([
         openSecureChannel(transport.b, {
@@ -109,25 +104,16 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write'], h
     const a = new NetSyncSession({
         channel: aChannel,
         identity: aIdentity,
-        store,
-        authority: new NodeStreamAuthority(aIdentity, store, aBlobs, systemClock),
+        store: aStore,
+        authority: REFUSES_STREAMS,
         blobs: aBlobs,
-        rpc: dispatcher,
-        capabilities: ['streams.v1', 'rpc.v1', 'blobs.v1', 'presence.v1'],
-        verifyPresence: () => false,
-        ...(latestDeltas ? { latestDeltas } : {})
+        rpc: dispatcher
       }),
       b = new NetSyncSession({
         channel: bChannel,
         identity: bIdentity,
         store: bStore,
-        capabilities: [
-          'streams.v1',
-          'rpc.v1',
-          'blobs.v1',
-          ...(presence ? ['presence.v1' as const] : [])
-        ],
-        ...(presence ? { verifyPresence: () => false } : {})
+        capabilities: ['streams.v1', 'rpc.v1', 'blobs.v1']
       })
     resources.push(
       () => a.close(),
@@ -138,26 +124,6 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write'], h
     return { a, b }
   }
   return { mms, aDb, aStore, bStore, aKeys, aIdentity, connect, dispatcher }
-}
-
-/** A clock whose timers run only when the test flushes them. */
-function manualClock(): Clock & { flush(): void; pending(): number } {
-  let timers: Array<{ run: () => void; cancelled: boolean }> = []
-  return {
-    now: () => Date.now(),
-    monotonic: () => performance.now(),
-    setTimeout(callback) {
-      const timer = { run: callback, cancelled: false }
-      timers.push(timer)
-      return { cancel: () => (timer.cancelled = true) }
-    },
-    flush() {
-      const due = timers
-      timers = []
-      for (const timer of due) if (!timer.cancelled) timer.run()
-    },
-    pending: () => timers.filter((timer) => !timer.cancelled).length
-  }
 }
 
 const rpc = (idem?: string) => ({ id: newId('rpc'), deadlineMs: 2000, ...(idem ? { idem } : {}) })
@@ -541,125 +507,6 @@ describe('remote approval requests (SPEC §17)', () => {
     // The phone has no way to list or revoke rules.
     for (const method of ['threads.approvalRules', 'threads.clearApprovalRules'])
       await expect(b.rpc(method, { threadId: thread.id }, rpc(`no-${method}`))).rejects.toBeTruthy()
-  })
-})
-
-describe('remote display deltas', () => {
-  function fakeSource(threadId: string) {
-    let emit!: (event: ThreadSourceEvent) => void
-    const source: ThreadSourcePort = {
-      snapshot: (id) => ({ thread: { id }, messages: [] }),
-      onThread: (id, listener) => {
-        expect(id).toBe(threadId)
-        emit = listener
-        return () => undefined
-      }
-    }
-    return { source, emit: (event: ThreadSourceEvent) => emit(event) }
-  }
-  const message = (id: string, content: string, streaming = true) => ({
-    threadId: 't1',
-    message: { id, role: 'assistant', content, timestamp: '2026-10-21T00:00:00.000Z', streaming }
-  })
-
-  /** A phone-side session subscribed to every stream, collecting what arrives in wire order. */
-  async function subscribed(
-    p: Awaited<ReturnType<typeof setup>>,
-    adapter: ThreadStreamAdapter,
-    threads: string[]
-  ) {
-    const descriptors = threads.map((id) => adapter.activate(id))
-    for (const descriptor of descriptors) p.bStore.createStream(descriptor, 1)
-    const live = await p.connect(adapter.store, true),
-      seen: string[] = []
-    live.b.onEphemeral((message) => {
-      const body = (message as { data?: { threadId?: string; type?: string; data?: unknown } }).data
-      seen.push(
-        body?.type === 'questions.updated'
-          ? `questions:${body.threadId}`
-          : `delta:${(body?.data as { message?: { content?: string } })?.message?.content?.slice(0, 3)}`
-      )
-    })
-    for (const descriptor of descriptors)
-      await new Promise<void>((resolve, reject) =>
-        live.b.subscribe(descriptor.id, {
-          onRecord: () => seen.push('record'),
-          onCaughtUp: () => resolve(),
-          onSnapshotInstalled: () => resolve(),
-          onError: (code) => reject(new Error(code))
-        })
-      )
-    seen.length = 0
-    return { live, descriptors, seen }
-  }
-  const multiSource = () => {
-    const listeners = new Map<string, (event: ThreadSourceEvent) => void>(),
-      source: ThreadSourcePort = {
-        snapshot: (id) => ({ thread: { id }, messages: [] }),
-        onThread: (id, listener) => {
-          listeners.set(id, listener)
-          return () => undefined
-        }
-      }
-    return { source, emit: (id: string, event: ThreadSourceEvent) => listeners.get(id)!(event) }
-  }
-
-  it('never delivers a streaming delta after the settled record of the same message', async () => {
-    const p = await setup(),
-      clock = manualClock(),
-      { source, emit } = multiSource()
-    let session: Awaited<ReturnType<typeof subscribed>>['live']['a'] | undefined
-    const adapter = new ThreadStreamAdapter({
-      db: p.aDb,
-      store: p.aStore,
-      generations: p.aStore,
-      identity: p.aIdentity,
-      keys: p.aKeys,
-      clock,
-      source,
-      onDelta: (stream, body, key) => session!.publishDelta(stream, body, key),
-      onDeltaDiscard: (stream, matches) => session!.discardDeltas(stream, matches),
-      onRecord: (stream, record) => void session?.publishRecord(stream, record)
-    })
-    resources.push(() => adapter.close())
-    const { live, seen } = await subscribed(p, adapter, ['t1'])
-    session = live.a
-    const streaming = (content: string) => ({
-      type: 'thread.message-updated' as const,
-      data: message('m1', content),
-      ephemeral: true as const
-    })
-    // 'Hel' and the questions update wait behind the delta being written when m1 settles.
-    emit('t1', streaming('Hxx'))
-    clock.flush()
-    emit('t1', {
-      type: 'questions.updated',
-      data: { threadId: 't1', pending: [] },
-      ephemeral: true
-    })
-    emit('t1', streaming('Hel'))
-    clock.flush()
-    emit('t1', { type: 'thread.message-updated', data: message('m1', 'Hello!', false) })
-    emit('t1', {
-      type: 'questions.updated',
-      data: { threadId: 't1', pending: [] },
-      ephemeral: true
-    })
-    clock.flush()
-    await vi.waitFor(() => expect(seen).toContain('record'))
-    // Wire order is FIFO, so once a marker queued after the record arrives, no stale delta is left.
-    emit('t1', {
-      type: 'questions.updated',
-      data: { threadId: 't1', pending: [] },
-      ephemeral: true
-    })
-    clock.flush()
-    await vi.waitFor(() =>
-      expect(seen.lastIndexOf('questions:t1')).toBeGreaterThan(seen.indexOf('record'))
-    )
-    expect(seen.filter((entry) => entry === 'delta:Hel')).toEqual([])
-    expect(seen.indexOf('delta:Hxx')).toBeLessThan(seen.indexOf('record'))
-    expect(live.a.state()).toBe('open')
   })
 })
 

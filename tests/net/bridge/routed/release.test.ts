@@ -11,7 +11,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import type { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import type { RoutedStaging } from '../../../../src/mms/bridge/routed/staging'
-import type { ThreadStreamAdapter } from '../../../../src/mms/bridge/remote/ThreadStreamAdapter'
 import { isRoutedPagedReply } from '../../../../src/shared/bridge/routed'
 import { newId } from '../../../../src/shared/net'
 
@@ -50,14 +49,13 @@ async function linked() {
   const inside = target.bridge as unknown as {
     routes: OwnerRoutes
     staging: RoutedStaging
-    threads: ThreadStreamAdapter
   }
   const rpc = (method: string, params: Record<string, unknown>) =>
     caller.net
       .session(node)
       .rpc(`routed.${method}`, params, { id: newId('rpc'), deadlineMs: 20_000 })
 
-  /** Gives the caller a stream, a result waiting to be fetched and a staged value. */
+  /** Gives the caller a result waiting to be fetched and a staged value. */
   const hold = async () => {
     const thread = target.threads.createThread('Held')
     target.orchestrator.getOrCreateSession(thread.id).messages = [
@@ -68,7 +66,6 @@ async function linked() {
         timestamp: new Date().toISOString()
       }
     ] as never
-    await rpc('stream.open', { kind: 'thread', threadId: thread.id })
     expect(isRoutedPagedReply(await rpc('thread.snapshot', { threadId: thread.id }))).toBe(true)
     target.net
       .runtime()
@@ -82,13 +79,10 @@ async function linked() {
         10,
         Date.now()
       )
-    expect(inside.threads.privateHead(callerNode, thread.id)).toBeDefined()
     expect(inside.routes.pages.heldCount(callerNode)).toBe(1)
     expect(inside.staging.count(callerNode)).toBe(1)
-    return thread
   }
-  const nothingHeld = (threadId: string) => {
-    expect(inside.threads.privateHead(callerNode, threadId)).toBeUndefined()
+  const nothingHeld = () => {
     expect(inside.routes.pages.heldCount(callerNode)).toBe(0)
     expect(inside.staging.count(callerNode)).toBe(0)
   }
@@ -97,7 +91,7 @@ async function linked() {
 
 it('lets go of them when the computer is blocked', async () => {
   const { target, callerNode, hold, nothingHeld } = await linked()
-  const thread = await hold()
+  await hold()
   await target.net.request('bridge.policy', { node: callerNode, blocked: true })
-  nothingHeld(thread.id)
+  nothingHeld()
 }, 120_000)

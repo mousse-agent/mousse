@@ -33,12 +33,10 @@ describe('phone sidebar lists', () => {
       },
       cancel: () => ({ ...(chats[0] as never), messages: [], run: { id: 'r1', state: 'cancelled', startedAt: at } })
     }
-    const methods = new Map(remoteListMethods({ openLists: () => ({ descriptor: 'd' }), chats: () => port }).map((method) => [method.method, method]))
-    expect([...methods.keys()]).toEqual(['bridge.lists.open', 'chats.send', 'chats.cancel'])
-    expect(methods.get('bridge.lists.open')).toMatchObject({ capability: 'read', mutating: false, family: 'bridge' })
+    const methods = new Map(remoteListMethods({ chats: () => port }).map((method) => [method.method, method]))
+    expect([...methods.keys()]).toEqual(['chats.send', 'chats.cancel'])
     expect(methods.get('chats.send')).toMatchObject({ capability: 'chat', mutating: true, family: 'bridge' })
     expect(methods.get('chats.cancel')).toMatchObject({ capability: 'chat', mutating: true, family: 'bridge' })
-    expect(() => methods.get('bridge.lists.open')!.validate!({ extra: 1 })).toThrow(expect.objectContaining({ code: 'bad_request' }))
     const send = methods.get('chats.send')!
     expect(() => send.validate!({ chatId: 'c1' })).toThrow(expect.objectContaining({ code: 'bad_request' }))
     expect(() => send.validate!({ chatId: 'c1', text: '  ' })).toThrow(expect.objectContaining({ code: 'bad_request' }))

@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { NetService, type NetRuntime } from '../../src/mms/net/NetService'
-import { NodeStreamAuthority } from '../../src/mms/net/sync/nodeAuthority'
-import { systemClock } from '../../src/mms/net/clock'
+import { REFUSES_STREAMS } from './streamAuthority'
 import type { SyncSupervisor } from '../../src/mms/net/sync/supervisor'
 import { SpaceProfileService } from '../../src/mms/spaces/SpaceProfileService'
 import { newId, spaceMetaStream, type NodeId, type UserId } from '../../src/shared/net'
@@ -30,7 +29,7 @@ const spaceProfiles = new Map<NetService, SpaceProfileService>()
 function composeSpaces(net: NetService, rt: NetRuntime) {
   const spaces = new SpaceProfileService({ runtime: rt, net })
   spaceProfiles.set(net, spaces)
-  return spaces.composition(new NodeStreamAuthority(rt.identity, spaces.store, rt.blobs, systemClock))
+  return spaces.composition(REFUSES_STREAMS)
 }
 function service(path: string, options: { spaces?: boolean } = {}): NetService {
   const net: NetService = new NetService({

@@ -90,8 +90,6 @@ async function owner(options: { reply?: string } = {}) {
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
     name: () => 'Owner',
-    assertReadable: () => undefined,
-    store: {},
     botFile: async (_who: unknown, request: { botId: string; path: string }) => {
       const read = await bridge.botFile(caller, request)
       reads.push(read)
@@ -100,7 +98,7 @@ async function owner(options: { reply?: string } = {}) {
     rpc: { dispatch: async () => null, result: async () => null, cancel: async () => undefined }
   } as never)
   helloFirst(link.outbound)
-  const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+  const session = new EngineClient(link.outbound, {})
   const folder = f.bots.service.filesFolderOf(botId)
   mkdirSync(folder, { recursive: true })
   return { botId, folder, session, bridge, caller, device, reads, link }

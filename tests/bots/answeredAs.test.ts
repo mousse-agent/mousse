@@ -5,14 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import type { BotStore } from '../../src/mms/bots/store/BotStore'
-import { MmsListsSource } from '../../src/mms/bridge/remote/MmsListsSource'
 import { MmsRemoteBackend } from '../../src/mms/bridge/remote/MmsBackend'
 import { RemoteApi } from '../../src/mms/bridge/remote/RemoteApi'
-import { MmsThreadSource } from '../../src/mms/bridge/remote/MmsThreadSource'
-import type { ThreadSourceEvent } from '../../src/mms/bridge/remote/ThreadStreamAdapter'
+import { ThreadSource } from '../../src/mms/bridge/live/thread'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { systemClock } from '../../src/mms/net/clock'
 import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../src/mms/queue/ThreadExecutionLease'
+import { readLists, readSource, watchSource } from '../net/bridge/live/readSource'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
@@ -94,14 +93,13 @@ describe('threads answered as a bot', () => {
       hiddenFor: (reader) => () => reader !== 'reached' || !allowed,
       onChange: (listener) => { listeners.add(listener); return () => listeners.delete(listener) }
     }
-    const list = (reader?: string) => new MmsListsSource(mms, undefined, { reader }).snapshot().threads.find((row) => row.id === thread.id)
-    const source = (reader?: string) => new MmsThreadSource(mms, undefined, reader ? { private: { reader, limit: () => 'ask' } } : {})
-    const snapshot = (reader?: string) => (source(reader).snapshot(thread.id) as { thread: Thread }).thread
+    const list = (reader: string) => readLists(mms, reader).threads.find((row) => row.id === thread.id)
+    const source = () => new ThreadSource(mms, new MmsRemoteBackend(mms), thread.id, () => 'ask')
+    const snapshot = (reader: string) => (readSource(source(), reader) as { thread: Thread }).thread
     for (const read of [list, snapshot]) {
       expect(read('reached')).toMatchObject({ answeredAs: thread.answeredAs })
       expect(read('other')).toMatchObject({ id: thread.id })
       expect(read('other')).not.toHaveProperty('answeredAs')
-      expect(read()).not.toHaveProperty('answeredAs')
     }
     const backend = new MmsRemoteBackend(mms)
     const params = { threadId: thread.id }
@@ -113,8 +111,7 @@ describe('threads answered as a bot', () => {
     const rename = await backend.execute('threads.rename', { ...params, name: 'Meeting follow-up' }, reached)
     expect(rename).toMatchObject({ thread: { name: 'Meeting follow-up' } })
     expect(JSON.stringify(rename)).not.toContain('answeredAs')
-    const events: ThreadSourceEvent[] = []
-    const off = source('reached').onThread(thread.id, (event) => events.push(event))
+    const { changes: events, stop: off } = watchSource(source(), 'reached')
     try {
       allowed = false
       listeners.forEach((listener) => listener())

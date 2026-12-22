@@ -3,8 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
-import { NodeStreamAuthority } from '../../../src/mms/net/sync/nodeAuthority'
-import { systemClock } from '../../../src/mms/net/clock'
+import { REFUSES_STREAMS } from '../streamAuthority'
 import { SpaceProfileService } from '../../../src/mms/spaces/SpaceProfileService'
 import { canonicalJson } from '../../../src/mms/net/sync/codec'
 import { newId } from '../../../src/shared/net'
@@ -19,9 +18,7 @@ function profile() {
     profileDir: path,
     composeRuntime: (rt) => {
       spaces = new SpaceProfileService({ runtime: rt, net })
-      return spaces.composition(
-        new NodeStreamAuthority(rt.identity, spaces.store, rt.blobs, systemClock)
-      )
+      return spaces.composition(REFUSES_STREAMS)
     }
   })
   cleanup.push(

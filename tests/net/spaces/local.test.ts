@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NetService } from '../../../src/mms/net/NetService'
-import { NodeStreamAuthority } from '../../../src/mms/net/sync/nodeAuthority'
+import { REFUSES_STREAMS } from '../streamAuthority'
 import { SpaceProfileService } from '../../../src/mms/spaces/SpaceProfileService'
 import { registerSpaceMethods, validateSpacesLocal } from '../../../src/mms/spaces/registerMethods'
 import { SPACES_LOCAL_METHODS } from '../../../src/shared/spaces/local'
@@ -22,9 +22,7 @@ async function profile(name: string) {
     composeRuntime: (runtime) => {
       spaces = new SpaceProfileService({ runtime, net })
       return {
-        ...spaces.composition(
-          new NodeStreamAuthority(runtime.identity, runtime.streams, runtime.blobs)
-        ),
+        ...spaces.composition(REFUSES_STREAMS),
         onActivated: () => spaces.local.resume()
       }
     }
