@@ -19,6 +19,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
+import { resolveCliPathForInstall } from '../../cli/cliLaunch'
 import { resolveDaemonHostInvocation } from '../../cli/daemonHost'
 import { bindDaemonProfile } from '../../cli/profileBinding'
 import { endDaemonProcess } from '../../cli/daemonExitWatchdog'
@@ -26,6 +27,7 @@ import { sendDaemonStopTo } from '../../cli/daemonShutdown'
 import { rotateStartupLogSync, STARTUP_LOG_CAP_ENV, STARTUP_LOG_FILE, STARTUP_LOG_MAX_BYTES } from '../../cli/startupLog'
 import { daemonCommand } from './daemonCommand'
 import { startLinuxSystemdService, systemdUnitRunsHome } from '../../mms/startup/linuxSystemd'
+import { launchdAgentRunsHome, macosLaunchdServiceRunning, startMacosLaunchdService } from '../../mms/startup/macos'
 import { prepareOwnMacKeychainItem } from '../../mms/providers/secretCodec'
 import { ensureWindowsGit, withWindowsGitPath } from './windowsGit'
 import { nativeGitEnvironment, nativeGitInstaller, installNativeGit, type NativeGitInstaller } from './nativeGit'
@@ -204,19 +206,40 @@ export interface GuiMmsControllerOptions {
    * service that is not running is started through it rather than by this app; tests script it. Off Linux, none.
    */
   systemdService?: SystemdService | null
+  /**
+   * macOS: the launchd agent that runs this home's service (`mousse-cli service install`). When it does, a service
+   * that is not running is started through launchd rather than spawned directly, so only one service owns the home.
+   */
+  launchdService?: LaunchdService | null
 }
 
-/** The systemd user unit, as the app sees it when no service runs (`startup/linuxSystemd.ts`). */
+/** A supervised OS service (systemd user unit on Linux, launchd agent on macOS) as seen when no service runs. */
 export interface SystemdService {
   /** Read at once (a small file), so a start with no unit goes on to its own service without waiting. */
   runsHome(homeDir: string): boolean
-  start(): Promise<{ ok: boolean; detail?: string }>
+  start(homeDir: string): Promise<{ ok: boolean; detail?: string }>
+}
+
+/** The launchd agent, which can take a start and run nothing. */
+export interface LaunchdService extends SystemdService {
+  /** Whether launchd runs this app's service for `homeDir` now. */
+  running(homeDir: string): Promise<boolean>
 }
 
 const LINUX_SYSTEMD_SERVICE: SystemdService = {
   runsHome: (homeDir) => systemdUnitRunsHome(homeDir),
   start: () => startLinuxSystemdService()
 }
+
+const MACOS_LAUNCHD_SERVICE: LaunchdService = {
+  runsHome: (homeDir) => launchdAgentRunsHome(homeDir),
+  start: (homeDir) => startMacosLaunchdService(resolveCliPathForInstall(), homeDir),
+  running: (homeDir) => macosLaunchdServiceRunning(resolveCliPathForInstall(), homeDir)
+}
+
+/** How long launchd may run nothing after it took a start, before this app starts the service itself. */
+const LAUNCHD_IDLE_LIMIT_MS = 5_000
+const LAUNCHD_CHECK_INTERVAL_MS = 500
 
 /** The service whose handshakes or probes have gone unanswered, every attempt since `since` (`noteUnanswered`). */
 interface UnansweredService {
@@ -367,6 +390,8 @@ export class GuiMmsController extends EventEmitter {
   private readonly personInput = new Map<number, number>()
   /** Linux: the user unit that may run this home's service (`GuiMmsControllerOptions.systemdService`). */
   private readonly systemdService: SystemdService | null
+  /** macOS: the LaunchAgent that may run this home's service (`GuiMmsControllerOptions.launchdService`). */
+  private readonly launchdService: LaunchdService | null
 
   constructor(opts: GuiMmsControllerOptions = {}) {
     super()
@@ -391,6 +416,8 @@ export class GuiMmsController extends EventEmitter {
     this.probeTimeoutMs = opts.unresponsiveService?.probeTimeoutMs ?? SERVICE_PROBE_TIMEOUT_MS
     this.systemdService =
       opts.systemdService !== undefined ? opts.systemdService : process.platform === 'linux' ? LINUX_SYSTEMD_SERVICE : null
+    this.launchdService =
+      opts.launchdService !== undefined ? opts.launchdService : process.platform === 'darwin' ? MACOS_LAUNCHD_SERVICE : null
   }
 
   /** The owner token of a service this controller started whose process has not exited. */
@@ -1615,6 +1642,11 @@ export class GuiMmsController extends EventEmitter {
       const viaUnit = await this.startThroughSystemd(unit)
       if (viaUnit) return viaUnit
     }
+    const agent = this.launchdAgentForHome()
+    if (agent) {
+      const viaAgent = await this.startThroughLaunchd(agent)
+      if (viaAgent) return viaAgent
+    }
     const child = await this.spawnDaemon()
     const record = await this.waitForSpawnedDaemon(child)
     if (!record) {
@@ -1636,6 +1668,16 @@ export class GuiMmsController extends EventEmitter {
     }
   }
 
+  /** The launchd agent, when it runs this home's service (macOS). */
+  private launchdAgentForHome(): LaunchdService | undefined {
+    const agent = this.launchdService
+    try {
+      return agent?.runsHome(this.homeDir) ? agent : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /**
    * Linux: when the systemd user unit runs this home, the service starts through it. Started by this app instead, it
    * would run with this app's environment (an app relaunched by an update may have lost some of the desktop's
@@ -1643,7 +1685,7 @@ export class GuiMmsController extends EventEmitter {
    * on the home being taken. Undefined when there is no such unit, or `systemctl` refused: this app starts it.
    */
   private async startThroughSystemd(unit: SystemdService): Promise<MmsRuntimeRecord | undefined> {
-    const started = await unit.start()
+    const started = await unit.start(this.homeDir)
     this.log('service.systemd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
     if (!started.ok) return undefined
     const record = await pollUntilRuntimeReady(this.homeDir, {
@@ -1656,6 +1698,40 @@ export class GuiMmsController extends EventEmitter {
     throw linkError('service_start_timeout',
       `The Mousse service (systemd unit mousse-mms) did not become ready within ${GUI_DAEMON_START_TIMEOUT_MS}ms. ` +
         'See journalctl --user -u mousse-mms.'
+    )
+  }
+
+  /**
+   * macOS: when the LaunchAgent plist runs this home, the service starts through launchd instead of spawning a
+   * competing detached child that fights launchd for `mms.owner.json`. Undefined when launchd refused, runs another
+   * copy of Mousse, or took the start and runs nothing: this app starts the service itself. Should launchd start one
+   * after all, the home's lease keeps the second out, and that one ends.
+   */
+  private async startThroughLaunchd(agent: LaunchdService): Promise<MmsRuntimeRecord | undefined> {
+    prepareOwnMacKeychainItem()
+    const started = await agent.start(this.homeDir)
+    this.log('service.launchd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
+    if (!started.ok) return undefined
+    const deadline = Date.now() + GUI_DAEMON_START_TIMEOUT_MS
+    let runningAt = Date.now()
+    let checkAt = 0
+    while (Date.now() < deadline) {
+      this.assertMayConnect()
+      const runtime = resolveRuntimeStatus(this.homeDir)
+      if (runtime.running && runtime.record) return runtime.record
+      if (Date.now() >= checkAt) {
+        checkAt = Date.now() + LAUNCHD_CHECK_INTERVAL_MS
+        if (resolveOwnerStatus(this.homeDir).owned || (await agent.running(this.homeDir))) runningAt = Date.now()
+        else if (Date.now() - runningAt >= LAUNCHD_IDLE_LIMIT_MS) {
+          this.log('service.launchd-idle', { ms: Date.now() - runningAt })
+          return undefined
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, SERVICE_POLL_INTERVAL_MS))
+    }
+    throw linkError('service_start_timeout',
+      `The Mousse service (launchd agent com.ryspa.mousse.mms) did not become ready within ${GUI_DAEMON_START_TIMEOUT_MS}ms. ` +
+        'See launchctl print gui/$(id -u)/com.ryspa.mousse.mms.'
     )
   }
 
@@ -1769,7 +1845,9 @@ export class GuiMmsController extends EventEmitter {
       this.assertMayConnect()
       const runtime = resolveRuntimeStatus(this.homeDir)
       if (runtime.running && runtime.record) return runtime.record
-      if (child.exitCode !== null || child.signalCode !== null) {
+      const exited = child.exitCode !== null || child.signalCode !== null
+      // Another service took the home first (launchd's, started late): that one is about to be ready.
+      if (exited && !resolveOwnerStatus(this.homeDir).owned) {
         let detail = ''
         try {
           const log = readFileSync(join(this.homeDir, STARTUP_LOG_FILE), 'utf8').trim()

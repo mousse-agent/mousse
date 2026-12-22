@@ -72,8 +72,7 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       linux-arches: '["x64"]'
       windows-targets: '[]'
-      mac-arches: '[]'
-      mac-feed: false
+      mac: false
     secrets: inherit
 
   package-linux-arm64:
@@ -85,8 +84,7 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       linux-arches: '["arm64"]'
       windows-targets: '[]'
-      mac-arches: '[]'
-      mac-feed: false
+      mac: false
     secrets: inherit
 
   package-windows-x64:
@@ -98,8 +96,7 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       linux-arches: '[]'
       windows-targets: '["app-x64"]'
-      mac-arches: '[]'
-      mac-feed: false
+      mac: false
     secrets: inherit
 
   package-windows-arm64:
@@ -111,8 +108,7 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       linux-arches: '[]'
       windows-targets: '["app-arm64"]'
-      mac-arches: '[]'
-      mac-feed: false
+      mac: false
     secrets: inherit
 
   package-windows-cli-x64:
@@ -124,8 +120,7 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       linux-arches: '[]'
       windows-targets: '["cli-x64"]'
-      mac-arches: '[]'
-      mac-feed: false
+      mac: false
     secrets: inherit
 
   package-windows-cli-arm64:
@@ -137,8 +132,7 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       linux-arches: '[]'
       windows-targets: '["cli-arm64"]'
-      mac-arches: '[]'
-      mac-feed: false
+      mac: false
     secrets: inherit
 
   package-mac-arm64:
@@ -150,20 +144,7 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       linux-arches: '[]'
       windows-targets: '[]'
-      mac-arches: '["arm64"]'
-      mac-feed: false
-    secrets: inherit
-
-  package-mac-x64:
-    name: Package macOS x64
-    needs: resolve
-    if: needs.resolve.outputs.build == 'true'
-    uses: ./.github/workflows/package.yml
-    with:
-      version: ${{ needs.resolve.outputs.version }}
-      linux-arches: '[]'
-      windows-targets: '[]'
-      mac-arches: '["x64"]'
+      mac: true
       mac-feed: false
     secrets: inherit
 
@@ -388,32 +369,6 @@ jobs:
           path: dist
       - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist --skip-feeds
 
-  publish-mac-x64:
-    name: Upload macOS x64
-    needs: [resolve, publish, package-mac-x64]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.resolve.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/nightly-release-assets.mjs
-          sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mousse-mac-x64
-          path: dist
-      - run: node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist --skip-feeds
-
   # Phase 3 update feeds: each feed is published ONLY once all required checks pass AND that
   # platform's installers/archives are uploaded and checksummed. Installed apps never see an
   # untested build or a missing download.
@@ -501,10 +456,9 @@ jobs:
           required="Mousse.Setup.$VERSION.exe,Mousse.Setup.$VERSION.exe.blockmap"
           node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist --only-feeds --require-assets "$required"
 
-  # Both macOS architectures share one update feed (nightly-mac.yml).
   publish-feed-mac:
     name: Publish macOS update feed
-    needs: [resolve, checks, publish-mac-arm64, publish-mac-x64]
+    needs: [resolve, checks, publish-mac-arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -526,14 +480,13 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mac-feed-*
+          name: mac-feed-arm64
           path: feed
-          merge-multiple: true
-      - name: Merge and upload nightly-mac.yml
+      - name: Write and upload nightly-mac.yml
         run: |
           mkdir dist
-          node scripts/mac-update-feed.mjs merge dist/nightly-mac.yml feed/*.json
-          required="Mousse-$VERSION-arm64.dmg,Mousse-$VERSION-arm64-mac.zip,Mousse-$VERSION-arm64-mac.zip.blockmap,Mousse-$VERSION-x64.dmg,Mousse-$VERSION-x64-mac.zip,Mousse-$VERSION-x64-mac.zip.blockmap"
+          node scripts/mac-update-feed.mjs release dist/nightly-mac.yml feed/mac-feed-arm64.json
+          required="Mousse-$VERSION-arm64.dmg,Mousse-$VERSION-arm64-mac.zip,Mousse-$VERSION-arm64-mac.zip.blockmap"
           node scripts/nightly-release-assets.mjs upload --tag "v$VERSION" --version "$VERSION" --dir dist --only-feeds --require-assets "$required"
 
   # Runs after checks and every phase-2/3 job settle: writes the final canonical checksum file when
@@ -552,14 +505,12 @@ jobs:
       - package-windows-cli-x64
       - package-windows-cli-arm64
       - package-mac-arm64
-      - package-mac-x64
       - publish-linux-arm64
       - publish-windows-x64
       - publish-windows-arm64
       - publish-windows-cli-x64
       - publish-windows-cli-arm64
       - publish-mac-arm64
-      - publish-mac-x64
       - publish-feed-linux-x64
       - publish-feed-linux-arm64
       - publish-feed-windows-x64
@@ -604,7 +555,6 @@ jobs:
               ["Windows (cli, x64)", needs["package-windows-cli-x64"].result, needs["publish-windows-cli-x64"].result, "n/a"],
               ["Windows (cli, arm64)", needs["package-windows-cli-arm64"].result, needs["publish-windows-cli-arm64"].result, "n/a"],
               ["macOS (arm64)", needs["package-mac-arm64"].result, needs["publish-mac-arm64"].result, "via macOS feed"],
-              ["macOS (x64)", needs["package-mac-x64"].result, needs["publish-mac-x64"].result, "via macOS feed"],
               ["macOS update feed", "n/a", "n/a", needs["publish-feed-mac"].result],
             ];
             const problems = [];

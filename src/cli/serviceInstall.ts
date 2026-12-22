@@ -11,8 +11,8 @@ export async function installServiceEntry(opts: {
   homeDir: string
   headless?: boolean
   scriptPath?: string
-}): Promise<void> {
-  await installMmsStartup({
+}): Promise<{ reloadStarted?: true }> {
+  return installMmsStartup({
     cliPath: resolveCliPathForInstall(opts.scriptPath ?? process.argv[1]),
     homeDir: opts.homeDir,
     // The service shows no windows, so Chromium's sandbox protects nothing it uses; an unpacked

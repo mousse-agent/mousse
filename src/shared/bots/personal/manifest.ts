@@ -430,6 +430,51 @@ export function botMayBeOffered(name: string): boolean {
   return BOT_OFFERABLE_APP_TOOLS.has(name)
 }
 
+/**
+ * The app tools whose answer is the bot's own: what it keeps, sets, hands out, sends or shows, and Mousse's settings and
+ * lists. A memory search or read is one too, but for the rows of a tool's answer it finds (`BotAuthority.readsOutside`).
+ * A consult is not: its thread may say again what it read long ago.
+ */
+const BOT_INSIDE_TOOLS: ReadonlySet<string> = new Set([
+  ...BOT_OWN_APP_TOOLS.filter((tool) => tool !== 'bot_schedule_list'),
+  'schedule_done', 'work_start', 'model_list', 'work_stop', 'work_note', 'work_wait', 'remind', 'reminder_list', 'reminder_cancel', 'wake',
+  BOT_OWNER_NAME_TOOL,
+  ...BOT_SUBAGENT_TOOLS,
+  BOT_MCP_LIST_TOOL,
+  BOT_PROFILE_TOOL,
+  BOT_IMAGE_TOOL,
+  BOT_APPLET_TOOL,
+  BOT_READ_APPLET_TOOL,
+  BOT_PREVIEW_APPLET_TOOL,
+  BOT_ATTACH_TOOL,
+  'files_write',
+  BOT_QUESTION_TOOL,
+  BOT_QUESTION_ANSWER_TOOL,
+  BOT_QUESTION_WITHDRAW_TOOL,
+  BOT_CARD_TOOL,
+  BOT_REPORT_BUG_TOOL,
+  ...BOT_MESSAGE_TOOLS,
+  BOT_OFFER_TOOL,
+  'automation_draft_save', 'automation_ask', 'automation_update', 'automation_pause', BOT_AUTOMATION_ENABLE_TOOL,
+  'thread_create', 'thread_send',
+  ...BOT_PROFILER_TOOLS,
+  ...BOT_THEME_TOOLS,
+  ...BOT_VOICE_TOOLS,
+  ...BOT_SCHEDULE_ACT_TOOLS,
+  'secret_request',
+  ...BOT_QUICK_ACTION_TOOLS,
+  'skill_list', 'skill_load',
+  BOT_CATALOGUE_TOOL, BOT_USE_TOOL
+])
+
+/**
+ * Whether the answer of Mousse app tool `name` brings text from outside into the turn that calls it: a page, a file, a
+ * thread, a command's output, a run's report, and any tool not known to be the bot's own.
+ */
+export function bringsOutside(name: string): boolean {
+  return !BOT_INSIDE_TOOLS.has(name)
+}
+
 const OWN_APP_TOOLS: ReadonlySet<string> = new Set(BOT_OWN_APP_TOOLS)
 const BROWSER_TOOLS: ReadonlySet<string> = new Set(BOT_BROWSER_TOOLS)
 

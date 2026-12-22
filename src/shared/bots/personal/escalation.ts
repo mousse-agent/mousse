@@ -91,9 +91,16 @@ export interface BotMcpAsk {
 
 /**
  * An ask that grants nothing (Bot Phase 1 §5.11): `export_memory` ("Save my memory to a folder").
- * Allow opens a folder picker in the renderer, which calls `bots.memory.export`.
+ * Allow opens a folder picker in the renderer, which calls `bots.memory.export`. `read_password`: Mousse's own ask, when
+ * a turn that has read something from outside looks up a password its memory keeps. Allow lets activation
+ * `turn` alone look up the one entry `ref` keeps, as it is by then.
  */
-export type BotSpecialAsk = { ask: 'export_memory' } | { ask: 'let_alone'; scheduleId: string; serverId: string; tool: string }
+export type BotSpecialAsk = { ask: 'export_memory' } | { ask: 'let_alone'; scheduleId: string; serverId: string; tool: string } | BotPasswordAsk
+export interface BotPasswordAsk { ask: 'read_password'; ref: string; turn: string }
+
+export function isPasswordAsk(request: BotAskRequest): request is BotPasswordAsk {
+  return 'ask' in request && request.ask === 'read_password'
+}
 
 /** What the bot may ask its owner for with `permission_ask`: a permission, or a special ask. */
 export type BotAskRequest = BotPermissionRequest | BotSpecialAsk

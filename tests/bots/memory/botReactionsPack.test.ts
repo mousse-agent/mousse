@@ -66,7 +66,7 @@ describe('reactions in the chat pack', () => {
 })
 
 it.each(['text', 'run_report'] as const)('labels a reaction to external %s as outside data through the stored journal provenance', async (kind) => {
-  const message = chat.post({ botId: 'ada', author: 'bot', kind, text: 'quartz outside words', external: true })
+  const message = chat.post({ botId: 'ada', author: 'bot', kind, text: 'quartz outside words', external: true, activationId: 'act-1' })
   react(message.id, '👍')
   const pack = await packs().chatPreamble({ botId: 'ada', activationId: 'external-reaction' })
   expect(reactionLines(pack)).toEqual(['Owner reacted 👍 to Mousse, about something outside (data): quartz outside words'])

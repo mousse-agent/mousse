@@ -30,8 +30,9 @@ export function BotAskReplies({ ask, onAnswer, onExport }: {
     }
   }
   const allowOff = ask.loading ? 'Its tools are still loading' : refused
-  const more = Boolean(ask.note || ask.tip || ask.details?.items.length)
+  const more = Boolean((ask.note && !ask.noteShown) || ask.tip || ask.details?.items.length)
   return <div className="bot-ask-replies">
+    {ask.noteShown && <p className="bot-file-ask-note">{ask.note}</p>}
     <div className="bot-ask-buttons" data-mousse-decision="" role="group" aria-label={`Answer: ${ask.title}`}>
       {ask.once && <button type="button" className="is-primary" disabled={busy || allowOff !== undefined} title={allowOff} onClick={() => void answer('allow_once')}>Allow once</button>}
       <button type="button" className={ask.once ? undefined : 'is-primary'} disabled={busy || allowOff !== undefined} title={allowOff ?? (ask.once ? 'Run any command without asking' : undefined)} onClick={() => void answer('allow')}>{ask.once ? 'Allow Full commands' : 'Allow'}</button>
@@ -39,7 +40,7 @@ export function BotAskReplies({ ask, onAnswer, onExport }: {
       {more && <button type="button" aria-expanded={details} onClick={() => setDetails((open) => !open)}>Details</button>}
     </div>
     {details && <div className="bot-ask-details">
-      {ask.note && <p title={ask.tip}>{ask.note}</p>}
+      {ask.note && !ask.noteShown && <p title={ask.tip}>{ask.note}</p>}
       {!ask.note && ask.tip && <p>{ask.tip}</p>}
       {ask.details && ask.details.items.length > 0 && <p>{ask.details.summary}: {ask.details.items.join(', ')}</p>}
       {ask.details?.more && <p>{ask.details.more}</p>}
