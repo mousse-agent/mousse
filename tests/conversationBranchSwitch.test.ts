@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChangeReceiptService } from '../src/mms/actions/ChangeReceiptService'
+import { threadPreservedIndex } from '../src/mms/actions/preservedFiles'
 import { restoreFileCommand } from '../src/mms/actions/restoreCommands'
 import { ConversationBranchService } from '../src/mms/actions/ConversationBranchService'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
@@ -81,12 +82,13 @@ describe('switching conversation branches', { timeout: 60_000 }, () => {
     expect(read('NOTES.txt')).toBe('WIP2 edit before fork\n')
     expect(workspace().conversationBranchId).toBe(older.id)
     expect(service.list().map((branch) => [branch.id, branch.lifecycle])).toEqual([['main', 'inactive'], [older.id, 'active']])
-    // The branch left keeps its own code under its ref, without the edit that came along; the files as they were are
-    // pinned by the outside-changes record, and restoring the edit from there gives the same bytes.
+    // The branch left keeps its own code under its ref, without the edit that came along; the files as they were stay
+    // under the switch's own ref, which Git's cleanup leaves, and restoring the edit from there gives the same bytes.
     expect(git(cwd, 'show', 'refs/mousse/threads/task/main:agent.txt')).toBe('second turn')
     expect(tryGitOk('cat-file', '-e', 'refs/mousse/threads/task/main:NOTES.txt')).toBe(false)
-    const outside = actions.list().find((item) => item.turnId.startsWith('user-changes:'))!
-    const pinned = new ChangeReceiptService(f.thread).list().find((receipt) => receipt.id === outside.receiptId)!.retainedRefs[1]!
+    git(cwd, 'reflog', 'expire', '--expire=now', '--all'); git(cwd, 'gc', '-q', '--prune=now')
+    const pinned = git(cwd, 'for-each-ref', '--format=%(refname)', 'refs/mousse/preserved/')
+    expect(threadPreservedIndex(f.thread).owns(pinned)).toBe(true)
     expect(gitBytes(`${pinned}:NOTES.txt`)).toEqual(Buffer.from('WIP2 edit before fork\n'))
 
     await pressed('Switch conversation branch', () => service.activate(cwd, 'main'))

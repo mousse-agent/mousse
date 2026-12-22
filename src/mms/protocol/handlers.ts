@@ -15,7 +15,7 @@ import { agentMessageWords } from '../../shared/agentMessageWords'
 import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
 import { hideRefusal, type ThreadHide } from '../../shared/threadHide'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
-import { PROMPT_HISTORY_VIEW, promptHistoryOf } from '../../shared/promptHistory'
+import { PROMPT_HISTORY_VIEW, promptHistoryOf, undoFilesOf } from '../../shared/promptHistory'
 import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused } from '../worktree/worktreeLayout'
 import { chooseWorktreeFolder, recordedWorktreePaths, worktreeFolderStatus } from '../worktree/worktreeFolderSetting'
 import { userAction, withGitAccess, withUserRequest, type UserAction } from '../git/gitPolicy'
@@ -164,7 +164,6 @@ import { ReceiptRefReleaseService } from '../actions/ReceiptRefReleaseService'
 import { readActions } from '../actions/actionsFile'
 import { releaseSnapshotRefs } from '../actions/SnapshotRefReleaseService'
 import { inThreadSnapshotScopeAsync, snapshotsOffReason, startedInSnapshotStore } from '../workspace/SnapshotWorkspace'
-import { RedoService } from '../actions/RedoService'
 import { CodeRevertService } from '../actions/CodeRevertService'
 import { ConversationBranchService, FIRST_BRANCH_ID } from '../actions/ConversationBranchService'
 import { discardPendingChangesAsync, gitAsync as workspaceGitAsync } from '../actions/git'
@@ -173,8 +172,7 @@ import { getMousseHomeDir } from '../data/paths'
 import { usageHistoryReader } from '../usageHistory/usageHistoryReader'
 import { nameUsageProjects, projectRepositoryKeys } from '../usageHistory/usageProjects'
 import { USAGE_AGENT_LABELS, USAGE_HISTORY_RANGES, type UsageAgentId } from '../../shared/usageHistory'
-import { abortKeptNotice, keepCopy, keepExistingCommit, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
-import { takeSnapshotAsync } from '../actions/snapshots'
+import { abortKeptNotice, keepCopy, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
 import { randomUUID } from 'node:crypto'
 import { STOP_MEETING_RECORDING_MESSAGE } from '../../shared/pill'
 import { ManagedConflictService } from '../actions/ManagedConflictService'
@@ -1668,7 +1666,7 @@ async function runUserThreadGitAction<T>(
   try {
     const { result, action } = await new ThreadActionService(directory).runCheckpointedAction({
       threadId: workspace.threadId, turnId: randomUUID(), conversationBranchId: workspace.conversationBranchId,
-      workspacePath: root, actor: { kind: 'user' }, allowDirtyInput: true, presentationMessageStart: 0, presentationMessageEnd: 0,
+      workspacePath: root, actor: { kind: 'user' }, presentationMessageStart: 0, presentationMessageEnd: 0,
       conversationBoundary: { headEntryId: null }, ...extra
     }, mutate)
     announce(action)
@@ -5729,24 +5727,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Everything uncommitted goes, the results of the thread's turns included. The files as they are now are recorded
       // as a snapshot first (the turns' receipts keep theirs), and a copy stays for the thread's Undo window.
       return await withGitMutationLocks(operation.threadDirectory, workspace.worktreePath, 'discard-pending-changes', async () => {
-        let before: string
-        // The files are recorded first. When the record cannot be written (a pending operation), a plain snapshot stands in,
-        // kept as one of the thread's copies so it expires with them; when either fails, nothing is discarded. The copy of
-        // what is dropped is made inside `discardPendingChanges`, before any reset.
-        try { before = (await new ThreadActionService(operation.threadDirectory).recordOutsideChangesHeld({ threadId: workspace.threadId, conversationBranchId: workspace.conversationBranchId, workspacePath: workspace.worktreePath })).startSha }
-        catch {
-          try { before = (await takeSnapshotAsync(workspace.worktreePath, { reason: 'before discard', threadId: workspace.threadId })).sha }
-          catch (error) { throw new DomainRpcError('discard_unsafe', `Nothing was discarded: the files could not be recorded first (${(error as Error).message.split(/\r?\n/)[0]}).`) }
-          try { await keepExistingCommit({ owner: operation.threadDirectory, top: workspace.worktreePath, operationType: 'git-discard', sha: before }) }
-          catch (error) { throw new DomainRpcError('discard_unsafe', `Nothing was discarded: the files could not be kept first (${(error as Error).message.split(/\r?\n/)[0]}).`) }
-        }
+        // The files as they are are snapshotted first; when that fails, nothing is discarded. The copy of what is dropped is
+        // made inside `discardPendingChanges`, before any reset.
+        const start = await new ThreadActionService(operation.threadDirectory).snapshotStartHeld({ threadId: workspace.threadId, workspacePath: workspace.worktreePath })
+          .catch((error: unknown) => ({ startSha: '', uncaptured: (error as Error).message.split(/\r?\n/)[0] }))
+        if (start.uncaptured) throw new DomainRpcError('discard_unsafe', `Nothing was discarded: the files could not be recorded first (${start.uncaptured}).`)
         const kept = await discardPendingChangesAsync(workspace.worktreePath, (top, scope) => keepCopy({ owner: operation.threadDirectory, top, operationType: 'git-discard', action: 'Discard', ...scope }))
           .catch((error: unknown) => {
             if (error instanceof IndexLockedError) throw new DomainRpcError('git_index_locked', error.message, { path: error.lock })
             throw error instanceof KeepCopyRefusedError ? new DomainRpcError(error.code, error.message, { paths: error.paths }) : error
           })
         const left = leftAsItIsText(kept.left)
-        return { backupRef: kept.ref, snapshotSha: before, notice: keptCopyNotice(kept), ...(left ? { left } : {}) }
+        return { backupRef: kept.ref, snapshotSha: start.startSha, notice: keptCopyNotice(kept), ...(left ? { left } : {}) }
       })
     }
     case 'actions.list': {
@@ -5779,7 +5771,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const eligible = !busy && contextMatches && workspaceReady && latest?.conversationStartBoundary !== undefined && latest?.reversible && retained
       const matches = latest && prompt && messages.indexOf(prompt) >= latest.presentationMessageStart && messages.indexOf(prompt) < latest.presentationMessageEnd && prompt.turnId === latest.turnId
       const undoTarget = eligible && matches && latest.state === 'completed'
-        ? { actionId: latest.id, turnId: latest.turnId, messageId: prompt.id, journalGeneration: operation.currentGeneration } : undefined
+        ? { actionId: latest.id, turnId: latest.turnId, messageId: prompt.id, journalGeneration: operation.currentGeneration, ...undoFilesOf(latest.changedPaths) } : undefined
       const receipts = new ChangeReceiptService(operation.threadDirectory).list()
       // Workspace Undo appends a completed compensation; its original becomes undone.
       // Only an Undo receipt offers Redo, not another completed forward/Redo action.
@@ -5975,9 +5967,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       await ensureWorkspaceMaterialized(ctx, operation.threadId, operation.projectPath ?? undefined)
       if (!workspace || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
-      const action = await new RedoService(operation.threadDirectory).redoLatest(branchId, workspace.worktreePath, operation.currentGeneration, (original) => {
+      const action = await new UndoService(operation.threadDirectory).undoLatest(branchId, workspace.worktreePath, undefined, operation.currentGeneration, (original) => {
         if (original.conversationStartBoundary) ctx.mms.orchestrator.restoreConversationActionEnd(operation.threadId, original.presentationMessageStart, original.presentationMessageEnd, original.conversationBoundary)
-      })
+      }, 'redo')
       return { action }
     }
     case 'actions.fork': {

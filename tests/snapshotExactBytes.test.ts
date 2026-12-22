@@ -714,7 +714,7 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     filter('strip', "sed 's/ *$//'", 'cat', '*.txt')
     for (const name of ['a.txt', 'b.txt', 'c.txt']) writeFileSync(join(cwd, name), `${name}   \n`)
     const action = await turn(() => writeFileSync(join(cwd, 'c.txt'), 'agent\n'))
-    expect(action.notCovered).toBe(`Not covered: c.txt (${NOT_CHECKED}, at the start of the turn).`)
+    expect(action.notCovered).toBe(`Not covered: c.txt (${NOT_CHECKED}).`)
     const undone = await undo()
     expect(undone.notice ?? '').not.toMatch(/\b[ab]\.txt\b/)
     // a.txt and b.txt were never touched; c.txt comes back in Git's form, as named.

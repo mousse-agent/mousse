@@ -6,7 +6,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { EMPTY_CONVERSATION_BOUNDARY, type ConversationBoundary, type ConversationBranch } from '../../shared/threadActions'
 import type { ConversationBranchId, ThreadWorkspaceMetadata } from '../../shared/workspace'
-import { ThreadActionService, USER_CHANGES_TURN_PREFIX } from './ThreadActionService'
+import { ThreadActionService } from './ThreadActionService'
 import { UndoRetentionService } from './UndoRetentionService'
 import { withGitMutationLocks } from './GitOperationCoordinator'
 import type { ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
@@ -15,7 +15,7 @@ import { noteThreadBranchChanged } from '../workspace/threadHeads'
 import { ChangeReceiptService } from './ChangeReceiptService'
 import { gitAsync, LISTING, mergeTreesAsync, refuseUnsafeChangesAsync, treeOfAsync, tryGitAsync } from './git'
 import { restoreCommandsText, restoreKindOf } from './restoreCommands'
-import { coverageNotice, exactBytesNotice, exactTreeOfAsync, namedGapsAsync, leftAsIsNotice, moveOutcome, moveProgressAsync, plannedExactAsync, preservedNotice, recoverRestoreSnapshot, restoreChangeAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
+import { coverageNotice, exactBytesNotice, exactTreeOfAsync, namedGapsAsync, leftAsIsNotice, moveOutcome, moveProgressAsync, plannedExactAsync, preservedNotice, recoverRestoreSnapshot, restoreChangeAsync, sameTreeAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
 import { retentionWindowText } from '../../shared/undoRetention'
 import type { RepositoryIdentity } from '../git/RepositoryIdentity'
 import { requireLiveUndoRef } from './undoRefClaims'
@@ -145,7 +145,7 @@ export class ConversationBranchService {
    * selected branch's own code (`theirs`). The branch's code is what it last recorded, or, while nothing has been
    * recorded since it was switched to, its own code from then (`switchedIn`): edits brought along on the way in come
    * along again. Edits made since (the person's own, in an editor or a terminal) come along; the branch being left
-   * keeps its code under its ref, and the files as they are now stay pinned by the outside-changes record. When those
+   * keeps its code under its ref, and the files as they are now stay pinned under the switch's own ref. When those
    * edits overlap with the selected branch's code, nothing changes and the files are named. HEAD, the Git branches
    * and the index are never touched.
    *
@@ -216,7 +216,7 @@ export class ConversationBranchService {
         expectedPreState: { branchId, leaving, preBranch: await gitAsync(workspacePath, ['branch', '--show-current']), preSha: (await tryGitAsync(workspacePath, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])).stdout }
       })
       let intent: SwitchIntent | undefined
-      // Once the outside changes are recorded: what the branch being left keeps when the switch does not happen.
+      // Once the files as they are became the latest snapshot: what the branch being left keeps when the switch does not happen.
       let staying: { base: string; current: string } | undefined
       try {
         if (leaving === selected.id) {
@@ -236,11 +236,13 @@ export class ConversationBranchService {
         const merged = await mergeTreesAsync(top, base, ours.sha, theirs)
         if ('conflicts' in merged) throw new ConversationSwitchConflictError(merged.conflicts, selected.name, leftName)
         await saveContext?.(leaving)
-        // Edits made outside Mousse since the last record are recorded for the branch being left: its receipt pins the
-        // files as they are now. The branch's ref keeps its own code, so edits brought along stay out of it.
-        const outside = await this.actions.recordOutsideChangesHeld({ threadId: threadId ?? '', conversationBranchId: leaving, workspacePath })
-        const current = outside.startSha
+        // The branch's ref goes back to its own code, so edits brought along stay out of it; the files as they are now
+        // stay under a ref of this switch for the Undo window.
+        const current = ours.sha
+        await new ChangeReceiptService(this.threadDirectory).adoptSnapshot(workspacePath, ours)
         staying = { base, current }
+        const keptRef = `refs/mousse/preserved/${operationId}-${current.slice(0, 12)}`
+        if (!await sameTreeAsync(workspacePath, base, current)) await gitAsync(workspacePath, ['update-ref', '--no-deref', keptRef, current])
         if (left) await gitAsync(workspacePath, ['update-ref', '--no-deref', left.retainedRef, base])
         if (added) atomicWriteJsonSync(this.path, branches)
         const restored = await restoreChangeAsync(workspacePath, { reason: `switch to conversation branch ${selected.id}`, threadId, operationId, base, ours: current, theirs, restoredTo: `on ${selected.name}`, keep: { owner: this.threadDirectory, action: 'Switching conversation branches' } }, (expectedTree, expectedExactTree) => {
@@ -250,7 +252,7 @@ export class ConversationBranchService {
         if ('conflicts' in restored) throw new ConversationSwitchConflictError(restored.conflicts, selected.name, leftName)
         const leftBehind = await this.leftBehind(workspacePath, metadata, leaving, current, restored.tree)
         const notice = [
-          leftBehind.length && left ? await this.leftBehindNotice(workspacePath, { paths: leftBehind, target: selected.name, leftName, leftRef: left.retainedRef, base, current, receiptId: outside.action?.receiptId, operationId }) : '',
+          leftBehind.length && left ? await this.leftBehindNotice(workspacePath, { paths: leftBehind, target: selected.name, leftName, leftRef: left.retainedRef, base, current, keptRef }) : '',
           restored.preserved ? preservedNotice(restored.preserved, new UndoRetentionService(this.threadDirectory).policy().windowMs) : '',
           restored.exact ? exactBytesNotice(restored.exact) : '',
           leftAsIsNotice(restored.leftAsIs) ?? '', coverageNotice(await namedGapsAsync(workspacePath, current, restored.snapshot.sha, ours.coverageGaps, restored.snapshot.coverageGaps)) ?? ''
@@ -321,8 +323,7 @@ export class ConversationBranchService {
 
   /**
    * The code of the branch being left, without edits made since its last record: its own code from when it was
-   * switched to, while no action has been recorded on it since (a turn, an Undo, a Redo, a revert or an
-   * outside-changes record); otherwise its last record (`lastRecorded`). Files that match what it arrived with say
+   * switched to, while no action has been recorded on it since (a turn, an Undo, a Redo or a revert); otherwise its last record (`lastRecorded`). Files that match what it arrived with say
    * nothing: a turn may have recorded the edits brought along and then put the same bytes back.
    */
   private async leavingCode(workspacePath: string, metadata: ThreadWorkspaceMetadata | undefined, leaving: ConversationBranchId): Promise<string | undefined> {
@@ -338,8 +339,7 @@ export class ConversationBranchService {
 
   /**
    * A switch that did not happen: the branch being left stays active, with `base` as its own code and the files now
-   * (`current`) as what it holds besides, so the outside-changes record the switch made does not count as a record of
-   * the person's edits and a retry brings them along again.
+   * (`current`) as what it holds besides, so the person's edits do not become its own and a retry brings them along.
    */
   private stayOn(leaving: ConversationBranchId, base: string, current: string): void {
     const manager = new ThreadWorkspaceManager(this.threadDirectory)
@@ -351,21 +351,14 @@ export class ConversationBranchService {
   /**
    * The line a switch carries for the person's files it takes out of the folder: where their version stays, and a
    * command for each file that brings it back as it was before the switch (`restoreCommands.ts`). The branch's ref holds it when the file
-   * there is the same; otherwise the outside-changes record of the switch, or a kept copy of the files before it, does
-   * (for the Undo retention window).
+   * there is the same; otherwise the switch's own ref of the files before it does (for the Undo retention window).
    */
-  private async leftBehindNotice(workspacePath: string, input: { paths: string[]; target: string; leftName: string; leftRef: string; base: string; current: string; receiptId?: string; operationId: string }): Promise<string> {
+  private async leftBehindNotice(workspacePath: string, input: { paths: string[]; target: string; leftName: string; leftRef: string; base: string; current: string; keptRef: string }): Promise<string> {
     const { paths } = input
     const literal = paths.map((path) => `:(literal)${path}`)
     const exact = !(await gitAsync(workspacePath, ['diff-tree', '-r', '--name-only', input.base, input.current, '--', ...literal], undefined, undefined, LISTING)).trim()
-    let source = input.leftRef
-    let kept = ''
-    if (!exact) {
-      const receipt = input.receiptId ? new ChangeReceiptService(this.threadDirectory).list().find((item) => item.id === input.receiptId) : undefined
-      source = receipt?.retainedRefs[1] ?? `refs/mousse/preserved/${input.operationId}-${input.current.slice(0, 12)}`
-      if (!receipt) await gitAsync(workspacePath, ['update-ref', '--no-deref', source, input.current])
-      kept = ` (kept for ${retentionWindowText(new UndoRetentionService(this.threadDirectory).policy().windowMs)})`
-    }
+    const source = exact ? input.leftRef : input.keptRef
+    const kept = exact ? '' : ` (kept for ${retentionWindowText(new UndoRetentionService(this.threadDirectory).policy().windowMs)})`
     const one = paths.length === 1
     const top = await gitAsync(workspacePath, ['rev-parse', '--show-toplevel'])
     // Each file comes back as what the ref has: a link as a link, an executable file with its mode.
@@ -386,20 +379,17 @@ export class ConversationBranchService {
   }
 
   /**
-   * The files that were the person's on the branch being left and that the switch changes: any an outside-changes
-   * record on it touched, or that came along when it was switched to, even when a turn edited them since. Such a file
-   * leaves the folder only because a record made it the branch's own (a turn or the outside-changes record before it).
+   * The files that were the person's on the branch being left and that the switch changes: any edited outside Mousse on
+   * it, or that came along when it was switched to, even when a turn edited them since. Such a file leaves the folder
+   * only because a turn's record made it the branch's own.
    */
   private async leftBehind(workspacePath: string, metadata: ThreadWorkspaceMetadata | undefined, leaving: ConversationBranchId, from: string, to: string): Promise<string[]> {
     const changed = (await gitAsync(workspacePath, ['diff-tree', '-r', '-z', '--no-renames', '--name-only', from, to], undefined, undefined, LISTING)).split('\0').filter(Boolean)
     if (!changed.length) return []
-    const personal = new Set<string>()
+    const personal = new ChangeReceiptService(this.threadDirectory).outsideEdits(leaving)
     const arrived = metadata?.switchedIn?.branchId === leaving ? metadata.switchedIn : undefined
     if (arrived && await this.readable(workspacePath, arrived.own) && await this.readable(workspacePath, arrived.snapshotSha)) {
       for (const path of (await gitAsync(workspacePath, ['diff-tree', '-r', '-z', '--no-renames', '--name-only', arrived.own, arrived.snapshotSha], undefined, undefined, LISTING)).split('\0').filter(Boolean)) personal.add(path)
-    }
-    for (const action of this.actions.list()) {
-      if (action.conversationBranchId === leaving && action.turnId.startsWith(USER_CHANGES_TURN_PREFIX)) for (const change of action.changedPaths) personal.add(change.path)
     }
     return changed.filter((path) => personal.has(path))
   }

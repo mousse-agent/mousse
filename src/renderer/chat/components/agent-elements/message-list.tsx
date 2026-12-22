@@ -1019,11 +1019,13 @@ export function MessageToolbar({
 }) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [undoOpen, setUndoOpen] = useState(false);
   const reading = useIsReadingAloud(speechKey);
   // Keep the toolbar interactive while a popup is open — otherwise the
   // hover-gated opacity hides the popup the moment the cursor leaves (or
-  // focus moves into the Review with… menu, which is portaled outside it).
-  const visible = isVisible || metadataOpen || reviewOpen || reading;
+  // focus moves into the Review with… menu or Undo's question, which are
+  // portaled outside it).
+  const visible = isVisible || metadataOpen || reviewOpen || undoOpen || reading;
   return (
     <div
       data-find-ignore
@@ -1041,7 +1043,7 @@ export function MessageToolbar({
       onPointerDown={(event) => event.stopPropagation()}
     >
       {timestamp && <span>{timestamp}</span>}
-      {undoMessageId && <PromptUndoButton messageId={undoMessageId} />}
+      {undoMessageId && <PromptUndoButton messageId={undoMessageId} onOpenChange={setUndoOpen} />}
       {onEdit && <PromptEditButton turnId={promptTurnId} onEdit={onEdit} />}
       {speechKey && ((speechText ?? text) || hasSpeechAttachments(speechAttachments)) && (
         <ReadAloudButton speechKey={speechKey} markdown={speechText ?? text ?? ""} attachments={speechAttachments} />

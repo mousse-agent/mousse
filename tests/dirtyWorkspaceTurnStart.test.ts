@@ -25,7 +25,7 @@ afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, f
 
 const boundary = { headEntryId: null as string | null }
 const SCREENSHOT = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x10])
-const outside = (repo: string) => ({ threadId: 'thread', conversationBranchId: 'main', workspacePath: repo, presentationMessageStart: 0, conversationBoundary: boundary })
+const outside = (repo: string) => ({ threadId: 'thread', workspacePath: repo })
 
 function turnOptions(repo: string, turnId: string, start: number) {
   return {
@@ -44,19 +44,14 @@ function userEdits(repo: string): void {
 }
 
 describe('a turn that starts in a workspace changed outside Mousse', () => {
-  it('records the changes as a user action of their own, without a commit, and the turn starts from its snapshot', async () => {
+  it('starts from the files as they are, with no commit and no action of their own', async () => {
     const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
     const before = git(repo, 'rev-parse', 'HEAD')
     userEdits(repo)
     const status = git(repo, 'status', '--porcelain', '--untracked-files=all')
 
-    const { startSha, action: saved } = await actions.recordOutsideChanges(outside(repo))
-    expect(saved).toMatchObject({ actor: { kind: 'user' }, state: 'completed', endSha: startSha, presentationMessageStart: 0, presentationMessageEnd: 0, externalEffects: [], commits: [] })
-    expect(saved!.startSha).toBe(before)
-    // No conversation start boundary: the app never offers the record as a turn to undo.
-    expect(saved!.conversationStartBoundary).toBeUndefined()
-    expect(saved!.changedPaths.map((item) => item.path).sort()).toEqual(['notes/screen shot.png', 'staged.txt', 'value.txt'])
-    expect(saved!.git).toMatchObject({ headBefore: before, headAfter: before, rewroteHistory: false })
+    const { startSha } = await actions.snapshotStart(outside(repo))
+    expect(actions.list()).toEqual([])
     // Nothing was committed, switched or staged: the checkout is exactly as the user left it.
     expect(git(repo, 'rev-parse', 'HEAD')).toBe(before)
     expect(git(repo, 'log', '-1', '--format=%s')).toBe('base')
@@ -69,13 +64,12 @@ describe('a turn that starts in a workspace changed outside Mousse', () => {
 
     const turn = actions.beginTurn(turnOptions(repo, 'turn', 0), startSha)
     expect(turn.startSha).toBe(startSha)
-    expect(turn.parentActionId).toBe(saved!.id)
   })
 
   it('Undo of that turn leaves the user’s edits exactly and takes the agent’s out, without a commit', async () => {
     const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
     userEdits(repo)
-    const { startSha, action: saved } = await actions.recordOutsideChanges(outside(repo))
+    const { startSha } = await actions.snapshotStart(outside(repo))
     const head = git(repo, 'rev-parse', 'HEAD')
     const options = turnOptions(repo, 'turn', 0)
     actions.beginTurn(options, startSha)
@@ -84,7 +78,7 @@ describe('a turn that starts in a workspace changed outside Mousse', () => {
     const turn = await actions.checkpointExistingTurn(options, startSha, 'completed')
     // Only the agent's work is the turn's.
     expect(turn.changedPaths.map((item) => item.path).sort()).toEqual(['agent.txt', 'notes/screen shot.png', 'value.txt'])
-    expect(turn.changedPaths.find((item) => item.path === 'value.txt')?.beforeHash).toBe(git(repo, 'rev-parse', `${saved!.endSha}:value.txt`))
+    expect(turn.changedPaths.find((item) => item.path === 'value.txt')?.beforeHash).toBe(git(repo, 'rev-parse', `${startSha}:value.txt`))
 
     await pressed('Undo', () => new UndoService(thread).undoLatest('main', repo))
     expect(readFileSync(join(repo, 'value.txt'), 'utf8')).toBe('user edit\n')
@@ -95,27 +89,23 @@ describe('a turn that starts in a workspace changed outside Mousse', () => {
     expect(git(repo, 'rev-parse', 'HEAD')).toBe(head)
     // The staging the user did is still there: Undo never touches the real index.
     expect(git(repo, 'diff', '--cached', '--name-only')).toBe('staged.txt')
-    expect(actions.get(saved!.id)?.state).toBe('completed')
     expect(actions.get(turn.id)?.state).toBe('undone')
   })
 
-  it('records nothing when only an ignored file changed', async () => {
+  it('an ignored file is not part of the start', async () => {
     const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
     writeFileSync(join(repo, 'ignored.log'), 'ignored only\n')
-    const result = await actions.recordOutsideChanges(outside(repo))
-    expect(result.action).toBeUndefined()
+    const result = await actions.snapshotStart(outside(repo))
     expect(git(repo, 'show', `${result.startSha}:value.txt`)).toBe('base')
     expect(actions.list()).toEqual([])
   })
 
-  it('records the same edits only once: the next turn starts from the snapshot it already has', async () => {
+  it('takes no second snapshot of the same files', async () => {
     const { repo, thread } = fixture(); const actions = new ThreadActionService(thread)
     userEdits(repo)
-    const first = await actions.recordOutsideChanges(outside(repo))
-    const again = await actions.recordOutsideChanges(outside(repo))
+    const first = await actions.snapshotStart(outside(repo))
+    const again = await actions.snapshotStart(outside(repo))
     expect(again.startSha).toBe(first.startSha)
-    expect(again.action).toBeUndefined()
-    expect(actions.list()).toHaveLength(1)
   })
 
   it('a merge in progress is recorded with the files, not refused, and HEAD stays where it is', async () => {
@@ -126,8 +116,8 @@ describe('a turn that starts in a workspace changed outside Mousse', () => {
     writeFileSync(join(repo, 'untracked.txt'), 'mine\n')
     const head = git(repo, 'rev-parse', 'HEAD')
 
-    const { startSha, action } = await actions.recordOutsideChanges(outside(repo))
-    expect(action?.git).toMatchObject({ operationInProgress: 'merge' })
+    const { startSha, uncaptured } = await actions.snapshotStart(outside(repo))
+    expect(uncaptured).toBeUndefined()
     expect(git(repo, 'show', `${startSha}:untracked.txt`)).toBe('mine')
     expect(git(repo, 'show', `${startSha}:value.txt`)).toContain('<<<<<<<')
     // The merge is untouched: still in progress, conflicted, on the same HEAD.
@@ -150,7 +140,7 @@ describe('refusals about pending changes', () => {
     const { repo, thread } = fixture()
     const actions = new ThreadActionService(thread)
     const main = git(repo, 'branch', '--show-current')
-    const { startSha } = await actions.recordOutsideChanges(outside(repo))
+    const { startSha } = await actions.snapshotStart(outside(repo))
     const options = turnOptions(repo, 'turn', 0)
     actions.beginTurn(options, startSha)
     writeFileSync(join(repo, 'agent.txt'), 'agent\n')
@@ -159,8 +149,8 @@ describe('refusals about pending changes', () => {
     git(repo, 'switch', '-q', main); writeFileSync(join(repo, 'value.txt'), 'main\n'); git(repo, 'commit', '-qam', 'main')
     git(repo, 'switch', '-q', 'side')
     expect(tryGit(repo, 'rebase', '-q', main)).toBe(false)
-    // A new turn can still start: the rebase is recorded with the snapshot.
-    expect((await actions.recordOutsideChanges(outside(repo))).action?.git).toMatchObject({ operationInProgress: 'rebase' })
+    // A new turn can still start: the rebase does not stop the snapshot.
+    expect((await actions.snapshotStart(outside(repo))).uncaptured).toBeUndefined()
     const refusal = await pressed('Undo', () => new UndoService(thread).undoLatest('main', repo)).catch((error: unknown) => error)
     expect(refusal).toMatchObject({ code: 'workspace_conflict', details: { operation: 'rebase', discard: false } })
     expect((refusal as Error).message).toMatch(/has a rebase in progress with conflicts in value\.txt\. Finish or abort it in a terminal, then try again\.$/)

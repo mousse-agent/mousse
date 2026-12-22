@@ -85,7 +85,8 @@ export async function namedGapsAsync(cwd: string, from: string, to: string, ...l
   const pairs: Array<[string | undefined, string | undefined]> = [[from, to], [await exactTreeOfAsync(cwd, from), await exactTreeOfAsync(cwd, to)]]
   for (const [a, b] of pairs) {
     if (!a || !b || a === b) continue
-    const listed = await tryGitAsync(cwd, ['diff-tree', '-r', '-z', '--no-renames', '--name-only', a, b], undefined, LISTING)
+    // A path only one side has exact bytes of was checked in between, not changed; Git's form says whether it was.
+    const listed = await tryGitAsync(cwd, ['diff-tree', '-r', '-z', '--no-renames', '--name-only', ...(a === from ? [] : ['--diff-filter=MT']), a, b], undefined, LISTING)
     // When the difference cannot be read, every gap is named.
     if (!listed.ok) return gaps
     for (const path of nul(listed.stdout)) changed.add(path)
@@ -120,7 +121,7 @@ function outsideStore(cwd: string, args: string[]): Steps<{ ok: boolean; stdout:
 }
 
 export interface SnapshotInput {
-  /** Why it was taken, for the commit message: "turn end", "outside changes". One line. */
+  /** Why it was taken, for the commit message: "turn end", "before undo". One line. */
   reason: string
   threadId?: string
   operationId?: string
@@ -173,22 +174,6 @@ export function snapshotUncoveredAsync(top: string, sha: string): Promise<Uncove
 function uncoveredRecord(gaps: CoverageGap[], ignored: string[], truncated: boolean, exactGaps: CoverageGap[]): { value: string; any: boolean } {
   const value = JSON.stringify({ g: gaps, i: ignored, ...(truncated ? { t: true } : {}), ...(exactGaps.length ? { x: exactGaps } : {}) })
   return { value, any: Boolean(gaps.length || ignored.length || truncated || exactGaps.length) }
-}
-
-/**
- * The exact-bytes gaps a snapshot of the planned result of a restore from `ours` carries (`snapshotOfTreeSteps`): the
- * ones `ours` named for a path the result still has, and its "could not be recorded" gap. The planned exact tree starts
- * from `ours`' own, so what `ours` held only in Git's form the result holds only in Git's form too.
- */
-export function* plannedExactGapsSteps(cwd: string, ours: string, tree: string): Steps<CoverageGap[]> {
-  const gaps = (yield* snapshotUncoveredSteps(cwd, ours))?.exactGaps ?? []
-  const paths = gaps.map((gap) => gap.path).filter((path) => path !== '.')
-  const present = paths.length ? yield* entriesAt(cwd, tree, paths) : new Map<string, string>()
-  return gaps.filter((gap) => gap.path === '.' || present.has(gap.path))
-}
-
-export function plannedExactGapsAsync(cwd: string, ours: string, tree: string): Promise<CoverageGap[]> {
-  return runAsync(plannedExactGapsSteps(cwd, ours, tree))
 }
 
 /** The reason `path` was not covered in `record`, or undefined when the record covers it. */
@@ -1405,18 +1390,22 @@ export async function releaseCheckpointSnapshotAsync(cwd: string, operationId: s
 }
 
 /**
- * Records `tree` as a snapshot commit of the worktree, on its HEAD, without reading the files: the result an
- * interrupted restore planned, once every file it writes is proven to be as planned. Files that appeared since are
- * then edits made after it, not part of it. `exactGaps`: what its exact tree keeps only in Git's form
- * (`plannedExactGapsSteps`), recorded and named as a snapshot taken of the files would.
+ * Records `tree`, what a restore from the snapshot `ours` planned, as a snapshot commit of the worktree on its HEAD. The
+ * files are not read: one saved since is an edit made after the restore, not part of it. What `ours` did not cover, the
+ * result does not cover either: its gaps, and the files it held only in Git's form and the result still has.
  */
-export function* snapshotOfTreeSteps(cwd: string, tree: string, input: SnapshotInput, exactTree?: string, exactGaps: CoverageGap[] = []): Steps<Snapshot> {
+function* plannedSnapshotSteps(cwd: string, ours: string, tree: string, input: SnapshotInput, exactTree?: string): Steps<Snapshot> {
   const top = yield* topOf(cwd)
   const head = yield* headOf(top)
   const branch = activeHiddenStore(top) ? undefined : (yield* tryGitStep(top, ['branch', '--show-current'])).stdout || undefined
   const operation = yield* operationInProgressSteps(top)
   const { ignored, truncated } = yield* ignoredNow(top)
-  const record = uncoveredRecord([], ignored, truncated, exactGaps)
+  const before = yield* snapshotUncoveredSteps(top, ours)
+  const gaps = before?.gaps ?? []
+  const present = yield* entriesAt(top, tree, (before?.exactGaps ?? []).map((gap) => gap.path).filter((path) => path !== '.'))
+  const exactGaps = (before?.exactGaps ?? []).filter((gap) => gap.path === '.' || present.has(gap.path))
+  const named = [...gaps, ...exactGaps]
+  const record = uncoveredRecord(gaps, ignored, truncated, exactGaps)
   const trailers = [
     input.threadId ? `Mousse-Thread: ${input.threadId}` : '', input.operationId ? `Mousse-Operation: ${input.operationId}` : '',
     head ? `Mousse-Head: ${head}` : '', branch ? `Mousse-Branch: ${branch}` : '',
@@ -1424,12 +1413,7 @@ export function* snapshotOfTreeSteps(cwd: string, tree: string, input: SnapshotI
   ]
   const subject = `${SUBJECT}${input.reason.split(/\r?\n/)[0]!.trim()}`
   const sha = yield* commitSnapshot(top, tree, exactTree, head, subject, trailers)
-  return { sha, tree, ...(exactTree ? { exactTree } : {}), ...(head ? { head } : {}), ...(branch ? { branch } : {}), ...(operation ? { operationInProgress: operation } : {}), ...(exactGaps.length ? { coverageGaps: exactGaps } : {}) }
-}
-
-/** Records `tree` as a snapshot (see `snapshotOfTreeSteps`), with the exact tree a restore planned, without blocking the daemon. */
-export function snapshotOfTreeAsync(cwd: string, tree: string, input: SnapshotInput, exactTree?: string, exactGaps: CoverageGap[] = []): Promise<Snapshot> {
-  return runAsync(snapshotOfTreeSteps(cwd, tree, input, exactTree, exactGaps))
+  return { sha, tree, ...(exactTree ? { exactTree } : {}), ...(head ? { head } : {}), ...(branch ? { branch } : {}), ...(operation ? { operationInProgress: operation } : {}), ...(named.length ? { coverageGaps: named } : {}) }
 }
 
 /**
@@ -1674,8 +1658,8 @@ export interface RestoreChangeInput extends SnapshotInput {
 /**
  * Brings `theirs` into the worktree by a three-way merge from `base` onto `ours`, which edits to other lines or
  * files made since survive. Conflicts refuse it with the conflicting paths and change nothing. Otherwise only the
- * files the merge changes are rewritten, through a temporary private index, and the result is recorded as a new
- * snapshot. It never commits, never moves HEAD and never touches the real index. The caller holds the mutation
+ * files the merge changes are rewritten, through a temporary private index, and the tree it planned is recorded as a new
+ * snapshot, so a file saved meanwhile is an edit made after it and Redo leaves it. It never commits, never moves HEAD and never touches the real index. The caller holds the mutation
  * locks and has just taken `ours`. `planned` is told the tree the files are about to become, before they change,
  * so the caller can write it down for recovery.
  */
@@ -1690,7 +1674,7 @@ export function* restoreChangeSteps(cwd: string, input: RestoreChangeInput, plan
   const exact = yield* exactTargetSteps(top, input, ours, tree)
   planned?.(tree, exact?.to)
   const moved = yield* moveFilesSteps(top, ours, tree, input.operationId, input.keep, exact)
-  const snapshot = yield* takeSnapshotSteps(top, input)
+  const snapshot = yield* plannedSnapshotSteps(top, input.ours, tree, input, exact?.to)
   const left = [...leftAsIs, ...(moved.leftAsIs ?? [])]
   return { snapshot, tree, ...(moved.preserved ? { preserved: moved.preserved } : {}), ...(moved.exact ? { exact: moved.exact } : {}), ...(left.length ? { leftAsIs: left } : {}) }
 }
@@ -2441,6 +2425,6 @@ export async function recoverRestoreSnapshot(
   if (outcome === 'partial')
     throw new Error('Recovery found files that match neither the state before nor the state after the restore. Resolve the differences by hand.')
   // Recover the planned snapshot even if the workspace now has unrelated edits.
-  const end = await snapshotOfTreeAsync(cwd, expectedTree, snapshot, exact?.to, await plannedExactGapsAsync(cwd, ours, expectedTree))
+  const end = await runAsync(plannedSnapshotSteps(cwd, ours, expectedTree, snapshot, exact?.to))
   return { startSha: ours, end }
 }

@@ -185,11 +185,13 @@ export class PublishService {
       new ThreadActionService(this.threadDirectory).assertExpectedRevision(options.expectedJournalRevision)
       if ((await resolveRepositoryIdentityAsync(threadWorkspace)).key !== (await resolveRepositoryIdentityAsync(primaryCheckout)).key) throw new Error('Publish destination belongs to a different repository.')
       const metadata = new ThreadWorkspaceManager(this.threadDirectory).load()
-      // The thread's files as they are now. Edits made outside Mousse since the last action are recorded first, so a
-      // refused publish still leaves the next review looking at the files that would be published.
-      const source = metadata && await gitAsync(metadata.worktreePath, ['rev-parse', '--show-toplevel']) === await gitAsync(threadWorkspace, ['rev-parse', '--show-toplevel'])
-        ? (await new ThreadActionService(this.threadDirectory).recordOutsideChangesHeld({ threadId: metadata.threadId, conversationBranchId: metadata.conversationBranchId, workspacePath: threadWorkspace })).startSha
-        : (await takeSnapshotAsync(threadWorkspace, { reason: 'publish', operationId: options.operationId })).sha
+      // The thread's files as they are now, made its latest snapshot, so a refused publish still leaves the next review
+      // looking at the files that would be published. Files that could not be read are never published.
+      const own = metadata && await gitAsync(metadata.worktreePath, ['rev-parse', '--show-toplevel']) === await gitAsync(threadWorkspace, ['rev-parse', '--show-toplevel'])
+        ? await new ThreadActionService(this.threadDirectory).snapshotStartHeld({ threadId: metadata.threadId, workspacePath: threadWorkspace })
+        : undefined
+      if (own?.uncaptured) throw new Error(`The thread's files could not be read: ${own.uncaptured}`)
+      const source = own?.startSha ?? (await takeSnapshotAsync(threadWorkspace, { reason: 'publish', operationId: options.operationId })).sha
       if (await this.differs(threadWorkspace, options.expectedSourceSha, source)) throw new Error('Publish source revision changed; refresh review.')
       const prePublishSha = await gitAsync(primaryCheckout, ['rev-parse', 'HEAD'])
       if (options.expectedTargetSha && prePublishSha !== options.expectedTargetSha) throw new Error('Publish destination revision changed; refresh review.')

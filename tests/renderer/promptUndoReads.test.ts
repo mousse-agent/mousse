@@ -11,7 +11,7 @@ import { MessageList } from '../../src/renderer/chat/components/agent-elements/m
 import { createTurnActions, TurnActionsContext } from '../../src/renderer/chat/components/agent-elements/turn-actions'
 import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
 import { PromptUndoProvider } from '../../src/renderer/components/PromptUndoControls'
-import { promptHistoryOf, type PromptHistory } from '../../src/shared/promptHistory'
+import { promptHistoryOf, undoFilesOf, type PromptHistory } from '../../src/shared/promptHistory'
 import type { ThreadActionHistory } from '../../src/renderer/utils/threadActionHistory'
 import type { ChatMessage } from '../../src/shared/types'
 import type { ThreadAction } from '../../src/shared/threadActions'
@@ -26,7 +26,7 @@ const turn = (turnId: string, prompt: string, seconds: number): ChatMessage[] =>
   { id: `u-${prompt}`, role: 'user', content: prompt, timestamp: new Date(Date.UTC(2026, 10, 9, 10, 0, seconds)).toISOString(), turnId },
   { id: `a-${prompt}`, role: 'assistant', content: `reply to ${prompt}`, timestamp: new Date(Date.UTC(2026, 10, 9, 10, 0, seconds + 1)).toISOString(), turnId }
 ]
-const target = { actionId: 'action-t2', turnId: 't2', messageId: 'u-Second', journalGeneration: 3 }
+const target = { actionId: 'action-t2', turnId: 't2', messageId: 'u-Second', journalGeneration: 3, files: [] }
 /** The whole history, as `actions.list` answers without the prompts' view (and as a service from before it does). */
 const whole: ThreadActionHistory = {
   actions: [action('t1'), action('t2')], receipts: [], journalGeneration: 3, activeBranchId: 'edited', undoTarget: target,
@@ -96,6 +96,50 @@ describe('the prompt controls of an idle thread', () => {
     // One read before Undo checks its target, one after it shows the result.
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3))
     expect(list.mock.invocationCallOrder[1]).toBeLessThan(undoLatest.mock.invocationCallOrder[0]!)
+  })
+
+  describe('a turn that changed files', () => {
+    const files = undoFilesOf([{ path: 'src/new.ts', afterHash: 'b' }, { path: 'src/app.ts', beforeHash: 'a', afterHash: 'b' }, { path: 'old.txt', beforeHash: 'a' }])
+    const question = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Undo this turn"]')
+    const press = (label: string) => act(async () => [...question()!.querySelectorAll('button')].find((item) => item.textContent === label)!.click())
+    const ask = async () => {
+      answer = () => promptHistoryOf({ ...whole, undoTarget: { ...target, ...files } })
+      await show()
+      await act(async () => button('Undo')[0]!.click())
+      await vi.waitFor(() => expect(question()).not.toBeNull())
+    }
+
+    it('lists them with what the turn did to each, and undoes only once that is confirmed', async () => {
+      await ask()
+      expect(question()!.querySelector('p')!.textContent).toBe('Undo this turn’s changes to 3 files?')
+      expect([...question()!.querySelectorAll('li')].map((row) => [row.title, row.lastElementChild!.textContent])).toEqual([['src/new.ts', 'added'], ['src/app.ts', 'changed'], ['old.txt', 'deleted']])
+      // The toolbar stays shown while the question is open.
+      expect(button('Undo')[0]!.closest('.chat-message-toolbar')!.hasAttribute('data-pinned')).toBe(true)
+      expect(undoLatest).not.toHaveBeenCalled()
+      await press('Undo')
+      await vi.waitFor(() => expect(undoLatest).toHaveBeenCalledExactlyOnceWith('thread-1', 3, 't2'))
+      expect(question()).toBeNull()
+    })
+
+    it('changes nothing on Cancel, on Escape, or when a turn starts meanwhile', async () => {
+      await ask()
+      await press('Cancel')
+      expect(question()).toBeNull()
+      await act(async () => button('Undo')[0]!.click())
+      await act(async () => { question()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(question()).toBeNull()
+      await act(async () => button('Undo')[0]!.click())
+      expect(question()).not.toBeNull()
+      answer = () => promptHistoryOf({ ...whole, journalGeneration: 4, undoTarget: undefined })
+      await act(async () => updated!({ threadId: 'thread-1' }))
+      await vi.waitFor(() => expect(question()).toBeNull())
+      expect(undoLatest).not.toHaveBeenCalled()
+    })
+
+    it('counts what a long list leaves out', () => {
+      const many = undoFilesOf(Array.from({ length: 205 }, (_, index) => ({ path: `f${index}`, afterHash: 'b' })))
+      expect([many.files.length, many.moreFiles]).toEqual([200, 5])
+    })
   })
 
   it('Undo refuses a target that changed since it was shown', async () => {

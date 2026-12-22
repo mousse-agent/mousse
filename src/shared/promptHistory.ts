@@ -3,6 +3,25 @@ import type { ThreadAction } from './threadActions'
 /** `actions.list` with this `view` answers {@link PromptHistory} instead of the whole history. */
 export const PROMPT_HISTORY_VIEW = 'prompts'
 
+/** The turn Undo takes back now, with the files it changed: Undo shows them before it puts them back. */
+export interface UndoTarget {
+  actionId: string
+  turnId: string
+  messageId: string
+  journalGeneration: number
+  /** At most {@link UNDO_FILES_SHOWN}; `moreFiles` counts the rest. Empty when the turn changed no file. */
+  files: Array<{ path: string; change: 'added' | 'changed' | 'deleted' }>
+  moreFiles?: number
+}
+
+const UNDO_FILES_SHOWN = 200
+
+/** The files of an {@link UndoTarget}, from the changes its action recorded. */
+export function undoFilesOf(changedPaths: ThreadAction['changedPaths']): Pick<UndoTarget, 'files' | 'moreFiles'> {
+  const files = changedPaths.slice(0, UNDO_FILES_SHOWN).map(({ path, beforeHash, afterHash }) => ({ path, change: !beforeHash ? 'added' as const : !afterHash ? 'deleted' as const : 'changed' as const }))
+  return { files, ...(changedPaths.length > files.length ? { moreFiles: changedPaths.length - files.length } : {}) }
+}
+
 /**
  * What a thread's prompts show: the Undo and Redo targets, which prompts can be edited and each edited prompt's
  * versions. A window keeps this for an idle thread instead of the whole history (every action and receipt), and reads
@@ -12,7 +31,7 @@ export interface PromptHistory {
   view: typeof PROMPT_HISTORY_VIEW
   journalGeneration: number
   activeBranchId?: string
-  undoTarget?: { actionId: string; turnId: string; messageId: string; journalGeneration: number }
+  undoTarget?: UndoTarget
   redoTarget?: { actionId: string; turnId: string; journalGeneration: number }
   undoUnavailableReason?: string
   /** The versions of each edited prompt the conversation shows (`turnId`), oldest first; `current` is the shown one. */

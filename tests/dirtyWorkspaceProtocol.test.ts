@@ -48,6 +48,16 @@ describe('sending in a dirty thread workspace', () => {
     return { thread, directory: mms.threads.getThreadDir(thread.id) }
   }
 
+  it('tells windows once the turn has settled, and the prompts’ history then offers Undo with the files the turn changed', async () => {
+    const { thread } = threadWithAgent([(cwd) => { writeFileSync(join(cwd, 'value.txt'), 'the turn\n'); writeFileSync(join(cwd, 'new.txt'), 'new\n'); return 'Done.' }])
+    const reads: Array<Promise<{ undoTarget?: { files: unknown } }>> = []
+    client.onEvent((event) => { if (event.type === 'actions.updated') reads.push(client.request('actions.list', { threadId: thread.id, view: 'prompts' })) })
+    await client.request('events.subscribe', {})
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0))
+    expect((await reads.at(-1)!).undoTarget?.files).toEqual([{ path: 'new.txt', change: 'added' }, { path: 'value.txt', change: 'changed' }])
+  }, 45_000)
+
   it('Undo and Redo keep pending edits; edits that overlap refuse the Undo and change nothing', async () => {
     const replies: Array<(cwd: string) => string> = [
       (cwd) => { writeFileSync(join(cwd, 'value.txt'), 'first turn\n'); return 'First.' },
@@ -64,7 +74,6 @@ describe('sending in a dirty thread workspace', () => {
     await client.request('actions.redo', { threadId: thread.id })
     expect(existsSync(join(worktree, 'agent.txt'))).toBe(true)
     expect(git(worktree, 'status', '--porcelain', '--untracked-files=all')).toBe('M value.txt\n?? agent.txt\n?? notes.md')
-    expect(new ThreadActionService(directory).list().some((action) => action.turnId.startsWith('user-changes:'))).toBe(false)
 
     // The user now builds on the agent's file, which Undo deletes: Undo names it and changes nothing.
     writeFileSync(join(worktree, 'agent.txt'), 'built on it\n')

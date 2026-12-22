@@ -343,16 +343,13 @@ describe('a project without Git', () => {
     expect(readFileSync(join(work, 'tool', 'x.txt'), 'utf8')).toBe('x\n')
   })
 
-  it('records the user’s own edits between turns as an action of theirs, which Undo of the turn leaves alone', async () => {
+  it('Undo of a turn leaves the user’s own edits from before it alone', async () => {
     const work = folder('work')
     const t = (await thread('a', work, 'project-1'))
     await t.turn('first', () => write(work, 'agent.txt', 'agent\n'))
     write(work, 'mine.txt', 'mine\n')
     const { action } = await t.turn('second', () => write(work, 'second.txt', 'second\n'), 2)
-    const recorded = t.actions.list().find((item) => item.turnId.startsWith('user-changes:'))!
-    expect(recorded).toMatchObject({ actor: { kind: 'user' }, state: 'completed' })
-    expect(recorded.changedPaths.map((item) => item.path)).toEqual(['mine.txt'])
-    expect(action.startSha).toBe(recorded.endSha)
+    expect(action.changedPaths.map((item) => item.path)).toEqual(['second.txt'])
     await t.undo()
     expect(existsSync(join(work, 'second.txt'))).toBe(false)
     expect(readFileSync(join(work, 'mine.txt'), 'utf8')).toBe('mine\n')
@@ -431,8 +428,8 @@ describe('a project without Git', () => {
     for (let index = 0; index < 5; index += 1) write(work, `f${index}.txt`, 'x\n')
     configureSnapshotLimits({ files: 4 })
     const t = (await thread('a', work, 'project-1'))
-    await expect(t.actions.recordOutsideChanges({ threadId: 'a', conversationBranchId: 'main', workspacePath: work })).rejects.toThrow(/Undo is off for this folder because it is too large/)
-    await expect(t.actions.recordOutsideChanges({ threadId: 'a', conversationBranchId: 'main', workspacePath: work })).rejects.toBeInstanceOf(SnapshotRefusedError)
+    await expect(t.actions.snapshotStart({ threadId: 'a', workspacePath: work })).rejects.toThrow(/Undo is off for this folder because it is too large/)
+    await expect(t.actions.snapshotStart({ threadId: 'a', workspacePath: work })).rejects.toBeInstanceOf(SnapshotRefusedError)
     expect(t.actions.list()).toEqual([])
     // Nothing of the folder was added to the store, and nothing was written into the folder.
     expect(git(t.space.store.gitDir, 'for-each-ref')).toBe('')

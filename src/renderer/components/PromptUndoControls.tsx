@@ -9,6 +9,7 @@ import { useComposerNotice, type ComposerNoticeProps } from './ComposerNotice'
 import { invalidateThreadActionHistory, readPromptHistory, type ThreadActionHistory } from '../utils/threadActionHistory'
 import { editablePromptAction, type PromptHistory } from '../../shared/promptHistory'
 import { useThreadCached } from '../hooks/useThreadFreshness'
+import { UndoConfirm } from './UndoConfirm'
 
 export interface PromptUndoState {
   threadId?: string | null
@@ -60,8 +61,8 @@ export function sameHistory(a: PromptHistory | null, b: PromptHistory | null): b
 
 /**
  * One read of the prompts' history for the entire visible transcript. It is read when the thread opens, when a turn
- * ends, when the transcript changes, when the service says the history changed (`actions.onUpdated`, which a
- * thread on another computer forwards too) and when such a thread's copy is current again after its stream was down;
+ * ends, when the transcript changes, when the service says the history changed or a turn settled (`actions.onUpdated`,
+ * which a thread on another computer forwards too) and when such a thread's copy is current again after its stream was down;
  * never on a timer. Undo and Redo read it again before they act.
  */
 export function PromptUndoProvider({ threadId, busy, revision, children }: {
@@ -233,20 +234,33 @@ export function usePromptThreadId(): string | null {
   return useContext(PromptUndoContext)?.threadId ?? null
 }
 
-/** This is the actual control in each prompt toolbar, not a parallel history action. */
-export function PromptUndoButton({ messageId }: { messageId: string }) {
+/**
+ * This is the actual control in each prompt toolbar, not a parallel history action. It shows the files the turn changed
+ * and undoes on confirm; a turn that changed none is undone at once. `onOpenChange` keeps the toolbar shown meanwhile.
+ */
+export function PromptUndoButton({ messageId, onOpenChange }: { messageId: string; onOpenChange?: (open: boolean) => void }) {
   const state = useContext(PromptUndoContext)
-  const target = state?.history?.undoTarget
-  if (!state || !target || target.messageId !== messageId) return null
+  const target = state?.history?.undoTarget?.messageId === messageId ? state.history.undoTarget : undefined
+  const anchorRef = useRef<HTMLButtonElement>(null)
+  /** The history the question was asked about: once it changes, the question closes. */
+  const [asked, setAsked] = useState<number | null>(null)
+  const open = target !== undefined && asked === target.journalGeneration
+  useEffect(() => { onOpenChange?.(open) }, [open, onOpenChange])
+  if (!state || !target) return null
   const available = !state.busy && !state.working
   const reason = state.working ? 'Undoing turn…' : state.busy ? 'Wait for the active turn to finish before undoing.'
     : 'Undo this turn'
-  return <button type="button" aria-label="Undo" title={reason} disabled={!available}
-    onClick={() => { if (available) void state.undo(messageId) }}
-    onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
-    className="size-6 flex items-center justify-center rounded-md opacity-50 bg-transparent enabled:hover:opacity-100 enabled:hover:bg-an-foreground/10 disabled:cursor-not-allowed">
-    <IconArrowBackUp className="w-3.5 h-3.5 text-an-foreground-muted" />
-  </button>
+  const undo = () => void state.undo(messageId)
+  return <>
+    <button ref={anchorRef} type="button" aria-label="Undo" title={reason} disabled={!available}
+      aria-haspopup={target.files.length ? 'dialog' : undefined} aria-expanded={target.files.length ? open : undefined}
+      onClick={() => { if (available) target.files.length ? setAsked(open ? null : target.journalGeneration) : undo() }}
+      onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
+      className="size-6 flex items-center justify-center rounded-md opacity-50 bg-transparent enabled:hover:opacity-100 enabled:hover:bg-an-foreground/10 aria-expanded:opacity-100 aria-expanded:bg-an-foreground/10 disabled:cursor-not-allowed">
+      <IconArrowBackUp className="w-3.5 h-3.5 text-an-foreground-muted" />
+    </button>
+    <UndoConfirm open={open && available} anchorRef={anchorRef} target={target} onConfirm={undo} onClose={() => setAsked(null)} />
+  </>
 }
 
 /**

@@ -155,7 +155,7 @@ describe('where a thread works', () => {
     expect(sent.error).toBeUndefined()
     noWorktree(off.id)
     expect(workspaceOf(off.id)).toMatchObject({ kind: 'project-folder', branch: '' })
-    const turn = new ThreadActionService(main.threads.getThreadDir(off.id)).list().filter((action) => !action.turnId.startsWith('user-changes:')).at(-1)!
+    const turn = new ThreadActionService(main.threads.getThreadDir(off.id)).list().at(-1)!
     expect(turn.changedPaths.map((change) => change.path).sort()).toEqual(['agent-new.txt', 'value.txt'])
     expect(gitState()).toEqual(before)
 
