@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
+import { constants, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { isId } from '../../../shared/net/ids'
 import {
@@ -33,8 +33,9 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
  *   read; a file at version 2 is never snapshotted again.
  * - A file or an entry that can't be read (not JSON, a version this build does not know, a value it does not know): this
  *   computer alone for the bots it covers. A file that can't be read at all covers every bot, and the first change after
- *   it (the snapshot too) puts it aside (`device-access.json.corrupt-<time>`) and writes version 2, so the other bots
- *   stay there until the owner picks for them.
+ *   it (the snapshot too) keeps a copy beside it (`device-access.json.corrupt-<time>`) and writes version 2 over it, so
+ *   the other bots stay there until the owner picks for them. It stays in place until then: a write that fails, or a stop
+ *   before it, leaves a file that can't be read, never no file. No file beside such a copy counts as one too.
  *
  * Only this computer's own window and its command line change it, through `bots.devices.set` (one bot) and
  * `bots.forDevice.set` (one device), or a device at Full bot access through its own row; a new bot's choice
@@ -112,16 +113,19 @@ export class BotDeviceAccessStore {
    * every pairing with it, a blocked one too, so none of them lets it in; one picked is let in on those not blocked.
    */
   private toNodes(access: BotDeviceAccess): BotDeviceAccess {
-    const nodesOf = (keys: readonly string[], blockedToo: boolean): string[] =>
-      keys.flatMap((key) => stableKey(key)
-        ? (this.devices?.pairings(key) ?? []).filter((pairing) => blockedToo || !pairing.blocked).map((pairing) => pairing.node)
-        : key)
     switch (access.mode) {
       case 'this_computer': return access
-      case 'every_device': return withDevicesNamed(access, (except) => nodesOf(except, true))
-      case 'chosen': return withDevicesNamed(access, (nodes) => nodesOf(nodes, false))
+      case 'every_device': return withDevicesNamed(access, (except) => this.nodesOf(except, true))
+      case 'chosen': return withDevicesNamed(access, (nodes) => this.nodesOf(nodes, false))
       default: return unknownAccessMode(access)
     }
+  }
+
+  /** The pairings that are these stored devices now; a device kept by a pairing's own id is that one. */
+  private nodesOf(keys: readonly string[], blockedToo: boolean): string[] {
+    return keys.flatMap((key) => stableKey(key)
+      ? (this.devices?.pairings(key) ?? []).filter((pairing) => blockedToo || !pairing.blocked).map((pairing) => pairing.node)
+      : key)
   }
 
   private toKeys(access: BotDeviceAccess): BotDeviceAccess {
@@ -150,8 +154,9 @@ export class BotDeviceAccessStore {
   }
 
   /**
-   * Forgets an explicitly removed or blocked device, including its older pairing IDs: no bot is picked for it, and none
-   * leaves it out, so paired again it starts as any new device does.
+   * Forgets a device the owner removed, including its older pairing IDs: no bot is picked for it, and none leaves it
+   * out, so paired again it starts as any new device does. Nothing else forgets a device: not blocking it, nor a pairing
+   * of it that ends or is replaced.
    */
   forgetDevice(node: string): void {
     const key = this.devices?.key(node) ?? node
@@ -199,7 +204,7 @@ export class BotDeviceAccessStore {
    * The one-time move to explicit lists, on the first start after an update. Each bot of `bots` (every bot this profile
    * has made) whose choice is every device ("All my devices", or none stored) gets the list of `devices`, the owner's
    * other devices linked now; one with no devices gets this computer alone. Every other choice is kept as it is, and one
-   * that can't be read stays at this computer alone. A file that can't be read is put aside and every bot stays at this
+   * that can't be read stays at this computer alone. A file that can't be read is replaced and every bot stays at this
    * computer alone. Written at version 2, so it never runs again: true when it ran now.
    */
   snapshot(bots: Iterable<string>, devices: readonly string[]): boolean {
@@ -208,31 +213,42 @@ export class BotDeviceAccessStore {
     const linked = [...new Set(devices)].filter((node) => isId('node', node)).slice(0, MAX_BOT_DEVICES)
     const every: BotDeviceAccess = linked.length ? { mode: 'chosen', nodes: linked } : { mode: 'this_computer' }
     const out: Record<string, BotDeviceAccess> = {}
-    if (state.broken) this.putAside()
-    else {
+    if (!state.broken) {
       const resolve = (access: StoredBotDeviceAccess, unreadable: boolean): BotDeviceAccess =>
         unreadable ? { mode: 'this_computer' } : access.mode === 'all' ? copyOfAccess(every) : copyOfAccess(access)
       for (const [id, entry] of state.bots) out[id] = resolve(entry.access, entry.unreadable)
       for (const id of bots) if (!(id in out)) out[id] = resolve(state.missing, false)
     }
-    this.write({ version: 2, bots: Object.fromEntries(Object.entries(out).map(([id, access]) => [id, this.toKeys(access)])) })
+    const file: StoredFile = { version: 2, bots: Object.fromEntries(Object.entries(out).map(([id, access]) => [id, this.toKeys(access)])) }
+    if (state.broken) this.replaceBroken(file)
+    else this.write(file)
     return true
   }
 
-  /** Saves the bot's choice (validated), over what is stored; every other bot keeps its own. */
-  set(botId: string, access: BotDeviceAccess): void {
+  /**
+   * Saves the bot's choice (validated), over what is stored; every other bot keeps its own. `listed`: the devices whoever
+   * picked it could see. A device left out of every device that was not among them (its list can't be read now, or its
+   * networking is off) stays left out: a choice that does not name it says nothing of it.
+   */
+  set(botId: string, access: BotDeviceAccess, listed?: ReadonlySet<string>): void {
     const problem = botDeviceAccessProblem(access)
     if (problem) throw new Error(problem)
     const state = this.read()
     if (state.broken) {
       // Nothing of what was stored can be trusted: every other bot stays at this computer alone.
-      this.putAside()
-      this.write({ version: 2, bots: { [botId]: this.toKeys(access) } })
+      this.replaceBroken({ version: 2, bots: { [botId]: this.toKeys(access) } })
       return
     }
     const bots: Record<string, StoredBotDeviceAccess> = {}
     for (const [id, entry] of state.bots) bots[id] = copyOf(entry.access)
-    bots[botId] = this.toKeys(access)
+    const before = state.bots.get(botId)?.access
+    const unseen = listed && access.mode === 'every_device' && before?.mode === 'every_device'
+      ? (before.except ?? []).filter((key) => !this.nodesOf([key], true).some((node) => listed.has(node)))
+      : []
+    const next = withDevicesNamed(this.toKeys(access), (keys) => [...new Set([...keys, ...unseen])])
+    const tooMany = storedProblem(next)
+    if (tooMany) throw new Error(tooMany)
+    bots[botId] = next
     this.write(this.fileLike(state, bots))
   }
 
@@ -259,8 +275,8 @@ export class BotDeviceAccessStore {
       changed = true
     }
     if (!changed) return
-    if (state.broken) this.putAside()
-    this.write(state.broken ? { version: 2, bots } : this.fileLike(state, bots))
+    if (state.broken) this.replaceBroken({ version: 2, bots })
+    else this.write(this.fileLike(state, bots))
   }
 
   /**
@@ -341,11 +357,38 @@ export class BotDeviceAccessStore {
     }
   }
 
-  private putAside(): void {
+  /**
+   * Writes `file` over one that can't be read, keeping a copy of that one. It is replaced in the one step of the write, so
+   * a failure or a stop at any point leaves it, or the new file, in place: never no file, which would read as a profile
+   * from before the lists and share every bot.
+   */
+  private replaceBroken(file: StoredFile): void {
+    const aside = `${this.path}.corrupt-${this.now()}`
+    let copied = false
     try {
-      renameSync(this.path, `${this.path}.corrupt-${this.now()}`)
-    } catch {
-      // Nothing to keep (it went away meanwhile): the new file replaces nothing.
+      copyFileSync(this.path, aside, constants.COPYFILE_EXCL)
+      copied = true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      // One this account may not read can only be moved; `read` takes no file beside a moved one as unreadable too.
+      if (code === 'EACCES' || code === 'EPERM') renameSync(this.path, aside)
+      else if (code !== 'ENOENT') throw error
+    }
+    try {
+      this.write(file)
+    } catch (error) {
+      // Still in its place: tried again later, it is copied then.
+      if (copied) rmSync(aside, { force: true })
+      throw error
+    }
+  }
+
+  /** Whether a file that could not be read was put aside here; also when that can't be told. */
+  private hasAside(): boolean {
+    try {
+      return readdirSync(this.folder).some((name) => name.startsWith(`${BOT_DEVICE_ACCESS_FILE}.corrupt-`))
+    } catch (error) {
+      return (error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT'
     }
   }
 
@@ -356,8 +399,12 @@ export class BotDeviceAccessStore {
       key = `${stat.mtimeMs}:${stat.size}:${stat.ino}`
     } catch (error) {
       if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
-        // Never written: an earlier build's every device, until the snapshot.
-        if (this.state?.key !== 'none') this.state = { key: 'none', broken: false, version: 1, bots: new Map(), missing: EVERY_DEVICE }
+        // Never written: an earlier build's every device, until the snapshot. Unless one was put aside: its replacement
+        // was never written, and what it said is not known.
+        if (this.state?.key !== 'none')
+          this.state = this.hasAside()
+            ? { key: 'none', broken: true, version: 2, bots: new Map(), missing: UNREADABLE_BOT_DEVICE_ACCESS }
+            : { key: 'none', broken: false, version: 1, bots: new Map(), missing: EVERY_DEVICE }
         return this.state!
       }
       return { key: 'error', broken: true, version: 2, bots: new Map(), missing: UNREADABLE_BOT_DEVICE_ACCESS }

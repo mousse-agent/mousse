@@ -200,6 +200,19 @@ describe('New bot', () => {
     expect(creates()[0]![1]).toMatchObject({ access: { mode: 'this_computer' } })
   })
 
+  it('left untouched, All my devices as the last new bot had it is what the bot is made with', async () => {
+    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({
+      ...readyBotModelChoices, reachOnCreate: true, lastEveryDevice: true, devices: [{ node: 'nod_pocket', name: 'Pocket', kind: 'phone' as const }]
+    }))
+    await open([])
+    await toRunsOn('Remind me to water the plants.')
+    await click(nextButton())
+    expect(deviceSwitch('All my devices')?.getAttribute('aria-checked')).toBe('true')
+    await click(createButton())
+    await act(async () => {})
+    expect(creates()[0]![1]).toMatchObject({ access: { mode: 'every_device' } })
+  })
+
   it('has no Devices step with a home that can\'t take the choice at creation, and sends none', async () => {
     // The default service here answers model choices without `reachOnCreate`: one from before this choice.
     await open([])

@@ -56,17 +56,13 @@ export async function botDevicesView(source: Pick<BotDevicesSource, 'store' | 'd
 
 /**
  * Saves a bot's Devices choice (the bot is known to be there): a device it names must still be on the account, when the
- * account's devices can be read now. `invalid_params` otherwise.
+ * account's devices can be read now. `invalid_params` otherwise. One left out that is not listed now stays left out.
  */
 export async function setBotDevices(source: Pick<BotDevicesSource, 'store' | 'devices' | 'changed'>, botId: string, access: BotDeviceAccess): Promise<void> {
-  if (devicesNamed(access).length) {
-    const devices = await source.devices().catch(() => undefined)
-    if (devices) {
-      const known = new Set(devices.map((device) => device.node))
-      if (devicesNamed(access).some((node) => !known.has(node))) throw new DomainRpcError('invalid_params', 'One of those devices is no longer on your account.')
-    }
-  }
-  source.store.set(botId, access)
+  const devices = await source.devices().catch(() => undefined)
+  const known = new Set(devices?.map((device) => device.node))
+  if (devices && devicesNamed(access).some((node) => !known.has(node))) throw new DomainRpcError('invalid_params', 'One of those devices is no longer on your account.')
+  source.store.set(botId, access, known)
   source.changed?.(botId)
 }
 
