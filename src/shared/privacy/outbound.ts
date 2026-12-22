@@ -120,6 +120,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/mms/orchestrator/WebTools.ts']
   },
   {
+    label: 'Search for selected text (Google)',
+    kind: 'contacted',
+    hosts: ['www.google.com'],
+    when: 'When you right-click selected text on a page in Mousse\'s browser and choose Search Google: the results open in a new tab there.',
+    sends: 'the first 1,000 characters of the selected text, as a search in that tab.',
+    sources: ['src/main/browser/pageMenu.ts']
+  },
+  {
     label: 'Interface font (Google Fonts)',
     kind: 'contacted',
     hosts: ['fonts.googleapis.com', 'fonts.gstatic.com'],
