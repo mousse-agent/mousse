@@ -5905,6 +5905,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const caps = ctx.mms.orchestrator.capabilitiesForThread(operation.threadId)
       const outcome = { undoStrategy: caps && canUndoNatively(caps) ? 'native_rollback' as const : 'checkpoint' as const }
       if (latest?.scope !== 'conversation' && workspace?.lifecycle !== 'ready') throw new DomainRpcError('undo_boundary_unavailable', 'This prompt has no eligible recorded Undo boundary.')
+      // Such a turn changed no files, so what was confirmed was another turn's.
+      if (latest?.scope === 'conversation' && reviewedDiffSha !== undefined) throw new DomainRpcError('undo_target_changed', 'The latest turn is not the one you were asked about. Nothing was changed. Ask for Undo again.')
       const ran = latest?.scope === 'conversation'
         ? await localActionRun(ctx, operation.threadId, 'undo', async () =>
           new ConversationActionService(operation.threadDirectory).apply(branchId, 'undo', operation.currentGeneration, expectedTurnId, validate, restore), { outcome })

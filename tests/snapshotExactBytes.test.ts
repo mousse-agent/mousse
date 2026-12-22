@@ -741,7 +741,11 @@ describe('filtered files: Git\'s form is checked, and a filter that loses bytes 
     gitLauncher('*" checkout-index "*', 'if grep -q -e gone.txt -e value.txt; then echo "fatal: simulated write error" >&2; exit 128; fi')
     const undone = await undo()
     process.env.PATH = previousPath
-    expect(undone.notice).toContain('Left as it is: gone.txt (Git could not write it')
+    expect(undone.notice).toMatch(/Left as it is: gone\.txt \(Git could not write it[^)]*\)\. Removed and not written back: value\.txt \(Git could not write it/)
+    // The notice's own command brings back what Undo removed.
+    execFileSync('sh', ['-c', undone.notice!.split(`by running this in ${cwd}: `)[1]!.replace(/\.$/, '')], { cwd })
+    expect(bytes().toString()).toBe('agent\n')
+    rmSync(join(cwd, 'value.txt'))
     expect([existsSync(join(cwd, 'gone.txt')), existsSync(join(cwd, 'value.txt'))]).toEqual([false, false])
     writeFileSync(join(cwd, 'gone.txt'), 'mine\r\n')
     await redo()

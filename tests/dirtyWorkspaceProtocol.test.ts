@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
+import { RepositoryIdentityError } from '../src/mms/git/RepositoryIdentity'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import type { PromptHistory, RestoreReview } from '../src/shared/promptHistory'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
@@ -107,6 +108,63 @@ describe('sending in a dirty thread workspace', () => {
     expect(await ask(thread.id)).toMatchObject({ action: { state: 'completed' } })
     expect(readFileSync(file, 'utf8')).toBe('line\r\n')
     expect(undoRuns(thread.id)).toEqual(['completed'])
+  }, 45_000)
+
+  /** Two turns, and an answer to the question about the first sent after the second, as the CLI sends it: with the history as it is now. */
+  const confirmLate = async (threadId: string, second: () => void) => {
+    await client.request('orchestrator.send', { threadId, content: 'First turn.', mode: 'agent' })
+    const { diffSha } = await ask(threadId)
+    second()
+    await client.request('orchestrator.send', { threadId, content: 'Second turn.', mode: 'agent' })
+    return client.request<RestoreReview>('actions.undoLatest', { threadId, reviewedDiffSha: diffSha })
+  }
+
+  it('an answer about one turn never undoes a newer one that recorded no files', async () => {
+    const { thread, directory } = threadWithAgent([(cwd) => { writeFileSync(join(cwd, 'new.txt'), 'new\n'); return 'First.' }, () => 'Second.'])
+    const late = confirmLate(thread.id, () => {
+      writeFileSync(join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'notes.md'), 'mine\n')
+      vi.spyOn(ThreadActionService.prototype, 'snapshotStart').mockRejectedValueOnce(new RepositoryIdentityError({ allowed: false, reason: 'unborn-head' }))
+    })
+    await expect(late).rejects.toMatchObject({ code: 'undo_target_changed' })
+    expect(new ThreadActionService(directory).list().map((action) => [action.scope, action.state])).toEqual([[undefined, 'completed'], ['conversation', 'completed']])
+    expect(undoRuns(thread.id)).toEqual([])
+  }, 45_000)
+
+  it('an answer about one turn asks again when a newer turn made the very same change', async () => {
+    const agent = (cwd: string) => { writeFileSync(join(cwd, 'value.txt'), 'agent\n'); return 'Done.' }
+    const { thread, directory } = threadWithAgent([agent, agent])
+    const file = () => join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'value.txt')
+    const late = await confirmLate(thread.id, () => writeFileSync(file(), git(f.repo, 'show', 'HEAD:value.txt') + '\n'))
+    expect(late).toMatchObject({ requiresReview: true, files: [{ path: 'value.txt', change: 'changed' }] })
+    expect(readFileSync(file(), 'utf8')).toBe('agent\n')
+  }, 45_000)
+
+  it('Undo asks again when only the line endings of a file with no exact bytes recorded changed since', async () => {
+    writeFileSync(join(f.repo, '.git', 'info', 'attributes'), 'value.txt text\n')
+    const { thread, directory } = threadWithAgent([(cwd) => { writeFileSync(join(cwd, 'value.txt'), 'agent\n'); return 'Done.' }])
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    const file = join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'value.txt')
+    const first = await ask(thread.id)
+    writeFileSync(file, 'agent\r\n')
+    const second = await ask(thread.id, first.diffSha)
+    expect(second).toMatchObject({ requiresReview: true, files: first.files })
+    expect(readFileSync(file, 'utf8')).toBe('agent\r\n')
+    expect(await ask(thread.id, second.diffSha)).toMatchObject({ action: { state: 'completed' } })
+  }, 45_000)
+
+  it('Undo does not list a file whose bytes on disk are already the ones it restores', async () => {
+    writeFileSync(join(f.repo, 'value.txt'), 'line\r\n'); git(f.repo, 'commit', '-qam', 'CRLF')
+    const { thread, directory } = threadWithAgent([(cwd) => {
+      writeFileSync(join(cwd, '.gitattributes'), 'value.txt text\n')
+      // Saved again with the same bytes, so Git reads it again and records it in its LF form.
+      writeFileSync(join(cwd, 'value.txt'), 'line\r\n'); utimesSync(join(cwd, 'value.txt'), 1, 1); return 'Done.'
+    }])
+    await client.request('orchestrator.send', { threadId: thread.id, content: 'One turn.', mode: 'agent' })
+    expect(new ThreadActionService(directory).list().at(-1)!.changedPaths.map((changed) => changed.path)).toEqual(['.gitattributes', 'value.txt'])
+    const review = await ask(thread.id)
+    expect(review.files).toEqual([{ path: '.gitattributes', change: 'deleted' }])
+    await ask(thread.id, review.diffSha)
+    expect(readFileSync(join(new ThreadWorkspaceManager(directory).load()!.worktreePath, 'value.txt'), 'utf8')).toBe('line\r\n')
   }, 45_000)
 
   it('Undo does not list a repository the turn made inside the folder, which it leaves alone', async () => {

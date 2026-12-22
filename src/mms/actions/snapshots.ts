@@ -9,7 +9,7 @@ import { onlyExcludedIgnored } from '../git/excludedIgnored'
 import { englishMessagesEnv } from '../git/gitProcess'
 import { activeHiddenStore, builtInPathspecs, ensureStoreRules, outsideHiddenStore } from '../git/hiddenStore'
 import { gitAsync, gitEnv, gitStep, ownGitRunner, guarded, guardedAsync, LISTING, mergeTreesSteps, MOUSSE_COMMIT_ENV, mousseCommitEnvNow, MOUSSE_DIRECTORY, NOT_MOUSSE, operationInProgressSteps, runGitProcess, tryGit, tryGitAsync, tryGitStep, treeOfAsync, treeOfSteps } from './git'
-import type { FrozenEntryProof } from '../lifecycle/verifiedDelete'
+import { readFrozenEntryAsync, type FrozenEntryProof } from '../lifecycle/verifiedDelete'
 import { readConvertedAsync } from './heldBytes'
 import { ROUND_TRIP_BUDGET, roundTripsAsync, storeCheckedAsync, sweepCopiesAsync, type RoundTrip, type RoundTripAsk, type Stored } from './filterRoundTrip'
 import { driversOffAsync, driversOffOf, withScopedGitConfig } from '../git/gitEnv'
@@ -1595,8 +1595,8 @@ export interface PreservedFiles {
   kinds?: Record<string, RestoreKind>
 }
 
-/** A path a restore left as it is because it was not covered on one side, and why. */
-export interface LeftAsIs { path: string; reason: string }
+/** A path a restore did not write, and why. `removed`: what was there is already gone, and where to run which command to bring it back. */
+export interface LeftAsIs { path: string; reason: string; removed?: string }
 
 /**
  * Files a restore wrote over or removed whose bytes on disk Git would not write back (line endings, an encoding or a
@@ -1611,11 +1611,10 @@ export interface RestoreKeep { owner: string; action: string }
 
 export type RestoreResult = { snapshot: Snapshot; tree: string; preserved?: PreservedFiles; exact?: ExactBytesKept; leftAsIs?: LeftAsIs[] } | { conflicts: string[] }
 
-/** The line a result carries for the paths a restore left as they are. */
-export function leftAsIsNotice(left: LeftAsIs[] | undefined): string | undefined {
-  if (!left?.length) return undefined
-  const named = left.slice(0, 10).map((entry) => `${entry.path} (${entry.reason})`).join(', ')
-  return `Left as it is: ${named}${left.length > 10 ? ` and ${left.length - 10} more` : ''}.`
+/** The lines a result carries for the paths a restore did not write. */
+export function leftAsIsNotice(left: LeftAsIs[] = []): string | undefined {
+  const line = (said: string, entries: LeftAsIs[]): string => !entries.length ? '' : `${said}: ${entries.slice(0, 10).map((entry) => `${entry.path} (${entry.reason})${entry.removed ? `, bring back what was there by running this ${entry.removed}` : ''}`).join(', ')}${entries.length > 10 ? ` and ${entries.length - 10} more` : ''}.`
+  return [line('Left as it is', left.filter((entry) => !entry.removed)), line('Removed and not written back', left.filter((entry) => entry.removed))].filter(Boolean).join(' ') || undefined
 }
 
 /**
@@ -1672,18 +1671,19 @@ export class RestoreReviewRequired extends Error {
   }
 }
 
-/** What a planned restore does to the files (Git's form, exact bytes, and what no snapshot holds in its way), and a digest of exactly that. */
-function* restoreReviewSteps(top: string, ours: string, tree: string, exact: ExactMove | undefined, inTheWay: string[]): Steps<RestoreReview> {
-  const changes = yield* treeChanges(top, ours, tree)
-  const raw = exact ? yield* treeChanges(top, exact.from, exact.to) : new Map<string, [string | undefined, string | undefined]>()
+/**
+ * What `move` does to the files, and a digest of exactly that restore: of which action (`input.base` and `input.theirs`,
+ * its own snapshots), what each file becomes, and what is there now, read from disk where no blob holds its exact bytes.
+ */
+function* restoreReviewSteps(top: string, input: RestoreChangeInput, move: Move): Steps<RestoreReview> {
+  const { changes, inTheWay } = move
   // A nested repository's commit is only recorded: a restore never touches the repository.
-  const nested = (path: string): boolean => Boolean(changes.get(path)?.every((entry) => !entry || entry.startsWith('160000 ')))
-  const paths = [...new Set([...changes.keys(), ...raw.keys(), ...inTheWay])].filter((path) => !nested(path)).sort()
-  const files = paths.slice(0, REVIEW_FILES_SHOWN).map((path) => {
-    const [from, to] = changes.get(path) ?? (raw.has(path) ? raw.get(path)! : [])
-    return { path, change: !to ? 'deleted' as const : from || inTheWay.includes(path) ? 'changed' as const : 'restored' as const }
-  })
-  const diffSha = createHash('sha256').update(JSON.stringify([inTheWay, paths.map((path) => [path, changes.get(path), raw.get(path)])])).digest('hex')
+  const paths = [...new Set([...changes.keys(), ...inTheWay])].filter((path) => ![changes.get(path)?.fromMode, changes.get(path)?.toMode].every((mode) => mode === '160000' || mode === NO_ENTRY)).sort()
+  const there = (path: string): boolean => inTheWay.includes(path) || changes.get(path)!.fromMode !== NO_ENTRY
+  const files = paths.slice(0, REVIEW_FILES_SHOWN).map((path) =>
+    ({ path, change: (changes.get(path)?.toMode ?? NO_ENTRY) === NO_ENTRY ? 'deleted' as const : there(path) ? 'changed' as const : 'restored' as const }))
+  const onDisk = yield* asyncOnly(() => diskDigestsAsync(top, paths.filter((path) => there(path) && !changes.get(path)?.fromRaw)))
+  const diffSha = createHash('sha256').update(JSON.stringify([input.base, input.theirs, paths.map((path) => [path, changes.get(path), onDisk.get(path)])])).digest('hex')
   return { requiresReview: true, files, ...(paths.length > files.length ? { moreFiles: paths.length - files.length } : {}), diffSha }
 }
 const REVIEW_FILES_SHOWN = 200
@@ -1703,18 +1703,17 @@ export function* restoreChangeSteps(cwd: string, input: RestoreChangeInput, plan
   if ('conflicts' in merged) return merged
   const ours = yield* treeOfSteps(top, input.ours)
   const { tree, leftAsIs } = yield* leaveUncovered(top, input, ours, merged.tree)
-  // Checked before the intent is recorded: a folder that cannot be kept refuses the restore with nothing pending.
-  const inTheWay = yield* uncapturedInTheWay(top, ours, tree)
   const exact = yield* exactTargetSteps(top, input, ours, tree)
+  // Planned before the intent is recorded: a folder in the way that cannot be kept refuses the restore with nothing pending.
+  const move = yield* planMoveSteps(top, ours, tree, exact)
   if (input.reviewed !== undefined) {
-    const review = yield* restoreReviewSteps(top, ours, tree, exact, inTheWay)
+    const review = yield* restoreReviewSteps(top, input, move)
     if (review.diffSha !== input.reviewed) throw new RestoreReviewRequired(review)
   }
   planned?.(tree, exact?.to)
-  const moved = yield* moveFilesSteps(top, ours, tree, input.operationId, input.keep, exact)
+  const moved = yield* moveFilesSteps(top, move, input.operationId, input.keep)
   const unwritten = (moved.leftAsIs ?? []).map((entry) => entry.path)
-  const gone: string[] = []
-  for (const path of unwritten) if (!(yield* disk.exists(join(top, path)))) gone.push(path)
+  const gone = (moved.leftAsIs ?? []).filter((entry) => entry.removed).map((entry) => entry.path)
   const end = yield* withPathsOf(top, tree, ours, unwritten, gone)
   const snapshot = yield* plannedSnapshotSteps(top, input.ours, end, input, exact && (yield* withPathsOf(top, exact.to, exact.from, unwritten, gone)))
   const left = [...leftAsIs, ...(moved.leftAsIs ?? [])]
@@ -1936,11 +1935,10 @@ function* withPathsOf(top: string, tree: string, source: string, paths: readonly
 }
 
 /**
- * Files on disk at the paths a move from `from` to `to` writes or deletes that `from` does not hold: an ignored or
+ * Files on disk at the paths a move from `from` to `to` writes or deletes (`touched`) that `from` does not hold: an ignored or
  * excluded file, or what fills a folder where `to` puts a file. These are bytes no snapshot has.
  */
-function* uncapturedInTheWay(top: string, from: string, to: string, listed?: string[]): Steps<string[]> {
-  const touched = listed ?? (yield* gitStep(top, ['diff-tree', '-r', '-z', '--no-renames', '--name-only', from, to], undefined, undefined, LISTING)).split('\0').filter(Boolean)
+function* uncapturedInTheWay(top: string, from: string, to: string, touched: readonly string[]): Steps<string[]> {
   if (!touched.length) return []
   const held = new Set((yield* gitStep(top, ['ls-tree', '-r', '-z', '--name-only', from], undefined, undefined, LISTING)).split('\0').filter(Boolean))
   // A nested repository recorded by its commit (a gitlink) is never written into: Git only changes the link.
@@ -2043,27 +2041,25 @@ function changeOf(from: string | undefined, to: string | undefined, zeros: strin
   return { fromMode, fromBlob, toMode, toBlob }
 }
 
-/**
- * Rewrites the files that differ between two trees from the first (what the worktree holds, as of the last snapshot)
- * to the second, through a temporary private index. A file that changed since the snapshot makes Git refuse
- * before anything is written. A file in the way that `from` does not hold (ignored, excluded, or inside a folder
- * that becomes a file) is no snapshot's, so it is kept under a `refs/mousse/preserved/` ref first and returned.
- *
- * Files Git converts when it writes them (CRLF and LF under `core.autocrlf`, an `eol`, `text`, encoding or filter
- * attribute) are written by `writeConvertedAsync` instead: Git's checks cannot tell their raw forms apart, so Mousse
- * removes each one only once it is proven held or kept, and Git then only creates. Files Git does not convert stay with
- * `read-tree -m -u`, whose refresh is enough there: their stored form is their raw bytes, so after the refresh any write
- * that changes them changes their size or times (Git refuses), or lands in the second of the refresh, when Git compares
- * the raw bytes again and refuses. What that leaves is a write landing while Git itself writes, after it checked.
- *
- * With `exact`, the exact trees of both sides (see the exact-bytes note), the move is exact wherever they have a path:
- * when they differ from Git's form or Git converts a path it writes, every file it writes or removes goes through
- * `writeConvertedAsync`, compared and written with conversions off where the exact tree has it, and with Git's
- * conversions only where a side has Git's form alone. A path whose bytes on disk are already the result's stays.
- */
-export function* moveFilesSteps(top: string, from: string, to: string, operationId?: string, keep?: RestoreKeep, exact?: ExactMove): Steps<MovedFiles> {
-  if (from === to && (!exact || exact.from === exact.to)) return {}
-  const files = yield* privateFiles(top)
+/** What a move of the files does (`planMoveSteps`): a restore's question lists it, and `moveFilesSteps` does exactly it. */
+interface Move {
+  from: string; to: string
+  /** Every path it writes or deletes; a side's blob is its exact one where `fromRaw`/`toRaw` say so. */
+  changes: ReadonlyMap<string, Change>
+  /** Paths `from` holds as files that Mousse compares, removes and writes itself (`writeConvertedAsync`). */
+  converted: readonly string[]
+  /**
+   * An exact move: both sides' exact trees, `rawNew` the paths it writes exactly where `from` has no file, and `stay` the
+   * paths whose bytes on disk are already the result's, with `from`'s entry for Git's step.
+   */
+  exact?: ExactMove & { rawNew: readonly string[]; stay: ReadonlyMap<string, string | undefined> }
+  /** Files no snapshot holds that it writes over or deletes (`uncapturedInTheWay`). */
+  inTheWay: string[]
+}
+
+/** The move from tree `from` to `to` (see `moveFilesSteps`), with nothing written. */
+function* planMoveSteps(top: string, from: string, to: string, exact?: ExactMove): Steps<Move> {
+  if (from === to && (!exact || exact.from === exact.to)) return { from, to, changes: new Map(), converted: [], inTheWay: [] }
   const zeros = '0'.repeat(from.length)
   // Every path the move writes or deletes.
   const changes = new Map<string, Change>()
@@ -2074,7 +2070,6 @@ export function* moveFilesSteps(top: string, from: string, to: string, operation
   const convertedEither = yield* convertedPaths(top, normalTouched, normalTouched.filter((path) => isFile(changes.get(path)!.fromMode) || isFile(changes.get(path)!.toMode)))
   let converted = convertedEither.filter((path) => isFile(changes.get(path)!.fromMode))
   const exactly = exact && (exact.from !== from || exact.to !== to || convertedEither.length) ? exact : undefined
-  /** Paths whose bytes on disk are already the result's, with `from`'s entry for Git's step (see `writeConvertedAsync`). */
   const stay = new Map<string, string | undefined>()
   let rawNew: string[] = []
   if (exactly) {
@@ -2098,8 +2093,31 @@ export function* moveFilesSteps(top: string, from: string, to: string, operation
     converted = [...changes].filter(([, change]) => isFile(change.fromMode)).map(([path]) => path)
     rawNew = [...changes].filter(([, change]) => change.toRaw && !isFile(change.fromMode)).map(([path]) => path)
   }
-  const touched = [...changes.keys()]
-  const inTheWay = yield* uncapturedInTheWay(top, from, to, touched)
+  return { from, to, changes, converted, ...(exactly ? { exact: { ...exactly, rawNew, stay } } : {}), inTheWay: yield* uncapturedInTheWay(top, from, to, [...changes.keys()]) }
+}
+
+/**
+ * Rewrites the files that differ between two trees from the first (what the worktree holds, as of the last snapshot)
+ * to the second, through a temporary private index. A file that changed since the snapshot makes Git refuse
+ * before anything is written. A file in the way that `from` does not hold (ignored, excluded, or inside a folder
+ * that becomes a file) is no snapshot's, so it is kept under a `refs/mousse/preserved/` ref first and returned.
+ *
+ * Files Git converts when it writes them (CRLF and LF under `core.autocrlf`, an `eol`, `text`, encoding or filter
+ * attribute) are written by `writeConvertedAsync` instead: Git's checks cannot tell their raw forms apart, so Mousse
+ * removes each one only once it is proven held or kept, and Git then only creates. Files Git does not convert stay with
+ * `read-tree -m -u`, whose refresh is enough there: their stored form is their raw bytes, so after the refresh any write
+ * that changes them changes their size or times (Git refuses), or lands in the second of the refresh, when Git compares
+ * the raw bytes again and refuses. What that leaves is a write landing while Git itself writes, after it checked.
+ *
+ * With `exact`, the exact trees of both sides (see the exact-bytes note), the move is exact wherever they have a path:
+ * when they differ from Git's form or Git converts a path it writes, every file it writes or removes goes through
+ * `writeConvertedAsync`, compared and written with conversions off where the exact tree has it, and with Git's
+ * conversions only where a side has Git's form alone. A path whose bytes on disk are already the result's stays.
+ */
+export function* moveFilesSteps(top: string, move: Move, operationId?: string, keep?: RestoreKeep): Steps<MovedFiles> {
+  const { from, to, converted, exact, inTheWay } = move
+  if (!move.changes.size && !exact) return {}
+  const files = yield* privateFiles(top)
   const preserved = inTheWay.length ? yield* preserveFiles(top, inTheWay, files.directory, operationId) : undefined
   const temporary = join(files.directory, `restore-${randomUUID()}.index`)
   const env = { GIT_INDEX_FILE: temporary }
@@ -2111,12 +2129,8 @@ export function* moveFilesSteps(top: string, from: string, to: string, operation
     // A file saved since with the same bytes (format on save, `touch`) only has new stat data: refreshed, it reads as
     // unchanged, so Git refuses only a file whose bytes changed.
     yield* tryGitStep(top, ['update-index', '-q', '--refresh'], env, LISTING)
-    if (!converted.length && !exactly) yield* gitStep(top, ['read-tree', '-m', '-u', from, to], env)
-    else {
-      const emptyTree = exactly ? yield* emptyTreeSteps(top) : undefined
-      written = yield* asyncOnly(() => writeConvertedAsync({ top, from, to, env, changes, converted, keep, operationId, directory: files.directory, ...(preserved ? { preserved } : {}),
-        ...(exactly ? { exact: { to: exactly.to, emptyTree: emptyTree!, rawNew, stay } } : {}) }))
-    }
+    if (!converted.length && !exact) yield* gitStep(top, ['read-tree', '-m', '-u', from, to], env)
+    else written = yield* asyncOnly(() => writeConvertedAsync({ top, move, env, keep, operationId, directory: files.directory, ...(preserved ? { preserved } : {}) }))
   } finally {
     yield* disk.remove(temporary)
   }
@@ -2126,7 +2140,7 @@ export function* moveFilesSteps(top: string, from: string, to: string, operation
 
 /** Rewrites the files that differ between two trees (see `moveFilesSteps`), without blocking the daemon. */
 export function moveFilesAsync(top: string, from: string, to: string, operationId?: string, keep?: RestoreKeep, exact?: ExactMove): Promise<MovedFiles> {
-  return runAsync(moveFilesSteps(top, from, to, operationId, keep, exact))
+  return runAsync((function* () { return yield* moveFilesSteps(top, yield* planMoveSteps(top, from, to, exact), operationId, keep) })())
 }
 
 /**
@@ -2183,28 +2197,30 @@ function asyncOnly<T>(run: () => Promise<T>): Steps<T> {
   return step(() => { throw new Error('This part of a restore runs only without blocking the daemon.') }, run)
 }
 
+/** The digest of each of `paths` as it is on disk; one that is not there has none, and one that cannot be read throws. */
+async function diskDigestsAsync(top: string, paths: readonly string[]): Promise<Map<string, string>> {
+  const digests = new Map<string, string>()
+  for (const path of paths) {
+    try { digests.set(path, (await readFrozenEntryAsync(top, path)).entry.digest) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`${path} could not be read. Nothing was changed.`, { cause: error })
+    }
+  }
+  return digests
+}
+
 /** How many times a restore reads and keeps files that keep changing while it does, before it stops. */
 const KEEP_ROUNDS = 3
 const CHANGED_WHILE_WRITING = 'changed while the restore was writing it'
 
 interface ConvertedWrite {
-  top: string; from: string; to: string
-  /** The temporary index, holding `from` and just refreshed. */
+  top: string; move: Move
+  /** The temporary index, holding `move.from` and just refreshed. */
   env: NodeJS.ProcessEnv
-  changes: ReadonlyMap<string, Change>
-  /** Paths `from` holds as files that Git converts, which the move writes or deletes. */
-  converted: readonly string[]
   keep?: RestoreKeep
   operationId?: string
   directory: string
   /** What this restore kept first of the files in its way (`preserveFiles`). */
   preserved?: PreservedFiles
-  /**
-   * An exact move (`moveFilesSteps`): `changes` hold exact blobs where `fromRaw`/`toRaw` say so, `to` is the result's
-   * exact tree, `rawNew` the paths it writes exactly where `from` has no file, and `stay` the paths already as the result
-   * has them on disk, with `from`'s entry.
-   */
-  exact?: { to: string; emptyTree: string; rawNew: readonly string[]; stay: ReadonlyMap<string, string | undefined> }
 }
 
 const namedPaths = (paths: readonly string[]): string => paths.slice(0, 5).join(', ') + (paths.length > 5 ? ` and ${paths.length - 5} more` : '')
@@ -2226,7 +2242,7 @@ const namedPaths = (paths: readonly string[]): string => paths.slice(0, 5).join(
  * A crash between 3 and 4 leaves paths both trees have empty, which recovery reads as a partial restore for a person.
  */
 async function writeConvertedAsync(write: ConvertedWrite): Promise<{ exact?: ExactBytesKept; leftAsIs: LeftAsIs[] }> {
-  const { top, from, to, env, changes, converted } = write
+  const { top, env, move: { from, to, changes, converted, exact } } = write
   const action = write.keep?.action ?? 'The restore'
   const blobs = new Map(converted.map((path) => [path, changes.get(path)!.fromBlob]))
   // Files whose blob is their exact bytes are compared with it as it is, never converted.
@@ -2281,7 +2297,7 @@ async function writeConvertedAsync(write: ConvertedWrite): Promise<{ exact?: Exa
   const fold = (path: string): string => (ignoreCase ? path.toLowerCase() : path)
   const ancestors = (path: string): string[] => path.split('/').slice(0, -1).map((_, depth, parts) => parts.slice(0, depth + 1).join('/'))
   const exactly = new Set(converted)
-  const rawNew = write.exact?.rawNew ?? []
+  const rawNew = exact?.rawNew ?? []
   const mine = new Set(converted.map(fold))
   const aboveMine = new Set(converted.flatMap(ancestors).map(fold))
   const inTheirWay = [...changes.entries()].filter(([path, change]) => change.toMode !== '000000' && !exactly.has(path)
@@ -2294,12 +2310,12 @@ async function writeConvertedAsync(write: ConvertedWrite): Promise<{ exact?: Exa
     const none = (path: string): string => `0 ${'0'.repeat(from.length)}\t${path}`
     // Git's step works on Git's form: in an exact move a path keeps `from`'s own entry there.
     const ofFrom = (path: string): string => {
-      if (!write.exact) { const change = changes.get(path)!; return `${change.fromMode} ${change.fromBlob}\t${path}` }
-      const entry = write.exact.stay.has(path) ? write.exact.stay.get(path) : changes.get(path)?.normalFrom
+      if (!exact) { const change = changes.get(path)!; return `${change.fromMode} ${change.fromBlob}\t${path}` }
+      const entry = exact.stay.has(path) ? exact.stay.get(path) : changes.get(path)?.normalFrom
       return entry ? `${entry}\t${path}` : none(path)
     }
     // Paths written exactly where `from` has no file are left for step 4, as paths in the way are.
-    const lines = [...new Set([...inTheirWay, ...rawNew])].map(none).concat([...converted, ...(write.exact?.stay.keys() ?? [])].map(ofFrom))
+    const lines = [...new Set([...inTheirWay, ...rawNew])].map(none).concat([...converted, ...(exact?.stay.keys() ?? [])].map(ofFrom))
     await gitAsync(top, ['update-index', '-z', '--index-info'], { GIT_INDEX_FILE: target }, lines.join('\0') + '\0')
     const around = await gitAsync(top, ['write-tree'], { GIT_INDEX_FILE: target })
     await gitAsync(top, ['read-tree', '-m', '-u', from, around], env)
@@ -2340,12 +2356,17 @@ async function writeConvertedAsync(write: ConvertedWrite): Promise<{ exact?: Exa
   const toCreate = [...new Set([...converted.filter((path) => changes.get(path)!.toMode !== '000000'), ...inTheirWay, ...rawNew])].filter((path) => !blocked(path))
   // In an exact move, a path the result's exact tree has is written as those bytes, with every conversion off; the rest
   // in Git's form, converted as a checkout would (never an exact blob: converting it again would change it).
-  const exactWrite = write.exact
-  const rawCreate = exactWrite ? toCreate.filter((path) => changes.get(path)?.toRaw) : []
-  const normalCreate = exactWrite ? toCreate.filter((path) => !changes.get(path)?.toRaw) : toCreate
-  const results = [await createOnlyAsync(top, run, normalCreate, to), ...(exactWrite && rawCreate.length ? [await createOnlyAsync(top, exactRunner(top, exactWrite.emptyTree), rawCreate, exactWrite.to)] : [])]
+  const rawCreate = exact ? toCreate.filter((path) => changes.get(path)?.toRaw) : []
+  const normalCreate = exact ? toCreate.filter((path) => !changes.get(path)?.toRaw) : toCreate
+  const results = [await createOnlyAsync(top, run, normalCreate, to), ...(exact && rawCreate.length ? [await createOnlyAsync(top, exactRunner(top, await runAsync(emptyTreeSteps(top))), rawCreate, exact.to)] : [])]
   for (const [path, why] of results.flatMap((result) => [...result.notWritten])) skipped.set(path, why.reason === 'failed' ? `Git could not write it${why.detail ? `: ${why.detail}` : ''}` : CHANGED_WHILE_WRITING)
-  const leftAsIs = [...skipped].sort(([a], [b]) => a.localeCompare(b)).map(([path, reason]) => ({ path, reason }))
+  const leftAsIs = await Promise.all([...skipped].sort(([a], [b]) => a.localeCompare(b)).map(async ([path, reason]): Promise<LeftAsIs> => {
+    // Read above, so it was there: gone now, step 3 removed it, and a kept copy or `from` holds what was read.
+    if (!proven.has(path) || await lstat(join(top, path)).then(() => true, () => false)) return { path, reason }
+    const { fromRaw, fromMode } = changes.get(path)!
+    const ref = keptAt.get(path)
+    return { path, reason, removed: `in ${top}: ${restoreFileCommand(ref ?? (fromRaw ? exact!.from : from), path, { kind: restoreKindOf(fromMode), normalized: !ref && !fromRaw })}` }
+  }))
   const files = [...keptAt].map(([path, ref]) => {
     const kind = restoreKindOf(changes.get(path)?.fromMode)
     return { path, ref, ...(kind !== 'file' ? { kind } : {}) }

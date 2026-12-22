@@ -131,7 +131,7 @@ Refused beforehand: a merge, rebase, revert or cherry-pick in progress or an unr
 
 Deviation from the first design: Undo does not require the files to equal the turn's end snapshot. Requiring it would refuse whenever the person has an edit in progress, which Undo has handled since #432. The three-way merge keeps edits to other files and refuses only edits that overlap.
 
-Undo and revert ask first. The request without a digest does steps 1 to 3 and answers with the files step 4 would write (restored, changed or deleted, exact bytes included) and `diffSha`, a digest of that plan; nothing is written and no run is made. So an overlap is refused before anything is confirmed. The request that confirms passes the digest back (`reviewedDiffSha`) and works the plan out again: when it is no longer the same, it answers with the new list instead. A plan that changes no file runs at once. The Undo button shows the list (`UndoConfirm`); the CLI prints it and takes `--confirm <diffSha>`. Redo does not ask.
+Undo and revert ask first. The request without a digest does steps 1 to 3 and answers with the files step 4 would write (restored, changed or deleted, exact bytes included; a file already as the result has it is not listed) and `diffSha`, a digest of that plan, of the turn it belongs to (`base` and `theirs`) and, for a file whose exact bytes no snapshot holds, of its bytes on disk; nothing is written and no run is made. So an overlap is refused before anything is confirmed. The request that confirms passes the digest back (`reviewedDiffSha`) and works the plan out again: when it is no longer the same, it answers with the new list instead. When the latest turn by then recorded only its conversation, the request is refused (`undo_target_changed`) and nothing changes. A plan that changes no file runs at once. The Undo button shows the list (`UndoConfirm`); the CLI prints it and takes `--confirm <diffSha>`. Redo does not ask.
 
 HEAD and the real index never move. Undoing a turn whose commits are still on the branch leaves those commits there; `git status` shows the restore as ordinary changes. When any of the turn's commits is reachable from a `refs/remotes/*` ref the result carries `notice`: "These commits were already pushed to <ref>; Undo restores files only." (Redo has none; revert says "Revert".) `PromptUndoControls` shows it next to "Turn undone" until dismissed.
 
@@ -267,7 +267,7 @@ Undo, Redo and revert take the merge's result and put back, as it is now, every 
 - would be deleted when that side's record of ignored files is incomplete;
 - is not covered now (a file that grew past the size limit during the turn) and would be written over.
 
-Those paths stay on disk as they are and the result names them: "Left as it is: data.bin (not covered at the start of the turn)." No raw Git error reaches the person for them. A snapshot taken before snapshots kept this record changes nothing here.
+Those paths stay on disk as they are and the result names them: "Left as it is: data.bin (not covered at the start of the turn)." No raw Git error reaches the person for them. A file the restore had already removed when Git could not write the new one is named apart, with the command that brings it back: "Removed and not written back: value.txt (Git could not write it), …". A snapshot taken before snapshots kept this record changes nothing here.
 
 ### Threads that share a folder
 
