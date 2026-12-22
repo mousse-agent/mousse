@@ -189,7 +189,7 @@ describe('P3 real MMS remote Bridge', () => {
     expect(exposed.filter((method) => /permission/i.test(method))).toEqual([])
   })
 
-  it('never exposes Interrupt & send: a phone steers only its own runs', () => {
+  it('never exposes Send now: a phone steers only its own runs', () => {
     expect(Object.keys(BRIDGE_REMOTE_METHODS)).not.toContain('queue.interrupt')
   })
 

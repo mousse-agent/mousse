@@ -5,7 +5,7 @@
  * authority and never a person, and resumes the thread's session on the next turn. What the real OpenCode does with a
  * bot's session is checked in `tests/live/opencodeServer.test.ts`.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -164,7 +164,9 @@ describe('a bot’s turn on OpenCode', () => {
       saveLaunch: async () => {}
     })
     cleanups.push(async () => { await runtime.stop(); await fake.close() })
-    return { fake, runtime, files }
+    /** What the driver saved, as text. */
+    const stateText = () => readdirSync(stateDir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.json')).map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8')).join('\n')
+    return { fake, runtime, files, stateText }
   }
 
   /** One turn through the adapter as the gateway runs a bot's: the bot's authority on the host, and a person who must never be asked. */
@@ -223,13 +225,22 @@ describe('a bot’s turn on OpenCode', () => {
     expect(asked).toEqual([])
   })
   /**
-   * A turn whose run starts a tool and waits there, with the turn's delivery port: `steerPrompts` are the steers Mousse
+   * A turn whose run starts a tool (`runs` false: it only writes the call) and waits there, with the turn's delivery port: `steerPrompts` are the steers Mousse
    * posted (each with its inbox id), `session` the turn's session once it runs.
    */
-  async function steeredTurn(stop = new AbortController()) {
-    const { fake, runtime, files } = await setup()
+  async function steeredTurn({ stop = new AbortController(), runs = true, before }: { stop?: AbortController; runs?: boolean; before?: string } = {}) {
+    const { fake, runtime, files, stateText } = await setup()
     const { bot } = botFor(files)
     const delivery = fakeDelivery()
+    // A message queued before the turn began is offered as soon as the turn takes any.
+    if (before) {
+      const register = delivery.port.register
+      delivery.port.register = (handler) => {
+        const off = register(handler)
+        delivery.offer(before, 'mid_turn')
+        return off
+      }
+    }
     let session: { id: string } | undefined
     fake.onPrompt = (prompted, body) => {
       // A steer's prompt: OpenCode keeps it in the session's inbox until its loop reads it.
@@ -237,6 +248,7 @@ describe('a bot’s turn on OpenCode', () => {
       session = prompted
       fake.emit('session.execution.started', { sessionID: prompted.id })
       fake.emit('session.tool.input.started', { sessionID: prompted.id, assistantMessageID: 'm', id: 'call_1', name: 'read' })
+      if (runs) fake.emit('session.tool.called', { sessionID: prompted.id, assistantMessageID: 'm', id: 'call_1', input: { filePath: 'notes.md' } })
     }
     const turn = runtime.adapter.startTurn(
       { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b3', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'read the notes', messages: [], cwd: files, nativeHistory: '', signal: stop.signal } as never,
@@ -248,7 +260,7 @@ describe('a bot’s turn on OpenCode', () => {
     await vi.waitFor(() => expect(session).toBeDefined())
     await vi.waitFor(() => expect(delivery.registered()).toBe(true))
     const steerPrompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt') && call.body?.delivery === 'steer').map((call) => call.body!)
-    return { fake, delivery, turn, stop, session: () => session!, steerPrompts }
+    return { fake, delivery, turn, stop, session: () => session!, steerPrompts, stateText }
   }
 
   it('a queued message goes into the running run with `delivery: steer` under its own inbox id, and is read only when OpenCode delivers that id', async () => {
@@ -270,6 +282,165 @@ describe('a bot’s turn on OpenCode', () => {
     expect(fake.calls.filter((call) => call.path.endsWith('/interrupt'))).toEqual([])
   })
 
+  it('a steer while OpenCode only writes its calls interrupts the run at once, and is the next prompt: none of them starts first', async () => {
+    const { fake, delivery, turn, steerPrompts } = await steeredTurn({ runs: false })
+    // The run may end by itself just as the steer comes; either way the steer is the next prompt, never lost in the inbox.
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Using pnpm.')
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(steerPrompts()).toEqual([])
+    expect(fake.calls.filter((call) => call.path.endsWith('/interrupt')).map((call) => call.search)).toEqual([''])
+    expect(fake.calls.filter((call) => call.path.endsWith('/prompt')).map((call) => call.body?.text)).toEqual(['read the notes', 'use pnpm'].map((text) => expect.stringContaining(text)))
+    expect(delivery.reports).toEqual([['providerOwned', token], ['consumed', token]])
+  })
+
+  it('an interrupt OpenCode refuses is tried again at its next step only, and the steer still goes in at the run\'s end', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    fake.refuseInterrupt = true
+    const interrupts = () => fake.calls.filter((call) => call.path.endsWith('/interrupt')).length
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', token], ['providerOwned', token]]))
+    fake.emit('session.text.delta', { sessionID: session().id, assistantMessageID: 'm', ordinal: 1, delta: 'Still on it.' })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(interrupts()).toBe(1)
+    fake.emit('session.step.started', { sessionID: session().id })
+    await vi.waitFor(() => expect(interrupts()).toBe(2))
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Using pnpm.')
+    fake.reply(session().id, 'Read them.')
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(delivery.reports.at(-1)).toEqual(['consumed', token])
+  })
+
+  it('a second steer before OpenCode works on the first interrupts only once it does', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    const interrupts = () => fake.calls.filter((call) => call.path.endsWith('/interrupt')).length
+    const prompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt')).length
+    fake.onPrompt = () => {}
+    delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(prompts()).toBe(2))
+    const second = delivery.offer('and skip the docs', 'mid_turn')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    // Nothing runs for the prompt yet: an interrupt now would stop nothing.
+    expect(interrupts()).toBe(1)
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Skipping them.')
+    fake.emit('session.execution.started', { sessionID: session().id })
+    fake.emit('session.step.started', { sessionID: session().id })
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Skipping them.') })
+    expect(interrupts()).toBe(2)
+    expect(delivery.reports.at(-1)).toEqual(['consumed', second])
+  })
+
+  it('a run that ends as the interrupt is on its way: the next prompt waits for its answer, so it is not the one stopped', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    const prompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt')).length
+    let answer!: () => void
+    fake.interruptGate = new Promise<void>((resolve) => { answer = resolve })
+    fake.onInterrupt = () => {}
+    delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(fake.calls.some((call) => call.path.endsWith('/interrupt'))).toBe(true))
+    fake.reply(session().id, 'Read them.')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(prompts()).toBe(1)
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Using pnpm.')
+    answer()
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+  })
+
+  it('Send now that OpenCode answers "not interrupted" leaves the run going, and the next step cuts it', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    const interrupts = () => fake.calls.filter((call) => call.path.endsWith('/interrupt')).length
+    const prompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt')).length
+    fake.refuseInterrupt = 'not_active'
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toHaveLength(2))
+    delivery.interruptOwned([token])
+    await vi.waitFor(() => expect(interrupts()).toBe(2))
+    // Past the wait for an interrupt (2 s here) the run still counts as running.
+    await new Promise((resolve) => setTimeout(resolve, 2_200))
+    expect(prompts()).toBe(1)
+    fake.refuseInterrupt = false
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Using pnpm.')
+    fake.emit('session.step.started', { sessionID: session().id })
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(interrupts()).toBe(3)
+    expect(delivery.reports.at(-1)).toEqual(['consumed', token])
+  })
+
+  it.each([['a cut', false], ['Send now', true]] as const)('the run ends while %s waits for an answer that never comes: Stop ends the turn at once', async (_name, sendNow) => {
+    const { fake, delivery, turn, session, stop } = await steeredTurn({ runs: sendNow })
+    const prompts = () => fake.calls.filter((call) => call.path.endsWith('/prompt') && call.body?.delivery !== 'steer').length
+    let release!: () => void
+    fake.interruptGate = new Promise<void>((resolve) => { release = resolve })
+    fake.onInterrupt = () => {}
+    delivery.offer('use pnpm', sendNow ? 'interrupt' : 'mid_turn')
+    await vi.waitFor(() => expect(fake.calls.some((call) => call.path.endsWith('/interrupt'))).toBe(true))
+    fake.reply(session().id, 'Read them.')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    // The next prompt would be the one stopped.
+    expect(prompts()).toBe(1)
+    const stopped = Date.now()
+    stop.abort()
+    await turn.catch(() => undefined)
+    expect(Date.now() - stopped).toBeLessThan(1_000)
+    expect(prompts()).toBe(1)
+    expect(delivery.reports.at(-1)![0]).toBe('held')
+    release()
+  })
+
+  it('a run that ends interrupted after OpenCode failed the interrupt request is still cut for the steer', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    fake.refuseInterrupt = true
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toHaveLength(2))
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Using pnpm.')
+    fake.emit('session.execution.interrupted', { sessionID: session().id })
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(delivery.reports.at(-1)).toEqual(['consumed', token])
+  })
+
+  it('an interrupt that never got an answer may still come: the run ends the turn, and the steer is queued again, not sent into it', async () => {
+    const { fake, delivery, turn, session, stateText } = await steeredTurn({ runs: false })
+    let release!: () => void
+    fake.interruptGate = new Promise<void>((resolve) => { release = resolve })
+    fake.onInterrupt = () => {}
+    expect(stateText()).toContain(session().id)
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(fake.calls.some((call) => call.path.endsWith('/interrupt'))).toBe(true))
+    fake.reply(session().id, 'Read them.')
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Read them.') })
+    expect(fake.calls.filter((call) => call.path.endsWith('/prompt'))).toHaveLength(1)
+    expect(delivery.reports.at(-1)).toEqual(['rejected', token])
+    // Nor into the session the next turn would resume.
+    expect(stateText()).not.toContain(session().id)
+    release()
+  })
+
+  it('a next prompt OpenCode refuses gives its messages back, to be queued again', async () => {
+    const { fake, delivery, turn } = await steeredTurn({ runs: false })
+    fake.promptAnswer = () => ({ status: 400, value: { message: 'no' } })
+    // The hold offers a message handed back again at once, while the turn still ends.
+    const rejected = delivery.port.rejected
+    let again: string | undefined
+    delivery.port.rejected = (...args) => {
+      rejected(...args)
+      again ??= (again = '', delivery.offer('use pnpm', 'mid_turn', { person: false }))
+    }
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await expect(turn).rejects.toThrow()
+    expect(delivery.reports).toContainEqual(['rejected', token])
+    expect(delivery.reports.at(-1)).toEqual(['rejected', again])
+    expect(fake.calls.filter((call) => call.path.endsWith('/prompt') && call.body?.delivery === 'steer')).toEqual([])
+  })
+
+  it('a steer queued before the session is open goes in with the first prompt', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ before: 'use pnpm' })
+    fake.emit('session.tool.success', { sessionID: session().id, assistantMessageID: 'm', id: 'call_1', content: [{ type: 'text', text: 'hello' }], executed: true })
+    fake.reply(session().id, 'Using pnpm.')
+    await turn
+    expect(fake.calls.filter((call) => call.path.endsWith('/prompt')).map((call) => call.body?.text)).toEqual([expect.stringMatching(/read the notes\n\nAdditional guidance:\nuse pnpm$/)])
+    expect(delivery.reports.map(([event]) => event)).toEqual(['providerOwned', 'consumed'])
+  })
+
   it("a refused steer is never read through another item's inbox events (the turn's own prompt's, arriving late)", async () => {
     const { fake, delivery, session } = await steeredTurn()
     // The steer's prompt is refused; before the refusal arrives, OpenCode reports its own earlier item enqueued and read.
@@ -285,7 +456,7 @@ describe('a bot’s turn on OpenCode', () => {
     fake.reply(session().id, 'done')
   })
 
-  it('Interrupt & send for a steer OpenCode holds interrupts with `resume=true`, and the turn follows the resumed run until the steer is read', async () => {
+  it('Send now for a steer OpenCode holds interrupts with `resume=true`, and the turn follows the resumed run until the steer is read', async () => {
     const { fake, delivery, turn, session, steerPrompts } = await steeredTurn()
     const owned = delivery.offer('use pnpm', 'mid_turn')
     await vi.waitFor(() => expect(delivery.reports).toEqual([['providerOwned', owned]]))

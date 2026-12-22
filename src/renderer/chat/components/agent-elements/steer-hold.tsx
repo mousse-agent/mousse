@@ -33,7 +33,7 @@ export function steerWaitWords(reason: SteerWaitReason): { label: string; title:
 }
 
 /**
- * "Waiting for Bash · Interrupt & send" in the Steer block's label row. Interrupt & send is offered only while the
+ * "Waiting for Bash · Send now" in the Steer block's label row. Send now is offered only while the
  * wait can be interrupted; it names the wait it was shown for (`waitRev`), so a click that comes after the wait
  * changed (the tool ended and another began, a question appeared) is refused and the new wait shows instead.
  */
@@ -68,13 +68,13 @@ export function SteerWaitLine({ wait, threadId }: { wait: SteerWaitState; thread
             type="button"
             className="steer-hold-send"
             title={live !== null ? undefined : "Stop what the turn is doing and send this now"}
-            aria-label={live !== null ? "Interrupting…" : "Interrupt & send"}
+            aria-label={live !== null ? "Sending…" : "Send now"}
             aria-busy={live !== null ? true : undefined}
             // Not `disabled`: the button keeps keyboard focus while it sends.
             aria-disabled={live !== null ? true : undefined}
             onClick={() => void interrupt()}
           >
-            {live !== null ? "Interrupting…" : "Interrupt & send"}
+            {live !== null ? "Sending…" : "Send now"}
           </button>
         </>
       ) : null}
