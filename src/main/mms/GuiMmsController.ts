@@ -1,7 +1,7 @@
 import { BOT_TELLING_CAPABILITY } from '../../shared/bots/personal/telling'
 import { KEEP_AWAKE_CAPABILITY } from '../../shared/keepAwake'
 import { ERROR_INFO_CAPABILITY } from '../../shared/errors'
-import { connectGuiClient, readThreadEditorFile, writeThreadEditorFile } from './guiDaemonCompatibility'
+import { connectGuiClient } from './guiDaemonCompatibility'
 /**
  * Production Electron-side MMS client lifecycle.
  * Discovers/spawns the standalone daemon, connects via LocalMmsClient, reconnects
@@ -768,14 +768,6 @@ export class GuiMmsController extends EventEmitter {
    */
   setExtensionPanelSink(sink: ((senderId: number, event: { type: string; data: unknown }) => void) | null): void {
     this.extensionPanelSink = sink
-  }
-
-  async readThreadEditorFile(params: Record<string, unknown>, expectedRoot?: string): Promise<{ content: string; canonicalPath?: string; workspaceRoot?: string }> {
-    return readThreadEditorFile(await this.clientForCurrentSender(), params, expectedRoot)
-  }
-
-  async writeThreadEditorFile(params: Record<string, unknown>, expectedRoot?: string): Promise<void> {
-    return writeThreadEditorFile(await this.clientForCurrentSender(), params, expectedRoot)
   }
 
   /** `timeoutMs` overrides the client's per-method default for this call. */

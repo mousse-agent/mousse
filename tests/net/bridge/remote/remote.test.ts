@@ -239,7 +239,7 @@ describe('P3 real MMS remote Bridge', () => {
       'provider.login',
       'settings.set',
       'pty.create',
-      'files.write',
+      'files.save',
       'service.stop',
       'orchestrator.retry'
     ])

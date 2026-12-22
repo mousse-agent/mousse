@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { isExecutionLeaseHeld } from '../src/mms/queue/ThreadExecutionLease'
-import type { Thread } from '../src/shared/types'
+import type { FileText, Thread } from '../src/shared/types'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { createQualificationRepository, primaryCheckoutSnapshot } from './fixtures/resource-lifecycle-qualification'
@@ -17,8 +17,9 @@ it('a terminal opens in the thread\'s own worktree, and files, commits and turns
     const { thread } = await f.rpc.request<{ thread: Thread }>('threads.create', { name: 'first terminal', projectId: project.id })
     const directory = f.services.threads.getThreadDir(thread.id), manager = new ThreadWorkspaceManager(directory)
     expect(manager.load()).toBeUndefined()
-    // Work starts on the thread first, which makes its worktree: a terminal opened on an empty chat stays in the project folder.
-    await f.rpc.request('files.write', { threadId: thread.id, path: 'workspace-seed.txt', content: 'seed\n' })
+    // The thread gets its worktree first: a terminal opened on an empty chat stays in the project folder.
+    const { worktreePath } = await manager.provision(thread.id, 'main', repo)
+    writeFileSync(join(worktreePath, 'workspace-seed.txt'), 'seed\n')
     const script = join(f.root, 'terminal-writer.cjs')
     writeFileSync(script, 'require("node:fs").writeFileSync("terminal-owned.txt", "terminal result\\n");setInterval(()=>{},1000)')
     const quote = (value: string) => process.platform === 'win32' ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/'/g, `'"'"'`)}'`
@@ -31,7 +32,8 @@ it('a terminal opens in the thread\'s own worktree, and files, commits and turns
     await vi.waitFor(() => expect(existsSync(join(workspace, 'terminal-owned.txt'))).toBe(true), { timeout: 10_000 })
     // The thread is free for the next turn while the terminal is open.
     expect(isExecutionLeaseHeld(directory)).toBe(false)
-    await f.rpc.request('files.write', { threadId: thread.id, path: 'editor-after-terminal.txt', content: 'saved beside the terminal\n' })
+    const { folder, revision } = await f.rpc.request<FileText>('files.read', { threadId: thread.id, path: 'workspace-seed.txt' })
+    await f.rpc.request('files.save', { threadId: thread.id, path: 'workspace-seed.txt', content: 'saved beside the terminal\n', folder, revision })
     await f.rpc.request('git.commit', { threadId: thread.id, message: 'committed beside the terminal' })
     expect(readFileSync(join(workspace, 'terminal-owned.txt'), 'utf8')).toBe('terminal result\n')
     expect(execFileSync('git', ['status', '--porcelain'], { cwd: workspace, encoding: 'utf8' })).toBe('')

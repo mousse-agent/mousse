@@ -7,7 +7,7 @@ import { sensitiveFolderContaining, type FolderRuleEnvironment } from './sensiti
 
 /**
  * A folder the Files panel of this computer's window browses instead of the thread's folder (`root` of
- * `files.list`, `files.read`, `files.readAsset` and `files.writeDirect`).
+ * `files.list`, `files.read`, `files.readAsset` and `files.save`).
  *
  * The protocol handler accepts one from a Mousse window on this computer only. Here are the rules for the
  * path itself, and for a save into it:
