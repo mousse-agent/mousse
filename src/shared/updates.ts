@@ -3,6 +3,9 @@
 /** Stable follows `vX.Y.Z` releases; nightly follows `-nightly.` prereleases. */
 export type UpdateChannel = 'stable' | 'nightly'
 
+/** What an Intel Mac is told when it asks for a release's own file: releases stopped carrying one after 0.3.0. */
+export const NO_INTEL_MAC_BUILD = 'Mousse has no ready-made Intel Mac version any more. Build it from source: https://github.com/mousse-agent/mousse#for-developers'
+
 export type UpdatePhase =
   /** Updates cannot run in this build; `disabledReason` says why. */
   | 'disabled'

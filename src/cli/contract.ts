@@ -34,7 +34,7 @@ export interface MmsStartupModule {
     homeDir: string
     environment?: Record<string, string>
     execArguments?: readonly string[]
-  }): Promise<void>
+  }): Promise<{ reloadStarted?: true }>
   uninstallStartup(): Promise<void>
   startupStatus(): Promise<{ installed: boolean; detail: string }>
 }
