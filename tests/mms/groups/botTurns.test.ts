@@ -93,6 +93,25 @@ describe('engineGroupTurns', () => {
     expect(isGroupTurnKey(botMessageKey(qualifyId('node-1', 'bot'), 'm1'))).toBe(false)
   })
 
+  it.each(['when it starts', 'at an event', 'at the time limit'])('fails, and leaves nothing behind, when the turn cannot be looked up %s', async (when) => {
+    vi.useFakeTimers()
+    try {
+      const fake = fakeEngine()
+      let down = when === 'when it starts'
+      const read = <A extends unknown[], T>(f: (...a: A) => T) => (...a: A) => { if (down) throw new Error('disk'); return f(...a) }
+      const store = { ...fake.store, activation: read(fake.store.activation), activationByKey: read(fake.store.activationByKey) }
+      const reply = expect(engineGroupTurns({ engine: fake.engine as never, store: store as never, timeoutMs: 1000 }).mention(input)).rejects.toMatchObject({ code: 'storage_unavailable' })
+      await vi.advanceTimersByTimeAsync(10)
+      down = true
+      if (when === 'at an event') fake.say('act-1', 'Hello')
+      await vi.advanceTimersByTimeAsync(1001)
+      await reply
+      expect(fake.events.listenerCount('groupMessage') + fake.events.listenerCount('changed')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('takes nothing from a turn that goes on past the time limit, whatever it said', async () => {
     vi.useFakeTimers()
     try {

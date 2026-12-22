@@ -127,8 +127,18 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           settle()
         }
         // The answer may be posted before the turn ends or after it, and an end after it may come with no further event.
+        /** Whether the turn has ended. Nothing when that can't be read: it is read again later. */
+        const ended = (): boolean | undefined => {
+          try {
+            return original !== undefined && !!store.activation(original.id)?.endedAt
+          } catch (error) {
+            stop()
+            reject(new TurnUnread(error))
+            return undefined
+          }
+        }
         const settle = () => {
-          if (!original || !store.activation(original.id)?.endedAt) return
+          if (!ended()) return
           if (answers.length) finish()
           else late ??= setTimeout(finish, deps.replyWaitMs ?? REPLY_WAIT_MS)
         }
@@ -137,7 +147,9 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           settle()
         }
         const timer = setTimeout(() => {
-          if (original && store.activation(original.id)?.endedAt) return finish()
+          const over = ended()
+          if (over) return finish()
+          if (over === undefined) return
           stop()
           reject(new TurnRunning())
         }, deps.timeoutMs ?? ANSWER_WAIT_MS)
@@ -157,7 +169,11 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
             origin: 'webhook'
           })
           .then(() => {
-            original = store.activationByKey(key)
+            try {
+              original = store.activationByKey(key)
+            } catch (error) {
+              throw new TurnUnread(error)
+            }
             if (original) settle()
             else finish()
           })

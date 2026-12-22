@@ -125,6 +125,8 @@ export interface AnsweredGroupQuestion {
   memberId: string
   messageId: string
   sequence: string
+  /** Its turn went on past the time it is waited for: looked at again, not waited for again (also in `asking`). */
+  slow?: true
   /** The answer, and what it answers. Missing and `sealed` as in `PendingGroupReply`. */
   text?: { question: string; asked: string; answer: string }
   sealed?: string
@@ -135,7 +137,7 @@ export interface GroupBotBridgeState {
   questions?: OpenGroupQuestion[]
   answered?: AnsweredGroupQuestion[]
   /** Mentions taken from the feed whose turn has not ended: a stop in between loses none. */
-  asking?: (Omit<Mentioned, 'cursor' | 'text'> & { mousseBotId: string })[]
+  asking?: (Omit<Mentioned, 'cursor' | 'text'> & { mousseBotId: string; slow?: true })[]
   /** How many questions each channel had, and which (`wordsKey`, bounded), so none there reads like an earlier one. */
   asked?: Record<string, { count: number; keys: string[] }>
   /** The last mention cursor handled. */
@@ -501,8 +503,6 @@ type Mentioned = Omit<BotMention, 'cursor' | 'truncated'> & { cursor?: string }
 export class GroupBotBridge {
   /** The poll running for each binding: polls of one binding never overlap. */
   private readonly running = new Map<string, Promise<unknown>>()
-  /** Messages whose turn went on past the time it is waited for: looked at again, not waited for again. */
-  private readonly slow = new Set<string>()
 
   constructor(
     private readonly groups: GroupBotClient,
@@ -625,10 +625,14 @@ export class GroupBotBridge {
     return groupSettlementText({ question: found.asks.question, by: { name, answer: read?.answer ?? '(removed)' } })
   }
 
-  /** Whether that bot may ask one more question now: not while so many are open, or closed and not told yet. */
+  /**
+   * Whether that bot may ask one more question now: not while so many are open, or closed and not told yet. Each turn not
+   * read yet may hold one too. The turn that asks is among those.
+   */
   mayAsk(binding: GroupBotBinding): boolean {
-    const { questions = [], pending } = this.store.load(binding)
-    return questions.length + pending.filter((p) => p.opId.startsWith(settledOp(''))).length < MAX_QUESTIONS
+    const { questions = [], pending, asking = [], answered = [] } = this.store.load(binding)
+    const told = pending.filter((p) => p.opId.startsWith(settledOp('')))
+    return questions.length + told.length + Math.max(1, asking.length + answered.length) <= MAX_QUESTIONS
   }
 
   /** Whether a refused reply is worth sending again: false once the bot left the channel, or only admins post there. */
@@ -888,6 +892,9 @@ export class GroupBotBridge {
         text: mention.text,
         ...(recent.length ? { recent } : {}),
         ...(answered ? { answering: { question: answered.text!.question, asker: asker.memberId, asked: answered.text!.asked } } : {})
+      }).catch((error: unknown) => {
+        if (!(error instanceof TurnUnread)) refused = error
+        throw error
       })
       const needs = own ?? []
       const now = this.current ? this.current(binding) : binding
@@ -931,23 +938,31 @@ export class GroupBotBridge {
     /** The first turn that could not be started or read: it is kept, and the rest is read before that is told. */
     let unstarted: { error: unknown } | undefined
     /** Whether the bot's record has a turn of that message. Throws while that can't be read, and for one waited for in vain. */
-    const recorded = ({ messageId, memberId }: { messageId: string; memberId: string }): boolean => {
+    const recorded = ({ messageId, memberId, slow }: { messageId: string; memberId: string; slow?: true }): boolean => {
       try {
-        const had = this.turns.said?.({ groupBotId: binding.botId, groupId: binding.groupId, messageId, memberId }) !== undefined
-        this.slow.delete(messageId)
-        return had
+        return this.turns.said?.({ groupBotId: binding.botId, groupId: binding.groupId, messageId, memberId }) !== undefined
       } catch (error) {
-        if (error instanceof TurnRunning && !this.slow.has(messageId)) return true
+        if (error instanceof TurnRunning && !slow) return true
         throw error
       }
     }
-    /** Asks the bot about a mention. One it can't take now is not tried again; one whose answer can't be read is. */
+    /** Kept for later: its turn goes on, or something around it failed. */
+    const later = (messageId: string, error: unknown) => {
+      unstarted ??= { error }
+      if (!(error instanceof TurnRunning)) return
+      const slow = <T extends { messageId: string }>(all?: T[]) => all?.map((one) => (one.messageId === messageId ? { ...one, slow: true as const } : one))
+      state = { ...state, asking: slow(state.asking), answered: slow(state.answered) }
+      save()
+    }
+    /** What the bot itself refused last. */
+    let refused: unknown
+    /** Asks the bot about a mention. Only one the bot itself refuses is given up; any other failure keeps it. */
     const take = async (mention: Omit<Mentioned, 'cursor'>, recent: { memberId: string; text: string }[]) => {
       try {
         await ask(mention, { memberId: mention.memberId, asked: mention.text.slice(0, ASKED_CHARS), about: [mention.sequence] }, recent)
       } catch (error) {
-        if (error instanceof TurnRunning) this.slow.add(mention.messageId)
-        if (error instanceof TurnUnread) return void (unstarted ??= { error })
+        if (error instanceof Denied) throw error
+        if (error !== refused) return later(mention.messageId, error)
         state = { ...state, asking: state.asking?.filter((a) => a.messageId !== mention.messageId) }
         save()
         throw error
@@ -957,13 +972,15 @@ export class GroupBotBridge {
     const resume = async (answered: AnsweredGroupQuestion) => {
       const { question, memberId, messageId, sequence } = answered
       try {
-        recorded(answered)
+        const had = recorded(answered)
         let { text } = answered
         if (!text && entitled(memberId)) {
           // Its words can't be read here: the channel has them.
           const said = await this.messageAt(binding.groupId, question.channelId, sequence)
           const read = said?.messageId === messageId ? readGroupAnswer(said.text) : undefined
           text = read && { ...read, asked: await this.led(binding.groupId, question) }
+          // Removed since: only what the bot said by then is still posted.
+          if (had) text ??= { question: '(removed)', asked: '(removed)', answer: '(removed)' }
         }
         const recent = entitled(memberId) ? await before(question.channelId, sequence) : undefined
         // The history alone doesn't tell: one that can't be read may be the channel's own refusal.
@@ -976,8 +993,7 @@ export class GroupBotBridge {
         await ask({ channelId: question.channelId, messageId, memberId, sequence, text: text.answer }, { memberId: question.asker, asked: asked.slice(-ASKED_CHARS), about: [...(question.about ?? [question.since]), sequence] }, recent, { ...answered, text })
       } catch (error) {
         if (error instanceof Denied) throw error
-        if (error instanceof TurnRunning) this.slow.add(messageId)
-        unstarted ??= { error }
+        later(messageId, error)
       }
     }
     /** Who wrote an answer, if they may answer that question now. A failure leaves it for the next read. */
