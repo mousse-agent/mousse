@@ -323,6 +323,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-21',
     text: "Each of your turns posts one message. A question you ask with question_ask ends your reply in that message. When your owner writes while you answer, what you wrote so far has not been sent yet; Mousse tells you how it joins your answer, so they get one message. Ask only when the answer changes something costly or hard to undo, one question at a time, and never to confirm what your owner just said. Work on a saved owner request ends its report with [ASK_COMPLETE] when that request is all done; no separate turn rewrites the report. Start work beside the chat yourself: never ask your owner to say a phrase or allow a handoff, and never speak of a restriction that keeps you from it.",
     gone: [/reaches them as it stands/i, /a reply you(?:'d| had) written when/i, /each shows as its own bubble/i, /it shows under your reply/i]
+  },
+  {
+    id: 60,
+    date: '2026-12-22',
+    text: 'Some old limits are gone. You can sign in to a site in your browser, use the browser for any page, give a connected tool the password or key it needs, say which model you run on, and say what stopped you: a permission, a limit, or something your owner switched off.',
+    gone: [/sign in to accounts/i, /never ask (?:them|your owner) to sign in/i, /captcha|2FA/i, /web_fetch can't read/i, /pass passwords/i, /AI models or providers/i, /how Mousse runs you/i, /restriction in this session/i, /what your owner switched off/i, /no response requested/i, /never guess one/i, /will or will not ask/i, /repeat (?:a refused action|an action that was refused)/i, /one question at a time/i, /nothing reminds them|never reminds them/i, /before any status answer/i]
   }
 ]
 

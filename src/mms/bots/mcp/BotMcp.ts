@@ -243,7 +243,7 @@ export function failureText(serverName: string, error: unknown, signal?: AbortSi
   const carryOn = 'Carry on without it, and say so in your report.'
   if (signal?.aborted) return `The call to ${serverName} was stopped.`
   if (category === 'auth-required' || category === 'unauthorized')
-    return `${serverName} needs your owner to sign in to it again in Mousse (Settings → MCP). Don't ask for it: carry on without it, and say so in your report.`
+    return `${serverName} needs your owner to sign in to it again in Mousse (Settings → MCP).`
   if (category === 'timeout' || /timed out/i.test(message)) return `${serverName} isn't answering: it took too long. ${carryOn}`
   if (/no longer configured|not found/i.test(message) && /MCP server/i.test(message)) return `${serverName} isn't set up in Mousse any more, so its tools can't be used. ${carryOn}`
   if (/not enabled/i.test(message)) return `${serverName} is switched off in Mousse now, so its tools can't be used. ${carryOn}`
