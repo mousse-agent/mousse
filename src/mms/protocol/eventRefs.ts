@@ -66,7 +66,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'run.steer-accepted': KEYS,
   'run.interrupted-on-boot': KEYS,
   'agent.spawned': KEYS,
-  'terminal.activated': KEYS,
   // Here a terminal's records name its thread too (another computer is sent only its output, `ROUTED_EVENT_REFS`).
   'pty.data': KEYS,
   'pty.exit': KEYS,
@@ -105,7 +104,6 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'chats.changed': 'none',
   'secrets.changed': 'none',
   'mcp.changed': 'none',
-  'ui.focus-intent': 'none',
   'server.shutdown': 'none',
   'updates.remote.changed': 'none',
   'power.activeRuns': 'none',

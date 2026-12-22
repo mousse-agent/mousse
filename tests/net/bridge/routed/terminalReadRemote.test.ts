@@ -77,7 +77,7 @@ async function caller(options: { localOnly?: boolean } = {}) {
 /** A thread a person on the owner started, with a terminal in its panel that printed `lines`. */
 function personThreadWithTerminal(lines: string[]) {
   const thread = t.owner.threads.createThread(`Person ${++seq}`, undefined, undefined, { started: true } as never)
-  const ptyId = t.owner.ptyManager.create(`${PROJECT_SHELL_AGENT_ID}:tab-${seq}`, process.cwd(), undefined, { threadId: thread.id })
+  const ptyId = t.owner.ptyManager.create(`${PROJECT_SHELL_AGENT_ID}:tab-${seq}`, process.cwd(), { threadId: thread.id })
   shells.at(-1)!.pty.say(lines.map((line) => `${line}\r\n`).join(''))
   return { thread, ptyId, id: t.qualified(thread.id) }
 }

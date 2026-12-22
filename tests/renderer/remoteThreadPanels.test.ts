@@ -15,32 +15,17 @@ import { openFileInPanel } from '../../src/renderer/utils/chatLinks'
 const editor = vi.hoisted(() => ({ props: null as null | { value?: string; onChange?: (value: string) => void; options?: { readOnly?: boolean } } }))
 vi.mock('@monaco-editor/react', () => ({ default: (props: typeof editor.props) => { editor.props = props; return null } }))
 vi.mock('../../src/renderer/components/editors/MarkdownDocumentEditor', () => ({ MarkdownDocumentEditor: () => null }))
-/** What each terminal shown was given to print, and how it reports typing, by its wrapper's terminal id. */
-const xterm = vi.hoisted(() => ({ written: new Map<string, string[]>(), typing: new Map<string, (data: string) => void>() }))
-vi.mock('@xterm/xterm', () => ({
-  Terminal: class {
-    private id = ''
-    private typing: ((data: string) => void) | undefined
-    loadAddon() {}
-    // The view listens for typing before it opens in the wrapper that names its terminal.
-    open(parent: HTMLElement) {
-      this.id = parent.dataset.ptyId ?? ''
-      if (this.typing) xterm.typing.set(this.id, this.typing)
-      parent.appendChild(document.createElement('div')).className = 'xterm'
-    }
-    onData(handler: (data: string) => void) {
-      this.typing = handler
-      if (this.id) xterm.typing.set(this.id, handler)
-      return { dispose() {} }
-    }
-    focus() {}
-    write(data: string) { xterm.written.set(this.id, [...(xterm.written.get(this.id) ?? []), data]) }
-    dispose() {}
-  }
-}))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} proposeDimensions() { return { cols: 80, rows: 24 } } } }))
+// xterm draws on a canvas jsdom lacks.
+vi.mock('@xterm/xterm', () => import('./xtermStub'))
+vi.mock('@xterm/addon-fit', () => import('./xtermStub'))
+vi.mock('@xterm/addon-unicode11', () => import('./xtermStub'))
+vi.mock('@xterm/addon-web-links', () => import('./xtermStub'))
+vi.mock('@xterm/addon-webgl', () => import('./xtermStub'))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
+const { xterms } = await import('./xtermStub')
+/** The terminal on screen for shell `ptyId`. */
+const shownBy = (ptyId: string) => xterms.find((shown) => shown.wrapper?.dataset.ptyId === ptyId)
 const { FilesPanel } = await import('../../src/renderer/components/FilesPanel')
 const { ProjectTerminalPanel } = await import('../../src/renderer/components/ProjectTerminalPanel')
 const { MainViewTabs } = await import('../../src/renderer/components/MainViewTabs')
@@ -66,7 +51,7 @@ function bridge(getStatus: () => Promise<unknown>, extra: Record<string, unknown
     },
     workspace: { getStatus },
     fs: { listDir, listDrives: async () => ({ home: '/home/me', drives: [] }) },
-    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, kill: async () => undefined, detach: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined },
+    pty: { list: async () => [], isAlive: async () => true, create, resize: async () => undefined, outputSince: async () => ({ sequence: 0, gap: false, chunks: [] }), kill: async () => undefined, detach: async () => undefined, onData: () => () => undefined, onExit: () => () => undefined },
     ...extra
   }
   return { listDir, create }
@@ -98,8 +83,7 @@ afterEach(() => {
   useComputersStore.setState(initialComputers, true)
   act(() => dismissToast())
   editor.props = null
-  xterm.written.clear()
-  xterm.typing.clear()
+  xterms.length = 0
   vi.useRealTimers()
 })
 
@@ -287,7 +271,8 @@ describe('Terminals already running on the thread’s computer', () => {
 
   /** The thread's computer lists `listed` (one answer per call, the last repeated); `emit` prints like a terminal there. */
   function ownerBridge(listed: Array<Array<{ ptyId: string; agentId: string }>>, isAlive = async () => true) {
-    let output: ((payload: { ptyId: string; data: string }) => void) | undefined
+    let output: ((payload: { ptyId: string; data: string; sequence: number }) => void) | undefined
+    let sequence = 0
     const answers = [...listed]
     const list = vi.fn(async (_threadId?: string) => (answers.length > 1 ? answers.shift()! : answers[0]!))
     const kill = vi.fn(async () => undefined)
@@ -296,7 +281,7 @@ describe('Terminals already running on the thread’s computer', () => {
     const mousse = (window as unknown as { mousse: { pty: Record<string, unknown> } }).mousse
     Object.assign(mousse.pty, { list, kill, detach, isAlive: vi.fn(isAlive), onData: (cb: typeof output) => { output = cb; return () => undefined } })
     useComputersStore.setState({ loaded: true, routed: true, byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: true } } })
-    return { list, kill, detach, create, emit: (ptyId: string, data: string) => act(() => output?.({ ptyId, data })) }
+    return { list, kill, detach, create, emit: (ptyId: string, data: string) => act(() => output?.({ ptyId, data, sequence: ++sequence })) }
   }
 
   function showTerminals() {
@@ -357,7 +342,7 @@ describe('Terminals already running on the thread’s computer', () => {
     // The same tab, its terminal and its output: nothing marked exited, no second tab, no new shell.
     expect(useAppStore.getState().projectTerminalTabs).toEqual([expect.objectContaining({ id: tab!.id, ptyId: 'pty-outage', exited: false })])
     expect(wrappers('pty-outage')).toBe(1)
-    expect(xterm.written.get('pty-outage')).toEqual(['still here'])
+    expect(shownBy('pty-outage')?.written).toEqual(['still here'])
     expect(host.textContent).not.toContain('Shell exited')
     expect(create).not.toHaveBeenCalled()
   })
@@ -381,7 +366,7 @@ describe('Terminals already running on the thread’s computer', () => {
     expect(useAppStore.getState().projectTerminalTabs).toEqual([expect.objectContaining({ id: 'mine', ptyId: 'pty-mine', exited: false })])
     expect(useAppStore.getState().projectTerminalTabs[0]).not.toHaveProperty('attached')
     expect(wrappers('pty-mine')).toBe(1)
-    expect(xterm.written.get('pty-mine')).toEqual(['still here'])
+    expect(shownBy('pty-mine')?.written).toEqual(['still here'])
     expect(create).not.toHaveBeenCalled()
     expect(kill).not.toHaveBeenCalled()
   })

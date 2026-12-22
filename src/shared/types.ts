@@ -1534,15 +1534,26 @@ export interface PtyCreateRequest {
    * The thread the terminal belongs to; null for a terminal of no thread. Absent: the thread the window shows.
    */
   threadId?: string | null
-  command?: string
-  env?: Record<string, string>
-  shellArgs?: string[]
   /** The quick action that opened the terminal: agents are told it runs, by this name. */
   label?: string
+  /** The size of the view that shows it, so a program's first screen fits. */
+  cols: number
+  rows: number
 }
 
 export interface PtyCreateResult {
   ptyId: string
+}
+
+/**
+ * What a terminal printed after a chunk, in order (`pty.outputSince`). With `gap`, some of it is no longer held and
+ * `scrollback`, the most recent output, takes its place. `sequence` is the newest chunk either one includes.
+ */
+export interface PtyOutput {
+  sequence: number
+  gap: boolean
+  chunks: Array<{ sequence: number; data: string }>
+  scrollback?: string
 }
 
 /**
