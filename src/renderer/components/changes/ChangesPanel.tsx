@@ -5,7 +5,7 @@ import type { ReviewFileEntry, ReviewScope } from '../../../shared/review'
 import { AGENT_WORKING_MESSAGE } from '../../../shared/types'
 import { useAppStore } from '../../stores/appStore'
 import { useChangesStore } from '../../stores/changesStore'
-import { initGitRepository, refreshGitStatus } from '../../stores/gitStatusStore'
+import { initGitRepository, refreshGitStatus, useGitStatusStore } from '../../stores/gitStatusStore'
 import { useActiveThreadPullRequest } from '../../hooks/useActiveThreadPullRequest'
 import { gitScopeFor } from '../../lib/activeProject'
 import { offlineLabel, refreshComputers, threadComputerState, UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
@@ -609,7 +609,8 @@ export function ChangesPanel() {
       const outcome = await changesApi.revert(gitScope, latest(file), choice)
       versions.current.set(outcome.path, outcome.version)
       if (folderId) useChangesStore.getState().pushRevert(folderId, outcome.revertId)
-      showToast({ message: 'Reverted', action: { label: 'Undo', run: () => void undoRevert(outcome.revertId) }, key: `${REVERT_TOAST}:${outcome.revertId}` })
+      const useOffReason = () => useGitStatusStore((state) => (folderId && state.entries[folderId]?.status?.agentWorking ? AGENT_WORKING_MESSAGE : null))
+      showToast({ message: 'Reverted', action: { label: 'Undo', run: () => void undoRevert(outcome.revertId), useOffReason }, key: `${REVERT_TOAST}:${outcome.revertId}` })
       if (outcome.left) setMessage({ text: outcome.left, tone: 'notice' })
       refreshAll()
     } catch (revertError) {
@@ -759,7 +760,8 @@ export function ChangesPanel() {
       case 'undo-revert': {
         const last = reverts[reverts.length - 1]
         if (!last) return
-        void undoRevert(last)
+        if (folderBusy) setMessage({ text: AGENT_WORKING_MESSAGE, tone: 'notice' })
+        else void undoRevert(last)
         break
       }
       case 'leave-selection':

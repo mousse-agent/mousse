@@ -7,7 +7,6 @@ import type {
   GitHubCreateRepositoryInput,
   GitHubCreateRepositoryResult
 } from '../../shared/github'
-import { assertNoAgentWorks } from './agentFolders'
 import { gitHubRunner, isMissingExecutable, processMessage, type ExecutableRunner } from './ghRunner'
 
 function validateRepository(value: string): string {
@@ -72,7 +71,6 @@ export class GitHubService {
     }
     return this.runExclusive(async () => {
       await this.requireReady()
-      await assertNoAgentWorks(projectPath)
       await this.runExecutable('git', ['init'], { cwd: projectPath, userRequested }).catch((error) => {
         throw new Error(`Could not initialize the local Git repository: ${processMessage(error)}`)
       })

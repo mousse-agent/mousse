@@ -21,7 +21,7 @@ import type {
 import { WORKSPACE_CHANGED_MESSAGE } from '../../shared/types'
 import type { PullRequestScope } from '../../shared/pullRequests'
 import { errorText } from '../lib/errorText'
-import { anyAgentWorkChanged, anyTurnEnded } from '../lib/turnEnded'
+import { anyTurnEnded } from '../lib/turnEnded'
 import { useAppStore } from './appStore'
 import { gitOperationOwner, trackGitOperation } from './gitOperationStore'
 import { forgetUpstreamCheck } from './upstreamCheckStore'
@@ -454,24 +454,25 @@ export async function initGitRepository(key: string, scope: GitScope): Promise<v
 const retained = new Map<string, { count: number; scope: GitScope }>()
 let detach: (() => void) | null = null
 
-function refreshRetained(force: boolean) {
+function refreshRetained() {
   for (const [key, { scope }] of retained) {
-    void refreshGitStatus(key, { force, quiet: true, scope })
+    void refreshGitStatus(key, { force: true, quiet: true, scope })
   }
 }
 
 // One window listener and one store subscription serve every reader, however many
-// there are: the window regaining focus, and an agent starting or ending its work (its folder's Git buttons turn off
-// or on, and it has been editing files).
+// there are: the window regaining focus, a turn that ended (it has been editing files), and the service's word that
+// what Git shows changed (an agent entered or left a folder, which turns its Git buttons off or on).
 function attach() {
   if (typeof window === 'undefined' || detach) return
-  const onFocus = () => refreshRetained(false)
-  window.addEventListener('focus', onFocus)
+  window.addEventListener('focus', refreshRetained)
+  const stopSelection = window.mousse?.git?.onSelectionChanged?.(refreshRetained)
   const unsubscribe = useAppStore.subscribe((state, previous) => {
-    if (anyTurnEnded(previous.turnStates, state.turnStates) || anyAgentWorkChanged(previous.turnStates, state.turnStates)) refreshRetained(true)
+    if (anyTurnEnded(previous.turnStates, state.turnStates)) refreshRetained()
   })
   detach = () => {
-    window.removeEventListener('focus', onFocus)
+    window.removeEventListener('focus', refreshRetained)
+    stopSelection?.()
     unsubscribe()
   }
 }

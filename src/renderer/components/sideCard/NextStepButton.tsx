@@ -167,20 +167,9 @@ export function NextStepButton({ step, busy, blockedReason, agentWorking, onChoo
           <div ref={menuRef} id={menuId} className="side-card-device-menu" role="menu" aria-label={step.label} style={menuStyle} onKeyDown={menuKeyDown}>
             {items.map((item) => {
               const off = offReason(item.choice)
-              return (
-                <button
-                  key={item.label}
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="side-card-device-item"
-                  title={off ?? undefined}
-                  aria-disabled={off !== null || undefined}
-                  onClick={() => { if (off === null) choose(item.choice) }}
-                >
-                  <span className="side-card-device-item-label">{item.label}</span>
-                </button>
-              )
+              return <button key={item.label} type="button" role="menuitem" tabIndex={-1} className="side-card-device-item" title={off ?? undefined} aria-disabled={off !== null || undefined} onClick={() => { if (off === null) choose(item.choice) }}>
+                <span className="side-card-device-item-label">{item.label}</span>
+              </button>
             })}
           </div>
         </FloatingPortal>

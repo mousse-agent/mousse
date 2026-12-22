@@ -2148,11 +2148,6 @@ export function isTurnActivePhase(phase: TurnPhase): boolean {
   return phase === 'queued' || phase === 'thinking' || phase === 'streaming' || phase === 'tool_running' || phase === 'finalizing'
 }
 
-/** Whether an agent is at work in the turn: from its start (after any setup) until its end shows, a question to the person included. */
-export function isAgentWorkingPhase(phase: TurnPhase | undefined): boolean {
-  return phase !== undefined && phase !== 'queued' && (isTurnActivePhase(phase) || phase === 'awaiting_input')
-}
-
 /** Whether Stop can end the turn: one that runs, or one that waits on an approval or an answer. */
 export function isTurnStoppable(state: Pick<TurnState, 'phase' | 'turnId'> | undefined): boolean {
   if (!state) return false
@@ -2675,7 +2670,7 @@ export interface GitScope {
 }
 
 /** Why a Git change is refused (`thread_busy`), and its button's hint, while an agent works in the folder. */
-export const AGENT_WORKING_MESSAGE = 'An agent is working in this folder. Try again when it finishes.'
+export const AGENT_WORKING_MESSAGE = 'Wait until the agent finishes working in this folder.'
 
 /** What the service says (`workspace_changed`) to a read whose thread worktree was rebuilt since the window looked it up. */
 export const WORKSPACE_CHANGED_MESSAGE = "This thread's worktree was rebuilt since it was looked up. Look it up again."

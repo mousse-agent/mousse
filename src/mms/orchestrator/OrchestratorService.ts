@@ -277,11 +277,10 @@ import {
   type ThreadNativeHelper,
   DEFAULT_CHAT_MODE,
   TURN_STOPPED_TEXT,
-  isAgentWorkingPhase,
   isTurnStoppable,
   isTurnActivePhase
 } from '../../shared/types'
-import type { AgentFolder } from '../git/agentFolders'
+import { enterFolder } from '../git/agentFolders'
 import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
@@ -1422,8 +1421,6 @@ interface DefinitionStop {
   runIds: Set<string>
   /** The run holds the session's admission for its whole execution. */
   admitted: boolean
-  /** Where the agent works. */
-  folder?: string
 }
 
 /** What a definition turn takes from its run besides the request. */
@@ -1907,7 +1904,7 @@ export class OrchestratorService extends EventEmitter {
       if (fenced) session.turnAdmitted = true
       // The thread's public Stop (`stopThread`, `abortRun`, a `turn.interrupt`) ends the whole run,
       // between records too: it aborts this, which every turn and backoff of the run listens to.
-      const stop: DefinitionStop = { abort: new AbortController(), runIds: new Set(), admitted: fenced, folder: request.projectPath?.trim() }
+      const stop: DefinitionStop = { abort: new AbortController(), runIds: new Set(), admitted: fenced }
       const stops = this.definitionStops.get(request.threadId) ?? new Set<DefinitionStop>()
       stops.add(stop)
       this.definitionStops.set(request.threadId, stops)
@@ -1915,8 +1912,11 @@ export class OrchestratorService extends EventEmitter {
         checkDefinitionTurn: (check) => this.checkDefinitionTurn(check),
         executeDefinitionTurn: (turn) => this.executeDefinitionTurn(turn, { ...(host ? { host } : {}), stop })
       })
-      const signals = [this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])]
-      return new AgentExecutionService({ runtime }).run({ ...request, runId, signal: AbortSignal.any(signals) }).finally(() => {
+      const signal = AbortSignal.any([this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])])
+      const folder = request.projectPath?.trim()
+      // A Stop while it waits for its folder is answered by the run itself.
+      const entered = folder ? enterFolder(folder, signal).catch(() => undefined) : Promise.resolve(undefined)
+      return entered.then((leave) => new AgentExecutionService({ runtime }).run({ ...request, runId, signal }).finally(leave)).finally(() => {
         stops.delete(stop)
         if (!stops.size && this.definitionStops.get(request.threadId) === stops) this.definitionStops.delete(request.threadId)
         if (fenced) {
@@ -10922,20 +10922,6 @@ export class OrchestratorService extends EventEmitter {
     return claims
   }
 
-  /**
-   * The folders agents work in now: turns whose shown phase says so (a window follows those), stopped turns that have
-   * not ended yet, and saved agents' runs. Once a turn's own end shows, its checkpoint holds the repository's lease,
-   * which Git changes wait for.
-   */
-  workingFolders(): AgentFolder[] {
-    const turns = this.liveWorkspaceClaims().flatMap(({ threadId, path }) => {
-      const announced = isAgentWorkingPhase(this.turnStates.get(threadId)?.phase)
-      return announced || this.isStopping(threadId) ? [{ path, announced }] : []
-    })
-    const runs = [...this.definitionStops.values()].flatMap((stops) => [...stops]).flatMap(({ folder }) => (folder ? [{ path: folder, announced: false }] : []))
-    return [...turns, ...runs]
-  }
-
   /** SPEC §16.2: queueing on a thread waiting for a merge-back is refused until its next turn consumes it. */
   assertQueueOpen(threadId: string): void {
     const pending = this.runEngine.pendingMergeBack(threadId)
@@ -17398,7 +17384,10 @@ export class OrchestratorService extends EventEmitter {
     turn.abort.abort()
   }
 
+  /** The turn has settled: its agent leaves the folder, then the thread's lease goes. */
   private releaseSessionExecutionLease(session: ThreadSession): void {
+    session.leaveFolder?.()
+    session.leaveFolder = undefined
     if (!session.executionLease) return
     releaseExecutionLeaseHandle(session.executionLease)
     session.executionLease = null
@@ -17891,6 +17880,8 @@ export class OrchestratorService extends EventEmitter {
 
     const engineRunId = opts?.runId
     if (!engineRunId) throw new Error('A provider turn requires an admitted run.')
+    // From here on the folder is the agent's: a Git change that runs there ends first, and no other starts.
+    if (session.projectCwd) session.leaveFolder = await enterFolder(session.projectCwd, setupSignal)
 
     let checkpointEnabled = Boolean(session.workspace?.capability.checkpointable) || snapshotFolder !== undefined
     // The folder the turn's snapshots are taken in: the worktree, or the folder that has none.

@@ -35,7 +35,7 @@ import { acquireRepositoryLease, RepositoryLeaseAbortedError } from './Repositor
 import { checkRepoPrograms, guardedGit, NO_DIFF_PROGRAMS, repoProgramEnv, SAFE_LOOKUP_ENV, withoutRepoProgramsAsync } from './repoPrograms'
 import { parseRawDiff, readWorkingTreeStatus, unchangedWorktreePaths, type StatusEntry } from './workingTreeStatus'
 import { waitForFolderAccess } from '../files/folderAccess'
-import { assertNoAgentWorks } from './agentFolders'
+import { changeFolder, refuseWhileAgentWorks } from './agentFolders'
 import { GitPolicyError, withUserRequest, type UserAction } from './gitPolicy'
 import { cancelQueuedGit, gitChildSpawned, spawnGit } from './gitSpawn'
 import type {
@@ -586,12 +586,14 @@ export type DiscardedCopy = KeptCopy & {
  */
 const addedAll = (run: GitRun, excluded: string[]): boolean => run.ok || (run.code === 1 && onlyExcludedIgnored(run.output, excluded))
 
+/** The last of what waits or runs for each key of `inTurn`, for every profile this process runs. */
+const turns = new Map<string, Promise<void>>()
+
 export class GitService {
   /** Profile-scoped GitHub CLI integration alongside the existing Git operations. */
   readonly github = new GitHubService()
   /** Pull request reads and creation; callers depend on the interface, not on GitHub. */
   readonly codeHost: CodeHost = new GitHubCodeHost()
-  private readonly mutations = new Map<string, Promise<void>>()
   /** Actions that can be followed and cancelled, by the id their client chose. */
   private readonly operations = new Map<string, { controller: AbortController; owner?: string; cancellable: boolean }>()
   /** The status read running for each folder, which every caller asking within `STATUS_SHARE_MS` of its start shares. */
@@ -1012,25 +1014,34 @@ export class GitService {
    * mutation in the app share. Push and Fetch change none of it and never wait here.
    */
   private serialized<T>(cwd: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    return this.inTurn(resolve(cwd), () => this.withLease(cwd, async () => {
-      await assertNoAgentWorks(cwd)
-      return operation()
-    }, signal), signal)
+    const leased = () => this.withLease(cwd, operation, signal)
+    // A step of an action that holds the repository goes ahead: the changes in line here wait for that same lease.
+    return changeFolder(cwd, () => holdsRepositoryMutation() ? leased() : this.inTurn(resolve(cwd), leased, signal))
   }
 
   /**
    * Push takes turns with what rewrites its branch's last commit (amend, undo), so no commit is rewritten while it is on
-   * its way to the remote. No lease is held while it waits. Without a `branch`, the one checked out.
+   * its way to the remote. No lease is held while it waits.
    */
-  private async onBranch<T>(cwd: string, branch: string | undefined, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  private async onBranch<T>(cwd: string, branch: string | null, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const { key } = await resolveRepositoryIdentityAsync(cwd)
+    return this.inTurn(`${key}\n${branch ?? ''}`, operation, signal)
+  }
+
+  /** A change that rewrites the last commit of the branch checked out, which must still be that one when its turn comes. */
+  private async rewriteCommit<T>(cwd: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     await waitForFolderAccess([resolve(cwd)])
-    const repository = await this.read(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-    return this.inTurn(`${repository ?? resolve(cwd)}\n${branch ?? await this.currentBranch(cwd) ?? ''}`, operation, signal)
+    await refuseWhileAgentWorks(cwd)
+    const branch = await this.currentBranch(cwd)
+    return this.onBranch(cwd, branch, () => this.serialized(cwd, async () => {
+      if (await this.currentBranch(cwd) !== branch) throw gitErrors.create('git_branch_changed')
+      return operation()
+    }, signal), signal)
   }
 
   /** Runs what shares a `key` one after another. */
   private inTurn<T>(key: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const previous = this.mutations.get(key) ?? Promise.resolve()
+    const previous = turns.get(key) ?? Promise.resolve()
     let turn = false
     const start = () => {
       turn = true
@@ -1040,9 +1051,9 @@ export class GitService {
     }
     const run = previous.then(start, start)
     const settled = run.then(() => undefined, () => undefined)
-    this.mutations.set(key, settled)
+    turns.set(key, settled)
     void settled.then(() => {
-      if (this.mutations.get(key) === settled) this.mutations.delete(key)
+      if (turns.get(key) === settled) turns.delete(key)
     })
     if (!signal) return run
     // While it waits behind another action, a cancel answers at once instead of when that action ends.
@@ -1944,14 +1955,9 @@ export class GitService {
   }
 
   private async commitNow(cwd: string, message: string, options: GitCommitOptions & GitOperationRequest & { place?: SelectionPlace } = {}): Promise<void> {
-    await this.runOperation(cwd, 'commit', options, true, async (live) => {
-      const commit = () => this.commitInTurn(cwd, message, options, live)
-      return options.amend ? this.onBranch(cwd, undefined, commit, live.signal) : commit()
-    })
-  }
-
-  private commitInTurn(cwd: string, message: string, options: GitCommitOptions & { place?: SelectionPlace }, live: Live): Promise<void> {
-    return this.serialized(cwd, async () => {
+    // An amend rewrites a commit a push may be sending.
+    const inFolder = options.amend ? this.rewriteCommit : this.serialized
+    await this.runOperation(cwd, 'commit', options, true, (live) => inFolder.call(this, cwd, async () => {
       assertNotCancelled(live)
       const git = this.gitFor(cwd)
       await this.assertBranch(cwd, options.expectedBranch)
@@ -1975,7 +1981,7 @@ export class GitService {
       } else await this.commitIndex(cwd, message, { ...options, all: options.all || selection?.mode === 'all' }, live)
       // After any commit the selection starts over: the marker goes, and so do a thread's choices, made against the old HEAD.
       if (place && await this.read(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']) !== headBefore) await this.selectionCommitted(place)
-    }, live.signal)
+    }, live.signal))
   }
 
   /** The commit itself: the index when anything is staged (always, with `indexOnly`), else everything. */
@@ -2353,7 +2359,7 @@ ${run.output}`))
    * commit the person saw (`expectedHead`).
    */
   undoLastCommit(cwd: string, userRequested: UserAction, expectedHead: string, place?: SelectionPlace): Promise<void> {
-    return this.asUser(userRequested, () => this.onBranch(cwd, undefined, () => this.serialized(cwd, async () => {
+    return this.asUser(userRequested, () => this.rewriteCommit(cwd, async () => {
       const top = await this.toplevel(cwd)
       const head = await this.read(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
       if (!head) throw gitErrors.create('git_amend_no_commit')
@@ -2366,7 +2372,7 @@ ${run.output}`))
       const run = await this.runGit(top, ['reset', '--soft', `${head}^`], { userAction: true })
       if (!run.ok) throw failure('git_failed', run)
       if (place?.kind === 'project') await clearMarker(place.markerFile)
-    })))
+    }))
   }
 
   /**

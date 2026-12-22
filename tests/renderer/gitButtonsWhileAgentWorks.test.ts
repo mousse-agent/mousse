@@ -8,10 +8,14 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChangesFooter } from '../../src/renderer/components/changes/ChangesFooter'
 import { ChangesHeader } from '../../src/renderer/components/changes/ChangesHeader'
+import { ChangesPanel } from '../../src/renderer/components/changes/ChangesPanel'
+import { ComposerNoticeProvider, ComposerNoticeSlot } from '../../src/renderer/components/ComposerNotice'
+import { PendingChangesNotice } from '../../src/renderer/components/PendingChangesNotice'
 import { GitSectionView } from '../../src/renderer/components/sideCard/GitSection'
+import { ToastHost, dismissToast } from '../../src/renderer/components/ui/Toast'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { EMPTY_GIT_ENTRY, retainGitPath, type GitStatusView } from '../../src/renderer/stores/gitStatusStore'
-import { AGENT_WORKING_MESSAGE, type GitStatusSnapshot, type TurnPhase } from '../../src/shared/types'
+import { EMPTY_GIT_ENTRY, retainGitPath, useGitStatusStore, type GitStatusView } from '../../src/renderer/stores/gitStatusStore'
+import { AGENT_WORKING_MESSAGE, type GitStatusSnapshot } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 Element.prototype.scrollIntoView ??= () => undefined
@@ -41,7 +45,7 @@ describe('Git buttons while an agent works in the folder', () => {
     root = createRoot(host)
   })
   afterEach(async () => {
-    await act(async () => root.unmount())
+    await act(async () => { root.unmount(); dismissToast() })
     document.body.innerHTML = ''
     vi.unstubAllGlobals()
   })
@@ -132,23 +136,88 @@ describe('Git buttons while an agent works in the folder', () => {
     expectOff('Abort merge')
   })
 
-  it('reads a shown folder again when an agent starts and when it ends', async () => {
+  it('reads a shown folder again, for real, when an agent enters or leaves a folder and when the window is looked at again', async () => {
+    let changed!: () => void
+    const stop = vi.fn()
+    git.onSelectionChanged = vi.fn((heard: () => void) => { changed = heard; return stop })
     const release = retainGitPath('/repo', scope)
-    const phase = (value: TurnPhase) => act(async () => useAppStore.setState({ turnStates: { t2: { threadId: 't2', phase: value } as never } }))
     try {
-      await phase('queued')
-      expect(git.status).not.toHaveBeenCalled()
-      await phase('thinking')
+      await act(async () => changed())
       expect(git.status).toHaveBeenCalledTimes(1)
-      await phase('streaming')
-      expect(git.status).toHaveBeenCalledTimes(1)
-      await phase('failed')
+      // Read a moment ago: still read again, never answered from what was read then.
+      await act(async () => window.dispatchEvent(new Event('focus')))
       expect(git.status).toHaveBeenCalledTimes(2)
-      await phase('awaiting_input')
+      await act(async () => changed())
       expect(git.status).toHaveBeenCalledTimes(3)
-      // Stopped at its question, without working again first.
-      await phase('stopped')
-      expect(git.status).toHaveBeenCalledTimes(4)
     } finally { release() }
+    expect(stop).toHaveBeenCalledOnce()
+  })
+  /** The thread `t1` in the project folder, whose status says what `agentWorking` holds when it is read. */
+  function thread() {
+    let agentWorking = false
+    const heard = new Set<(event: object) => void>()
+    Object.assign(git, {
+      status: vi.fn(async () => status({ agentWorking, ahead: 0, changes: [{ path: 'a.txt', status: 'modified', staged: false }] })),
+      heads: vi.fn(async () => ({ threads: { t1: {} }, projects: {} })),
+      onSelectionChanged: (listener: (event: object) => void) => { heard.add(listener); return () => heard.delete(listener) },
+      changes: vi.fn(async () => ({
+        files: [{ path: 'a.txt', status: 'modified', version: 'v1', included: 'yes', additions: 1, deletions: 1, hunks: [] }],
+        selection: { state: 'all', token: 't' }, truncated: false
+      })),
+      revert: vi.fn(async () => ({ path: 'a.txt', version: 'v2', revertId: 'r1' })),
+      restoreReverted: vi.fn(async () => ({ restored: true })),
+      revertedList: vi.fn(async () => [])
+    })
+    vi.stubGlobal('mousse', {
+      git, app: { getActiveProjectPath: async () => '/repo' },
+      review: { files: async () => ({ root: '/repo', range: { from: { kind: 'commit', sha: 'a' }, to: { kind: 'worktree' } }, truncated: false, mergeCommits: 0, files: [{ path: 'a.txt', status: 'modified', additions: 1, deletions: 1 }] }) },
+      pullRequests: { get: () => new Promise(() => {}), detail: () => new Promise(() => {}) },
+      workspace: { getStatus: async () => ({}), discardPendingChanges: vi.fn(async () => ({})) }
+    })
+    useGitStatusStore.setState({ entries: {} })
+    useAppStore.setState({ profileReady: true, warmView: null, activeThreadId: 't1', messages: [{ id: 'm1', role: 'user', content: 'x' }] as never, threads: [{ id: 't1', projectId: 'p1', title: 'T' }] as never, projects: [{ id: 'p1', path: '/repo', name: 'repo' }] as never })
+    return { agent: (working: boolean) => act(async () => { agentWorking = working; heard.forEach((listener) => listener({})) }) }
+  }
+  const settle = () => act(async () => new Promise<void>((resolve) => { setTimeout(resolve, 50) }))
+  const key = (init: KeyboardEventInit) => act(async () => {
+    (host.querySelector('.changes-panel') ?? host.firstElementChild!).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }))
+  })
+
+  it('turns off Undo in the Revert notice, and Ctrl+Z says why, until the agent is gone', async () => {
+    const { agent } = thread()
+    await show(createElement('div', null, createElement(ChangesPanel), createElement(ToastHost)))
+    await settle()
+    const row = () => host.querySelector('.changes-row')!
+    const text = () => document.body.textContent
+    await act(async () => { row().dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })) })
+    await settle()
+    expect(git.revert).toHaveBeenCalledOnce()
+    const undo = () => [...document.querySelectorAll<HTMLButtonElement>('.ui-toast-action')].find((item) => item.textContent === 'Undo')!
+    expect(undo().disabled).toBe(false)
+
+    await agent(true)
+    expect(undo()).toMatchObject({ disabled: true, title: AGENT_WORKING_MESSAGE })
+    expect(text()).not.toContain(AGENT_WORKING_MESSAGE)
+    await key({ key: 'z', ctrlKey: true })
+    expect(text()).toContain(AGENT_WORKING_MESSAGE)
+    expect(git.restoreReverted).not.toHaveBeenCalled()
+
+    await agent(false)
+    expect(undo().disabled).toBe(false)
+    await act(async () => undo().click())
+    expect(git.restoreReverted).toHaveBeenCalledOnce()
+  })
+
+  it('turns off Discard in the pending-changes notice', async () => {
+    const { agent } = thread()
+    await show(createElement(ComposerNoticeProvider, null, createElement(ComposerNoticeSlot), createElement(PendingChangesNotice, {
+      threadId: 't1', message: 'Conflict.', onResolved: () => undefined, details: { label: 'Thread workspace', path: '/repo', files: ['a.txt'], count: 1, conflict: true, operation: 'merge', discard: true }
+    })))
+    await settle()
+    expect(isOff('Discard')).toBe(false)
+    await agent(true)
+    expectOff('Discard')
+    await agent(false)
+    expect(isOff('Discard')).toBe(false)
   })
 })
