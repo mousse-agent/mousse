@@ -1287,9 +1287,11 @@ type Param = string | number | null
  * The chat rows the owner sees: every one but an event's line (`outOfSightRow`): a thread's message to the bot, kept
  * for its guard, and the lines older versions posted for a wake-up or a thread's notice. Those events are the bot's to
  * act on, not the owner's to read; only what the bot says shows. A message held while the owner types (`held`) shows
- * once it posts.
+ * once it posts. What a chat Group's turn was asked and said stays in that Group (`isGroupTurnKey`).
  */
-const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL`
+const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL
+  AND id NOT LIKE 'bm\_botmsg\_group-%' ESCAPE '\'
+  AND NOT EXISTS (SELECT 1 FROM bot_activations mention WHERE mention.id = bot_messages.activation_id AND mention.idempotency_key LIKE 'botmsg:group-%')`
 
 /** Whether a chat row is one the owner never sees (`SHOWN_MESSAGE`): a notice whose id starts `bm_wake_`. */
 export function outOfSightRow(kind: string, id: string): boolean {

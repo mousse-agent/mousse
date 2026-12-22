@@ -3,6 +3,7 @@ import { asksFirstFor } from '../../../shared/bots/personal/asksFirst'
 import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
+import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
 import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
@@ -380,7 +381,7 @@ export class BotChatProjection {
     const { row } = this.store.db.transaction(() => {
       const existing = this.store.message(id) ?? (input.clientRequestId ? this.store.messageByRequest(input.clientRequestId) : undefined)
       if (existing) return { row: existing, inserted: false }
-      const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id)
+      const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id) && !this.ofGroup({ id, activationId: input.activationId })
       const typing = shownBot && this.options.typing?.holds(input.botId) === true
       const holding = typing && !this.streamedTurn(input.activationId)
       // A hold that ran out posts what it held before this, so the chat keeps their order.
@@ -442,7 +443,7 @@ export class BotChatProjection {
       // A row the chat never shows (an event's line, `outOfSightRow`) is kept for the bot's memory and its guards only:
       // it tells nobody and reaches no window.
       const shownMessage = this.toMessage(this.store.message(id)!)
-      const tell = input.quiet || outOfSightRow(input.kind, id) ? null : this.options.classify?.(shownMessage, input) ?? null
+      const tell = input.quiet || outOfSightRow(input.kind, id) || this.ofGroup(shownMessage) ? null : this.options.classify?.(shownMessage, input) ?? null
       const holds = holding && !waitsOnOwner(shownMessage)
       if (holds) this.store.run('UPDATE bot_messages SET held = ? WHERE id = ?', tell ?? 'quiet', id)
       else this.store.run('UPDATE bot_messages SET tell = ?, tell_at = ? WHERE id = ?', tell, tell ? at : null, id)
@@ -503,6 +504,11 @@ export class BotChatProjection {
     } catch {
       // A listener never undoes a committed row.
     }
+  }
+
+  /** Whether a row is what a chat Group's turn was asked or said: that Group's alone, never shown in the private chat. */
+  ofGroup(row: { id: string; activationId?: string }): boolean {
+    return isGroupMentionRow(row.id) || isGroupTurnKey((row.activationId && this.store.activation(row.activationId)?.idempotencyKey) || '')
   }
 
   /**
