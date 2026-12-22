@@ -98,5 +98,5 @@ Real-process fixtures live in `tests/fixtures/agent-platform/process-lifecycle/*
 - POSIX group kill is intentionally **not** used. Unrelated groups are not signaled. macOS and other POSIX platforms without Linux `/proc` now fail closed instead of certifying descendant cleanup. Linux rejects an inventory that exceeds the bounded 256-process walk.
 - Windows `node-pty` ConPTY `AttachConsole` helper can print `AttachConsole failed` when `IPty.kill()` races a dying console. Shutdown still waits for `onExit` and `taskkill /T` on the recorded PID; tests proved heartbeat descendants gone.
 - Force-kill at timeout/2 does not invent exit; a process that never emits exit/close still times out with remaining ownership.
-- `getOutputSince` / `loadScrollbacks` refuse after shutdown starts (no reconnect). Scrollback for a live UI `kill()` of a PTY is still cleared immediately (legacy). Headless scrollback is cleared on close only while shutting down.
+- `getOutputSince` refuses after shutdown starts (no reconnect). Scrollback for a live UI `kill()` of a PTY is still cleared immediately (legacy). Headless scrollback is cleared on close only while shutting down.
 - Profile archive/remove, MMS `stop`, and orchestrator finalize still use void `kill()` today. Root must switch those paths to `beginShutdown` + `await shutdown`.

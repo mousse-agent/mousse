@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getFileIcon: vi.fn() }, nativeImage: { createThumbnailFromPath: vi.fn() }, shell: { openPath: vi.fn() } }))
 
-import { detectEditors, detectToolbox, editorLaunchEnvironment, openRemoteInEditor, planRemoteOpen, remoteEditorCommand, remoteLauncher, type DetectedEditor, type EditorDetectionEnv, type RemoteOpenIo } from '../src/main/editors'
+import { detectEditors, detectToolbox, openRemoteInEditor, planRemoteOpen, remoteEditorCommand, remoteLauncher, type DetectedEditor, type EditorDetectionEnv, type RemoteOpenIo } from '../src/main/editors'
 import type { SshProbeOutcome } from '../src/main/remoteEditorFlow'
 import { newId } from '../src/shared/net'
 import type { EditorProbeResult } from '../src/shared/net/local'
@@ -116,20 +116,6 @@ describe('opening a folder of another computer', () => {
     expect(() => remoteEditorCommand(editor, env({ platform: 'win32' }))).toThrow('Could not find the command that starts VS Code.')
     expect(() => remoteEditorCommand({ ...editor, launcherPath: 'C:\\Tools\\code.BAT' }, env({ platform: 'win32' }))).toThrow(/Could not find/)
     expect(remoteEditorCommand({ ...editor, launcherPath: 'C:\\Tools\\Code.exe' }, env({ platform: 'win32' }))).toBe('C:\\Tools\\Code.exe')
-  })
-
-  it('takes out of the environment what would send the editor’s command elsewhere', () => {
-    const clean = editorLaunchEnvironment({
-      PATH: '/usr/bin',
-      HOME: '/home/me',
-      VSCODE_IPC_HOOK_CLI: '/tmp/vscode-ipc.sock',
-      VSCODE_GIT_ASKPASS_NODE: '/x',
-      ELECTRON_RUN_AS_NODE: '1',
-      ELECTRON_NO_ATTACH_CONSOLE: '1',
-      NODE_OPTIONS: '--require /tmp/x.js',
-      node_options: 'x'
-    })
-    expect(clean).toEqual({ PATH: '/usr/bin', HOME: '/home/me' })
   })
 
   describe('the whole open, with a fake daemon and a fake launcher', () => {

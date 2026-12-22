@@ -145,8 +145,6 @@ export interface OwnerRoutesOptions {
   staging?: RoutedStaging
   /** Private streams. Without them `routed.stream.open` is not offered. */
   streams?: RoutedStreamsPort
-  /** Whether a session with `node` is open now: a device that has been away too long has its terminals ended. */
-  connected?: (node: NodeId) => boolean
   /** The name this computer knows a device by. */
   deviceName?: (node: NodeId) => string
   /**
@@ -171,9 +169,6 @@ export interface OwnerRoutesOptions {
   onFirstProject?: (info: { node: NodeId; name: string; projectName?: string }) => void
   /** Settings → Devices of this computer for another one (`devices.*`); made from `services` and `policy` without it. */
   devices?: DevicesHost
-  /** How long a device may be away before its terminals end, and how often that is looked at (tests shorten them). */
-  terminalAwayMs?: number
-  terminalSweepMs?: number
   /** The threads' browsers as other computers and phones watch and use them (`browser.view.*`); without it those rows are refused. */
   threadBrowsers?: Pick<LegacyThreadBrowsers, 'get' | 'hold' | 'send' | 'tab' | 'resume'>
 }
@@ -373,18 +368,15 @@ export function validateRoutedParams(
       (typeof value.data !== 'string' || value.data.length > ROUTED_PTY_INPUT_MAX_CHARS)
     )
       throw new NetError('bad_request', `data is a text of at most ${ROUTED_PTY_INPUT_MAX_CHARS} characters.`)
-    for (const [key, max] of [
-      ['cols', ROUTED_PTY_MAX_COLS],
-      ['rows', ROUTED_PTY_MAX_ROWS]
-    ] as const)
-      if (
-        value[key] !== undefined &&
-        (!Number.isSafeInteger(value[key]) || (value[key] as number) < 1 || (value[key] as number) > max)
-      )
-        throw new NetError('bad_request', `${key} is a whole number from 1 to ${max}.`)
     if (method === 'pty.resize' && (value.cols === undefined || value.rows === undefined))
       throw new NetError('bad_request', 'pty.resize needs cols and rows.')
   }
+  for (const [key, max] of [
+    ['cols', ROUTED_PTY_MAX_COLS],
+    ['rows', ROUTED_PTY_MAX_ROWS]
+  ] as const)
+    if (value[key] !== undefined && (!Number.isSafeInteger(value[key]) || (value[key] as number) < 1 || (value[key] as number) > max))
+      throw new NetError('bad_request', `${key} is a whole number from 1 to ${max}.`)
   // A terminal opened from another computer is a project shell, like the ones its own panel opens.
   if ((method === 'pty.create' || method === 'pty.bot.create') && !isProjectShellAgentId(String(value.agentId)))
     throw new NetError('bad_request', 'A terminal from another computer is a project shell.')
@@ -427,10 +419,7 @@ export class OwnerRoutes {
       services: options.services,
       audit: options.audit,
       clock: this.clock,
-      connected: options.connected,
-      name: options.deviceName,
-      awayMs: options.terminalAwayMs,
-      sweepMs: options.terminalSweepMs
+      name: options.deviceName
     })
     options.services.routedTerminals = this.terminals
     // A held message from an agent of a device runs at Continue in what the device may do then (issue #2045).

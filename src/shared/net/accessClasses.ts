@@ -249,7 +249,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'editor.ask': 'editor',
     'pty.list': 'terminal',
     'pty.lookup': 'terminal',
-    'pty.scrollback': 'terminal',
     'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
     'pty.outputSince': 'terminal',

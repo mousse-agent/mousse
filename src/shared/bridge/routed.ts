@@ -344,16 +344,10 @@ export const ROUTED_FORBIDDEN_KEYS = [
   'root'
 ] as const
 
-/**
- * The forbidden keys a terminal row may take: what a shell starts with. Only a row that needs the device's terminal
- * switch (`terminal`) and lists them takes them; that device has a shell on the owner as the owner already.
- */
-export const ROUTED_TERMINAL_LAUNCH_KEYS: readonly string[] = ['cwd', 'command', 'shellArgs', 'env']
-
-/** Whether `row` may never carry `key`: a forbidden key, unless it is a terminal row's launch key. */
+/** Whether `row` may never carry `key`: a forbidden key, unless it is the folder a terminal starts in (`pty.create`). */
 export function routedKeyForbidden(row: Pick<RoutedRow, 'terminal' | 'keys'>, key: string): boolean {
   if (!(ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key)) return false
-  return !(row.terminal && ROUTED_TERMINAL_LAUNCH_KEYS.includes(key) && row.keys.includes(key))
+  return !(row.terminal && key === 'cwd' && row.keys.includes(key))
 }
 
 export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze({
@@ -537,10 +531,6 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pty.lookup': read('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
     required: ['ptyId'],
-    owned: { ptyId: 'pty' }
-  }),
-  'pty.scrollback': read('thread', ['threadId', 'ptyId'], KEYS, {
-    terminal: true,
     owned: { ptyId: 'pty' }
   }),
   'pty.isAlive': read('thread', ['threadId', 'ptyId'], KEYS, {
@@ -899,17 +889,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.watch': write('thread', ['threadId', 'watch', 'number'], KEYS),
 
   // ---------------------------------------------------------------- terminals
-  // A terminal starts in the thread's own folder (or the thread's terminal workspace when it has none), in the
-  // owner's default shell and environment, unless the caller names a folder of the thread's, a command, shell arguments
-  // or variables (`ROUTED_TERMINAL_LAUNCH_KEYS`), as a window on the owner may: the row needs the device's terminal
-  // switch, which already gives it a shell there as the owner.
-  // Version 3 (version 2 is `label`'s, #2202): `cwd`, `command`, `shellArgs` and `env`. An owner from before it opens
-  // the terminal in the thread's folder. Starting elsewhere requires `cwd`.
-  'pty.create': write('thread', ['threadId', 'agentId', 'cwd', 'command', 'shellArgs', 'env'], KEYS, {
+  // A terminal starts in the thread's own folder (or the thread's terminal workspace when it has none), in the owner's
+  // own shell and environment, unless the caller names a folder of the thread's (`cwd`), as a window on the owner may.
+  // Version 3: `cwd`. Version 4: `cols` and `rows`, the size of the view that shows it.
+  'pty.create': write('thread', ['threadId', 'agentId', 'cwd', 'cols', 'rows'], KEYS, {
     terminal: true,
     required: ['agentId'],
-    version: 3,
-    since: { cwd: 3, command: 3, shellArgs: 3, env: 3 }
+    version: 4,
+    since: { cwd: 3, cols: 4, rows: 4 }
   }),
   'pty.kill': write('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
@@ -945,7 +932,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
   // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a
   // thread's (`owned` checks the terminal is that bot's), behind the same terminal switch.
-  'pty.bot.create': write('bot', ['botId', 'agentId'], KEYS, { terminal: true, required: ['botId', 'agentId'] }),
+  // Version 2: `cols` and `rows`, as `pty.create`.
+  'pty.bot.create': write('bot', ['botId', 'agentId', 'cols', 'rows'], KEYS, { terminal: true, required: ['botId', 'agentId'], version: 2, since: { cols: 2, rows: 2 } }),
   'pty.bot.kill': write('bot', ['botId', 'ptyId'], KEYS, { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
   'pty.bot.write': write('bot', ['botId', 'ptyId', 'seq', 'data'], KEYS, {
     terminal: true,

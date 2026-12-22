@@ -94,26 +94,27 @@ export function BotTerminalView({ terminalId, onOpenElsewhere }: {
     </div>
     <div className="terminal-panel">
       <div className="terminal-container" ref={hostRef}>
-        <BotTerminalNotice terminal={terminal} name={name} away={away} pinned={pinned} />
+        <BotTerminalNotice terminal={terminal} name={name} pinned={pinned} />
       </div>
+      {away && <div className="terminal-ended" role="status"><span>{name} is offline</span></div>}
+      {terminal.state === 'ended' && <div className="terminal-ended">
+        <span>Ended</span>
+        <button type="button" className="settings-btn bot-terminal-action" onClick={() => useBotTerminals.getState().restart(terminal.id)}>Restart</button>
+      </div>}
     </div>
   </div>
 }
 
-/** What a terminal without a running shell shows over it: one line and one action. */
-function BotTerminalNotice({ terminal, name, away, pinned }: { terminal: BotTerminal; name: string; away: boolean; pinned: boolean }) {
+/** What a terminal that has no shell yet shows in its place: one line and one action. */
+function BotTerminalNotice({ terminal, name, pinned }: { terminal: BotTerminal; name: string; pinned: boolean }) {
   const store = useBotTerminals.getState()
   const action = (label: string, run: () => void) => <button type="button" className="settings-btn bot-terminal-action" onClick={run}>{label}</button>
   let line: ReactNode
   let button: ReactNode
   switch (terminal.state) {
     case 'live':
-      return away ? <div className="terminal-exited-overlay" role="status"><span>{name} is offline</span></div> : null
     case 'ended':
-      return <div className="terminal-exited-overlay">
-        <span>Ended</span>
-        {action('Restart', () => store.restart(terminal.id))}
-      </div>
+      return null
     case 'starting':
       // This computer's shell starts at once: only a loader, and only if it is slow.
       if (!terminal.node) return <div className="terminal-empty bot-terminal-notice"><DelayedLoader label="Starting the terminal" size="small" /></div>
