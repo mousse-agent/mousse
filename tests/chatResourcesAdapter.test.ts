@@ -64,7 +64,7 @@ describe('real daemon group resource adapters', () => {
     expect(await readFile(outside, 'utf8')).toBe('Outside')
   })
 
-  it('shares a real shell PTY and releases its workspace writer lease only after close', async () => {
+  it('shares a real shell PTY, and a file can be saved while it is open', async () => {
     const { service, context, workspace } = await fixture()
     await writeFile(join(workspace, 'notes.txt'), 'Original')
     const initial = await service.fileRead(context, 'notes.txt')
@@ -81,8 +81,7 @@ describe('real daemon group resource adapters', () => {
     }
     expect(output).toContain('MOUSSE_SHARED_PTY_VERIFIED\r\n')
     await expect(service.terminalWrite(other, terminal.id, 'bad')).rejects.toMatchObject({ code: 'control_busy' })
-    await expect(service.fileWrite(other, initial.path, 'Blocked edit', initial.revision)).rejects.toMatchObject({ code: 'workspace_busy' })
+    expect(await service.fileWrite(other, initial.path, 'Saved beside the terminal', initial.revision)).toMatchObject({ status: 'saved' })
     await service.terminalClose(context, terminal.id)
-    expect(await service.fileWrite(other, initial.path, 'Allowed edit', initial.revision)).toMatchObject({ status: 'saved' })
   }, 15_000)
 })
