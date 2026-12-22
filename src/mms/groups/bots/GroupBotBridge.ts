@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { BotGroupQuestion } from '../../../shared/bots/personal/questions'
@@ -12,7 +12,6 @@ import {
   groupSettlementText,
   readGroupAnswer,
   readGroupQuestion,
-  type Asked,
   type GroupAnswer,
   type GroupQuestion
 } from '../../../shared/groupQuestions'
@@ -110,8 +109,8 @@ export interface GroupBotBridgeState {
   /** Open questions, oldest first (bounded). */
   questions?: OpenGroupQuestion[]
   answered?: AnsweredGroupQuestion[]
-  /** What was asked in each channel, so no question there reads like an earlier one. */
-  asked?: Record<string, Asked>
+  /** How many questions each channel had, and which (`wordsKey`, bounded), so none there reads like an earlier one. */
+  asked?: Record<string, { count: number; keys: string[] }>
   /** The last mention cursor handled. */
   cursor?: string
   /** Until the feed was read once: the last message of each of the bot's channels when it was added, by channel ID. */
@@ -279,6 +278,8 @@ function fitted(text: string, asks?: GroupQuestion): string | undefined {
 
 const questionOp = (questionId: string) => `group-question-${questionId}`
 const settledOp = (questionId: string) => `group-settled-${questionId}`
+/** Tells a question's words again without keeping them. */
+const wordsKey = (channelId: string, words: string) => createHash('sha256').update(`${channelId}\n${words}`).digest('hex').slice(0, 32)
 const closing = ({ questionId, question, channelId }: OpenGroupQuestion): PendingGroupReply => ({
   opId: settledOp(questionId),
   channelId,
@@ -373,7 +374,7 @@ export class GroupBotBridge {
     // It is not known where it was posted: the channel tells, however far back, up to what it was asked about.
     for (let before = sequence; BigInt(before) > BigInt(question.since); ) {
       const { messages } = await this.groups.call('groups.history', { groupId, channelId: question.channelId, before })
-      if (messages.some((m) => m.botId === botId && readGroupQuestion(m.text)?.question.question === question.question)) return true
+      if (messages.some((m) => m.botId === botId && BigInt(m.sequence) > BigInt(question.since) && readGroupQuestion(m.text)?.question.question === question.question)) return true
       if (!messages.length || BigInt(messages[0]!.sequence) >= BigInt(before)) return false
       before = messages[0]!.sequence
     }
@@ -568,8 +569,9 @@ export class GroupBotBridge {
       const now = this.current ? this.current(binding) : binding
       if (!now || !stillHolds(needs, now)) return settle()
       const asks = question && groupQuestionOf(question)
-      const before = state.asked?.[mention.channelId] ?? { count: 0, words: [] }
-      const open = asks && { ...asks, question: askedAs(asks.question, before), since: mention.sequence, questionId: randomUUID().replaceAll('-', ''), mousseBotId: binding.mousseBotId, channelId: mention.channelId, asker: asker.memberId, asked: asker.asked }
+      const before = state.asked?.[mention.channelId] ?? { count: 0, keys: [] }
+      const keyed = (words: string) => wordsKey(mention.channelId, words)
+      const open = asks && { ...asks, question: askedAs(asks.question, before.count, (words) => before.keys.includes(keyed(words))), since: mention.sequence, questionId: randomUUID().replaceAll('-', ''), mousseBotId: binding.mousseBotId, channelId: mention.channelId, asker: asker.memberId, asked: asker.asked }
       const text = fitted(reply ?? '', open)
       // Unbound, or this person no longer allowed, while the bot was answering: nothing is posted.
       if (!text || !entitled(mention.memberId)) return settle()
@@ -585,7 +587,7 @@ export class GroupBotBridge {
       const questions = open ? [...(state.questions ?? []), open] : state.questions
       const closed = (questions?.slice(0, -OPEN_QUESTIONS) ?? []).map(closing)
       // In one save: carried on with, and what it said.
-      state = { ...state, ...(questions ? { questions: questions.slice(-OPEN_QUESTIONS) } : {}), ...(open ? { asked: { ...state.asked, [open.channelId]: { count: before.count + 1, words: [...before.words, open.question].slice(-ASKED) } } } : {}), pending: [...state.pending, pending, ...closed] }
+      state = { ...state, ...(questions ? { questions: questions.slice(-OPEN_QUESTIONS) } : {}), ...(open ? { asked: { ...state.asked, [open.channelId]: { count: before.count + 1, keys: [...before.keys, keyed(open.question)].slice(-ASKED) } } } : {}), pending: [...state.pending, pending, ...closed] }
       settle()
       for (const next of [pending, ...closed]) await send(next)
     }
@@ -697,7 +699,7 @@ export class GroupBotBridge {
       for (const mention of [...missed, ...page.mentions]) {
         const seen = state.handled.includes(mention.messageId)
         const answer = readGroupAnswer(mention.text)
-        if (answer && !seen && state.asked?.[mention.channelId]?.words.includes(answer.question)) {
+        if (answer && !seen && state.asked?.[mention.channelId]?.keys.includes(wordsKey(mention.channelId, answer.question))) {
           // An answer is never a mention to reply to: one that is late, or not theirs to give, only moves the feed on.
           const question = state.questions?.find((q) => q.question === answer.question && q.channelId === mention.channelId)
           const person = question && (await counts(question, answer, mention))

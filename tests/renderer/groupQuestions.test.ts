@@ -166,6 +166,16 @@ describe('a bot question in a Group channel', () => {
     expect(host.textContent).toContain('Answered by Mina: Blue')
   })
 
+  it('is answered only in the last of two open questions with the same words', async () => {
+    ask()
+    ask()
+    await open()
+    const [first, last] = [...host.querySelectorAll<HTMLElement>('.group-question')]
+    expect(first!.querySelectorAll('button')).toHaveLength(0)
+    expect(first!.textContent).toContain('Asked again below.')
+    expect(last!.querySelectorAll('button')).toHaveLength(3)
+  })
+
   it('is a question of its own when the same is asked again', async () => {
     ask()
     settle('Jo', 'Red')

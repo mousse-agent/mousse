@@ -55,7 +55,7 @@ describe('Group question messages', () => {
   it('say so when the same is asked again, each time in other words', () => {
     const asked = { count: 0, words: [] as string[] }
     const ask = (words: string) => {
-      const as = askedAs(groupQuestionOf({ ...question, question: words }).question, asked)
+      const as = askedAs(groupQuestionOf({ ...question, question: words }).question, asked.count, (as) => asked.words.includes(as))
       asked.words = [...asked.words, as].slice(-ASKED)
       asked.count++
       return as
@@ -66,7 +66,7 @@ describe('Group question messages', () => {
     const all = [...first, ...['Which colour? (asked again)', 'Which colour? (question 257)', 'Which colour? (asked again) (question 9)'].map(ask), ...Array.from({ length: 2 * ASKED }, (_, i) => ask(i % 2 ? 'Which colour?' : `Which ${i}?`)), ask('Which colour?')]
     expect(new Set(all).size).toBe(all.length)
     expect(all.at(-1)).toBe(`Which colour? (question ${all.length})`)
-    expect(readGroupQuestion(groupQuestionText({ ...question, question: askedAs('x'.repeat(600), { count: 1e9, words: [] }) }))).toBeDefined()
+    expect(readGroupQuestion(groupQuestionText({ ...question, question: askedAs('x'.repeat(600), 1e9, () => false) }))).toBeDefined()
   })
 
   it('are never what a bot wrote itself', () => {

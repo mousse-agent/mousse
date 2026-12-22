@@ -33,7 +33,12 @@ export function groupQuestionsOf(messages: readonly Message[], mentionsOf: (mess
     const { botId, memberId, messageId, text } = message
     if (botId) {
       const question = readGroupQuestion(text)?.question.question
-      if (question) askedIn.set(question, new Map(askedIn.get(question)).set(botId, messageId))
+      if (question) {
+        const earlier = askedIn.get(question)?.get(botId)
+        // An answer would go to the later one.
+        if (earlier && !settled.has(earlier)) settled.set(earlier, 'Asked again below.')
+        askedIn.set(question, new Map(askedIn.get(question)).set(botId, messageId))
+      }
       const settlement = readGroupSettlement(text)
       const asks = settlement && askedIn.get(settlement.question)?.get(botId)
       if (!asks) continue

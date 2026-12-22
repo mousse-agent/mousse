@@ -62,15 +62,16 @@ export const groupQuestionOf = ({ question, choices, other }: GroupQuestion): Gr
 
 /** How many questions of a channel are remembered. */
 export const ASKED = 256
-/** What a bot asked in a channel: how many questions, and the words of each, until there are `ASKED`. */
-export type Asked = { count: number; words: string[] }
 
-/** The question in words that this channel has not had: as it is, as asked again, or by its number once too many were asked. */
-export function askedAs(question: string, { count, words }: Asked = { count: 0, words: [] }): string {
+/**
+ * The question in words that its channel has not had: as it is, as asked again, or by its number once too many were
+ * asked. `count`: how many were; `had`: whether these words were one of them.
+ */
+export function askedAs(question: string, count: number, had: (words: string) => boolean): string {
   if (count >= ASKED) return `${question} (question ${count + 1})`
   for (let time = 1; ; time++) {
     const as = time < 2 ? question : `${question} (asked again${time > 2 ? `, time ${time}` : ''})`
-    if (!words.includes(as)) return as
+    if (!had(as)) return as
   }
 }
 

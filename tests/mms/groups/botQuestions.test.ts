@@ -276,6 +276,20 @@ describe('a question in a Group', () => {
     expect(settled()).toEqual([{ question: 'Which colour?', words: 'Answered by Ben: Blue' }])
   })
 
+  it('does not take an old question of the same words for the new one, should the bot have lost its state', async () => {
+    post({ channelId: general, memberId: ana, botId, text: groupQuestionText({ question: 'Which colour?', choices: [{ label: 'Blue' }], other: true }) })
+    forgets('group-question-')
+    mention(ana, 'make the poster')
+    mention(ben, '> Which colour?\n\nRed')
+    const poll = bridge.poll(binding)
+    const first = await turn()
+    first.ask(COLOUR)
+    await first.end('I can do that.')
+    await poll
+    expect(settled()).toEqual([])
+    expect(turns()).toHaveLength(1)
+  })
+
   it('keeps two open questions of the same words apart, whichever is answered first', async () => {
     await askColour()
     await askColour()
