@@ -657,9 +657,11 @@ export interface MonitorEventPayload {
   events: string[]
   /** Events left out of this notice because it was full. */
   droppedEvents?: number
+  /** Its time is nearly up: about how many minutes until it is stopped, unless the agent gives it more. */
+  minutesLeft?: number
   /** Set on its last notice. */
   end?: MonitorEnd
-  /** A background command's last output, on its end notice. */
+  /** A background command's last output, when its time is nearly up and on its end notice. */
   tail?: string
   /** `needed` starts a notice turn on an idle thread; `none` waits for the thread's next turn (after a Stop). */
   attention: 'needed' | 'none'

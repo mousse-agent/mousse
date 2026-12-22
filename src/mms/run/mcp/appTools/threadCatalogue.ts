@@ -113,7 +113,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   {
     id: 'background',
     line: 'wait on a command, CI, a log line or a socket in the background instead of polling; what already runs in your folder',
-    tools: ['monitor_start', 'background_run', 'background_stop', 'keep_working', 'running_list'],
+    tools: ['monitor_start', 'background_run', 'background_extend', 'background_stop', 'keep_working', 'running_list'],
     guidance: [bullet(BACKGROUND_BULLET), bullet(RUNNING_COMMANDS_BULLET)].join('\n')
   },
   {

@@ -12,7 +12,7 @@ import type { AppToolHost } from './host'
 import { CLIENT_REQUEST_ID_SCHEMA, json, type AppToolTurn, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 
 /** The tools that start and stop what a thread runs in the background (issue #1605). */
-export const MONITOR_TOOL_NAMES = ['monitor_start', 'background_run', 'background_stop', 'keep_working'] as const
+export const MONITOR_TOOL_NAMES = ['monitor_start', 'background_run', 'background_extend', 'background_stop', 'keep_working'] as const
 
 /** The permission key a monitor or background command asks under when the permission mode does not allow it. */
 export const MONITOR_PERMISSION_KEY = 'mousse:monitor'
@@ -35,6 +35,14 @@ function runsCommands(tool: string) {
   return (turn: AppToolTurn): true | string => (turn.modeFacts.readOnly ? `${tool} runs in the background, which this mode does not allow.` : true)
 }
 
+function idOf(args: Record<string, unknown>): string {
+  const id = text(args.id).trim()
+  if (!id) throw new MonitorInputError('id is required.')
+  return id
+}
+
+const notRunning = (id: string): MonitorInputError => new MonitorInputError(`Nothing with id ${id} runs in this thread now; it may have ended already.`)
+
 function shown(view: MonitorView & { replayed?: true }): Record<string, unknown> {
   return {
     id: view.id,
@@ -49,7 +57,7 @@ function shown(view: MonitorView & { replayed?: true }): Record<string, unknown>
 }
 
 /**
- * `monitor_start`, `background_run`, `background_stop` and `keep_working`: a thread's agent leaves something running
+ * `monitor_start`, `background_run`, `background_extend`, `background_stop` and `keep_working`: a thread's agent leaves something running
  * while it keeps working, and is told what it reports and when it ends (`ThreadMonitors`). Starting a script needs what
  * running a shell command needs: never in a read-only subagent or a read-only mode, and it asks first unless the permission
  * mode is Full access (a WebSocket only reads, so any mode that allows edits starts one). Personal bots keep their own
@@ -82,7 +90,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
         `Events within ${MONITOR_BATCH_MS} ms of each other arrive as one notice.`,
         'Make the script print on failure, on exit and on timeout too, not only on success: a script that prints nothing looks the same as one still waiting.',
         'Busy monitors keep running. Notices batch the output and report how many events were omitted when a batch fills.',
-        'When it ends (the script exits, the socket closes, its time runs out, the thread is stopped, or Mousse restarts) a last notice says why; after a timeout start it again if you still need it.',
+        'When it ends (the script exits, the socket closes, its time runs out, the thread is stopped, or Mousse restarts) a last notice says why. You are told shortly before its time runs out, and background_extend gives it more.',
         'Prefer a monitor or background_run to polling in a loop or waiting in your turn. The thread shows as Working while it runs. Stop it with background_stop.'
       ].join(' '),
       inputSchema: {
@@ -123,7 +131,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
       description: [
         'Run one shell command in the background, in the thread\'s project folder, or in No project the folder the thread works in (sh on macOS and Linux, cmd on Windows), and be told once when it ends:',
         'a notice (<mousse_notice kind="monitor_event">) with its exit code and the end of its output. Use it for "tell me when this finishes" (a build, a test run, a wait loop that exits when something happens) instead of waiting in your turn.',
-        'You may end your turn: the notice starts a new one. The thread shows as Working while it runs. Stop it with background_stop.'
+        'You may end your turn: the notice starts a new one. The thread shows as Working while it runs. You are told shortly before its time runs out, and background_extend gives it more. Stop it with background_stop.'
       ].join(' '),
       inputSchema: {
         type: 'object',
@@ -153,6 +161,27 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
       })))
     },
     {
+      name: 'background_extend',
+      description: 'Give one of this thread\'s monitors or background commands more time while it runs. You are told again shortly before the new time runs out.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'The id it was started with.' },
+          minutes: { type: 'number', description: 'How much more, on top of the time it has left.' }
+        },
+        required: ['id', 'minutes']
+      },
+      access: 'actsAsCaller',
+      class: 'mutation',
+      listed,
+      describe: (args) => `Gave ${text(args.id) || 'background work'} more time`,
+      handler: (args, ctx) => run((service) => {
+        const extended = service.extend(threadOf(ctx), idOf(args), args.minutes)
+        if (!extended) throw notRunning(idOf(args))
+        return shown(extended)
+      })
+    },
+    {
       name: 'background_stop',
       description: 'Stop one of this thread\'s monitors, background commands or keep_working holds by its id (from monitor_start, background_run, keep_working or running_list). No notice follows: this result carries anything it reported since its last notice (unreported) and a background command\'s last output (tail).',
       inputSchema: {
@@ -165,10 +194,8 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
       listed,
       describe: (args) => `Stopped ${text(args.id) || 'background work'}`,
       handler: (args, ctx) => run((service) => {
-        const id = text(args.id).trim()
-        if (!id) throw new MonitorInputError('id is required.')
-        const stopped = service.stop(threadOf(ctx), id)
-        if (!stopped) throw new MonitorInputError(`Nothing with id ${id} runs in this thread now; it may have ended already.`)
+        const stopped = service.stop(threadOf(ctx), idOf(args))
+        if (!stopped) throw notRunning(idOf(args))
         return {
           id: stopped.id,
           kind: stopped.kind,

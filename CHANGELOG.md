@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
+- Voice chat now closes the first time you ask, without asking if you are sure.
+- Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.

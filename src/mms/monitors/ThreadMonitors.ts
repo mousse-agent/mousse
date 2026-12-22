@@ -26,6 +26,8 @@ export {
  *   end of its output;
  * - a `keep_working` hold: nothing runs, the thread only shows as Working until it ends.
  *
+ * The agent is told shortly before a monitor's or a command's time runs out, and can give it more (`extend`).
+ *
  * Each one keeps its thread Working while it runs, and its end always reaches the agent as a notice: the script exited
  * or the socket closed (with the code), it could not start, its time ran out, the agent stopped
  * it, its thread was stopped, or the daemon restarted (told on the next start, from a small record kept per profile).
@@ -220,7 +222,7 @@ export class ThreadMonitors {
     if (!command) throw new MonitorInputError('A command is required.')
     if (command.length > MONITOR_COMMAND_CHARS) throw new MonitorInputError(`Keep command to ${MONITOR_COMMAND_CHARS} characters.`)
     if (!input.cwd) throw new MonitorInputError('background_run needs a project folder, and this thread has none.')
-    const minutes = monitorMinutes(input.timeoutMinutes, BACKGROUND_DEFAULT_MINUTES, this.deps.backgroundMaxMinutes?.() ?? BACKGROUND_MAX_MINUTES)
+    const minutes = monitorMinutes(input.timeoutMinutes, BACKGROUND_DEFAULT_MINUTES, this.maxMinutes('background'))
     return this.start({ threadId: input.threadId, kind: 'background', description, command, cwd: input.cwd, minutes }, input.requestKey)
   }
 
@@ -231,6 +233,27 @@ export class ThreadMonitors {
     const description = this.description(input.reason, 'reason')
     const minutes = monitorMinutes(input.minutes, KEEP_WORKING_DEFAULT_MINUTES)
     return this.start({ threadId: input.threadId, kind: 'keep_working', description, minutes }, input.requestKey)
+  }
+
+  /**
+   * Gives one of the thread's own more time (`background_extend`): `minutes` on top of what it has left. Undefined when it
+   * is not running.
+   */
+  extend(threadId: string, id: string, minutes: unknown): MonitorView | undefined {
+    const job = this.own(threadId).find((running) => running.id === id)
+    if (!job) return undefined
+    if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0) throw new MonitorInputError('minutes is required: how much more time it needs.')
+    const max = this.maxMinutes(job.kind as MonitorKind)
+    if (job.limitMs >= max * 60_000) throw new MonitorInputError(`It already has all the time a background command may run: ${max} minutes. The user sets that limit in Settings → Agents → Guardrails.`)
+    const extended = this.jobs.extend({ kind: 'thread', threadId }, id, minutes * 60_000, max * 60_000)
+    if (!extended) return undefined
+    this.changed(threadId)
+    return this.view(extended)
+  }
+
+  /** The longest one of `kind` may run, in minutes: only a background command has a limit. */
+  private maxMinutes(kind: MonitorKind): number {
+    return kind === 'background' ? this.deps.backgroundMaxMinutes?.() ?? BACKGROUND_MAX_MINUTES : Number.POSITIVE_INFINITY
   }
 
   private description(value: string, name = 'description'): string {
@@ -263,8 +286,14 @@ export class ThreadMonitors {
         limitMs: input.minutes * 60_000,
         holdsOwner: true,
         sink: {
-          events: (info, batch) => this.post(info, batch.events, batch.dropped, batch.notice, 'needed'),
+          events: (info, batch) => this.post(info, { ...batch, attention: 'needed' }),
           latest: () => this.changedLater(input.threadId),
+          // A hold's end stops nothing and says itself how to go on; one that can get no more time has nothing to be asked.
+          ...(input.kind === 'keep_working' ? {} : {
+            nearLimit: (info, { leftMs, notice }) => {
+              if (info.limitMs < this.maxMinutes(input.kind) * 60_000) this.post(info, { notice, attention: 'needed', leftMs, ...(input.kind === 'background' ? { tail: info.tail } : {}) })
+            }
+          }),
           end: (info, end, final, tag) => {
             ended = true
             this.ended(info, end, final, (tag as Attention | undefined) ?? 'needed')
@@ -290,21 +319,22 @@ export class ThreadMonitors {
 
   // ---------------------------------------------------------------- notices
 
-  private post(job: JobInfo, events: string[], dropped: number, notice: number, attention: MonitorEventPayload['attention'], end?: MonitorEnd, tail?: string): void {
+  private post(job: JobInfo, sent: { notice: number; attention: MonitorEventPayload['attention']; events?: string[]; dropped?: number; leftMs?: number; end?: MonitorEnd; tail?: string }): void {
     const threadId = threadOf(job)
     const payload: MonitorEventPayload = {
       kind: 'monitor_event',
       monitorId: job.id,
       monitorKind: job.kind as MonitorKind,
       description: job.label,
-      events,
-      ...(dropped ? { droppedEvents: dropped } : {}),
-      ...(end ? { end } : {}),
-      ...(end && job.kind === 'background' ? { tail: tail ?? '' } : {}),
-      attention
+      events: sent.events ?? [],
+      ...(sent.dropped ? { droppedEvents: sent.dropped } : {}),
+      ...(sent.leftMs !== undefined ? { minutesLeft: Math.round(sent.leftMs / 60_000) } : {}),
+      ...(sent.end ? { end: sent.end } : {}),
+      ...(sent.tail !== undefined ? { tail: sent.tail } : {}),
+      attention: sent.attention
     }
     try {
-      this.deps.post(threadId, payload, `monitor:${job.id}:${notice}`)
+      this.deps.post(threadId, payload, `monitor:${job.id}:${sent.notice}`)
     } catch (error) {
       console.warn('a monitor notice could not be posted', { monitorId: job.id, threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -319,7 +349,7 @@ export class ThreadMonitors {
     const wasRunning = this.entries.delete(job.id)
     // A thread's monitors carry no match, so their ends are a monitor's.
     const told = attention !== 'silent' && (job.kind !== 'keep_working' || end.reason === 'timeout')
-    if (told) this.post(job, final.events, final.dropped, final.notice, attention, end as MonitorEnd, final.tail)
+    if (told) this.post(job, { notice: final.notice, attention, events: final.events, dropped: final.dropped, end: end as MonitorEnd, ...(job.kind === 'background' ? { tail: final.tail } : {}) })
     if (!wasRunning) return
     this.deps.working?.(threadId, this.has(threadId))
     this.changed(threadId)

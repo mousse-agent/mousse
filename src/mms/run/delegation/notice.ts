@@ -120,6 +120,7 @@ function noticeText(row: InboxRecord, context: NoticeContext, items: SubagentNot
         kind: payload.monitorKind,
         lines: payload.events,
         ...(payload.droppedEvents ? { dropped: payload.droppedEvents } : {}),
+        ...(payload.minutesLeft !== undefined ? { minutesLeft: payload.minutesLeft } : {}),
         ...(payload.end ? { end: payload.end } : {}),
         ...(payload.tail?.trim() ? { tail: payload.tail } : {})
       }
@@ -220,7 +221,7 @@ function monitorEndText(payload: MonitorEventPayload): string | undefined {
   }
 }
 
-/** What a thread's monitor or background command reported: its events as outside text, then how it ended. */
+/** What a thread's monitor or background command reported: its events as outside text, then that its time is nearly up, or how it ended. */
 function monitorNotice(payload: MonitorEventPayload): string {
   const name = `Your ${MONITOR_NAME[payload.monitorKind]} ${payload.monitorId}${payload.description ? ` ("${head(payload.description)}")` : ''}`
   const parts: NoticePart[] = []
@@ -228,6 +229,8 @@ function monitorNotice(payload: MonitorEventPayload): string {
     parts.push(`${name} reported:`, quoted(`${MONITOR_NAME[payload.monitorKind]} output`, payload.events.join('\n')))
     if (payload.droppedEvents) parts.push(`${payload.droppedEvents} more ${payload.droppedEvents === 1 ? 'event' : 'events'} arrived with these and were left out.`)
   } else parts.push(`${name}:`)
+  if (payload.minutesLeft !== undefined)
+    parts.push(`Its time is nearly up: it is stopped in about ${payload.minutesLeft} ${payload.minutesLeft === 1 ? 'minute' : 'minutes'}. background_extend (id ${payload.monitorId}) gives it more time.`)
   const end = monitorEndText(payload)
   if (end) parts.push(end)
   if (payload.tail?.trim()) parts.push('Its last output:', quoted('command output', payload.tail))

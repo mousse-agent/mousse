@@ -123,7 +123,8 @@ describe('thread monitors', () => {
       if (kind === 'command' && reason !== 'timeout') expect(s.posted.flatMap((entry) => entry.payload.events)).toContain('last words')
       if (kind === 'url') expect(s.posted.flatMap((entry) => entry.payload.events)).toContain('{"deploy":"started"}')
       if (kind === 'background') {
-        expect(s.posted).toHaveLength(1)
+        // Told once, when it ends: only one that runs out of time is told before too.
+        expect(s.posted).toHaveLength(reason === 'timeout' ? 2 : 1)
         expect(ends[0]!.payload.tail).toContain('all tests passed')
       }
     }
@@ -195,6 +196,67 @@ describe('thread monitors', () => {
     const again = s.monitors.startMonitor(command('t1', { requestKey: 'k1' }))
     expect(again).toMatchObject({ id: first.id, replayed: true })
     expect(s.children).toHaveLength(1)
+  })
+
+  describe('time running out', () => {
+    const minutes = (count: number) => vi.advanceTimersByTime(count * 60_000)
+    const warnings = (s: ReturnType<typeof setup>) => s.posted.filter((entry) => entry.payload.minutesLeft !== undefined).map((entry) => entry.payload)
+    const start = (s: ReturnType<typeof setup>, kind: 'command' | 'url' | 'background', timeoutMinutes?: number) => kind === 'url'
+      ? s.monitors.startMonitor({ threadId: 't1', description: 'deploys', url: 'wss://example.test/feed', timeoutMinutes })
+      : kind === 'background' ? s.monitors.startBackground(command('t1', { timeoutMinutes })) : s.monitors.startMonitor(command('t1', { timeoutMinutes }))
+
+    it.each(['command', 'url', 'background'] as const)('a %s is told of before its time runs out, and more time keeps it running past its first end', (kind) => {
+      const s = setup()
+      const view = start(s, kind, 20)
+      s.children[0]?.print('half way\n')
+      minutes(15)
+      expect(warnings(s)).toEqual([])
+      minutes(4)
+      expect(warnings(s)).toEqual([expect.objectContaining({ monitorId: view.id, attention: 'needed' })])
+      if (kind === 'background') expect(warnings(s)[0]!.tail).toContain('half way')
+
+      const extended = s.monitors.extend('t1', view.id, 40)
+      expect(Date.parse(extended!.until) - Date.parse(view.until)).toBe(40 * 60_000)
+      // Past the first end it still runs, and nobody is told again until the new end is near.
+      minutes(30)
+      expect(s.monitors.list('t1')).toHaveLength(1)
+      expect(warnings(s)).toHaveLength(1)
+      minutes(11)
+      expect(s.monitors.list('t1')).toEqual([])
+      expect(warnings(s)).toHaveLength(2)
+      expect(s.posted.at(-1)!.payload.end).toEqual({ reason: 'timeout', minutes: 60 })
+      // Each notice has a key of its own, so none is taken for a retry of another.
+      expect(new Set(s.posted.map((entry) => entry.key)).size).toBe(s.posted.length)
+    })
+
+    it('says nothing before the end when it is over in minutes, when it is a hold, or when it ended already', () => {
+      const s = setup()
+      start(s, 'command', 2)
+      s.monitors.keepWorking({ threadId: 't1', reason: 'a review', minutes: 20 })
+      const done = start(s, 'background', 20)
+      s.children[1]!.exit(0)
+      minutes(60)
+      expect(warnings(s)).toEqual([])
+      expect(s.monitors.extend('t1', done.id, 10)).toBeUndefined()
+    })
+
+    it('a background command never gets past the longest time the user allows, and is not asked about time it cannot get', () => {
+      const s = setup({ backgroundMaxMinutes: () => 30 })
+      const view = start(s, 'background', 20)
+      const extended = s.monitors.extend('t1', view.id, 500)
+      expect(Date.parse(extended!.until) - Date.parse(view.startedAt)).toBe(30 * 60_000)
+      expect(() => s.monitors.extend('t1', view.id, 1)).toThrow(MonitorInputError)
+      minutes(30)
+      expect(s.posted.map((entry) => entry.payload.end?.reason)).toEqual(['timeout'])
+    })
+
+    it('gives time only to the caller thread\'s own, and only a real amount', () => {
+      const s = setup()
+      const view = start(s, 'command', 20)
+      expect(s.monitors.extend('t2', view.id, 40)).toBeUndefined()
+      for (const amount of [undefined, 0, -5, Number.NaN, '40']) expect(() => s.monitors.extend('t1', view.id, amount)).toThrow(MonitorInputError)
+      expect(s.monitors.list('t1')[0]!.until).toBe(view.until)
+    })
   })
 
   it('refuses bad input before anything starts', () => {

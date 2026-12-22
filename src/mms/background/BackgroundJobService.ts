@@ -59,6 +59,10 @@ export const MAX_ENDED_JOBS_PER_OWNER = 100
 /** Most characters of a match expression. */
 export const MAX_MATCH_CHARS = 200
 const LATEST_CHARS = 200
+/** How long before its time runs out a job's caller is told (`JobSink.nearLimit`): a fifth of the time it has, at most this. */
+const NEAR_LIMIT_MAX_MS = 5 * 60_000
+/** A warning that would come later than this before the end is not sent: nobody could act on it in time. */
+const NEAR_LIMIT_MIN_MS = 60_000
 
 export class JobInputError extends Error {}
 
@@ -100,6 +104,8 @@ export interface JobSink {
   events?(job: JobInfo, batch: { events: string[]; dropped: number; notice: number }): void
   /** A new latest line (throttle it yourself). */
   latest?(job: JobInfo): void
+  /** Its time is nearly up: `leftMs` until it is ended, unless it is given more (`extend`). `notice` as in `events`. */
+  nearLimit?(job: JobInfo, warning: { leftMs: number; notice: number }): void
   /**
    * Once, when it ends for any reason but `closeWhere`. `final` carries what it printed since its last batch; `tag` is
    * what `stop` was given, so a caller tells its own stops apart.
@@ -323,7 +329,41 @@ export class BackgroundJobService {
       throw new JobInputError(`It could not start: ${error instanceof Error ? error.message : String(error)}`)
     }
     if (job.ended) return this.info(job)
-    job.timer = (this.deps.setTimer ?? defaultTimer)(() => this.end(job, { reason: 'timeout', minutes: job.limitMs / 60_000 }), job.limitMs)
+    this.arm(job, job.limitMs)
+    return this.info(job)
+  }
+
+  /** Ends the job in `ms`, telling its caller shortly before. */
+  private arm(job: Job, ms: number): void {
+    job.timer?.clear()
+    const setTimer = this.deps.setTimer ?? defaultTimer
+    const endIn = (left: number): void => {
+      job.timer = setTimer(() => this.end(job, { reason: 'timeout', minutes: Math.round(job.limitMs / 60_000) }), left)
+    }
+    const leftMs = Math.min(ms / 5, NEAR_LIMIT_MAX_MS)
+    if (!job.spec.sink.nearLimit || leftMs < NEAR_LIMIT_MIN_MS) return endIn(ms)
+    job.timer = setTimer(() => {
+      endIn(leftMs)
+      job.notices += 1
+      try {
+        job.spec.sink.nearLimit?.(this.info(job), { leftMs, notice: job.notices })
+      } catch (error) {
+        console.warn('a background job\'s time warning could not be sent', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }, ms - leftMs)
+  }
+
+  /**
+   * Gives a running job of `owner` `moreMs` on top of what it has left, up to `maxMs` in all. Undefined when it is not
+   * running.
+   */
+  extend(owner: JobOwner, id: string, moreMs: number, maxMs = Number.POSITIVE_INFINITY): JobInfo | undefined {
+    const job = this.running.get(id)
+    if (!job || !sameOwner(job.owner, owner)) return undefined
+    const ran = this.now() - job.startedAt
+    // A computer that slept can be past the end its timer has yet to reach: more time then counts from now.
+    job.limitMs = Math.min(Math.max(job.limitMs, ran) + moreMs, maxMs)
+    this.arm(job, Math.max(job.limitMs - ran, 0))
     return this.info(job)
   }
 

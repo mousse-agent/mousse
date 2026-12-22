@@ -89,7 +89,7 @@ export function monitorNoticeLine(item: Pick<SubagentNoticeItem, 'title' | 'moni
   const name = title ? `${kind} “${title}”` : kind
   const count = (monitor?.lines.length ?? 0) + (monitor?.dropped ?? 0)
   const lines = count ? plural(count, 'new line', 'new lines') : ''
-  if (!monitor?.end) return { name, detail: lines || 'reported', tone: 'done' }
+  if (!monitor?.end) return { name, detail: monitor?.minutesLeft !== undefined ? `has about ${monitor.minutesLeft} min left` : lines || 'reported', tone: 'done' }
   const { words, tone } = monitorEndWords(monitor.end)
   return { name, detail: lines ? `${lines} · ${words}` : words, tone }
 }

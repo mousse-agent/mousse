@@ -66,4 +66,11 @@ describe('monitor notices', () => {
     expect(text).not.toContain(forged)
     expect(text).toContain('3 more events')
   })
+
+  it('a command nearly out of time says how to give it more, with its last output', () => {
+    const text = planWakeNotice([{ kind: 'reconcile_notice', payload: event({ monitorId: 'bg-1', monitorKind: 'background', minutesLeft: 5, tail: 'test 40 of 90' }) } as never]).text
+    expect(text).toContain('background_extend (id bg-1)')
+    expect(text).toContain('5 minutes')
+    expect(text).toMatch(/<quoted from="command output">\ntest 40 of 90\n/)
+  })
 })
