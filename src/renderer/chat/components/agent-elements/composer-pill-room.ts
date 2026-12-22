@@ -46,12 +46,13 @@ export function useNewPillRoom(): PillRoom {
 }
 
 /**
- * How far `pill` stands above the composer's stack, from layout: a transform (the pill slid away while the reader is
- * scrolled up) does not count. Read it when no size animation runs on the pill.
+ * Reports how far `pill` stands above the composer's stack, from layout: a transform (the pill slid away while the
+ * reader is scrolled up) does not count. Call it when no size animation runs on the pill. In a hidden chat the pill has
+ * no layout to read: the room stays as it was, right when the chat shows again.
  */
-export function pillRoomOf(pill: HTMLElement): number {
+export function reportPillRoom(room: PillRoom | null, pill: HTMLElement): void {
   const stack = pill.closest(".chat-composer-stack");
   const slot = pill.offsetParent;
-  if (!stack || !slot) return 0;
-  return Math.max(0, stack.getBoundingClientRect().top - slot.getBoundingClientRect().top - pill.offsetTop);
+  if (!stack || !slot) return;
+  room?.set(Math.max(0, stack.getBoundingClientRect().top - slot.getBoundingClientRect().top - pill.offsetTop));
 }

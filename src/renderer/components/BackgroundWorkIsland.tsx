@@ -5,7 +5,7 @@ import { scaleMotionMs, useMotionScale } from '../lib/motion'
 import { Turning } from '../lib/turning'
 import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
-import { pillRoomOf, usePillRoom } from '../chat/components/agent-elements/composer-pill-room'
+import { reportPillRoom, usePillRoom } from '../chat/components/agent-elements/composer-pill-room'
 import type { BackgroundLine, BackgroundMarkKind } from './BackgroundWorkRow'
 import { BackgroundCommandBlock } from './BackgroundCommand'
 import type { IslandNotice } from '../stores/islandNoticeStore'
@@ -401,7 +401,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
     const next = { open, width: island.offsetWidth, height: island.offsetHeight }
     size.current = next
     // At its settled size, before it animates there: the transcript's end makes room for it once.
-    pillRoom?.set(pillRoomOf(island))
+    reportPillRoom(pillRoom, island)
     if (!from || !changed || !moving || typeof island.animate !== 'function') return
 
     const nextAnimation = island.animate(
@@ -413,7 +413,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
       if (resize.current !== nextAnimation) return
       resize.current = null
       size.current = { open, width: island.offsetWidth, height: island.offsetHeight }
-      pillRoom?.set(pillRoomOf(island))
+      reportPillRoom(pillRoom, island)
     }
     if (open && !resizing) island.firstElementChild?.animate(
       [{ opacity: 0, filter: 'blur(4px)' }, { opacity: 1, filter: 'blur(0)' }],
@@ -428,7 +428,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
     const stack = island?.closest('.chat-composer-stack')
     if (!pillRoom || !island || !stack || typeof ResizeObserver !== 'function') return
     const observer = new ResizeObserver(() => {
-      if (!resize.current) pillRoom.set(pillRoomOf(island))
+      if (!resize.current) reportPillRoom(pillRoom, island)
     })
     observer.observe(island)
     observer.observe(stack)

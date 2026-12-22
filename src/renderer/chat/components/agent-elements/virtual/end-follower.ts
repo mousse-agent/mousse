@@ -272,8 +272,9 @@ export function createEndFollower(options: {
 
   const writePillRoom = (px: number) => {
     if (px === pillRoom) return;
-    // Smaller, the browser clamps the view to the shorter end; marked as ours.
-    options.onProgrammaticScroll();
+    // Smaller, the browser clamps the view to the shorter end. Following, that is ours. A reader up in the thread whom
+    // it puts on the end is there as if they had scrolled to it, and follows it from then on.
+    if (options.mode() === "following-end") options.onProgrammaticScroll();
     pillRoom = px;
     sizeEnd();
     const container = options.container();

@@ -2146,6 +2146,8 @@ export const MessageList = memo(function MessageList({
     cancelPromptScroll();
     follower.cancel();
     dispatchFollow({ type: "intent", intent });
+    // Going back down: the scrolls that follow are the reader's, even right after one of ours.
+    if (intent === "scroll-toward" && followModeRef.current === "free") programmaticScrollAtRef.current = -Infinity;
     follower.settle();
   };
 
