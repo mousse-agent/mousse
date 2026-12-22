@@ -220,6 +220,20 @@ type SavedSession = {
   /** The client name (`CLAUDE_CODE_ENTRYPOINT`) the session last ran under; absent for the Agent SDK default. A compaction resumes with it, so a warm cache still matches. */
   entrypoint?: string
 }
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+/** Whether a session read from its file has the shape a turn relies on, whatever else the file holds. */
+function isSavedSession(value: object): value is SavedSession {
+  const saved = value as Record<keyof SavedSession, unknown>
+  const text = (field: unknown): boolean => field === undefined || typeof field === 'string'
+  const textOrNull = (field: unknown): boolean => field === null || text(field)
+  const { turns, fork, usageBaseline: usage } = saved
+  return typeof saved.sessionId === 'string' && typeof saved.cwd === 'string' &&
+    text(saved.model) && text(saved.instanceId) && text(saved.entrypoint) && textOrNull(saved.headEntryId) && textOrNull(saved.credentialIdentity) &&
+    (turns === undefined || (Array.isArray(turns) && turns.every((turn) => isRecord(turn) && text(turn.prompt) && textOrNull(turn.headEntryId)))) &&
+    (fork === undefined || (isRecord(fork) && typeof fork.from === 'string' && typeof fork.at === 'string')) &&
+    (usage === undefined || (isRecord(usage) && typeof usage.sessionId === 'string' && isRecord(usage.modelUsage) && Object.values(usage.modelUsage).every(isRecord) &&
+      (usage.precounted === undefined || isRecord(usage.precounted))))
+}
 type Settings = {
   /**
    * Always `cli` once loaded: Claude Code uses the sign-in from your terminal. Older versions
@@ -1220,7 +1234,7 @@ export class ClaudeSubscriptionProviderService {
   ) {
     this.dir = dependencies.stateDir ?? claudeSubscriptionDir(profileHome)
     this.settingsPath = join(this.dir, 'settings.json')
-    this.sessions = new SavedSessions(join(this.dir, 'sessions'), () => !this.settingsError && !this.settingsFrozen)
+    this.sessions = new SavedSessions(this.dir, () => !this.settingsError && !this.settingsFrozen, isSavedSession)
     this.liveConfig = dependencies.live === false ? null : { ...DEFAULT_LIVE_TIMINGS, ...dependencies.live }
     this.loadSettings()
     // Start folders a killed service left behind (`CLAUDE_MCP_START_FOLDER`), removed in the background.
@@ -3799,12 +3813,23 @@ export class ClaudeSubscriptionProviderService {
     const previous = this.live.get(input.threadId)
     if (previous && !input.continuation) previous.meta.pushedFailed = false
     const instanceId = input.instanceId ?? CLAUDE_INSTANCE_ID
+    /** Nothing is sent yet: a session file that cannot be written ends this turn, never the thread's next one. */
+    const changeSaved = (change: () => void): void => {
+      try {
+        change()
+      } catch (error) {
+        this.controllers.delete(controller)
+        this.activeThreads.delete(input.threadId)
+        input.signal?.removeEventListener('abort', cancel)
+        throw error
+      }
+    }
     // A native session belongs to one instance; another instance starts fresh.
     let stored = this.sessions.get(input.threadId)
     if (stored?.fork && (input.historyHandedOver || input.handoffUnplanned || locked)) {
       // The prompt carries the parent's history, or whether turns ran elsewhere since the branch was made
       // is unknown: the branch is not resumed beside it.
-      this.forgetConversation(input.threadId)
+      changeSaved(() => this.forgetConversation(input.threadId))
       stored = undefined
     }
     const candidate = stored && sessionBoundTo(stored, instanceId) ? stored : undefined
@@ -3817,8 +3842,17 @@ export class ClaudeSubscriptionProviderService {
     const editCounter = new ClaudeNativeEditCounter(input.cwd, input.onLineEdits)
     const savedHeadEntryId = stored?.headEntryId
     if (stored) {
-      delete stored.headEntryId
-      this.sessions.save(input.threadId)
+      const taken = stored
+      changeSaved(() => {
+        delete taken.headEntryId
+        try {
+          this.sessions.save(input.threadId)
+        } catch (error) {
+          // Its file still names the boundary: the next turn may continue from it.
+          if (savedHeadEntryId !== undefined) taken.headEntryId = savedHeadEntryId
+          throw error
+        }
+      })
     }
     const frames = new TurnFrames(input, metrics)
     // A Stop cancels the turn's controller: what its aborted result drops reads as stopped.

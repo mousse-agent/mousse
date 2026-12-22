@@ -269,8 +269,9 @@ export interface HarnessGateway {
    */
   standaloneWorkspace?(instanceId: string, threadId: string): string | undefined
   /**
-   * Removes the folders every instance keeps for `threadId` as a thread with no project (`HarnessDriver.standaloneWorkspaces`):
-   * the thread was deleted for good. Throws, naming each folder left, when one could not be removed.
+   * Removes the folders every instance keeps for `threadId` as a thread with no project, and any file it keeps for that
+   * thread alone (`HarnessDriver.standaloneWorkspaces`): the thread was deleted for good. Throws, naming each one left,
+   * when one could not be removed.
    */
   releaseStandaloneWorkspaces?(threadId: string): Promise<void>
   /**

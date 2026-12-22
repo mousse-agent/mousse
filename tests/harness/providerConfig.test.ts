@@ -114,7 +114,7 @@ describe('provider instance configuration', () => {
     const store = profileStore()
     const profile = start(dir, store)
     await profile.harness.instances.configure('claude', { args: ['--verbose'], env: { A: '1' } })
-    saveClaudeSession(claudeSubscriptionDir(dir), 't', { sessionId: 'kept' })
+    saveClaudeSession(claudeSubscriptionDir(dir), 't', { sessionId: 'kept', cwd: dir })
     profile.claude.forgetConversation('t')
     expect(savedClaudeSession(claudeSubscriptionDir(dir), 't')).toBeUndefined()
     const next = restart(dir, store)

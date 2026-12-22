@@ -1,6 +1,6 @@
 import { approvalWorker } from './support/approvalWorker'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -753,12 +753,49 @@ describe('Claude Subscription native provider', () => {
     expect([otherFile!, '../settings.json'].map((name) => statSync(join(directory, name), { bigint: true }).ino)).toEqual(before)
     expect(readdirSync(directory)).toHaveLength(2)
 
-    writeFileSync(join(directory, readdirSync(directory).find((name) => name !== otherFile)!), '{"threadId":')
+    const own = join(directory, readdirSync(directory).find((name) => name !== otherFile)!)
+    const record = JSON.parse(readFileSync(own, 'utf8')) as { threadId: string; session: Record<string, unknown> }
+    expect(record.session).toMatchObject({ sessionId: 'vendor-session', headEntryId: 'history' })
+    const history = 'what the thread said before'
+    // Cut short, or whole JSON that is not a session: fields a turn, a cut and the usage count read.
+    const damaged = ['{"threadId":', ...[{ turns: {} }, { turns: [null] }, { sessionId: 7 }, { cwd: null }, { fork: { from: 'a' } }, { usageBaseline: { sessionId: 'vendor-session' } }]
+      .map((wrong) => JSON.stringify({ ...record, session: { ...record.session, ...wrong } }))]
+    for (const content of damaged) {
+      writeFileSync(own, content)
+      inputs.length = 0
+      const again = f.openService()
+      await expect(again.chat({ ...chatInput(f.home), headEntryId: 'history', history }), content).resolves.toBeDefined()
+      expect(inputs.map((input) => input.options.resume), content).toEqual([undefined])
+      const sent: unknown[] = []
+      for await (const message of inputs[0]!.prompt as AsyncIterable<unknown>) sent.push(message)
+      expect(JSON.stringify(sent), content).toContain(history)
+      await again.stop()
+    }
+    // The other thread's session, and the same record undamaged, are continued.
+    writeFileSync(own, JSON.stringify(record))
+    inputs.length = 0
     const again = f.openService()
-    await again.chat({ ...chatInput(f.home), headEntryId: 'history', history: 'history' })
+    await again.chat({ ...chatInput(f.home), headEntryId: 'history', history })
     await again.chat({ ...chatInput(f.home), threadId: 'other', headEntryId: 'other history', history: 'other history' })
-    expect(inputs.slice(2).map((input) => input.options.resume)).toEqual([undefined, 'vendor-session'])
+    expect(inputs.map((input) => input.options.resume)).toEqual(['vendor-session', 'vendor-session'])
     await again.stop()
+  })
+  it('a session file that cannot be written fails its turn before anything is sent, and the next turn continues the session', async () => {
+    const inputs: Array<{ options: Options; prompt: unknown }> = []
+    const f = fixture((input) => { inputs.push(input); return fakeQuery([result]) })
+    const directory = join(dirname(f.settingsPath), 'sessions')
+    await f.service.chat(chatInput(f.home))
+    f.service.commitConversation('thread', 'history')
+    // A file where the folder was: nothing can be written in it, on any system.
+    renameSync(directory, `${directory}.away`)
+    writeFileSync(directory, '')
+    await expect(f.service.chat({ ...chatInput(f.home), headEntryId: 'history', history: 'history' })).rejects.toThrow(/EEXIST|ENOTDIR/)
+    expect(inputs).toHaveLength(1)
+    rmSync(directory)
+    renameSync(`${directory}.away`, directory)
+    await f.service.chat({ ...chatInput(f.home), headEntryId: 'history', history: 'history' })
+    expect(inputs.map((input) => input.options.resume)).toEqual([undefined, 'vendor-session'])
+    await f.service.stop()
   })
   it('resumes a saved session only on the instance that created it', async () => {
     const inputs: Array<{ options: Options; prompt: unknown }> = []
