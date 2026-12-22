@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Typing, streaming replies and switching chats are smoother, most of all in long chats.
+- Typing, streaming replies and switching chats are smoother.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
