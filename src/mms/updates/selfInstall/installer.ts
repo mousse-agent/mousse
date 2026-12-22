@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync } fr
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { RemoteUpdateError, RemoteUpdateStep } from '../../../shared/remoteUpdates'
+import { NO_INTEL_MAC_BUILD } from '../../../shared/updates'
 import { takeInstallFolderLock } from '../../../main/updates/installFolderLock'
 import { downloadVerified, DownloadError, fetchText } from './download'
 import { readReleaseRecord, writeReleaseRecord, type ReleaseRecord } from './integrity'
@@ -309,7 +310,8 @@ export abstract class BaseInstaller {
         return { ok: false, error: 'version_unavailable', detail: `Release ${version} has no ${checksumsName(version)}.` }
       return { ok: false, error: 'download_failed', detail: messageOf(error) }
     }
-    return checksumFor(sums, asset) ?? { ok: false, error: 'version_unavailable', detail: `Release ${version} lists no single checksum for ${asset}.` }
+    const none = asset.endsWith('-x64-mac.zip') ? NO_INTEL_MAC_BUILD : `Release ${version} lists no single checksum for ${asset}.`
+    return checksumFor(sums, asset) ?? { ok: false, error: 'version_unavailable', detail: none }
   }
 
   /**
