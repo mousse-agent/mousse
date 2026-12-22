@@ -93,17 +93,16 @@ describe('bots.chat.send', () => {
   })
 
   // The owner writes again while the bot answers; the bot reads it once its first reply is written (row `t-table`). That
-  // reply is never posted as it stands: it and what the turn writes after it are one message (issue #3620, rule 2), and
-  // the draft is kept until it posts. Inputs: what the turn writes after it (an answer in a new row; more in the same row,
-  // as a runtime that appends does; the draft again; nothing, its last words being that reply; an empty row), and whether
-  // the runtime says its read cut the turn with no words after it.
+  // reply is only a draft: what the turn writes after it replaces it (issue #3714, rule 1), and it posts as it was when
+  // the turn writes nothing more (rule 2). Inputs: what the turn writes after it (an answer; nothing, its last words
+  // being that reply; that reply with an applet added; an empty row; only the silent marker), and whether the runtime
+  // says its read cut the turn with no words after it.
   it.each([
-    ['an answer after it', { text: 'Then leave Hetzner out.', messageId: 't-answer' }, ['Hourly VPS table\n\nThen leave Hetzner out.']],
-    ['more in the same row', { text: 'Hourly VPS table Then leave Hetzner out.', messageId: 't-table' }, ['Hourly VPS table Then leave Hetzner out.']],
-    ['the draft again', { text: 'Hourly VPS table\n\nWithout Hetzner: 3 hosts.', messageId: 't-answer' }, ['Hourly VPS table\n\nWithout Hetzner: 3 hosts.']],
+    ['an answer after it', { text: 'Three hosts without Hetzner.', messageId: 't-answer' }, ['Three hosts without Hetzner.']],
     ['nothing after it', { text: 'Hourly VPS table', messageId: 't-table' }, ['Hourly VPS table']],
     ['only an applet added to its row', { text: 'Hourly VPS table\n\n[Prices applet]', messageId: 't-table' }, ['Hourly VPS table\n\n[Prices applet]']],
     ['an empty last row', { text: '', messageId: 't-empty' }, ['Hourly VPS table']],
+    ['only the silent marker', { text: '[SILENT]', messageId: 't-silent' }, ['Hourly VPS table']],
     ['nothing after it, and the runtime says the read cut it', { text: 'Hourly VPS table', messageId: 't-table', unanswered: true }, []]
   ] as const)('a reply written before the owner\'s next message waits for the one reply that answers both (%s)', async (_label, end, replies) => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: `vps-${_label}` })
@@ -114,8 +113,7 @@ describe('bots.chat.send', () => {
     steer.attached()
     const second = await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: `hetzner-${_label}` })
     const read = steer.take()!
-    // The turn is told its reply so far was not sent and goes out with what it writes next.
-    expect(read.text).toContain('has not been sent yet: it reaches them together with what you write next, as one reply')
+    expect(read.text).toContain('has not been sent, and what you write next replaces it')
     steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
     const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
     expect(posted()).toEqual([])
@@ -130,14 +128,13 @@ describe('bots.chat.send', () => {
     } else expect(f.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `draft:${activationId}`)).toBeUndefined()
   })
 
-  // Two owner messages reach the same turn: each read takes the reply written by then into the draft, and the turn's last
-  // row may be the second snapshot itself, go on from it, or be new. Each part shows once (review R2).
+  // Two owner messages reach the same turn: each read makes the reply written by then the draft, in place of the one
+  // before, and the turn's last row may be the second snapshot itself, be new, or be empty.
   it.each([
-    ['the second snapshot is the last row', { text: 'Two have parking.', messageId: 't-2' }, 'Found three flats.\n\nTwo have parking.'],
-    ['the last row goes on from the second snapshot', { text: 'Two have parking. One is by the park.', messageId: 't-2' }, 'Found three flats.\n\nTwo have parking. One is by the park.'],
-    ['a new last row', { text: 'One is by the park.', messageId: 't-3' }, 'Found three flats.\n\nTwo have parking.\n\nOne is by the park.'],
-    ['nothing after the second', { text: '', messageId: 't-3' }, 'Found three flats.\n\nTwo have parking.']
-  ] as const)('two messages that reach one turn: each part of its reply shows once (%s)', async (_label, end, reply) => {
+    ['the second snapshot is the last row', { text: 'Two have parking.', messageId: 't-2' }, 'Two have parking.'],
+    ['a new last row', { text: 'One has parking and is by the park.', messageId: 't-3' }, 'One has parking and is by the park.'],
+    ['nothing after the second', { text: '', messageId: 't-3' }, 'Two have parking.']
+  ] as const)('two messages that reach one turn: only its last reply shows (%s)', async (_label, end, reply) => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Search flats near the park', clientRequestId: `flats-${_label}` })
     await flush()
     const activationId = message.activationId!
