@@ -100,7 +100,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { LAUNCHER_STOP_REASON, TitleTakenRejection, type CommandResult, type RunEngine, type SendDelegation, type StopResult } from '../run/RunEngine'
 import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
 import { CARRIES_ON_SOURCES, isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource, transferModeOf } from '../run/delegation/sources'
-import { runEngineTreeFacts, runLineage } from '../run/webhookProvenance'
+import { runEngineTreeFacts, runLineage, startingRows } from '../run/webhookProvenance'
 import { childBusy, childHoldReasons, currentRun, deleteRunResults, readRunResultText } from '../run/delegation/hold'
 import { SettleNotices, type PlannedSettleNotice } from './settleNotices'
 import { decideUsageLimit, usageLimitOf, type UsageLimitDecision } from '../run/pausePolicy'
@@ -8549,9 +8549,10 @@ export class OrchestratorService extends EventEmitter {
     const engine = this.runEngine
     const lineage = runLineage(runEngineTreeFacts(engine), run.runId).flatMap(({ runId }) => engine.getRun(runId) ?? [])
     if (lineage.some((from) => this.runStartedByAgentOf(from, node))) return true
-    // A late steer that delivers notices is one more notice; one without them is somebody's message.
+    // A late steer that was started to deliver notices is one more notice; one without them is somebody's message,
+    // whatever joined it since.
     const carriesOn = (turn: RunRecord): boolean =>
-      CARRIES_ON_SOURCES.has(turn.source) || (turn.source === 'steer-late' && engine.inbox.listDeliveredByRun(turn.runId).length > 0)
+      CARRIES_ON_SOURCES.has(turn.source) || (turn.source === 'steer-late' && startingRows(engine, turn.runId).length > 0)
     const first = lineage.at(-1) ?? run
     if (!carriesOn(first)) return false
     // Any other turn in between, such as a person's goal, is where the work comes from.

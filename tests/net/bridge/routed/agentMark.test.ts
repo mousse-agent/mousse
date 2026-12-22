@@ -357,6 +357,8 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
 })
 
 describe('a Stop of a subagent\'s thread by the computer that started it', () => {
+  const notice = (engine: typeof t.owner.runEngine, threadId: string) =>
+    engine.inbox.append({ threadId, kind: 'reconcile_notice', payload: { kind: 'agent_note', senderThreadId: 'below', senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'subagent', text: 'Done', attention: 'needed' } })
   /** A subagent's thread here whose task, sent by the caller's agent, runs. */
   const subagent = async () => {
     standInForTurns()
@@ -473,9 +475,34 @@ describe('a Stop of a subagent\'s thread by the computer that started it', () =>
     const { id, engine, runId, run, stop } = await subagent()
     engine.markTerminal(runId, 'completed')
     const late = run('steer-late')
-    const effect = engine.outbox.enqueue({ runId: late, threadId: id, kind: 'turn.start', payload: {} })
-    const row = engine.inbox.append({ threadId: id, kind: 'reconcile_notice', payload: { kind: 'agent_note', senderThreadId: 'below', senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'subagent', text: 'Done', attention: 'needed' } })
-    engine.inbox.markDelivered([row.inboxId], effect.effectId)
+    const { inboxId } = notice(engine, id)
+    // As the service starts a queued notice's turn (`enqueueTurnStart`): the start names its rows.
+    const effect = engine.outbox.enqueue({ runId: late, threadId: id, kind: 'turn.start', payload: { inboxIds: [inboxId] } })
+    engine.inbox.markDelivered([inboxId], effect.effectId)
     expect(await stop()).toMatchObject({ stopped: true, runId: late })
+  }, 120_000)
+
+  it('leaves a person\'s late message when a notice joined its turn', async () => {
+    const { id, engine, runId, run, stop } = await subagent()
+    engine.markTerminal(runId, 'completed')
+    const late = run('steer-late')
+    engine.outbox.enqueue({ runId: late, threadId: id, kind: 'turn.start', payload: {} })
+    // A note, a result or a background notice the running turn read (`deliverAtToolBoundary`, a native steer).
+    const joins = () => {
+      const { inboxId } = notice(engine, id)
+      const steer = engine.outbox.recordDone({ runId: late, threadId: id, kind: 'turn.steer', payload: { inboxIds: [inboxId] } })
+      engine.inbox.markDelivered([inboxId], steer.effectId)
+      engine.inbox.markSteerTaken([inboxId], steer.effectId)
+      expect(engine.inbox.listDeliveredByRun(late)).toHaveLength(1)
+    }
+    joins()
+    expect(await stop()).toMatchObject({ stopped: false, runId: late, left: 'not_started_by_this_computer' })
+    expect(engine.getRun(late)!.outcome?.stopRequested).toBeUndefined()
+    // A later turn looks back past it only to the person's message, also while such a row is not settled yet.
+    engine.markTerminal(late, 'completed')
+    joins()
+    const woken = run('wake')
+    expect(await stop()).toMatchObject({ stopped: false, runId: woken, left: 'not_started_by_this_computer' })
+    expect(engine.getRun(woken)!.outcome?.stopRequested).toBeUndefined()
   }, 120_000)
 })

@@ -91,6 +91,14 @@ function safe<T>(read: () => T): T | undefined {
   }
 }
 
+/** The inbox rows `runId`'s turn was started to deliver; not those that joined it while it ran, which say nothing about who started it. */
+export function startingRows(engine: RunEngine, runId: string): string[] {
+  return engine.outbox.listForRun(runId)
+    .filter((effect) => effect.kind === 'turn.start')
+    .flatMap((effect) => (effect.payload as { inboxIds?: unknown } | null)?.inboxIds)
+    .filter((id): id is string => typeof id === 'string')
+}
+
 export function runEngineTreeFacts(engine: RunEngine): RunTreeFacts {
   return {
     run: (runId) => {
@@ -110,11 +118,7 @@ export function runEngineTreeFacts(engine: RunEngine): RunTreeFacts {
     parentRunOf: (childRunId) => engine.delegations.getByChildRun(childRunId)?.parentRunId,
     delegationsOf: (runId) => engine.delegations.listForParentRun(runId).map((delegation) => delegation.status),
     wakeCauses: (wakeRunId) => {
-      const inboxIds = engine.outbox.listForRun(wakeRunId)
-        .filter((effect) => effect.kind === 'turn.start')
-        .flatMap((effect) => (effect.payload as { inboxIds?: unknown }).inboxIds)
-        .filter((id): id is string => typeof id === 'string')
-      return engine.inbox.getMany(inboxIds).flatMap((row) => {
+      return engine.inbox.getMany(startingRows(engine, wakeRunId)).flatMap((row) => {
         const delegationId = (row.payload as { delegationId?: unknown } | null)?.delegationId
         const parentRunId = typeof delegationId === 'string' ? engine.delegations.get(delegationId)?.parentRunId : undefined
         return parentRunId ? [parentRunId] : []
