@@ -96,7 +96,7 @@ export class UndoService {
     expectedTurnId?: string,
     validateTarget?: (action: ThreadAction) => void
   ): Promise<ThreadAction> {
-    return withGitMutationLocks(this.threadDirectory, workspacePath, kind, async () => {
+    return withGitMutationLocks(this.threadDirectory, workspacePath, { change: kind }, async () => {
       const receipts = new ChangeReceiptService(this.threadDirectory)
       receipts.assertNoPendingOperation()
       this.actions.assertExpectedRevision(expectedJournalRevision)

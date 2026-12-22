@@ -433,24 +433,6 @@ export function showIncludeChecks(input: { canInclude: boolean; choosing: boolea
   return input.canInclude && (input.choosing || input.selection.kind !== 'all')
 }
 
-/**
- * Whether a turn runs where the folder's Git writes would be refused (`thread_busy`): the thread's own worktree
- * follows that thread; a project folder follows every thread working in it.
- */
-export function folderTurnRunning(
-  scope: { projectId: string | null; workspaceThreadId: string | null },
-  threads: ReadonlyArray<{ id: string; projectId?: string | null; worktreeEnabled?: boolean }>,
-  phaseOf: (threadId: string) => string | undefined
-): boolean {
-  const running = (threadId: string) => {
-    const phase = phaseOf(threadId)
-    return phase !== undefined && phase !== 'idle'
-  }
-  if (scope.workspaceThreadId) return running(scope.workspaceThreadId)
-  if (!scope.projectId) return false
-  return threads.some((thread) => thread.projectId === scope.projectId && thread.worktreeEnabled === false && running(thread.id))
-}
-
 /** Space on a line selection: leave the lines out when every hunk they touch is fully included, else include them. */
 export function includeValueForLines(hunks: ReadonlyArray<{ id: string; included: 'yes' | 'no' | 'partial' }>, choices: ReadonlyArray<{ hunk: string }>): boolean {
   const touched = hunks.filter((hunk) => choices.some((choice) => choice.hunk === hunk.id))
