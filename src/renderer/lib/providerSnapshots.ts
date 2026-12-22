@@ -1,7 +1,7 @@
 import { useCallback, useEffect } from 'react'
 import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot, type ProviderSnapshotsEvent, type StatusDescription } from '../../shared/harness/status'
-import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
+import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationKind, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
 import type { PermissionLimits } from '../../shared/permissionMode'
 import { legacyProviderForInstance, listingKey, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
@@ -407,15 +407,23 @@ export function operationOutcome(started: ProviderOperationStarted): Promise<Fin
  * Ends every running or awaited operation as failed: the service that ran them restarted (its
  * operations are gone), or the window moved to another profile. Their dialogs stop waiting.
  */
-export function failRunningOperations(message: string): void {
+export function failRunningOperations(message: (kind: ProviderOperationKind) => string): void {
   const { operations } = useProviderSnapshotsStore.getState()
   const running = new Map<string, ProviderOperationStarted>(awaited)
   for (const event of Object.values(operations)) {
     if (event.phase === 'progress' || event.phase === 'prompt') running.set(event.operationId, event)
   }
   for (const { operationId, instanceId, kind } of running.values()) {
-    applyOperationEvent({ operationId, instanceId, kind, phase: 'failed', error: { code: 'protocol', message, instanceId } })
+    applyOperationEvent({ operationId, instanceId, kind, phase: 'failed', error: { code: 'protocol', message: message(kind), instanceId } })
   }
+}
+
+/** What an operation's caller is told when the service connection came back and it may be gone. */
+const LOST: Record<ProviderOperationKind, string> = {
+  sign_in: 'The connection to the Mousse service was lost. Start the sign-in again.',
+  install: 'The connection to the Mousse service was lost during the install. Try again.',
+  update: 'The connection to the Mousse service was lost during the update. Try again.',
+  rollback: 'The connection to the Mousse service was lost while rolling back. Try again.'
 }
 
 function ensureListening(): void {
@@ -424,7 +432,7 @@ function ensureListening(): void {
   window.mousse.providers.onSnapshots(applySnapshotsEvent)
   window.mousse.providers.onOperation((event) => applyOperationEvent(event))
   window.mousse.providers.onServiceRestarted?.(() => {
-    failRunningOperations('The connection to the Mousse service was lost. Start the sign-in again.')
+    failRunningOperations((kind) => LOST[kind])
     // Changes pushed while the window was not connected never arrived: read every scope on screen again.
     void reloadLoadedScopes()
   })
@@ -591,7 +599,7 @@ export function stopPendingSignIns(node?: string): void {
 function ensureProfile(profileId: string): void {
   if (useProviderSnapshotsStore.getState().profileId === profileId) return
   // Operations of the other profile are not reported here any more: whoever waits on one stops.
-  failRunningOperations('The profile changed before the sign-in finished.')
+  failRunningOperations((kind) => (kind === 'sign_in' ? 'The profile changed before the sign-in finished.' : 'The profile changed before this finished.'))
   scopesByKey.clear()
   latestLoads.clear()
   earlyRemote.clear()

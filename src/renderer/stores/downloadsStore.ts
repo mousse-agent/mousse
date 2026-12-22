@@ -70,6 +70,10 @@ export interface DownloadEntry {
   toVersion?: string
   /** An agent's update: what its operation is (`update` reruns with Update, not Install). */
   operation?: 'install' | 'update'
+  /** The step an agent's install or update reports ("Waiting for 2 chats to finish"). */
+  message?: string
+  /** That step waits before anything changes: cancelling it is safe. */
+  waiting?: true
   /** The agent CLI's update: driver for the icon, and the note and command it carries. */
   offer?: ProviderUpdateOffer
   /** The computers row: each computer behind, by name, with the version it runs. */
@@ -165,14 +169,20 @@ export function applyProviderOperation(entries: readonly DownloadEntry[], event:
         : event.fraction === undefined && current?.totalBytes ? { receivedBytes: current.receivedBytes ?? 0, totalBytes: current.totalBytes } : undefined
       const percent = bytes ? percentOf(bytes.receivedBytes, bytes.totalBytes)
         : event.fraction !== undefined ? Math.min(100, Math.floor(event.fraction * 100)) : current?.percent
-      return replace(entries, { ...base, phase: 'downloading', ...(bytes ?? {}), ...(percent !== undefined ? { percent } : {}) })
+      return replace(entries, {
+        ...base, phase: 'downloading', message: event.message, ...(event.waiting ? { waiting: true as const } : {}),
+        ...(bytes ?? {}), ...(percent !== undefined ? { percent } : {})
+      })
     }
     case 'completed':
       return replace(entries, { ...base, phase: 'done', percent: 100, settledAt: now })
     case 'failed':
       return replace(entries, { ...base, phase: 'failed', error: event.error.message })
-    case 'cancelled':
-      return current ? replace(entries, { ...current, phase: 'cancelled', settledAt: now }) : entries.slice()
+    case 'cancelled': {
+      if (!current) return entries.slice()
+      const { message: _message, waiting: _waiting, ...rest } = current
+      return replace(entries, { ...rest, phase: 'cancelled', settledAt: now })
+    }
   }
 }
 
@@ -206,6 +216,57 @@ export function providerUpdateOffers(snapshots: readonly InstanceSnapshot[] | un
 
 /** The id of an agent's row, shared by its update offer and its install or update operation. */
 const agentId = (instanceId: string): string => `agent:${instanceId}`
+
+/** Why a row ends that the service stopped reporting on. */
+export const SERVICE_RESTARTED = {
+  update: 'The Mousse service restarted during the update. Try again.',
+  install: 'The Mousse service restarted during the install. Try again.'
+} as const
+
+/**
+ * Folds in what this computer's agents list says of their installs and updates, for what their own events cannot
+ * tell. One that runs with no row following it (the window opened while it ran) gets its row. A row whose operation
+ * is in `judged` (one taken from the list, or one running when the service connection came back, whose end this
+ * window may never hear) ends once the list no longer shows that operation: done when the CLI is newer than the
+ * row's version (an install: when it is installed), else failed. `ended` holds the operations already seen ending.
+ */
+export function applyRunningOperations(
+  entries: readonly DownloadEntry[],
+  snapshots: readonly InstanceSnapshot[],
+  judged: ReadonlySet<string>,
+  ended: ReadonlySet<string>,
+  now: number
+): DownloadEntry[] {
+  let next = entries.slice()
+  const running = new Set<string>()
+  for (const snapshot of snapshots) {
+    const { operationId, operationKind, progress } = snapshot.install
+    if (!operationId || (operationKind !== 'install' && operationKind !== 'update')) continue
+    running.add(operationId)
+    const id = agentId(snapshot.instanceId)
+    const current = next.find((entry) => entry.id === id)
+    // A queued row is this window's own update starting: its events follow.
+    if (ended.has(operationId) || current?.phase === 'queued' || (current?.sourceId === operationId && isActiveDownload(current))) continue
+    const kept = current?.offer ? { offer: current.offer, fromVersion: current.fromVersion, toVersion: current.toVersion } : {}
+    const percent = progress?.fraction !== undefined ? Math.min(100, Math.floor(progress.fraction * 100)) : undefined
+    next = replace(next, {
+      id, kind: 'agent', sourceId: operationId, label: current?.offer?.label ?? snapshot.displayName, operation: operationKind, phase: 'downloading', ...kept,
+      ...(progress?.message ? { message: progress.message } : {}), ...(progress?.waiting ? { waiting: true as const } : {}), ...(percent !== undefined ? { percent } : {})
+    })
+  }
+  for (const entry of next) {
+    if (entry.kind !== 'agent' || !isActiveDownload(entry) || !judged.has(entry.sourceId) || running.has(entry.sourceId)) continue
+    const snapshot = snapshots.find((each) => agentId(each.instanceId) === entry.id)
+    const updated = entry.operation === 'update'
+      ? compareVersions(snapshot?.binary?.version, entry.fromVersion) === 1
+      : snapshot?.install.state === 'installed'
+    const { message: _message, waiting: _waiting, ...rest } = entry
+    next = replace(next, updated
+      ? { ...rest, phase: 'done', percent: 100, settledAt: now }
+      : { ...rest, phase: 'failed', error: SERVICE_RESTARTED[entry.operation === 'update' ? 'update' : 'install'] })
+  }
+  return next
+}
 
 /**
  * Folds the offered agent updates into the list. A row whose update runs, failed or finished keeps
@@ -459,7 +520,49 @@ const agentLabel = (instanceId: string): string =>
 /** Feeds a provider operation event into the store (also used by tests). */
 export function receiveProviderOperation(event: ProviderOperationEvent): void {
   setEntries((entries) => applyProviderOperation(entries, event, agentLabel(event.instanceId), Date.now()))
-  if (event.phase === 'completed' || event.phase === 'failed' || event.phase === 'cancelled') settleOperation(event.operationId)
+  if (event.phase === 'completed' || event.phase === 'failed' || event.phase === 'cancelled') {
+    judgedOperations.delete(event.operationId)
+    remember(endedOperations, event.operationId)
+    settleOperation(event.operationId)
+  }
+}
+
+/** Operations whose end this window judges from the agents list (`applyRunningOperations`). */
+const judgedOperations = new Set<string>()
+/** Operations this window saw ending: a list read before that never brings them back. */
+const endedOperations = new Set<string>()
+
+function remember(set: Set<string>, id: string): void {
+  set.add(id)
+  if (set.size > 50) set.delete(set.values().next().value as string)
+}
+
+/** Feeds this computer's agents list into the store: its update offers and running operations (also used by tests). */
+export function receiveDeviceSnapshots(snapshots: readonly InstanceSnapshot[] | undefined): void {
+  receiveProviderOffers(providerUpdateOffers(snapshots))
+  if (!snapshots) return
+  const before = useDownloadsStore.getState().entries
+  setEntries((entries) => applyRunningOperations(entries, snapshots, judgedOperations, endedOperations, Date.now()))
+  const after = useDownloadsStore.getState().entries
+  for (const entry of after) {
+    // A row taken from the list: its end is judged from the list too, should its event never come.
+    if (entry.kind === 'agent' && isActiveDownload(entry) && !before.some((each) => each.id === entry.id && each.sourceId === entry.sourceId && isActiveDownload(each)))
+      judgedOperations.add(entry.sourceId)
+  }
+  for (const operationId of [...judgedOperations]) {
+    if (after.some((entry) => entry.sourceId === operationId && isActiveDownload(entry))) continue
+    judgedOperations.delete(operationId)
+    settleOperation(operationId)
+  }
+}
+
+/**
+ * The window reconnected to the service, which may have restarted: the operations its rows follow may be gone, with
+ * no end coming. The agents list read next says which still run.
+ */
+export function receiveServiceRestarted(): void {
+  for (const entry of useDownloadsStore.getState().entries)
+    if (entry.kind === 'agent' && isActiveDownload(entry) && entry.phase === 'downloading') judgedOperations.add(entry.sourceId)
 }
 
 /** Feeds this computer's agent update offers into the store (also used by tests). */
@@ -470,8 +573,11 @@ export function receiveProviderOffers(offers: readonly ProviderUpdateOffer[]): v
 
 // ---------- Agent updates, one at a time ----------
 
-/** An update by a package manager can take minutes; past this the next one starts anyway. */
-const OPERATION_WAIT_MS = 11 * 60_000
+/**
+ * An update by a package manager can take minutes; past this the next one starts anyway. The service ends an owner's
+ * update within its wait for chats (5 minutes) and its command's deadline (10 minutes).
+ */
+const OPERATION_WAIT_MS = 16 * 60_000
 const operationWaiters = new Map<string, () => void>()
 /** Operations that ended before their caller started waiting (a quick failure). */
 const settledOperations = new Set<string>()
@@ -509,6 +615,11 @@ function setAgentEntry(instanceId: string, patch: Partial<DownloadEntry>): void 
 async function runAgentUpdate(instanceId: string): Promise<void> {
   try {
     const started = await window.mousse.providers.instances.update(instanceId)
+    // It runs: the row follows its operation, even before its first step arrives.
+    setEntries((entries) => {
+      const current = entries.find((entry) => entry.id === agentId(instanceId))
+      return current?.phase === 'queued' ? replace(entries, { ...current, phase: 'downloading', sourceId: started.operationId }) : entries.slice()
+    })
     await waitForOperation(started.operationId)
   } catch (cause) {
     setAgentEntry(instanceId, { phase: 'failed', error: ipcErrorLine(cause) || 'The update could not start.', settledAt: undefined })
@@ -687,8 +798,12 @@ export function subscribeToDownloads(): void {
     })
   }
   window.mousse.providers?.onOperation?.((event) => receiveProviderOperation(event))
-  // Only this computer's agents: remote computers keep their own.
-  if (window.mousse.providers) watchDeviceSnapshots((snapshots) => receiveProviderOffers(providerUpdateOffers(snapshots)))
+  // Only this computer's agents: remote computers keep their own. The list also carries the installs and updates
+  // running when this window opened, and says which still run after the service restarted.
+  if (window.mousse.providers) {
+    watchDeviceSnapshots((snapshots) => receiveDeviceSnapshots(snapshots))
+    window.mousse.providers.onServiceRestarted?.(() => receiveServiceRestarted())
+  }
   for (const kind of Object.keys(MODEL_SOURCES) as LocalModelKind[]) {
     const ipc = MODEL_SOURCES[kind].ipc()
     if (!ipc) continue
@@ -793,6 +908,8 @@ export function resetDownloadsStore(): void {
   dismissedDriverError = undefined
   operationWaiters.clear()
   settledOperations.clear()
+  judgedOperations.clear()
+  endedOperations.clear()
   if (pruneTimer !== undefined) clearTimeout(pruneTimer)
   pruneTimer = undefined
   useDownloadsStore.setState({ entries: [], pinned: false }, true)

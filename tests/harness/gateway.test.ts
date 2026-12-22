@@ -9,7 +9,7 @@ import { AntigravityProviderService } from '../../src/mms/harness/acp/presets/an
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { PiStubAdapter } from '../support/piStub'
-import type { ProviderAdapter } from '../../src/mms/harness/adapter'
+import type { ProviderAdapter, TurnResult } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { HarnessGatewayEvent } from '../../src/mms/harness/gateway'
 import { decodeInstanceConfig, type DriverRuntime, type HarnessDriver } from '../../src/mms/harness/driver'
@@ -703,5 +703,151 @@ describe('harness gateway: a driver whose home depends on its setup (managed Cod
     await harness.instances.remove(instanceId)
     expect(order).toEqual(['delete:true', 'delete:true', 'deleted'])
     await waitFor(() => !existsSync(instanceStateDir(profileHome, instanceId)))
+  })
+})
+
+/**
+ * An owner's update of a CLI replaced in place (here a package manager's copy) waits for the chats on it. Inputs that
+ * change the outcome: chats that keep overlapping, chats that all end, a newer version arriving another way, Cancel,
+ * and a chat that starts while the command replaces the files. The "CLI" is Node; its update command is a Node script
+ * (`hand-authored`) that records a run and writes the new version once the test lets it.
+ */
+describe('harness gateway: an update that waits for chats', () => {
+  const device = { kind: 'device' } as const
+  const noop = () => {}
+
+  async function fixture(options: { waitMs?: number } = {}) {
+    const dir = home()
+    const latest = new LatestVersionCache(dir, { fetchImpl: vi.fn(async () => new Response(JSON.stringify({ version: '2.2.0' }), { status: 200 })) as unknown as typeof fetch })
+    await latest.refresh({ kind: 'npm', package: '@anthropic-ai/claude-code' })
+    const versionFile = join(dir, 'version.txt')
+    const runs = join(dir, 'runs.txt')
+    const go = join(dir, 'go')
+    const script = join(dir, 'update.js')
+    writeFileSync(script, `const fs = require('node:fs'); const wait = () => fs.existsSync(${JSON.stringify(go)}) ? (fs.appendFileSync(${JSON.stringify(runs)}, 'run\\n'), fs.writeFileSync(${JSON.stringify(versionFile)}, '2.2.0')) : setTimeout(wait, 20); wait()`)
+    // Each chat runs until the test ends it.
+    const reached: string[] = []
+    const finishers = new Map<string, () => void>()
+    const adapter: ProviderAdapter = {
+      ...fake('claude'),
+      startTurn: async (input) => {
+        reached.push(input.attemptId)
+        await new Promise<void>((resolve) => finishers.set(input.attemptId, resolve))
+        return { text: 'ok', aborted: false, modelName: input.model, totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [] } as unknown as TurnResult
+      }
+    }
+    const base = adapterDriver(adapter, {
+      runtime: {
+        managed: () => ({ path: process.execPath, version: existsSync(versionFile) ? readFileSync(versionFile, 'utf8') : '2.1.0' }),
+        auth: async () => ({ state: 'signed_in' })
+      }
+    })
+    const driver: HarnessDriver = { ...base, latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' }, updateCommand: () => `node ${script}` }
+    const harness = testHarness({
+      drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))],
+      instances: instances(),
+      profileHome: dir,
+      latest,
+      ...(options.waitMs !== undefined ? { ownerUpdateWaitMs: options.waitMs } : {})
+    })
+    const events: HarnessGatewayEvent[] = []
+    harness.instances.subscribe((event) => events.push(event))
+    expect((await harness.instances.snapshots(device)).find((entry) => entry.instanceId === 'claude')?.update?.kind).toBe('advisory')
+    const binding = await harness.bind(harness.resolveStored({ instanceId: 'claude', llmProvider: '', model: 'm' }, { purpose: 'turn' }), { mode: 'agent' })
+    /** Starts a chat; `running` resolves once it reached the runtime. */
+    const chat = (name: string) => {
+      const handle = harness.startTurn({
+        binding,
+        input: { runId: name, attemptId: name, threadId: name, cwd: null, instanceId: 'claude', model: 'm', llmProvider: 'claude-subscription', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
+        sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
+        control: { delivery: noDelivery(), heartbeat: noop },
+        host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+      })
+      return {
+        result: handle.result,
+        running: () => waitFor(() => reached.includes(name), 5_000),
+        finish: async () => {
+          await waitFor(() => finishers.has(name), 5_000)
+          finishers.get(name)!()
+          await handle.result
+        }
+      }
+    }
+    const operation = (operationId: string) => events.flatMap((event) => (event.type === 'operation' && event.data.operationId === operationId ? [event.data] : []))
+    const ended = (operationId: string) => operation(operationId).find((event) => event.phase === 'completed' || event.phase === 'failed' || event.phase === 'cancelled')
+    const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8') : '')
+    return { harness, chat, operation, ended, ran, reached, go, versionFile }
+  }
+
+  it('chats that keep overlapping do not hold it forever: past the limit it fails and says why, and no chat waited for it', async () => {
+    const { harness, chat, operation, ended, ran } = await fixture({ waitMs: 300 })
+    const first = chat('first')
+    await first.running()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress'))
+    // A new chat starts at once while the update waits, then the first ends: one chat always runs.
+    const second = chat('second')
+    await second.running()
+    await first.finish()
+    await waitFor(() => Boolean(ended(started.operationId)), 5_000)
+    // It said what it waited for, as a wait that can be cancelled.
+    expect(operation(started.operationId)[0]).toMatchObject({ phase: 'progress', message: 'Waiting for 1 chat to finish', waiting: true })
+    expect(ended(started.operationId)).toMatchObject({ phase: 'failed', error: { message: expect.stringMatching(/ is still in use by 1 chat\. Try again when it finishes\.$/) } })
+    expect(ran()).toBe('')
+    await second.finish()
+    harness.stop()
+  })
+
+  it('runs once the chats end, and a chat that starts while it replaces the CLI waits for it', async () => {
+    const { harness, chat, operation, ended, ran, reached, go } = await fixture()
+    const first = chat('first')
+    await first.running()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress'))
+    await first.finish()
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress' && event.message.startsWith('Running ')), 5_000)
+    expect(operation(started.operationId).at(-1)).not.toHaveProperty('waiting')
+    // The command is replacing the files: this chat reaches the runtime only once it ended.
+    const late = chat('late')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(reached).toEqual(['first'])
+    writeFileSync(go, '')
+    await late.running()
+    await waitFor(() => Boolean(ended(started.operationId)), 10_000)
+    expect(ended(started.operationId)).toMatchObject({ phase: 'completed' })
+    expect(ran()).toBe('run\n')
+    await late.finish()
+    harness.stop()
+  })
+
+  it('ends as updated when the CLI reaches a newer version another way while it waits, without running the command', async () => {
+    const { harness, chat, operation, ended, ran, versionFile } = await fixture()
+    const first = chat('first')
+    await first.running()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress'))
+    // Updated in a terminal; Mousse's next check sees it.
+    writeFileSync(versionFile, '2.2.0')
+    await harness.instances.recheck('claude')
+    await waitFor(() => Boolean(ended(started.operationId)), 5_000)
+    expect(ended(started.operationId)).toMatchObject({ phase: 'completed' })
+    expect(ran()).toBe('')
+    await first.finish()
+    harness.stop()
+  })
+
+  it('Cancel ends the wait at once, and the chat runs on', async () => {
+    const { harness, chat, operation, ended, ran } = await fixture()
+    const first = chat('first')
+    await first.running()
+    const started = await harness.instances.update('claude')
+    await waitFor(() => operation(started.operationId).some((event) => event.phase === 'progress'))
+    expect(await harness.instances.cancelInstall(started.operationId)).toBe(true)
+    await waitFor(() => Boolean(ended(started.operationId)))
+    expect(ended(started.operationId)).toMatchObject({ phase: 'cancelled' })
+    expect(ran()).toBe('')
+    await first.finish()
+    await expect(first.result).resolves.toMatchObject({ aborted: false })
+    harness.stop()
   })
 })
