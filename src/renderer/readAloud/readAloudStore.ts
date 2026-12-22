@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { showChatOnly } from '../../shared/chatOnly'
 import { providerTtsMaxChars, type LocalTtsModelId, type LocalTtsModelStatus, type ReadAloudSelection } from '../../shared/readAloud'
 import type { AudioLevels } from '../speech/audioLevels'
 import { speakOnRemoteComputer } from '../speech/remoteSpeechClient'
@@ -208,7 +209,9 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       set({ highlightKey: key })
     },
 
-    toggle: (key, markdown, options) => {
+    toggle: (key, written, options) => {
+      // The person asked for the whole message: its `chat-only` text is read as the rest is, on another computer too.
+      const markdown = showChatOnly(written)
       const state = get()
       if (state.activeKey === key && state.status !== 'idle') {
         endSession()

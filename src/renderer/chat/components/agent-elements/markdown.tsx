@@ -13,6 +13,7 @@ import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
 import { BotTag } from "../../../components/bots/BotTag";
 import { useFileLinkMenu } from "../../../components/FileLinkMenu";
+import { showChatOnly } from "../../../../shared/chatOnly";
 import { parseThreadLink, THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
 import { BOT_LINK_PREFIX } from "../../../../shared/botLink";
 import { copyMathAsTex } from "../../../markdown/math/copyMathAsTex";
@@ -873,7 +874,7 @@ const LEADING_BLANK_LINES = /^(?:[ \t]*\r?\n)+/;
 
 export const Markdown = memo(function Markdown({ content: written, className, streaming = false, revealWords = false, images, components, person = false }: MarkdownProps) {
   countRender("Markdown");
-  const trimmed = written.replace(LEADING_BLANK_LINES, "");
+  const trimmed = (person ? written : showChatOnly(written, { live: streaming })).replace(LEADING_BLANK_LINES, "");
   const content = person ? guardCasualMarkdown(trimmed) : trimmed;
   const renderMath = useRenderMath();
   const math = renderMath && mayContainMath(content);

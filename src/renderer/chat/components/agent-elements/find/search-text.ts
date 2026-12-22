@@ -2,6 +2,7 @@ import type { Nodes } from "mdast";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { showChatOnly } from "../../../../../shared/chatOnly";
 import { remarkMousseMath } from "../../../../markdown/math/remark-mousse-math";
 import { hideUnclosedMathFence, mayContainMath } from "../../../../markdown/math/math-detect";
 import { normalizeCodeFenceLanguages, normalizeMarkdown } from "../markdown";
@@ -133,7 +134,7 @@ function writeBlock(node: MarkdownNode, out: BlockWriter, math: boolean): void {
  */
 export function markdownToSearchBlocks(written: string, options: { math?: boolean; person?: boolean } = {}): string[] {
   // A person's text is drawn with its casual lines kept as typed (`Markdown` with `person`).
-  const markdown = options.person ? guardCasualMarkdown(written) : written;
+  const markdown = options.person ? guardCasualMarkdown(written) : showChatOnly(written);
   const math = Boolean(options.math) && mayContainMath(markdown);
   const prepared = normalizeCodeFenceLanguages(
     normalizeMarkdown(math ? hideUnclosedMathFence(markdown) : markdown),

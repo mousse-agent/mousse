@@ -2917,12 +2917,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       target: async () => {
         const { createNewChatVoiceTarget } = await import('../voice/threadVoiceTarget')
         // Started again on the thread a new chat's voice chat made: it follows that thread, under the same key.
+        // A chat already on an empty thread is followed there from the start: the first message uses that thread, and
+        // `onThread` names one only when the send makes another.
         const held = voiceFollowRef.current
         const active = pane.getState().activeThreadId
-        const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: null }
+        const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: active }
         voiceFollowRef.current = follow
         return createNewChatVoiceTarget(() => follow.threadId, (text, options) =>
-          send(text, options, follow.threadId === null ? (made) => { follow.threadId = made } : undefined))
+          send(text, options, (made) => { follow.threadId = made }))
       }
     }
   }, [voiceKey, voiceThreadId, pane])

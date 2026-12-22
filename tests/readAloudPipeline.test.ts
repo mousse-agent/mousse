@@ -391,6 +391,14 @@ describe('streaming speaker', () => {
     ])
   })
 
+  it('leaves a longer fence open until its own closing line, however the reply is cut', async () => {
+    const reply = 'Before.\n\n````md\nInside one.\n\n```sh\nInside two.\n\nInside three.\n```\n\nInside four.\n````\n\nAfter.'
+    for (let size = 1; size <= reply.length; size++) {
+      const { pieces } = await streamReply(reply, size)
+      expect(pieces.map((piece) => piece.text), `${size} at a time`).toEqual(['Before.', "There's a code snippet in chat for your reference.", 'After.'])
+    }
+  })
+
   it('speaks every word once, in order, with each piece carrying its pause', async () => {
     const replies = [
       'Sure. The cache was stale, so I cleared it. Then the build ran again. It passed on the first try. The tests took two minutes. Nothing else changed.\n\nWant the logs?',

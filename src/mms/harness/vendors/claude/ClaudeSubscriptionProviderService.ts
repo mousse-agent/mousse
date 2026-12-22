@@ -2418,7 +2418,8 @@ export class ClaudeSubscriptionProviderService {
       }
     }
     beforeStart?.()
-    created = sdk.query({ prompt, options: { ...given, onProcessSpawned: onSpawned } as Options })
+    // The SDK also passes how long the spawn took, which is not a `windowsTree`.
+    created = sdk.query({ prompt, options: { ...given, onProcessSpawned: (pid: number) => onSpawned(pid) } as Options })
     noteClaudeQuerySpawn(created, () => spawned)
     return created
   }

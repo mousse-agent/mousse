@@ -4,6 +4,7 @@ import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
 import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
+import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
@@ -91,6 +92,11 @@ function workingOn(work: readonly BotWorkItem[]): string {
 export function managingLine(threads: readonly BotLaunchedThread[]): string {
   if (threads.length === 1) return `Managing ${threads[0]!.title}`
   return oneLine(`Managing ${threads.length} threads: ${threads.map((thread) => thread.title).join(', ')}`, 120)
+}
+
+/** A message's words as its chat shows them. */
+function wordsOf(message: { author: 'owner' | 'bot'; text: string }): string {
+  return message.author === 'bot' ? showChatOnly(message.text) : message.text
 }
 
 /** One line of text for a list ("Recent"): the first line, cut. */
@@ -659,7 +665,7 @@ export class BotChatProjection {
     if (!quoted) return { id: messageId, author: 'owner', text: '', gone: true }
     // Its applets by name first, then its words, or with none its files' names.
     const files = filesOf(quoted)
-    const line = oneLine(quoted.text || quoted.error?.text || plainCards(quoted.cards) || files.map((file) => file.name).join(', '), 160)
+    const line = oneLine(wordsOf(quoted) || quoted.error?.text || plainCards(quoted.cards) || files.map((file) => file.name).join(', '), 160)
     return { id: quoted.id, author: quoted.author, text: oneLine(withAppletNames(line, appletsOf(quoted)), 160) }
   }
 
@@ -865,7 +871,7 @@ export class BotChatProjection {
       : state === 'stuck' ? `Needs you: ${error!.text}`
         : state === 'needs_you' ? (asks[0] || approval ? needsLine! : `Asked: ${oneLine(asked?.spec.question ?? 'Your answer is needed', 80)}`)
           : state === 'working' ? (offline ? 'Waiting for internet' : chatTurn ? 'Working…' : work.length ? workingOn(work) : managing.length ? managingLine(managing) : 'Working…')
-            : last ? oneLine(last.text || last.error?.text || plainCards(last.cards)) : ''
+            : last ? oneLine(wordsOf(last) || last.error?.text || plainCards(last.cards)) : ''
     // The one presence the window draws. Offline is the internet monitor's, on every turn that runs: none of it gets through.
     const presence = decidePresence({
       ...(pausedLine ? { paused: pausedLine } : {}),
@@ -893,7 +899,7 @@ export class BotChatProjection {
       ...(offline ? { waiting: 'internet' as const } : {}),
       ...(error ? { error } : {}),
       // A message of cards alone reads as its first card's plain text.
-      ...(last ? { last: { text: oneLine(last.text || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || '', 200), at: last.at, author: last.author } } : {}),
+      ...(last ? { last: { text: oneLine(wordsOf(last) || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || '', 200), at: last.at, author: last.author } } : {}),
       ...(lastReply ? { lastReply } : {}),
       ...(ended ? { lastOutcome: ended.status === 'done' ? 'ok' as const : ended.status === 'failed' ? 'failed' as const : 'stopped' as const } : {}),
       unread: this.store.unread(definition.id, registry?.readSeq ?? 0),

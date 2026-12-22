@@ -3,6 +3,7 @@
  * Used by protocol `daemon.shutdown` and service stop/run paths.
  */
 
+import { createHash } from 'node:crypto'
 import type { MousseMainService } from './contract'
 import type { MmsProtocolServer } from '../mms/protocol/server'
 import { drainGitSpawnWorkers } from '../mms/git/gitSpawn'
@@ -78,6 +79,35 @@ export async function sendDaemonStop(
   const target = await resolveDaemonStopTargetSettled(homeDir, opts)
   if (target.kind === 'running') requestDaemonShutdown(homeDir, target.token, opts.reason ?? 'client-request')
   return target
+}
+
+/**
+ * A daemon's name that can be shown and passed on (a relaunch argument): derived from its owner token, which it never
+ * reveals, and different for every daemon, even two in one process. Stop requests stay fenced by the token itself.
+ */
+export function daemonIdentity(token: string): string {
+  return createHash('sha256').update(`mousse-daemon-identity\0${token}`).digest('hex').slice(0, 32)
+}
+
+/** The identity of the daemon that holds the home now, ready or still starting, if one does. */
+export function currentDaemonIdentity(homeDir: string): string | null {
+  const target = resolveDaemonStopTarget(homeDir)
+  return target.kind === 'running' ? daemonIdentity(target.token) : null
+}
+
+/**
+ * Asks the daemon named `identity` to stop, only while it is the one that holds the home: a daemon that already left,
+ * or another one that holds the home since, is left alone. Says whether the stop was asked for.
+ */
+export async function sendDaemonStopTo(
+  homeDir: string,
+  identity: string,
+  opts: { reason: string; retryMs?: number; intervalMs?: number }
+): Promise<boolean> {
+  const target = await resolveDaemonStopTargetSettled(homeDir, opts)
+  if (target.kind !== 'running' || daemonIdentity(target.token) !== identity) return false
+  requestDaemonShutdown(homeDir, target.token, opts.reason)
+  return true
 }
 
 /** Writes the fenced stop request and waits for the selected daemon to release the home. */
