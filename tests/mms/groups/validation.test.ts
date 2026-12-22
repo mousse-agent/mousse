@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { validHostedInput, validInput, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
-import type { GroupSend } from '../../../src/shared/groups'
+import { HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'b'.repeat(32)
@@ -125,7 +125,7 @@ describe('Groups v1 validation', () => {
 })
 
 describe('Multi-device & read-sync validation', () => {
-  it('accepts optional addedAt on devices, optional maxRead, read watch events, discovered rows, and hosted sync/clear', () => {
+  it('accepts optional addedAt on devices, optional maxRead, read watch events, discovered rows, and hosted sync', () => {
     // Devices with and without addedAt.
     const deviceList = {
       groupId,
@@ -203,11 +203,11 @@ describe('Multi-device & read-sync validation', () => {
     expect(validReply('groups.info', { groupId }, enrolledInfo)).toBe(false)
     expect(validReply('groups.info', { groupId }, enrolledInfo, true)).toBe(true)
 
-    // Hosted sync/clear inputs.
+    // Hosted sync inputs.
     expect(validHostedInput('groups.hosted.sync', {})).toBe(true)
     expect(validHostedInput('groups.hosted.sync', { extra: true })).toBe(false)
-    expect(validHostedInput('groups.hosted.clear', {})).toBe(true)
-    expect(validHostedInput('groups.hosted.clear', { extra: true })).toBe(false)
+    // Clearing deletes this device's Group keys: MMS decides it, and no window can ask for it.
+    expect(HOSTED_GROUP_METHODS).not.toContain('groups.hosted.clear')
   })
 
   it('accepts optional inactive: true on bots in groups.info and rejects any other value', () => {
