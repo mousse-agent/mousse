@@ -21,6 +21,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send while the agent works now goes in before it starts more tools, on every provider, and the button that skips the wait is now called Send now.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
+- Group channels now show their recent messages at once when you open them again, even after a restart, and stay where you were reading when new ones arrive.
 - Browser tabs now share the room as you open more, with short names and each site's icon.
 - Links that open a new tab, and middle clicks, now work on every page in the browser, and closing a page keeps the tabs you opened from it.
 - Right-clicking a page in the browser now offers links, images, text editing, search and page actions.

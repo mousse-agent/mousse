@@ -13,12 +13,19 @@ this adapter.
 
 ## Reading and sending
 
-- The channel opens at the latest page of up to 12 messages. **Refresh messages**
-  checks for newer messages after the last confirmed sequence. Use it to see
-  changes made elsewhere. The current view keeps up to 240 messages. Older
-  history cannot be requested through this interface.
-- If a refresh cannot cover the gap, the existing messages stay visible.
-  **Show latest** explicitly starts over at the latest page.
+- A channel opened for the first time shows the latest page of up to 12 messages.
+  Opened again, also after a restart, it shows the messages this computer kept at
+  once and reads only what came after them. Nothing can be sent until the server
+  answered. **Refresh messages** checks for newer messages after the last confirmed
+  sequence. A channel keeps up to 240 messages. Older history cannot be requested
+  through this interface.
+- More new messages than one page holds are read as up to four older pages. If that
+  does not close the gap, a channel just opened starts over at the latest page. In
+  one already being read the existing messages stay visible, and **Show latest**
+  explicitly starts over.
+- The message being read stays in place when others arrive or are removed. New
+  messages scroll into view only at the end of the channel, or after sending one
+  from this window.
 - Send plain text with Enter or the send button. Shift+Enter adds a line break.
   Messages must fit in 16 KiB of UTF-8 and contain at least one character
   outside Unicode White_Space. Valid text is sent without trimming or normalization.
@@ -33,6 +40,45 @@ this adapter.
 - The retry is held in memory for this window, profile, membership and channel.
   A profile switch or window close ends that recovery. Reconnecting reloads
   access before showing the channel again.
+
+## Messages kept on this computer
+
+`GroupMessageCache` (`src/mms/groups/messageCache.ts`) keeps what `groups.open` and
+`groups.history` answered in the profile's `groups/message-cache` folder, and
+`groups.cached` reads it for a local window without asking the Group's client.
+
+- It answers only for a Group and channel the server listed for this member since
+  Mousse started. So a channel shows nothing while the list itself cannot be read.
+- A refusal, a Group or channel missing from a complete list, leaving, losing access
+  while live, and signing in, out of, or into another Mousse Plus account all delete
+  the files. Every window of the profile then drops the messages too, and an open
+  channel asks the server again. An answer to an earlier call brings nothing back.
+- It keeps 40 channels, and 240 messages or 256 KiB of each.
+- The first read of a channel asks for the last kept message once more. When it is not
+  the same one, the server was restored from a backup and the kept messages are
+  replaced.
+- Files are plain text in a folder only this computer's account can read (mode `0700`,
+  or a Windows access list of that account and SYSTEM; an administrator can still
+  take access). Where that cannot be set, nothing is kept. They hold the messages and
+  the names of who wrote them. A device that is offline when it loses access deletes
+  them once it is told.
+
+The longest a message stays, on disk and on screen:
+
+| When | Limit |
+|---|---|
+| Mousse runs, the Group has a retention | That retention, counted from when this computer first read the message, and up to 10 minutes more |
+| Mousse runs, the Group keeps messages forever | 30 days after the channel was last read, and up to 10 minutes more. A channel read more often keeps its newest messages |
+| The message was already old when first read | Longer than the server keeps it, by at most its age at that time and 10 minutes. A later read removes it sooner when the server says it is gone |
+| Mousse is closed | An expired message stays on disk until 10 minutes after Mousse next starts. It is not shown |
+| Another program holds the file open | The file is emptied at once. When that fails too there is no fixed limit: it is tried again every 10 minutes, and after a restart when it expires or the complete list no longer has the Group |
+| The folder could not be made private or written | Nothing on disk. On screen until the window closes or access is lost |
+
+The server sends no message times, so only the next read says exactly what its
+retention removed. Messages read within an hour of each other count from the first of
+them. A channel's 30 days are written once a day, so they can end up to a day early.
+When something in the cache itself fails, all of it is deleted and nothing more is kept
+until Mousse restarts.
 
 ## Checking the integration
 
