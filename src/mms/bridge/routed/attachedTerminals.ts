@@ -20,10 +20,12 @@ export interface AttachedTerminalsOptions {
   client: Pick<RoutedClient, 'call' | 'follow'>
 }
 
-/** Output as windows take it: a piece, with the terminal's own sequence number. */
+/** Output as windows take it: up to and with the chunk the terminal gave the number `sequence`. */
 interface Output {
   data: string
   sequence: number
+  /** `data` is several chunks: the length of each. A window that has the first ones takes the rest. */
+  pieces?: number[]
   /** It is what the terminal still holds, shown instead of what is on screen. */
   replay?: true
 }
@@ -58,9 +60,11 @@ interface Terminal {
  * (`pty.data`, `pty.exit`), with the thread named as windows here name it.
  *
  * - **Output.** A chunk keeps the terminal's own sequence number, by which a window leaves out what it has, and one that
- *   was already delivered is not delivered again. The whole terminal comes first, and again when this computer was away
- *   too long to be told what it missed: windows get the chunks after the last one they were given, or, when the owner no
- *   longer holds all of those, its scrollback to show instead (`replay`).
+ *   was already delivered is not delivered again. Chunks that came together go to the windows as one event: with one
+ *   each, a long absence would fill the queue to a window, which is then disconnected and misses most of them. The
+ *   whole terminal comes first, and again when this computer was away too long to be told what it missed: windows get
+ *   the chunks after the last one they were given, or, when the owner no longer holds all of those, its scrollback to
+ *   show instead (`replay`).
  * - **Input.** Numbered calls. Each takes the next number of its terminal the moment the window makes it, and is
  *   sent without waiting for the one before: the numbers are the order, and the owner puts calls back in
  *   order. A lost reply is answered by sending the same number again, which the owner does not apply twice.
@@ -187,17 +191,19 @@ export class AttachedTerminals {
 
   private take(term: Terminal, batch: LiveBatch): void {
     if ('full' in batch) return this.takeAll(term, batch.full)
+    const chunks: string[] = []
+    let sequence = term.last
+    let end: Json | undefined
     for (const { type, data } of batch.changes) {
       if (!isRecord(data)) continue
-      if (type === 'pty.data' && typeof data.data === 'string' && typeof data.sequence === 'number')
-        this.deliver(term, { data: data.data, sequence: data.sequence })
-      else if (type === 'pty.exit')
-        this.ended(
-          term,
-          typeof data.exitCode === 'number' ? data.exitCode : null,
-          typeof data.signal === 'string' ? data.signal : null
-        )
+      if (type === 'pty.data' && typeof data.data === 'string' && typeof data.sequence === 'number') {
+        if (data.sequence <= sequence) continue
+        sequence = data.sequence
+        chunks.push(data.data)
+      } else if (type === 'pty.exit') end = data
     }
+    this.deliver(term, sequence, chunks.join(''), chunks.map((chunk) => chunk.length))
+    if (end) this.ended(term, typeof end.exitCode === 'number' ? end.exitCode : null, typeof end.signal === 'string' ? end.signal : null)
   }
 
   /** The whole terminal: windows get what came after the last chunk they were given. */
@@ -208,16 +214,20 @@ export class AttachedTerminals {
     const missing = sequence - term.last
     if (missing > 0) {
       const lengths = Array.isArray(value.chunks) ? (value.chunks as number[]).slice(-missing) : []
-      let at = scrollback.length - lengths.reduce((sum, length) => sum + length, 0)
-      if (lengths.length === missing && at >= 0)
-        for (const length of lengths) this.deliver(term, { data: scrollback.slice(at, (at += length)), sequence: term.last + 1 })
-      else this.deliver(term, { data: scrollback, sequence, replay: true })
+      const at = scrollback.length - lengths.reduce((sum, length) => sum + length, 0)
+      if (lengths.length === missing && at >= 0) this.deliver(term, sequence, scrollback.slice(at), lengths)
+      else this.output(term, { data: scrollback, sequence, replay: true })
     }
     if (value.alive === false) this.ended(term, null, null)
   }
 
-  private deliver(term: Terminal, output: Output): void {
-    if (term.exited || output.sequence <= term.last) return
+  /** The chunks after the last one windows were given, up to number `sequence`: `data` is all of them, `pieces` the length of each. */
+  private deliver(term: Terminal, sequence: number, data: string, pieces: number[]): void {
+    if (pieces.length) this.output(term, { data, sequence, ...(pieces.length > 1 ? { pieces } : {}) })
+  }
+
+  private output(term: Terminal, output: Output): void {
+    if (term.exited) return
     term.last = output.sequence
     this.push(term, 'pty.data', { ...output })
   }
