@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
+import { namesIn } from '../pageCalls'
 import { HOSTILE } from './source'
 
 /**
@@ -154,7 +155,7 @@ async function main() {
     server.close()
     if (netLog.currentlyLogging) await netLog.stopLogging()
   }
-  evidence.names = [...new Set(readFileSync(log, 'utf8').match(/[a-z-]+\.invalid/g) ?? [])].sort()
+  evidence.names = namesIn(readFileSync(log, 'utf8'))
   writeFileSync(join(directory, 'evidence.json'), JSON.stringify(evidence))
   app.exit(0)
 }
