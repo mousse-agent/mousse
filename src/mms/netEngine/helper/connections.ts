@@ -273,8 +273,8 @@ class SlotPool {
  * Shared stream-slot accounting for one physical helper connection (`STREAMS_PER_CONNECTION` counts both directions
  * together, so a both-ways connection and its reverse view share one slot pool). The bot labels have places of their
  * own (`botStreamsPerConnection`), as the helper keeps them: a bot open never waits behind thread opens, and a thread
- * stream never takes a bot place. So does `mousse.hello` (`controlStreamsPerConnection`): it stays open as long as the
- * connection, and never holds one of the places calls need.
+ * stream never takes a bot place. So does `mousse.hello` (`controlStreamsPerConnection`): its access
+ * exchange stays open as long as the connection, and never holds one of the places calls need.
  */
 class ConnectionSlots {
   private readonly app = new SlotPool(
@@ -1034,6 +1034,8 @@ export class EngineHelper {
       this.clearAttachRetry(event.conn)
       this.unclaimed.delete(event.conn)
       this.pendingStreams.delete(event.conn)
+      // Who dialled it, for those told of its end after this: the helper names that only when it comes up.
+      event.dir ??= this.ups.get(event.conn)?.dir
       this.ups.delete(event.conn)
       this.awaitingDial.delete(event.conn)
       this.requested.delete(event.conn)

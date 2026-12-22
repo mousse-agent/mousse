@@ -8,6 +8,7 @@ import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { RelayServer } from '../../../src/mms/net/relay/server'
 import { newId, type NodeId } from '../../../src/shared/net'
+import { NET_ERRORS } from '../../../src/shared/net/errors'
 
 const cleanup: Array<() => void | Promise<unknown>> = []
 afterEach(async () => {
@@ -241,7 +242,7 @@ it('binds transport configuration and protected-join validation through the actu
   for (const passphrase of ['', '\ud800', 'q'.repeat(4097)])
     await expect(
       registry.dispatch(context, 'bridge.join', { invite: 'mj1_c2VjcmV0', passphrase })
-    ).rejects.toMatchObject({ code: 'bad_request', message: 'The request is malformed.' })
+    ).rejects.toMatchObject({ code: 'bad_request', message: NET_ERRORS.bad_request.message })
   await expect(
     registry.dispatch(context, 'net.transport.configure', {
       id: 'relay',
@@ -249,5 +250,5 @@ it('binds transport configuration and protected-join validation through the actu
       settings: {},
       ticket: 'do-not-echo'
     })
-  ).rejects.toMatchObject({ code: 'bad_request', message: 'The request is malformed.' })
+  ).rejects.toMatchObject({ code: 'bad_request', message: NET_ERRORS.bad_request.message })
 })

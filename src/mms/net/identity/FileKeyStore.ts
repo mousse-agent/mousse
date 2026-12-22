@@ -617,7 +617,7 @@ export class FileKeyStore implements KeyStore {
       const value = this.codec.encrypt(plain)
       if (!value) {
         this.vaultRefused = true
-        throw new NetError('keystore_locked', 'OS vault encryption is unavailable.')
+        throw new NetError('keystore_locked', 'The system keychain refused to protect this computer’s keys. Unlock it, then try again.')
       }
       stored = { v: 1, mode: 'vault', data: value.toString('base64url') }
     } else if (mode === 'passphrase' || (!mode && this.passphrase)) {
@@ -626,7 +626,7 @@ export class FileKeyStore implements KeyStore {
     } else {
       if (this.codec.encryptionRequired) {
         this.vaultRefused = true
-        throw new NetError('keystore_locked', 'OS vault encryption is required.')
+        throw new NetError('keystore_locked', 'This computer’s keys need the system keychain, and it isn’t available.')
       }
       stored = { v: 1, mode: 'plain', data: keys }
     }

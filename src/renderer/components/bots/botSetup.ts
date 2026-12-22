@@ -11,7 +11,7 @@ export function botSetupBlock(bot: Pick<BotSummary, 'lives'>): string | undefine
   if (!lives) return undefined
   if (lives.offline) return `${lives.name} is offline`
   if (lives.level === 'full') return undefined
-  return `Needs Full bot access on ${lives.name}`
+  return `Needs Full control on ${lives.name}`
 }
 
 /** Make private's tooltip: this computer's bot is kept to it; another computer's to that one and this one. */

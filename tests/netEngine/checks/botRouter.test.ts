@@ -306,7 +306,7 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(initial.tabs).toEqual([{ id: tabId, title: 'Local page' }])
       expect(initial.frame.data === data).toBe(true)
       expect(initial.frame.control).toBeUndefined()
-      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'full' }, true)
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'full' }, true)
       const { frame } = await view()
       const held = await viewer.dispatch('bots.remote.browserControl', { ...target, op: 'take', epoch: frame.control.epoch })
       expect(held.held).toBe(true)
@@ -336,7 +336,7 @@ describe('a window’s calls about a bot of another computer', () => {
       capture.mockRestore()
       list.mockRestore()
       host.controls.reconcile([])
-      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'use' }, true)
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'accept_edits' }, true)
     }
   }, 60_000)
 
@@ -461,7 +461,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(await refused(viewer.dispatch(method, { ...params, expectedRevision: 0 }))).toMatchObject({
       code: 'computer_forbidden', details: { reason: 'bots_full_needed' }
     })
-    await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'full' }, true)
+    await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'full' }, true)
     const apply = vi.spyOn(service, 'fileAccessSet')
     try {
       const revision = (await viewer.dispatch('bots.fileAccess.get', { botId: q })).setting.revision
@@ -505,7 +505,7 @@ describe('a window’s calls about a bot of another computer', () => {
     } finally {
       fabric.decide = undefined
       apply.mockRestore()
-      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'use' }, true)
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, maxPermissionMode: 'accept_edits' }, true)
       await vi.waitFor(() => expect(registry().levelOn(ownerOnViewer)).toBe('use'), { timeout: 20_000 })
     }
   }, 120_000)

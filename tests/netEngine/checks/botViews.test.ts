@@ -87,12 +87,6 @@ describe('bots read live over an engine pairing', () => {
     for (const view of [feed, other, back]) view.close()
   }, 60_000)
 
-  it('loses both at once when its bot level goes to Off', async () => {
-    const { feed, chat } = await both(callers.devices)
-    await owner.dispatch('bridge.policy', { node: callers.devices.onOwner, bots: 'off' }, true)
-    await vi.waitFor(() => expect([feed.error?.code, chat.error?.code]).toEqual(['forbidden', 'forbidden']), { timeout: 20_000 })
-  }, 60_000)
-
   it('loses both at once when it is blocked, and may not read them again, though it may still connect', async () => {
     const { computer, onOwner, ownerOn } = callers.blocked
     const { feed, chat } = await both(callers.blocked)

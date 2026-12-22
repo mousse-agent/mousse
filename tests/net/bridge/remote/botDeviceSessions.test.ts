@@ -2,9 +2,8 @@
  * Which devices reach a bot, over real sessions: an owner computer with its real profile services and Bridge, and two
  * phones that joined it. What crosses the wire is checked here: an earlier build's "every device" reaches no phone
  * until the one-time snapshot, which gives it the devices linked then (none on a computer with no networking set up); a
- * phone that joins later with bot access on is put on every bot once, and a bot turned off for it later stays off until
- * its bot access goes Off and on again; a bot left out of a phone's list is not there for that phone, nor in its lists,
- * and a phone whose switch is off reaches no bot.
+ * bot left out of a phone's list is not there for that phone, nor in its lists, and a phone whose switch is off reaches
+ * no bot.
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -132,8 +131,8 @@ it('a phone left out of a bot\'s list finds no such bot, a phone switched off fi
 
   // About → Devices: only the owner's phone.
   o.services.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [mine.node] })
-  // At Full bot access, so even a Full row (renaming) answers as for a bot that is not there.
-  await o.net.request('bridge.policy', { node: sisters.node, bots: 'full' })
+  // With Full access here, so even a Full row (renaming) answers as for a bot that is not there.
+  await o.net.request('bridge.policy', { node: sisters.node, maxPermissionMode: 'full' })
   const before = reached.length
   for (const [method, params] of [
     ['bots.get', { botId: bot.id }],
@@ -147,11 +146,11 @@ it('a phone left out of a bot\'s list finds no such bot, a phone switched off fi
   expect(reached.length).toBe(before)
   expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { name: 'Server keeper' } } })
 
-  // Settings → Devices → Bots on this computer, Off for the owner's own phone: it reaches no bot either. At Use it
-  // reads the bot again, but may not rename it.
-  await o.net.request('bridge.policy', { node: mine.node, bots: 'off' })
-  expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })
-  await o.net.request('bridge.policy', { node: mine.node, bots: 'use' })
+  // The owner's own phone turned off here: it reaches no bot either. On again, below Full access, it reads the bot, but
+  // may not rename it.
+  await o.net.request('bridge.policy', { node: mine.node, blocked: true })
+  expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ code: 'forbidden' })
+  await o.net.request('bridge.policy', { node: mine.node, blocked: false, maxPermissionMode: 'accept_edits' })
   expect(await mine.answer('bots.get', { botId: bot.id })).toMatchObject({ ok: { summary: { id: bot.id } } })
   expect(await mine.answer('bots.update', { botId: bot.id, name: 'Mine now' })).toMatchObject({ code: 'forbidden', details: { reason: 'bots_full_needed' } })
 

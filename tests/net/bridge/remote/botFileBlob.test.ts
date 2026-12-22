@@ -58,6 +58,7 @@ async function owner(options: { reply?: string } = {}) {
     choices: () => store.choices(),
     level: (who) => (off.has(who) ? 'off' : 'full'),
     devices: () => [device],
+    owned: () => ({ devices: [device], complete: true }),
     changes: [(listener) => store.onChange(listener)]
   })
   const methods = remoteBotMethods({

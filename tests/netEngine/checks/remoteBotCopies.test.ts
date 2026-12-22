@@ -126,17 +126,17 @@ describe('bots of another computer on the viewing computer', () => {
     expect(disk().chats.map(([bot]) => bot)).toEqual([keeper])
   }, 120_000)
 
-  it('loses every bot of the owner when its bot level for the viewer goes to Off, rows and chat copies, and has them back at once after', async () => {
+  it('loses every bot of the owner when the owner blocks it, rows and chat copies, and has them back at once after', async () => {
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)?.offline).toBeUndefined(), { timeout: 30_000 })
     expect(disk().chats.map(([bot]) => bot)).toEqual([keeper])
 
-    await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'off' }, true)
+    await owner.dispatch('bridge.policy', { node: viewerOnOwner, blocked: true }, true)
     await vi.waitFor(() => expect(registry().rows()).toEqual([]), { timeout: 30_000 })
     expect(registry().chats.messages(ownerOnViewer, keeper)).toEqual([])
     expect(disk()).toEqual({ feeds: [], chats: [] })
 
-    // Back to Use: the owner says so, and the bots are listed again without waiting for the next time they are asked for.
-    await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'use' }, true)
+    // Let in again: the owner says so, and the bots are listed again without waiting for the next time they are asked for.
+    await owner.dispatch('bridge.policy', { node: viewerOnOwner, blocked: false }, true)
     await vi.waitFor(() => expect(registry().rows().map((row) => row.botId)).toEqual([keeper]), { timeout: 5_000 })
   }, 120_000)
 })

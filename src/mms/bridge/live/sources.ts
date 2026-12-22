@@ -19,7 +19,7 @@ const LISTENERS = 256
 /** Where each kind of live view of this profile comes from. */
 export function liveSources(
   services: MmsProfileServices,
-  policy: Pick<SqliteNodePolicy, 'get' | 'list' | 'onChange'>
+  policy: Pick<SqliteNodePolicy, 'get' | 'saved' | 'list' | 'onChange'>
 ): LiveViewsOptions['source'] {
   const emitters: Array<{ getMaxListeners(): number; setMaxListeners(count: number): unknown } | undefined> = [
     services.orchestrator,

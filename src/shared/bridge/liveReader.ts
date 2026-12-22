@@ -73,6 +73,8 @@ export class LiveReader {
   /** Counts the attempts, so what an older one still says is not heard. */
   private attempt = 0
   private retries = 0
+  /** The computer's status or what this device may do there changed while the view stood, or was being asked for. */
+  private changedSince = false
   private timer?: ReturnType<typeof setTimeout>
   private closed = false
 
@@ -89,7 +91,9 @@ export class LiveReader {
       this.drop()
       return this.set('offline')
     }
+    const attempt = this.attempt
     this.retry()
+    this.changedSince = this.attempt === attempt
   }
 
   /** Asks again now instead of when the wait is over. Nothing while the view is open. */
@@ -120,6 +124,7 @@ export class LiveReader {
   /** `error`: why the attempt before this one ended, which stands until this one says more. */
   private connect(error?: NetError): void {
     this.drop()
+    this.changedSince = false
     if (!this.options.online()) return this.set('offline')
     this.set(this.at ? 'catching_up' : 'loading', error)
     const attempt = this.attempt
@@ -178,6 +183,8 @@ export class LiveReader {
     this.drop()
     if (!this.options.online()) return this.set('offline', error)
     if (isLiveRefusal(error?.code)) {
+      // It may be from before the change (off and on again there), and heard after it: asked once more.
+      if (this.changedSince) return this.connect()
       // Whoever shows it may have let it go with the refusal: once it may be read again, the whole state comes.
       this.at = undefined
       return this.set('refused', error)

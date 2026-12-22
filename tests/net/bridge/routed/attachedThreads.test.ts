@@ -357,6 +357,32 @@ describe('a thread of another computer that cannot be read', () => {
     await expect(t.read()).rejects.toMatchObject({ code: 'thread_not_found', details: { threadId: ID } })
   })
 
+  it('goes on when its computer lets this one in again before the old refusal has arrived, and asks once, not for ever', async () => {
+    const t = setup()
+    await t.open()
+    // Off and on again there: "on" is heard first, the old view's refusal after it.
+    t.views.statusChanged(NODE)
+    t.last().end('forbidden')
+    await t.turn()
+    expect(t.views.opened).toHaveLength(2)
+    expect(t.freshness()).toMatchObject({ cached: true, refreshing: true })
+    t.last().full(thread([message('m1'), message('m2', 1)]))
+    expect(ids((await t.read()).messages)).toEqual(['m1', 'm2'])
+    expect(t.freshness()).toMatchObject({ cached: false })
+
+    // Off, and it stays off: nothing asks again until the computer says so, not even one it said while being asked.
+    t.views.statusChanged(NODE)
+    t.last().end('forbidden')
+    await t.turn()
+    t.last().end('forbidden')
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(t.views.opened).toHaveLength(3)
+    expect(t.freshness()).toMatchObject({ cached: true, refreshing: false })
+    t.views.statusChanged(NODE)
+    await t.turn()
+    expect(t.views.opened).toHaveLength(4)
+  })
+
   it('is given up after fifteen seconds without a word', async () => {
     const t = setup()
     const reading = expect(t.read()).rejects.toMatchObject({ code: 'attach_timeout' })

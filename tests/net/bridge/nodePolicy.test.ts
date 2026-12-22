@@ -519,7 +519,17 @@ describe('net_node_policy', () => {
     db = new NetDatabase({ profileDir })
     cleanups.push(() => db.close())
     policy = new SqliteNodePolicy(db, systemClock)
-    expect(policy.get(node)).toMatchObject({ blocked: true, terminal: true })
+    // The settings are kept as they were; what applies while blocked is nothing.
+    expect(policy.saved(node)).toMatchObject({ blocked: true, terminal: true })
+    expect(policy.get(node)).toMatchObject({
+      blocked: true,
+      terminal: false,
+      editor: false,
+      work: false,
+      bots: 'off',
+      agentReach: 'none',
+      maxPermissionMode: 'ask'
+    })
     expect(policy.isBlocked(node)).toBe(true)
     // A mode this build does not know reads as the strictest one.
     db.database

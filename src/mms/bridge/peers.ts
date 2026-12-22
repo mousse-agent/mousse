@@ -53,6 +53,8 @@ export interface EngineDirectoryPort {
   /** The engine's switch is off, or it has started: what it lists is known. */
   settled(): boolean
   rows(): PeerRow[]
+  /** Every pairing that serves, as stored: with the engine off too. Undefined when that can't be read. Absent: `rows`. */
+  paired?(): NodeId[] | undefined
   alternateRoutes?(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId>
   /** Whether `node` is one of this profile's engine pairings (in any state). */
   isEngine(node: NodeId): boolean
@@ -148,22 +150,29 @@ export class PeerDirectory {
   }
 
   /**
-   * The owner's other devices: v1's roster (not revoked, not this one) and the engine pairings that are serving.
-   * Undefined when v1 is the only source and its roster cannot be read.
+   * The owner's other devices: v1's roster (not revoked, not this one) and the engine pairings that are serving, or
+   * would be with the engine on. Undefined unless both are known: a device missing from it is gone, never only unread.
    */
   accountDevices(): NodeId[] | undefined {
-    // While the engine is still starting its pairings are not known yet: no device is taken as gone.
-    if (this.options.engine()?.settled() === false)
-      return undefined
-    const engine = this.engine()
+    const { devices, complete } = this.membership()
+    return complete ? devices : undefined
+  }
+
+  /**
+   * The owner's other devices that can be read now. `complete`: all of them; otherwise (the engine still starting, its
+   * pairings or v1's roster unreadable) one that is missing may be one of the owner's all the same.
+   */
+  membership(): { devices: NodeId[]; complete: boolean } {
+    const engine = this.options.engine()
     let v1: NodeId[] | undefined
     try {
       v1 = accountDevices(this.options.net.runtime().identity)
     } catch {
       v1 = undefined
     }
-    if (!engine) return v1
-    return [...(v1 ?? []), ...engine.rows().map((row) => row.node)]
+    // Read after v1's, which opens the storage both are kept in.
+    const paired = !engine ? [] : engine.paired ? engine.paired() : engine.rows().map((row) => row.node)
+    return { devices: [...(v1 ?? []), ...(paired ?? [])], complete: engine?.settled() !== false && v1 !== undefined && paired !== undefined }
   }
 
   /** Whether `node` is connected here: v1's connection table, or an open, ready engine client. */
