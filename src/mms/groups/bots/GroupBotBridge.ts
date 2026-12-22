@@ -198,6 +198,8 @@ export interface GroupBotTurns {
     /** `text` answers this question the bot asked while it helped `asker`, who wrote `asked`. */
     answering?: { question: string; asker: string; asked: string }
   }): Promise<{ reply?: string; question?: BotGroupQuestion; /** The tool choices the answer rests on: never posted once one is taken back. */ needs?: readonly string[] }>
+  /** Whether its owner had the bot forget words of that turn while they could not be read: no copy of them may be used. */
+  forgotten?(input: { groupBotId: string; groupId: string; messageId: string; memberId: string }): boolean
   /**
    * What the bot said and asked in the turn that message started, from its own record. Nothing when there was none, or its
    * words are lost for good: then the same message starts it again;
@@ -796,15 +798,19 @@ export class GroupBotBridge {
       const { settles } = reply
       if (takenOut(reply)) return drop(reply.opId)
       let text: string | typeof LOST | undefined = reply.text
+      let forgotten = false
       try {
-        if (text === undefined && !settles) text = saidAgain(reply)
+        const { messageId, memberId } = reply
+        forgotten = !settles && !!messageId && !!memberId && this.turns.forgotten?.({ groupBotId: binding.botId, groupId: binding.groupId, messageId, memberId }) === true
+        if (forgotten) text = LOST
+        else if (text === undefined && !settles) text = saidAgain(reply)
       } catch {
         // The bot's record can't be read now either. It stays, and holds nothing else up.
         return
       }
       if (text === LOST) {
         // Its sealed form is still here: it is opened once the OS vault answers.
-        if (reply.sealed !== undefined) return
+        if (reply.sealed !== undefined && !forgotten) return
         // Never posted, and its words are nowhere: what it was said to is taken up again, and the bot says it anew.
         const { from } = reply
         const anew = <T extends { redo?: number }>(one: T): T => ({ ...one, redo: (one.redo ?? 0) + 1 })

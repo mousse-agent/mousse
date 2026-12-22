@@ -31,6 +31,8 @@ export interface GroupTurnStore {
   turnReplies(activationId: string): string[]
   /** Whether the words of an ended turn are lost for good, as after a restart without an OS vault. The engine starts it again then. */
   groupTurnLost?(turn: { id: string }): boolean
+  /** Whether words of the turn were given up on purpose, as its owner had something forgotten while they could not be read. */
+  groupTurnForgotten?(turn: { id: string }): boolean
 }
 
 const who = (memberId: string) => `member ${memberId.slice(0, 8)}`
@@ -74,6 +76,10 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
     return { node, messageId, key: botMessageKey(qualifyId(node, input.memberId), messageId) }
   }
   return {
+    forgotten(input) {
+      const turn = store.activationByKey(delivery(input).key)
+      return turn !== undefined && store.groupTurnForgotten?.(turn) === true
+    },
     said(input) {
       const turn = store.activationByKey(delivery(input).key)
       if (!turn) return undefined
