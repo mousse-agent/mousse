@@ -185,6 +185,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'applets.get': 'view',
     'applets.state.get': 'view',
     'applets.export': 'view',
+    'applets.picture': 'view',
     'workflowRuns.list': 'view',
     'workflowRuns.get': 'view',
     'workflowRuns.trace': 'view',

@@ -722,6 +722,8 @@ export interface AppToolHost extends DelegationToolsHost {
   computerUse?(): import('./computer').ComputerUseToolHost | undefined
   /** Renders applet previews (`preview_applet`); absent: the tool says previews are unavailable here. */
   appletPreview?(): import('./applets').AppletPreviewer | undefined
+  /** The profile's pictures from the web, which a preview draws with; absent: a preview shows none. */
+  webPictures?(): import('../../../webPictures/WebPictures').WebPictures | undefined
   /** The profiler's tools (Settings → Labs), read at every call; absent: they are never listed. */
   profiler?(): import('./profiler').ProfilerToolHost | undefined
   /** The profile's appearance settings (`theme_read`, `theme_set`), read at every call; absent: the tools say themes are unavailable. */
