@@ -645,7 +645,7 @@ export function profileGroups(profile: string) {
             creation: port.creation ? { port: port.creation, scope: port.creation.recoveryScope } : null
           })
         } else {
-          if (hadHosted) await call('groups.hosted.clear', {}).catch(() => undefined)
+          // MMS clears an account that left. Here the helper may only be restarting.
           await state().connect(profile, port)
         }
       } else if (!state().connected && next) void discover()

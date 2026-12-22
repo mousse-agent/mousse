@@ -2,6 +2,7 @@ import {
   GROUP_SEND_MENTIONS,
   GROUP_WATCH,
   type GroupCalls,
+  type GroupSummary,
   type GroupCapability,
   type GroupMethod,
   type GroupWatchEvent,
@@ -474,7 +475,8 @@ export class GroupService {
   private readonly discoveredIds = new Set<string>()
   private ignoredEvents = false
   private disposed = false
-  private active = 0
+  /** The requests in flight. One count per client process: those of an ended one hold no slot of the next. */
+  private slots = { active: 0 }
 
   constructor(
     readonly profileId: string,
@@ -489,6 +491,46 @@ export class GroupService {
   /** Who answers the child's `pass.needed` events. */
   setPassBroker(broker: PassBrokerFn | undefined) {
     this.broker = broker
+  }
+
+  private listFilter?: (groups: GroupSummary[]) => GroupSummary[]
+  /** Which Groups of a list page this service answers with. */
+  setListFilter(filter: (groups: GroupSummary[]) => GroupSummary[]) {
+    this.listFilter = filter
+  }
+
+  private gate?: () => Promise<void> | undefined
+  /**
+   * Asked before every request but the clear itself: what the request has to wait for, if anything. When that fails,
+   * the request does too, so no Group is read, watched or changed.
+   */
+  setGate(gate: () => Promise<void> | undefined) {
+    this.gate = gate
+  }
+
+  /** Waits for the gate. Callers ask it again right after: the account can have changed once more meanwhile. */
+  private async opened(wait: Promise<void>, signal?: AbortSignal) {
+    try {
+      await wait
+    } catch {
+      throw failure()
+    }
+    if (this.disposed || signal?.aborted) throw failure()
+  }
+
+  /** Grows each time an account leaves, for a watch that is not yet with the client then. */
+  private era = 0
+
+  /**
+   * Ends the client process when it still works for someone: its unanswered requests fail and its watches end, so
+   * nothing asked before this is answered after it. The next request starts a new one.
+   */
+  async retire(): Promise<void> {
+    this.era++
+    this.discoveredIds.clear()
+    if (!this.slots.active && !this.watches.size) return
+    this.slots = { active: 0 }
+    await this.session?.close()
   }
 
   /**
@@ -546,13 +588,15 @@ export class GroupService {
   ): Promise<GroupCalls[M][1]> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validInput(method, params)) throw failure('invalid_params')
-    if (this.active >= 8) {
-      console.warn('[groups] client busy', { op: method, active: this.active })
+    const input = structuredClone(params)
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    if (this.slots.active >= 8) {
+      console.warn('[groups] client busy', { op: method, active: this.slots.active })
       throw failure('busy')
     }
-    const input = structuredClone(params)
     const session = this.connect()
-    this.active++
+    const slots = this.slots
+    slots.active++
     const cancel = () => session.stop()
 
     signal?.addEventListener('abort', cancel)
@@ -567,7 +611,9 @@ export class GroupService {
       const result = await this.passing(session, method, input, requireChat, valid)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       if (method === 'groups.list' && result && typeof result === 'object' && 'groups' in result) {
-        const groups = (result as { groups: { groupId: string; discovered?: true }[] }).groups
+        const page = result as { groups: GroupSummary[] }
+        if (this.listFilter) page.groups = this.listFilter(page.groups)
+        const groups = page.groups
         for (const group of groups) {
           if (group.discovered) this.discoveredIds.add(group.groupId)
           else this.discoveredIds.delete(group.groupId)
@@ -579,7 +625,7 @@ export class GroupService {
       return result
     } finally {
       signal?.removeEventListener('abort', cancel)
-      this.active--
+      slots.active--
     }
   }
 
@@ -595,13 +641,15 @@ export class GroupService {
   ): Promise<GroupWatchReply> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validWatchInput(input)) throw failure('invalid_params')
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    const era = this.era
     if (!(await this.capabilities()).includes(GROUP_WATCH)) throw failure('unsupported')
-    if (signal?.aborted) throw failure()
+    if (signal?.aborted || era !== this.era) throw failure()
     const session = this.connect()
     let watch = this.watches.get(input.groupId)
     while (watch?.leaving) {
       await watch.leaving
-      if (signal?.aborted || this.disposed) throw failure()
+      if (signal?.aborted || this.disposed || era !== this.era) throw failure()
       watch = this.watches.get(input.groupId)
     }
     if (watch?.session !== session) watch = undefined
@@ -937,14 +985,18 @@ export class GroupService {
   async managed(op: ManagedOp, input: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
     // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
-    // so gating it behind `this.active >= 8` would starve the call waiting on it.
-    const internal = op === 'groups.pass.supply' || op === 'groups.issuers.set'
-    if (!internal && this.active >= 8) {
-      console.warn('[groups] client busy', { op, active: this.active })
+    // so gating it behind `this.slots.active >= 8` would starve the call waiting on it.
+    // The clear of an account that left must not wait for a free slot either.
+    const clear = op === 'groups.hosted.clear'
+    const internal = clear || op === 'groups.pass.supply' || op === 'groups.issuers.set'
+    if (!clear) for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait)
+    if (!internal && this.slots.active >= 8) {
+      console.warn('[groups] client busy', { op, active: this.slots.active })
       throw failure('busy')
     }
     const session = this.connect()
-    if (!internal) this.active++
+    const slots = this.slots
+    if (!internal) slots.active++
     try {
       const valid = (value: unknown): value is Record<string, unknown> =>
         !!value && typeof value === 'object' && !Array.isArray(value)
@@ -953,13 +1005,12 @@ export class GroupService {
         const { result } = await session.call(op, input, false, valid).catch((error: unknown) => {
           throw error instanceof DomainRpcError ? failure(error.code) : failure()
         })
+        if (clear) this.discoveredIds.clear()
         return result
       }
-      const result = await this.passing(session, op, input, false, valid)
-      if (op === 'groups.hosted.clear') this.discoveredIds.clear()
-      return result
+      return await this.passing(session, op, input, false, valid)
     } finally {
-      if (!internal) this.active--
+      if (!internal) slots.active--
     }
   }
 
