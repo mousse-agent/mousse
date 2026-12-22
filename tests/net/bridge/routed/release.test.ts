@@ -25,7 +25,7 @@ async function profile() {
   const mms = await MousseMainService.create({
     homeDir: home,
     repoRoot: home,
-    headless: true,
+    headless: true
   })
   cleanup.push(
     () => rmSync(home, { recursive: true, force: true }),

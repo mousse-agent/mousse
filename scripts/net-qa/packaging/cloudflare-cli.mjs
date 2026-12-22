@@ -537,8 +537,7 @@ try {
   report.ownedOwnerRecordsRemoved = homes.every((home) => !existsSync(join(home, 'mms.owner.json')))
   if (
     report.status === 'completed' &&
-    (!report.ownedOwnerRecordsRemoved ||
-      report.stops?.some((entry) => entry.escalated))
+    (!report.ownedOwnerRecordsRemoved || report.stops?.some((entry) => entry.escalated))
   ) {
     report.status = 'failed'
     report.error = 'owned_lifetime_not_graceful'

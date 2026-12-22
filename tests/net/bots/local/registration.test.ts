@@ -21,7 +21,7 @@ async function profile(protect = true) {
   const main = await MousseMainService.create({
     homeDir: home,
     repoRoot: root,
-    headless: true,
+    headless: true
   })
   closes.push(() => main.stop())
   const server = new MmsProtocolServer({ mms: main, ownerToken: 'task-owned-registration' }),

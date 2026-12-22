@@ -12,10 +12,7 @@ import {
   nativeSdkVersion,
   type NativeBotDefinition
 } from '../../../src/mms/bots/space/runtime'
-import {
-  readStopRequest,
-  clearStopRequest
-} from '../../../src/cli/mmsRuntime'
+import { readStopRequest, clearStopRequest } from '../../../src/cli/mmsRuntime'
 import { decodeEnvelope } from '../../../src/mms/net/sync/codec'
 import { isId, type StreamId } from '../../../src/shared/net'
 import { ScriptedBotRuntime, readerScript } from '../../../tests/net/bots/scriptedRuntime'

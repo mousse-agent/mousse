@@ -19,7 +19,7 @@ async function fixture() {
     MousseMainService.create({
       homeDir: join(root, name),
       repoRoot: root,
-      headless: true,
+      headless: true
     })
   const target = await create('target')
   cleanup.push(() => target.stop())

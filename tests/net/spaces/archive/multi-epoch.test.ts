@@ -16,7 +16,7 @@ it('re-exports and replays original private history across successive composed S
     main = await MousseMainService.create({
       homeDir: join(root, 'home'),
       repoRoot: root,
-      headless: true,
+      headless: true
     })
   try {
     await main.net.request('net.init', { listen: true, port: 0 })

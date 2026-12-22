@@ -100,7 +100,7 @@ it.skipIf(process.platform === 'win32')(
       seed = await MousseMainService.create({
         homeDir: homes[0],
         repoRoot: root,
-        headless: true,
+        headless: true
       })
       await seed.net.request('net.init', { listen: true, port: 0 })
       await seed.net.request('net.protect', { passphrase: passphrases[0] })
@@ -243,7 +243,7 @@ it.skipIf(process.platform === 'win32')(
       probe = await MousseMainService.create({
         homeDir: homes[1],
         repoRoot: root,
-        headless: true,
+        headless: true
       })
       await probe.start()
       await probe.net.request('net.unlock', { passphrase: passphrases[1] })

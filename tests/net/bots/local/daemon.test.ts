@@ -42,7 +42,7 @@ it.skipIf(process.platform === 'win32')(
       seed = await MousseMainService.create({
         homeDir: home,
         repoRoot: root,
-        headless: true,
+        headless: true
       })
       await seed.net.request('net.init', { listen: true, port: 0 })
       await seed.net.request('net.protect', { passphrase: 'task-owned-cli-protection' })

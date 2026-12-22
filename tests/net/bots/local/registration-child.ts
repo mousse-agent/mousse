@@ -12,7 +12,7 @@ const [root, mode] = process.argv.slice(2),
 const main = await MousseMainService.create({
   homeDir: home,
   repoRoot: root,
-  headless: true,
+  headless: true
 })
 try {
   if (!main.net.runtime().identity.self()) {
