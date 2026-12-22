@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
+import { groupQuestionText, groupSettlementText } from '../../../src/shared/groupQuestions'
 import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
 import { GroupBotBridge, memoryBridgeStore, type GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { GroupService } from '../../../src/mms/groups/GroupService'
@@ -14,8 +15,11 @@ import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 
 const hex = (c: string) => c.repeat(32)
 const [groupId, botId, channelId, person] = ['a', 'b', 'c', 'e'].map(hex)
+const questionId = hex('7')
+const question = { questionId, question: 'Shall I book it?', choices: [{ label: 'Yes' }, { label: 'No' }], other: false }
 const waits = {
-  'a reply': { opId: `group-reply-${hex('9')}`, text: 'The offsite is in Porto.' }
+  'a reply': { opId: `group-reply-${hex('9')}`, text: 'The offsite is in Porto.' },
+  'a question': { opId: `group-question-${questionId}`, text: groupQuestionText(question) }
 }
 
 type Asked = { id: number; op: string; input: Record<string, unknown> }
@@ -37,6 +41,7 @@ function setup(what: keyof typeof waits) {
   const store = memoryBridgeStore()
   store.save(bound, {
     cursor: '1', caughtUp: true, handled: [],
+    ...(what === 'a question' ? { questions: [{ ...question, mousseBotId: 'bot-1', channelId, asker: person, asked: 'hi' }] } : {}),
     pending: [{ ...waits[what], channelId, memberId: person, mousseBotId: 'bot-1', dispatched: false }]
   } as never)
   child.asked = ({ id, op }) => {
@@ -520,6 +525,45 @@ describe('a stop of Mousse', () => {
     await expect(bridge.poll(bound)).rejects.toThrow('disk full')
     expect(child.posts()).toEqual([])
     store.save = save
+    await bridge.poll(bound)
+    expect(child.posts()).toHaveLength(1)
+    await groups.close()
+  })
+})
+
+describe("a question's settlement", () => {
+  /** Whose answer counted, kept to be told; the server answers posting it with this. */
+  function settling(refuses: () => string | undefined, adminsOnly: () => boolean) {
+    const all = setup('a reply')
+    const { child, store, bound } = all
+    const text = groupSettlementText({ questionId, by: { memberId: person, messageId: hex('9'), answer: 'Yes' } })
+    store.save(bound, { ...store.load(bound), pending: [{ opId: `group-settled-${questionId}`, channelId, text, dispatched: false }] })
+    const answer = child.asked
+    child.asked = (request) => {
+      const { id, op } = request
+      if (op === 'groups.info') return child.say({ re: id, result: { groupId, name: 'Atlas', revision: '1', myMemberId: person, role: 'owner', membersCanAddChannels: true, membersCanInvite: false, retentionDays: 30, channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }], members: [{ memberId: person, name: 'Mina', role: 'owner' }], bots: [{ botId, name: 'Notes', ownerMemberId: person, online: true }] } })
+      if (op === 'groups.channels.info') return child.say({ re: id, result: { groupId, channelId, name: 'general', isGeneral: true, unread: 0, revision: '1', memberIds: [person], botIds: [botId], canManage: false, adminsOnly: adminsOnly(), muted: false } })
+      const code = op === 'groups.bots.reply' ? refuses() : undefined
+      return code ? child.say({ re: id, error: code }) : answer(request)
+    }
+    return all
+  }
+
+  it('waits while only admins may post, and is told once everyone may again', async () => {
+    let closed = true
+    const { groups, bridge, bound, store, child } = settling(() => (closed ? 'access_denied' : undefined), () => closed)
+    await bridge.poll(bound)
+    expect(store.load(bound).pending).toMatchObject([{ opId: `group-settled-${questionId}`, dispatched: false }])
+    closed = false
+    await bridge.poll(bound)
+    expect(child.posts()).toHaveLength(2)
+    expect(store.load(bound).pending).toEqual([])
+    await groups.close()
+  })
+
+  it('still goes out when the person it was for is taken off while it waits', async () => {
+    const { groups, bridge, bound, child, change } = settling(() => undefined, () => false)
+    change({ ...bound, allowed: [] })
     await bridge.poll(bound)
     expect(child.posts()).toHaveLength(1)
     await groups.close()
