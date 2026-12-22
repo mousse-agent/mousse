@@ -22,8 +22,9 @@ it('a terminal opens in the thread\'s own worktree, and files, commits and turns
     writeFileSync(script, 'require("node:fs").writeFileSync("terminal-owned.txt", "terminal result\\n");setInterval(()=>{},1000)')
     const quote = (value: string) => process.platform === 'win32' ? `'${value.replace(/'/g, "''")}'` : `'${value.replace(/'/g, `'"'"'`)}'`
     const command = `${process.platform === 'win32' ? '& ' : ''}${quote(process.execPath)} ${quote(script)}`
-    const created = await f.rpc.request<{ ptyId: string }>('pty.create', { threadId: thread.id, agentId: 'qualification-terminal', cwd: repo, command })
+    const created = await f.rpc.request<{ ptyId: string }>('pty.create', { threadId: thread.id, agentId: 'qualification-terminal', cwd: repo })
     ptyId = created.ptyId
+    await f.rpc.request('pty.write', { ptyId, data: `${command}\r` })
     const workspace = manager.load()!.worktreePath
     expect(workspace).not.toBe(repo)
     await vi.waitFor(() => expect(existsSync(join(workspace, 'terminal-owned.txt'))).toBe(true), { timeout: 10_000 })

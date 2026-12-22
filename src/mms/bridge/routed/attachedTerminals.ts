@@ -17,11 +17,6 @@ const isRecord = (value: unknown): value is Json =>
 /** The entity a terminal's stream is read as: the subject its records carry (`mousse:pty:<id>`). */
 export const terminalEntity = (ptyId: string): string => `mousse:pty:${ptyId}`
 
-/** How long a terminal's earlier output waits for the window to show it before it is delivered anyway. */
-const INITIAL_OUTPUT_WAIT_MS = 1500
-/** Output held back (while earlier output is fetched or the window is not ready) is delivered once it is this large. */
-const HELD_MAX_CHARS = 1024 * 1024
-const MAX_PART = Number.MAX_SAFE_INTEGER
 const RETRIES = 3
 
 /** What a terminal of another computer needs from the daemon around it. */
@@ -31,8 +26,6 @@ export interface AttachedTerminalsOptions {
   client: RoutedClient
   /** Waits before a stream is attached again (default 1 s, times the attempt). */
   retryMs?: number
-  /** How long a terminal's earlier output waits for its window before it is delivered anyway (default 1.5 s). */
-  initialWaitMs?: number
 }
 
 interface Terminal {
@@ -47,15 +40,18 @@ interface Terminal {
   agentId: string
   handle?: { close(): void; descriptor: StreamDescriptor }
   attaching?: Promise<void>
-  /** The newest piece of output handed to the windows: a piece at or before it is not delivered again. */
-  last?: { sequence: number; part: number }
-  /** While above zero, what the terminal says is kept and delivered, in order, when the last hold ends. */
-  holds: number
-  held: Array<() => void>
-  heldChars: number
-  /** Output from before the stream was attached, waiting for the window to be ready for it. */
-  initial?: { data: string; sequence: number }
-  initialTimer?: ReturnType<typeof setTimeout>
+  /** The newest chunk of output handed to the windows: one at or before it is not delivered again. */
+  last: number
+  /** The newest chunk its computer is known to have. */
+  newest: number
+  /** The pieces of a large chunk that came so far. */
+  pieces: string[]
+  /** Chunks that came but are not delivered yet, in order: one before them is missing. */
+  waiting: Array<{ sequence: number; data: string }>
+  /** What is missing is being fetched. */
+  filling: boolean
+  /** Its end, once its computer told it: windows are told after what it printed. */
+  end?: { exitCode: number | null; signal: string | null }
   exited: boolean
   dropped: boolean
   /**
@@ -79,11 +75,11 @@ interface Terminal {
  * the events a local terminal would have given a window (`pty.data`, `pty.exit`), with the thread named
  * as windows here name it.
  *
- * - **Output.** A chunk keeps the terminal's own sequence number. A piece that was already delivered is
- *   not delivered again (a stream that is read again repeats what it had), and when this computer was
- *   away long enough to miss some, the missing output is fetched with `pty.outputSince` and delivered
- *   first, in order; if the owner no longer holds it, the terminal is cleared and its scrollback is
- *   written again.
+ * - **Output.** A chunk keeps the terminal's own sequence number, by which a window leaves out what it has.
+ *   One that was already delivered is not delivered again (a stream that is read again repeats what it had), and
+ *   a large one that came in pieces is delivered whole. Whenever a chunk before the newest is missing (it was printed
+ *   before the stream was read, or while this computer was away), it is fetched with `pty.outputSince` and delivered
+ *   first, in order; if the owner no longer holds all of it, windows get its scrollback to show instead (`replay`).
  * - **Input.** Numbered calls. Each takes the next number of its terminal the moment the window makes it, and is
  *   sent without waiting for the one before: the numbers are the order, and the owner puts calls back in
  *   order. A lost reply is answered by sending the same number again, which the owner does not apply twice.
@@ -155,9 +151,11 @@ export class AttachedTerminals {
         ...(botId !== undefined ? { botId } : { qualified: qualifyId(node, threadId) }),
         ptyId,
         agentId: agentId ?? PROJECT_SHELL_AGENT_ID,
-        holds: 0,
-        held: [],
-        heldChars: 0,
+        last: 0,
+        newest: 0,
+        pieces: [],
+        waiting: [],
+        filling: false,
         exited: false,
         dropped: false,
         detached: false,
@@ -183,8 +181,6 @@ export class AttachedTerminals {
     const term = this.terminals.get(key)
     if (!term || term.exited) return
     term.detached = true
-    // What was kept for the window is delivered now, in order; a window that still shows it needs it.
-    if (term.initial) this.release(term)
     const held = term.handle
     term.handle = undefined
     if (!held) return
@@ -262,8 +258,6 @@ export class AttachedTerminals {
 
   private drop(term: Terminal, tell = true): void {
     term.dropped = true
-    if (term.initialTimer) clearTimeout(term.initialTimer)
-    term.initialTimer = undefined
     const held = term.handle
     held?.close()
     term.handle = undefined
@@ -293,10 +287,10 @@ export class AttachedTerminals {
         return
       if (error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code)) return
       // Refused (the switch is off, the device is blocked, the terminal is not there): it is over for this device.
-      this.ended(term, null, 'terminated')
+      this.ended(term)
       return
     }
-    if (!alive) return this.ended(term, null, 'terminated')
+    if (!alive) return this.ended(term)
     if (term.retries >= RETRIES) return
     term.retries += 1
     const timer = setTimeout(
@@ -315,112 +309,68 @@ export class AttachedTerminals {
     if (update.kind === 'snapshot') return this.onSnapshot(term, update.value)
     if (update.type === 'pty.data') return this.onData(term, update.data)
     const exit = update.data
-    if (update.type === 'pty.exit' && isRecord(exit))
-      this.emit(term, () =>
-        this.ended(
-          term,
-          typeof exit.exitCode === 'number' ? exit.exitCode : null,
-          typeof exit.signal === 'string' ? exit.signal : null
-        )
-      )
+    if (update.type !== 'pty.exit' || !isRecord(exit)) return
+    term.end = { exitCode: typeof exit.exitCode === 'number' ? exit.exitCode : null, signal: typeof exit.signal === 'string' ? exit.signal : null }
+    this.deliver(term)
   }
 
   private onSnapshot(term: Terminal, value: unknown): void {
     if (!isRecord(value)) return
-    const sequence = typeof value.sequence === 'number' ? value.sequence : 0
-    const scrollback = typeof value.scrollback === 'string' ? value.scrollback : ''
-    if (term.last === undefined) {
-      // The first look at the terminal: what it printed before this was attached is its scrollback.
-      term.last = { sequence, part: MAX_PART }
-      if (scrollback) this.holdInitial(term, scrollback, sequence)
-    } else if (sequence > term.last.sequence) {
-      // This computer was away while the terminal went on: the output it missed comes first.
-      void this.fill(term, sequence)
-    }
-    // Already over when it was attached: what it printed, then the end, without waiting for a window.
-    if (value.alive === false) this.ended(term, null, null)
-  }
-
-  /** Output from before the stream was attached waits until the window has shown it is ready (it resizes), or a moment passes. */
-  private holdInitial(term: Terminal, data: string, sequence: number): void {
-    term.initial = { data, sequence }
-    this.hold(term)
-    term.initialTimer = setTimeout(() => this.release(term), this.options.initialWaitMs ?? INITIAL_OUTPUT_WAIT_MS)
-    term.initialTimer.unref?.()
-  }
-
-  /** The window asked something of the terminal (it fitted it and resized it): it can take what was kept. */
-  private release(term: Terminal): void {
-    if (!term.initial) return
-    const { data, sequence } = term.initial
-    term.initial = undefined
-    if (term.initialTimer) clearTimeout(term.initialTimer)
-    term.initialTimer = undefined
-    // Delivered first: everything held after it is later output.
-    this.push(term, 'pty.data', { data, sequence })
-    this.unhold(term)
-  }
-
-  private hold(term: Terminal): void {
-    term.holds += 1
-  }
-  private unhold(term: Terminal): void {
-    term.holds -= 1
-    if (term.holds > 0) return
-    const work = term.held.splice(0)
-    term.heldChars = 0
-    for (const run of work) run()
-  }
-  /** Runs `work` now, or, while something earlier is still to be delivered, after it. */
-  private emit(term: Terminal, work: () => void, chars = 0): void {
-    if (term.holds === 0) return work()
-    term.held.push(work)
-    term.heldChars += chars
-    // A window that never asks does not make a terminal grow without bound.
-    if (term.heldChars > HELD_MAX_CHARS && term.initial) this.release(term)
+    // It printed before this was attached, or while this computer was away: that output is missing.
+    if (typeof value.sequence === 'number') term.newest = Math.max(term.newest, value.sequence)
+    if (value.alive === false) term.end ??= { exitCode: null, signal: null }
+    this.deliver(term)
   }
 
   private onData(term: Terminal, value: unknown): void {
     if (!isRecord(value) || typeof value.data !== 'string' || typeof value.sequence !== 'number') return
-    const sequence = value.sequence
     const part = typeof value.part === 'number' ? value.part : 0
-    this.emit(
-      term,
-      () => {
-        const last = term.last
-        // Already delivered: a repeat after the stream was read again, or output the missing-output fetch brought.
-        if (last && (sequence < last.sequence || (sequence === last.sequence && part <= last.part))) return
-        term.last = { sequence, part }
-        this.push(term, 'pty.data', { data: value.data as string, sequence })
-      },
-      (value.data as string).length
-    )
+    if (part === 0) term.pieces = []
+    if (part !== term.pieces.length) return
+    term.pieces.push(value.data)
+    if (typeof value.parts === 'number' && term.pieces.length < value.parts) return
+    const data = term.pieces.splice(0).join('')
+    // A stream that is read again repeats what it had.
+    if (value.sequence > (term.waiting.at(-1)?.sequence ?? term.last)) term.waiting.push({ sequence: value.sequence, data })
+    term.newest = Math.max(term.newest, value.sequence)
+    this.deliver(term)
   }
 
-  /** Fetches what the terminal printed while this computer was away and delivers it before anything newer. */
-  private async fill(term: Terminal, upTo: number): Promise<void> {
-    const after = term.last?.sequence ?? 0
-    this.hold(term)
-    try {
-      const got = await this.options.client.call(term.node, term.botId !== undefined ? 'pty.bot.outputSince' : 'pty.outputSince', {
-        ...ownerOf(term),
-        ptyId: term.ptyId,
-        afterSequence: after
-      })
-      if (!isRecord(got) || typeof got.sequence !== 'number') return
-      if (got.gap === true && typeof got.scrollback === 'string') {
-        // The owner no longer holds all of it: clear the terminal and write what it does hold.
-        this.push(term, 'pty.data', { data: `\x1bc${got.scrollback}`, sequence: got.sequence })
-      } else
+  /** Hands windows what came, in order and each once. What is missing before it is fetched first; the end comes last. */
+  private deliver(term: Terminal): void {
+    if (term.filling || term.dropped) return
+    while (term.waiting.length && term.waiting[0]!.sequence <= term.last + 1) this.output(term, term.waiting.shift()!)
+    // Without a stream it waits for the next one, whose snapshot comes back here.
+    if (term.newest > term.last && (term.handle || term.attaching)) void this.fill(term)
+    else if (term.end) this.ended(term)
+  }
+
+  private output(term: Terminal, chunk: { sequence: number; data: string; replay?: boolean }): void {
+    if (chunk.sequence <= term.last) return
+    term.last = chunk.sequence
+    this.push(term, 'pty.data', { ...chunk })
+  }
+
+  /** Fetches what the terminal printed after the newest delivered chunk. */
+  private async fill(term: Terminal): Promise<void> {
+    term.filling = true
+    const got = await this.options.client
+      .call(term.node, term.botId !== undefined ? 'pty.bot.outputSince' : 'pty.outputSince', { ...ownerOf(term), ptyId: term.ptyId, afterSequence: term.last })
+      .catch(() => undefined)
+    if (term.dropped) return
+    if (isRecord(got) && typeof got.sequence === 'number' && got.sequence > term.last) {
+      // The owner no longer holds all of it: windows show what it does hold instead of what is on screen.
+      if (got.gap === true && typeof got.scrollback === 'string') this.output(term, { data: got.scrollback, sequence: got.sequence, replay: true })
+      else
         for (const chunk of Array.isArray(got.chunks) ? got.chunks : [])
           if (isRecord(chunk) && typeof chunk.data === 'string' && typeof chunk.sequence === 'number')
-            this.push(term, 'pty.data', { data: chunk.data, sequence: chunk.sequence })
-      term.last = { sequence: Math.max(got.sequence, upTo, term.last?.sequence ?? 0), part: MAX_PART }
-    } catch {
-      // The computer went away again; the next snapshot asks for it once more.
-    } finally {
-      this.unhold(term)
-    }
+            this.output(term, { data: chunk.data, sequence: chunk.sequence })
+      term.last = got.sequence
+    } else if (term.end) return this.ended(term)
+    // It could not be read, and is asked for again.
+    else await new Promise((resolve) => { setTimeout(resolve, this.options.retryMs ?? 1000).unref?.() })
+    term.filling = false
+    this.deliver(term)
   }
 
   private push(term: Terminal, type: 'pty.data' | 'pty.exit', data: Json): void {
@@ -436,17 +386,13 @@ export class AttachedTerminals {
     })
   }
 
-  /** The terminal is over. Windows are told once, after everything it printed, and nothing reads it any more. */
-  private ended(term: Terminal, exitCode: number | null, signal: string | null): void {
-    if (term.exited) return
+  /** The terminal is over, or this device may no longer have it. Windows are told once, after everything it printed. */
+  private ended(term: Terminal): void {
+    if (term.exited || term.dropped) return
     term.exited = true
-    if (term.initial) this.release(term)
-    // Whatever was still waiting to be delivered comes before the end.
-    const waiting = term.held.splice(0)
-    term.holds = 0
-    term.heldChars = 0
-    for (const run of waiting) run()
-    this.push(term, 'pty.exit', { exitCode, signal })
+    // What came is shown, though something before it can no longer be fetched.
+    for (const chunk of term.waiting.splice(0)) this.output(term, chunk)
+    this.push(term, 'pty.exit', term.end ?? { exitCode: null, signal: 'terminated' })
     this.drop(term)
   }
 
@@ -480,8 +426,6 @@ export class AttachedTerminals {
     const term = this.terminals.get(this.key(node, ptyId))
     // Not tracked (the daemon is shutting down): nothing to number.
     if (!term) return Promise.reject(new DomainRpcError('cancelled', 'Mousse is shutting down.'))
-    // A resize means the window mounted the terminal: what was kept for it can be shown.
-    if (method === 'pty.resize') this.release(term)
     const pieces =
       method === 'pty.write' && typeof params.data === 'string'
         ? split(params.data, ROUTED_PTY_INPUT_MAX_CHARS)

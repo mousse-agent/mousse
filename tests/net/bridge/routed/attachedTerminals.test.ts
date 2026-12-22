@@ -26,7 +26,7 @@ interface Pushed {
 
 function harness(
   call: (method: string, params: Record<string, unknown>) => Promise<unknown> = async () => ({}),
-  options: { retryMs?: number; initialWaitMs?: number } = {}
+  options: { retryMs?: number } = {}
 ) {
   const events: Pushed[] = []
   const calls: Array<{ method: string; params: Record<string, unknown> }> = []
@@ -76,24 +76,23 @@ function harness(
 }
 
 describe('output', () => {
-  it('keeps earlier output until the window is ready (it resizes), and delivers it first', async () => {
-    const h = harness()
+  it('fetches what the terminal printed before its stream was read, and delivers it before anything newer', async () => {
+    const h = harness(async () => ({ sequence: 3, gap: false, chunks: [{ sequence: 2, data: 'prompt' }, { sequence: 3, data: '> ' }] }))
     await h.attached()
-    h.snapshot({ sequence: 3, scrollback: 'prompt> ' })
+    h.snapshot({ sequence: 3 })
     h.record('pty.data', { ptyId, sequence: 4, data: 'later' })
     expect(h.output()).toBe('')
-    // The window mounts the terminal and fits it.
-    await h.terminals.input(node, threadId, ptyId, 'pty.resize', { threadId, ptyId, cols: 80, rows: 24 })
-    expect(h.output()).toBe('prompt> later')
-    // After that, output goes straight through.
+    await vi.waitFor(() => expect(h.output()).toBe('prompt> later'))
+    // A window leaves out what it has by these numbers.
+    expect(h.events.map((event) => event.data.sequence)).toEqual([2, 3, 4])
     h.record('pty.data', { ptyId, sequence: 5, data: '!' })
     expect(h.output()).toBe('prompt> later!')
   })
 
   it('does not deliver a piece twice: a stream that is read again repeats what it had', async () => {
-    const h = harness()
+    const h = harness(async () => ({ sequence: 5, gap: false, chunks: [{ sequence: 5, data: 'old' }] }))
     await h.attached()
-    h.snapshot({ sequence: 5, scrollback: '' })
+    h.snapshot({ sequence: 5 })
     h.record('pty.data', { ptyId, sequence: 5, data: 'old' })
     h.record('pty.data', { ptyId, sequence: 6, data: 'six' })
     h.record('pty.data', { ptyId, sequence: 6, data: 'six' })
@@ -103,7 +102,7 @@ describe('output', () => {
     h.record('pty.data', { ptyId, sequence: 7, part: 0, parts: 2, data: 'a' })
     h.record('pty.data', { ptyId, sequence: 7, part: 1, parts: 2, data: 'b' })
     h.record('pty.data', { ptyId, sequence: 8, data: 'eight' })
-    expect(h.output()).toBe('sixabeight')
+    await vi.waitFor(() => expect(h.output()).toBe('oldsixabeight'))
   })
 
   it('fills what it missed with pty.outputSince before anything newer, in order', async () => {
@@ -115,50 +114,135 @@ describe('output', () => {
           : Promise.resolve({})
     )
     await h.attached()
-    h.snapshot({ sequence: 2, scrollback: '' })
-    h.record('pty.data', { ptyId, sequence: 3, data: 'c' })
-    // The link was lost and came back: the terminal moved on to 6 meanwhile.
-    h.snapshot({ sequence: 6, scrollback: 'abcdef' })
+    h.snapshot({ sequence: 0 })
+    h.record('pty.data', { ptyId, sequence: 1, data: 'c' })
+    // The link was lost and came back: the terminal moved on to 4 meanwhile.
+    h.snapshot({ sequence: 4 })
     // Output that arrives while the missing part is fetched waits behind it.
-    h.record('pty.data', { ptyId, sequence: 7, data: 'g' })
+    h.record('pty.data', { ptyId, sequence: 5, data: 'g' })
     expect(h.calls.at(-1)).toEqual({
       method: 'pty.outputSince',
-      params: { threadId, ptyId, afterSequence: 3 }
+      params: { threadId, ptyId, afterSequence: 1 }
     })
     expect(h.output()).toBe('c')
     release({
-      sequence: 6,
+      sequence: 4,
       gap: false,
-      scrollback: 'abcdef',
       chunks: [
-        { sequence: 4, data: 'd' },
-        { sequence: 5, data: 'e' },
-        { sequence: 6, data: 'f' }
+        { sequence: 2, data: 'd' },
+        { sequence: 3, data: 'e' },
+        { sequence: 4, data: 'f' }
       ]
     })
     await vi.waitFor(() => expect(h.output()).toBe('cdefg'))
   })
 
-  it('clears the terminal and writes what the owner still holds when the gap is more than it kept', async () => {
+  it('hands windows the recent output to show instead when the gap is more than the owner kept', async () => {
     const h = harness(async (method) =>
       method === 'pty.outputSince' ? { sequence: 900, gap: true, scrollback: 'tail', chunks: [] } : {}
     )
     await h.attached()
-    h.snapshot({ sequence: 1, scrollback: '' })
-    h.snapshot({ sequence: 900, scrollback: 'tail' })
-    await vi.waitFor(() => expect(h.output()).toBe('\u001bctail'))
+    h.snapshot({ sequence: 900 })
+    await vi.waitFor(() => expect(h.output()).toBe('tail'))
+    expect(h.events[0]!.data).toMatchObject({ sequence: 900, replay: true })
     // Nothing at or before 900 is delivered again.
     h.record('pty.data', { ptyId, sequence: 900, data: 'dup' })
     h.record('pty.data', { ptyId, sequence: 901, data: '!' })
-    expect(h.output()).toBe('\u001bctail!')
+    expect(h.output()).toBe('tail!')
+    expect(h.events[1]!.data).not.toHaveProperty('replay')
+  })
+
+  it('reads a large chunk again whole when the link was lost between its pieces', async () => {
+    const h = harness(async () => ({ sequence: 1, gap: false, chunks: [{ sequence: 1, data: 'ab' }] }))
+    await h.attached()
+    h.snapshot({ sequence: 0 })
+    h.record('pty.data', { ptyId, sequence: 1, part: 0, parts: 2, data: 'a' })
+    expect(h.output()).toBe('')
+    h.snapshot({ sequence: 1 })
+    await vi.waitFor(() => expect(h.output()).toBe('ab'))
+    h.record('pty.data', { ptyId, sequence: 2, data: 'c' })
+    expect(h.output()).toBe('abc')
+  })
+
+  it('asks again for what it missed when that could not be read, and shows nothing newer before it', async () => {
+    let answers = false
+    const h = harness(async () => {
+      if (!answers) throw new DomainRpcError('rate_limited', 'Slow down.')
+      return { sequence: 3, gap: false, chunks: [2, 3].map((sequence) => ({ sequence, data: String(sequence) })) }
+    }, { retryMs: 5 })
+    await h.attached()
+    h.snapshot({ sequence: 0 })
+    h.record('pty.data', { ptyId, sequence: 1, data: '1' })
+    h.snapshot({ sequence: 3 })
+    h.record('pty.data', { ptyId, sequence: 4, data: '4' })
+    await vi.waitFor(() => expect(h.calls.length).toBeGreaterThan(2))
+    expect(h.output()).toBe('1')
+    answers = true
+    await vi.waitFor(() => expect(h.output()).toBe('1234'))
+    h.record('pty.data', { ptyId, sequence: 5, data: '5' })
+    expect(h.output()).toBe('12345')
+  })
+
+  it('asks again though the terminal prints nothing more, and stops asking while its computer is away', async () => {
+    let answers = false
+    const h = harness(async (method) => {
+      if (!answers) throw new DomainRpcError('computer_offline', 'Laptop is offline.')
+      return method === 'pty.isAlive' ? { alive: true } : { sequence: 2, gap: false, chunks: [{ sequence: 2, data: '$ ' }] }
+    }, { retryMs: 5 })
+    const asked = () => h.calls.filter((call) => call.method === 'pty.outputSince').length
+    await h.attached()
+    h.snapshot({ sequence: 2 })
+    await vi.waitFor(() => expect(asked()).toBeGreaterThan(2))
+    h.error()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const before = asked()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(asked()).toBe(before)
+    answers = true
+    h.terminals.nodeOnline(node)
+    await vi.waitFor(() => expect(h.attaches()).toBe(2))
+    h.snapshot({ sequence: 2 })
+    await vi.waitFor(() => expect(h.output()).toBe('$ '))
+  })
+
+  it('shows all that came from a terminal that ended while what it missed could not be read', async () => {
+    const h = harness(async () => ({ sequence: 0, gap: false, chunks: [] }), { retryMs: 5 })
+    await h.attached()
+    h.snapshot({ sequence: 2 })
+    h.record('pty.data', { ptyId, sequence: 3, data: 'last ' })
+    h.record('pty.data', { ptyId, sequence: 4, data: 'words' })
+    // More than one read fails before the end comes.
+    await vi.waitFor(() => expect(h.calls.length).toBeGreaterThan(2))
+    expect(h.output()).toBe('')
+    h.record('pty.exit', { ptyId, exitCode: 7, signal: null })
+    await vi.waitFor(() => expect(h.events.map((event) => event.type)).toEqual(['pty.data', 'pty.data', 'pty.exit']))
+    expect(h.output()).toBe('last words')
+    expect(h.events[2]!.data).toMatchObject({ exitCode: 7 })
   })
 })
 
 describe('the end', () => {
+  it('says nothing more of a terminal its window let go of while the owner was asked about it', async () => {
+    let alive: (value: unknown) => void = () => undefined
+    const h = harness(async (method) => {
+      if (method === 'pty.isAlive') return new Promise((resolve) => (alive = resolve))
+      throw new DomainRpcError('rate_limited', 'Slow down.')
+    }, { retryMs: 5 })
+    await h.attached()
+    h.snapshot({ sequence: 0 })
+    h.record('pty.data', { ptyId, sequence: 1, data: 'a' })
+    h.record('pty.data', { ptyId, sequence: 3, data: 'c' })
+    h.error()
+    h.terminals.forget(node, ptyId)
+    alive({ alive: false })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(h.events.map((event) => event.data.data)).toEqual(['a'])
+  })
+
   it('tells the window once, after everything the terminal printed, and lets go of the stream', async () => {
     const h = harness()
     await h.attached()
-    h.snapshot({ sequence: 0, scrollback: '' })
+    h.snapshot({ sequence: 0 })
     h.record('pty.data', { ptyId, sequence: 1, data: 'bye' })
     h.record('pty.exit', { ptyId, exitCode: 2, signal: null })
     h.record('pty.exit', { ptyId, exitCode: 2, signal: null })
@@ -179,7 +263,7 @@ describe('the end', () => {
       return {}
     })
     await h.attached()
-    h.snapshot({ sequence: 0, scrollback: '' })
+    h.snapshot({ sequence: 0 })
     h.error()
     await vi.waitFor(() => expect(h.events.map((event) => event.type)).toEqual(['pty.exit']))
     expect(h.events[0].data).toMatchObject({ ptyId, exitCode: null, signal: 'terminated' })
@@ -197,7 +281,7 @@ describe('the end', () => {
       { retryMs: 5 }
     )
     await h.attached()
-    h.snapshot({ sequence: 0, scrollback: '' })
+    h.snapshot({ sequence: 0 })
     h.error()
     await vi.waitFor(() => expect(h.calls.filter((c) => c.method === 'pty.isAlive')).toHaveLength(1))
     // No end is reported while the computer is away.
@@ -209,10 +293,10 @@ describe('the end', () => {
   })
 
   it('reports a terminal that was already over when the stream was attached', async () => {
-    const h = harness()
+    const h = harness(async () => ({ sequence: 4, gap: false, chunks: [{ sequence: 4, data: 'done' }] }))
     await h.attached()
-    h.snapshot({ sequence: 4, scrollback: 'done', alive: false })
-    expect(h.events.map((event) => event.type)).toEqual(['pty.data', 'pty.exit'])
+    h.snapshot({ sequence: 4, alive: false })
+    await vi.waitFor(() => expect(h.events.map((event) => event.type)).toEqual(['pty.data', 'pty.exit']))
     expect(h.output()).toBe('done')
   })
 })
@@ -333,24 +417,27 @@ describe('a terminal no window shows any more (its tab closed; it keeps running 
     h.terminals.input(node, threadId, ptyId, 'pty.resize', { threadId, ptyId, cols: 80, rows: 24 })
 
   it('closes its stream, and a window that reads it again gets only what it missed, not the whole history again', async () => {
-    const h = harness(async (method) =>
-      method === 'pty.outputSince' ? { sequence: 5, gap: false, chunks: [{ sequence: 5, data: '!' }] } : {}
+    const printed = [{ sequence: 3, data: 'prompt> ' }]
+    const h = harness(async (method, params) =>
+      method === 'pty.outputSince'
+        ? { sequence: printed.at(-1)!.sequence, gap: false, chunks: printed.filter((chunk) => chunk.sequence > (params.afterSequence as number)) }
+        : {}
     )
     await h.attached()
-    h.snapshot({ sequence: 3, scrollback: 'prompt> ' })
-    await resize(h)
+    h.snapshot({ sequence: 3 })
     h.record('pty.data', { ptyId, sequence: 4, data: 'ls' })
-    expect(h.output()).toBe('prompt> ls')
+    await vi.waitFor(() => expect(h.output()).toBe('prompt> ls'))
     h.terminals.detach(node, ptyId)
     expect(h.closed).toEqual({ handles: 1, owner: 1 })
     expect(h.terminals.state()).toEqual([expect.objectContaining({ attached: false, detached: true })])
     // Another window still shows it and resizes: it is read again, and its first look repeats nothing it had.
     await resize(h)
     await vi.waitFor(() => expect(h.attaches()).toBe(2))
-    h.snapshot({ sequence: 4, scrollback: 'prompt> ls' })
+    h.snapshot({ sequence: 4 })
     expect(h.output()).toBe('prompt> ls')
     // It printed more while nothing read it: that part, and only that, comes.
-    h.snapshot({ sequence: 5, scrollback: 'prompt> ls!' })
+    printed.push({ sequence: 4, data: 'ls' }, { sequence: 5, data: '!' })
+    h.snapshot({ sequence: 5 })
     await vi.waitFor(() => expect(h.output()).toBe('prompt> ls!'))
   })
 

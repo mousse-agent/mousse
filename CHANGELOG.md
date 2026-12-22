@@ -10,6 +10,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
+- The terminal now works like the one that comes with your system: full color, copy and paste, links you can open, emoji and 10,000 lines to scroll back to.
+- A terminal you open on another computer now keeps running while you are away from it.
 - Files you edit before you send a message now always stay as you left them when you undo that message.
 - Mousse no longer opens a profile last used with a version older than 0.1.4. It tells you so and leaves the data as it is. Open the profile once with Mousse 0.3.0 first, then with this version.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
