@@ -27,7 +27,7 @@ function setup() {
   const told = fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: TOLD, activationId: 'a1' })
   const save = (text: string, more: { secret?: string; replaces?: string; merges?: string[]; lane?: 'chat' | 'run' | 'owner_ui' } = {}) =>
     fx.store.save('ada', { lane: 'chat', kind: 'owner', text, activationId: 'a1', ...more })
-  const secret = (ref: string) => ok(fx.store.read('ada', { ref, secrets: true })).rows.at(-1)!.secret
+  const secret = (ref: string) => ok(fx.store.read('ada', { ref, secrets: 'all' })).rows.at(-1)!.secret
   return { fx, packs: createBotContextProvider({ store: fx.store, journal }), told, save, secret }
 }
 
@@ -42,7 +42,7 @@ describe('a password kept with a memory entry', () => {
       await packs.runPreamble({ botId: 'ada', activationId: 'a4', input: 'Join the Wi-Fi.' }),
       JSON.stringify(store.list('ada', true)),
       ...['', 'password', 'sunshine'].map((query) => JSON.stringify(store.search('ada', { query }))),
-      ...store.journal('ada').map((row) => JSON.stringify(ok(store.read('ada', { ref: `j${row.seq}`, secrets: true })))),
+      ...store.journal('ada').map((row) => JSON.stringify(ok(store.read('ada', { ref: `j${row.seq}`, secrets: 'all' })))),
       JSON.stringify(store.read('ada', { activationId: 'a1' })),
       JSON.stringify(store.read('ada', { ref: 'm1' })),
       JSON.stringify(store.digestRows('ada', { fromSeq: 0, throughSeq: store.lastSeq('ada') })),
