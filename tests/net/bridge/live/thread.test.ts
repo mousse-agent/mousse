@@ -177,9 +177,13 @@ describe('a thread opened cold', () => {
       masker: (threadId) => (threadId === t.id ? (text) => text.replaceAll('hunter2', '[secret]') : undefined)
     })
     await reading()
-    await vi.waitFor(() => expect(sent.at(-1)?.header).toMatchObject({ t: 'batch', full: true }), { timeout: 20_000 })
-    const whole = sent.map((message) => message.text).join('')
-    expect(sent.at(-1)!.header).not.toHaveProperty('more')
+    // A note that its folder is watched now may come before or after the state.
+    const parts = () => sent.filter((message) => message.header.t === 'batch')
+    await vi.waitFor(() => {
+      expect(parts().at(-1)?.header).toMatchObject({ full: true })
+      expect(parts().at(-1)?.header).not.toHaveProperty('more')
+    }, { timeout: 20_000 })
+    const whole = parts().map((message) => message.text).join('')
     const { messages } = JSON.parse(whole) as { messages: Array<{ content: string }> }
     expect(messages[0]!.content.startsWith('my token is [secret] ')).toBe(true)
     expect(whole).not.toContain('hunter2')
