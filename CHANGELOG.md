@@ -192,6 +192,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your replies in a bot chat now keep their quote after they are sent, even right under the message they answer.
 - Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
+- A bot you add to a Group now answers when people mention it, also right after you add it. There it uses none of its tools, files or apps.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
 - Two of your computers now stay connected when the Wi-Fi drops out for a few seconds, once both have this version.
