@@ -3,46 +3,55 @@ import { load } from 'js-yaml'
 import os from 'node:os'
 import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { feedToYaml, mergeMacFeeds } from '../../scripts/mac-update-feed.mjs'
+import { feedToYaml, releaseMacFeed } from '../../scripts/mac-update-feed.mjs'
 
-/** A feed as electron-builder writes it for one architecture's dmg and zip. */
-const feed = (arch: 'arm64' | 'x64', overrides: Record<string, unknown> = {}) => ({
+const require = createRequire(import.meta.url)
+const zip = 'Mousse-0.1.6-nightly.20261201.170-arm64-mac.zip'
+
+/** A feed as electron-builder writes it for the arm64 dmg and zip. */
+const feed = (overrides: Record<string, unknown> = {}) => ({
   version: '0.1.6-nightly.20261201.170',
   files: [
-    { url: `Mousse-0.1.6-nightly.20261201.170-${arch}-mac.zip`, sha512: `zip-${arch}==`, size: 200, blockMapSize: 20 },
-    { url: `Mousse-0.1.6-nightly.20261201.170-${arch}.dmg`, sha512: `dmg-${arch}==`, size: 300 }
+    { url: zip, sha512: 'zip==', size: 200, blockMapSize: 20 },
+    { url: 'Mousse-0.1.6-nightly.20261201.170-arm64.dmg', sha512: 'dmg==', size: 300 }
   ],
-  path: `Mousse-0.1.6-nightly.20261201.170-${arch}-mac.zip`,
-  sha512: `zip-${arch}==`,
-  releaseDate: arch === 'x64' ? '2026-12-01T03:10:00.000Z' : '2026-12-01T03:05:00.000Z',
+  path: zip,
+  sha512: 'zip==',
+  releaseDate: '2026-12-01T03:05:00.000Z',
   ...overrides
 })
+const published = () => load(feedToYaml(releaseMacFeed(feed()))) as ReturnType<typeof feed>
 
-/** electron-updater's MacUpdater.filterFilesForArch then findFile(files, 'zip'), as in 6.x. */
-const zipFor = (files: Array<{ url: string }>, arm64Mac: boolean) => {
-  const isArm64 = (file: { url: string }) => file.url.includes('arm64')
-  const mine = arm64Mac && files.some(isArm64) ? files.filter(isArm64) : files.filter((file) => !isArm64(file))
-  return mine.find((file) => file.url.endsWith('.zip'))?.url
+/** The zip electron-updater's own MacUpdater picks, as `doDownloadUpdate` does in installed copies. */
+const { MacUpdater } = require('electron-updater/out/MacUpdater.js') as {
+  MacUpdater: { filterFilesForArch(files: unknown[], isArm64Mac: boolean): unknown[] }
+}
+const { findFile } = require('electron-updater/out/providers/Provider.js') as {
+  findFile(files: unknown[], extension: string, not: string[]): { info: { url: string } }
+}
+const picks = (arm64Mac: boolean) => {
+  const files = published().files.map((info) => ({ url: new URL(info.url, 'https://example.test/'), info }))
+  return findFile(MacUpdater.filterFilesForArch(files, arm64Mac), 'zip', ['pkg', 'dmg']).info.url
 }
 
 describe('the macOS update feed a release carries', () => {
-  it('names both zips, and each Mac finds its own in the YAML electron-updater reads', () => {
-    const read = load(feedToYaml(mergeMacFeeds([feed('x64'), feed('arm64')]))) as ReturnType<typeof feed>
-    expect(read.version).toBe('0.1.6-nightly.20261201.170')
-    expect(read.files).toHaveLength(4)
-    expect(read.files[0]).toEqual(feed('arm64').files[0])
-    expect(zipFor(read.files, true)).toBe('Mousse-0.1.6-nightly.20261201.170-arm64-mac.zip')
-    expect(zipFor(read.files, false)).toBe('Mousse-0.1.6-nightly.20261201.170-x64-mac.zip')
-    expect(read.releaseDate).toBe('2026-12-01T03:10:00.000Z')
+  it('keeps what the build wrote, with the oldest macOS it runs on', () => {
+    expect(published()).toEqual({ ...feed(), minimumSystemVersion: '22.0.0' })
+  })
+
+  it('gives an Apple silicon Mac its zip, also when the Intel app runs there under Rosetta', () => {
+    expect(picks(true)).toBe(zip)
+  })
+
+  it('never gives an Intel Mac the Apple silicon zip', () => {
+    expect(() => picks(false)).toThrow(expect.objectContaining({ code: 'ERR_UPDATER_NO_FILES_PROVIDED' }))
   })
 
   it.each([
-    ['the versions differ', [feed('arm64'), feed('x64', { version: '0.1.6-nightly.20261201.171' })], 'different versions'],
-    ['an architecture is missing', [feed('arm64')], 'No macOS feed for x64'],
-    ['an architecture comes twice', [feed('arm64'), feed('arm64')], 'Two macOS feeds have the arm64 zip'],
-    ['a feed has no zip', [feed('arm64'), feed('x64', { files: [feed('x64').files[1]] })], 'has 0 zips']
-  ])('refuses to publish when %s', (_name, feeds, message) => {
-    expect(() => mergeMacFeeds(feeds)).toThrow(message)
+    ['it has no zip', feed({ files: [feed().files[1]] }), 'has 0 zips'],
+    ['a file is not named arm64, so an Intel Mac would take it', feed({ files: [{ url: 'Mousse-1-mac.zip', sha512: 'x', size: 1 }] }), 'is not named arm64']
+  ])('refuses to publish when %s', (_name, input, message) => {
+    expect(() => releaseMacFeed(input)).toThrow(message)
   })
 })
 
@@ -51,13 +60,12 @@ describe('a Mac too old for the update', () => {
 
   // electron-updater's own check (AppUpdater.checkIfUpdateSupported, as installed copies run it): it compares the
   // feed's minimumSystemVersion with os.release(), the Darwin version on a Mac.
-  const { AppUpdater } = createRequire(import.meta.url)('electron-updater/out/AppUpdater.js') as {
+  const { AppUpdater } = require('electron-updater/out/AppUpdater.js') as {
     AppUpdater: { prototype: { checkIfUpdateSupported(this: unknown, info: unknown): boolean } }
   }
   const supported = (darwin: string) => {
     vi.spyOn(os, 'release').mockReturnValue(darwin)
-    const info = load(feedToYaml(mergeMacFeeds([feed('x64'), feed('arm64')])))
-    return AppUpdater.prototype.checkIfUpdateSupported.call({ _logger: { info: () => undefined, warn: () => undefined } }, info)
+    return AppUpdater.prototype.checkIfUpdateSupported.call({ _logger: { info: () => undefined, warn: () => undefined } }, published())
   }
 
   it.each([

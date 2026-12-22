@@ -9,7 +9,7 @@ from the engine commit in `native/net-helper/ENGINE_COMMIT`. This is what the ow
 | windows-x64 | `x86_64-pc-windows-msvc` | `windows-latest` | `win-unpacked` |
 | windows-arm64 | `aarch64-pc-windows-msvc` | `windows-11-arm` (GitHub-hosted) | `win-arm64-unpacked` |
 | macos-arm64 | `aarch64-apple-darwin` | `macos-15` | `mac-arm64/Mousse.app` |
-| macos-x64 | `x86_64-apple-darwin` | `macos-15-intel` | `mac/Mousse.app` |
+| macos-x64 | `x86_64-apple-darwin` | an Intel Mac, by hand (not released) | `mac/Mousse.app` |
 | linux-x64 | `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `linux-unpacked` |
 | linux-arm64 | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | `linux-arm64-unpacked` |
 
@@ -36,7 +36,7 @@ computer's architecture; electron-builder's targets follow it too, or `--x64` / 
   the commit it was built from. The script does not pass `MOUSSE_BUILD_ID` to the build, and stops when a helper it
   can run here names anything else.
 - Next to the helper, the package has `ENGINE_COMMIT` and `TARGET`.
-- `.github/workflows/package.yml` packages all six and checks each app's helper.
+- `.github/workflows/package.yml` packages all but macos-x64 and checks each app's helper.
 
 ## For the build smoke
 

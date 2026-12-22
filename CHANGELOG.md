@@ -17,6 +17,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When connecting to a device fails, Mousse now says what went wrong and what to do in plain words, never with an internal code.
 - A bot can be on all your devices, also ones you add later: turn it on in New bot or in the bot's About. Pairing a phone no longer asks about bots.
 - What a device may do with your bots now follows its Access: every device you let in can chat with the bots you share with it, and one with Full control can also set them up. The separate switch for bots is gone.
+- A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
+- New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
 - Your Groups on this computer are no longer lost when networking restarts or is turned off, and signing in to another Mousse ID never shows the last account's Groups.
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
@@ -46,6 +48,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
+- On a Mac, only one Mousse background service runs at a time now, and the networking helper has only the permissions it needs.
 - Usage History counts thread worktrees under their project, lists chats without a project as No project, names new Antigravity sessions after their thread, and estimates Gemini costs.
 - A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.
 - A paired device now shows once, says when the other computer stopped letting this one in, and one Remove clears it for good on both computers.

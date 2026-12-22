@@ -128,7 +128,7 @@ it.each([
   f = botFixture()
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello' })
-  const right = (id: string) => f!.bots.ownerBegan(f!.store.activation(id)!)
+  const right = (id: string) => !f!.store.activation(id)!.readOutside
   const webhook = key.startsWith('webhook:')
   const setter = webhook ? occurrence(botId, f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Read the request.' }, 'owner').scheduleId, key)
     : await f.bots.enqueueChat(botId, key, 'Set these up')
@@ -151,30 +151,6 @@ it.each([
   expect([setter, ...later].map((row) => right(row!.id))).toEqual([setter, ...later].map(() => began))
 })
 
-it('a thread\'s message has the right of the job it had when it wrote, not of a later one', async () => {
-  f = botFixture()
-  await f.bots.reconcileOnStartup()
-  const { botId } = await createBot(f, { reply: 'Hello' })
-  const asked = await f.bots.enqueueChat(botId, 'chat:message', 'Start it')
-  const says = async (requestKey: string) => {
-    f!.clock.now += 1000
-    await f!.bots.threadMessage(botId, 'thread-1', { message: 'Which password?', title: 'Lab', requestKey, tagged: true })
-    const [newest] = f!.store.listActivations(botId).filter((row) => row.idempotencyKey.startsWith('threadmsg:'))
-    f!.clock.now += 1000
-    return newest!.id
-  }
-  const began = (id: string) => f!.bots.ownerBegan(f!.store.activation(id)!)
-  const job = (id: string, activationId: string) => f!.store.openJob({ id, botId, activationId, threadId: 'thread-1', title: 'Lab', request: 'Lab', askedBy: 'owner' })
-  const before = await says('k1')
-  // The thread works again without a turn of the bot asking for it, until the owner's turn takes that work over.
-  job('job_1', '')
-  const followUp = await says('k2')
-  job('job_2', asked.id)
-  expect(f.store.latestJobOn(botId, 'thread-1')).toMatchObject({ id: 'job_1', activationId: asked.id })
-  const after = await says('k3')
-  expect([before, followUp, after].map(began)).toEqual([false, false, true])
-})
-
 it('a schedule\'s run has the right of whoever wrote the words it runs, also when they change while it waits', async () => {
   f = botFixture()
   await f.bots.reconcileOnStartup()
@@ -182,7 +158,7 @@ it('a schedule\'s run has the right of whoever wrote the words it runs, also whe
   const { jobId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
   const edit = (prompt: string, editor?: { ownerBegan: boolean }) => f!.book.update(f!.jobStore.getJob(jobId)!, { prompt }, editor)
   const runs = () => f!.store.listActivations(botId).filter((row) => row.trigger.kind === 'schedule')
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((row) => [row.trigger.input, f!.bots.ownerBegan(row)])
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((row) => [row.trigger.input, !row.readOutside])
   const due = async () => {
     f!.clock.now += 61 * 60_000
     await f!.tickSchedules()
