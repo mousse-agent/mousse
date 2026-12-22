@@ -5,15 +5,6 @@ export const PROFILE_CONTRACT_VERSION = '1.0.0' as const
 export const INSTALLATION_SCHEMA_VERSION = 2 as const
 
 export type ProfileStatus = 'active' | 'archived'
-export type ProfileEventStreamKind =
-  | 'threads'
-  | 'runs'
-  | 'approvals'
-  | 'integrations'
-  | 'control'
-  | 'scheduled'
-  | 'browser'
-  | 'installation'
 
 export interface ProfileAppearanceSeed {
   theme?: string
@@ -74,14 +65,6 @@ export interface ProfileBinding {
   boundAt: string
 }
 
-export interface ProfileEventEnvelope {
-  profileId: ProfileId
-  streamKind: ProfileEventStreamKind
-  sequence: number
-  objectRevision?: number
-  eventId: string
-}
-
 export const PROFILES_V1_CAPABILITY = 'profiles-v1'
 
 export interface ProfilePublicDto {
@@ -95,11 +78,6 @@ export interface ProfilePublicDto {
   isDefault: boolean
   /** The profile's new networking is on: a `mousse://` link may join with it (design 1b §5.2). */
   networked?: boolean
-}
-
-export interface ProfileBindResult {
-  profile: ProfilePublicDto
-  epoch: number
 }
 
 export interface ProfileRemovePreview {

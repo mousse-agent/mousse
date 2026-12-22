@@ -1,8 +1,6 @@
 import type { ChatMessage, ChatMode } from './types'
 import { DEFAULT_CHAT_MODE } from './types'
 
-export type { ChatMode } from './types'
-
 export function normalizeChatMode(mode?: ChatMode): ChatMode {
   if (!mode) return DEFAULT_CHAT_MODE
   // Plan mode is retired: a message, queued item or job stored with it runs as an agent's.

@@ -170,15 +170,6 @@ export interface SecformValue {
   value: string
 }
 
-/** What "Save securely" sends. */
-export interface SecformSubmission {
-  threadId: string
-  fields: SecformValue[]
-  expiry: SecformExpiry
-  singleUse: boolean
-  audience: SecformAudience
-}
-
 /** Where shared secrets stand: kept and usable, past their time (or used up), or taken back. */
 export type SecretShareState = 'saved' | 'expired' | 'revoked'
 
@@ -198,9 +189,6 @@ export interface SecretShareView {
 
 /** The id of the line a bot's chat keeps for a form shared in it: this, then the form's id. The chat shows it as the chip. */
 export const SECFORM_LINE_PREFIX = 'bm_secform_'
-
-/** The protocol event that says a thread's shared secrets changed; it carries only the thread id. */
-export const SECRET_SHARES_EVENT = 'secrets.shares.changed'
 
 /** The chip's words: "Shared 2 secrets: GITHUB_TOKEN, DB_PASS". */
 export function secretShareTitle(names: readonly string[]): string {

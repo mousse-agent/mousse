@@ -13,7 +13,6 @@ import type {
   GitDiffStats,
   GitFetchResult,
   GitInProgress,
-  GitKeptCopy,
   GitPullOptions,
   GitPullResult,
   GitScope,
@@ -214,36 +213,6 @@ export async function checkoutGitBranch(key: string, branch: string, scope: GitS
     return { stashKept: result.stashKept }
   } finally {
     // A failed stash-and-switch can already have taken the changes out of the working tree.
-    await refreshAfterMutation(key, scope)
-  }
-}
-
-/** Stage these paths, or everything. */
-export async function stageGitPaths(key: string, paths: readonly string[] | 'all', scope: GitScope): Promise<void> {
-  try {
-    await window.mousse.git.stage(scope, paths === 'all' ? { all: true } : { paths: [...paths] })
-  } finally {
-    await refreshAfterMutation(key, scope)
-  }
-}
-
-/** Take these paths out of the index, or everything. */
-export async function unstageGitPaths(key: string, paths: readonly string[] | 'all', scope: GitScope): Promise<void> {
-  try {
-    await window.mousse.git.unstage(scope, paths === 'all' ? { all: true } : { paths: [...paths] })
-  } finally {
-    await refreshAfterMutation(key, scope)
-  }
-}
-
-/**
- * Throw away the changes to these paths; untracked files are deleted. The caller confirms first.
- * Returns what the daemon says about the copy it kept first, and about paths it left as they are.
- */
-export async function discardGitPaths(key: string, paths: readonly string[], scope: GitScope): Promise<GitKeptCopy | undefined> {
-  try {
-    return (await window.mousse.git.discard(scope, [...paths])).kept
-  } finally {
     await refreshAfterMutation(key, scope)
   }
 }

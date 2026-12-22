@@ -134,17 +134,6 @@ export interface McpToolDescriptor {
   readOnlyHint?: boolean
 }
 
-export interface McpToolCallLog {
-  serverId: string
-  serverName: string
-  toolName: string
-  providerName: string
-  arguments: Record<string, unknown>
-  status: 'started' | 'completed' | 'failed'
-  resultSummary?: string
-  error?: string
-}
-
 export type SkillSource =
   | 'cursor-global'
   | 'cursor-project'

@@ -65,11 +65,6 @@ export interface LocalModelView extends LocalModelFacts {
   label: string
 }
 
-/** `tools` that let a person-driven thread run with tools. */
-export function localToolsAttended(tools: LocalToolSupport): boolean {
-  return tools === 'passed' || tools === 'reported'
-}
-
 /** `tools` that let a bot or a delegated child run with tools: anything not explicitly `none` or `failed`. */
 export function localToolsUnattended(tools: LocalToolSupport): boolean {
   return tools !== 'none' && tools !== 'failed'

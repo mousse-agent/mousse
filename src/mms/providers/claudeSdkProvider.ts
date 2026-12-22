@@ -68,12 +68,6 @@ export function isClaudeSubscriptionToken(secret: string | undefined): boolean {
   return typeof secret === 'string' && /^sk-ant-(?:oat|ort)/i.test(secret.trim())
 }
 
-export function createClaudeSdkClientFromCredential(credential?: Credential): Promise<Anthropic | undefined> {
-  const apiKey = resolveCredentialApiKey(credential)
-  if (!apiKey) return Promise.resolve(undefined)
-  return createClaudeSdkClient({ apiKey })
-}
-
 export function toClaudePiModels(
   infos: Array<{ id: string; display_name?: string }>,
   template: Model<'anthropic-messages'> = DEFAULT_CLAUDE_MODEL
@@ -235,11 +229,4 @@ export async function registerClaudeSdkProvider(
   models.setProvider(
     createClaudeSdkProvider(listed.length > 0 ? listed : baseline, existing.auth)
   )
-}
-
-export async function refreshClaudeSdkProvider(
-  models: MutableModels,
-  credentials: CredentialStore
-): Promise<void> {
-  await registerClaudeSdkProvider(models, credentials)
 }

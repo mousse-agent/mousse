@@ -20,7 +20,7 @@ import { localImagePath } from '../../../shared/replyImages'
 import { useNearViewport } from '../../lib/nearViewport'
 import { useHeldShape, type PictureShape } from './heldShape'
 
-export { adoptFilePreview, botFileImageUrl, resetBotFileImages } from './fileImageCache'
+export { botFileImageUrl, resetBotFileImages } from './fileImageCache'
 
 /**
  * The message a bot's words belong to, for the pictures from the web they show: `{ messageId }` for a posted message of

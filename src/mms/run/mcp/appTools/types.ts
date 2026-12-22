@@ -458,11 +458,6 @@ export function disabledInSettings(name: string): string {
   return `Tool "${name}" is disabled in Settings → Skills & MCP.`
 }
 
-/** `available` for a tool gated only by Settings → Skills & MCP. */
-export function settingsGate(name: string) {
-  return (turn: AppToolTurn): Availability => (turn.settingsEnabled(name) ? true : disabledInSettings(name))
-}
-
 /** Bounded copies for the timeline (the pi loop's `truncateForDisplay` / `truncateForModel`). */
 export function truncateForDisplay(value: string): string {
   return value.length > 1_200 ? `${value.slice(0, 1_200)}\n...[truncated]` : value

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { BOT_BROWSER_TOOLS } from '../../../../shared/bots/personal/manifest'
 import type { MousseIntegrationsSettings, SkillDescriptor, SkillsRegistrySnapshot } from '../../../../shared/integrations'
 import type { IntegrationActor } from '../../../../shared/integrations/actor'
@@ -213,10 +212,6 @@ export function sessionInstructions(input: { mcp: boolean; appletGuidance?: stri
     ...(input.mcp ? [mousseOrchestrationInstructions(role)] : []),
     ...(!input.subagent && input.appletGuidance?.trim() ? [input.appletGuidance.trim()] : [])
   ].join('\n\n')
-}
-
-export function instructionsHash(text: string): string {
-  return createHash('sha256').update(text).digest('hex').slice(0, 32)
 }
 
 /**

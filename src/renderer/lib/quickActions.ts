@@ -1,5 +1,5 @@
 import type { QuickAction, QuickActionKind } from '../../shared/quickActions'
-export { QUICK_ACTION_KINDS, validateQuickAction } from '../../shared/quickActions'
+export { validateQuickAction } from '../../shared/quickActions'
 export type { QuickAction, QuickActionKind } from '../../shared/quickActions'
 
 export function quickActionKindLabel(kind: QuickActionKind): string {

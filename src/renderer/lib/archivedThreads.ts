@@ -54,8 +54,6 @@ export function deleteDialogCopy(request: DeleteRequest): DeleteDialogCopy {
  */
 export const DELETE_TIME_LIMIT_MS = 75_000
 
-export { DELETE_TOO_LONG }
-
 /** Why a delete did not go through, in the daemon's words when it gave them. */
 export function deleteErrorMessage(cause: unknown): string {
   const shape = cause as Partial<AppErrorShape> | null

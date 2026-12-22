@@ -1,6 +1,6 @@
-import type { ProviderUsage, ProviderUsageWindow, UsageAccount, UsageResets, UsagePlanCredits, UsageStaleReason } from '../../shared/providerAuth'
-import { accountActive, nextResetGain, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts, weeklyExhausted } from '../../shared/usageLimits'
-export { accountActive, nextResetGain, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts, weeklyExhausted, type UsageLimitSummary, type UsageResetGain } from '../../shared/usageLimits'
+import type { ProviderUsage, UsageResets, UsagePlanCredits, UsageStaleReason } from '../../shared/providerAuth'
+import { accountActive, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts } from '../../shared/usageLimits'
+export { accountActive, orderUsageWindows, remainingNow, remainingPercent, summarizeAccounts, type UsageLimitSummary, type UsageResetGain } from '../../shared/usageLimits'
 
 /**
  * How much is left, in steps the eye can sort at a glance: plenty above half, getting low from half
@@ -86,17 +86,6 @@ export function staleReasonLabel(reason: UsageStaleReason | undefined): string |
     case 'read_failed': return "Couldn't refresh"
     default: return undefined
   }
-}
-
-/**
- * The line under a bar: the countdown and the exact time, "Resets in 1h 12m · 16:40" or "Resets in
- * 6d 2h · Sat 09:17"; "Resets at 16:40" within the last minute; undefined when the provider did not say.
- */
-export function formatResetLine(resetsAt: string | undefined, now: number): string | undefined {
-  const minutes = minutesUntil(resetsAt, now)
-  if (minutes === undefined) return undefined
-  const clock = resetClock(resetsAt!, now)
-  return minutes < 1 ? `Resets at ${clock}` : `Resets in ${formatCountdown(minutes)} · ${clock}`
 }
 
 /** The exact reset on hover: "Resets Thu 16:40 · in 3d 4h". */

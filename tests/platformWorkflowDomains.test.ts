@@ -6,7 +6,7 @@ import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
 import { registerWorkflowDefinitionMethods } from '../src/mms/workflows/registerDefinitionMethods'
 import { WorkflowRegistry } from '../src/mms/workflows/registry/WorkflowRegistry'
-import { createWorkflowDefinitionsClient } from '../src/renderer/services/workflowDefinitionsClient'
+import { createWorkflowDefinitionsClient } from './fixtures/agent-platform/workflowDefinitionsClient'
 import { WORKFLOW_DEFINITIONS_CAPABILITY, type WorkflowDefinitionMethod } from '../src/shared/workflowPlatform'
 import { encodeWorkflowBundle } from '../src/shared/workflows/wire'
 

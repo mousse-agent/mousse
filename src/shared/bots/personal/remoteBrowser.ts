@@ -4,13 +4,10 @@ import {
 } from '../../browserHostTransport'
 import { imageTypeOfBase64, isCanonicalBase64 } from '../../inlineImageData'
 
-export const REMOTE_BOT_BROWSER_VIEW_METHOD = 'bots.remote.browserView' as const
-export const REMOTE_BOT_BROWSER_CONTROL_METHOD = 'bots.remote.browserControl' as const
 /** The same view and control for the browser of a thread of another computer, named by its qualified id. */
 export const REMOTE_THREAD_BROWSER_METHODS = ['threads.remote.browserView', 'threads.remote.browserControl'] as const
 
 export const MAX_REMOTE_BROWSER_TABS = 48
-export const MAX_REMOTE_BROWSER_TAB_ID_LENGTH = 64
 export const MAX_REMOTE_BROWSER_TITLE_LENGTH = 64
 export const MAX_REMOTE_BROWSER_PART_CHARS = 40 * 1024
 export const MAX_REMOTE_BROWSER_FRAME_BYTES = BROWSER_HOST_MAX_FRAME_BYTES
@@ -101,10 +98,6 @@ function isPositiveInt(value: unknown, max = Number.MAX_SAFE_INTEGER): value is 
 
 export function isRemoteBrowserTabId(value: unknown): value is string {
   return typeof value === 'string' && TAB_ID_RE.test(value)
-}
-
-export function isRemoteBrowserPositiveInt(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
-  return isPositiveInt(value, max)
 }
 
 export const parseRemoteBrowserInput = parseBrowserHostInput

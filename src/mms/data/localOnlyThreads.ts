@@ -35,11 +35,6 @@ export function threadFolderIsLocalOnly(location: string, missing = false): bool
   return meta ? isLocalOnlyThread({ localOnly: meta.localOnly, lineage: meta.lineage }) : true
 }
 
-/** The ids among `threads` that are private, with their lineage resolved against `threads` itself. */
-export function localOnlyThreadIds(threads: readonly Thread[]): Set<string> {
-  return new Set(threads.filter((thread) => isLocalOnlyThread(thread, threads)).map((thread) => thread.id))
-}
-
 /** What a thread is to another of the user's computers: one it may see, one hidden from it, or none this computer has. */
 export type ThreadSharing = 'shared' | 'hidden' | 'absent'
 
