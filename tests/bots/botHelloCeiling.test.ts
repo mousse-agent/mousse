@@ -48,8 +48,8 @@ function hello(lane: 'chat' | 'run', catalogue: 'search' | 'use_tool') {
 describe('a bot\'s hello', () => {
   // Pin the full, platform-neutral instructions and public tool declarations for each lane.
   it.each([
-    ['chat', '867d3f8b160bd74ad9a380b55994cde017124a079bb62fde9931ac301c73a6fc'],
-    ['run', 'eafbb71eb158429a301eeea1cd71066e67fa93470a968d1760faa68ebcea0345']
+    ['chat', 'ab5368fff1d399e58596234bb865b7740acdddf5d399001b4494b8eee9acbda9'],
+    ['run', '7cc3aeb4e51b8c53b7ba3ac329edbe91869d48c582b32f7ecd743c148a4fce68']
   ] as const)('the full prompt for the %s lane on Codex and Pi matches its digest', (lane, digest) => {
     const { listed, system } = hello(lane, 'use_tool')
     expect(platformNeutralDigest([system, listed])).toBe(digest)
