@@ -98,7 +98,7 @@ const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/renderer/code-block-copy-electron.test.ts:24': { starts: 'tests/fixtures/code-block-copy/main.ts', how: 'esbuild bundle of tests/fixtures/code-block-copy/main.ts (line 21) in a temporary folder' },
   'tests/renderer/table-wrap-electron.test.ts:28': { starts: 'tests/fixtures/table-wrap/main.ts', how: 'esbuild bundle of tests/fixtures/table-wrap/main.ts (line 25) in a temporary folder' },
   'tests/renderer/mermaid-size-electron.test.ts:33': { starts: 'tests/fixtures/mermaid-size/main.ts', how: 'esbuild bundle of tests/fixtures/mermaid-size/main.ts (line 30) in a temporary folder' },
-  'tests/nativeTabs-electron.test.ts:518': { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host for the visible-text observe check' },
+  'tests/nativeTabs-electron.test.ts:521': { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host for the visible-text observe check' },
   'tests/nativeTabs-electron.test.ts:334': { starts: 'tests/fixtures/native-tabs/takeover.ts', how: 'esbuild bundle on a private Xvfb display' },
   'tests/nativeTabs-electron.test.ts:170': { starts: 'tests/fixtures/native-tabs/input.ts', how: 'esbuild bundle for native input and focus checks' },
   'tests/nativeTabs-electron.test.ts:66': { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host' },
