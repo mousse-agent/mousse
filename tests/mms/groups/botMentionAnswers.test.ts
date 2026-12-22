@@ -1,0 +1,145 @@
+/**
+ * A person's Group mention gets the bot's answer back, over the real bot engine and a real `bots.db`, with only the
+ * provider and the chat Group client scripted.
+ *
+ * Ways the bot's turn can end:
+ * - answered, the text with the turn's end or after it (the executor's final message can come up to 5 s later)
+ * - [SILENT], or failed: nothing to post, and the next mention is not held up
+ * Who and where: an allowed person and one who is not, two channels, a history that cannot be read, no connection.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { GROUP_BOT_METHODS, type BotMention } from '../../../src/shared/groups'
+import { GroupBotBridge, memoryBridgeStore, type GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
+import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
+import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
+
+const id = (c: string) => c.repeat(32)
+const groupId = id('a')
+const botId = id('b')
+const general = id('c')
+const design = id('d')
+const owner = id('e')
+const stranger = id('f')
+const mentionOf = (n: number, over: Partial<BotMention> = {}): BotMention => ({
+  cursor: String(n), channelId: general, messageId: n.toString(16).padStart(32, '0'), memberId: owner, sequence: String(n + 1), text: `question ${n}`, ...over
+})
+
+let f: BotFixture
+let binding: GroupBotBinding
+let feed: BotMention[]
+let posted: { channelId: string; text: string; opId: string }[]
+let asked: { method: string; channelId?: string }[]
+let offline: boolean
+let historyDenied: boolean
+let bridge: GroupBotBridge
+
+beforeEach(async () => {
+  f = botFixture()
+  await f.bots.reconcileOnStartup()
+  const bot = await createBot(f, { name: 'Notes', reply: 'Hello.' })
+  binding = { groupId, botId, mousseBotId: bot.botId, allowed: [owner] }
+  feed = []
+  posted = []
+  asked = []
+  offline = historyDenied = false
+  const call = async (method: string, input: Record<string, string>) => {
+    asked.push({ method, channelId: input.channelId })
+    if (offline) throw Object.assign(new Error('offline'), { code: 'unavailable' })
+    if (method === 'groups.bots.mentions') {
+      const mentions = feed.filter((m) => Number(m.cursor) > Number(input.after ?? 0))
+      return { groupId, botId, start: '0', head: String(feed.length), mentions }
+    }
+    if (method === 'groups.history') {
+      if (historyDenied) throw Object.assign(new Error('denied'), { code: 'access_denied' })
+      return { groupId, channelId: input.channelId, head: '9', messages: [{ messageId: id('9'), sequence: '1', memberId: stranger, text: `earlier in ${input.channelId === general ? 'general' : 'design'}` }] }
+    }
+    if (method === 'groups.bots.reply') {
+      posted.push({ channelId: input.channelId, text: input.text, opId: input.opId })
+      return { messageId: id('8'), sequence: '20' }
+    }
+    throw new Error(`unexpected ${method}`)
+  }
+  bridge = new GroupBotBridge(
+    { call: call as never, capabilities: async () => [...GROUP_BOT_METHODS] },
+    engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }),
+    memoryBridgeStore()
+  )
+})
+afterEach(() => f.close())
+
+/** The bot's running Group turn, as its provider gets it. */
+async function groupTurn() {
+  await flush()
+  const row = f.store.laneActivations(binding.mousseBotId, 'chat', ['running']).find((a) => a.idempotencyKey.startsWith('botmsg:group-'))!
+  expect(row, 'a running Group turn').toBeDefined()
+  return start(f, row.id)
+}
+
+describe('a Group mention', () => {
+  it('asks the bot for an answer to the channel, never for silence or a message to another bot', async () => {
+    feed.push(mentionOf(1))
+    const poll = bridge.poll(binding)
+    const turn = await groupTurn()
+    expect(turn.prepared.prompt).toContain('question 1')
+    expect(turn.prepared.prompt).toContain('earlier in general')
+    expect(turn.prepared.prompt).toMatch(/^<mousse_notice kind="group_mention" reply="required">/)
+    expect(turn.prepared.prompt).not.toMatch(/another of your owner's bots|thread_send/)
+    await finish(f, turn.payload, 'completed', { text: 'Here is the answer.' })
+    await poll
+    expect(posted).toEqual([{ channelId: general, text: 'Here is the answer.', opId: `group-reply-${mentionOf(1).messageId}` }])
+  })
+
+  it('posts an answer whose text comes after the turn ended', async () => {
+    feed.push(mentionOf(1))
+    const poll = bridge.poll(binding)
+    const turn = await groupTurn()
+    // The run's terminal event settles the turn first; the executor's final message follows.
+    await finish(f, turn.payload)
+    f.bots.settle(turn.payload, { text: 'A late answer.' })
+    await poll
+    expect(posted.map((p) => p.text)).toEqual(['A late answer.'])
+  }, 3_000)
+
+  it.each([
+    ['silent', 'completed', '[SILENT]'],
+    ['failed', 'failed', undefined]
+  ] as const)('a %s turn posts nothing and lets the next mention run', async (_name, status, text) => {
+    feed.push(mentionOf(1), mentionOf(2, { channelId: design }))
+    const poll = bridge.poll(binding)
+    const first = await groupTurn()
+    await finish(f, first.payload, status, text === undefined ? {} : { text })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    const second = await groupTurn()
+    expect(second.prepared.prompt).toContain('question 2')
+    // Only its own channel's history.
+    expect(second.prepared.prompt).toContain('earlier in design')
+    expect(second.prepared.prompt).not.toContain('earlier in general')
+    await finish(f, second.payload, 'completed', { text: 'For design.' })
+    await poll
+    expect(posted.map((p) => [p.channelId, p.text])).toEqual([[design, 'For design.']])
+  }, 3_000)
+
+  it('never starts a turn, or reads a channel, for someone the owner did not allow', async () => {
+    feed.push(mentionOf(1, { memberId: stranger }))
+    await bridge.poll(binding)
+    expect(f.store.listActivations(binding.mousseBotId).filter((a) => a.idempotencyKey.startsWith('botmsg:'))).toEqual([])
+    expect(asked.map((a) => a.method)).toEqual(['groups.bots.mentions'])
+    expect(posted).toEqual([])
+  })
+
+  it('answers once after the connection comes back, and without history it may not read', async () => {
+    feed.push(mentionOf(1))
+    offline = true
+    await expect(bridge.poll(binding)).rejects.toThrow('offline')
+    offline = false
+    historyDenied = true
+    const poll = bridge.poll(binding)
+    const turn = await groupTurn()
+    expect(turn.prepared.prompt).toContain('question 1')
+    expect(turn.prepared.prompt).not.toContain('earlier in')
+    await finish(f, turn.payload, 'completed', { text: 'Back.' })
+    await poll
+    await bridge.poll(binding)
+    expect(posted.map((p) => p.text)).toEqual(['Back.'])
+  })
+})
