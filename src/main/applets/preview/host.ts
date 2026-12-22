@@ -1,5 +1,6 @@
 import { app, BrowserWindow, type WebContents } from 'electron'
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { configureWindowlessElectron } from '../../../cli/electronContext'
 import { validateAppletAppearance } from '../../../shared/appletAppearance'
@@ -17,6 +18,7 @@ import {
   type AppletPreviewRequest,
   type AppletPreviewScan
 } from '../../../shared/appletPreview'
+import { appletWebPictures } from '../../../shared/appletPictures'
 import { APPLET_EVENT_PREFIX } from '../document'
 import { AppletRuntimeManager, isAppletWebviewSource, type AppletRuntimeEvent } from '../AppletRuntimeManager'
 
@@ -138,6 +140,14 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
   await window.loadURL(`data:text/html,${encodeURIComponent('<!doctype html><html><head><style>html,body{margin:0;background:transparent}webview{display:flex;position:absolute;left:0;top:0}</style></head><body></body></html>')}`)
   const appearance = request.appearance ? validateAppletAppearance(request.appearance) : undefined
   const page = (script: string) => window.webContents.executeJavaScript(script)
+  const files = new Map((request.pictures ?? []).map((picture) => [picture.address, picture]))
+  const pictures = {
+    addresses: appletWebPictures(request.source),
+    read: async (address: string) => {
+      const { path, mimeType } = files.get(address)!
+      return { data: new Uint8Array(await readFile(path)), mimeType }
+    }
+  }
   const frames: AppletPreviewFrameResult[] = []
   let image: AppletPreviewHostResult['image']
   try {
@@ -166,7 +176,7 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
           else if (result.errors.length < 8 && !result.errors.includes(event.payload.slice(0, 300))) result.errors.push(event.payload.slice(0, 300))
         }
       })
-      const src = manager.mount({ runtimeId, threadId: 'preview', revisionId: `preview-${name}`, source: request.source, ...(appearance ? { appearance } : {}) })
+      const src = manager.mount({ runtimeId, threadId: 'preview', revisionId: `preview-${name}`, source: request.source, pictures, ...(appearance ? { appearance } : {}) })
       let guest: WebContents | undefined
       let active = true
       onGuest = (attached) => {
@@ -174,6 +184,8 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
         attached.on('console-message', (event) => {
           const { message, level } = event as unknown as { message: string; level: string }
           if (message.startsWith(APPLET_EVENT_PREFIX) || (level !== 'warning' && level !== 'error')) return
+          // A picture that could not be read: the report says which and why.
+          if (/the server responded with a status of 404/.test(message)) return
           const line = consoleLine(message)
           if (result.console.length < 6 && !result.console.includes(line)) result.console.push(line)
         })

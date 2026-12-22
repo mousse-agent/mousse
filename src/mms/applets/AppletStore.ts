@@ -1,4 +1,5 @@
 import { exportAppletHtml } from '../../shared/appletExport'
+import { appletWebPictures } from '../../shared/appletPictures'
 import type { AppletAppearance } from '../../shared/appletAppearance'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
@@ -29,6 +30,7 @@ function isEnoent(error: unknown): boolean {
 }
 /** Thread-directory resolution stays with ThreadDataStore; profile ownership stays with this service. */
 export class AppletStore {
+  private readonly shownPictures = new Map<string, readonly string[]>()
   constructor(
     readonly profileHome: string,
     private readonly resolveThreadDirectory: (threadId: string) => string
@@ -187,6 +189,20 @@ export class AppletStore {
     )
       throw new AppletValidationError('Applet source integrity check failed.')
     return { ...bundle, source }
+  }
+  /**
+   * The addresses of the pictures from the web this revision shows (`appletWebPictures`). A revision never changes, so
+   * the last few read are kept: its pictures are asked for one by one.
+   */
+  webPictures(threadId: string, appletId: string, revisionId: string): readonly string[] {
+    const key = JSON.stringify([threadId, appletId, revisionId])
+    let found = this.shownPictures.get(key)
+    if (!found) {
+      found = appletWebPictures(this.load(threadId, appletId, revisionId).source)
+      this.shownPictures.set(key, found)
+      if (this.shownPictures.size > 16) this.shownPictures.delete(this.shownPictures.keys().next().value!)
+    }
+    return found
   }
   /** The applet's newest committed revision in this thread, or undefined when the thread has none of that applet. */
   head(threadId: string, appletId: string): AppletReference | undefined {

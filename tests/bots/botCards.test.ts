@@ -22,6 +22,7 @@ import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { resetReplyCards } from '../../src/mms/bots/chat/replyCards'
 import { CARD_SHOWN_TEXT } from '../../src/shared/bots/personal/cards'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
+import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -100,6 +101,27 @@ describe('a gallery', () => {
       rmSync(outside, { recursive: true, force: true })
     }
   })
+})
+
+it('a gallery shows pictures on the web by their https: address, beside its files, and takes no other address', async () => {
+  const path = join(folder, 'images', 'a.png')
+  writeFileSync(path, PNG)
+  const reply = await shown([{ type: 'gallery', files: [{ path: 'https://pictures.example/2026/paris.jpg?w=800', caption: 'Paris' }, { path }] }])
+  expect(reply.cards).toEqual([{ type: 'gallery', files: [
+    { path: '', name: 'paris.jpg', caption: 'Paris', web: 'https://pictures.example/2026/paris.jpg?w=800' },
+    { path, name: 'a.png' }
+  ] }])
+  // Only the file is one of the message's files, so nothing tries to open an address as one.
+  expect(reply.attachments?.map((file) => file.path)).toEqual([path])
+  expect(reply.text).toContain('paris.jpg (Paris)')
+  // Another device gets the address, and no path of this computer.
+  expect(remoteBotMessage(reply, botId).cards).toEqual([{ type: 'gallery', files: [
+    { name: 'paris.jpg', caption: 'Paris', web: 'https://pictures.example/2026/paris.jpg?w=800' },
+    { name: 'a.png', path: 'images/a.png', index: 0 }
+  ] }])
+  const turn = await chatTurn('More.', 'm2')
+  for (const other of ['http://pictures.example/a.png', 'ftp://pictures.example/a.png', 'https://me:pw@pictures.example/a.png'])
+    expect(await tool('show_card', turn.prepared, turn.payload.threadId, { card: { type: 'gallery', files: [{ path: other }] } }), other).toMatchObject({ isError: true })
 })
 
 describe('forgetting a message with a card', () => {

@@ -19,6 +19,7 @@ import { admittedSelection, modelChangeNote, previousTurnModel, turnMarker, turn
 import { GOAL_SOURCE, ThreadGoals, type GoalTurn } from './threadGoals'
 import { goalNote, type GoalTurnOutcome } from '../../shared/threadGoal'
 import { AppletStore } from '../applets/AppletStore'
+import type { WebPictures } from '../webPictures/WebPictures'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
 import { checkHandedFiles } from '../handedFiles/attach'
 import type { HandedFile } from '../../shared/handedFiles'
@@ -1479,6 +1480,9 @@ function restartTurnEnd(cause: RestartCause | undefined, crashed: () => boolean)
 export class OrchestratorService extends EventEmitter {
   private appletStore?: AppletStore
   setAppletStore(store: AppletStore): void { this.appletStore = store }
+  private webPictures?: () => WebPictures
+  /** The profile's pictures from the web, for the previews of applets that show some. */
+  setWebPictures(pictures: () => WebPictures): void { this.webPictures = pictures }
   private readonly lifecycle = new OwnedWorkBarrier()
   private stoppingEffectWorker?: Promise<void>
 
@@ -6088,6 +6092,7 @@ export class OrchestratorService extends EventEmitter {
       web: new WebTools(this.providerAuth.credentials),
       devGui: new DevGuiTools(),
       appletPreview: () => appletPreviewService(),
+      webPictures: () => this.webPictures?.(),
       // The git app tools read the project through their own scoped Git read (`git/scopedRead`).
       projectGit: true,
       gitFolderOf: (target) => {

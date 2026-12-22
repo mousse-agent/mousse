@@ -915,6 +915,7 @@ export class MmsProfileServices {
         provider.startsWith('antigravity:')
     })
     this.orchestrator.setAppletStore(this.applets)
+    this.orchestrator.setWebPictures(() => this.webPictures)
     this.orchestrator.setAgentBrowser(this.agentBrowser)
     // Registry agents install once per installation; each profile records which versions it uses.
     const agentRegistry = new AcpRegistry({ cachePath: join(shared.installationHome, 'agents', 'registry.json') })
@@ -1050,6 +1051,7 @@ export class MmsProfileServices {
     const opened = openPersonalBots({
       profileHome: homeDir,
       webPictures: () => this.webPictures,
+      applets: () => this.applets,
       backgroundJobs,
       threads: {
         // Every thread the bot engine makes is the bot's: no thread list or search shows it.
