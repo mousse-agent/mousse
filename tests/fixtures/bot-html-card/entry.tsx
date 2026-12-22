@@ -75,11 +75,14 @@ const widths = (element: Element) => ({ scrollWidth: element.scrollWidth, client
     for (const end = last + ms; last < end;) { await new Promise((done) => requestAnimationFrame(done)); const now = performance.now(); longest = Math.max(longest, now - last); last = now }
     return longest
   },
-  /** The card's height in each of the next `count` frames, told apart. */
-  heights: async (count: number) => {
-    const seen = new Set<number>()
-    for (let index = 0; index < count; index++) { await new Promise((done) => requestAnimationFrame(done)); seen.add(frame().offsetHeight) }
-    return [...seen]
+  /** How often the card says its size in the next `ms`, and its height then. */
+  rests: async (ms: number) => {
+    let said = 0
+    const count = () => { said++ }
+    window.addEventListener('message', count)
+    await new Promise((done) => setTimeout(done, ms))
+    window.removeEventListener('message', count)
+    return { said, height: frame().offsetHeight }
   },
   focus: (id: string) => document.getElementById(id)!.focus(),
   focused: () => document.activeElement?.id || document.activeElement?.className || document.activeElement?.tagName,

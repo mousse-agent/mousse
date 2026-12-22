@@ -105,7 +105,7 @@ async function main() {
     evidence.narrowed = await drawn()
     await execute("qa.render('follows', 600)")
     await delay(2_000)
-    evidence.follows = await execute('qa.heights(20)')
+    evidence.follows = await execute('qa.rests(500)')
 
     await netLog.startLogging(log, { captureMode: 'everything' })
     await execute("qa.render('hostile', 600)")

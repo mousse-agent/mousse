@@ -41,8 +41,8 @@ interface Evidence {
   askedHere: string[]
   /** Every made-up host Chromium's network log names. */
   names: string[]
-  /** The heights a card whose styles follow its frame's height still takes after a while. */
-  follows: number[]
+  /** How often a card whose styles follow its frame's height still says its size after a while, and its height. */
+  follows: { said: number; height: number }
   ran: number; reached: string[]; scrolled: number; heard: string[]; errors: string[]
   /** Whether the window is still where it was, and where the frame is. */
   at: [boolean, string]
@@ -116,8 +116,8 @@ it('scrolls sideways in its own box when it is wider than the chat, which does n
 })
 
 it("comes to rest when its styles follow its own frame's height", () => {
-  expect(evidence.follows).toHaveLength(1)
-  expect(evidence.follows[0]).toBeLessThan(500)
+  expect(evidence.follows.said).toBe(0)
+  expect(evidence.follows.height).toBeLessThan(500)
 })
 
 it('never holds up the chat: one that hangs or breaks its page is left out, and its words are shown', () => {
