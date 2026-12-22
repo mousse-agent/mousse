@@ -1,6 +1,7 @@
 import * as fs from 'node:fs'
 import { dirname, join } from 'node:path'
 import { groupMessageTooLong, isGroupMessageText, type BotMention, type GroupCalls, type GroupMethod } from '../../../shared/groups'
+import type { GroupSendGuard } from '../GroupService'
 
 /**
  * The bot bridge (issue #3287, D5): a local Mousse bot answers people who mention its Group bot.
@@ -21,7 +22,8 @@ import { groupMessageTooLong, isGroupMessageText, type BotMention, type GroupCal
  *   dropped. `access_denied` alone is no proof of that: Mousse Plus also answers it while the owner is signed out or
  *   their plan lapsed. So the Group's own list of bots decides, and anything else is tried again.
  * - Who may mention the bot, and which channels it is in, are read again for each mention, and before its answer is
- *   posted.
+ *   posted. The answer waits its turn, and maybe for a new pass, after that: they are read once more right before each
+ *   write. Once written, it can't be taken back.
  * - Keys never pass through here: the client keeps them.
  */
 
@@ -86,7 +88,14 @@ export interface GroupBotTurns {
 
 /** What the bridge needs of the chat Group client (`GroupService`). */
 export interface GroupBotClient {
-  call<M extends GroupMethod>(method: M, input: GroupCalls[M][0]): Promise<GroupCalls[M][1]>
+  /** A `guard` that refuses fails the request with `withdrawn`. An error marked `unsent` was never written either. */
+  call<M extends GroupMethod>(
+    method: M,
+    input: GroupCalls[M][0],
+    signal?: undefined,
+    requireChat?: false,
+    guard?: GroupSendGuard
+  ): Promise<GroupCalls[M][1]>
   capabilities(): Promise<readonly string[]>
 }
 
@@ -264,8 +273,8 @@ export class GroupBotBridge {
       const { groupId } = binding
       const channel = await this.groups.call('groups.channels.info', { groupId, channelId })
       return !channel.adminsOnly && (channel.isGeneral || channel.botIds.includes(binding.botId))
-    } catch {
-      return true
+    } catch (error) {
+      return codeOf(error) !== 'not_found'
     }
   }
 
@@ -329,9 +338,17 @@ export class GroupBotBridge {
       save()
     }
     const send = async (reply: PendingGroupReply) => {
-      // Never committed so far, so it can still be taken back.
-      const now = this.current ? this.current(binding) : binding
-      if (!now || (reply.memberId && !now.allowed.includes(reply.memberId))) return done(reply.opId)
+      // Never committed so far, so it can still be taken back, until the client is handed it.
+      const still = () => {
+        const now = this.current ? this.current(binding) : binding
+        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId))
+      }
+      if (!still()) return done(reply.opId)
+      const inChannel: GroupSendGuard<'groups.channels.info'>['first'] = {
+        method: 'groups.channels.info',
+        input: { groupId: binding.groupId, channelId: reply.channelId },
+        allows: (channel) => channel.isGeneral || channel.botIds.includes(binding.botId)
+      }
       state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched: true } : p)) }
       save()
       try {
@@ -341,14 +358,16 @@ export class GroupBotBridge {
           opId: reply.opId,
           channelId: reply.channelId,
           text: reply.text
-        })
+        }, undefined, false, { still, ...(offered.includes('groups.channels.info') ? { first: inChannel } : {}) })
       } catch (error) {
+        if (codeOf(error) === 'withdrawn') return done(reply.opId)
+        const unsent = (error as { unsent?: unknown } | null)?.unsent === true
         const denied = codeOf(error) === 'access_denied'
         if (denied && (await this.removed(binding))) throw new Denied()
         // `busy`: this app or the client had no room for it. The client keeps each opId, so a second send never posts twice.
-        if (denied || codeOf(error) === 'pass_required' || codeOf(error) === 'busy') {
+        if (unsent || denied || codeOf(error) === 'pass_required' || codeOf(error) === 'busy') {
           // It never committed: sent later with the same opId, unless this bot may not post there now.
-          if (denied && !(await this.mayPost(binding, reply.channelId))) return done(reply.opId)
+          if ((denied || (unsent && codeOf(error) === 'not_found')) && !(await this.mayPost(binding, reply.channelId))) return done(reply.opId)
           state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched: false } : p)) }
           save()
           return
