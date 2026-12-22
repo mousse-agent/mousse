@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message you send just before you open another thread now goes to the thread you wrote it in. If it cannot be sent, it comes back there with its pictures, and the other thread's draft stays as it was.
+- An edited message that cannot be sent is now kept in the composer, with its pictures and files.
 - The project menu of a new thread now lists the projects of all your computers, whichever one is selected. Pick a project the selected computer does not have and the thread moves to one that has it, or add the project to the computer you wanted.
 - On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
 - A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
