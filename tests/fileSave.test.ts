@@ -58,16 +58,17 @@ describe('a save of an opened file', () => {
     { name: 'writes nothing when the file already holds the text, whatever was read', before: NEW, revision: 'of an earlier read', during: () => { throw new Error('written again') } },
     { name: 'puts back the mark before the text', before: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), OLD]), after: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), NEW]) }
   ].filter((one) => one.when !== false))('$name', async ({ before = OLD, prepare, during, revision, refused, after = NEW, check }) => {
-    const dir = folder(), file = join(dir, 'a.txt'), files = new FileService()
+    // As long as a name may be.
+    const dir = folder(), name = 'a'.repeat(251) + '.txt', file = join(dir, name), files = new FileService()
     writeFileSync(file, before)
     prepare?.(dir, file)
     const names = readdirSync(dir)
-    const opened = await files.readFileDetails(dir, 'a.txt', lexicalGuard)
+    const opened = await files.readFileDetails(dir, name, lexicalGuard)
     expect(opened.content).toBe(before.toString('utf8').replace('\uFEFF', ''))
     if (during) beforeRename = (handle) => during(file, handle)
-    const save = files.saveFile(dir, 'a.txt', TYPED, revision ?? opened.revision)
+    const save = files.saveFile(dir, name, TYPED, revision ?? opened.revision)
     if (refused) await expect(save).rejects.toThrow(refused)
-    else expect((await save).revision).toBe((await files.readFileDetails(dir, 'a.txt', lexicalGuard)).revision)
+    else expect((await save).revision).toBe((await files.readFileDetails(dir, name, lexicalGuard)).revision)
     expect(readFileSync(file)).toEqual(after)
     // No other file stays behind.
     expect(readdirSync(dir)).toEqual(names)

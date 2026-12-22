@@ -11,7 +11,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { mkdir, open, rename, unlink } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 export interface AtomicWriteOptions {
@@ -152,8 +152,8 @@ export async function atomicWriteFileAsync(
   const { owner, mode } = options
   const directory = dirname(filePath)
   await mkdir(directory, { recursive: true })
-  // Short, so a file whose own name is as long as names may be can still be replaced.
-  const temporary = join(directory, `.${randomUUID()}.tmp`)
+  // Cut short, so a file whose own name is as long as names may be can still be replaced.
+  const temporary = join(directory, `${basename(filePath).slice(0, 40)}.${randomUUID()}.tmp`)
   try {
     const handle = await open(temporary, 'wx', mode)
     try {
