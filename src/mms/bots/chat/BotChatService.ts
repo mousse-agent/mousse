@@ -25,7 +25,7 @@ import { BOT_THREADS_PERMISSION, botExtensionIdValid, botGrantTool, normalizeBot
 /** Most extensions New bot connects at once. */
 const MAX_NEW_BOT_EXTENSIONS = 64
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
-import type { BotRelayNews } from '../../../shared/bots/personal/botMessages'
+import { isGroupTurnKey, type BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
@@ -426,7 +426,8 @@ export class BotChatService {
    * that has not started, which the words follow. A thread's question it showed, and one its work asked, hold nothing.
    */
   private spokenHeldBack(botId: string): boolean {
-    return this.store.openChatQuestions(botId).some((question) => !question.spec.relay) ||
+    // A chat Group's question is asked there, not on this chat's screen.
+    return this.store.openChatQuestions(botId).some((question) => !question.spec.relay && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? '')) ||
       this.store.laneActivations(botId, 'chat', ['queued']).some((row) => row.idempotencyKey.startsWith('answer:') || row.idempotencyKey.startsWith('question:'))
   }
 

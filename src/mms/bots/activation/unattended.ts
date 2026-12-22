@@ -1,4 +1,4 @@
-import { BOT_MESSAGE_ROW_PREFIX, botMessageKeyOfRow } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_ROW_PREFIX, botMessageKeyOfRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import { THREAD_MESSAGE_KEY_PREFIX } from '../../../shared/bots/personal/jobs'
 import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotActivationRow, BotStore } from '../store/BotStore'
@@ -39,10 +39,13 @@ export function noticeClass(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey
   return row.idempotencyKey.startsWith('botmsg:') ? 'botmsg' : 'acting'
 }
 
-/** Bot messages can show their own replies live even though they run on the notices side. */
+/**
+ * Bot messages can show their own replies live even though they run on the notices side; an answer to a chat Group never
+ * does, as it is the Group's.
+ */
 export function hiddenChatActivity(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'>): boolean {
   const kind = noticeClass(row)
-  return kind !== undefined && kind !== 'botmsg'
+  return kind !== undefined && (kind !== 'botmsg' || isGroupTurnKey(row.idempotencyKey))
 }
 
 /** A notice that starts before the others that wait: a thread the bot started waits on it. */
