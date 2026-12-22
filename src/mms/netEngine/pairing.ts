@@ -557,8 +557,8 @@ export class EnginePairing {
     ways?: NetEngineWay[]
   }> {
     // The role is fixed in the invitation (§8.1): for a link, at the level picked with it, since it has no Allow; in
-    // person, at the default level until the Allow names its own. The way is the one the device may use to reach
-    // this computer: its grant allows that way only, until the owner changes it in its Routes.
+    // person, at the default level until the Allow names its own. The way is the one the device comes in by
+    // to pair; once paired it may use every way this computer has on, except the ones turned off for it.
     const role = this.roleOf(undefined, kind === 'link' ? access : undefined)
     const wayFields = { way, ...(role ? { role } : {}) }
     const ways = (answer: Record<string, unknown>): { ways: NetEngineWay[] } => {
