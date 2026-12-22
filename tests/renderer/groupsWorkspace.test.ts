@@ -4198,6 +4198,21 @@ it('goes on reading a channel while another one is forgotten', async () => {
   expect(open).toHaveBeenCalledOnce()
 })
 
+it('shows a message once when it is read back first, also when it was sent over kept messages', async () => {
+  const live = held<never>()
+  const { open, send } = profileClient(undefined, [], { kept: async () => kept(rows(1, 3)) })
+  open.mockImplementationOnce(() => live.promise)
+  send.mockImplementation(() => new Promise(() => {}))
+  await openDesign()
+  expect(shown()).toEqual([1, 2, 3])
+  await composeMessage('Hello')
+  await live.release(pageOf([...rows(3, 3), channelMessage('m4', '4', 'Hello')]) as never)
+  expect(bubbles()).toEqual(['Hello'])
+  expect(shown()).toEqual([1, 2, 3, 4])
+  // Its answer has not come: it still counts as on its way.
+  expect(clocks()).toEqual([true])
+})
+
 it.each<[string, GroupForgotten, number[]]>([
   ['the refused channel', { groupId: 'atlas', channelId: 'design' }, []],
   ['everything', {}, []],

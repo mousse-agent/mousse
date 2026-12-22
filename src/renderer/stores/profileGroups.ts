@@ -134,6 +134,7 @@ function conversation(
     )
       return
     show(id, page, page)
+    outbox.read(id, page.head)
   }
   function markRead(page: GroupPage) {
     const { groupId, channelId } = page
@@ -200,11 +201,11 @@ function conversation(
       const { view } = state()
       if (view && current(view) && key(view) === id) void state().refresh()
     },
-    failed: (id) => {
+    failed: (id, maybe) => {
       const { view } = state()
       // In the open channel the message says so itself.
       if (view && key(view) === id) return
-      showToast({ key: 'groups.failed', tone: 'attention', message: 'A Group message was not sent. Open its channel to try again.' })
+      showToast({ key: 'groups.failed', tone: 'attention', message: `A Group message ${maybe ? 'may not have been' : 'was not'} sent. Open its channel to try again.` })
     }
   }, parked)
   return {

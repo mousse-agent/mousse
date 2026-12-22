@@ -156,7 +156,8 @@ it('never sends a message by itself after a long wait, and tells when it gives u
   send.mockClear()
   // Taken up in time, but the Groups are listed only an hour later, and one list leaves a channel out.
   await pass(3_600_000)
-  expect(failedIn.mock.calls.map(([id]) => id).sort()).toEqual(['c', 'gone'])
+  // The first may have arrived before it was handed over; the second never went out.
+  expect(failedIn.mock.calls.sort()).toEqual([['c', true], ['gone', false]])
   outbox.listed(new Set(['c']))
   await pass(GIVE_UP_MS)
   expect(send).not.toHaveBeenCalled()
@@ -165,6 +166,26 @@ it('never sends a message by itself after a long wait, and tells when it gives u
   await pass(0)
   expect(send).toHaveBeenCalledTimes(1)
   expect(states()).toEqual(['sent'])
+})
+
+it('lets the delivery of one held message release no other past its time', async () => {
+  online = false
+  outbox.add('c', input(1))
+  outbox.add('c', input(2))
+  const parked = outbox.park()
+  online = true
+  const slow = Promise.withResolvers<GroupReceipt>()
+  deliver = () => slow.promise
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn }, parked)
+  await pass(GIVE_UP_MS - 1000)
+  outbox.listed(new Set(['c']))
+  await pass(0)
+  expect(send).toHaveBeenCalledTimes(1)
+  await pass(2000)
+  slow.resolve(accept(input(1)))
+  await pass(0)
+  expect(states()).toEqual(['sent', 'failed'])
+  expect(send).toHaveBeenCalledTimes(1)
 })
 
 it('sends nothing late after the computer slept between two attempts', async () => {

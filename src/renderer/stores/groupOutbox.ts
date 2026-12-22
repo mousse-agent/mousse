@@ -16,6 +16,11 @@ export type Outgoing = {
   after?: string
   /** An attempt went out without a clear answer, so the message may have arrived. */
   maybe?: boolean
+  /**
+   * It had to wait for more than its turn: held back, offline, between attempts, or its profile was left. Past its time
+   * it then goes out only when the person asks again.
+   */
+  waited?: boolean
   /** The server's own ID and sequence, once it confirmed the message. */
   messageId?: string
   sequence?: string
@@ -57,13 +62,15 @@ export function createGroupOutbox(
     sent(channel: string): void
     denied(channel: string): void
     /** A message was given up. The channel may not be on screen. */
-    failed(channel: string): void
+    failed(channel: string, maybe: boolean): void
   },
   /** What an earlier outbox of this profile still held (`park`). It waits for the Groups to be listed. */
   parked: ParkedMessages = new Map()
 ) {
   const store = createStore(() => ({
-    channels: new Map(parked),
+    channels: new Map<string, readonly Outgoing[]>(
+      [...parked].map(([id, messages]) => [id, messages.map((m) => ({ ...m, waited: true }))])
+    ),
     /** The messages this window sent, by the server's ID: their rows and mentions stay the same once read back. */
     written: new Map<string, GroupSend>()
   }))
@@ -136,9 +143,6 @@ export function createGroupOutbox(
     if (running.has(channel)) return
     running.add(channel)
     let tries = 0
-    // Since the last delivery the channel had to wait: held back, offline, between attempts, or the computer slept.
-    // Past its time a message then goes out only when the person asks again.
-    let waited = false
     try {
       for (;;) {
         const message = list(channel).find((m) => m.state === 'queued')
@@ -147,7 +151,7 @@ export function createGroupOutbox(
         const id = input.clientMessageId
         let code: string | undefined = 'offline'
         const expired = () => Date.now() - message.since >= GIVE_UP_MS
-        if (!held && !missing.has(channel) && port.online() && !(waited && expired())) {
+        if (!held && !missing.has(channel) && port.online() && !(message.waited && expired())) {
           change(channel, id, { maybe: true })
           try {
             const receipt = await attempt(input)
@@ -159,7 +163,6 @@ export function createGroupOutbox(
             ) {
               confirm(channel, input, receipt)
               tries = 0
-              waited = false
               continue
             }
           } catch (error) {
@@ -171,11 +174,12 @@ export function createGroupOutbox(
         if (!TRANSIENT.has(code) || expired()) {
           change(channel, id, { state: 'failed' })
           tries = 0
-          port.failed(channel)
+          port.failed(channel, !!find(channel, id)?.maybe)
           if (code === 'access_denied') port.denied(channel)
           continue
         }
-        waited = true
+        // Every message here waits now, not only the first.
+        put(channel, list(channel).map((m) => (m.state === 'queued' && !m.waited ? { ...m, waited: true } : m)))
         await pause(RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]!)
       }
     } finally {
@@ -197,7 +201,7 @@ export function createGroupOutbox(
       if (message?.state !== 'failed') return
       put(channel, [
         ...list(channel).filter((m) => m !== message),
-        { ...message, state: 'queued', since: Date.now(), before: undefined }
+        { ...message, state: 'queued', since: Date.now(), before: undefined, waited: false }
       ])
       void run(channel)
     },
