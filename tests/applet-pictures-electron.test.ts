@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import electron from 'electron'
 import { afterAll, beforeAll, expect, it } from 'vitest'
+import { CONTROL_NAMES } from './fixtures/pageCalls'
 
 /** One run of a real applet page (tests/fixtures/applet-pictures) that shows pictures from the web and then tries to leak. */
 interface Evidence {
@@ -14,6 +15,8 @@ interface Evidence {
   leaked: string[]
   asked: string[]
   none: Record<string, number>
+  /** What became of each way to ask for a name other than by a request, each in a page of its own. */
+  ways: Record<string, string>
   /** Every made-up host Chromium's network log names. */
   names: string[]
 }
@@ -56,8 +59,18 @@ it('draws the pictures its source names in markup, styles and a script, and leav
 it('asks for exactly those pictures, and nothing the page makes up loads or leaves the computer, not even as a name to look up', () => {
   expect([...evidence.asked].sort()).toEqual(['css', 'gone', 'html', 'script'].map((name) => `https://pictures.invalid/${name}.png`))
   expect(evidence.leaked).toEqual([])
-  // The control shows the log catches a page's look-ups; no name of the applet's page is in it, its own pictures' included.
-  expect(evidence.names).toEqual(['control-call-relay.invalid', 'control-call.invalid', 'control-hint.invalid', 'control-image.invalid'])
+  // The control tried the same ways, and the log shows each; no name of an applet's page is in it, its own pictures' included.
+  expect(evidence.names).toEqual([...CONTROL_NAMES, 'control-hint.invalid', 'control-image.invalid'].sort())
+  expect(evidence.ways).toEqual({
+    'hint-page': 'tried',
+    'hint-frame': 'TypeError',
+    'call-page': 'TypeError',
+    'call-frame': 'SecurityError',
+    'call-numbered': 'SecurityError',
+    'call-named': 'SecurityError',
+    'call-script': 'ended',
+    'call-loaded': 'SecurityError'
+  })
 })
 
 it('shows no picture from the web that Mousse did not list for it', () => {

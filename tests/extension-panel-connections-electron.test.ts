@@ -5,11 +5,16 @@ import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import electron from 'electron'
 import { afterAll, beforeAll, expect, it } from 'vitest'
+import { CONTROL_NAMES } from './fixtures/pageCalls'
 
-/** One run of a real extension panel (tests/fixtures/extension-panel-connections) with a declared host, that then tries every other way out. */
+/** One run of a real extension panel (tests/fixtures/extension-panel-connections) with declared hosts, that then tries every other way out. */
 interface Evidence {
-  /** The width of the panel's own picture. */
-  own: number
+  /** The width of the panel's own picture, and what each address answered. */
+  reached: Record<string, number | string>
+  /** Every request the hosts got. */
+  seen: string[]
+  /** What became of each way out, each in a panel of its own. */
+  ways: Record<string, string>
   /** Every made-up host Chromium's network log names. */
   names: string[]
 }
@@ -45,8 +50,28 @@ afterAll(() => {
     rmSync(directory, { recursive: true, force: true })
 })
 
-it('reaches the host its manifest declares, and nothing the page makes up leaves the computer, not even as a name to look up', () => {
-  expect(evidence.own).toBe(1)
-  // The controls show the log catches a page's look-ups and calls.
-  expect(evidence.names).toEqual(['control-call-relay.invalid', 'control-call.invalid', 'control-hint.invalid', 'declared.invalid'])
+it('reaches the hosts its manifest declares, also from one to the other, and no other', () => {
+  expect(evidence.reached).toEqual({
+    own: 1,
+    'first.example/text': 'from first.example',
+    'first.example/to-second': 'from second.example',
+    'first.example/to-other': 'refused',
+    'other.example/text': 'refused'
+  })
+  expect(evidence.seen).toEqual(['first.example/text', 'first.example/to-second', 'second.example/text', 'first.example/to-other'])
+})
+
+it('lets nothing the page makes up leave the computer, not even as a name to look up', () => {
+  // The control tried the same ways, and the log shows each: none of the panel's is in it.
+  expect(evidence.names).toEqual(CONTROL_NAMES)
+  expect(evidence.ways).toEqual({
+    'hint-page': 'tried',
+    'hint-frame': 'tried',
+    'call-page': 'TypeError',
+    'call-frame': 'TypeError',
+    'call-numbered': 'ended',
+    'call-named': 'ended',
+    'call-script': 'ScriptRefused',
+    'call-loaded': 'TypeError'
+  })
 })
