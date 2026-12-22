@@ -360,7 +360,10 @@ describe('a Stop of a subagent\'s thread by the computer that started it', () =>
   /** A subagent's thread here whose task, sent by the caller's agent, runs. */
   const subagent = async () => {
     standInForTurns()
-    handedToTurn.mockReturnValue(new Promise((resolve) => onTestFinished(() => resolve({ message: '', actions: [] }))))
+    const open: Array<() => void> = []
+    const endTurns = () => open.splice(0).forEach((end) => end())
+    handedToTurn.mockImplementation(() => new Promise((resolve) => open.push(() => resolve({ message: '', actions: [] }))))
+    onTestFinished(endTurns)
     const created = await call('threads.create', { name: 'Far tester', subagent: true, agent: mark() })
     const id = created.thread.id as string
     const sent = await call('orchestrator.send', { threadId: id, content: 'Run the tests', clientRequestId: `task-${++seq}`, agent: mark() })
@@ -377,7 +380,7 @@ describe('a Stop of a subagent\'s thread by the computer that started it', () =>
     }
     const stop = (runId?: string) => call('orchestrator.abort', { threadId: id, ...(runId ? { runId } : {}), clientRequestId: `stop-${++seq}`, agent: mark() })
     const work = () => t.owner.orchestrator.backgroundWork(id)
-    return { id, engine, runId: sent.runId as string, waits, run, stop, work }
+    return { id, engine, runId: sent.runId as string, waits, run, stop, work, endTurns }
   }
 
   it('ends the background work its finished task left', async () => {
@@ -422,5 +425,57 @@ describe('a Stop of a subagent\'s thread by the computer that started it', () =>
     expect(await stop()).toMatchObject({ stopped: false, left: 'not_started_by_this_computer' })
     if (live) expect(engine.getRun(live)!.outcome?.stopRequested).toBeUndefined()
     expect(work().busy).toBe(true)
+  }, 120_000)
+
+  it('leaves the turn of a goal a person there set', async () => {
+    const { id, engine, runId, stop, endTurns } = await subagent()
+    endTurns()
+    engine.markTerminal(runId, 'completed')
+    onTestFinished(() => { t.owner.orchestrator.threadGoal(id, 'clear') })
+    t.owner.orchestrator.threadGoal(id, 'set', 'Finish the docs')
+    const goal = await vi.waitFor(() => {
+      const live = engine.listRuns(id, { limit: 5 }).find((run) => run.source === 'goal')
+      expect(live).toBeDefined()
+      return live!
+    }, 10_000)
+    if (engine.getRun(goal.runId)!.status === 'queued') engine.markStarting(goal.runId)
+    if (engine.getRun(goal.runId)!.status === 'starting') engine.markRunning(goal.runId)
+    expect(await stop()).toMatchObject({ stopped: false, left: 'not_started_by_this_computer' })
+    // Named, it is stopped only where that computer's agents may change the thread, as any person's turn is.
+    policy.set(t.callerNode, { agentReach: 'none' })
+    expect(await stop(goal.runId)).toMatchObject({ stopped: false, left: 'not_started_by_this_computer' })
+    expect(engine.getRun(goal.runId)!.outcome?.stopRequested).toBeUndefined()
+  }, 120_000)
+
+  it.each(['goal', 'steer-late', 'a source added later'])('leaves what a run of a person\'s left there: %s', async (source) => {
+    const { engine, runId, waits, run, stop, work } = await subagent()
+    engine.markTerminal(runId, 'completed')
+    const theirs = run(source)
+    expect(await stop()).toMatchObject({ stopped: false, left: 'not_started_by_this_computer' })
+    // Its background work, and the turn that work starts, are the person's too.
+    waits()
+    engine.markTerminal(theirs, 'completed')
+    expect(await stop()).toMatchObject({ stopped: false, left: 'not_started_by_this_computer' })
+    const woken = run('wake')
+    expect(await stop()).toMatchObject({ stopped: false, left: 'not_started_by_this_computer' })
+    expect(engine.getRun(woken)!.outcome?.stopRequested).toBeUndefined()
+    expect(work().busy).toBe(true)
+  }, 120_000)
+
+  it.each(['wake', 'provider-continuation', 'resume', 'resume_now', 'restart'])('ends a turn that carries its task on: %s', async (source) => {
+    const { engine, runId, run, stop } = await subagent()
+    engine.markTerminal(runId, 'completed')
+    const next = run(source)
+    expect(await stop()).toMatchObject({ stopped: true, runId: next })
+  }, 120_000)
+
+  it('ends a late notice\'s turn, which carries no person\'s words', async () => {
+    const { id, engine, runId, run, stop } = await subagent()
+    engine.markTerminal(runId, 'completed')
+    const late = run('steer-late')
+    const effect = engine.outbox.enqueue({ runId: late, threadId: id, kind: 'turn.start', payload: {} })
+    const row = engine.inbox.append({ threadId: id, kind: 'reconcile_notice', payload: { kind: 'agent_note', senderThreadId: 'below', senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'subagent', text: 'Done', attention: 'needed' } })
+    engine.inbox.markDelivered([row.inboxId], effect.effectId)
+    expect(await stop()).toMatchObject({ stopped: true, runId: late })
   }, 120_000)
 })

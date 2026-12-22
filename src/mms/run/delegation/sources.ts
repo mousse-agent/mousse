@@ -41,6 +41,14 @@ export const FENCED_SOURCES: ReadonlySet<string> = new Set([
   'restart'
 ])
 
+/**
+ * Sources of turns that only carry on the thread's earlier work, so whoever that work is for, the turn is theirs: a
+ * notice, a provider's own continuation, and the turn after a usage-limit pause or a restart. Narrower than
+ * `FENCED_SOURCES`: a `goal` is a person's own (only a person sets one), and a `steer-late` can be a person's words. A
+ * source that is not named here says nothing about whose work it is.
+ */
+export const CARRIES_ON_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation', 'resume', 'resume_now', 'restart'])
+
 /** Whether work with this `source` is subject to the Stop fence. */
 export function isFencedSource(source: string | null | undefined): boolean {
   return source !== null && source !== undefined && FENCED_SOURCES.has(source)
