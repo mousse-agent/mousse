@@ -1917,9 +1917,9 @@ export class OrchestratorService extends EventEmitter {
       })
       const signal = AbortSignal.any([this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])])
       const folder = request.projectPath?.trim()
-      // A Stop while it waits for its folder is answered by the run itself.
-      const entered = folder ? enterFolder(folder, signal).catch(() => undefined) : Promise.resolve(undefined)
-      return entered.then((leave) => new AgentExecutionService({ runtime }).run({ ...request, runId, signal }).finally(leave)).finally(() => {
+      // A Stop while it waits for its folder is answered by the run itself; anything else ends the start.
+      const entered = folder ? enterFolder(folder, signal).catch((error: unknown) => { if (!signal.aborted) throw error }) : Promise.resolve()
+      return entered.then((leave) => new AgentExecutionService({ runtime }).run({ ...request, runId, signal }).finally(() => leave?.())).finally(() => {
         stops.delete(stop)
         if (!stops.size && this.definitionStops.get(request.threadId) === stops) this.definitionStops.delete(request.threadId)
         if (fenced) {

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -109,21 +109,25 @@ describe('GitService configured upstream and push behavior', () => {
   })
 
   it.each([
-    ['Amend', (service: GitService, cwd: string) => service.commit(cwd, USER, 'rewritten', { amend: true })],
-    ['Undo last commit', (service: GitService, cwd: string) => service.undoLastCommit(cwd, USER, git(cwd, 'rev-parse', 'HEAD'))]
-  ])('%s during a push waits for it and is then refused, so the branch never parts from what was sent', async (_name, rewrite) => {
+    ['of one branch take turns', 'feature', 1],
+    ['of two branches run side by side', 'main', 2]
+  ])('two pushes at once from two profiles, %s', async (_name, second, together) => {
     const fixture = repo()
     const hooks = join(fixture.cwd, '..', 'hooks')
-    const started = join(hooks, 'started')
     mkdirSync(hooks)
-    writeFileSync(join(hooks, 'pre-push'), `#!/bin/sh\ntouch "${started.replace(/\\/g, '/')}"\nsleep 1\n`, { mode: 0o755 })
+    writeFileSync(join(hooks, 'pre-push'), `#!/bin/sh\n: > "started-$$"\nwhile [ ! -f go ]; do sleep 0.05; done\n`, { mode: 0o755 })
     git(fixture.cwd, 'config', 'core.hooksPath', hooks)
-    const service = new GitService()
-    const pushing = service.push(fixture.cwd, USER)
-    await vi.waitFor(() => expect(existsSync(started)).toBe(true), 10_000)
-    await expect(rewrite(service, fixture.cwd)).rejects.toMatchObject({ code: 'git_amend_pushed' })
-    await pushing
-    expect(git(fixture.cwd, 'rev-parse', 'HEAD')).toBe(fixture.local)
+    const running = () => readdirSync(fixture.cwd).filter((name) => name.startsWith('started-')).length
+    // Each profile has a service of its own.
+    const pushes = ['feature', second].map((expectedBranch) => new GitService().push(fixture.cwd, USER, { expectedBranch }))
+    const ended = Promise.allSettled(pushes)
+    try {
+      await vi.waitFor(() => expect(running()).toBe(together), 10_000)
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      expect(running()).toBe(together)
+    } finally { writeFileSync(join(fixture.cwd, 'go'), '') }
+    expect((await ended).map((result) => result.status)).toEqual(['fulfilled', 'fulfilled'])
+    expect(running()).toBe(2)
     expect(git(fixture.upstream, 'rev-parse', 'refs/heads/release')).toBe(fixture.local)
   })
 

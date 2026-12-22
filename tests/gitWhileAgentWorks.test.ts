@@ -299,7 +299,10 @@ describe('Git while an agent works in the folder', () => {
 
   it('leaves the project folder alone while the agent works in a worktree of its own, whose own changes are refused', async () => {
     const thread = await agentStarts(true)
-    await expect(f.rpc.request('git.commit', { threadId: thread.id, message: 'x' })).rejects.toMatchObject(REFUSED)
+    // Its own thread's changes give the same one reason, never that a turn or queued work is in the way.
+    for (const [method, params] of [
+      ['git.commit', { message: 'x' }], ['actions.undoLatest', {}], ['actions.activateBranch', { conversationBranchId: 'main' }], ['workspace.discardPendingChanges', { confirmed: true }]
+    ] as const) await refusedAtOnce(method, { threadId: thread.id, ...params })
     expect((await statusOf({ threadId: thread.id })).agentWorking).toBe(true)
     expect((await statusOf({ projectId: project.id })).agentWorking).toBeUndefined()
     await f.rpc.request('git.createBranch', { projectId: project.id, name: 'beside' })

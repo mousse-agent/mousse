@@ -1523,10 +1523,8 @@ export class ThreadWorkspaceManager {
     if (files) return branchOfHeadRef(files.headRef)
     const facts = await repositoryFacts(metadata.worktreePath)
     if (facts) return branchOfHeadRef(await facts.headRef())
-    // A plain read: a branch name when HEAD is on one; detached HEAD answers nothing.
     if (!(await tryGit(metadata.worktreePath, ['rev-parse', '--git-dir'])).ok) return metadata.branch
-    const current = await tryGit(metadata.worktreePath, ['symbolic-ref', '-q', '--short', 'HEAD'])
-    return current.ok ? current.stdout.replace(/^heads\//, '') || undefined : undefined
+    return branchOfHeadRef((await tryGit(metadata.worktreePath, ['symbolic-ref', '-q', 'HEAD'])).stdout)
   }
 
   /**

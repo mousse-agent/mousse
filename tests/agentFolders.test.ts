@@ -1,13 +1,13 @@
 /**
- * An agent and a person's change that start in one folder at the same moment, on the real locks: they never overlap, and
- * neither waits for the other in a circle, whichever comes first.
+ * An agent and a person's change in one folder, on the real locks, in every order they can come: they never overlap, and
+ * neither waits for the other in a circle.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withGitMutationLocks } from '../src/mms/actions/GitOperationCoordinator'
-import { agentWorksIn, changeFolder, enterFolder } from '../src/mms/git/agentFolders'
+import { agentWorksIn, changeFolder, enterFolder, onAgentFolders } from '../src/mms/git/agentFolders'
 import { releaseExecutionLeaseHandle, waitAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { git } from './fixtures/gitFoundation'
 
@@ -25,40 +25,78 @@ describe('who is in a folder', () => {
   })
   afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-  it.each([['the same thread', 'one'], ['another thread', 'two']])('an agent and a change of %s, started together, take turns or the change is refused', async (_, changer) => {
-    let agents = 0
-    let changes = 0
-    const outcomes: Record<string, number> = {}
-    for (let round = 0; round < 24; round++) {
-      // As a turn does: its thread's lock, then the folder, then the repository for its snapshot.
-      const agent = async () => {
-        await pause(round)
-        const lease = await waitAcquireExecutionLease(join(root, 'one'), { source: 'turn' })
-        try {
-          const leave = await enterFolder(repo, new AbortController().signal)
-          agents++
-          expect(changes).toBe(0)
-          await withGitMutationLocks(join(root, 'one'), repo, 'snapshot', () => pause(2), undefined, lease)
-          agents--
-          leave()
-        } finally { releaseExecutionLeaseHandle(lease) }
-      }
-      const change = async () => {
-        await withGitMutationLocks(join(root, changer), repo, { change: 'test' }, async () => {
-          changes++
-          expect(agents).toBe(0)
-          await pause(2)
-          changes--
-        })
-      }
-      const [turn, changed] = await Promise.allSettled([agent(), change()])
-      expect(turn).toMatchObject({ status: 'fulfilled' })
-      const outcome = changed.status === 'fulfilled' ? 'ran' : (changed.reason as { code?: string }).code ?? String(changed.reason)
-      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1
-    }
-    expect(Object.keys(outcomes).every((outcome) => outcome === 'ran' || outcome === 'thread_busy'), JSON.stringify(outcomes)).toBe(true)
-    expect(await agentWorksIn(repo)).toBe(false)
-  }, 30_000)
+  /** A promise a test settles, to hold someone where they are. */
+  const held = () => {
+    let letGo!: () => void
+    const until = new Promise<void>((resolve) => { letGo = resolve })
+    return { until, letGo }
+  }
+  /** As a turn does: its thread's lock, then the folder, then the repository for its snapshot. */
+  const agent = async (log: string[], stay: Promise<void> = Promise.resolve()) => {
+    const lease = await waitAcquireExecutionLease(join(root, 'one'), { source: 'turn' })
+    try {
+      const leave = await enterFolder(repo, new AbortController().signal)
+      log.push('agent in')
+      await stay
+      await withGitMutationLocks(join(root, 'one'), repo, 'snapshot', () => undefined, undefined, lease)
+      log.push('agent out')
+      leave()
+    } finally { releaseExecutionLeaseHandle(lease) }
+  }
+  const change = (thread: string, log: string[], stay: Promise<void> = Promise.resolve()) =>
+    withGitMutationLocks(join(root, thread), repo, { change: 'test' }, async () => { log.push('change in'); await stay; log.push('change out') })
+  const threads = [['the same thread', 'one'], ['another thread', 'two']]
+
+  it.each(threads)('refuses a change of %s that comes while an agent is there', async (_, changer) => {
+    const log: string[] = [], work = held()
+    const turn = agent(log, work.until)
+    await expect.poll(() => log).toEqual(['agent in'])
+    await expect(change(changer!, log)).rejects.toMatchObject({ code: 'thread_busy' })
+    work.letGo()
+    await turn
+    await change(changer!, log)
+    expect(log).toEqual(['agent in', 'agent out', 'change in', 'change out'])
+  })
+
+  it.each(threads)('keeps an agent that comes during a change of %s waiting for it', async (_, changer) => {
+    const log: string[] = [], work = held()
+    const changed = change(changer!, log, work.until)
+    await expect.poll(() => log).toEqual(['change in'])
+    const turn = agent(log)
+    await pause(300)
+    expect(log).toEqual(['change in'])
+    work.letGo()
+    await Promise.all([changed, turn])
+    expect(log).toEqual(['change in', 'change out', 'agent in', 'agent out'])
+  })
+
+  it('refuses a change that an agent overtook while it waited for its thread\'s lock', async () => {
+    const log: string[] = [], work = held()
+    const lease = await waitAcquireExecutionLease(join(root, 'two'), { source: 'test' })
+    const changed = change('two', log)
+    void changed.catch(() => undefined)
+    await pause(300)
+    const turn = agent(log, work.until)
+    await expect.poll(() => log).toEqual(['agent in'])
+    releaseExecutionLeaseHandle(lease)
+    await expect(changed).rejects.toMatchObject({ code: 'thread_busy' })
+    work.letGo()
+    await turn
+  })
+
+  it('counts an agent out once, however often it leaves and whatever a listener does', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const stop = onAgentFolders(() => { throw new Error('a window is gone') })
+    try {
+      const signal = new AbortController().signal
+      const [first, second] = [await enterFolder(repo, signal), await enterFolder(repo, signal)]
+      first()
+      first()
+      expect(await agentWorksIn(repo)).toBe(true)
+      second()
+      expect(await agentWorksIn(repo)).toBe(false)
+    } finally { stop(); vi.restoreAllMocks() }
+  })
 
   it('an agent stopped while it waits for a change has left, and the change goes on', async () => {
     let end!: () => void

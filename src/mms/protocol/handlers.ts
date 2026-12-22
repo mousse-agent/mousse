@@ -739,8 +739,8 @@ async function localActionRun<T>(
   options: { gate?: () => RestoreReview | null; outcome?: RunOutcome; folder?: string } = {}
 ): Promise<{ runId: string; result: T } | { review: RestoreReview }> {
   const busy = new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
-  if (ctx.mms.runEngine.getActiveRun(threadId)) throw busy
   if (options.folder) await refuseWhileAgentWorks(options.folder)
+  if (ctx.mms.runEngine.getActiveRun(threadId)) throw busy
   const gate = options.gate
   try {
     return await ctx.mms.runEngine.runLocalAction({ threadId, source }, action, {
@@ -5703,12 +5703,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       rejectUnknownKeys(p, ['threadId', 'confirmed'])
       if (p.confirmed !== true) throw new DomainRpcError('confirmation_required', 'Discarding changes needs the user’s confirmation.')
       const operation = threadOperationContext(ctx, p)
-      if (ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
       await ensureWorkspaceMaterialized(ctx, operation.threadId, operation.projectPath)
       const workspace = new ThreadWorkspaceManager(operation.threadDirectory).load()
       // The project folder's uncommitted changes are the person's own; this button only ever cleans a thread's worktree.
       if (isProjectFolderWorkspace(workspace)) throw new DomainRpcError('thread_in_project_folder', 'This chat works in the project folder, whose uncommitted changes are yours; Mousse does not discard them.')
       if (!workspace || workspace.prepared || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
+      await refuseWhileAgentWorks(workspace.worktreePath)
+      if (ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
       // Everything uncommitted goes, the results of the thread's turns included. The files as they are now are recorded
       // as a snapshot first (the turns' receipts keep theirs), and a copy stays for the thread's Undo window.
       return await withGitMutationLocks(operation.threadDirectory, workspace.worktreePath, { change: 'discard-pending-changes' }, async () => {
@@ -6017,8 +6018,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!loaded || loaded.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
       // Refused at once while a turn runs (the locks would wait for it), and again under the locks below. A switch
       // that stopped is finished first; the branch being left is read after it.
-      assertHistoryIdle(ctx, operation.threadId)
       await refuseWhileAgentWorks(loaded.worktreePath)
+      assertHistoryIdle(ctx, operation.threadId)
       await recoverBranchSwitch(ctx, operation.threadId, operation.threadDirectory, loaded.worktreePath)
       // Recovery is Mousse's own write: the generation the caller checked against moves past it.
       operation.currentGeneration = new ThreadActionService(operation.threadDirectory).currentRevision()

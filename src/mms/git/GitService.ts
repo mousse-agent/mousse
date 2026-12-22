@@ -36,6 +36,7 @@ import { checkRepoPrograms, guardedGit, NO_DIFF_PROGRAMS, repoProgramEnv, SAFE_L
 import { parseRawDiff, readWorkingTreeStatus, unchangedWorktreePaths, type StatusEntry } from './workingTreeStatus'
 import { waitForFolderAccess } from '../files/folderAccess'
 import { changeFolder, refuseWhileAgentWorks } from './agentFolders'
+import { branchOfHeadRef } from './repositoryFacts'
 import { GitPolicyError, withUserRequest, type UserAction } from './gitPolicy'
 import { cancelQueuedGit, gitChildSpawned, spawnGit } from './gitSpawn'
 import type {
@@ -834,8 +835,7 @@ export class GitService {
     // milliseconds to start, and the side card waits for this answer. The count fails, and is not used, without an upstream.
     const [entries, branch, hasHead, foundUpstream, hasRemote, counts, inProgress, prefix] = await Promise.all([
       this.statusEntries(cwd),
-      // A detached HEAD answers nothing (no error); a failure to read HEAD is not a detached HEAD.
-      git.raw(['symbolic-ref', '--quiet', '--short', 'HEAD']).then((value) => value.trim() || null),
+      this.currentBranch(cwd),
       git.raw(['rev-parse', '--verify', 'HEAD']).then(() => true).catch(() => false),
       this.upstream(git),
       git.raw(['remote']).then((value) => Boolean(value.trim())).catch(() => false),
@@ -1030,7 +1030,6 @@ export class GitService {
 
   /** A change that rewrites the last commit of the branch checked out, which must still be that one when its turn comes. */
   private async rewriteCommit<T>(cwd: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    await waitForFolderAccess([resolve(cwd)])
     await refuseWhileAgentWorks(cwd)
     const branch = await this.currentBranch(cwd)
     return this.onBranch(cwd, branch, () => this.serialized(cwd, async () => {
@@ -1654,10 +1653,9 @@ export class GitService {
     }, live.signal))
   }
 
-  /** The checked-out branch, or null for a detached HEAD. */
+  /** The checked-out branch, or null for a detached HEAD. A failure to read HEAD is not a detached HEAD: it throws. */
   async currentBranch(cwd: string): Promise<string | null> {
-    // The whole name: Git's short one gains a `heads/` when a tag is named the same.
-    return (await this.read(cwd, ['symbolic-ref', '--quiet', 'HEAD']))?.replace(/^refs\/heads\//, '') || null
+    return branchOfHeadRef(await this.gitFor(cwd).raw(['symbolic-ref', '--quiet', 'HEAD'])) ?? null
   }
 
   /**
@@ -1787,7 +1785,7 @@ export class GitService {
    * a file, so on Windows and macOS it is found whatever the case, while the guards compare names exactly.
    */
   private async branchExists(cwd: string, name: string): Promise<boolean> {
-    const listed = await this.read(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/'])
+    const listed = await this.read(cwd, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'])
     return (listed ?? '').split('\n').includes(name)
   }
 
@@ -1821,6 +1819,9 @@ export class GitService {
       await this.assertBranchName(cwd, newName)
       if (!await this.branchExists(cwd, name)) throw gitErrors.create('git_ref_not_found')
       if (name !== newName && await this.branchExists(cwd, newName)) throw gitErrors.create('git_branch_exists')
+      // Git would move the HEAD of every worktree that has the branch checked out, and an agent may work there.
+      const holders = (await this.gitFor(cwd).raw(['worktree', 'list', '--porcelain', '-z'])).split('\0').filter((line) => line === `branch refs/heads/${name}`)
+      if (holders.length > (await this.currentBranch(cwd) === name ? 1 : 0)) throw gitErrors.create('git_branch_in_worktree')
       const run = await this.runGit(cwd, ['branch', '-m', '--', name, newName])
       if (!run.ok) throw failure('git_branch_failed', run)
     })
@@ -2882,9 +2883,8 @@ ${run.output}`))
   }
 
   private async pushNow(cwd: string, options: GitPushOptions & GitPushTarget, live: Live): Promise<void> {
-    await waitForFolderAccess([resolve(cwd)])
-    assertNotCancelled(live)
     const current = await this.currentBranch(cwd)
+    assertNotCancelled(live)
     if (!current) throw gitErrors.create('git_detached_head')
     // The branch the person saw, by name and never HEAD: an agent or a terminal can switch branches before or during the push.
     const branch = options.expectedBranch ?? current

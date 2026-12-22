@@ -1,6 +1,7 @@
 /**
  * Who is in a folder now: the agents that work there, and the changes of its files, index, branches or history that
  * run there. Held in memory by the real checkout, whichever thread or profile named it: one daemon runs every profile.
+ * Not covered: a checkout made or removed inside the agent's folder while it works, which changes what its real checkout is.
  *
  * An agent enters before it works and leaves once its turn or run has settled. A change is refused while an agent is
  * there; an agent that comes during a change is counted at once and waits for the change to end.
@@ -53,14 +54,15 @@ async function occupantsOf(folder: string) {
   return here
 }
 
-const tell = (): void => { for (const listener of listeners) listener() }
+const tell = (): void => { for (const listener of listeners) try { listener() } catch (error) { console.warn('Could not tell that an agent entered or left a folder', error) } }
 
-/** Counts an agent into the folder, then waits for a change running there. Call what it returns once, when the agent leaves. */
+/** Counts an agent into the folder, then waits for a change running there. Call what it returns when the agent leaves. */
 export async function enterFolder(folder: string, signal: AbortSignal): Promise<() => void> {
   const here = await occupantsOf(folder)
-  if (++here.agents === 1) tell()
-  const leave = (): void => { if (--here.agents === 0) tell() }
+  let inside = true
+  const leave = (): void => { if (inside && --here.agents === 0) tell(); inside = false }
   try {
+    if (++here.agents === 1) tell()
     // No other change joins these while the agent is counted.
     await untilAborted(Promise.all(here.changes), signal)
     return leave

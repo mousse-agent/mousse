@@ -77,6 +77,17 @@ describe('Git buttons while an agent works in the folder', () => {
     expect(git.push).toHaveBeenCalledOnce()
   })
 
+  it('closes an open branch menu when an agent starts, and leaves it closed when the agent is gone', async () => {
+    const menu = () => document.querySelector('[role="dialog"][aria-label="Switch branch"]:not([hidden])')
+    await section({ agentWorking: undefined })
+    await act(async () => host.querySelector<HTMLButtonElement>('.side-card-git-branch')!.click())
+    expect(menu()).not.toBeNull()
+    await section({})
+    expect(menu()).toBeNull()
+    await section({ agentWorking: undefined })
+    expect(menu()).toBeNull()
+  })
+
   it('keeps Resolve opening Changes with its Abort off, and Continue off with Changes still in its menu', async () => {
     await section({ inProgress: 'merge', changes: [{ path: 'a.txt', status: 'conflicted', staged: false }] })
     expect(isOff('Resolve 1 conflict')).toBe(false)
@@ -109,12 +120,6 @@ describe('Git buttons while an agent works in the folder', () => {
     expectOff('More ways to commit')
     await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })))
     expect(git.commit).not.toHaveBeenCalled()
-  })
-
-  it('pushes from the Changes tab', async () => {
-    await footer({ kind: 'push', label: 'Push 1', enabled: true })
-    await click('Push 1')
-    expect(git.push).toHaveBeenCalledOnce()
   })
 
   it('opens the Changes tab\'s branch menu on the reason, with Fetch on and Pull and Abort off', async () => {
