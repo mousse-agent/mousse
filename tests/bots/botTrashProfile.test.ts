@@ -59,7 +59,7 @@ async function withBot() {
   const definition: BotDefinition = {
     format: 2, id: 'review-bot', name: 'Review bot', description: 'test', look: { colour: 'coral', accessory: 'none' },
     owner: { kind: 'person', id: 'self' }, placement: { kind: 'this_computer' }, role: 'test',
-    main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto', depth: 'normal' } },
+    main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto' } },
     context: [], triggers: { manual: true },
     permissions: { tools: [], appTools: [], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 60_000 }, audience: 'owner' }
   }

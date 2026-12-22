@@ -23,7 +23,7 @@ import { RunStore } from '../../src/mms/run/RunStore'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import { isBotTurnPayload, type BotTurnPayload, type RunOutcome } from '../../src/mms/run/types'
 import type { BotChip, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
-import type { BotDepth, BotModelPick } from '../../src/shared/bots/personal/definition'
+import type { BotModelPick } from '../../src/shared/bots/personal/definition'
 import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
 import type { ProviderSelection } from '../../src/shared/harness/types'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
@@ -62,8 +62,8 @@ export interface BotFixture {
   limited: Map<string, string>
   /** What the resolver answers instead of a candidate, when set. */
   problem: { problem: BotModelProblem; until?: string; instanceId?: string } | undefined
-  /** What each resolve was asked: the turn's pick (null: Automatic) and depth. */
-  resolved: Array<{ pick: BotModelPick | null; depth: BotDepth }>
+  /** What each resolve was asked: the turn's pick (null: Automatic). */
+  resolved: Array<{ pick: BotModelPick | null }>
   /** A pick that can't run, and why (the resolver then answers `pick_unavailable` with `missed`). */
   pickMiss?: (pick: BotModelPick) => BotPickMiss | undefined
   /** The threads the bot's threads started that still work (`BotEngineHost.launchedThreads`); absent: none. */
@@ -168,7 +168,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     },
     models: {
       resolve: async (input) => {
-        fixture.resolved.push({ pick: input.pick, depth: input.depth })
+        fixture.resolved.push({ pick: input.pick })
         if (fixture.problem) return fixture.problem
         // A pick on its entry runs there or not at all, as `BotModelChooser` does: one that can't run is a problem, and
         // one on a limited entry waits for its reset.
@@ -183,13 +183,11 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
           const until = fixture.limited.get(candidate.instanceId)
           return !until || Date.parse(until) <= clock.now
         })
-        const depth = input.depth
         if (!free.length) {
           const until = [...fixture.limited.values()].sort()[0]
           return { problem: 'all_limited', ...(until ? { until } : {}), instanceId: fixture.candidates[0]?.instanceId }
         }
-        // A bot from before picks: the depth's effort on the first free candidate.
-        return { selection: { ...free[0]!, ...(depth === 'deep' ? { effort: 'high' } : depth === 'quick' ? { effort: 'low' } : {}) } }
+        return { selection: { ...free[0]! } }
       },
       markLimited: (instanceId, until) => { fixture.limited.set(instanceId, until) },
       clearLimited: (instanceId) => { fixture.limited.delete(instanceId) }

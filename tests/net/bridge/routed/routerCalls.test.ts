@@ -742,7 +742,7 @@ describe('a call that takes too long', () => {
     const bots = t.owner.personalBots!
     await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
     const gone = { instanceId: 'gone', model: 'gone' }
-    const params = (clientRequestId: string) => ({ look: { colour: 'teal', accessory: 'cap' }, description: 'Fixture', clientRequestId, slots: { talk: gone, light: gone, medium: gone, hard: gone } })
+    const params = (clientRequestId: string) => ({ look: { colour: 'teal', accessory: 'cap' }, description: 'Fixture', clientRequestId, slots: { talk: gone, work: gone } })
     const session = t.caller.net.session(t.node)
     const refusal = { code: 'conflict', details: { reason: 'model_unavailable' } }
     const made = () => bots.service.list().bots.length

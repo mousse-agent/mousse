@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path'
 import {
   BOT_DEFINITION_FORMAT,
-  BOT_DEPTHS,
   MAX_BOT_CONTEXT_THREADS,
   MAX_BOT_DESCRIPTION_CHARS,
   MAX_BOT_SYSTEM_TEXT_BYTES,
@@ -39,10 +38,12 @@ const HASH = /^[a-f0-9]{64}$/
 export { isBotId }
 
 const isModelChoice = (value: unknown): value is BotModelChoice => {
-  const choice = value as Partial<{ mode: unknown; depth: unknown; model: unknown }> | null
-  if (!choice || typeof choice !== 'object' || !BOT_DEPTHS.includes(choice.depth as never)) return false
-  if (choice.mode === 'auto') return Object.keys(choice).every((key) => key === 'mode' || key === 'depth')
-  return choice.mode === 'named' && typeof choice.model === 'string' && choice.model.length > 0 && choice.model.length <= 200 && Object.keys(choice).every((key) => key === 'mode' || key === 'depth' || key === 'model')
+  const choice = value as Partial<{ mode: unknown; model: unknown }> | null
+  if (!choice || typeof choice !== 'object') return false
+  // `depth`: on definitions saved while a bot's work had levels.
+  const only = (...keys: string[]) => Object.keys(choice).every((key) => key === 'mode' || key === 'depth' || keys.includes(key))
+  if (choice.mode === 'auto') return only()
+  return choice.mode === 'named' && typeof choice.model === 'string' && choice.model.length > 0 && choice.model.length <= 200 && only('model')
 }
 
 /** Why a definition cannot be published, or undefined when it can. */
