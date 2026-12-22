@@ -753,7 +753,7 @@ export class FakeNetwork {
  * A ticket as the helper writes one: base64url of the CBOR map {1: 1, 2: 1, 3: host identity, 4: invitation id,
  * 5: secret, 6: expires_at, 7: [routes]}. An identity that is not hex goes in as its UTF-8 bytes.
  */
-function ticketOf(host: string, invitation: string, routes: readonly string[] = []): string {
+function ticketOf(host: string, invitation: string, routes: readonly string[] = [], lifetimeSecs = 600): string {
   const head = (major: number, value: number): Buffer => {
     if (value < 24) return Buffer.from([(major << 5) | value])
     if (value < 256) return Buffer.from([(major << 5) | 24, value])
@@ -780,7 +780,7 @@ function ticketOf(host: string, invitation: string, routes: readonly string[] = 
     head(0, 5),
     bytes(randomBytes(32)),
     head(0, 6),
-    head(0, Math.floor(Date.now() / 1000) + 600),
+    head(0, Math.floor(Date.now() / 1000) + lifetimeSecs),
     head(0, 7),
     head(4, routes.length),
     ...routes.map(text)
@@ -1945,7 +1945,7 @@ export class FakeHelper {
           }
           const invitation = randomBytes(16).toString('hex')
           const routes = this.network.routes.get(this.identity) ?? []
-          const uri = ticketOf(this.identity, invitation, routes)
+          const uri = ticketOf(this.identity, invitation, routes, this.network.inviteLifetimeSecs)
           this.network.invitations.set(uri, {
             host: this.identity,
             invitation,
@@ -2044,8 +2044,8 @@ export class FakeHelper {
           }
           const open = this.network.invitations.get(String(message.ticket))
           const host = open && this.network.helperOf(open.host)
-          if (!open || !host?.alive)
-            return reply({ error: 'bad_ticket', reason: 'no such invitation' })
+          if (!open) return reply({ error: 'bad_ticket', reason: 'no such invitation' })
+          if (!host?.alive) return reply({ error: 'unreachable', reason: 'no route answered' })
           // As a 1.1 helper: the ticket's private hints, and those in both the ticket and `approved` (§1.3).
           let candidates: string[] | undefined
           if (this.network.minor >= 1) {
@@ -2333,7 +2333,10 @@ export class FakeHelper {
           if (this.network.minor >= 1) {
             // As a 1.1 helper: every owner kind, each an `owner` approval; those no longer listed lose theirs.
             const entries = message.routes as unknown[]
-            const routes = entries.filter((entry): entry is string => typeof entry === 'string')
+            // Kept as the helper writes them: a tunnel's default port written out.
+            const routes = entries
+              .filter((entry): entry is string => typeof entry === 'string')
+              .map((route) => parseRoute(route)?.canonical ?? route)
             const ssh = entries.filter(
               (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object'
             )

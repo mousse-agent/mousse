@@ -1,0 +1,159 @@
+/**
+ * A device paired by hand that the Mousse ID account lists too: the account's grant takes the place of the pairing's
+ * own one in the helper, and the one row goes on. And an account row takes the place of an older pairing with the same
+ * computer once that computer proved itself, never while the older one is connected.
+ */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import type { NodeId } from '../../src/shared/net'
+import type { ComputerId } from '../../src/shared/ref'
+import { NetDatabase } from '../../src/mms/net/store/database'
+import { helloProofPort } from '../../src/mms/netEngine/helloProof'
+import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
+import { eventually as waitFor, type Computer } from './checks/harness'
+import { computer, device, fabricOf, stored } from './linkStateKit'
+
+vi.hoisted(() => {
+  Object.assign(process.env, {
+    MOUSSE_NET_ENGINE_PAIRING_RETRY_MS: '150',
+    MOUSSE_NET_ENGINE_ROW_STUCK_MS: '300'
+  })
+})
+
+const eventually = (check: () => void) => waitFor(check, 10_000)
+const devices = (on: Computer) => on.mms.netEngine.status().devices
+
+describe('a hand-made pairing the account lists too', () => {
+  const fabric = fabricOf()
+  fabric.network.features.push('account-computers')
+  afterAll(() => fabric.close(), 60_000)
+
+  /** The account's list lets `caller` in at `owner`: the helper keeps that grant instead of the pairing's own. */
+  function takeOver(owner: Computer, caller: Computer, grant: number, binding = 'a'): void {
+    fabric.network.accountGrants.add(String(grant))
+    fabric.network.computerBindings.set(String(grant), binding.repeat(64))
+    fabric.network.grant(owner.endpoint, caller.endpoint, grant, 'work')
+    owner.fake!.emit({ ev: 'account' })
+  }
+
+  it('keeps serving the device under the account grant, at the access its owner gave it', async () => {
+    const owner = await computer(fabric, 'keep-owner'),
+      caller = await computer(fabric, 'keep-caller')
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, { back: false })
+    owner.mms.net.runtime().policy.set(callerOnOwner, { terminal: true, bots: 'full' })
+    takeOver(owner, caller, 9401)
+    await eventually(() => expect(stored(owner, callerOnOwner)?.grant).toBe('9401'))
+    expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner])
+    expect(device(owner, callerOnOwner)?.automaticComputer).toBeUndefined()
+    expect(owner.mms.net.runtime().policy.get(callerOnOwner)).toMatchObject({ terminal: true, bots: 'full' })
+    await fabric.restartHelper(caller)
+    await fabric.connect(caller, ownerOnCaller)
+    expect(await caller.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() })).toBeTruthy()
+    await eventually(() => expect(device(owner, callerOnOwner)?.state).toBe('connected'))
+  }, 60_000)
+
+  it('can be removed', async () => {
+    const owner = await computer(fabric, 'remove-owner'),
+      caller = await computer(fabric, 'remove-caller')
+    const { callerOnOwner } = await fabric.pair(owner, caller)
+    takeOver(owner, caller, 9402)
+    await eventually(() => expect(stored(owner, callerOnOwner)?.grant).toBe('9402'))
+    await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+    expect(['removed', undefined]).toContain(stored(owner, callerOnOwner)?.state)
+  }, 60_000)
+
+  it('can be removed even before the account list was read', async () => {
+    const owner = await computer(fabric, 'early-owner'),
+      caller = await computer(fabric, 'early-caller')
+    const { callerOnOwner } = await fabric.pair(owner, caller)
+    fabric.network.accountGrants.add('9403')
+    fabric.network.grant(owner.endpoint, caller.endpoint, 9403, 'work')
+    await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
+    expect(['removed', undefined]).toContain(stored(owner, callerOnOwner)?.state)
+  }, 60_000)
+
+  it('stays out when its owner never let the device in, or stopped it', async () => {
+    const owner = await computer(fabric, 'never-owner'),
+      caller = await computer(fabric, 'never-caller')
+    // `caller` only uses `owner`: nothing on `caller` lets `owner` in.
+    const { ownerOnCaller } = await fabric.pair(owner, caller, { back: false })
+    takeOver(caller, owner, 9404)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(stored(caller, ownerOnCaller)).toMatchObject({ grant: '', ways: 'out' })
+    expect(devices(caller)).toHaveLength(1)
+  }, 60_000)
+
+  it('drops the direction the account gave once automatic computers are turned off, and keeps the other', async () => {
+    const owner = await computer(fabric, 'off-owner'),
+      caller = await computer(fabric, 'off-caller')
+    const { callerOnOwner } = await fabric.pair(owner, caller)
+    takeOver(owner, caller, 9405)
+    await eventually(() => expect(stored(owner, callerOnOwner)?.grant).toBe('9405'))
+    await owner.dispatch('netEngine.account.automaticComputers', { on: false }, true)
+    expect(stored(owner, callerOnOwner)).toMatchObject({ grant: '', ways: 'out', state: 'connected' })
+    expect(stored(owner, callerOnOwner)?.accountGrant).toBeUndefined()
+  }, 60_000)
+})
+
+describe('an account row and an older pairing with the same computer', () => {
+  const cleanup: Array<() => void> = []
+  afterEach(() => {
+    for (const run of cleanup.splice(0).reverse()) run()
+  })
+  const PROVEN = 'cmp_aaaaaaaaaaaaaaaaaaaaaaaaaa' as ComputerId
+
+  function setup(older: Partial<EnginePeerRow> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'link-account-'))
+    const db = new NetDatabase({ profileDir: dir })
+    cleanup.push(
+      () => rmSync(dir, { recursive: true, force: true }),
+      () => db.close()
+    )
+    const peers = new EnginePeerStore(db)
+    const live = new Set<NodeId>()
+    const carried: Array<[NodeId, NodeId]> = []
+    const retired: NodeId[] = []
+    const proof = helloProofPort({
+      identity: {} as never,
+      peers,
+      endpoint: () => undefined,
+      holder: {
+        mayRetire: (node) => !live.has(node),
+        carry: (from, to) => void carried.push([from, to]),
+        retired: (row) => void retired.push(row.localId)
+      }
+    })
+    const old = peers.add({ endpoint: '11'.repeat(32), fingerprint: 'f', grant: '1', name: 'Mac', state: 'connected', pairedAt: 1, ...older })
+    expect(proof.proven(old.localId, PROVEN)).toBeUndefined()
+    const automatic = peers.add({
+      endpoint: '22'.repeat(32),
+      fingerprint: 'f',
+      grant: '2',
+      name: 'Mac',
+      state: 'connected',
+      source: 'account',
+      computerBinding: 'b'.repeat(64),
+      pairedAt: 2
+    })
+    return { peers, proof, live, carried, retired, old: old.localId, automatic: automatic.localId }
+  }
+
+  it('replaces the older one when it is offline, taking its limits first', () => {
+    const s = setup()
+    expect(s.proof.proven(s.automatic, PROVEN)).toBeUndefined()
+    expect(s.carried).toEqual([[s.old, s.automatic]])
+    expect(s.retired).toEqual([s.old])
+    expect(s.peers.get(s.old)?.state).toBe('replaced')
+    expect(s.peers.servingByComputer(PROVEN)).toBe(s.automatic)
+  })
+
+  it('never replaces one that is connected', () => {
+    const s = setup()
+    s.live.add(s.old)
+    expect(s.proof.proven(s.automatic, PROVEN)).toBe('computer_taken')
+    expect(s.peers.get(s.old)?.state).toBe('connected')
+    expect(s.carried).toEqual([])
+  })
+})

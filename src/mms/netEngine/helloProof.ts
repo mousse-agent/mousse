@@ -17,9 +17,14 @@ export function helloProofPort(options: {
   /**
    * An older pairing holds the computer this hello proved: it is retired (`replace`), unless it is connected right now
    * (`mayRetire` false), when both are live claims and the newer one is refused (`computer_taken`). The holder is
-   * fenced in the same write as the new pin; `retired` then ends its work and takes its grant.
+   * fenced in the same write as the new pin; `retired` then ends its work and takes its grant. A row the account made
+   * by itself, which nobody here chose access for, takes the older one's limits in that write too (`carry`).
    */
-  holder?: { mayRetire(holder: NodeId): boolean; retired(holder: EnginePeerRow): void }
+  holder?: {
+    mayRetire(holder: NodeId): boolean
+    carry?(holder: NodeId, to: NodeId): void
+    retired(holder: EnginePeerRow): void
+  }
   /** Called when a proven hello updates a peer row's displayed name. */
   changed?(): void
   now?(): number
@@ -58,12 +63,17 @@ export function helloProofPort(options: {
         !candidate.deviceKind && !pinned.deviceKind &&
         !!candidate.computerBinding !== !!pinned.computerBinding &&
         candidate.endpoint === pinned.endpoint && /^[a-f0-9]{64}$/.test(candidate.endpoint)
-      const holder = candidate?.computerBinding || alternate ? undefined : options.holder
+      const holder = alternate ? undefined : options.holder
+      const mayRetire = (node: NodeId): boolean => {
+        if (!holder?.mayRetire(node)) return false
+        if (candidate?.computerBinding) holder.carry?.(node, pairing)
+        return true
+      }
       const outcome = computers.pin(
         pairing,
         computer,
         seen,
-        holder ? { may: (node) => holder.mayRetire(node), done: (row) => holder.retired(row) } : undefined
+        holder ? { may: mayRetire, done: (row) => holder.retired(row) } : undefined
       )
       if (outcome === 'taken') {
         if (!alternate || pinned.proofRefused) return 'computer_taken'

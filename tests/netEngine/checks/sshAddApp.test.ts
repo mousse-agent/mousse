@@ -235,7 +235,7 @@ describe('phase1b.ssh-add-app', () => {
     await b.dispatch('netEngine.remove', { node: rowFor(b, a)!.localId }, true)
     await step('removal_undone', async () => {
       await expect(repeat(a)).rejects.toMatchObject({ details: { reason: 'removed' } })
-      expect(sshRow(a)!.ssh?.removed).toBe(true)
+      expect(sshRow(a)).toBeUndefined()
       expect(rowFor(b, a)).toBeUndefined()
       expect(await grantsAt(b.endpoint, a.endpoint)).toEqual([])
     })
@@ -306,7 +306,9 @@ describe('phase1b.ssh-add-app', () => {
     expect(await connect(a, resolved.routeId, { selector: bSelector() })).toBe(false)
     expect(lastError).toContain('removed')
     await removal
-    const id = sshRow(a)!.ssh!.requestId!
+    // Nothing is left of the add at A.
+    expect(sshRow(a)).toBeUndefined()
+    const id = String(served.filter((request) => request.op === 'prepare').at(-1)!.request_id)
     await step('grant_survived_removal', async () => {
       expect(await grantsAt(b.endpoint, a.endpoint)).toEqual([])
       expect(rowFor(b, a)).toBeUndefined()

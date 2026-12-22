@@ -14,7 +14,7 @@ describe('bot access with duplicate pairings for one computer', () => {
     return devices.computer(name)
   }
 
-  it('keeps bot access when a stale duplicate pairing is blocked or removed, and forgets it only on the last one', async ({ onTestFinished }) => {
+  it('keeps bot access when a stale duplicate pairing is blocked, and forgets it with the last one or with the device', async ({ onTestFinished }) => {
     const fabric = new Fabric()
     onTestFinished(() => fabric.close())
     const endpoint = '1'.repeat(64)
@@ -51,15 +51,18 @@ describe('bot access with duplicate pairings for one computer', () => {
     expect(owner.mms.botReach!.canReach(botId, working.localId)).toBe(true)
     expect(owner.mms.botReach!.canReach(botId, stale.localId)).toBe(false)
 
-    // Removing the stale duplicate while the working pairing remains unblocked must also keep bot access.
-    await owner.dispatch('netEngine.remove', { node: stale.localId }, true)
-    expect(owner.mms.botDeviceAccess.get(botId).access).toEqual({ mode: 'chosen', nodes: [working.localId] })
-    expect(owner.mms.botReach!.canReach(botId, working.localId)).toBe(true)
-
     // Blocking the last remaining unblocked pairing still forgets the device's bot access.
     await owner.mms.netEngine.setPolicy(working.localId, { blocked: true })
     expect(owner.mms.botDeviceAccess.get(botId).access).toEqual({ mode: 'chosen', nodes: [] })
     expect(owner.mms.botReach!.canReach(botId, working.localId)).toBe(false)
+
+    // Removing the device takes both pairings, and its bot access with them.
+    await owner.mms.netEngine.setPolicy(working.localId, { blocked: false })
+    owner.mms.net.runtime().policy.set(working.localId, { bots: 'full' })
+    owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [working.localId] })
+    await owner.dispatch('netEngine.remove', { node: stale.localId }, true)
+    expect(owner.mms.netEngine.status().devices).toEqual([])
+    expect(owner.mms.botDeviceAccess.get(botId).access).toEqual({ mode: 'chosen', nodes: [] })
   }, 120_000)
 
   it('a pairing with bots on reaches the bot while another with the same device has bots off', async ({ onTestFinished }) => {
