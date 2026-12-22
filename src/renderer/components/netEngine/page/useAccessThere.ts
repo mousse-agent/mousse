@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { BridgeAccessThere } from '../../../../shared/net/local'
 
-/** The other computer may change what it allows at any time, and tells nobody. */
+/** The other computer may change what it allows at any time, and tells nobody; what this computer noticed (`noticed`) asks at once. */
 const REFRESH_MS = 30_000
 
 /** What this computer may do on `node`, as that computer says it now; undefined until it answered. */
-export function useAccessThere(node: string | undefined, online: boolean): BridgeAccessThere | undefined {
+export function useAccessThere(node: string | undefined, online: boolean, noticed?: string): BridgeAccessThere | undefined {
   const [answer, setAnswer] = useState<{ node: string; there: BridgeAccessThere }>()
   useEffect(() => {
     if (!node) return
@@ -21,6 +21,6 @@ export function useAccessThere(node: string | undefined, online: boolean): Bridg
       live = false
       clearInterval(timer)
     }
-  }, [node, online])
+  }, [node, online, noticed])
   return answer && answer.node === node ? answer.there : undefined
 }

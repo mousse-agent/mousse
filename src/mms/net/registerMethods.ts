@@ -14,6 +14,7 @@ import { isId, NODE_CAPABILITIES, NET_ERRORS, NetError, type NodeId } from '../.
 import type { NodePolicyChange } from './store/nodePolicy'
 import type { DeviceNicknames } from '../bridge/deviceNicknames'
 import { isJoinVia } from '../../shared/net/via'
+import type { BridgeAccessThere } from '../../shared/net/local'
 import { validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
 import { AppError } from '../../shared/errors'
 import { isPermissionMode } from '../../shared/permissionMode'
@@ -37,6 +38,7 @@ export interface NetBridgeRoutes {
     isEngine(node: NodeId): boolean
     setPolicy(node: NodeId, change: NodePolicyChange): unknown
     updateThere(params: UpdateThereParams): Promise<unknown>
+    accessThere(node: NodeId): Promise<BridgeAccessThere>
   }
 }
 const keys: Record<NetLocalMethod, readonly string[]> = {
@@ -484,6 +486,11 @@ export function registerNetMethods(
             const { engine } = await routes(binding!.profileId)
             const p = validateUpdateThere(params as Record<string, unknown>)
             if (engine.isEngine(p.node as NodeId)) return await engine.updateThere(p)
+          }
+          if (routes && method === 'bridge.access.there') {
+            const { engine } = await routes(binding!.profileId)
+            const { node } = params as { node: NodeId }
+            if (engine.isEngine(node)) return await engine.accessThere(node)
           }
           if (routes && method === 'bridge.policy') {
             const { engine } = await routes(binding!.profileId)

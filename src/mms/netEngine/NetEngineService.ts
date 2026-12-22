@@ -16,7 +16,7 @@ import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { NetError } from '../../shared/net/errors'
 import { newId, type BlobId, type NodeCapability, type NodeId, type StoredRecord, type StreamId } from '../../shared/net'
-import type { BridgeNodePolicy } from '../../shared/net/local'
+import type { BridgeAccessThere, BridgeNodePolicy } from '../../shared/net/local'
 import { methodAccess } from '../../shared/net/accessClasses'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
 import { isBotStreamKind, THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
@@ -49,6 +49,7 @@ import {
 } from '../../shared/netEngine/routes'
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
+import { askAccessThere } from '../net/askAccessThere'
 import { checkNodePolicy } from '../net/checkNodePolicy'
 import type { EngineCaller, RpcMethod } from '../net/contracts'
 import type { NetRuntime, NetService } from '../net/NetService'
@@ -3858,6 +3859,14 @@ export class NetEngineService implements EngineDirectoryPort {
    */
   async updateThere(params: UpdateThereParams): Promise<unknown> {
     return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node))
+  }
+  /** `bridge.access.there` for a pairing: what that computer lets this one do there now, over the connection that is up. */
+  async accessThere(node: NodeId): Promise<BridgeAccessThere> {
+    const sessions = this.started?.sessions
+    return askAccessThere(async (method, params, options) => {
+      if (!sessions) throw new NetError('peer_offline')
+      return sessions.client(node).rpc(method, params, options)
+    })
   }
   /**
    * The one status gate of a call to a pairing (`RoutedClient.reach`/`explain`), for what this service sends itself.

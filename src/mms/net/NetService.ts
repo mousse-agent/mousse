@@ -42,7 +42,6 @@ import {
   DIAL_TLS_DEADLINE_MS,
   COMPUTER_NODE_CAPABILITIES,
   NODE_CAPABILITIES,
-  forbiddenReason,
   newId,
   isId
 } from '../../shared/net'
@@ -70,7 +69,6 @@ import type {
   NetStatus,
   SshUpdateResult
 } from '../../shared/net/local'
-import { isBotLevel } from '../../shared/net/local'
 import type { PermissionMode } from '../../shared/permissionMode'
 import { BOT_FILE_BLOB_VERSION } from '../../shared/bots/personal/remoteFiles'
 import { ROUTED_REPLY_BLOB_VERSION, isBotStreamKind, routedVersions, type PrivateStreamKind } from '../../shared/bridge/routed'
@@ -160,6 +158,7 @@ import { ensurePresenceTable, PeerPresence, parsePeerInfo, versionStanding, type
 import { AuthorityNodeKinds, NODE_KINDS_MAX, NODE_KINDS_METHOD, parseNodeKinds, type NodeKindsAnswer } from './nodeKinds'
 import { isReleaseVersion, UPDATE_NET_METHODS, type UpdateNetMethod } from '../../shared/remoteUpdates'
 import type { RemoteUpdates } from '../updates/remoteUpdates'
+import { askAccessThere } from './askAccessThere'
 import { askUpdate, validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
 import type { TransportConfiguration } from './transports/registry'
 import type { RelayIdentity } from './relay/protocol'
@@ -2687,32 +2686,7 @@ export class NetService {
     } catch {
       return { state: 'unknown', reason: 'offline' }
     }
-    try {
-      const answer = (await session.rpc('bridge.access.mine', {}, { id: newId('rpc'), deadlineMs: 10_000 })) as BridgeAccessMine
-      if (answer?.v !== 1) return { state: 'unknown', reason: 'older' }
-      // An answer without a bot level gives no bot access.
-      const bots: BotLevel = isBotLevel(answer.bots) ? answer.bots : 'off'
-      return { state: 'known', access: { ...answer, bots } }
-    } catch (error) {
-      if (error instanceof NetError && error.code === 'forbidden') {
-        const reason = forbiddenReason(error.details)
-        if (reason === 'not_connected') return { state: 'not_connected' }
-        // A method it does not have is refused with no reason, as is a call this computer's grant does not cover there:
-        // `net.info` tells the two apart. Any other refusal is one.
-        if (reason !== undefined || (await this.knowsAccessMine(session))) return { state: 'refused' }
-        return { state: 'unknown', reason: 'older' }
-      }
-      return { state: 'unknown', reason: 'offline' }
-    }
-  }
-  /** Whether the device on `session` has `bridge.access.mine` (its `net.info` says so); false when it can't be asked. */
-  private async knowsAccessMine(session: SyncSession): Promise<boolean> {
-    try {
-      const info = await session.rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 10_000 })
-      return (info as { access?: unknown } | undefined)?.access === 1
-    } catch {
-      return false
-    }
+    return askAccessThere((method, params, options) => session.rpc(method, params, options))
   }
   /** The first editor tunnel a device ever opens on this computer (a desktop notification for the owner). */
   onEditorFirstOpen(listener: (node: NodeId) => void): () => void {

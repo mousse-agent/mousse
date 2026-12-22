@@ -214,6 +214,21 @@ describe('pairing one way', () => {
     expect(await accessThere(caller, ownerOnCaller)).toMatchObject({ work: false })
   }, 60_000)
 
+  it('says what this computer may do on the other one, and that it may do nothing once the other turned it off', async () => {
+    const owner = await computer(fabric, 'there-owner'),
+      caller = await computer(fabric, 'there-caller')
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
+    // As the Devices page of the caller asks it: a computer that never used the old networking gets an answer too.
+    const there = () => caller.dispatch('bridge.access.there', { node: ownerOnCaller }, true)
+    await eventually(async () => expect(await there()).toMatchObject({ state: 'known', access: { blocked: false, threads: true } }))
+    await owner.dispatch('bridge.policy', { node: callerOnOwner, blocked: true }, true)
+    await fabric.connect(caller, ownerOnCaller)
+    expect(await there()).toMatchObject({ state: 'known', access: { blocked: true, threads: false, work: false, bots: 'off' } })
+    await owner.dispatch('bridge.policy', { node: callerOnOwner, blocked: false }, true)
+    await fabric.connect(caller, ownerOnCaller)
+    await eventually(async () => expect(await there()).toMatchObject({ state: 'known', access: { blocked: false } }))
+  }, 60_000)
+
   it('removes one direction of a two-way pairing and keeps the other', async () => {
     const owner = await computer(fabric, 'split-owner'),
       caller = await computer(fabric, 'split-caller')

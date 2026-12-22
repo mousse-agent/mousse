@@ -16,10 +16,14 @@ import { useAccessThere } from './useAccessThere'
 export function accessThereWords(there: BridgeAccessThere | undefined): string | undefined {
   if (there?.state !== 'known') return undefined
   const { access } = there
-  if (access.blocked || !access.threads) return 'Nothing'
+  if (!access.threads) return 'Nothing'
   const choice: AccessChoice = !access.work ? 'view' : access.terminal && access.editor ? 'full' : access.terminal || access.editor ? 'custom' : 'work'
   return accessName(choice)
 }
+
+/** Whether the device's owner switched this computer off there: the pairing stays, and nothing works until it is on again. */
+export const offThere = (there: BridgeAccessThere | undefined): boolean =>
+  there?.state === 'refused' || there?.state === 'not_connected' || (there?.state === 'known' && there.access.blocked)
 
 /** The right card: the device, and what this computer can do on it. The device decides that, so nothing here edits it. */
 export function ThereCard({
@@ -36,8 +40,9 @@ export function ThereCard({
 }) {
   const page = usePage()
   const { name, phone, node, outside } = view
-  const there = useAccessThere(!phone && outside === 'on' && view.online ? node : undefined, view.online)
+  const there = useAccessThere(!phone && outside === 'on' && view.online ? node : undefined, view.online, view.engine?.listsError)
   const words = accessThereWords(there)
+  const off = offThere(there)
   const bots = useBotsStore((state) => state.bots.filter((bot) => bot.lives?.node === node).length)
   const flip = (next: boolean) => {
     if (next) return void page.act('netEngine.access.ask', { node })
@@ -94,7 +99,7 @@ export function ThereCard({
                 <ArrowRight size={15} aria-hidden="true" /> You can use it
               </>
             }
-            title={outside !== 'on' && other?.blocked ? other.blocked : undefined}
+            title={off ? `Turned off on ${name}` : outside !== 'on' && other?.blocked ? other.blocked : undefined}
           >
             {outside === 'asking' ? (
               <span className="dp-value">
@@ -105,14 +110,16 @@ export function ThereCard({
               </span>
             ) : (
               <Switch
-                checked={outside === 'on'}
+                checked={outside === 'on' && !off}
                 label={`You can use ${name}`}
-                disabled={page.busy || !!view.legacy || (outside !== 'on' && (other?.offer !== 'ask' || !!other.blocked))}
+                disabled={page.busy || off || !!view.legacy || (outside !== 'on' && (other?.offer !== 'ask' || !!other.blocked))}
                 onChange={flip}
               />
             )}
           </Line>
-          {outside === 'on' ? (
+          {off ? (
+            <p className="dp-muted">{name} turned this off. It can be turned on there.</p>
+          ) : outside === 'on' ? (
             words && (
               <>
                 <Line label="Access" title={`${name} decides this`}>
