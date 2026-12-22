@@ -101,3 +101,14 @@ it('answers with nothing of it readable in any file, also after a restart, while
   expect(kept.some((path) => path.endsWith('thread.db') || path.endsWith('thread.db-wal'))).toBe(true)
   expect(kept.some((path) => path.includes('bots.db'))).toBe(true)
 }, 60_000)
+
+it('has the Group bridge forget with the bot: a post that waits is not kept with what was forgotten', () => {
+  const kept = (main as any).groupBotReplies
+  const binding = { groupId: hex('a'), botId: hex('b'), mousseBotId: 'inv', allowed: [] }
+  const waits = (opId: string, text: string, mousseBotId = 'inv') => ({ opId, channelId: hex('c'), memberId: hex('e'), mousseBotId, text, dispatched: false })
+  kept.save(binding, { handled: [], pending: [waits('one', 'The code is canary-code.'), waits('two', 'Hello.'), waits('three', 'canary-code of another bot', 'other')] })
+  store.cutGroupWords('inv', (text: string) => text.replaceAll('canary-code', '[removed]'))
+  const { pending } = kept.load(binding)
+  expect(pending).toMatchObject([{ opId: 'one', cut: true }, { opId: 'two', text: 'Hello.' }, { opId: 'three', text: 'canary-code of another bot' }])
+  expect(pending[0].text ?? pending[0].sealed).toBeUndefined()
+})

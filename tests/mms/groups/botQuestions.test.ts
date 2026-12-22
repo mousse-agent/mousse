@@ -688,6 +688,312 @@ describe('a question in a Group', () => {
     expect(readGroupQuestion(byBot()[0]!.text)).toMatchObject({ lead: has ? 'Use the April budget.' : '', question: { question: 'Which colour?' } })
   })
 
+  /** The owner has the bot forget the code: in its own record, and in what the bridge keeps. */
+  const cut = (text: string) => text.replaceAll('hunter2', '[removed]')
+  function forgetCode() {
+    const { turnReplies, groupQuestion } = f.store
+    const asks = (q: NonNullable<ReturnType<typeof groupQuestion>>) => ({ ...q, question: cut(q.question) })
+    f.store.turnReplies = (id) => turnReplies.call(f.store, id).map(cut)
+    f.store.groupQuestion = (id) => { const q = groupQuestion.call(f.store, id); return q && asks(q) }
+    bridge.forget(binding.mousseBotId, cut)
+  }
+  const said = () => byBot().map((m) => m.text).join('\n')
+  const busy = () => { during = (method) => { if (method === 'groups.bots.reply') throw Object.assign(new Error('busy'), { code: 'busy' }) } }
+
+  it.each([['its own copy', true, false], ['the bot’s record', false, false], ['its own copy, locked while that was forgotten', true, true]] as const)('posts what waited without what the owner had the bot forget, from %s', async (_name, own, locked) => {
+    vault.answers = own
+    busy()
+    mention(ana, 'what is the code?')
+    const poll = bridge.poll(binding)
+    await (await turn()).end('The code is hunter2.')
+    await poll
+    if (locked) vault.answers = false
+    bridge = restart()
+    forgetCode()
+    vault.answers = true
+    during = undefined
+    bridge = restart()
+    for (let i = 0; i < 2; i++) await bridge.poll(binding)
+    expect(byBot().map((m) => m.text)).toEqual(['The code is [removed].'])
+    expect(stands()).toMatchObject({ pending: [], asking: [] })
+    expect(turns()).toHaveLength(1)
+  })
+
+  it.each([['a reply', false], ['a question', true]] as const)('stops %s on its way when what it says is forgotten right before the write', async (_name, asks) => {
+    let forget = true
+    const guarded = new GroupBotBridge(
+      {
+        call: (async (method: string, input: Record<string, string>, _signal?: undefined, _chat?: false, guard?: GroupSendGuard) => {
+          if (method === 'groups.bots.reply' && forget) {
+            forget = false
+            forgetCode()
+          }
+          if (guard && !guard.still()) throw Object.assign(new Error('withdrawn'), { code: 'withdrawn', unsent: true })
+          guard?.written?.(true)
+          return callAs(method, input)
+        }) as never,
+        capabilities: async () => [...GROUP_BOT_METHODS, 'groups.channels.info']
+      },
+      engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }), kept(), () => binding
+    )
+    bridge = guarded
+    mention(ana, 'what is the code?')
+    const poll = bridge.poll(binding)
+    const first = await turn()
+    if (asks) first.ask({ question: 'Is hunter2 right?', choices: ['Yes', 'No'] })
+    await first.end('The code is hunter2.')
+    await poll
+    await bridge.poll(binding)
+    expect(byBot()).toHaveLength(1)
+    expect(said()).not.toContain('hunter2')
+    expect(said()).toContain('The code is [removed].')
+    if (asks) {
+      expect(asked().question).toBe('Is [removed] right?')
+      answer(ben, 'Yes')
+      await carryOn()
+      expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Yes'])
+    }
+    expect(onDisk()).not.toContain('hunter2')
+  })
+
+  it.each([['waits to be told', true], ['is still open', false]] as const)('never quotes a question again that holds what was forgotten, when its result %s', async (_name, answered) => {
+    mention(ana, 'help')
+    const poll = bridge.poll(binding)
+    const first = await turn()
+    first.ask({ question: 'Is hunter2 right?', choices: ['Yes', 'No'] })
+    await first.end('One thing.')
+    await poll
+    if (answered) {
+      stuckResults()
+      answer(ben, 'Yes')
+      await carryOn('Good.')
+      expect(settled()).toEqual([])
+      during = undefined
+    }
+    log = log.filter((m) => !m.botId || !m.text.includes('Good.'))
+    const before = byBot().length
+    forgetCode()
+    if (!answered) {
+      answer(ben, 'Yes')
+      // Carried on with, without what was forgotten.
+      expect(await carryOn('Good.')).toContain('[removed]')
+    }
+    bridge = restart()
+    await bridge.poll(binding)
+    for (const m of byBot().slice(before)) expect(m.text).not.toContain('hunter2')
+    expect(stands()).toMatchObject({ pending: [], questions: [], answered: [] })
+  })
+  const stuckResults = () => { during = (method, input) => { if (method === 'groups.bots.reply' && input.opId!.startsWith('group-settled-')) throw Object.assign(new Error('busy'), { code: 'busy' }) } }
+
+  it('does not give the bot back in a carry-on what it was to forget of the first request', async () => {
+    const request = mention(ana, 'use hunter2 for the poster')
+    const poll = bridge.poll(binding)
+    const first = await turn()
+    first.ask(COLOUR)
+    await first.end('Sure.')
+    await poll
+    forgetCode()
+    log = log.filter((m) => m !== request)
+    answer(ben, 'Blue')
+    const prompt = await carryOn()
+    expect(prompt).toContain('use [removed] for the poster')
+    expect(prompt).not.toContain('hunter2')
+  })
+
+  it('forgets right as a poll begins, and undoes all of it when that cannot be saved', async () => {
+    await askColour()
+    let full = false
+    const store = fileBridgeStore(dir, { rename: (from, to) => { if (full) throw new Error('disk full'); renameSync(from, to) } }, () => codec)
+    store.save({ ...binding, botId: id('f') }, { handled: [], pending: [], questions: stands().questions })
+    let ready = () => {}
+    let first = true
+    const waiting = new Promise<void>((go) => { ready = go })
+    bridge = new GroupBotBridge({ call: ((method: string, input: Record<string, string>) => callAs(method, input)) as never, capabilities: async () => { if (first) { first = false; await waiting } return [...GROUP_BOT_METHODS, 'groups.channels.info'] } },
+      engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 40 }), store, () => binding)
+    const colour = (text: string) => text.replaceAll('Which colour', '[removed]')
+    const poll = bridge.poll(binding)
+    await new Promise((next) => setTimeout(next, 5))
+    full = true
+    expect(() => bridge.forget(binding.mousseBotId, colour)).toThrow('disk full')
+    full = false
+    ready()
+    await poll
+    // As if it was never tried: its result is still told.
+    answer(ben, 'Blue')
+    await carryOn()
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+    await askColour(general, { ...COLOUR, question: 'Which size?' })
+    first = true
+    const again = bridge.poll(binding)
+    bridge.forget(binding.mousseBotId, (text) => text.replaceAll('Which size', '[removed]'))
+    await again
+    expect(stands().questions).toMatchObject([{ quiet: true, text: { question: '[removed]?' } }])
+  })
+
+  /** One exchange with the code in every part of it; the owner has it forgotten at the `step`th save or call of the bridge. */
+  it.each([['as it is', false], ['with a restart without a vault at each poll, and results that wait', true]] as const)('says nothing of what is forgotten once it is, at whichever step of an exchange that happens (%s)', async (_name, lost) => {
+    let step = 1
+    for (; step < 200; step++) {
+      log = []
+      start0 = step * 1000
+      const old = opened(18).map((q, i) => (i < 2 ? { ...q, mousseBotId: binding.mousseBotId } : q))
+      // The two that go first hold it too.
+      for (const q of old.slice(0, 2)) {
+        const question = `Old hunter2 ${q.text.question}`
+        const m = log.find((row) => row.sequence === q.at)!
+        m.text = groupQuestionText({ ...q.text, question })
+        q.text = { ...q.text, question, asked: 'about hunter2' }
+        q.key = createHash('sha256').update(`${general}\n${question}`).digest('hex').slice(0, 32)
+      }
+      vault.answers = true
+      seed(old)
+      if (lost) vault.answers = false
+      const waited = new Set<string>()
+      const { turnReplies, groupQuestion } = f.store
+      let n = 0
+      let from: number | undefined
+      /** The request was not in the channel any more by then. */
+      let gone = false
+      const at = () => {
+        if (++n !== step) return
+        from = log.length
+        gone = !log.some((m) => m.text === 'help with hunter2')
+        forgetCode()
+      }
+      let store = kept()
+      let nested = false
+      const boot = () => new GroupBotBridge(
+        {
+          call: (async (method: string, input: Record<string, string>, _signal?: undefined, _chat?: false, guard?: GroupSendGuard) => {
+            at()
+            if (guard && !guard.still()) throw Object.assign(new Error('withdrawn'), { code: 'withdrawn', unsent: true })
+            // From that check to the write nothing else runs, so nothing is forgotten in this save.
+            nested = true
+            try { guard?.written?.(true) } finally { nested = false }
+            if (lost && method === 'groups.bots.reply' && input.opId!.startsWith('group-settled-') && !waited.has(input.text!)) {
+              waited.add(input.text!)
+              throw Object.assign(new Error('busy'), { code: 'busy' })
+            }
+            return callAs(method, input)
+          }) as never,
+          capabilities: async () => { at(); return [...GROUP_BOT_METHODS, 'groups.channels.info'] }
+        },
+        engineGroupTurns({ engine: f.bots, store: f.store, replyWaitMs: 5 }),
+        { load: (b) => store.load(b), kept: () => store.kept(), save: (b, state) => { store.save(b, state); if (!nested) { nested = true; try { at() } finally { nested = false } } } },
+        () => binding
+      )
+      bridge = boot()
+      const prompts: string[] = []
+      const read = async () => {
+        for (let i = 0; i < (lost ? 5 : 3); i++) {
+          if (lost) {
+            store = kept()
+            bridge = boot()
+          }
+          let over = false
+          const poll = bridge.poll(binding).catch(() => undefined).then(() => { over = true })
+          while (!over) {
+            if (f.store.laneActivations(binding.mousseBotId, 'chat', ['running']).length) {
+              const forgotten = from !== undefined
+              const now = await turn()
+              const carriesOn = now.prepared.prompt.includes('The answer that counts')
+              if (forgotten) prompts.push(now.prepared.prompt)
+              // Once it is forgotten the bot does not say it any more.
+              const code = forgotten ? 'it' : 'hunter2'
+              if (!carriesOn) now.ask({ question: `Is ${code} right?`, choices: ['Yes', 'No'] })
+              await now.end(carriesOn ? `Done with ${code}.` : `About ${code}.`)
+            }
+            await new Promise((next) => setTimeout(next, 1))
+          }
+          await poll
+        }
+      }
+      const request = mention(ana, 'help with hunter2')
+      await read()
+      const open = byBot().flatMap((m) => readGroupQuestion(m.text)?.question ?? []).at(-1)
+      if (open?.question.startsWith('Is ')) mention(ben, groupAnswerText({ question: open.question, answer: 'Yes' }))
+      log = log.filter((m) => m !== request)
+      await read()
+      Object.assign(f.store, { turnReplies, groupQuestion })
+      const name = `step ${step}`
+      if (from === undefined) break
+      for (const m of log.slice(from).filter((row) => row.botId)) expect(m.text, name).not.toContain('hunter2')
+      // What the bridge kept is cut. It may only read again what the channel still shows.
+      for (const prompt of prompts.filter((words) => words.includes('Earlier in this channel'))) {
+        const told = prompt.slice(prompt.indexOf('Earlier in this channel'))
+        if (gone) expect(told, name).not.toContain('help with hunter2')
+        if (!lost) expect(told, name).not.toContain('Is hunter2')
+      }
+      const left = JSON.stringify(kept().load(binding))
+      expect(left, name).not.toContain('hunter2')
+      expect(kept().load(binding), name).toMatchObject({ pending: [], asking: [], answered: [] })
+    }
+    expect(step).toBeGreaterThan(20)
+    expect(step).toBeLessThan(200)
+  }, 240_000)
+
+  it.each([['a quote and a backslash', 'pa"ss\\word'], ['a line break', 'two\nlines'], ['a name of its own fields', 'question']])('forgets a word with %s, and nothing else', async (_name, word) => {
+    vault.answers = false
+    const question = { questionId: id('6'), key: 'k', mousseBotId: binding.mousseBotId, channelId: general, since: '1', asker: ana, text: { question: 'Which colour?', choices: [{ label: 'Blue' }], other: true, asked: `with ${word}` } }
+    const waits = (opId: string, text: string) => ({ opId, channelId: general, memberId: ana, mousseBotId: binding.mousseBotId, text, dispatched: false })
+    const store = kept()
+    store.save(binding, { handled: [], pending: [waits('one', `It is ${word}.`), waits('two', 'Hello.')], questions: [question] })
+    const forgetful = new GroupBotBridge({ call: async () => ({}) as never, capabilities: async () => [] }, { mention: async () => ({}) }, store)
+    forgetful.forget(binding.mousseBotId, (text) => text.replaceAll(word, '[removed]'))
+    const { pending, questions } = store.load(binding)
+    expect(pending).toMatchObject([{ opId: 'one', cut: true }, { opId: 'two', text: 'Hello.' }])
+    expect(pending[0]!.text).toBeUndefined()
+    expect(pending[1]!.cut).toBeUndefined()
+    expect(questions).toMatchObject([{ text: { question: 'Which colour?', asked: 'with [removed]' } }])
+    expect(questions![0]!.quiet).toBeUndefined()
+  })
+
+  it('leaves all else as it is when something is forgotten', async () => {
+    await askColour()
+    busy()
+    mention(ana, 'and the size?')
+    const poll = bridge.poll(binding)
+    await (await turn()).end('A3 is fine.')
+    await poll
+    const before = stands()
+    forgetCode()
+    bridge.forget('another-bot', () => '')
+    expect(stands()).toEqual(before)
+    during = undefined
+    await bridge.poll(binding)
+    expect(byBot().at(-1)!.text).toBe('A3 is fine.')
+    answer(ben, 'Blue', { question: 'Which colour?' })
+    await carryOn()
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
+  })
+
+  it.each([['there', true], ['away', false]] as const)('never posts a password its owner had the bot forget while the vault was %s, by the real store', async (_name, open) => {
+    busy()
+    mention(ana, 'what is the code?')
+    const poll = bridge.poll(binding)
+    await (await turn()).end('The code is hunter2.')
+    await poll
+    vault.answers = botVault.answers = open
+    await f.restart()
+    bridge = restart()
+    f.store.onGroupWordsCut = (bot, words) => bridge.forget(bot, words)
+    f.store.cutGroupWords(binding.mousseBotId, cut)
+    vault.answers = botVault.answers = true
+    during = undefined
+    bridge = restart()
+    let over = false
+    const again = bridge.poll(binding).then(() => { over = true })
+    while (!over) {
+      if (f.store.laneActivations(binding.mousseBotId, 'chat', ['running']).length) await (await turn()).end('Ask the owner for the code.')
+      await new Promise((next) => setTimeout(next, 1))
+    }
+    await again
+    await bridge.poll(binding)
+    // With the vault there the bot's record still has the rest; without it that was given up, and the bot says it anew.
+    expect(byBot().map((m) => m.text)).toEqual([open ? 'The code is [removed].' : 'Ask the owner for the code.'])
+    expect(stands()).toMatchObject({ pending: [], asking: [] })
+  })
+
   it('gives up a mention the bot refuses, and reads on', async () => {
     const { receiveBotMessage } = f.bots
     f.bots.receiveBotMessage = async () => { throw new Error('paused') }
