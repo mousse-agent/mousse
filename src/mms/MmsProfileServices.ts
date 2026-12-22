@@ -2303,11 +2303,11 @@ export class MmsProfileServices {
         const run = this.runEngine.store.getRun(runId)
         return run && run.threadId === id ? { status: run.status, endedAt: run.completedAt, ended: TERMINAL_RUN_STATUSES.has(run.status) } : undefined
       },
-      // The rule a subagent's result waits on, and the thread's own wake-ups still to come. One that can't be read keeps
-      // the wake waiting: the next look reads it again.
+      // The rule a subagent's result waits on, the thread's own wake-ups still to come, and the pull request its agent
+      // watches. One that can't be read keeps the wake waiting: the next look reads it again.
       busy: (id, from) => {
         try {
-          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id, from) === true
+          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id, from) === true || Boolean(this.pullRequestWatch?.activeAgentWatch(id))
         } catch {
           return true
         }
