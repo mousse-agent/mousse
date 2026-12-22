@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import {
   buildChecksums,
@@ -7,6 +8,9 @@ import {
   findChecksumProblems,
   isReleaseNotFound,
   missingAssets,
+  NIGHTLY_CALLS,
+  NIGHTLY_PLATFORMS,
+  nightlyOutcomes,
   parseAssetDigest,
   parseChecksums,
   reconcileChecksums,
@@ -150,7 +154,7 @@ describe('uploadWithFeedOrdering', () => {
       () =>
         uploadWithFeedOrdering({
           fileNames: ['nightly-mac.yml'],
-          mode: 'feeds-only',
+          onlyFeeds: true,
           requireAssets: ['Mousse-arm64-mac.zip', 'Mousse-arm64.dmg'],
           hashFile: async () => hexA,
           listAssets: async () => [asset('Mousse-arm64-mac.zip', hexA)],
@@ -162,22 +166,11 @@ describe('uploadWithFeedOrdering', () => {
     assert.deepEqual(events, [])
   })
 
-  it('supports payload-only and feeds-only modes separately', async () => {
-    const payloadEvents = []
-    await uploadWithFeedOrdering({
-      fileNames: ['nightly-linux.yml', 'Mousse-0.3.2.AppImage'],
-      mode: 'payload-only',
-      hashFile: async () => hexA,
-      listAssets: async () => [],
-      uploadFiles: async (names) => payloadEvents.push(`upload:${names.join(',')}`),
-      reconcile: async (hashes) => payloadEvents.push(`reconcile:${Object.keys(hashes).join(',')}`)
-    })
-    assert.deepEqual(payloadEvents, ['upload:Mousse-0.3.2.AppImage', 'reconcile:Mousse-0.3.2.AppImage'])
-
+  it('uploads only the feed when asked to', async () => {
     const feedEvents = []
     await uploadWithFeedOrdering({
       fileNames: ['nightly-linux.yml', 'Mousse-0.3.2.AppImage'],
-      mode: 'feeds-only',
+      onlyFeeds: true,
       requireAssets: ['Mousse-0.3.2.AppImage'],
       hashFile: async () => hexB,
       listAssets: async () => [asset('Mousse-0.3.2.AppImage', hexA)],
@@ -190,7 +183,6 @@ describe('uploadWithFeedOrdering', () => {
   it('skips cleanly when the release is deleted before or during upload', async () => {
     const before = await uploadWithFeedOrdering({
       fileNames: ['Mousse-0.3.2.AppImage'],
-      mode: 'payload-only',
       hashFile: async () => hexA,
       listAssets: async () => {
         throw new ReleaseGoneError('v0.3.2-nightly.20261221.1')
@@ -206,7 +198,6 @@ describe('uploadWithFeedOrdering', () => {
 
     const during = await uploadWithFeedOrdering({
       fileNames: ['Mousse-0.3.2.AppImage'],
-      mode: 'payload-only',
       hashFile: async () => hexA,
       listAssets: async () => [],
       uploadFiles: async () => {
@@ -220,7 +211,6 @@ describe('uploadWithFeedOrdering', () => {
 
     const duringReconcile = await uploadWithFeedOrdering({
       fileNames: ['Mousse-0.3.2.AppImage'],
-      mode: 'payload-only',
       hashFile: async () => hexA,
       listAssets: async () => [],
       uploadFiles: async () => undefined,
@@ -336,5 +326,61 @@ describe('deleteReleaseIfOwned', () => {
         }),
       /does not match/
     )
+  })
+})
+
+describe('nightlyOutcomes', () => {
+  const jobIds = [...new Set(NIGHTLY_PLATFORMS.flatMap(({ checks, build, publish }) => [checks, build, ...publish]))]
+  /** Every job succeeded, except `results`. */
+  const needs = (results = {}) => Object.fromEntries(jobIds.map((id) => [id, { result: results[id] ?? 'success' }]))
+  const noMachine = (name) => ({ name, conclusion: 'cancelled', runner_id: 0 })
+  const ran = (name, conclusion) => ({ name, conclusion, runner_id: 7 })
+  const outcomes = (input) => Object.fromEntries(nightlyOutcomes({ jobs: [], released: true, ...input }).map(({ name, outcome }) => [name, outcome]))
+  const all = Object.fromEntries(NIGHTLY_PLATFORMS.map(({ name }) => [name, 'published']))
+  const windows = (outcome) => Object.fromEntries(NIGHTLY_PLATFORMS.filter(({ name }) => name.startsWith('Windows')).map(({ name }) => [name, outcome]))
+  const windowsSkipped = Object.fromEntries(jobIds.filter((id) => id.startsWith('publish-windows')).map((id) => [id, 'skipped']))
+  const macOut = (result) => ({ 'checks-mac': result, 'publish-mac-arm64': 'skipped' })
+
+  // The job lists follow what GitHub reported for a nightly whose Mac jobs got no machine (22 December 2026).
+  const cases = [
+    ['everything passed', { needs: needs() }, all],
+    ['our own Mac passed the Mac checks', { needs: needs({ 'checks-mac': 'skipped' }) }, all],
+    [
+      'no machine came for the Mac checks',
+      { needs: needs(macOut('cancelled')), jobs: [noMachine('Mac checks / macOS focused checks'), noMachine('Mac checks / Voice engine (macos-15)'), ran('Linux checks / Build', 'success')] },
+      { ...all, 'macOS arm64': 'left out' }
+    ],
+    [
+      'no machine came for the Mac build',
+      { needs: needs({ 'package-mac-arm64': 'cancelled', 'publish-mac-arm64': 'skipped' }), jobs: [noMachine('Package macOS arm64 / Package macOS (arm64)')] },
+      { ...all, 'macOS arm64': 'left out' }
+    ],
+    ['the Mac checks failed', { needs: needs(macOut('failure')), jobs: [ran('Mac checks / macOS focused checks', 'failure')] }, { ...all, 'macOS arm64': 'failed' }],
+    [
+      'one Mac check failed and the other got no machine',
+      { needs: needs(macOut('failure')), jobs: [ran('Mac checks / macOS focused checks', 'failure'), noMachine('Mac checks / Voice engine (macos-15)')] },
+      { ...all, 'macOS arm64': 'failed' }
+    ],
+    ['a Mac check was stopped while it ran', { needs: needs(macOut('cancelled')), jobs: [ran('Mac checks / macOS focused checks', 'cancelled')] }, { ...all, 'macOS arm64': 'failed' }],
+    ['the Mac upload failed', { needs: needs({ 'publish-mac-arm64': 'failure' }) }, { ...all, 'macOS arm64': 'failed' }],
+    ['the Windows checks failed', { needs: needs({ 'checks-windows': 'failure', ...windowsSkipped }), jobs: [ran('Windows checks / Windows focused checks', 'failure')] }, { ...all, ...windows('failed') }],
+    ['no machine came for Windows', { needs: needs({ 'checks-windows': 'cancelled', ...windowsSkipped }), jobs: [noMachine('Windows checks / Windows focused checks')] }, { ...all, ...windows('left out') }],
+    [
+      'no machine came for the Linux arm64 build: Linux is never just left out',
+      { needs: needs({ 'package-linux-arm64': 'cancelled', 'publish-linux-arm64': 'skipped' }), jobs: [noMachine('Package Linux arm64 / Package Linux (arm64)')] },
+      { ...all, 'Linux arm64': 'failed' }
+    ],
+    ['the release is gone, whatever the jobs say', { needs: needs({ 'checks-linux': 'failure' }), released: false }, Object.fromEntries(Object.keys(all).map((name) => [name, 'failed']))]
+  ]
+  for (const [title, input, expected] of cases) it(title, () => assert.deepEqual(outcomes(input), expected))
+
+  it('names jobs that nightly.yml has, under the names it gives them, and that its last job waits for', () => {
+    const workflow = readFileSync(new URL('../.github/workflows/nightly.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
+    const last = workflow.slice(workflow.indexOf('\n  publish-checksums:\n'))
+    for (const id of jobIds) {
+      assert.ok(last.includes(`\n      - ${id}\n`), `publish-checksums does not need ${id}`)
+      assert.ok(workflow.includes(`\n  ${id}:\n    name: ${NIGHTLY_CALLS[id] ?? ''}`), `${id} is not in nightly.yml under the name ${NIGHTLY_CALLS[id]}`)
+    }
+    for (const { checks, build } of NIGHTLY_PLATFORMS) for (const id of [checks, build]) assert.ok(NIGHTLY_CALLS[id], `${id} has no name`)
   })
 })

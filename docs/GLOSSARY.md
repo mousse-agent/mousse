@@ -125,6 +125,6 @@ Use these terms in issues, PRs, comments, and docs. If you need a term that is n
 - **Mousse relay:** the relay Mousse hosts for every Mousse ID account (code and wire names say hosted relay). Settings names relays by whose they are, "your relay" (one this computer added) or "the Mousse relay", and keeps their addresses in tooltips. A paired device's relay is used without asking when it is one of these, or already allowed for another device, or the device is on the owner's account; only a relay never trusted here asks first, and Not now or Stop using is never undone on its own.
 - **Plus:** the paid plan of a Mousse ID account. A free account shows Free; only a paid plan shows Plus and its renewal date.
 - **Leaf node:** a device, such as a phone, that joins a user's devices but cannot invite or revoke others.
-- **Nightly:** a prerelease build of `master`, published once a day when there are new commits and every check passes, with a version such as `0.1.2-nightly.20261022.17`. See `docs/releases.md`.
+- **Nightly:** a prerelease build of `master`, published once a day when there are new commits, for each platform whose checks pass, with a version such as `0.1.2-nightly.20261022.17`. See `docs/releases.md`.
 - **Contract version:** the version of a protocol, saved format or schema that other builds rely on, such as the daemon protocol or the Run Engine database. Bumped only on incompatible changes; listed in `src/mms/contractVersions.ts`.
 - **Primary checkout:** the first entry in `git worktree list`, normally the copy the user runs and reads.

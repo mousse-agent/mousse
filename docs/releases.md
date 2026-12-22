@@ -10,9 +10,34 @@ How Mousse is versioned, how nightly and stable builds are made, and what gets a
 | Nightly | `nightly.yml` | Once a day at 21:30 UTC (03:00 IST), only when `master` has new commits | A GitHub prerelease, never marked latest |
 | Stable | `release.yml` | When someone pushes a `vX.Y.Z` tag | A draft GitHub release, published by hand |
 
-Both nightly and stable builds gate offering updates on the full check set: typecheck, lint, build, the Windows-relevant tests, the full suite (`npm test`) on Linux, each packaged CLI reporting the right version, and a secret scan of the packaged app (on the Linux packages, which hold the same app code as Windows). In these builds a failed test gets two more tries, because a few timing-sensitive process tests occasionally fail on shared runners; a test that fails every try still blocks. Stable builds draft the release only after every check and every platform finishes. Nightly builds publish binaries separately from update feeds: **Publish nightly** creates the prerelease as soon as the first package finishes (Linux x64), and every other target uploads its installers or archives and updates `SHA256SUMS-<version>.txt` as it finishes, all without update feeds. Each platform's in-app update feed (`nightly-linux.yml`, `nightly-linux-arm64.yml`, `nightly.yml`, and `nightly-mac.yml`) is published only after both that platform's binaries are uploaded and all required checks pass. If the checks fail or are cancelled, no update feed is published, that run's prerelease and git tag are deleted automatically (late uploads skip cleanly without recreating it), and the run fails. If a later platform fails after checks pass, the release stays published with the platforms that succeeded and the run fails naming what is missing. GitHub emails the person who last changed the workflow about the failed run.
+Both nightly and stable builds gate offering updates on the full check set: typecheck, lint, build, the Windows-relevant tests, the full suite (`npm test`) on Linux, each packaged CLI reporting the right version, and a secret scan of the packaged app (on the Linux packages, which hold the same app code as Windows). In these builds a failed test gets two more tries, because a few timing-sensitive process tests occasionally fail on shared runners; a test that fails every try still blocks. Stable builds draft the release only after every check and every platform finishes.
 
-The nightly compares `master` with the commit of the newest nightly release. With no new commits it stops after that check. A failed nightly whose checks did not pass deletes its release and tag, so the next night tries again; if checks passed and a later platform fails, the release stays up for the platforms that succeeded. Run it by hand from the Actions tab (Nightly → Run workflow); tick **force** to build even without new commits.
+A nightly publishes each platform on its own, Linux first, and never waits for one that has no machine:
+
+| Platform | Its checks (`ci.yml` with `platform`) | Published |
+|---|---|---|
+| Linux | **Linux checks**: workflow tools, typecheck and lint, build, full suite, voice engine | **Publish nightly** creates the prerelease with the x64 files as soon as they are built (about 6 minutes). Once the Linux checks pass, the x64 update feed (`nightly-linux.yml`) and the arm64 files with theirs (`nightly-linux-arm64.yml`) follow |
+| Windows | **Windows checks**: the Windows-relevant tests | Files, then `nightly.yml`, once the Linux and the Windows checks pass |
+| macOS | **Mac checks**: the macOS tests and the macOS voice engine | Files, then `nightly-mac.yml`, once the Linux and the Mac checks pass |
+
+- **The Linux checks cover the code every platform shares.** If they fail or are cancelled, that run's prerelease and git tag are deleted and the run fails. Windows and macOS files are uploaded only after them, so there is nothing else to take back.
+- **Failed Windows or Mac checks, or a failed build, leave out only that platform** and fail the run. The others stay published.
+- **No machine is not a failure.** GitHub drops a job that waited about an hour for a Mac. macOS is then left out of that nightly. While the release exists, **Re-run failed jobs** on the run asks for the Mac again and adds macOS to the same release.
+- **Finalize release** lists each platform as published, left out or failed, with the reason. It fails the run only when a platform failed. GitHub itself may still show a run whose Mac job it dropped as cancelled.
+- **`SHA256SUMS-<version>.txt`** is updated with every upload, before the update feed that names the files.
+- **Nightlies may run at the same time**, so one that waits for a Mac never holds up the next. Each writes only to its own release: the tag ends in the run's number, and the cleanup deletes a release only when its run number and commit are the run's own.
+
+GitHub emails the person who last changed the workflow about a failed run.
+
+### Mac checks on our own Mac
+
+GitHub's Macs can be hard to get, so one of our own Macs can run the Mac checks for a commit instead. When it passed them, it posts the commit status `Mac checks (own Mac)` with the state `success`. A nightly that finds this status on its commit when it starts counts the Mac checks as passed and does not ask GitHub for those two Macs. Without it, or with any other state, GitHub runs them. A status posted after the nightly started is not read.
+
+Our own Mac does not run the real clipboard tests (`npx vitest run --project clipboard`), so a nightly that used it has not tested the clipboard on macOS. The signed app is always built on a GitHub Mac, where the signing secrets are, so macOS can still be left out when no Mac comes for the build.
+
+### When a nightly runs
+
+The nightly compares `master` with the commit of the newest nightly release. With no new commits it stops after that check. A nightly whose Linux checks did not pass deletes its release and tag, so the next night tries again. Run it by hand from the Actions tab (Nightly → Run workflow); tick **force** to build even without new commits.
 
 The newest 10 nightly releases are kept; older releases are deleted. Their tags stay, so the changelog can tell which nightly first had each line.
 

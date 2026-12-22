@@ -1,17 +1,18 @@
 #!/usr/bin/env node
-// Uploads a phase-2 nightly artifact set to the existing GitHub prerelease and keeps
-// SHA256SUMS-<version>.txt complete, sorted, and free of duplicate lines.
+// Uploads one platform's nightly files to the existing GitHub prerelease, keeps
+// SHA256SUMS-<version>.txt complete, sorted, and free of duplicate lines, and reports how each platform ended.
 //
 // Binary files are uploaded first, SHA256SUMS is updated and verified against their local SHA-256,
 // and only then is any update feed (nightly*.yml) uploaded — so no installed app sees an update
 // before its download and checksum are live.
 //
-//   node scripts/nightly-release-assets.mjs upload --tag v<ver> --version <ver> --dir <dir> [--skip-feeds|--only-feeds] [--require-assets a,b]
+//   node scripts/nightly-release-assets.mjs upload --tag v<ver> --version <ver> --dir <dir> [--only-feeds] [--require-assets a,b]
 //   node scripts/nightly-release-assets.mjs sync-checksums --tag v<ver> --version <ver>
 //   node scripts/nightly-release-assets.mjs delete-release --tag v<ver> --version <ver>
+//   node scripts/nightly-release-assets.mjs report --tag v<ver> --version <ver>   # NEEDS_JSON, GH_REPO, GITHUB_RUN_ID
 import { execFileSync } from 'node:child_process'
 import { createHash, randomInt } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -75,6 +76,70 @@ export async function deleteReleaseIfOwned({ tag, version, runNumber, sha, getRe
     }
     throw error
   }
+}
+
+/** Every platform of a nightly, by the ids of the jobs in nightly.yml that check, build and publish it. */
+export const NIGHTLY_PLATFORMS = [
+  { name: 'Linux x64', checks: 'checks-linux', build: 'package-linux-x64', publish: ['publish', 'publish-feed-linux-x64'] },
+  { name: 'Linux arm64', checks: 'checks-linux', build: 'package-linux-arm64', publish: ['publish-linux-arm64'] },
+  { name: 'Windows app x64', checks: 'checks-windows', build: 'package-windows-x64', publish: ['publish-windows-x64'] },
+  { name: 'Windows app arm64', checks: 'checks-windows', build: 'package-windows-arm64', publish: ['publish-windows-arm64'] },
+  { name: 'Windows CLI x64', checks: 'checks-windows', build: 'package-windows-cli-x64', publish: ['publish-windows-cli-x64'] },
+  { name: 'Windows CLI arm64', checks: 'checks-windows', build: 'package-windows-cli-arm64', publish: ['publish-windows-cli-arm64'] },
+  { name: 'macOS arm64', checks: 'checks-mac', build: 'package-mac-arm64', publish: ['publish-mac-arm64'] }
+]
+
+/** The names nightly.yml gives the jobs that call another workflow: GitHub lists what they ran as `<name> / <job>`. */
+export const NIGHTLY_CALLS = {
+  'checks-linux': 'Linux checks',
+  'checks-windows': 'Windows checks',
+  'checks-mac': 'Mac checks',
+  'package-linux-x64': 'Package Linux x64',
+  'package-linux-arm64': 'Package Linux arm64',
+  'package-windows-x64': 'Package Windows x64',
+  'package-windows-arm64': 'Package Windows arm64',
+  'package-windows-cli-x64': 'Package Windows CLI x64',
+  'package-windows-cli-arm64': 'Package Windows CLI arm64',
+  'package-mac-arm64': 'Package macOS arm64'
+}
+
+const wentWell = (result) => result === 'success' || result === 'skipped'
+
+/**
+ * How each platform ended: `published`, `left out` (GitHub had no machine for its checks or its build) or `failed`.
+ * `needs` is the last job's `needs` context, `jobs` the run's jobs as the GitHub API lists them, and `released`
+ * whether the release exists. Linux is never left out: a nightly without it failed.
+ */
+export function nightlyOutcomes({ needs, jobs, released }) {
+  const result = (id) => needs[id]?.result ?? 'missing'
+  if (!released) {
+    const why =
+      result('publish') !== 'success'
+        ? 'the release was not created'
+        : result('checks-linux') !== 'success'
+          ? `the release was deleted: Linux checks ended with ${result('checks-linux')}`
+          : 'the release no longer exists'
+    return NIGHTLY_PLATFORMS.map(({ name }) => ({ name, outcome: 'failed', why }))
+  }
+  return NIGHTLY_PLATFORMS.map(({ name, checks, build, publish }) => {
+    if (publish.every((id) => result(id) === 'success')) {
+      const why = checks === 'checks-mac' && result(checks) === 'skipped' ? 'its checks passed on our own Mac' : ''
+      return { name, outcome: 'published', why }
+    }
+    const reasons = []
+    let onlyMachinesMissing = !name.startsWith('Linux')
+    for (const id of ['checks-linux', checks, build].filter((id, index, ids) => ids.indexOf(id) === index && !wentWell(result(id)))) {
+      const stopped = jobs.filter((job) => job.name.startsWith(`${NIGHTLY_CALLS[id]} / `) && job.conclusion && !wentWell(job.conclusion))
+      // GitHub cancels a job that waited too long for a machine. Such a job never had a runner; a job that timed out
+      // or was stopped while it ran did.
+      const noMachine = (job) => job.conclusion === 'cancelled' && !job.runner_id
+      if (stopped.length === 0) reasons.push(`${NIGHTLY_CALLS[id]}: ${result(id)}`)
+      for (const job of stopped) reasons.push(`${job.name}: ${noMachine(job) ? 'no machine' : job.conclusion}`)
+      if (stopped.length === 0 || !stopped.every(noMachine)) onlyMachinesMissing = false
+    }
+    if (reasons.length === 0) return { name, outcome: 'failed', why: 'its files could not be uploaded' }
+    return { name, outcome: onlyMachinesMissing ? 'left out' : 'failed', why: reasons.join('; ') }
+  })
 }
 
 export function checksumsFileName(version) {
@@ -169,7 +234,7 @@ export function parseChecksums(text) {
 
 /**
  * Keeps SHA256SUMS-<version>.txt converged with the live release asset list even when several
- * phase-2 jobs finish together: uploads only when changed, pauses briefly, and re-checks the live
+ * upload jobs finish together: uploads only when changed, pauses briefly, and re-checks the live
  * release and checksum file to heal any concurrent clobber.
  */
 export async function reconcileChecksums({
@@ -179,7 +244,8 @@ export async function reconcileChecksums({
   readRemoteSums,
   uploadSums,
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  maxAttempts = 6,
+  // Up to seven jobs upload at the same moment, when the Linux checks pass, and each changes the file.
+  maxAttempts = 12,
   jitterMs = () => randomInt(1500, 3001)
 }) {
   let lastError
@@ -236,7 +302,7 @@ export async function reconcileChecksums({
  */
 export async function uploadWithFeedOrdering({
   fileNames,
-  mode = 'both',
+  onlyFeeds = false,
   requireAssets = [],
   hashFile,
   listAssets,
@@ -255,10 +321,7 @@ export async function uploadWithFeedOrdering({
     if (missing.length > 0) throw new Error(`Required release assets are not uploaded yet: ${missing.join(', ')}`)
   }
   const { payload, feeds } = splitReleaseFiles(fileNames)
-  const wantPayload = mode === 'both' || mode === 'payload-only'
-  const wantFeeds = mode === 'both' || mode === 'feeds-only'
-  const uploadedPayload = wantPayload ? payload : []
-  const uploadedFeeds = wantFeeds ? feeds : []
+  const uploadedPayload = onlyFeeds ? [] : payload
   try {
     if (uploadedPayload.length > 0) {
       const payloadHashes = {}
@@ -267,10 +330,10 @@ export async function uploadWithFeedOrdering({
       const result = await reconcile(payloadHashes)
       if (result?.skipped) return { payload: [], feeds: [], skipped: true }
     }
-    if (uploadedFeeds.length > 0) {
+    if (feeds.length > 0) {
       const feedHashes = {}
-      for (const name of uploadedFeeds) feedHashes[name] = await hashFile(name)
-      await uploadFiles(uploadedFeeds)
+      for (const name of feeds) feedHashes[name] = await hashFile(name)
+      await uploadFiles(feeds)
       const result = await reconcile(feedHashes)
       if (result?.skipped) return { payload: [], feeds: [], skipped: true }
     }
@@ -278,7 +341,7 @@ export async function uploadWithFeedOrdering({
     if (error instanceof ReleaseGoneError) return { payload: [], feeds: [], skipped: true }
     throw error
   }
-  return { payload: uploadedPayload, feeds: uploadedFeeds, skipped: false }
+  return { payload: uploadedPayload, feeds, skipped: false }
 }
 
 function sha256File(filePath) {
@@ -317,7 +380,7 @@ async function retryGh(label, fn, { attempts = 3, tag } = {}) {
   throw lastError
 }
 
-const BOOLEAN_FLAGS = new Set(['skip-feeds', 'only-feeds'])
+const BOOLEAN_FLAGS = new Set(['only-feeds'])
 
 function parseArgs(argv) {
   const [command, ...rest] = argv
@@ -426,11 +489,30 @@ async function main(argv) {
     return
   }
 
-  if (command === 'upload') {
-    if (flags['skip-feeds'] && flags['only-feeds']) {
-      throw new Error('Pass at most one of --skip-feeds or --only-feeds')
+  if (command === 'report') {
+    const jobs = await retryGh('list the jobs of this run', () =>
+      runGh(['api', '--paginate', `repos/${process.env.GH_REPO}/actions/runs/${process.env.GITHUB_RUN_ID}/jobs?per_page=100`, '--jq', '.jobs[] | {name, conclusion, runner_id}'])
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    )
+    const released = await retryGh('view the release', () => Boolean(runGh(['release', 'view', tag, '--json', 'tagName'])), { tag }).catch((error) => {
+      if (error instanceof ReleaseGoneError) return false
+      throw error
+    })
+    const outcomes = nightlyOutcomes({ needs: JSON.parse(process.env.NEEDS_JSON), jobs, released })
+    const lines = [`### Nightly ${tag}`, '', '| Platform | Result | Why |', '|---|---|---|', ...outcomes.map(({ name, outcome, why }) => `| ${name} | ${outcome} | ${why} |`)]
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`)
+    console.log(lines.join('\n'))
+    for (const { name, outcome, why } of outcomes) {
+      if (outcome === 'left out') console.log(`::warning::${name} is left out of ${tag}: ${why}`)
+      if (outcome === 'failed') console.log(`::error::${name} failed in ${tag}: ${why}`)
     }
-    const mode = flags['skip-feeds'] ? 'payload-only' : flags['only-feeds'] ? 'feeds-only' : 'both'
+    if (outcomes.some(({ outcome }) => outcome === 'failed')) process.exitCode = 1
+    return
+  }
+
+  if (command === 'upload') {
     const dir = flags.dir
     if (!dir || !existsSync(dir)) throw new Error('--dir must point to an existing folder')
     const fileNames = readdirSync(dir)
@@ -444,7 +526,7 @@ async function main(argv) {
     try {
       const uploaded = await uploadWithFeedOrdering({
         fileNames,
-        mode,
+        onlyFeeds: flags['only-feeds'],
         requireAssets,
         hashFile: (name) => sha256File(join(dir, name)),
         listAssets: ops.listAssets,
@@ -471,7 +553,7 @@ async function main(argv) {
     return
   }
 
-  throw new Error('Usage: nightly-release-assets.mjs upload|sync-checksums|delete-release --tag <tag> --version <version> [--dir <dir>] [--skip-feeds|--only-feeds] [--require-assets a,b]')
+  throw new Error('Usage: nightly-release-assets.mjs upload|sync-checksums|delete-release|report --tag <tag> --version <version> [--dir <dir>] [--only-feeds] [--require-assets a,b]')
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
