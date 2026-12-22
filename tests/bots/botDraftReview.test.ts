@@ -29,7 +29,7 @@ it.each(['paused', 'waiting_grant'] as const)('restart preserves an unsent draft
   // The interrupted continuation is released with the same saved request.
   f.store.moveActivation(one.id, [f.store.activation(one.id)!.status], 'running', { endReason: null })
   await finish(f, (await start(f, one.id, f.store.lastMainDispatch(one.id)!.n)).payload, 'completed', { text: 'The flat is free.' })
-  expect(texts(one.id).map(m => m.text)).toEqual(['Hi! What can I do?\n\nThe flat is free.'])
+  expect(texts(one.id).map(m => m.text)).toEqual(['The flat is free.'])
 })
 // What the turn did never decides it: the owner wrote again, so its one reply answers both (issue #3620, rule 2).
 it.each(['read', 'edit'] as const)('Codex authority %s without a tool ledger holds the reply', async tool => {
@@ -43,7 +43,7 @@ it.each(['read', 'edit'] as const)('Codex authority %s without a tool ledger hol
   expect(f.store.dispatch(one.id, 2)?.prompt.text).toContain('Your draft, not sent: «Here is what I found.»')
 })
 // Words that show only as posted (an applet, a picture in them) go out before the continuation; a card or a picture a
-// tool handed waits with the draft and shows on the one reply.
+// tool handed waits with the draft and shows on the reply that replaces it.
 it.each(['applet', 'card', 'picture', 'markdown-picture', 'picture-path'] as const)('a reply carrying a %s without a recorded tool keeps it', async part => {
   const one = await joined()
   let text = 'Here is the result.'
@@ -58,7 +58,7 @@ it.each(['applet', 'card', 'picture', 'markdown-picture', 'picture-path'] as con
   expect(f.store.dispatch(one.id, 2)?.prompt.text).toContain(posted ? 'already sent' : 'Your draft, not sent: «Here is the result.»')
   if (posted) return
   await finish(f, (await start(f, one.id, 2)).payload, 'completed', { text: 'The flat is free.' })
-  expect(texts(one.id).map(m => m.text.slice(0, m.plainFrom).trim())).toEqual(['Here is the result.\n\nThe flat is free.'])
+  expect(texts(one.id).map(m => m.text.slice(0, m.plainFrom).trim())).toEqual(['The flat is free.'])
   if (part === 'card') expect(texts(one.id)[0]?.cards).toMatchObject([{ type: 'facts' }])
   if (part === 'picture') expect(texts(one.id)[0]?.attachments).toHaveLength(1)
 })
@@ -106,6 +106,6 @@ it.each([
     await f.bots.service.chatStop(botId)
     await finish(f, continuation.payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
   } else await finish(f, continuation.payload, 'completed', { text: 'The flat is free.' })
-  expect(texts(one.id).map(m => m.text)).toEqual([end === 'stop' ? 'Hi! What can I do?' : 'Hi! What can I do?\n\nThe flat is free.'])
+  expect(texts(one.id).map(m => m.text)).toEqual([end === 'stop' ? 'Hi! What can I do?' : 'The flat is free.'])
   expect(draft()).toBeUndefined()
 })

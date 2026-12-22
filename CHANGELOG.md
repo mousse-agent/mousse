@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
+- On Linux and macOS, Stop now ends a Claude Code that does not close by itself, along with the commands it left running.
 - Bots follow fewer rules: a bot can now tell you which model it runs on and what stopped it, and sign in to a site in its browser.
 - A reply can now hold up to ten applets.
 - In voice mode, an email, draft or long list you ask for now goes in the chat as normal text, and the agent just says it is there instead of reading it all aloud.
