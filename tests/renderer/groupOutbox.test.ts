@@ -1,0 +1,175 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { GroupReceipt, GroupSend } from '../../src/shared/groups'
+import { createGroupOutbox, GIVE_UP_MS, groupTimeline, type Outgoing } from '../../src/renderer/stores/groupOutbox'
+
+const input = (n: number, text = 'Message ' + n): GroupSend => ({
+  groupId: 'g', channelId: 'c', clientMessageId: 'id-' + n, text, mentions: []
+})
+const receipt = (sent: GroupSend, sequence: number): GroupReceipt => ({
+  groupId: 'g', channelId: 'c', clientMessageId: sent.clientMessageId, messageId: 'server-' + sent.clientMessageId, sequence: String(sequence)
+})
+const history = (sequence: number, text: string, messageId = 'other-' + sequence, memberId = 'me') => ({
+  messageId, sequence: String(sequence), memberId, text
+})
+const refuse = (code: string) => Object.assign(new Error(), { code })
+
+let online: boolean
+/** The server: it answers a repeated ID with the first receipt, as the Group's client does. */
+let accepted: Map<string, GroupReceipt>
+let deliver: (sent: GroupSend) => Promise<GroupReceipt>
+const accept = (sent: GroupSend) => {
+  if (!accepted.has(sent.clientMessageId)) accepted.set(sent.clientMessageId, receipt(sent, accepted.size + 11))
+  return accepted.get(sent.clientMessageId)!
+}
+const send = vi.fn((sent: GroupSend) => deliver(sent))
+const denied = vi.fn()
+let outbox: ReturnType<typeof createGroupOutbox>
+const queue = () => outbox.store.getState().channels.get('c') ?? []
+const states = () => queue().map((m) => m.state)
+const shown = (messages: Parameters<typeof groupTimeline>[0] = []) =>
+  groupTimeline(messages, queue(), outbox.store.getState().written, 'me')
+const texts = (messages?: Parameters<typeof groupTimeline>[0]) => shown(messages).map((r) => r.message.text)
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  online = true
+  accepted = new Map()
+  deliver = async (sent) => accept(sent)
+  send.mockClear()
+  denied.mockClear()
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied })
+  outbox.read('c', '10')
+})
+afterEach(() => {
+  outbox.dispose()
+  vi.useRealTimers()
+})
+
+it('delivers a burst once each, in the order written', async () => {
+  for (let n = 1; n <= 20; n++) outbox.add('c', input(n))
+  expect(texts()).toHaveLength(20)
+  expect(send).toHaveBeenCalledTimes(1)
+  await pass(0)
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(Array.from({ length: 20 }, (_, i) => 'id-' + (i + 1)))
+  expect(new Set(states())).toEqual(new Set(['sent']))
+})
+
+it('sends again under the same ID after a lost answer, so the message exists once', async () => {
+  deliver = async (sent) => {
+    accept(sent)
+    throw refuse('offline')
+  }
+  outbox.add('c', input(1))
+  await pass(0)
+  expect(states()).toEqual(['queued'])
+  deliver = async (sent) => accept(sent)
+  await pass(1000)
+  expect(accepted.size).toBe(1)
+  expect(queue()[0]).toMatchObject({ state: 'sent', messageId: 'server-id-1', sequence: '11' })
+})
+
+it('says a message was not sent only after its quiet retries, and never claims delivery', async () => {
+  deliver = async () => {
+    throw refuse('unavailable')
+  }
+  outbox.add('c', input(1))
+  outbox.add('c', input(2))
+  await pass(GIVE_UP_MS / 2)
+  expect(states()).toEqual(['queued', 'queued'])
+  await pass(GIVE_UP_MS)
+  expect(states()).toEqual(['failed', 'failed'])
+  const tried = send.mock.calls.length
+  await pass(10 * GIVE_UP_MS)
+  expect(send).toHaveBeenCalledTimes(tried)
+  deliver = async (sent) => accept(sent)
+  outbox.retry('c', 'id-1')
+  await pass(0)
+  expect(queue().map((m) => [m.input.clientMessageId, m.state])).toEqual([['id-2', 'failed'], ['id-1', 'sent']])
+})
+
+it('holds messages while offline, and fails them visibly when it stays offline', async () => {
+  online = false
+  outbox.add('c', input(1))
+  await pass(5000)
+  expect(send).not.toHaveBeenCalled()
+  expect(states()).toEqual(['queued'])
+  await pass(GIVE_UP_MS + 8000)
+  expect(send).not.toHaveBeenCalled()
+  expect(queue()[0]).toMatchObject({ state: 'failed' })
+  expect(queue()[0]!.maybe).toBeFalsy()
+})
+
+it('sends nothing between an interruption and the next list, and drops messages of a lost membership', async () => {
+  const held = Promise.withResolvers<GroupReceipt>()
+  deliver = () => held.promise
+  outbox.add('c', input(1))
+  outbox.add('gone', input(2))
+  outbox.interrupt()
+  await pass(5000)
+  expect(send).toHaveBeenCalledTimes(2)
+  // An answer to the interrupted attempt confirms nothing any more.
+  held.resolve(receipt(input(1), 99))
+  await pass(0)
+  expect(states()).toEqual(['queued'])
+  deliver = async (sent) => accept(sent)
+  outbox.listed(new Set(['c']))
+  await pass(0)
+  expect(states()).toEqual(['sent'])
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-1', 'id-2', 'id-1'])
+})
+
+it('shows a refusal at once and goes on with the next message', async () => {
+  deliver = async (sent) => {
+    if (sent.clientMessageId === 'id-1') throw refuse('access_denied')
+    return accept(sent)
+  }
+  outbox.add('c', input(1))
+  outbox.add('c', input(2))
+  await pass(0)
+  expect(states()).toEqual(['failed', 'sent'])
+  expect(queue()[0]!.maybe).toBeFalsy()
+  expect(denied).toHaveBeenCalledWith('c')
+  // The failed one keeps its place, also once the other is read back and the channel goes on.
+  outbox.settle('c', '11')
+  expect(texts([history(10, 'Before', 'b', 'jo'), history(11, 'Message 2', 'server-id-2'), history(12, 'After', 'a', 'jo')])).toEqual([
+    'Before', 'Message 1', 'Message 2', 'After'
+  ])
+})
+
+it('keeps the row of a message through its echo and its confirmation, in either order', async () => {
+  const answer = Promise.withResolvers<GroupReceipt>()
+  deliver = () => answer.promise
+  outbox.add('c', input(1, 'Same'))
+  outbox.add('c', input(2, 'Same'))
+  const keys = shown().map((r) => r.key)
+  expect(keys).toEqual(['id-1', 'id-2'])
+  // The channel shows the first before its answer came. The second, not sent yet, stays its own row.
+  const echo = [history(11, 'Same', 'server-id-1')]
+  expect(shown(echo).map((r) => r.key)).toEqual(keys)
+  expect(shown(echo).map((r) => !!r.outgoing)).toEqual([false, true])
+  deliver = async (sent) => accept(sent)
+  answer.resolve(accept(input(1)))
+  await pass(0)
+  expect(shown(echo).map((r) => r.key)).toEqual(keys)
+  const both = [...echo, history(12, 'Same', 'server-id-2')]
+  expect(shown(both).map((r) => r.key)).toEqual(keys)
+  outbox.settle('c', '12')
+  expect(queue()).toEqual([])
+  expect(shown(both).map((r) => r.key)).toEqual(keys)
+})
+
+it('does not take an older or someone else’s message with the same text for the echo', () => {
+  const waiting: Outgoing = { input: input(1, 'ok'), state: 'queued', since: 0, after: '10', maybe: true }
+  const rows = (message: Parameters<typeof groupTimeline>[0][number]) => groupTimeline([message], [waiting], new Map(), 'me')
+  expect(rows(history(10, 'ok'))).toHaveLength(2)
+  expect(rows(history(11, 'ok', 'x', 'jo'))).toHaveLength(2)
+  expect(rows({ ...history(11, 'ok'), botId: 'bot' })).toHaveLength(2)
+  expect(rows(history(11, 'ok'))).toHaveLength(1)
+})
+
+it('puts a confirmed message where the server put it', async () => {
+  outbox.add('c', input(1))
+  await pass(0)
+  expect(texts([history(10, 'Before', 'b', 'jo'), history(12, 'After', 'a', 'jo')])).toEqual(['Before', 'Message 1', 'After'])
+})
