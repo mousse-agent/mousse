@@ -194,6 +194,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.
+- Two of your computers now stay connected when the Wi-Fi drops out for a few seconds, once both have this version.
+- After a longer network drop, your computers now find each other on the local network again sooner.
+- A bot on another computer no longer stops taking new chats because one of its chats is busy.
 - An agent waiting on another thread is now still told when that thread finishes, even if the first try to tell it fails.
 - Agents can now see why a subagent or watched thread is still waiting, and whether its last run paused, failed or was stopped.
 - A bot chat no longer jumps while older messages load or replies arrive, and your own scroll stops Go to latest.
