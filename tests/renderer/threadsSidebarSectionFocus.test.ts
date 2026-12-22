@@ -8,7 +8,7 @@
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { HOVER_DWELL_MS, KEEP_OUT_PX, LIST_PEEK_PX, REST_SLIVER_PX, SETTLE_MS, useOpenRowInPeek, useSectionFocus, useWorkingRoom, workingRestHeight, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
+import { HOVER_DWELL_MS, HOVER_MAX_MS, KEEP_OUT_PX, LIST_PEEK_PX, REST_SLIVER_PX, SETTLE_MS, useOpenRowInPeek, useSectionFocus, useWorkingRoom, workingRestHeight, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -90,6 +90,25 @@ it('grows while the pointer is still moving along the Working rows', () => {
   expect(focus()).toBeNull()
   pointer('pointermove', $('work-row'), 320)
   wait(30)
+  expect(focus()).toBe('working')
+})
+
+/** Moves down the Working row 10px every 10ms (1px/ms), as a pointer on its way elsewhere does. */
+const travel = (ms: number) => {
+  for (let at = 0; at < ms; at += 10) {
+    pointer('pointermove', $('work-row'), 300 + at)
+    wait(10)
+  }
+}
+
+it('stays at rest for a pointer passing quickly over Working, and grows for one that stays on it', () => {
+  show()
+  travel(HOVER_DWELL_MS + 60)
+  pointer('pointermove', $('list-gap'), 460)
+  wait(HOVER_MAX_MS)
+  expect(focus()).toBeNull()
+
+  travel(HOVER_MAX_MS + 60)
   expect(focus()).toBe('working')
 })
 
