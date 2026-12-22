@@ -152,7 +152,7 @@ export interface CompileInput {
      * `create_quick_action`. Absent: none (a consult; a subagent never has them).
      */
     owner?: boolean
-    /** `make_image` (#1088): the owner picked a model in Runs on's Images row. Chat and work alike; never a consult or a subagent. */
+    /** `make_image` (#1088): a main turn, chat or work, makes pictures; it needs no permission. Never a consult or a subagent. */
     images?: boolean
     /** `publish_applet`, `read_applet` and `preview_applet`: a main turn, chat or work, publishes and reads applets; they need no permission. Never a consult. */
     applets?: boolean

@@ -175,10 +175,6 @@ export const MAX_BOT_CUSTOM_SLOTS = 1000
 /** The longest custom slot description. */
 export const MAX_BOT_CUSTOM_SLOT_DESCRIPTION = 200
 
-/** At most this many images a bot makes in a day (the owner's local day), counted by the service (#1088). */
-export const BOT_IMAGES_PER_DAY = 20
-/** At most this many images one activation (a chat turn with its continuations, or one piece of work) makes. */
-export const BOT_IMAGES_PER_TURN = 4
 /** The largest image file a bot saves; a bigger one is refused and nothing is saved. */
 export const MAX_BOT_IMAGE_BYTES = 8 * 1024 * 1024
 /** The longest description `make_image` sends. */

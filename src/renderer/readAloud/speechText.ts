@@ -85,6 +85,8 @@ export interface SpeechPipelineOptions {
   capabilities?: SpeechCapabilities
   /** Last human-written prose spoken before this chunk, for streaming reference deduplication. */
   previousSpokenText?: string
+  /** A numbered list came before this text, or may have: one starting at 2 goes on with it. */
+  listContinues?: boolean
 }
 
 /** True when `attachments` carries any applet, image, or file reference to speak. */
@@ -872,7 +874,7 @@ export function unmentionedAttachmentReferences(
   if (normalized.trim()) {
     const items: RawBlockItem[] = []
     const tree = mdParser.parse(normalized)
-    collectBlocks(tree.children as RootContent[], normalized, looksEnglish(normalized), undefined, (input) => input, (input) => input, seenAppletTitles, items)
+    collectBlocks(tree.children as RootContent[], normalized, looksEnglish(normalized), undefined, (input) => input, (input) => input, seenAppletTitles, { seen: false, nested: false }, items)
     for (let i = items.length - 1; i >= 0; i -= 1) {
       const item = items[i]!
       if (item.kind === 'prose') {
@@ -943,6 +945,24 @@ function tableCellText(cell: TableCell | undefined, preserveParentheses: boolean
   return cell ? tidyPunctuation(flattenBrackets(inlineText(cell.children as unknown as RootContent[]), preserveParentheses)) : ''
 }
 
+/** What the walk knows about numbered lists. */
+interface ListWalk {
+  /** A numbered list came earlier in the reply, so one starting at 2 goes on with it (code between two steps ends a list). */
+  seen: boolean
+  /** Inside a numbered item, where a second "first, second" would be mistaken for the outer one. */
+  nested: boolean
+}
+
+/** A list going on from an earlier one starts at most here: anything above is a number the reply says, such as a year. */
+const MAX_CONTINUED_START = 20
+
+/** An item's text with its place said first, unless it says it itself. */
+function withPlace(text: string, place: number): string {
+  const word = ordinalWords(place)
+  if (new RegExp(`^${word}\\b`, 'i').test(text)) return text
+  return `${word.charAt(0).toUpperCase()}${word.slice(1)}, ${text}`
+}
+
 function collectBlocks(
   nodes: readonly RootContent[],
   source: string,
@@ -951,6 +971,7 @@ function collectBlocks(
   restore: (input: string) => string,
   restoreDisplay: (input: string) => string,
   seenAppletTitles: Set<string>,
+  lists: ListWalk,
   out: RawBlockItem[]
 ): void {
   const preserveParens = Boolean(capabilities?.preserveParentheses)
@@ -1005,13 +1026,24 @@ function collectBlocks(
       continue
     }
     if (node.type === 'blockquote') {
-      collectBlocks(node.children, source, english, capabilities, restore, restoreDisplay, seenAppletTitles, out)
+      collectBlocks(node.children, source, english, capabilities, restore, restoreDisplay, seenAppletTitles, lists, out)
       continue
     }
     if (node.type === 'list') {
-      for (const item of node.children) {
+      const start = node.ordered && !lists.nested ? node.start ?? 1 : undefined
+      // Markdown makes a list of any line that starts with a number and a dot: "42. Want another one?" answers with 42.
+      const isNumber = start !== undefined && start > 1 && !(lists.seen && start <= MAX_CONTINUED_START)
+      if (start !== undefined) lists.seen = true
+      for (const [index, item] of node.children.entries()) {
+        const place = start === undefined ? undefined : start + index
+        if (place !== undefined && (isNumber || item.children.length === 0)) {
+          out.push({ kind: 'prose', text: finalizeSpokenText(String(place), english, capabilities, restore), pauseAfter: PAUSE_SENTENCE })
+        }
         const before = out.length
-        collectBlocks(item.children, source, english, capabilities, restore, restoreDisplay, seenAppletTitles, out)
+        const inside = place === undefined ? lists : { seen: true, nested: true }
+        collectBlocks(item.children, source, english, capabilities, restore, restoreDisplay, seenAppletTitles, inside, out)
+        const first = out[before]
+        if (english && place !== undefined && !isNumber && first?.kind === 'prose') first.text = withPlace(first.text, place)
         const last = out.at(-1)
         if (out.length > before && last?.kind === 'prose') last.pauseAfter = PAUSE_LIST_ITEM
       }
@@ -1312,7 +1344,7 @@ function spokenBlocks(markdown: string, options: SpeechPipelineOptions): SpokenB
     const english = options.english ?? looksEnglish(normalized)
     const protectedDoc = protectEngineTags(normalized, options.capabilities)
     const tree = mdParser.parse(protectedDoc.text)
-    collectBlocks(tree.children as RootContent[], protectedDoc.text, english, options.capabilities, protectedDoc.restore, protectedDoc.restoreDisplay, seenAppletTitles, items)
+    collectBlocks(tree.children as RootContent[], protectedDoc.text, english, options.capabilities, protectedDoc.restore, protectedDoc.restoreDisplay, seenAppletTitles, { seen: options.listContinues ?? false, nested: false }, items)
   }
   appendAttachmentRefs(options.attachments, seenAppletTitles, items)
   return resolveRawItems(items, options.surface ?? 'chat', options.previousSpokenText)

@@ -31,7 +31,8 @@ import type { UserQuestionService } from '../../../orchestrator/UserQuestionServ
 import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME, chatgptTokenCommand, codexMcpConfigOverrides, type CliCommand } from '../../../run/mcp/attachment'
 import type { CodexModelRoute } from '../../../../shared/harness/modelRoute'
 import { chatgptTokenBroker, type ChatGptTokenBroker } from './broker'
-import { checkRouteKey, CUSTOM_MODEL_PROVIDER, customProviderArgs, readCodexConfig, routeLayerProblem, routeSubject, routeTable, type KeyCheck } from './providerRoute'
+import { checkRouteKey, CUSTOM_MODEL_PROVIDER, customProviderArgs, readCodexConfig, routeLayerProblem, routeSubject, routeTable, type KeyCheck, type RunnableTable } from './providerRoute'
+import { CODEX_IMAGE_MODEL, codexImageModels, paidChatGptPlan, runCodexImage } from './images'
 import type { McpAttachment } from '../../../run/mcp/MousseMcpServer'
 import type { LoginSession } from '../../../providers/LoginSession'
 import {
@@ -108,13 +109,13 @@ import { NativeHelpers, type StrayThread } from './nativeHelpers'
 import { codexRulesFiles, readCodexUserSetup, type CodexUserSetup } from './userSetup'
 import { isMousseTempEntry } from '../../../data/closedPlaces'
 import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './oneShot'
-import { runCodexDirectOneShot, runCodexResponsesOneShot, type CodexDirectStream, type CodexResponsesStream } from './directOneShot'
+import { CHATGPT_CODEX_BASE_URL, runCodexDirectOneShot, runCodexResponsesOneShot, type CodexDirectStream, type CodexResponsesStream } from './directOneShot'
 import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
 import type { BotAuthority, BotCommandSandbox } from '../../../../shared/bots/personal/authority'
 import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
 import { type CodexSandboxProgram, codexSandboxStartFailure } from './botSandbox'
 import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, PlanWindowUse, TurnDeliveryPort } from '../../adapter'
-import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
+import { ImageRequestError, ONE_SHOT_TASK_TEXT, type GeneratedImage, type ImageModelFacts, type ImageRequestSpec, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import { QUESTIONS_REFUSED_MESSAGE } from '../../acp/permissions'
@@ -2060,9 +2061,13 @@ export class CodexProviderService {
     return this.app!.threadOwner
   }
 
-  /** Verify the server that will receive input, including a replacement after an observed account switch. */
+  /**
+   * Verify the server that will receive input, including a replacement after an observed account switch. `tokenOnly`: it
+   * is only asked for its token, which opens no thread, so it never waits for a turn to end (that turn may be the one
+   * asking); a server whose sign-in changed under its turns would give the old account's, and is refused.
+   */
   private async verifiedConnection(
-    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string; timing?: CodexTurnTiming } = {}
+    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string; timing?: CodexTurnTiming; tokenOnly?: boolean } = {}
   ) {
     let replacements = 0
     for (;;) {
@@ -2087,13 +2092,15 @@ export class CodexProviderService {
           const loaded = savedId && !app.unloading.has(savedId) ? this.loaded.get(savedId) : undefined
           const reuse = Boolean(loaded && (prepared ? this.canReuseThread(prepared, loaded, owner) : true))
           // No await between checking admission and pinning a loaded thread or reserving a new slot.
-          if (this.canAdmitThread(app)) {
+          if (options.tokenOnly ? !this.credentialsChanged(app) : this.canAdmitThread(app)) {
             if (savedId && loaded) reserved.add(savedId)
-            const release = this.holdThreads(app, reserved, !reuse)
+            const opens = !reuse && !options.tokenOnly
+            const release = this.holdThreads(app, reserved, opens)
             // The cap never holds a turn back: idle threads over it are unloaded alongside.
-            if (!reuse) this.unloadIdleOverCap(app)
+            if (opens) this.unloadIdleOverCap(app)
             return { conn, prepared, reuse, release }
           }
+          if (options.tokenOnly) throw new ImageRequestError('busy', 'The Codex sign-in changed, and turns still run on the one before.')
           await this.awaitRecycle(app, signal)
           continue
         }
@@ -2675,6 +2682,86 @@ export class CodexProviderService {
     return !this.stopped && !this.settingsError && !this.signedOut() && Boolean(this.binary()) && this.probeResult?.result.kind === 'signed_in'
   }
 
+  /** The agreed route's address and key, read now for one direct request; throws why it can't be used. */
+  private routeTableNow(): RunnableTable {
+    if (this.stopped || this.settingsError || this.signedOut() || (this.probeResult && this.probeResult.result.kind !== 'signed_in'))
+      throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
+    const read = routeTable(this.agreedRoute()!, readCodexConfig(this.codexHome()))
+    if (!read.ok) throw harnessAppError({ code: 'signed_out', message: read.message })
+    this.secrets.add(read.table.key)
+    return read.table
+  }
+
+  /**
+   * The picture models of this entry's own account. On an agreed route, the ones its address lists (the key check's
+   * answer); on OpenAI's own provider, Codex's own picture model while the ChatGPT plan is a paid one, as Codex offers it.
+   */
+  imageModels(): ImageModelFacts[] {
+    if (this.customRoute()) return codexImageModels(this.keyCheck?.result.kind === 'ok' ? this.keyCheck.result.imageModels : [])
+    const account = this.directOneShots() && this.signedInAsChecked() ? this.probeResult?.result : undefined
+    return account?.kind === 'signed_in' && paidChatGptPlan(account.planType) ? codexImageModels([CODEX_IMAGE_MODEL]) : []
+  }
+
+  /** One picture on this entry's own account (`runCodexImage`): one request, with the sign-in or key its chats use. */
+  async generateImage(spec: ImageRequestSpec, signal: AbortSignal): Promise<GeneratedImage> {
+    const controller = new AbortController()
+    this.controllers.add(controller)
+    const ends = AbortSignal.any([signal, controller.signal])
+    let sent = false
+    try {
+      ends.throwIfAborted()
+      const access = this.customRoute() ? await this.routeImageAccess(spec.model, ends) : await this.chatGptImageAccess(spec.model, ends)
+      sent = true
+      return await runCodexImage({ ...spec, ...access }, ends, this.dependencies.fetch)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof ImageRequestError || error instanceof AppError) throw error
+      // Codex was stopped, or could not be asked for its sign-in: whether the request had gone out decides if another may be sent.
+      throw new ImageRequestError(sent ? 'no_answer' : 'unreachable', this.redact(error instanceof Error ? error.message : String(error)))
+    } finally {
+      this.controllers.delete(controller)
+    }
+  }
+
+  /** The account just read may differ from the one a picture was offered on (a replaced key, an ended plan). */
+  private assertImageModel(id: string): void {
+    if (!this.imageModels().some((model) => model.id === id)) throw new ImageRequestError('unsupported', `This account does not list ${id} now.`)
+  }
+
+  private async routeImageAccess(model: string, signal: AbortSignal): Promise<{ token: string; baseUrl: string }> {
+    // A key replaced since the last check gets its own, so the models listed are this key's.
+    await abortable(this.routeAccount(this.agreedRoute()!, signal), signal)
+    const table = this.routeTableNow()
+    if (this.keyCheck?.subject !== routeSubject(table)) throw new ImageRequestError('unsupported', 'The API key changed while its models were read.')
+    this.assertImageModel(model)
+    return { token: table.key, baseUrl: table.baseUrl }
+  }
+
+  /** Codex's ChatGPT sign-in for one picture. Its process is let go once it gave the token: the request needs only that. */
+  private async chatGptImageAccess(model: string, signal: AbortSignal): Promise<{ token: string; baseUrl: string; headers: Record<string, string> }> {
+    if (!this.signedInAsChecked()) throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
+    // Held so the idle close doesn't end the process while it is asked.
+    const key = `image:${randomUUID()}`
+    this.activeThreads.add(key)
+    let release: (() => Promise<void> | undefined) | undefined
+    try {
+      const admission = await this.verifiedConnection(signal, new Set(), { tokenOnly: true })
+      release = admission.release
+      const token = await abortable(this.chatGptToken(admission.conn, signal), signal)
+      if (!token) throw harnessAppError({ code: 'signed_out', message: 'Codex did not give its ChatGPT sign-in for this request. Sign in to Codex again in Settings → Providers.' })
+      this.assertAccount(admission.conn)
+      // Changed while it was read: held for this picture, the process is only marked for replacement, and gave the old one.
+      if (this.app && this.credentialsChanged(this.app)) throw new ImageRequestError('busy', 'The Codex sign-in changed while it was read.')
+      this.assertImageModel(model)
+      const account = chatGptTokenWorkspace(token)
+      return { token, baseUrl: `${this.dependencies.directBaseUrl ?? CHATGPT_CODEX_BASE_URL}/codex`, headers: { originator: 'mousse', ...(account ? { 'chatgpt-account-id': account } : {}) } }
+    } finally {
+      this.activeThreads.delete(key)
+      void release?.()?.catch(() => undefined)
+      this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
+    }
+  }
+
   private async oneShotRequest(spec: Pick<OneShotSpec, 'model' | 'effort' | 'task'>, wire: OneShotWireRequest, events: OneShotEvents, signal: AbortSignal): Promise<{ text: string }> {
     signal.throwIfAborted()
     // Held for the whole request, so the idle close never ends the process under it.
@@ -2691,12 +2778,7 @@ export class CodexProviderService {
       const effort = spec.effort ?? supportedEffortOf(spec.model, cachedModels, EFFORTS)
       const { baseId } = parseThinkingSuffixFromModelId(spec.model)
       if (this.customRoute()) {
-        if (this.stopped || this.settingsError || this.signedOut() || (this.probeResult && this.probeResult.result.kind !== 'signed_in'))
-          throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
-        const route = this.agreedRoute()!
-        const read = routeTable(route, readCodexConfig(this.codexHome()))
-        if (!read.ok) throw harnessAppError({ code: 'signed_out', message: read.message })
-        this.secrets.add(read.table.key)
+        const table = this.routeTableNow()
         const known = baseId === 'default' ? cachedModels[0] : cachedModels.find((model) => model.id === baseId)
         const modelId = known?.id ?? (baseId === 'default' ? undefined : baseId)
         if (!modelId)
@@ -2708,8 +2790,8 @@ export class CodexProviderService {
           return await runCodexResponsesOneShot({
             model: modelId,
             effort: effort ?? namingEffortFromOption(spec, known) ?? known?.defaultEffort,
-            token: read.table.key,
-            baseUrl: read.table.baseUrl,
+            token: table.key,
+            baseUrl: table.baseUrl,
             system: wire.system,
             prompt: wire.prompt,
             ...(directImages?.length ? { images: directImages } : {}),
@@ -3337,8 +3419,9 @@ export class CodexProviderService {
     this.clearLoaded()
     this.orphans.clear()
     this.forgetCommands()
-    // The next process must prove its own sign-in before it gets a turn.
-    this.probeResult = undefined
+    // The next process must prove its own sign-in before it gets a turn. One closed because it takes a single use (an
+    // opaque auth store) leaves its check, as `probe` does, so the entry stays listed between uses.
+    if (!app.terminal?.coldOnly || this.credentialsChanged(app)) this.probeResult = undefined
     for (const [threadId, run] of [...this.turns]) {
       this.turns.delete(threadId)
       run.fail(reason)
