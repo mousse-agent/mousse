@@ -2,10 +2,10 @@ import { dayLabel } from './render'
 
 /**
  * The memory guard (docs/plans/bot-context.md §9): every `memory_save`, and every journal row that
- * enters a context pack, passes it first. It rejects invisible and bidi characters, credential
- * shapes (secrets belong in a vault, #595, never in memory) and instruction-shaped text. In a pack
- * only the credential piece of a row is held back. These are heuristics, not proofs: the pack still
- * frames everything it carries as data.
+ * enters a context pack, passes it first. It rejects invisible and bidi characters and
+ * instruction-shaped text. Credential shapes never stay in a text sent with every turn: a save keeps
+ * them apart (`takeCredential`), an open item refuses them, and in a pack that piece of a row is held
+ * back. These are heuristics, not proofs: the pack still frames everything it carries as data.
  */
 
 export type GuardReason = 'invisible' | 'credential' | 'instruction'
@@ -120,7 +120,7 @@ function credentialSpans(text: string): Span[] {
   return merged
 }
 
-const CREDENTIAL_MESSAGE = 'It looks like a password, key or token. Secrets are never kept in memory.'
+const CREDENTIAL_MESSAGE = 'It looks like a password, key or token, and this is part of every message. Keep it in memory_save\'s secret and name that entry here.'
 
 function instruction(text: string): GuardResult | undefined {
   return INSTRUCTIONS.some((pattern) => pattern.test(text))
@@ -128,11 +128,67 @@ function instruction(text: string): GuardResult | undefined {
     : undefined
 }
 
-/** The guard for a `memory_save`: all three checks, and any credential refuses the save. */
+/** The guard for a memory entry's text (once `takeCredential` had its turn) and for an open item: all three checks. */
 export function guardMemoryText(text: string): GuardResult {
   return invisible(text) ??
     (credentialSpans(text).length ? { ok: false, reason: 'credential', message: CREDENTIAL_MESSAGE } : undefined) ??
     instruction(text) ?? OK
+}
+
+const WORD = /[\p{L}\p{N}]/u
+/** A shorter value is not looked for in other text: it would match by chance. */
+const MIN_SECRET_CHARS = 4
+
+/**
+ * `value` as whole words, however it was copied: a line break may read as a space, and JSON escapes line breaks, quotes
+ * and backslashes. A number inside a longer one, a date or a time is not it.
+ */
+function secretPattern(value: string): string {
+  const number = /^\p{N}+$/u.test(value)
+  const before = WORD.test([...value][0]!) ? `(?:(?<![\\p{L}\\p{N}]${number ? '|\\p{N}[-/.:]' : ''})|(?<=\\\\[nrt]))` : ''
+  const after = WORD.test([...value].at(-1)!) ? `(?![\\p{L}\\p{N}]${number ? '|[-/.:]\\p{N}' : ''})` : ''
+  const words = value.replace(/\s+|["\\$()*+./?[\]^{|}]/g, (part) =>
+    /\s/.test(part) ? '(?:\\s|\\\\+[nrt])+' : part === '"' ? '\\\\*"' : part === '\\' ? '\\\\+' : `\\${part}`)
+  return `${before}${words}${after}`
+}
+
+/**
+ * Splits a text to save into its words and the password, key or token in it: `secret`, else all from the first thing
+ * that looks like one to the end of the last (one said twice is that one). Each place the words say it is cut.
+ */
+export function takeCredential(text: string, secret?: string): { text: string; secret?: string } {
+  const spans = secret === undefined ? credentialSpans(text) : []
+  const found = new Set(spans.map(([start, end]) => text.slice(start, end).trim()))
+  if (spans.length > 1 && found.size === 1) return takeCredential(text, [...found][0])
+  const value = secret ?? (spans.length ? text.slice(spans[0]![0], spans.at(-1)![1]).trim() : undefined)
+  if (!value) return { text }
+  const rest = spans.length ? `${text.slice(0, spans[0]![0]).replace(/[\s:="'`]+$/, '')} ${text.slice(spans.at(-1)![1]).replace(/^["'`]/, '')}` : text
+  return { text: rest.replace(new RegExp(`[\\s:="'\`]*${secretPattern(value)}["'\`]?`, 'gu'), ' ').trim(), secret: value }
+}
+
+/** The longest piece of `value` that reads the same in every copy of it (`secretPattern`); undefined for a value not looked for. */
+export function secretPiece(value: string): string | undefined {
+  return value.length < MIN_SECRET_CHARS ? undefined
+    : value.split(/[\s"\\]+/).reduce((longest, piece) => piece.length > longest.length ? piece : longest, '')
+}
+
+/** Replaces each of `secrets` in a text by its `mark`. */
+export function secretHider(secrets: ReadonlyArray<{ value: string; mark: string }>): (text: string) => string {
+  const looked = secrets.filter(({ value }) => secretPiece(value) !== undefined)
+  if (!looked.length) return (text) => text
+  // Most texts hold none, and are left at once.
+  const pieces = looked.map(({ value }) => secretPiece(value)!)
+  const pattern = new RegExp(looked.map(({ value }) => `(${secretPattern(value)})`).join('|'), 'gu')
+  return (text) => pieces.some((piece) => text.includes(piece))
+    ? text.replace(pattern, (...found) => looked[found.slice(1).findIndex((group) => group !== undefined)]!.mark)
+    : text
+}
+
+const OWN_REFUSAL = /(?:^|[.!?;:]\s+|\n\s*)(?:[-+*•]\s*)?[*_]*i(?:['’]m| am)?\s+(?:can['’]?t|cannot|can not|won['’]?t|will (?:not|never)|(?:not|un)\s?(?:able|allowed|willing)|refuse|decline)\b/i
+
+/** Whether a note says what the bot itself won't or can't do. Kept, the bot would follow it for good. */
+export function isOwnRefusal(text: string): boolean {
+  return OWN_REFUSAL.test(text.trim())
 }
 
 export type PackTextResult = { ok: true; text: string } | Extract<GuardResult, { ok: false }>
@@ -149,6 +205,8 @@ export function guardPackText(text: string, who: string, marker: string): PackTe
 }
 
 export const MEMORY_SECRET_MARKER = '[held back: looks like a secret]'
+/** What the owner sees in place of a kept password. */
+export const MEMORY_SECRET_DOTS = '•••••'
 
 /** Mask credentials without refusing instructions or hidden text in explicitly requested history. */
 export function maskMemoryCredentials(text: string, marker = MEMORY_SECRET_MARKER): string {
@@ -163,9 +221,9 @@ export function maskMemoryCredentials(text: string, marker = MEMORY_SECRET_MARKE
   return out + text.slice(at)
 }
 
-/** SQLite search groups: ordinary (1), eligible guarded (2), or hidden-only match (0). */
-export function classifyMemorySearchText(text: string, terms: readonly string[], allWords: boolean): number {
-  const visibleText = maskMemoryCredentials(text, '')
+/** SQLite search groups: ordinary (1), eligible guarded (2), or hidden-only match (0). `cut` takes out what memory keeps apart. */
+export function classifyMemorySearchText(text: string, terms: readonly string[], allWords: boolean, cut: (text: string) => string): number {
+  const visibleText = maskMemoryCredentials(cut(text), '')
   if (visibleText === text) return 1
   const words = new Set(visibleText.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])
   const matches = terms.map((term) => words.has(term))

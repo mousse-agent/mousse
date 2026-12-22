@@ -15357,6 +15357,8 @@ export class OrchestratorService extends EventEmitter {
     try {
       const session = threadId === this.boundSession.threadId ? this.boundSession : this.sessions.get(threadId)
       if (!session) return
+      // A personal bot's thread is in no list: its row shows the reply its chat keeps, without the passwords its memory does.
+      if (this.threadStore.getThread(threadId)?.botOwned) return
       const preview = latestReplyPreview(session.messages, this.keptSecretMaskerFor?.(threadId))
       if (preview !== undefined || rewound) this.threadStore.setThreadLastReply(threadId, preview)
     } catch (error) {

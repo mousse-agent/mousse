@@ -281,17 +281,18 @@ export function digestOpenThreads(text: string): DigestOpenThread[] {
   return threads
 }
 
-/** A digest's standing constraints, one item a line: the next digest carries them over. */
-export function digestConstraints(text: string | undefined): string[] {
+/**
+ * A digest's standing constraints, one item a line: the next digest carries them over. `hide` takes the passwords memory
+ * keeps out of them before they are split, as one may run over several lines.
+ */
+export function digestConstraints(text: string | undefined, hide = (words: string) => words): string[] {
   const lines = (text ?? '').split('\n')
   const start = lines.findIndex((line) => isHeading(line, DIGEST_SECTIONS[0]))
   if (start < 0) return []
-  const out: string[] = []
-  for (const line of lines.slice(start + 1)) {
-    if (DIGEST_SECTIONS.some((section) => isHeading(line, section))) break
-    if (line.trim().startsWith('-') && !/^-\s*none\.?$/i.test(line.trim())) out.push(line.trim())
-  }
-  return out
+  const after = lines.slice(start + 1)
+  const end = after.findIndex((line) => DIGEST_SECTIONS.some((section) => isHeading(line, section)))
+  return hide(after.slice(0, end < 0 ? undefined : end).join('\n')).split('\n').map((line) => line.trim())
+    .filter((line) => line.startsWith('-') && !/^-\s*none\.?$/i.test(line))
 }
 
 /** A digest's text without its standing constraints (the heading and its items): a newer digest carries them. */
