@@ -1,7 +1,8 @@
 import { spawn } from 'child_process'
+import { uptime } from 'os'
 import { join } from 'path'
 import { cliEntryScript, resolveCliPathForInstall } from '../cliLaunch'
-import { MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBundle } from '../../mms/startup/macos'
+import { launchdJobUsesShim, MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBundle } from '../../mms/startup/macos'
 import type { ParsedArgs } from '../parseArgs'
 import { exitWithError, writeOutput } from '../output'
 import { createDaemonOwner } from '../daemonOwner'
@@ -30,7 +31,9 @@ import {
 import {
   createOwnerToken,
   formatOwnerBusyMessage,
+  isOwnerRecordLive,
   MmsOwnerBusyError,
+  type MmsOwnerRecord,
   resolveOwnerStatus
 } from '../../mms/ownership/MmsOwnerLease'
 import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause, type DaemonStopCause, STARTUP_FAILED_SHUTDOWN_REASON, STORAGE_FULL_SHUTDOWN_REASON } from '../daemonDiagnostics'
@@ -361,8 +364,10 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
   } catch (err) {
     if (err instanceof MmsOwnerBusyError) {
       log(formatOwnerBusyMessage(err.owner, err.heldUnreadable))
-      // No MMS created, or create threw before assignment — still cleanup if any.
-      await shutdown('owner-busy', 1)
+      // launchd starts the service again after any exit but 0 (`KeepAlive.SuccessfulExit = false`): never while another
+      // service runs the home, always when none does.
+      const exitCode = process.env.XPC_SERVICE_NAME === MACOS_LABEL && heldByRunningService(err.owner) ? 0 : 1
+      await shutdown('owner-busy', exitCode)
       return state
     }
     // A stop during startup can make a startup step fail (the protocol server
@@ -377,6 +382,15 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     startupTimingEnd()
     releaseElectronQuit?.()
   }
+}
+
+/**
+ * Whether a service that runs now holds the home. `MmsOwnerBusyError` also stands for an owner file that could not be
+ * written, read or removed (a full disk, no permission), and for one left from before a restart of the computer, whose
+ * pid another program may have now.
+ */
+function heldByRunningService(owner: MmsOwnerRecord | null): boolean {
+  return owner !== null && isOwnerRecordLive(owner) && Date.parse(owner.acquiredAt) > Date.now() - uptime() * 1000
 }
 
 async function runForeground(homeFlag?: string): Promise<void> {
@@ -403,7 +417,9 @@ async function runForeground(homeFlag?: string): Promise<void> {
  */
 async function tieLaunchAgentFirst(): Promise<void> {
   const tied = await tieLaunchAgentToBundle(resolveCliPathForInstall(process.argv[1])).catch(() => false)
-  if (!tied || process.env.XPC_SERVICE_NAME !== MACOS_LABEL || !reloadLaunchAgent()) return
+  if (process.env.XPC_SERVICE_NAME !== MACOS_LABEL) return
+  const needsReload = tied || (await launchdJobUsesShim().catch(() => false))
+  if (!needsReload || !reloadLaunchAgent()) return
   await new Promise((resolve) => setTimeout(resolve, RELOAD_WAIT_MS))
 }
 
@@ -564,11 +580,20 @@ async function installService(
 ): Promise<void> {
   const homeDir = canonicalizeHome(resolveMousseHome(homeFlag))
 
-  await installServiceEntry({
+  const { reloadStarted } = await installServiceEntry({
     homeDir,
     headless,
     scriptPath: process.argv[1] ?? cliEntryScript(import.meta.url)
   })
+  if (reloadStarted) {
+    // It ends the service this terminal belongs to, and may still be running: its result is not known here.
+    writeOutput(mode, {
+      installed: true,
+      reloadStarted,
+      detail: 'Wrote the login agent and started to restart the Mousse service. That has not finished yet: check it with `mousse-cli service status`.'
+    })
+    return
+  }
   const status = await getMmsStartupStatus()
   writeOutput(mode, { ...status, installed: true })
 }

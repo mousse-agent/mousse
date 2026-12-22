@@ -1,7 +1,10 @@
 import {
   GROUP_SEND_MENTIONS,
   GROUP_WATCH,
+  type GroupCachedInput,
+  type GroupCachedReply,
   type GroupCalls,
+  type GroupSummary,
   type GroupCapability,
   type GroupMethod,
   type GroupWatchEvent,
@@ -10,7 +13,8 @@ import {
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, Replies, spawnGroupClient, type GroupChild } from './pipe'
-import { chatMethods, methods, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
+import type { GroupMessageCache } from './messageCache'
+import { chatMethods, methods, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
 
@@ -474,7 +478,8 @@ export class GroupService {
   private readonly discoveredIds = new Set<string>()
   private ignoredEvents = false
   private disposed = false
-  private active = 0
+  /** The requests in flight. One count per client process: those of an ended one hold no slot of the next. */
+  private slots = { active: 0 }
 
   constructor(
     readonly profileId: string,
@@ -489,6 +494,46 @@ export class GroupService {
   /** Who answers the child's `pass.needed` events. */
   setPassBroker(broker: PassBrokerFn | undefined) {
     this.broker = broker
+  }
+
+  private listFilter?: (groups: GroupSummary[]) => GroupSummary[]
+  /** Which Groups of a list page this service answers with. */
+  setListFilter(filter: (groups: GroupSummary[]) => GroupSummary[]) {
+    this.listFilter = filter
+  }
+
+  private gate?: () => Promise<void> | undefined
+  /**
+   * Asked before every request but the clear itself: what the request has to wait for, if anything. When that fails,
+   * the request does too, so no Group is read, watched or changed.
+   */
+  setGate(gate: () => Promise<void> | undefined) {
+    this.gate = gate
+  }
+
+  /** Waits for the gate. Callers ask it again right after: the account can have changed once more meanwhile. */
+  private async opened(wait: Promise<void>, signal?: AbortSignal) {
+    try {
+      await wait
+    } catch {
+      throw failure()
+    }
+    if (this.disposed || signal?.aborted) throw failure()
+  }
+
+  /** Grows each time an account leaves, for a watch that is not yet with the client then. */
+  private era = 0
+
+  /**
+   * Ends the client process when it still works for someone: its unanswered requests fail and its watches end, so
+   * nothing asked before this is answered after it. The next request starts a new one.
+   */
+  async retire(): Promise<void> {
+    this.era++
+    this.discoveredIds.clear()
+    if (!this.slots.active && !this.watches.size) return
+    this.slots = { active: 0 }
+    await this.session?.close()
   }
 
   /**
@@ -546,14 +591,17 @@ export class GroupService {
   ): Promise<GroupCalls[M][1]> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validInput(method, params)) throw failure('invalid_params')
-    if (this.active >= 8) {
-      console.warn('[groups] client busy', { op: method, active: this.active })
+    const input = structuredClone(params)
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    if (this.slots.active >= 8) {
+      console.warn('[groups] client busy', { op: method, active: this.slots.active })
       throw failure('busy')
     }
-    const input = structuredClone(params)
     const session = this.connect()
-    this.active++
+    const slots = this.slots
+    slots.active++
     const cancel = () => session.stop()
+    const since = this.messages?.epoch ?? 0
 
     signal?.addEventListener('abort', cancel)
     const allowEnrolledHandle =
@@ -567,19 +615,26 @@ export class GroupService {
       const result = await this.passing(session, method, input, requireChat, valid)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       if (method === 'groups.list' && result && typeof result === 'object' && 'groups' in result) {
-        const groups = (result as { groups: { groupId: string; discovered?: true }[] }).groups
+        const page = result as { groups: GroupSummary[] }
+        if (this.listFilter) page.groups = this.listFilter(page.groups)
+        const groups = page.groups
         for (const group of groups) {
           if (group.discovered) this.discoveredIds.add(group.groupId)
           else this.discoveredIds.delete(group.groupId)
         }
       }
+      this.remember((messages) => messages.answered(method, input as GroupCalls[M][0], result, since))
       // Opening history advances the local read position.
       if (method === 'groups.send' || method === 'groups.open')
         this.changed(method === 'groups.send' ? 'send' : 'open')
       return result
+    } catch (error) {
+      if (error instanceof DomainRpcError && error.code === 'access_denied')
+        this.remember((messages) => messages.refused(method, input))
+      throw error
     } finally {
       signal?.removeEventListener('abort', cancel)
-      this.active--
+      slots.active--
     }
   }
 
@@ -595,13 +650,15 @@ export class GroupService {
   ): Promise<GroupWatchReply> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validWatchInput(input)) throw failure('invalid_params')
+    for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
+    const era = this.era
     if (!(await this.capabilities()).includes(GROUP_WATCH)) throw failure('unsupported')
-    if (signal?.aborted) throw failure()
+    if (signal?.aborted || era !== this.era) throw failure()
     const session = this.connect()
     let watch = this.watches.get(input.groupId)
     while (watch?.leaving) {
       await watch.leaving
-      if (signal?.aborted || this.disposed) throw failure()
+      if (signal?.aborted || this.disposed || era !== this.era) throw failure()
       watch = this.watches.get(input.groupId)
     }
     if (watch?.session !== session) watch = undefined
@@ -720,6 +777,7 @@ export class GroupService {
     const { event, watchId } = parsed
     const watch = this.watches.get(event.groupId)
     if (!watch || watch.session !== session) return true
+    if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
     // Another watch of this Group (an old one ending): not this one's.
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
     if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
@@ -923,6 +981,32 @@ export class GroupService {
     }
   }
 
+  private messages?: GroupMessageCache
+  /** Where the messages windows read are kept for the next open. Without it nothing is kept. */
+  setMessageCache(cache: GroupMessageCache) {
+    this.messages = cache
+  }
+
+  /** A fault in what is kept never fails the Group's own request: all of it is deleted, and nothing more is kept until Mousse restarts. */
+  private remember(tell: (messages: GroupMessageCache) => void) {
+    if (!this.messages) return
+    try {
+      tell(this.messages)
+    } catch (error) {
+      const faulty = this.messages
+      this.messages = undefined
+      console.warn('[groups] stopped keeping messages', { code: (error as { code?: string }).code ?? (error as Error).name })
+      faulty.wipe()
+    }
+  }
+
+  /** The kept messages of a channel, at once: the client is not asked, and nothing is marked read. */
+  cached(input: GroupCachedInput): GroupCachedReply {
+    if (this.disposed) throw failure()
+    if (!validCachedInput(input)) throw failure('invalid_params')
+    return { page: this.messages?.read(input.groupId, input.channelId, !!input.includeMeta) ?? null }
+  }
+
   /** Every operation the client listed, for MMS's own hosted Group work. Empty when it cannot start. */
   async listed(): Promise<string[]> {
     if (this.disposed) return []
@@ -937,14 +1021,18 @@ export class GroupService {
   async managed(op: ManagedOp, input: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
     // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
-    // so gating it behind `this.active >= 8` would starve the call waiting on it.
-    const internal = op === 'groups.pass.supply' || op === 'groups.issuers.set'
-    if (!internal && this.active >= 8) {
-      console.warn('[groups] client busy', { op, active: this.active })
+    // so gating it behind `this.slots.active >= 8` would starve the call waiting on it.
+    // The clear of an account that left must not wait for a free slot either.
+    const clear = op === 'groups.hosted.clear'
+    const internal = clear || op === 'groups.pass.supply' || op === 'groups.issuers.set'
+    if (!clear) for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait)
+    if (!internal && this.slots.active >= 8) {
+      console.warn('[groups] client busy', { op, active: this.slots.active })
       throw failure('busy')
     }
     const session = this.connect()
-    if (!internal) this.active++
+    const slots = this.slots
+    if (!internal) slots.active++
     try {
       const valid = (value: unknown): value is Record<string, unknown> =>
         !!value && typeof value === 'object' && !Array.isArray(value)
@@ -953,13 +1041,12 @@ export class GroupService {
         const { result } = await session.call(op, input, false, valid).catch((error: unknown) => {
           throw error instanceof DomainRpcError ? failure(error.code) : failure()
         })
+        if (clear) this.discoveredIds.clear()
         return result
       }
-      const result = await this.passing(session, op, input, false, valid)
-      if (op === 'groups.hosted.clear') this.discoveredIds.clear()
-      return result
+      return await this.passing(session, op, input, false, valid)
     } finally {
-      if (!internal) this.active--
+      if (!internal) slots.active--
     }
   }
 

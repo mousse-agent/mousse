@@ -1,3 +1,4 @@
+import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
 import {
   isGroupMessageText as text,
   GROUP_CHAT_METHODS,
@@ -10,8 +11,10 @@ import {
   type GroupTransferCalls,
   type GroupWatchEvent,
   type GroupWatchInput,
+  type GroupCachedInput,
   type HostedGroupMethod
 } from '../../shared/groups'
+import type { CachedChannel } from './messageCache'
 
 type Rule = (value: unknown) => boolean
 type Fields = Record<string, Rule>
@@ -121,6 +124,31 @@ function aboveFloor(value: unknown) {
   const floor = BigInt(p.floor)
   return floor <= BigInt(p.head) && p.messages.every((m) => BigInt(m.sequence) > floor)
 }
+const cachedPage = exact(
+  {
+    ...channel,
+    v: (v) => v === 1,
+    myMemberId: id,
+    meta: flag,
+    days: size,
+    keptUntil: millis,
+    seen: (v) => Array.isArray(v) && v.length > 0 && list(exact({ from: count, at: millis }), 'from', 1024)(v),
+    head: count,
+    members: list(member, 'memberId'),
+    bots: list(bot, 'botId'),
+    messages: list(message, 'messageId', GROUP_HISTORY_LIMIT)
+  },
+  { floor: count }
+)
+/** A file of the message cache: the exact shape, with every message between its floor and head and none missing. */
+export function validCached(value: unknown): value is CachedChannel {
+  if (!cachedPage(value) || !aboveFloor(value)) return false
+  const { head, messages } = value as CachedChannel
+  const start = BigInt(head) - BigInt(messages.length)
+  return messages.every((m, i) => BigInt(m.sequence) === start + BigInt(i + 1))
+}
+const cachedInput = exact(channel, { includeMeta: (v) => v === true })
+export const validCachedInput = (value: unknown): value is GroupCachedInput => cachedInput(value)
 // A mute is personal: it answers with the channel and its new state, never a revision.
 const muteState = exact({ ...channel, muted: flag })
 const editInputs = {
@@ -610,8 +638,7 @@ const hostedInputs: Record<HostedGroupMethod, Rule> = {
   ),
   'groups.hosted.status': exact(hostedOp),
   'groups.hosted.cancel': exact(hostedOp),
-  'groups.hosted.sync': exact({}),
-  'groups.hosted.clear': exact({})
+  'groups.hosted.sync': exact({})
 }
 export const hostedMethods = Object.keys(hostedInputs) as HostedGroupMethod[]
 

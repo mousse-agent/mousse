@@ -169,6 +169,8 @@ import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingService'
 import { GroupService } from './groups/GroupService'
+import { GroupMessageCache } from './groups/messageCache'
+import { MessageVault } from './groups/messageVault'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
@@ -1572,7 +1574,7 @@ export class MmsProfileServices {
     if (personalBots) this.orchestrator.on('thread-message', (payload: { threadId?: unknown; message?: ChatMessage }) => {
       if (typeof payload?.threadId !== 'string' || !payload.message || !isStepMessage(payload.message)) return
       const threadId = payload.threadId
-      try { personalBots.stepStarted(threadId, () => this.orchestrator.liveMessagesForSave(threadId)) } catch { /* a status never fails the call */ }
+      try { personalBots.stepStarted(threadId, () => this.orchestrator.liveMessagesForSave(threadId), payload.message.activity?.kind) } catch { /* a status never fails the call */ }
     })
     this.orchestrator.setBotDispatcher(personalBots)
     // The bots' side of a work's subagents: without it none starts, runs or is delivered.
@@ -1990,6 +1992,16 @@ export class MmsProfileServices {
       })
     })
     this.platform.onDispose(() => this.groups.close())
+    const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
+    this.groups.setMessageCache(groupMessages)
+    groupMessages.onForgotten = (what) =>
+      this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'groups.forgotten', ...what, profileId: this.profileId } }
+      })
+    const sweep = setInterval(() => groupMessages.sweep(), 10 * 60_000)
+    sweep.unref()
+    this.platform.onDispose(() => clearInterval(sweep))
     this.groupBotBindings = new BotBindings(join(this.homeDir, 'groups', 'bot-bindings.json'))
     this.startGroupBotBridge()
     this.managedHosted = new ManagedHosted(
@@ -2001,6 +2013,7 @@ export class MmsProfileServices {
     )
     const managedHosted = this.managedHosted
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
+      groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account)
     })
     this.platform.onDispose(() => {

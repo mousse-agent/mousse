@@ -184,7 +184,7 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
   if (code === 'access_denied' || code === 'forbidden')
     return {
       message:
-        'You no longer have access to this Group. If this device was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.',
+        'This device does not have access to this Group. If it was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.',
       retryable: false,
       denied: true,
       malformed: false
@@ -930,7 +930,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       // Only a rejected read can be a disconnect. Invalid data always closes the view.
       readingDetails = false
       const view = checkDetails(group, channel.channelId, info, detail)
-      if (detail.adminsOnly && group.role === 'member') chat?.forgetDrafts(group, channel.channelId)
+      if (detail.adminsOnly && group.role === 'member') chat?.forgetDrafts(group, channel.channelId, true)
       prefs().last.set(group.groupId, channel.channelId)
       pendingTarget = null
       resetRetry()

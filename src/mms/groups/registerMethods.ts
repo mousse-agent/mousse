@@ -1,12 +1,12 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
-import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, type GroupBotBindingRecord, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
+import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, type GroupBotBindingRecord, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupService } from './GroupService'
 import type { HostedGroups } from './hosted/HostedGroups'
 import { hostedCall } from './hosted/methods'
-import { hostedMethods, validHostedInput, methods, validInput, validWatchInput } from './validation'
+import { hostedMethods, validCachedInput, validHostedInput, methods, validInput, validWatchInput } from './validation'
 
 const refs: Record<GroupMethod, MethodRefs> = {
   'groups.list': 'none',
@@ -170,7 +170,8 @@ export function registerGroupCapabilities(
 /**
  * Live updates for the Group a window shows (issue #3287): `groups.watch` subscribes this window, and the client's
  * changes arrive as `groups.watch` events on this window's own connection only. `groups.unwatch` drops the window
- * (the client's watch stays until the client ends it), as does closing the window.
+ * (the client's watch stays until the client ends it), as does closing the window. `groups.cached` answers with the
+ * messages kept from earlier reads, to the same local windows only.
  */
 export function registerGroupWatch(
   domains: DomainHandlerRegistry,
@@ -250,6 +251,21 @@ export function registerGroupWatch(
         throw new DomainRpcError('unavailable', 'Connection closed')
       }
       return reply
+    }
+  })
+  domains.register<GroupCachedInput>({
+    method: 'groups.cached',
+    refs: { result: { text: ['page.messages[].text'] } },
+    scope: 'profile',
+    capability: CHAT_CAPABILITY,
+    requiredCapabilities: [CHAT_CAPABILITY],
+    validate(params) {
+      if (!validCachedInput(params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return structuredClone(params)
+    },
+    async handle(context, params, binding) {
+      const { groups } = await local(context, binding?.profileId)
+      return groups.cached(params)
     }
   })
   domains.register<{ groupId: string }>({
@@ -382,8 +398,7 @@ const hostedRefs: Record<HostedGroupMethod, MethodRefs> = {
   'groups.hosted.create': { params: { text: ['name', 'displayName'] } },
   'groups.hosted.status': 'none',
   'groups.hosted.cancel': 'none',
-  'groups.hosted.sync': 'none',
-  'groups.hosted.clear': 'none'
+  'groups.hosted.sync': 'none'
 }
 
 /** The hosted creation adapter's profile methods (issue #3287). Only a local window may call them. */

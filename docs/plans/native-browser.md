@@ -27,6 +27,8 @@ The viewer calls `bots.browser.control` with the displayed tab ID, document vers
 
 An authorized run uses `browser_open` to open a new address, `browser_tabs` to select one of its thread’s tabs, `browser_observe` to see it and `browser_act` for a click, scroll, text or a key. The model uses pixels of the observed picture. The host checks the document version again before dispatching input. Read-only observations do not claim a tab.
 
+With the picture comes the page's visible text and, in brackets, what its fields hold: typed text, passwords, the chosen option, `[x]` or `[ ]` for a checkbox. A saved sign-in password never reaches the agent this way: in the page Mousse typed it in, everything typed reads as `[hidden]` until the page is loaded anew. In any tab on a site it was typed on, password fields read as `[hidden]` and the password itself is dotted out. Frames are not read.
+
 On a phone or another computer, **Follow bot** selects the last tab the bot targeted among those this viewer can see. When there is no live target it falls back to an available tab. Selecting a specific tab or taking control pins that viewer to it. Hand-back lets a live run act again only after a new observation. The viewer waits for the next picture to load before accepting more input.
 
 The laptop test in `tests/netEngine/checks/botRouter.test.ts` pairs two local services, supplies a test picture at the browser boundary and drops a click reply. It checks that reconnecting did not resend the click. The separate `tests/nativeTabs-electron.test.ts` runs a real page in Electron, exercises handoff with a simulated viewer and verifies the resulting form contents.
