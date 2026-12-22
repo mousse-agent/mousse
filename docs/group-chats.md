@@ -72,8 +72,8 @@ A bot that can't answer well without knowing something asks the channel, with `q
 - **One answer counts, for everyone.** The computer the bot runs on takes answers in the order the server gave them. The first valid one counts, the question then says who answered what, and the bot carries on in the same channel with what it was first asked. Later answers do nothing.
 - **Who may answer is checked when the answer is read**, not when it was asked or sent: on the owner's list for that bot, still in the Group and the channel. A person who is not gets no word back, as with a mention; their window says so after 20 seconds and gives the buttons back.
 - **It never gives a permission.** The choices are words. One that would act for the owner, a permission request and the question of one of the owner's threads are refused in a Group. The turn an answer starts holds what the owner chose for that Group and that person, and nothing more.
-- **It survives a restart.** Open questions, and answers that counted but were not yet carried on with, are kept with the bot's state in `groups/bot-bridge`, their words encrypted as those of waiting replies are. When the words can't be read there, as without an OS vault after a restart, they are read from the channel, where the question stands. A question that was not posted yet is then lost, like a reply.
-- **None is lost for want of room.** A bot keeps 16 questions open. To ask another, it closes the oldest for all to see. One that still waits to be posted is never closed; should 64 wait, the bot is told that it can't ask for now.
+- **It survives a restart.** Open questions, and answers that counted but were not yet carried on with, are kept with the bot's state in `groups/bot-bridge`, their words encrypted as those of waiting replies are. When the words can't be read there, as without an OS vault after a restart, they are read from the channel, where the question stands. A question or reply that was not posted yet is taken from the bot's own record, which has it before the bot is told that it was saved. A mention whose turn had not ended is taken up again; its turn never runs twice.
+- **None is lost for want of room.** A bot keeps 16 questions open. To ask another, it closes the oldest for all to see. One that still waits to be posted is never closed. Should 64 be open or wait to be told, the bot is told that it can't ask for now.
 
 On the wire these are plain messages in ordinary words (`src/shared/groupQuestions.ts`), so an app that doesn't know them, the phone app included, shows them as they are:
 
@@ -140,8 +140,8 @@ until Mousse restarts.
   stored is wiped from its database when the client starts. If that fails the client does
   not start, and tries again the next time. No OS vault is needed for this.
 - A bot's reply that is not posted yet waits in `groups/bot-bridge`, encrypted by the OS
-  vault. Without one it is kept in memory only, and a restart loses it. It is never posted
-  twice. While the vault does not answer, the reply waits.
+  vault. Without one it is kept in memory only, and after a restart it is taken from the bot's
+  own record. It is never posted twice.
 - Copies elsewhere, such as backups, are not reached.
 
 ## Checking the integration
