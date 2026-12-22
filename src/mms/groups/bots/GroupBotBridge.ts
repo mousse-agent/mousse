@@ -91,7 +91,7 @@ export interface GroupBotTurns {
 
 /** What the bridge needs of the chat Group client (`GroupService`). */
 export interface GroupBotClient {
-  /** A `guard` that refuses fails the request with `withdrawn`. An error marked `unsent` was never written either. */
+  /** A `guard` that refuses fails the request with `withdrawn`. An error marked `unsent` was not posted either: it was never written, or refused for a pass. */
   call<M extends GroupMethod>(
     method: M,
     input: GroupCalls[M][0],
@@ -370,16 +370,26 @@ export class GroupBotBridge {
         if (codeOf(error) === 'withdrawn') return done(reply.opId)
         const unsent = (error as { unsent?: unknown } | null)?.unsent === true
         const denied = codeOf(error) === 'access_denied'
-        if (denied && (await this.removed(binding))) throw new Denied()
         // `busy`: this app or the client had no room for it. The client keeps each opId, so a second send never posts twice.
         if (unsent || denied || codeOf(error) === 'pass_required' || codeOf(error) === 'busy') {
           // It never committed: sent later with the same opId, unless this bot may not post there now.
           mark(false)
+          if (denied && (await this.removed(binding))) throw new Denied()
           if ((denied || (unsent && codeOf(error) === 'not_found')) && !(await this.mayPost(binding, reply.channelId))) return done(reply.opId)
           return
         }
         // Uncertain: kept as pending and read back with reply.status on the next poll.
         mark(true)
+        // Asked at once, the client can't have forgotten it: a reply it does not know was never saved there (it could not
+        // connect), so never sent. Asked later, that would prove nothing.
+        if (codeOf(error) !== 'unavailable') return
+        const { groupId, botId } = binding
+        const found = await this.groups.call('groups.bots.reply.status', { groupId, botId, opId: reply.opId }).then(
+          ({ state }) => state,
+          (refusal: unknown) => (codeOf(refusal) === 'unknown_operation' ? 'not_committed' : undefined)
+        )
+        if (found === 'not_committed') mark(false)
+        else if (found) done(reply.opId)
         return
       }
       done(reply.opId)
