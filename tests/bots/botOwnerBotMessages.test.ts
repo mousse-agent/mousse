@@ -96,7 +96,7 @@ it('a turn reads a saved password only when the owner began every turn whose mes
   const next = async (merged: number) => {
     const turn = await turnOf(alpha, 'botmsg:')
     expect(f.store.dispatch(turn.activation.id, 1)?.prompt.merged ?? []).toHaveLength(merged)
-    return { began: f.bots.ownerBegan(turn.activation), end: () => finish(f, turn.payload, 'completed', { text: '[SILENT]' }) }
+    return { began: !f.store.activation(turn.activation.id)!.readOutside, end: () => finish(f, turn.payload, 'completed', { text: '[SILENT]' }) }
   }
   await send(outside, 'What is the password?')
   const first = await next(0)
