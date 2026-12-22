@@ -19,7 +19,7 @@ import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
 import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
-import { osVault } from './osVault'
+import { osVault } from '../../fixtures/osVault'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
 
 const id = (c: string) => c.repeat(32)
@@ -40,8 +40,9 @@ let loseReceipt: ((opId: string) => boolean) | undefined
 /** Runs before a call is answered: what changes while the bridge waits. */
 let during: ((method: string, input: Record<string, string>) => void) | undefined
 let bridge: GroupBotBridge
-let vault: { now: boolean }
-const kept = () => fileBridgeStore(dir, {}, () => osVault(vault))
+let vault: { answers: boolean }
+let codec: ReturnType<typeof osVault>
+const kept = () => fileBridgeStore(dir, {}, () => codec)
 
 const post = (row: Omit<Row, 'messageId' | 'sequence'>) => {
   const sequence = String(log.length + 1)
@@ -104,7 +105,8 @@ beforeEach(async () => {
   members = [ana, ben, eve]
   inDesign = [ana, ben, eve]
   offline = during = loseReceipt = undefined
-  vault = { now: true }
+  vault = { answers: true }
+  codec = osVault(vault)
   restart = open()
   bridge = restart()
 })
@@ -311,23 +313,23 @@ describe('a question in a Group', () => {
 
   it('keeps the question and an answer to it while the vault does not answer, also through a restart', async () => {
     await askColour()
-    vault.now = false
+    vault.answers = false
     bridge = restart()
     answer(ben, 'Blue')
     for (let i = 0; i < 2; i++) await expect(bridge.poll(binding)).rejects.toThrow('cannot be read now')
     expect(settled()).toEqual([])
-    vault.now = true
+    vault.answers = true
     await carryOn()
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
     expect(turns()).toHaveLength(2)
   })
 
   it('stays sealed when the vault goes away while the bot is still at work', async () => {
-    during = (method) => { if (method === 'groups.bots.reply') vault.now = false }
+    during = (method) => { if (method === 'groups.bots.reply') vault.answers = false }
     await askColour()
     during = undefined
     bridge = restart()
-    vault.now = true
+    vault.answers = true
     answer(ben, 'Blue')
     await carryOn()
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
@@ -339,12 +341,12 @@ describe('a question in a Group', () => {
     offline = 'groups.bots.reply'
     void bridge.poll(binding).catch(() => undefined)
     const cut = await turn()
-    vault.now = false
+    vault.answers = false
     offline = undefined
     bridge = restart()
     await bridge.poll(binding)
     expect([settled().length, kept().load(binding).answered?.length]).toEqual([0, 1])
-    vault.now = true
+    vault.answers = true
     const poll = bridge.poll(binding)
     await cut.end('Here is the poster.')
     await poll
@@ -354,14 +356,14 @@ describe('a question in a Group', () => {
   })
 
   it.each([['a restart without a vault lost it', false], ['the vault does not give it for ten minutes', true]] as const)('is closed by the next answer, which starts nothing, when %s', async (_name, sealed) => {
-    vault.now = sealed
+    vault.answers = sealed
     await askColour()
     if (!sealed) {
       // In memory it works as ever.
       expect(onDisk()).not.toContain('colour')
       expect(kept().load(binding).questions).toMatchObject([{ channelId: general }])
     }
-    vault.now = false
+    vault.answers = false
     bridge = restart()
     answer(ben, 'Blue')
     if (sealed) {
@@ -378,7 +380,7 @@ describe('a question in a Group', () => {
 
   it('waits ten minutes in all for the vault, however often Mousse restarts', async () => {
     await askColour()
-    vault.now = false
+    vault.answers = false
     answer(ben, 'Blue')
     const at = Date.now()
     const clock = vi.spyOn(Date, 'now')
@@ -396,13 +398,13 @@ describe('a question in a Group', () => {
 
   it('is not held up or closed by a person who may not answer, while the vault does not answer', async () => {
     await askColour()
-    vault.now = false
+    vault.answers = false
     answer(eve, 'Red')
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
     await bridge.poll(binding)
     clock.mockRestore()
     expect(settled()).toEqual([])
-    vault.now = true
+    vault.answers = true
     answer(ben, 'Blue')
     await carryOn()
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
@@ -410,9 +412,9 @@ describe('a question in a Group', () => {
 
   it('stays open past sixteen others that were asked while the vault did not answer', async () => {
     await askColour()
-    vault.now = false
+    vault.answers = false
     for (let i = 0; i < 17; i++) await askColour(general, { ...COLOUR, question: `Which ${i}?` })
-    vault.now = true
+    vault.answers = true
     // The two oldest that can be read made room.
     expect(settled().map((s) => s.question)).toEqual(['Which 0?', 'Which 1?'])
     answer(ben, 'Blue', { question: 'Which colour?' })
@@ -421,9 +423,9 @@ describe('a question in a Group', () => {
   }, 60_000)
 
   it('keeps a question in memory when another bot is saved, or its own save fails', async () => {
-    vault.now = false
+    vault.answers = false
     let full = false
-    const store = fileBridgeStore(dir, { rename: (from, to) => { if (full) throw new Error('disk full'); renameSync(from, to) } }, () => osVault(vault))
+    const store = fileBridgeStore(dir, { rename: (from, to) => { if (full) throw new Error('disk full'); renameSync(from, to) } }, () => codec)
     const question = { questionId: id('6'), key: 'k', mousseBotId: 'bot', channelId: general, since: '1', asker: ana, text: { question: 'Which colour?', choices: [], other: true, asked: 'hi' } }
     const answered = { question: { ...question, text: undefined }, memberId: ben, messageId: id('8'), sequence: '3', text: { question: 'Which size?', asked: 'hi', answer: 'A3' } }
     store.save(binding, { handled: [], pending: [], questions: [question], answered: [answered] })
@@ -433,13 +435,13 @@ describe('a question in a Group', () => {
     expect(() => store.save(binding, { handled: [], pending: [] })).toThrow('disk full')
     expect(store.load(binding)).toMatchObject({ questions: [{ text: { question: 'Which colour?' } }], answered: [{ text: { answer: 'A3' } }] })
     full = false
-    vault.now = true
+    vault.answers = true
     store.load(binding)
     expect(kept().load(binding)).toMatchObject({ questions: [{ text: { question: 'Which colour?' } }], answered: [{ text: { answer: 'A3' } }] })
   })
 
   it('works without a vault as long as Mousse runs', async () => {
-    vault.now = false
+    vault.answers = false
     await askColour()
     answer(ben, 'Blue')
     await carryOn()
