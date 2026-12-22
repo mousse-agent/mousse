@@ -20,8 +20,13 @@ it.each<[string, Parameters<typeof source>[0], string[]]>([
   ['a link, though it ends as a picture does', { html: `<a href="https://a.example/unsubscribe.png">x</a>` }, []],
   ['an address in the words', { html: `<p>${A}.png</p>` }, []],
   ['an http: address and one with a password', { html: '<img src="http://a.example/1.png"><img src="https://u:p@a.example/1.png">' }, []],
+  ['an address with &#38; for its &', { html: `<img src="${A}?w=1&#38;h=2">` }, [`${A}?w=1&h=2`]],
+  ['markup the page only quotes', { html: `<!-- <img src="${A}"> --><textarea><img src="${A}"></textarea><img src="${B}">` }, [B]],
+  ['a style sheet and a style in the markup', { html: `<style>.a>b{background:url(${A})}</style><p style="background:url('${B}')">` }, [A, B]],
   // Styles
   ['a CSS url()', { css: `.a{background:url(${A})}.b{background-image:url( "${B}" )}` }, [A, B]],
+  ['two pictures in one background', { css: `.a{background:url(${A}),url(${B})}` }, [A, B]],
+  ['one in a comment of the styles', { css: `/* .a{background:url(${A})} */.b{background:url(${B})}` }, [B]],
   ['a style sheet and a font', { css: `@import url(${A});@font-face{font-family:x;src:url("${B}")}` }, []],
   // JavaScript and data
   ['a string a script gives to src', { js: `img.src="${A}"` }, [A]],
@@ -34,9 +39,33 @@ it.each<[string, Parameters<typeof source>[0], string[]]>([
   ['an address put together', { js: 'img.src=`https://a.example/${id}.png`;img.src="https://a.example/x.png?q="+typed' }, ['https://a.example/x.png?q=']],
   ['one in a comment', { js: `// const photo='${A}'\n/* photo="${B}" */` }, []],
   ['one after a regular expression with a quote in it', { js: `const r=/['"]/g; // it's\nconst cover='${A}'` }, [A]],
+  ['markup in a comment of the script', { js: `// <img src="${A}">\nel.innerHTML="<img src=\\"${B}\\">"` }, [B]],
+  ['markup put together', { js: `a.innerHTML='<img src="https://a.example/'+id+'">';b.innerHTML='<img src=https://a.example/'+id+'>';c.style.background='url(https://a.example/'+id+')'` }, []],
+  ['markup in a template, with code and a template inside it', { js: `el.innerHTML=\`<img alt="\${t}" src="${A}">\${rows.map((r)=>\`<b style="background:url(${B})">\${r}</b>\`)}\`;const cover='${A}3'` }, [A, B, `${A}3`]],
+  ['an address in the code of a template', { js: `el.innerHTML=\`<img src="\${big?'https://a.example/big.png':'https://a.example/small.png'}">\`` }, ['https://a.example/big.png', 'https://a.example/small.png']],
   ['data, by its field', { data: { posters: [{ year: 1, u: A }], site: B } }, [A]]
 ])('%s', (_label, part, addresses) => {
   expect(appletWebPictures(source(part))).toEqual(addresses)
+})
+
+/** Source that never closes what it opens, half a megabyte of it: any part of it read again and again takes seconds, or for ever. */
+it.each<[string, 'html' | 'css' | 'js', string, string]>([
+  ['brackets in a regular expression', 'js', 'x=/', '[a]'],
+  ['regular expressions', 'js', '', '=/[a'],
+  ['escaped quotes', 'js', '"', '\\"'],
+  ['comments of a script', 'js', '', '/*'],
+  ['templates', 'js', '', '`${'],
+  ['lists', 'js', '', `['${A}'`],
+  ['tags', 'html', '', '<img src="'],
+  ['one long attribute', 'html', '<img ', 'a'],
+  ['style tags', 'html', '', '<style>'],
+  ['urls', 'css', '', `url("${A}`]
+])('reads %s that never end in step with their length', (_label, part, start, again) => {
+  const text = start + again.repeat(Math.ceil(500_000 / again.length))
+  const began = performance.now()
+  // The address at the front of every part keeps it from being passed over unread.
+  appletWebPictures(source({ [part]: `${part === 'js' ? `const cover='${A}';` : part === 'css' ? `a{background:url(${A})}` : `<img src="${A}">`}${text}` }))
+  expect(performance.now() - began).toBeLessThan(2000)
 })
 
 it('lists each address once and no more than the cap', () => {
