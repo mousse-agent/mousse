@@ -2772,7 +2772,9 @@ export class NetEngineService implements EngineDirectoryPort {
             editor: saved.editor,
             maxPermissionMode: saved.maxPermissionMode,
             agentReach: saved.agentReach,
-            bots: current?.botsPicked ? rt.policy.saved(to).bots : saved.bots,
+            // Bots picked for the pairing stay as they are, unless the level it takes on is a blocked one's: that one's
+            // settings come whole, so the block's end gives back what the owner had set.
+            bots: current?.botsPicked && !saved.blocked ? rt.policy.saved(to).bots : saved.bots,
             // Blocked while it waited: the pairing it joins is, with those settings.
             ...(saved.blocked ? { blocked: true } : {})
           })
