@@ -178,6 +178,23 @@ const shortName = (identity: string): string => `Computer ${identity.slice(0, 8)
  * joiner's journal (`consented` → `joined` → `granted` → `connected`), the host's `awaiting_pairback` rows, the
  * recovery of each state at the next start or connection, and the journaled removal with its tombstone.
  */
+const ACCOUNT_STATUS_RETRY_MS = 1_000
+const ACCOUNT_STATUS_MAX_RETRIES = 15
+
+function sameActiveStatus(
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined
+): boolean {
+  return (
+    before?.state === 'active' &&
+    after?.state === 'active' &&
+    before.account === after.account &&
+    before.epoch === after.epoch &&
+    before.sequence === after.sequence &&
+    before.notAfter === after.notAfter
+  )
+}
+
 export class EnginePairing {
   /** Approvals the host's window has not answered, by request. */
   private readonly approvals = new Map<string, NetEngineInviteApproval>()
@@ -233,6 +250,9 @@ export class EnginePairing {
   private readonly answering = new Set<string>()
   /** Wakes at the next expiry of an open invitation, so Active invites drops it then. */
   private expiryTimer: ReturnType<typeof setTimeout> | undefined
+  private accountRetryTimer: ReturnType<typeof setTimeout> | undefined
+  private accountRetryAttempts = 0
+  private accountRetryHelper: EngineHelper | undefined
   /**
    * Pair with IP grants being removed because the level picked for them could not be saved (`failClosed`): no row
    * is written for them meanwhile, whoever asks (the grant's commit, or a reconciliation an inbound stream started).
@@ -258,7 +278,30 @@ export class EnginePairing {
     this.retries.clear()
     clearTimeout(this.expiryTimer)
     this.expiryTimer = undefined
+    this.clearAccountRetry()
     for (const wake of [...this.waiters]) wake()
+  }
+
+  private clearAccountRetry(): void {
+    clearTimeout(this.accountRetryTimer)
+    this.accountRetryTimer = undefined
+    this.accountRetryAttempts = 0
+    this.accountRetryHelper = undefined
+  }
+
+  private scheduleAccountRetry(helper: EngineHelper, continuing: boolean): void {
+    if (this.stopped || this.crashed || this.port.helper() !== helper) return
+    if (!continuing || this.accountRetryHelper !== helper) {
+      this.clearAccountRetry()
+      this.accountRetryHelper = helper
+    }
+    if (this.accountRetryTimer || this.accountRetryAttempts >= ACCOUNT_STATUS_MAX_RETRIES) return
+    this.accountRetryAttempts += 1
+    this.accountRetryTimer = setTimeout(() => {
+      this.accountRetryTimer = undefined
+      if (this.stopped || this.crashed || this.port.helper() !== helper) return
+      void this.reconcileGrants(helper, false, false, true).catch(() => undefined)
+    }, ACCOUNT_STATUS_RETRY_MS)
   }
 
   /**
@@ -269,6 +312,7 @@ export class EnginePairing {
    * enrolled stay on disk (the grant is stored with the grant table): their commit still applies the level picked.
    */
   helperGone(): void {
+    this.clearAccountRetry()
     this.approvals.clear()
     this.approvedNames.clear()
     this.openLinks.clear()
@@ -1887,18 +1931,24 @@ export class EnginePairing {
    */
   private projection = Promise.resolve()
 
-  reconcileGrants(helper = this.helper(), accountsOnly = false, signedOut = false): Promise<void> {
+  reconcileGrants(helper = this.helper(), accountsOnly = false, signedOut = false, retrying = false): Promise<void> {
+    if (!retrying && (accountsOnly || signedOut)) this.clearAccountRetry()
     const next = this.projection
-      .then(() => this.projectGrants(helper, accountsOnly, signedOut))
+      .then(() => this.projectGrants(helper, accountsOnly, signedOut, retrying))
       .then(() => this.port.grantsReconciled?.())
     this.projection = next.catch(() => undefined)
     return next
   }
 
-  private async projectGrants(helper: EngineHelper, accountsOnly: boolean, signedOut: boolean): Promise<void> {
+  private async projectGrants(
+    helper: EngineHelper,
+    accountsOnly: boolean,
+    signedOut: boolean,
+    retrying: boolean
+  ): Promise<void> {
     if (this.port.helper() !== helper) return
-    const maybeRemoved = accountsOnly && this.port.peers.all().some((row) => row.source === 'account')
-    const accountStatus = maybeRemoved && !signedOut
+    const hasAccountRows = this.port.peers.all().some((row) => row.source === 'account')
+    const accountStatus = hasAccountRows && !signedOut
       ? await helper.request('account.status').catch(() => undefined)
       : undefined
     const answer = await helper.request('grants.list')
@@ -1913,8 +1963,16 @@ export class EnginePairing {
       : undefined
     this.alive()
     if (this.port.helper() !== helper) return
+    const statusAfter =
+      hasAccountRows && !signedOut && accountStatus?.state === 'active' && directory
+        ? await helper.request('account.status').catch(() => undefined)
+        : undefined
+    this.alive()
+    if (this.port.helper() !== helper) return
     const members = Array.isArray(directory?.members) ? directory.members.filter((member) => member && member.blocked !== true) : undefined
-    const present = accountStatus?.state === 'active' && members ? new Set(members.map((member) => member.identity)) : undefined
+    // account.devices returns only { members } without state: require the same active snapshot before and after.
+    const consistentActive = sameActiveStatus(accountStatus, statusAfter)
+    const present = consistentActive && members ? new Set(members.map((member) => member.identity)) : undefined
     const phones = new Set(members?.filter((member) => member.kind === 'client').map((member) => member.identity))
     const now = Date.now() / 1000
     // Only the helper can attest a computer binding. The optional device directory is for display.
@@ -1926,21 +1984,33 @@ export class EnginePairing {
           !(typeof grant.expires_at === 'number' && grant.expires_at <= now))
         automatic.set(grant.identity, grant.computer_binding)
     }
+    const latestStatus = statusAfter ?? accountStatus
+    const unlinked = signedOut || latestStatus?.state === 'signed_out'
     for (const row of this.port.peers.all()) {
       if (!isServingState(row.state) || !row.grant) continue
-      const removedAccount = row.source === 'account' && (signedOut ||
+      const removedAccount = row.source === 'account' && (unlinked ||
         (!accountIdentities.has(row.endpoint) && present && !present.has(row.endpoint)))
-      if (removedAccount || (row.computerBinding && row.computerBinding !== automatic.get(row.endpoint))) {
+      // Keep the row and its policy when the helper has not confirmed removal yet.
+      // A changed binding (account, Plus endpoint id, or agreement key) replaces the row with default access.
+      const nextBinding = row.computerBinding ? automatic.get(row.endpoint) : undefined
+      const rebound = Boolean(row.computerBinding && nextBinding && nextBinding !== row.computerBinding)
+      if (removedAccount || rebound) {
         this.port.teardown(row.localId)
         this.port.resetPolicy?.(row)
         this.port.peers.prune(row.localId)
         this.port.changed()
       }
     }
+    const stillHasAccountRows = this.port.peers.all().some((row) => isServingState(row.state) && row.source === 'account')
+    if (!signedOut && !accountsOnly && stillHasAccountRows && latestStatus?.state === 'off') {
+      this.scheduleAccountRetry(helper, retrying)
+    } else if (retrying || latestStatus?.state !== 'off' || !stillHasAccountRows) {
+      this.clearAccountRetry()
+    }
     for (const grant of grants) {
       const computerBinding = automatic.get(grant.identity)
       if (grant.computer_binding !== undefined && (!computerBinding || grant.computer_binding !== computerBinding)) continue
-      if ((accountsOnly && grant.source !== 'account') || (signedOut && grant.source === 'account')) continue
+      if ((accountsOnly && grant.source !== 'account') || (unlinked && grant.source === 'account')) continue
       // A grant an SSH add made belongs to its request, never to an owed row; a removed request's goes.
       const request = typeof grant.receipt === 'string' ? this.port.sshRequest?.(grant.receipt) : undefined
       if (request === 'removed')
