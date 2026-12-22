@@ -54,6 +54,10 @@ export interface FakeOpencode {
   /** How many plugin listings come back empty first, as from a server still loading them. */
   pluginsLoadingFor: number
   integrations: Array<Record<string, unknown>>
+  /** The sign-ins it was given (`/api/credential`). */
+  credentials: Array<{ id: string; integrationID: unknown; value: unknown }>
+  /** Holds the answer to a new sign-in until it resolves. */
+  credentialGate?: Promise<void>
   /** A reply of the run of `sessionId`: its text and success. */
   reply(sessionId: string, text: string): void
   close(): Promise<void>
@@ -99,6 +103,7 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
     saved: [],
     plugins: [{ id: 'opencode.config.mcp', source: { type: 'builtin' } }],
     pluginsLoadingFor: 0,
+    credentials: [],
     integrations: [{ id: 'anthropic', name: 'Anthropic', connections: [{ id: 'c1' }] }],
     reply: (sessionId, text) => {
       fake.emit('session.execution.started', { sessionID: sessionId })
@@ -140,6 +145,17 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
       return json(200, located(fake.plugins))
     }
     if (req.method === 'GET' && path === '/api/integration') return json(200, located(fake.integrations))
+    if (req.method === 'GET' && path === '/api/credential') return json(200, { data: fake.credentials })
+    if (req.method === 'POST' && path === '/api/credential') {
+      await fake.credentialGate
+      const one = { id: `cred_${++next}`, integrationID: body?.integrationID, value: body?.value }
+      fake.credentials.push(one)
+      return json(200, { data: one })
+    }
+    if (req.method === 'DELETE' && path.startsWith('/api/credential/')) {
+      fake.credentials = fake.credentials.filter((one) => !path.endsWith(`/${one.id}`))
+      return json(204)
+    }
     if (req.method === 'PUT' && path.startsWith('/api/experimental/mcp/')) return json(204)
     if (req.method === 'DELETE' && path.startsWith('/api/experimental/mcp/')) return json(204)
     if (req.method === 'POST' && path === '/api/session') {

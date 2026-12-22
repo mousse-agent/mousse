@@ -1,29 +1,31 @@
 /**
  * The user's OpenCode sign-in for a turn in a chat Group, which runs on a server with its database in memory: handed
  * over, and saved as theirs when that server renewed it. Their database is a real one; the server is a stand-in for
- * OpenCode's credential calls (checked on OpenCode 2.6.7: `POST` keeps the given id, `GET` lists the values).
+ * OpenCode's credential calls (checked on OpenCode 2.6.7: `POST` adds one and names it, `GET` lists the values, `DELETE` takes one away).
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { OpencodeClient } from '../src/mms/harness/opencode/client'
 import { handSignIn } from '../src/mms/harness/opencode/oneShot'
 
 const HOUR = 60 * 60_000
 const DAY = 24 * HOUR
-/** The n-th grant of an account sign-in. By default it ends in a minute, so a server renews it. */
-const account = (n: number, expires = Date.now() + 60_000) => ({ type: 'oauth', methodID: 'm', access: `access-${n}`, refresh: `refresh-${n}`, expires })
+/** The n-th grant of an account sign-in. By default it is about to end, so a server renews it. */
+const account = (n: number, expires = Date.now() + 30_000) => ({ type: 'oauth', methodID: 'm', access: `access-${n}`, refresh: `refresh-${n}`, expires })
 let dir: string
 let path: string
 let first: ReturnType<typeof account>
 let held: Array<{ id: string; integrationID: string; value: Record<string, unknown> }>
 /** Holds the server's next answer back until it is called. */
 let slow: Array<() => void> | undefined
+let made = 0
 const client = {
-  request: async (_method: string, _path: string, { body }: { body: { id?: string; integrationID: string; value: Record<string, unknown> } }) => { held.push({ id: body.id ?? 'made', ...body }) },
-  data: async () => {
+  request: async (method: string, at: string, more?: { body?: { integrationID: string; value: Record<string, unknown> } }) => { if (method === 'POST') held.push({ id: `made_${++made}`, ...more!.body! }); if (method === 'DELETE') held = held.filter((one) => !at.endsWith(`/${one.id}`)) },
+  data: async (method: string, _path: string, { body }: { body?: { integrationID: string; value: Record<string, unknown> } }) => {
+    if (method === 'POST') { const one = { id: `made_${++made}`, ...structuredClone(body!) }; held.push(one); return one }
     const now = structuredClone(held)
     if (slow) await new Promise<void>((resolve) => slow!.push(resolve))
     return now
@@ -38,6 +40,7 @@ beforeEach(() => {
   path = join(dir, 'opencode.db')
   held = []
   slow = undefined
+  made = 0
   first = account(1)
   const db = new DatabaseSync(path)
   db.exec('CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT, value TEXT NOT NULL, active INTEGER, time_created INTEGER, time_updated INTEGER)')
@@ -50,7 +53,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 it('hands over only the model’s sign-in, and leaves theirs as it is when nothing was renewed', async () => {
   const before = readFileSync(path)
   const handed = await hand()
-  expect(held).toEqual([{ id: 'now', integrationID: 'openai', value: first }])
+  expect(held).toEqual([{ id: 'made_1', integrationID: 'openai', value: first }])
   await handed!.takeBack()
   expect(readFileSync(path).equals(before)).toBe(true)
 })
@@ -81,15 +84,15 @@ it('saves one it could not save before, once their database takes it', async () 
   held[0]!.value = renewed
   const busy = new DatabaseSync(path)
   busy.exec('BEGIN IMMEDIATE')
-  await handed!.takeBack()
+  expect(await handed!.takeBack()).toBe(false)
   busy.exec('ROLLBACK')
   busy.close()
   expect(theirs()).toEqual(first)
-  await handed!.takeBack()
+  expect(await handed!.takeBack()).toBe(true)
   expect(theirs()).toEqual(renewed)
 }, 20_000)
 
-it('never puts an older renewal over a newer one, though its answer comes late', async () => {
+it('never puts an older renewal over a newer one, and never asks twice at once, though an answer comes late', async () => {
   const handed = await hand()
   slow = []
   held[0]!.value = account(2)
@@ -97,15 +100,39 @@ it('never puts an older renewal over a newer one, though its answer comes late',
   await new Promise((resolve) => setTimeout(resolve, 20))
   const newest = account(3)
   held[0]!.value = newest
-  const late = handed!.takeBack()
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  const [answerEarly] = slow
-  // The second read has not even been asked: it waits for the first.
+  const joined = [handed!.takeBack(), handed!.takeBack(), handed!.takeBack()]
   expect(slow).toHaveLength(1)
+  const [answer] = slow
   slow = undefined
-  answerEarly!()
-  await Promise.all([early, late])
+  answer!()
+  await Promise.all([early, ...joined])
+  await handed!.takeBack()
   expect(theirs()).toEqual(newest)
+})
+
+it.each([['renewed by their own OpenCode meanwhile', true], ['not renewed yet', false]] as const)('gives the server the real one shortly before it ends, in a long turn: %s', async (_how, renewed) => {
+  vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+  try {
+    const lasting = account(1, Date.now() + 16 * 60_000)
+    setTheirs(lasting)
+    const handed = await hand()
+    vi.setSystemTime(Date.now() + 14 * 60_000)
+    await handed!.takeBack()
+    expect(held.map((one) => one.id)).toEqual(['made_1'])
+    const own = account(2, Date.now() + HOUR)
+    if (renewed) setTheirs(own)
+    vi.setSystemTime(Date.now() + 61_000)
+    await handed!.takeBack()
+    expect(held.map((one) => [one.id, one.value.access, (one.value.expires as number) > Date.now() + HOUR])).toEqual([['made_2', renewed ? 'access-2' : 'access-1', renewed]])
+    if (renewed) return expect(theirs()).toEqual(own)
+    // Now the server renews it, and that is theirs.
+    const next = account(3, Date.now() + HOUR)
+    held[0]!.value = next
+    await handed!.takeBack()
+    expect(theirs()).toEqual(next)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('keeps the one their own OpenCode renewed meanwhile', async () => {
@@ -119,7 +146,7 @@ it('keeps the one their own OpenCode renewed meanwhile', async () => {
 
 it('hands over a key, which is never written back, and nothing where they have no sign-in', async () => {
   expect(await hand('elsewhere')).toBeUndefined()
-  expect(held).toEqual([{ id: 'made', integrationID: 'elsewhere', value: { type: 'key', key: 'not-for-this-turn' } }])
+  expect(held).toEqual([{ id: 'made_1', integrationID: 'elsewhere', value: { type: 'key', key: 'not-for-this-turn' } }])
   expect(await hand('nobody')).toBeUndefined()
   expect(await handSignIn(client, undefined, 'openai', 'OpenCode', 'opencode')).toBeUndefined()
   expect(held).toHaveLength(1)

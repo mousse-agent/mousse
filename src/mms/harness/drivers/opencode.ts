@@ -221,6 +221,8 @@ const OPENCODE_CAPABILITIES: ProviderCapabilities = Object.freeze({
 
 /** How often a sign-in that a Group turn's server may have renewed is read back. */
 const SIGN_IN_TAKE_BACK_MS = 2_000
+/** How long the end of such a server waits for a renewed sign-in to be saved. */
+const SIGN_IN_LAST_TRIES_MS = 15_000
 
 export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriver {
   /** What each entry's last check read that its single requests' routes depend on (`opencode/oneShot.ts`). */
@@ -355,12 +357,13 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
    * own (`opencode/botApprovals.ts` `OPENCODE_BOT_ENV`), which reads no config from the bot's folders or above them and
    * runs no formatter, language server or snapshot, so nothing a bot writes is ever run outside its permissions.
    */
-  const makeServer = (bots: boolean, memory?: () => OpencodeSessions): OpencodeServer => {
+  const makeServer = (bots: boolean, memory?: { sessions(): OpencodeSessions; ended(): boolean }): OpencodeServer => {
     const serverDir = join(context.stateDir, bots ? 'server-bots' : 'server')
     return new OpencodeServer({
       label,
       env: () => context.env,
       launch: () => {
+        if (memory?.ended()) throw new Error('This turn has ended.')
         const found = program()
         if (!found) throw harnessAppError({ code: 'not_installed', message: `${label} is not installed. Install it in Settings → Providers, or set its executable.` })
         if (found.managed && (!verified || Date.now() - verified.atMs > 60_000)) throw new Error(`Mousse did not check the files of ${label} before starting it.`)
@@ -377,8 +380,8 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
       },
       ...(options.startServer ? { start: options.startServer } : {}),
       ...(options.serverIdleMs !== undefined ? { idleMs: options.serverIdleMs } : {}),
-      onEvent: (event) => (memory?.() ?? (bots ? botSessions : sessions)).dispatch(event),
-      onExit: () => (memory?.() ?? (bots ? botSessions : sessions)).serverEnded()
+      onEvent: (event) => (memory?.sessions() ?? (bots ? botSessions : sessions)).dispatch(event),
+      onExit: () => (memory?.sessions() ?? (bots ? botSessions : sessions)).serverEnded()
     })
   }
   const server = makeServer(false)
@@ -435,29 +438,50 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
    */
   const unwrittenChat = async (input: AcpChatInput): Promise<string> => {
     let own!: OpencodeSessions
-    const server = makeServer(true, () => own)
+    const stopping = new AbortController()
+    const server = makeServer(true, { sessions: () => own, ended: () => stopping.signal.aborted })
     own = sessionsOn(server, false)
+    const signal = input.signal ? AbortSignal.any([input.signal, stopping.signal]) : stopping.signal
     const release = server.hold()
     let handed: HandedSignIn | undefined
-    const takeBack = async (): Promise<void> => {
-      await handed?.takeBack().catch((error: unknown) => {
-        console.warn(`[opencode] ${label}'s sign-in could not be read back from a Group turn: OpenCode may ask to sign in again.`, { instanceId: context.instanceId, error: error instanceof Error ? error.message : String(error) })
-      })
+    /**
+     * Every way this server ends goes through here, and nothing starts it again after. A renewed sign-in is the user's
+     * before it does: while that can't be saved it is tried again, for `SIGN_IN_LAST_TRIES_MS` at most.
+     */
+    const end = async (): Promise<void> => {
+      stopping.abort(new Error('This turn has ended.'))
+      const until = Date.now() + SIGN_IN_LAST_TRIES_MS
+      // One on its way may have read before the last renewal.
+      await handed?.takeBack()
+      while (handed && !await handed.takeBack()) {
+        if (Date.now() >= until) {
+          console.warn(`[opencode] ${label} renewed a sign-in in a Group turn, and it could not be saved: OpenCode may ask to sign in again.`, { instanceId: context.instanceId })
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+      await server.stopped()
     }
-    // Every way this server ends goes through here: a renewed sign-in is the user's before it does.
     let ending: Promise<void> | undefined
-    const turn = { sessions: own, end: () => (ending ??= takeBack().then(() => server.stopped())) }
+    const turn = { sessions: own, end: () => (ending ??= end()) }
     unwritten.add(turn)
-    const renewals = setInterval(() => { void takeBack() }, SIGN_IN_TAKE_BACK_MS)
+    const renewals = setInterval(() => { void handed?.takeBack() }, SIGN_IN_TAKE_BACK_MS)
     renewals.unref?.()
     try {
-      const client = await startedOn(server, input.signal)
-      handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), input.model.split('/')[0]!, label, context.instanceId, input.signal)
-      return await own.chat(input)
+      const client = await startedOn(server, signal)
+      signal.throwIfAborted()
+      handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), input.model.split('/')[0]!, label, context.instanceId, signal)
+      signal.throwIfAborted()
+      const text = await own.chat({ ...input, signal })
+      // Ended under it, not by its own Stop: what it has is no answer.
+      if (stopping.signal.aborted && !input.signal?.aborted) throw new Error(`${label}'s server was stopped while the bot answered.`)
+      return text
     } finally {
       clearInterval(renewals)
       release()
       await turn.end()
+      // It may have been on its way up when it was ended.
+      await server.stopped()
       unwritten.delete(turn)
     }
   }
