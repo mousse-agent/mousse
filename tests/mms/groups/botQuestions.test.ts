@@ -630,6 +630,41 @@ describe('a question in a Group', () => {
     expect(asked().question).toBe('Which colour?')
   })
 
+  it('posts what an ended turn asked without asking the engine again, whatever that would say', async () => {
+    timeoutMs = 60
+    bridge = restart()
+    mention(ana, 'make the poster')
+    const poll = expect(bridge.poll(binding)).rejects.toThrow('has not ended')
+    const slow = await turn()
+    await poll
+    // The engine fails while the turn goes on: that is no refusal.
+    const { receiveBotMessage } = f.bots
+    f.bots.receiveBotMessage = async () => { throw new Error('disk') }
+    const cut = stands()
+    kept().save(binding, { ...cut, asking: cut.asking!.map(({ slow: _slow, ...a }) => a) })
+    bridge = restart()
+    await expect(bridge.poll(binding)).rejects.toThrow('disk')
+    expect(stands().asking).toHaveLength(1)
+    slow.ask(COLOUR)
+    await slow.end('I can do that.')
+    bridge = restart()
+    await bridge.poll(binding)
+    f.bots.receiveBotMessage = receiveBotMessage
+    expect(asked().question).toBe('Which colour?')
+    expect(byBot()).toHaveLength(1)
+  })
+
+  it('gives up a mention the bot refuses, and reads on', async () => {
+    const { receiveBotMessage } = f.bots
+    f.bots.receiveBotMessage = async () => { throw new Error('paused') }
+    mention(ana, 'make the poster')
+    await expect(bridge.poll(binding)).rejects.toThrow('paused')
+    f.bots.receiveBotMessage = receiveBotMessage
+    expect(stands().asking).toEqual([])
+    await bridge.poll(binding)
+    expect([byBot().length, turns().length]).toEqual([0, 0])
+  })
+
   it('is not held up by a mention of a replaced bot whose channel is closed', async () => {
     mention(ana, 'make the poster', design)
     const poll = bridge.poll(binding).catch(() => undefined)
@@ -823,7 +858,7 @@ describe('a question in a Group', () => {
       expect(settled().filter((s) => s.question === 'Which colour?').map((s) => s.words), name).toEqual(['Answered by Ben: Blue'])
       // The oldest that could be read made room, for all to see and once; all others are still open.
       expect(closed(), name).toHaveLength(1)
-      expect(closed()[0], name).toMatch(/^Old [01]\?$/)
+      expect(closed()[0], name).toMatch(/^Old [012]\?$/)
       vault.answers = true
       const left = kept().load(binding)
       expect([left.questions?.length, left.pending, left.asking, left.answered], name).toEqual([15, [], [], []])

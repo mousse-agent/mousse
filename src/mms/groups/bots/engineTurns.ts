@@ -155,6 +155,17 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         }, deps.timeoutMs ?? ANSWER_WAIT_MS)
         engine.events.on('groupMessage', onMessage)
         engine.events.on('changed', onChanged)
+        try {
+          const before = store.activationByKey(key)
+          if (before?.endedAt) {
+            // It ended before this: its record has all of it, and nothing is asked of the engine.
+            original = before
+            return settle()
+          }
+        } catch (error) {
+          stop()
+          return reject(new TurnUnread(error))
+        }
         engine
           .receiveBotMessage({
             botId: input.mousseBotId,
@@ -179,7 +190,12 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           })
           .catch((error: unknown) => {
             stop()
-            reject(error)
+            try {
+              // Only without a turn is it the bot's refusal.
+              reject(error instanceof TurnUnread || !store.activationByKey(key) ? error : new TurnUnread(error))
+            } catch (unread) {
+              reject(new TurnUnread(unread))
+            }
           })
       })
     }
