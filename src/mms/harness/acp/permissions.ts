@@ -12,7 +12,7 @@ import type {
 } from '@agentclientprotocol/sdk'
 import { APPROVALS_REFUSED_MESSAGE } from '../../../shared/harness/types'
 import { acpPermissionKey, actionOf } from '../../../shared/permissionKeys'
-import { permissionModeAllows, type PermissionAction, type PermissionMode } from '../../../shared/permissionMode'
+import { permissionModeAllows, type PermissionMode } from '../../../shared/permissionMode'
 import { permissionActionForWrite } from '../../files/gitMetadataWrite'
 import type { ApprovalTag, UserQuestionService } from '../../orchestrator/UserQuestionService'
 
@@ -125,9 +125,6 @@ export function questionsPrompter(questions: UserQuestionService): PermissionPro
     }
   }
 }
-
-/** The run's approvals policy; a preset that has a launch flag for it maps it there. Permission modes decide what is asked. */
-export type PermissionApprovals = 'ask' | 'grants' | 'never'
 
 /**
  * `session/request_permission`, under the turn's permission mode. Full access answers with the

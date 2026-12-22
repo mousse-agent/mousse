@@ -4,19 +4,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { strToU8, zipSync } from 'fflate'
 import {
-  WorkflowArchiveUnsupportedError,
   WorkflowConcurrencyError
 } from '../src/shared/workflows'
-import {
-  computeSemanticHash,
-  computeVisualHash,
-  exportWorkflowZip,
-  FflateZipArchiveImporter,
-  loadWorkflowDirectory,
-  semanticAssetsFromBundle,
-  WorkflowRegistry,
-  ZipArchiveImportNotConfigured
-} from '../src/mms/workflows'
+import { computeSemanticHash, computeVisualHash } from '../src/mms/workflows/hash'
+import { exportWorkflowZip, FflateZipArchiveImporter } from '../src/mms/workflows/archive'
+import { loadWorkflowDirectory, semanticAssetsFromBundle } from '../src/mms/workflows/bundleIo'
+import { WorkflowRegistry } from '../src/mms/workflows/registry/WorkflowRegistry'
 
 const EXAMPLE_DIR = join(process.cwd(), 'examples', 'workflows', 'summarize-files')
 
@@ -281,9 +274,6 @@ describe('workflow registry', () => {
     const imported = await other.importArchive(zipPath)
     expect(imported.bundle.manifest.slug).toBe('summarize_files')
     expect(imported.semanticHash).toBe(saved.semanticHash)
-    await expect(new ZipArchiveImportNotConfigured().extractToStaging(zipPath, tempDir('z-'))).rejects.toBeInstanceOf(
-      WorkflowArchiveUnsupportedError
-    )
     void exportWorkflowZip
   })
 

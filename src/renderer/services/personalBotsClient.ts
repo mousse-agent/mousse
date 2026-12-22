@@ -118,10 +118,10 @@ export interface PersonalBotsClient {
   /** Bots of other computers the owner may tag in this bot's chat, and what became of those tags (this computer only). */
   reach(botId: string): Promise<BotsPersonalV2Result<'bots.reach.list'>>
   /**
-   * Changes the bot's rows (#673) over the rows as they are now: `slots`, the rows the owner picked; `oneWork`, Medium
-   * work's pick on all work (Advanced closing). Only a service that sent `slots` has it.
+   * Changes the bot's rows (#673) over the rows as they are now: the rows the owner picked, and Work null for Talk's
+   * model. Only a service that sent `slots` has it.
    */
-  setSlots(botId: string, change: { slots: Partial<BotModelSlots> } | { oneWork: true }): Promise<BotSummary>
+  setSlots(botId: string, slots: Partial<BotModelSlots>): Promise<BotSummary>
   /** The Images row (#1088): a model to make pictures with, or null for none. Only a service that sent `imageProviders` has it. */
   setImage(botId: string, pick: BotModelPick | null): Promise<BotSummary>
   /** Adds or changes a custom slot (`pick`), or removes it (null). An older service lacks it and rejects. */
@@ -264,7 +264,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     addSchedule: (botId, when, prompt, model) => call('bots.schedules.add', { botId, when, prompt, ...(model ? { model } : {}) }),
     model: (botId) => call('bots.model.get', { botId }),
     reach: (botId) => call('bots.reach.list', { botId }),
-    setSlots: async (botId, change) => (await call('bots.model.setSlots', { botId, ...change })).bot,
+    setSlots: async (botId, slots) => (await call('bots.model.setSlots', { botId, slots })).bot,
     setImage: async (botId, pick) => (await call('bots.model.setImage', { botId, pick })).bot,
     setCustomSlot: async (botId, name, pick, description) =>
       (await call('bots.model.setCustom', { botId, name, pick, ...(description ? { description } : {}) })).bot,

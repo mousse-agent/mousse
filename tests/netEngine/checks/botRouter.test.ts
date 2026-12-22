@@ -970,7 +970,7 @@ describe('a window’s calls about a bot of another computer', () => {
     const bots = owner.mms.personalBots!
     // The owner's entries and their kept readings, set by hand: no provider is read on either computer.
     let talk = { instanceId: 'entry-a', model: 'model-a' }
-    const slots = vi.spyOn(bots, 'ownerSlots').mockImplementation(() => ({ talk, light: null, medium: null, hard: null }))
+    const slots = vi.spyOn(bots, 'ownerSlots').mockImplementation(() => ({ talk, work: null }))
     const listing = vi.spyOn(owner.mms.harness!, 'llmProviders').mockResolvedValue([
       { id: 'openrouter', instanceId: 'entry-a', label: 'Router A', models: [{ id: 'model-a', label: 'Model A' }] },
       { id: 'zai', instanceId: 'entry-b', label: 'Router B', models: [{ id: 'model-b', label: 'Model B' }] }
@@ -1184,7 +1184,7 @@ describe('a paired-device picture reaches the host bot’s model', () => {
       format: 2, id: 'attachment-qa', name: 'Attachment QA', description: 'Reads uploads.',
       look: { colour: 'teal', accessory: 'cap' }, owner: { kind: 'person', id: 'self' },
       placement: { kind: 'this_computer' }, role: 'test',
-      main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto', depth: 'normal' } },
+      main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto' } },
       context: [], triggers: { manual: true },
       permissions: { tools: [], appTools: ['threads'], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 60_000 }, audience: 'owner' }
     }

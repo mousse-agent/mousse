@@ -51,11 +51,6 @@ interface Drive { running: number; late: number; queue: Set<Waiter> }
 const drives = new Map<string, Drive>()
 const notAnswering = (volume: string): string => `The drive at ${volume} is not answering.`
 
-/** Number of branch reads waiting for a slot on this path's drive. */
-export function pendingHeadReads(path: string): number {
-  return drives.get(volumeKey(path))?.queue.size ?? 0
-}
-
 /**
  * Runs `work`, which reads files on `path`'s drive, at most {@link PER_DRIVE} at a time per drive. Its budget
  * ({@link HEAD_ANSWER_MS}) starts when it is admitted. A read still running past its budget answers `stalled` and marks

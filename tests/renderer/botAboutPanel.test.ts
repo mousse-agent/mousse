@@ -70,7 +70,7 @@ describe('About this bot', () => {
       { id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', thinkingOff: false }, { id: 'haiku', label: 'Haiku', thinkingOff: false }] },
       { id: 'pi', instanceId: 'pi:key', label: 'Anthropic API', models: [{ id: 'opus', label: 'Opus', efforts: ['low', 'high'], thinkingOff: false }] }
     ]
-    const EMPTY = { talk: null, light: null, medium: null, hard: null }
+    const EMPTY = { talk: null, work: null }
     let served: object = EMPTY
     const withRows = (slots: object, extra: object = {}) => {
       served = slots
@@ -92,13 +92,13 @@ describe('About this bot', () => {
       await show()
       await pick('Work', 'Opus', 'Anthropic API')
       const onKey = { instanceId: 'pi:key', model: 'opus' }
-      // Work is all three kinds of work; Talk is not sent.
-      expect(saves().at(-1)).toEqual({ slots: { light: onKey, medium: onKey, hard: onKey } })
+      // Talk is not sent.
+      expect(saves().at(-1)).toEqual({ work: onKey })
       // Meanwhile the bot moved Talk with use_model; About still shows the rows it read.
       const fromBot = { instanceId: 'claude', model: 'opus', effort: 'high' }
-      served = { talk: fromBot, light: onKey, medium: onKey, hard: onKey }
+      served = { talk: fromBot, work: onKey }
       await pick('Talk', 'Haiku', 'Claude Code')
-      expect(saves().at(-1)).toEqual({ slots: { talk: { instanceId: 'claude', model: 'haiku' } } })
+      expect(saves().at(-1)).toEqual({ talk: { instanceId: 'claude', model: 'haiku' } })
       // Read again after the save: what the service has now.
       await act(async () => {})
       expect(picker('Work')?.getAttribute('aria-label')).toBe('Inbox helper\'s Work model: Opus · Low on Anthropic API')

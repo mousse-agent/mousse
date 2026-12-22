@@ -2693,10 +2693,6 @@ export function ChatComposer({
   )
 }
 
-export function formatVoiceDuration(seconds: number): string {
-  return formatDuration(seconds)
-}
-
 /**
  * The message a send carries. Images travel as separate vision payloads; every other file is listed with its path
  * (`filePaths`, by attached id, from `composerFilePaths`) so the model can read it. Without a path (a draft measured

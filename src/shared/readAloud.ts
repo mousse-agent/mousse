@@ -1,4 +1,4 @@
-import { localModelBytes, localModelFileUrl, type LocalModelFile, type LocalModelManifest, type LocalModelState, type LocalModelStatus } from './localModels'
+import { localModelFileUrl, type LocalModelFile, type LocalModelManifest, type LocalModelStatus } from './localModels'
 import type { LlmProviderOption } from './settings'
 
 /**
@@ -28,8 +28,6 @@ export type LocalTtsModelId =
   | 'supertonic-3'
   | 'phonon-31m-en'
   | PocketTtsModelId
-
-export type LocalTtsModelFile = LocalModelFile
 
 /** A voice of a local model. `id` is the model's own voice name, e.g. `af_heart`. */
 export interface LocalTtsVoice {
@@ -549,10 +547,6 @@ export function findLocalTtsModel(modelId: string): LocalTtsModel | undefined {
 }
 
 export const localTtsFileUrl: (model: LocalTtsModel, path: string) => string = localModelFileUrl
-
-export const localTtsModelBytes: (model: LocalTtsModel) => number = localModelBytes
-
-export type LocalTtsModelState = LocalModelState
 
 export type LocalTtsModelStatus = LocalModelStatus<LocalTtsModelId>
 

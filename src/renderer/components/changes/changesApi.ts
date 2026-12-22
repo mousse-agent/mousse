@@ -6,7 +6,6 @@
 import type {
   GitChangedFile,
   GitChangeHunk,
-  GitChangeLine,
   GitChangesResult,
   GitCommitSelection,
   GitIncluded,
@@ -20,7 +19,6 @@ import type {
 } from '../../../shared/types'
 
 export type IncludeState = GitIncluded
-export type ChangeLine = GitChangeLine
 export type ChangeHunk = GitChangeHunk
 export type ChangedFile = GitChangedFile
 export type SelectionState = GitSelectionState
@@ -31,12 +29,6 @@ export type RevertedEntry = GitRevertedItem
 /** What `git.commit` and `git.suggestCommitMessage` take as `selection`. */
 export type CommitSelectionField = GitCommitSelection
 
-export interface LineChoice {
-  /** Hunk id; `indexes` point into `hunk.lines`. */
-  hunk: string
-  indexes: number[]
-}
-
 /** Which hunks or lines of a file; neither means the whole file. */
 export type FileChoice = Pick<GitIncludeRequest, 'hunks' | 'lines'>
 
@@ -45,21 +37,6 @@ export interface SelectionChangedEvent {
   threadId?: string
   projectId?: string
 }
-
-/** The errors these methods reject with, besides today's Git errors. */
-export type ChangesErrorCode =
-  | 'stale'
-  | 'thread_busy'
-  | 'whole_file_only'
-  | 'git_merge_unresolved'
-  | 'nothing_selected'
-  | 'git_undo_in_thread'
-  | 'git_amend_pushed'
-  | 'git_amend_no_commit'
-  | 'git_undo_root'
-  | 'git_undo_merge'
-  | 'computerOutdated'
-  | 'remote_offline'
 
 export const changesApi = {
   /** HEAD → working tree as hunks, and what the next commit takes; `paths` re-reads just those. */

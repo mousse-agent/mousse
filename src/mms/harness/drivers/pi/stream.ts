@@ -59,27 +59,6 @@ export function getCacheSessionId(threadId: string | undefined): string | undefi
   return `mousse-${createHash('sha256').update(normalized).digest('hex').slice(0, 48)}`
 }
 
-/**
- * Default silence budget between provider stream events. A connection that goes
- * quiet for this long is treated as a retryable stall (ProviderStreamStallError)
- * instead of spinning forever — previously only xAI had a bound, so any other
- * provider could hang every concurrent turn on the same network blip with Stop
- * as the only way out.
- */
-export const DEFAULT_STREAM_INACTIVITY_TIMEOUT_MS = 180_000
-
-/**
- * Resolve the effective per-stream inactivity timeout. An explicit override
- * (including 0 to disable) always wins; otherwise every provider gets the
- * bounded default.
- */
-export function resolveStreamInactivityTimeout(
-  overrideMs?: number
-): number | undefined {
-  if (overrideMs !== undefined) return overrideMs
-  return DEFAULT_STREAM_INACTIVITY_TIMEOUT_MS
-}
-
 export class ProviderStreamStallError extends Error {
   constructor(timeoutMs: number) {
     super(`Provider connection timed out after ${timeoutMs}ms without a stream event`)

@@ -40,7 +40,7 @@ import { botFixture, createBot, start, type BotFixture } from './botFixture'
 /** A 1×1 PNG, as an image model sends one (base64). */
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 const TALK = { instanceId: 'claude', model: 'sonnet', credential: 'subscription' as const }
-const ROWS: BotModelSlots = { talk: TALK, light: TALK, medium: TALK, hard: TALK }
+const ROWS: BotModelSlots = { talk: TALK, work: TALK }
 const FLASH = { instanceId: 'pi:openrouter', model: 'google/gemini-3.1-flash-image' }
 
 /** The owner's entries: Claude Code (no image models) and an OpenRouter key with two image models. */
@@ -219,9 +219,9 @@ describe('the Images row as stored', () => {
   const thread = (model: BotThreadSpec['model']): Pick<BotThreadSpec, 'model' | 'slots'> => ({ model })
 
   it('an older build ignores the key, and once it rewrites the model the row is dropped with the others', () => {
-    const withImage = withImagePick(withSlots(thread({ mode: 'auto', depth: 'normal' }), ROWS), FLASH)
+    const withImage = withImagePick(withSlots(thread({ mode: 'auto' }), ROWS), FLASH)
     expect(modelSlotsProblem(withImage.slots)).toBeUndefined()
-    expect(imagePickOf({ ...withImage, model: { mode: 'named', model: 'sonnet', depth: 'normal' } })).toBeNull()
+    expect(imagePickOf({ ...withImage, model: { mode: 'named', model: 'sonnet' } })).toBeNull()
   })
 })
 

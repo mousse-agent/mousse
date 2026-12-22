@@ -1129,7 +1129,7 @@ export interface BotActivationRow {
   endReason: string | null
   /** `chat`: the owner's chat on the home thread; `run`: a run on its own thread. */
   lane: BotLane
-  /** `set_depth`/`use_model` for this activation only (internal). */
+  /** This activation's own model (internal). */
   modelOverride: BotModelOverride | null
   /** The model changed for this activation: its next dispatch resolves it again. */
   reloadPending: boolean
@@ -2067,7 +2067,7 @@ export class BotStore {
     this.run('UPDATE bot_activations SET selection_json = ?, reload_pending = 0 WHERE id = ?', selection ? JSON.stringify(selection) : null, id)
   }
 
-  /** `set_depth`/`use_model` with scope `now`: this activation's next dispatch runs on the new choice. */
+  /** `use_model` with scope `now`: this activation's next dispatch runs on the new choice. */
   setModelOverride(id: string, choice: BotModelOverride): void {
     this.run('UPDATE bot_activations SET model_override_json = ?, reload_pending = 1 WHERE id = ?', JSON.stringify(choice), id)
   }

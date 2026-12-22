@@ -12,6 +12,6 @@ $env:MOUSSE_RENDERER_PORT = '5211'
 npm run dev
 ~~~
 
-Never point AI worker tests at the user's ordinary `.mousse` home or live browser cookies. Keep live channel delivery and paid model evaluations opt-in. `npm test` remains a Node-only deterministic test command; `npm run test:orb` exercises the real renderer separately without a browser download.
+Never point AI worker tests at the user's ordinary `.mousse` home or live browser cookies. Keep live channel delivery and paid model evaluations opt-in. `npm test` remains a Node-only deterministic test command.
 
-Foundation dependencies selected from the npm registry on September 11, 2026: `@xyflow/react` 12.11.6 (MIT, renderer graph canvas), `ajv` 8.20.0 (MIT, schema validation), `yaml` 2.9.0 (ISC, standards parser), `fflate` 0.8.3 (MIT, managed bundle archive handling). Pin exact versions in package/lock manifests. Archive decoders still require entry/path/expansion limits; the dependency alone does not establish safe import. Browser agent execution must use Mousse's own worker/executor, not a third-party agent package.
+Foundation dependencies selected from the npm registry on September 11, 2026: `ajv` 8.20.0 (MIT, schema validation), `yaml` 2.9.0 (ISC, standards parser), `fflate` 0.8.3 (MIT, managed bundle archive handling). Pin exact versions in package/lock manifests. Archive decoders still require entry/path/expansion limits; the dependency alone does not establish safe import. Browser agent execution must use Mousse's own worker/executor, not a third-party agent package.

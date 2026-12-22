@@ -21,7 +21,3 @@ export function noteWebGlContext(doc: Document | undefined = typeof document ===
     publish(doc)
   }
 }
-
-export function liveWebGlContexts(): number {
-  return live
-}

@@ -58,7 +58,6 @@ describe('bot work through thread_create in the production registry', () => {
   it.each([
     ['title', { title: 'Other comparison' }],
     ['brief', { brief: 'Compare battery packs instead.' }],
-    ['level', { level: 'hard' }],
     ['model', { model: pick }],
     ['slot', { slot: 'research' }]
   ] as const)('a different %s starts different work', async (_name, change) => {

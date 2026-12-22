@@ -1,8 +1,7 @@
-import type { WorkflowRunListPage, WorkflowRunMethod, WorkflowRunRequester, WorkflowRunView } from '../../shared/workflowRunPlatform'
-import type { WorkflowExecutionClient } from '../components/workflows/client'
+import type { WorkflowRunListPage, WorkflowRunMethod, WorkflowRunRequester, WorkflowRunView } from '../../../src/shared/workflowRunPlatform'
 
-/** The desktop request bridge has no event subscription API; poll without overlapping requests. */
-export function createWorkflowExecutionClient(transport: WorkflowRunRequester): WorkflowExecutionClient {
+/** Calls the workflow run methods, and refuses an answer about another profile or run. */
+export function createWorkflowExecutionClient(transport: WorkflowRunRequester): Record<string, (params: any) => Promise<any>> {
   const latest = new Map<string, WorkflowRunView>()
   const call = async <T extends { profileId: string; runId?: string }>(method: WorkflowRunMethod, query: T): Promise<WorkflowRunView> => {
     const value = await transport.request<WorkflowRunView>(method, query)
@@ -24,24 +23,6 @@ export function createWorkflowExecutionClient(transport: WorkflowRunRequester): 
     },
     pause: (query) => call('workflowRuns.pause', query), resume: (query) => call('workflowRuns.resume', query),
     cancel: (query) => call('workflowRuns.cancel', query), approve: (query) => call('workflowRuns.approve', query),
-    answer: (query) => call('workflowRuns.answer', query), reconcile: (query) => call('workflowRuns.reconcile', query),
-    subscribe(query, listener, onError) {
-      let closed = false
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const poll = async (): Promise<void> => {
-        try {
-          const snapshot = await call('workflowRuns.get', query)
-          if (closed) return
-          listener(snapshot)
-          if (['succeeded', 'failed', 'cancelled'].includes(snapshot.state)) { closed = true; return }
-        } catch (error) {
-          if (closed) return
-          onError?.(error)
-        }
-        if (!closed) timer = setTimeout(() => { void poll() }, 1000)
-      }
-      void poll()
-      return { unsubscribe() { closed = true; if (timer) clearTimeout(timer) } }
-    }
+    answer: (query) => call('workflowRuns.answer', query), reconcile: (query) => call('workflowRuns.reconcile', query)
   }
 }

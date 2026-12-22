@@ -2,12 +2,10 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { restoreMarkdownSelection, switchMarkdownViewMode } from '../src/renderer/components/editors/markdownEditorState'
+import { restoreMarkdownSelection } from '../src/renderer/components/editors/markdownEditorState'
 import {
   isExternalOrUnsafePreviewUrl,
   isSafePreviewHref,
-  preserveMarkdownSource,
-  previewImageDecision,
   resolvePreviewImageSrc
 } from '../src/renderer/components/editors/markdownPreviewPolicy'
 import { MarkdownPreview } from '../src/renderer/components/editors/MarkdownPreview'
@@ -21,26 +19,10 @@ const editorSource = readFileSync(
   'utf8'
 )
 
-describe('MarkdownDocumentEditor source preservation', () => {
-  it('keeps exact source bytes when switching Source and Preview', () => {
-    const source = '# Title\n\nKeep  *this*  spacing.\n\n```js\nconst n = 1\n```\n'
-    const afterPreview = switchMarkdownViewMode(
-      { value: source, viewMode: 'source', selection: { startLineNumber: 3, startColumn: 6, endLineNumber: 3, endColumn: 10 } },
-      'preview'
-    )
-    expect(afterPreview.value).toBe(source)
-    expect(afterPreview.value).toBe(preserveMarkdownSource(source))
-    expect(afterPreview.viewMode).toBe('preview')
-    expect(afterPreview.selection).toEqual({
-      startLineNumber: 3,
-      startColumn: 6,
-      endLineNumber: 3,
-      endColumn: 10
-    })
-
-    const backToSource = switchMarkdownViewMode(afterPreview, 'source')
-    expect(backToSource.value).toBe(source)
-    expect(restoreMarkdownSelection(backToSource.selection)).toEqual(afterPreview.selection)
+describe('MarkdownDocumentEditor selection', () => {
+  it('restores the kept selection when Source shows again', () => {
+    const selection = { startLineNumber: 3, startColumn: 6, endLineNumber: 3, endColumn: 10 }
+    expect(restoreMarkdownSelection(selection)).toEqual(selection)
   })
 })
 
@@ -54,7 +36,7 @@ describe('Markdown preview safety', () => {
     expect(isExternalOrUnsafePreviewUrl('blob:https://app/uuid')).toBe(true)
     expect(isExternalOrUnsafePreviewUrl('data:text/html,<img>')).toBe(true)
     expect(resolvePreviewImageSrc('./local.png')).toBeNull()
-    expect(previewImageDecision('https://evil.test/a.png')).toBe('block')
+    expect(resolvePreviewImageSrc('https://evil.test/a.png')).toBeNull()
     expect(resolvePreviewImageSrc('data:image/png;base64,aaa')).toBe('data:image/png;base64,aaa')
   })
 

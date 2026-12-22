@@ -46,7 +46,7 @@ Native local rendering is required throughout. Do not ship a streamed desktop fa
 
 Electron 44.12.2 on Wayland captured the first frame on a never-shown window but stalled on subsequent captures, including with no navigation. Mounting the live view on a temporary hidden BaseWindow for each requested frame restored painting. The native panel and PiP never use that capture path. The two-tab fixture also passed on X11, where the first sample after an edit can still be the previous frame. Input must be tested against the frame actually displayed.
 
-The repository’s CPU-only Electron fixture uses X11 on Linux when a display is available. Software-only Wayland timed out on the first hidden capture. The hardware-accelerated Wayland experiment passed.
+On Linux, the native-tabs Electron fixtures run on the headless Ozone platform whatever `DISPLAY` says; only the takeover test uses X11, on a private Xvfb display. Software-only Wayland timed out on the first hidden capture. The hardware-accelerated Wayland experiment passed.
 
 A 400-frame Wayland run at 1024 × 768 produced no stale color samples. Capture took 34 ms at the median and 59 ms at the 95th percentile. This measures a local fixture with simple pages and excludes encoding and transport. In a separate JPEG test, the main process held about 290 MiB after a second idle and returned to 225 MiB after diagnostic garbage collection. Pacing alone did not remove that peak. Keep one capture in flight per tab and measure a real remote session before choosing a frame rate.
 

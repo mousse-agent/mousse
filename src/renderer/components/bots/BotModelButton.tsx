@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { BotModelPick, BotModelSlotKey } from '../../../shared/bots/personal/definition'
 import type { BotShownRows } from '../../../shared/bots/personal/methods'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
-import { isPinned } from '../../../shared/bots/personal/modelSlots'
 import type { ProviderUsage } from '../../../shared/providerAuth'
-import type { LlmProviderOption } from '../../../shared/settings'
 import { shortModelName } from '../../../shared/modelNames'
 import { Brain } from '../../lib/icons'
 import { scaleMotionMs } from '../../lib/motion'
@@ -12,33 +9,18 @@ import { ProviderIcon } from '../../lib/providerIcons'
 import { usageLevel } from '../../lib/subscriptionUsage'
 import { botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
-import { SettingsModelPicker } from '../settings/SettingsModelPicker'
 import { botSetupBlock } from './botSetup'
-import { borrowedRow, borrowedRowTitle, botRowTitle, offeredListing, PICK_A_MODEL, sameAsLabel, severalEntries } from './BotRunsOn'
+import { BotModelRows, offeredListing, PICK_A_MODEL } from './BotRunsOn'
 import { useOwnerModels } from './botOwnerModels'
 import { nextReading, remoteUsageReading, usageReading, type BotUsageReading } from './botUsageRing'
-import type { BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
+import { talkPickOf, type BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
 import '../../styles/usage.css'
 
 /**
  * The bot header's model button, beside the side-panel toggle: the logo of the provider the bot talks on, ringed by how
- * much of that provider's usage is left, and a menu of the bot's model rows (Talk, Light, Medium and Hard work), each the
- * app's model picker, saving as About → Runs on does.
+ * much of that provider's usage is left, and a menu of the bot's model rows (Talk and Work), each the app's model picker,
+ * saving as About → Runs on does.
  */
-
-const ROWS: readonly { key: BotModelSlotKey; label: string; hint: string }[] = [
-  { key: 'talk', label: 'Talk', hint: 'Every chat reply' },
-  { key: 'light', label: 'Light work', hint: 'Quick lookups and small routine jobs' },
-  { key: 'medium', label: 'Medium work', hint: 'Most work' },
-  { key: 'hard', label: 'Hard work', hint: 'Research, and long or difficult problems' }
-]
-
-/** The pick the bot talks on: Talk's, else the row Talk runs on. */
-export function talkPick(slots: BotShownRows): BotModelPick | null {
-  if (isPinned(slots.talk)) return slots.talk
-  const source = borrowedRow(slots, 'talk')
-  return source ? slots[source] : null
-}
 
 /** How often a window that shows a ring asks the service to keep reading its provider (its lease is 7 minutes). */
 const WATCH_ASK_MS = 4 * 60_000
@@ -201,7 +183,7 @@ function BotModelMenu({ bot }: { bot: BotSummary }) {
 
   const providers = info?.providers ?? []
   const slots = info?.slots
-  const talk = slots ? talkPick(slots) : null
+  const talk = slots ? talkPickOf(slots) : null
   const listing = offeredListing(providers, talk)
   const here = useTalkUsage(listing && !remote ? talk?.instanceId : undefined, talk?.model ?? '')
   const there = useRemoteTalkUsage(bot)
@@ -221,14 +203,13 @@ function BotModelMenu({ bot }: { bot: BotSummary }) {
       useBotsStore.setState((state) => ({ modelInfo: { ...state.modelInfo, [botId]: { ...before, slots: next } } }))
     }
     try {
-      await botsClient().setSlots(botId, { slots: rows })
+      await botsClient().setSlots(botId, rows)
     } catch (cause) {
       if (before) useBotsStore.setState((state) => ({ modelInfo: { ...state.modelInfo, [botId]: before } }))
       setError(errorText(cause))
     }
     void useBotsStore.getState().loadModelInfo(botId)
   }
-  const entries = severalEntries(providers)
   const modelName = listing && talk ? shortModelName(talk.model) : PICK_A_MODEL
   return <div className="bot-model-root" ref={root} onKeyDown={(event) => {
     // A row's open model menu takes Escape first.
@@ -243,36 +224,10 @@ function BotModelMenu({ bot }: { bot: BotSummary }) {
       {logo ? <ProviderIcon providerId={logo} size={15} /> : <Brain size={15} aria-hidden="true" />}
     </button>
     {mounted && <div className="bot-model-pop" role="dialog" aria-label={`${bot.name}'s models`} data-shown={shown} data-tooltip-placement="outside" inert={!open || undefined}>
-      {/* About's own rows, so the menu looks and reads as Runs on does. */}
-      <div className="bot-model-picker"><div className="bot-model-rows">
-        {ROWS.map((row) => {
-          const pick = slots[row.key]
-          const rowListing = offeredListing(providers, pick)
-          const picked = rowListing && pick ? pick : null
-          const source = borrowedRow(slots, row.key)
-          return <div className="bot-model-row" key={row.key}>
-            <span className="bot-model-row-label" title={row.hint}>{row.label}</span>
-            <SettingsModelPicker
-              ariaLabel={`${bot.name}'s ${row.label} model`}
-              providers={providers as LlmProviderOption[]}
-              unavailableProviders={info.unavailableProviders}
-              providerId={rowListing?.id ?? ''}
-              instanceId={picked?.instanceId}
-              modelId={picked?.model ?? ''}
-              effort={picked?.effort}
-              placeholder={isPinned(pick) && !rowListing ? `${shortModelName(pick.model)} · not available` : source ? sameAsLabel(source) : PICK_A_MODEL}
-              title={source ? borrowedRowTitle(providers, slots, source) : botRowTitle(providers, pick, info.named?.[row.key])}
-              entry={entries && rowListing ? rowListing.label : undefined}
-              // A bot of another computer: that computer's offer, as it lists it.
-              {...(bot.lives ? { offeredBy: bot.lives.node } : {})}
-              // Every pick is sent, also the one the row has: saving it again accepts an entry whose sign-in changed.
-              onSelect={(_providerId, choice, instanceId) => {
-                if (instanceId) void save({ [row.key]: { instanceId, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) } })
-              }}
-            />
-          </div>
-        })}
-      </div></div>
+      {/* About's own rows, so the menu looks and reads as Runs on does. A bot of another computer: that computer's offer. */}
+      <BotModelRows name={bot.name} providers={providers} unavailableProviders={info.unavailableProviders} slots={slots}
+        {...(info.named ? { named: info.named } : {})} {...(bot.lives ? { offeredBy: bot.lives.node } : {})}
+        onPick={(row, pick) => void save({ [row]: pick })} />
       {error && <p className="bot-model-pop-error" role="alert">{error}</p>}
     </div>}
   </div>

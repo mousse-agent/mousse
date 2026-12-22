@@ -116,9 +116,9 @@ export interface NewBotDraft {
   name: string
   description: string
   /**
-   * The rows on Runs on (#673, `BotModelRows`), each a pick or null (Pick a model). null until Runs on's choices come:
-   * then the owner's last bot's picks that are still offered (`seedNewBotRows`), else every row empty. Create bot waits
-   * until every row holds a pick.
+   * The rows on Runs on (#673, `BotModelRows`), each a pick or null (Pick a model; Work: Same as Talk). null until
+   * Runs on's choices come: then the owner's last bot's picks that are still offered (`seedNewBotRows`), else both rows
+   * empty. Create bot waits until Talk holds a pick.
    */
   slots: BotShownRows | null
   /** The Images row (#1088): a model to make pictures with, or null (none, the default). */
@@ -1698,7 +1698,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       set((state) => {
         const rows = state.newBotDraft.slots ?? last
         const keep = (pick: BotModelPick | null | undefined) => (pick && offered(pick) ? pick : null)
-        return { newBotDraft: { ...state.newBotDraft, slots: { talk: keep(rows?.talk), light: keep(rows?.light), medium: keep(rows?.medium), hard: keep(rows?.hard) } } }
+        return { newBotDraft: { ...state.newBotDraft, slots: { talk: keep(rows?.talk), work: keep(rows?.work) } } }
       })
     },
 

@@ -116,25 +116,6 @@ export function inferTemplateForModelId(
   return fallback
 }
 
-export async function fetchOpenAiCompatibleModelList(options: {
-  baseUrl: string
-  apiKey?: string
-  providerId: string
-  template: Model<Api>
-  signal?: AbortSignal
-  fetchImpl?: typeof fetch
-}): Promise<Model<Api>[]> {
-  const rows = await fetchRemoteModelRows({
-    baseUrl: options.baseUrl,
-    apiKey: options.apiKey,
-    providerId: options.providerId,
-    signal: options.signal,
-    fetchImpl: options.fetchImpl
-  })
-  const out = rows.map((row) => asModelTemplate(options.template, row.id, row.name))
-  return out.length > 0 ? out : [options.template]
-}
-
 /**
  * Attach `refreshModels` to OpenAI-compatible providers that lack one, so
  * `Models.refresh()` can pull live catalogs when credentials exist.

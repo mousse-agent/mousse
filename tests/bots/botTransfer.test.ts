@@ -237,12 +237,8 @@ describe('personal bot transfer engine', () => {
     })
     const botId = created.botId
     await src.fixture.bots.service.modelSlotsSet(botId, {
-      slots: {
-        talk: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
-        light: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
-        medium: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
-        hard: { instanceId: 'claude', model: 'claude-sonnet-4-6' }
-      }
+      talk: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
+      work: { instanceId: 'claude', model: 'claude-sonnet-4-6' }
     })
 
     // 2. Permissions: turn on Allow everything + disable a specific permission (`run commands`)

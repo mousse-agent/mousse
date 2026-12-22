@@ -9,11 +9,10 @@ import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
-import { slotsAllOn } from '../../src/shared/bots/personal/modelSlots'
 import { botFixture, runDispatch, start, finish, type BotFixture } from './botFixture'
 
 const OPUS_PICK = { instanceId: 'claude', model: 'opus' }
-const ALL_OPUS = slotsAllOn(OPUS_PICK)
+const ALL_OPUS = { talk: OPUS_PICK, work: null }
 
 const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as unknown as HandlerContext
 const LOOK = { colour: 'teal', accessory: 'cap' }

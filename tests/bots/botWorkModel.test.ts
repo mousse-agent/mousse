@@ -21,7 +21,7 @@ import type { InstanceModel } from '../../src/shared/harness/types'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const SONNET = { instanceId: 'claude', model: 'sonnet', credential: 'subscription' as const }
-const ROWS: BotModelSlots = { talk: SONNET, light: SONNET, medium: SONNET, hard: SONNET }
+const ROWS: BotModelSlots = { talk: SONNET, work: SONNET }
 
 /** What the owner has: Claude Code with two models, an OpenRouter key, and two entries a bot's work can't run on. */
 const CHOICES: BotWorkChoices = {

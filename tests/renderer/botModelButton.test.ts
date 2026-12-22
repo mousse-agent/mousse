@@ -40,7 +40,7 @@ const botsInitial = useBotsStore.getInitialState()
 
 const SONNET = 'claude-sonnet-5-5'
 const providers = [{ id: 'claude', instanceId: 'claude', label: 'Claude', models: [{ id: SONNET, label: 'Sonnet 5.5' }, { id: 'claude-opus-5-5', label: 'Opus 5.5' }] }]
-const rows = { talk: { instanceId: 'claude', model: SONNET }, light: null, medium: { instanceId: 'claude', model: SONNET }, hard: { instanceId: 'claude', model: 'claude-opus-5-5' } }
+const rows = { talk: { instanceId: 'claude', model: SONNET }, work: { instanceId: 'claude', model: 'claude-opus-5-5' } }
 /** What the bot's computer offers (`bots.model.get`); a test changes it as that computer's models change. */
 /** The bot's rows as that computer answers them. */
 let shownRows: typeof rows | (Omit<typeof rows, 'talk'> & { talk: { instanceId: string; model: string; effort?: string } }) = rows

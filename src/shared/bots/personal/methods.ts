@@ -107,7 +107,7 @@ export interface BotImageUsage {
   perTurn: number
 }
 
-/** A bot's rows as Runs on shows them: each a pick on an entry, or null (Same as another picked row, else Pick a model). */
+/** A bot's rows as Runs on shows them: each a pick on an entry, or null (Talk: Pick a model; Work: Same as Talk). */
 export type BotShownRows = Record<BotModelSlotKey, BotModelPick | null>
 
 /**
@@ -240,7 +240,7 @@ export const MAX_BOT_CHAT_ATTACHMENT_BYTES = 50 * 1024 * 1024
 export interface BotsPersonalV2Api {
   'bots.personal.list': { params: Record<string, never>; result: { bots: BotSummary[] } }
   /**
-   * `slots`: the rows picked on New bot (#673), all four, each a model on an entry among `bots.model.choices`'
+   * `slots`: the rows picked on New bot (#673), Talk and maybe Work, each a model on an entry among `bots.model.choices`'
    * `providers`. The service refuses unavailable picks with `model_unavailable`. Calls without slots leave the bot on
    * automatic model selection. `image`: the Images row (#1088), one of `imageProviders`' models; sent only to a
    * service whose choices carry `imageProviders`. `access`: which devices reach the new bot (New bot's Devices step),
@@ -377,7 +377,7 @@ export interface BotsPersonalV2Api {
    */
   'bots.schedules.add': { params: { botId: string; when: BotSchedule['when']; prompt: string; model?: string }; result: BotDetail }
   /**
-   * The bot's models and computer, by hand (#673). `slots`: its rows, each a pick on an entry, or null for "Pick a model"
+   * The bot's models and computer, by hand (#673). `slots`: its rows, each a pick on an entry, or null: Work runs on Talk's model, Talk has none
    * (a bot from before picks, on which Mousse chooses until the owner picks; a model by name from it is `named`).
    * `model`: the Talk row's model by name, or null, for an app from before rows. Model names appear here and on the
    * pickers that use them only. `computers` are this one and the person's other computers; a bot runs on the computer
@@ -398,10 +398,10 @@ export interface BotsPersonalV2Api {
   'bots.reach.list': { params: { botId: string }; result: import('./botOutbox').BotReachView }
   /**
    * Changes the bot's rows (#673) over the rows as they are now, as a revision with the same grant. `slots`: some rows,
-   * each a pick on an entry offered now (`model_unavailable` otherwise); only those change. `oneWork` (Advanced closing):
-   * Medium work's pick, as it is, on all work. One of the two.
+   * each a pick on an entry offered now (`model_unavailable` otherwise); only those change. `work` as null: work runs on
+   * Talk's model.
    */
-  'bots.model.setSlots': { params: { botId: string; slots?: Partial<BotModelSlots>; oneWork?: true }; result: { bot: BotSummary } }
+  'bots.model.setSlots': { params: { botId: string; slots: Partial<BotModelSlots> }; result: { bot: BotSummary } }
   /**
    * The Images row (#1088): a model among `imageProviders`, saved with the entry's sign-in now (`model_unavailable` when
    * it is not offered), or null, which takes the bot's image tool away from its next turn. A revision with the same grant.

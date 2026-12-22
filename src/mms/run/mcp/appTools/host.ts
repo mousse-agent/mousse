@@ -6,7 +6,6 @@ import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
-import type { BotWorkLevel } from '../../../../shared/bots/personal/definition'
 import type { BotChatSearchEntry, BotChatTranscript } from '../../../../shared/bots/personal/authority'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
 import type { OwnerRelaySource } from '../../../../shared/ownerRelay'
@@ -95,7 +94,7 @@ export interface AgentSendResult {
 }
 
 interface BotThreadWork {
-  level?: BotWorkLevel
+  /** For a personal bot: one of its owner's custom slots, whose model the thread runs on. */
   slot?: string
 }
 

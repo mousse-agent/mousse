@@ -27,8 +27,6 @@ export const DEV_GUI_TOOL_NAMES = [
   'mousse_gui_status'
 ] as const
 
-export type DevGuiToolName = (typeof DEV_GUI_TOOL_NAMES)[number]
-
 export interface DevGuiToolResult {
   text: string
   isError: boolean
