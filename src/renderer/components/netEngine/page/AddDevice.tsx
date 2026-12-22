@@ -23,7 +23,7 @@ import { inWayName, WAY_NAME } from './pairWays'
 import { CardHead, Dot, IconButton, TextButton } from './parts'
 import { readTyped } from './typedAddress'
 import { useDirectJoin } from './useDirectJoin'
-import { useShownInvite } from './useShownInvite'
+import { copiedInvite, useShownInvite } from './useShownInvite'
 import { useWaysIn } from './useWaysIn'
 
 type Kind = 'phone' | 'computer'
@@ -331,13 +331,15 @@ export function AddDevice({
           )}
         </section>
       </div>
-      <p className="dp-muted dp-add-foot">
-        {there.step === 'ssh' || typed?.kind === 'ssh'
-          ? 'SSH uses your own sign-in there, so nobody has to say yes.'
-          : busyThere
-            ? 'It asks for a yes there first.'
-            : 'Nothing gets in until you say yes here.'}
-      </p>
+      {!join.running && (
+        <p className="dp-muted dp-add-foot">
+          {there.step === 'ssh' || typed?.kind === 'ssh'
+            ? 'SSH uses your own sign-in there, so nobody has to say yes.'
+            : busyThere
+              ? 'It asks for a yes there first.'
+              : 'Nothing gets in until you say yes here.'}
+        </p>
+      )}
     </div>
   )
 }
@@ -374,8 +376,13 @@ function Copied({ invite }: { invite: ReturnType<typeof useShownInvite>['invite'
   const [copied, setCopied] = useState(false)
   const text = invite.is === 'link' ? invite.uri : invite.is === 'code' ? `${invite.address}\n${invite.code}` : ''
   useEffect(() => setCopied(false), [text])
+  const copy = () => {
+    if (invite.is !== 'link' && invite.is !== 'code') return
+    copiedInvite(invite.invitation)
+    void navigator.clipboard.writeText(text).then(() => setCopied(true))
+  }
   return (
-    <button type="button" className="settings-btn" disabled={!text} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true))}>
+    <button type="button" className="settings-btn" disabled={!text} onClick={copy}>
       {copied ? 'Copied' : invite.is === 'code' ? 'Copy' : 'Copy link'}
     </button>
   )
@@ -413,7 +420,6 @@ function TypedForm({
   if (join.running)
     return (
       <div className="dp-typed">
-        <p>{join.running.line}</p>
         {join.running.shortId && (
           <p className="dp-muted" title="The other computer shows the same id when it asks.">
             This computer’s ID: <code>{join.running.shortId}</code>

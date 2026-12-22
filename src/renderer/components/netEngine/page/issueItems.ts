@@ -155,7 +155,8 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
       buttons: [{ label: 'OK', run: () => void page.act('netEngine.keyNotice.dismiss', {}) }]
     })
   }
-  if (status.enabled && status.loginStart === 'ask')
+  // Only once there is a device it matters to.
+  if (status.enabled && status.loginStart === 'ask' && views.length)
     items.push({
       id: 'login-start',
       order: 2,

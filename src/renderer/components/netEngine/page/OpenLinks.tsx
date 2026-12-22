@@ -4,6 +4,7 @@ import { usePage } from './pageApi'
 import { TextButton } from './parts'
 import { WayIcon } from './marks'
 import { inWayName } from './pairWays'
+import { copiedInvite } from './useShownInvite'
 
 const minutes = (expiresAt: number, now: number): string => {
   const left = Math.max(1, Math.ceil(((expiresAt < 1e12 ? expiresAt * 1000 : expiresAt) - now) / 60_000))
@@ -12,6 +13,7 @@ const minutes = (expiresAt: number, now: number): string => {
 
 async function copy(invitation: string): Promise<void> {
   const share = await window.mousse.platformRequest.request<{ uri?: string; code?: string | null }>('netEngine.invite.code', { invitation })
+  copiedInvite(invitation)
   await navigator.clipboard.writeText(share.uri ?? share.code ?? '')
 }
 

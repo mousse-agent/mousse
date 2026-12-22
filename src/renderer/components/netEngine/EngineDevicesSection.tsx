@@ -35,6 +35,7 @@ import { seenId, useSeenDevices } from './page/seenDevices'
 import { useDeviceUpdates } from './page/useDeviceUpdates'
 import { useDeviceViews } from './page/useDeviceViews'
 import { usePageRequests } from './page/usePageRequests'
+import { endOnlyShown } from './page/useShownInvite'
 import '../../styles/devices.css'
 import './engine.css'
 import './page/devices-page.css'
@@ -153,6 +154,20 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     show(next)
   }, [here, adding, show])
 
+  // A device came in and Add a device closed: what it showed and nobody took is not left open.
+  const addShown = !!status?.on && (adding || !here.length)
+  const beforeAdd = useRef<ReadonlySet<string> | undefined>(undefined)
+  useEffect(() => {
+    if (!status) return
+    if (addShown) {
+      beforeAdd.current ??= new Set(views.map((view) => view.node))
+      return
+    }
+    if (!beforeAdd.current || !views.some((view) => !beforeAdd.current!.has(view.node))) return
+    beforeAdd.current = undefined
+    endOnlyShown(status, new Set(asks.map((ask) => ask.invitation)))
+  }, [addShown, status, views, asks])
+
   const seen = useSeenDevices(
     profile,
     useMemo(() => views.map(seenId), [views]),
@@ -198,10 +213,16 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     void sendAnswer(page, ask, yes && DEFAULT_ANSWER)
   }
   const fix = (view: DeviceView) => runFix(page, view)
+  // The pairing a device was opened by may since be kept under another one of the same device.
+  const chosen = views.find((view) => view.node === selected || (selected && view.others.includes(selected)))
+  const asked = asks.find((ask) => ask.node === selected)
+  const node = chosen?.node ?? asked?.node ?? views[0]?.node ?? asks[0]?.node
+  const open = adding || removing ? undefined : node
   const items = issueItems({
     page,
     views,
-    asks,
+    // The one that is open asks right there.
+    asks: asks.filter((ask) => ask.node !== open),
     editorAsks: editorAsks.filter((ask) => ask.expiresAt > Date.now()),
     now: Date.now(),
     seen: {
@@ -239,9 +260,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   ]
   const wanted = find.trim().toLowerCase()
   const shown = wanted ? pills.filter((pill) => pill.name.toLowerCase().includes(wanted)) : pills
-  // The pairing a device was opened by may since be kept under another one of the same device.
-  const chosen = views.find((view) => view.node === selected || (selected && view.others.includes(selected)))
-  const node = chosen?.node ?? (askOf.has(selected ?? '') ? selected : (views[0]?.node ?? pills[0]?.node))
   const view = views.find((item) => item.node === node)
   const ask = node ? askOf.get(node) : undefined
   const toRemove = removing ? [...views, ...held].find((item) => item.node === removing) : undefined

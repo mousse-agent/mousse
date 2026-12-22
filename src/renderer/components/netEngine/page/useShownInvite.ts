@@ -10,13 +10,27 @@ export type ShownInvite =
   | { is: 'failed'; error: string }
   /** Used, cancelled or run out: a new one is made only when asked for. */
   | { is: 'ended' }
-  | { is: 'link'; uri: string }
-  | { is: 'code'; address: string; hostName?: string; code: string }
+  | { is: 'link'; invitation: string; uri: string }
+  | { is: 'code'; invitation: string; address: string; hostName?: string; code: string }
 
 type Made = { invitation: string; expiresAt?: number } & ({ uri: string } | { address: string; hostName?: string; code: string })
 
 const request = <T,>(method: 'netEngine.invite' | 'netEngine.invite.code', params: Record<string, unknown>) =>
   window.mousse.platformRequest.request<T>(method, params)
+
+/** What this window made just to show it, that nobody copied yet. */
+const onlyShown = new Set<string>()
+/** Its link or code was copied: it may be on its way to someone, so it stays open until it runs out. */
+export const copiedInvite = (invitation: string): void => void onlyShown.delete(invitation)
+/** A device was added: the open links and codes nobody copied or asks on have done their work. */
+export function endOnlyShown(status: Pick<NetEngineStatus, 'invites'>, asking: ReadonlySet<string | undefined>): void {
+  for (const { invitation } of status.invites ?? [])
+    if (onlyShown.has(invitation) && !asking.has(invitation))
+      void window.mousse.platformRequest.request('netEngine.invite.cancel', { invitation }).then(
+        () => onlyShown.delete(invitation),
+        () => undefined
+      )
+}
 
 const open = (expiresAt: number | undefined) => expiresAt === undefined || toMs(expiresAt) > Date.now()
 
@@ -27,14 +41,18 @@ async function make(status: NetEngineStatus, kind: 'link' | 'code', way: NetEngi
     const share =
       held && (await request<{ uri?: string }>('netEngine.invite.code', { invitation: held.invitation }).catch(() => undefined))
     if (held && share?.uri) return { invitation: held.invitation, expiresAt: held.expiresAt, uri: share.uri }
-    return request<Made>('netEngine.invite', { way })
+    return shown(await request<Made>('netEngine.invite', { way }))
   }
   const held = fresh ? undefined : status.directs?.find((item) => item.way === way && !item.ended && !item.enrolled && open(item.expiresAt))
   const share =
     held &&
     (await request<{ code: string | null }>('netEngine.invite.code', { invitation: held.invitation }).catch(() => undefined))
   if (held && share?.code) return { ...held, code: share.code }
-  const made = await request<NetEngineDirectInvite & { code: string }>('netEngine.invite', { kind: 'direct', way })
+  return shown(await request<NetEngineDirectInvite & { code: string }>('netEngine.invite', { kind: 'direct', way }))
+}
+
+function shown<T extends { invitation: string }>(made: T): T {
+  onlyShown.add(made.invitation)
   return made
 }
 
@@ -91,8 +109,8 @@ export function useShownInvite({
   return {
     invite:
       'uri' in value
-        ? { is: 'link', uri: value.uri }
-        : { is: 'code', address: value.address, code: value.code, ...(value.hostName ? { hostName: value.hostName } : {}) },
+        ? { is: 'link', invitation: value.invitation, uri: value.uri }
+        : { is: 'code', invitation: value.invitation, address: value.address, code: value.code, ...(value.hostName ? { hostName: value.hostName } : {}) },
     again
   }
 }

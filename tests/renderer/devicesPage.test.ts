@@ -233,6 +233,21 @@ describe('Add a device', () => {
     expect(pill('Laptop')?.getAttribute('aria-pressed')).toBe('true')
   })
 
+  it('ends the codes it only showed once a device is in, and keeps one that was copied', async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => undefined } })
+    const code: NetEngineInvite = { invitation: 'inv-code', kind: 'ip', way: 'lan', expiresAt: soon() }
+    // The first device: the page shows a code by itself, before anything was asked for.
+    const d = daemon({ devices: [] })
+    await page()
+    await click(button('Copy link'))
+    await click(button('Computer'))
+    await d.change({ invites: [invite, code] })
+    await d.change({ approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { invitation: 'inv-other' })] })
+    expect(d.called('netEngine.invite.cancel')).toEqual([])
+    await d.change({ approvals: [], devices: [device({ node: 'n9', name: 'Laptop' })] })
+    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-code' }])
+  })
+
   it('a pasted link pairs only with the id shown for it, once that id is known', async () => {
     let answer: (value: unknown) => void = () => undefined
     const id = '0a1b2c3d4e5f6071'
