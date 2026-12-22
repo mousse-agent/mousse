@@ -163,9 +163,9 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         engine.events.on('changed', onChanged)
         try {
           const before = store.activationByKey(key)
-          if (before?.endedAt && !store.groupTurnLost?.(before) && (store.groupQuestion(before.id) || store.turnReplies(before.id).length)) {
-            // It ended before this, and its record has what it said: nothing is asked of the engine. With nothing in it, the
-            // engine may still have words to hand over.
+          if (before?.endedAt && !store.groupTurnLost?.(before) && store.turnReplies(before.id).length) {
+            // It ended before this, and its record has what it said: nothing is asked of the engine. Without that, also beside
+            // a question, the engine may still have words to hand over.
             original = before
             return settle()
           }
