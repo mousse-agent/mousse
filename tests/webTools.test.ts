@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { Agent, fetch as undiciFetch } from 'undici'
+import { isPublicAddress, publicLookup } from '../src/mms/orchestrator/publicAddress'
 import { WebTools, htmlToText } from '../src/mms/orchestrator/WebTools'
 
 function credentials(values: Record<string, unknown> = {}) {
@@ -38,5 +42,52 @@ describe('WebTools', () => {
     ))
     await expect(new WebTools(credentials(), fetcher as never).execute('web_search', { query: 'mousse' }))
       .resolves.toEqual({ text: 'rate limited', isError: true })
+  })
+})
+
+describe('web pages are opened only at public addresses', () => {
+  it.each([
+    ['8.8.8.8', true], ['2606:4700::1111', true], ['64:ff9b::808:808', true],
+    ['127.0.0.1', false], ['10.1.2.3', false], ['172.31.0.1', false], ['192.168.1.1', false], ['169.254.169.254', false], ['100.100.1.1', false], ['0.0.0.0', false], ['224.0.0.1', false],
+    ['::1', false], ['::', false], ['fe80::1', false], ['fd00::1', false], ['::ffff:127.0.0.1', false], ['2002:7f00:1::', false], ['64:ff9b::a00:1', false], ['64:ff9b::7f00:1', false], ['64:ff9b::1', false],
+    ['example.com', false]
+  ])('%s: %s', (address, expected) => expect(isPublicAddress(address)).toBe(expected))
+
+  /** A real local server, and names that lead where the test says. */
+  async function page(answers: Record<string, string[]>, url: string) {
+    const seen: string[] = []
+    const server = createServer((req, res) => {
+      seen.push(req.url!)
+      res.end('private page')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const lookup = ((name: string, _options: unknown, done: (error: null, found: { address: string; family: number }[]) => void) =>
+      done(null, answers[name]!.map((address) => ({ address, family: address.includes(':') ? 6 : 4 })))) as never
+    const agent = new Agent({ connect: { lookup: publicLookup(lookup) } })
+    const fetchPage = ((to: URL, init: object) => undiciFetch(to, { ...init, dispatcher: agent })) as never
+    try {
+      return { seen, result: await new WebTools(credentials(), fetch, fetchPage).execute('web_fetch', { url: url.replace('PORT', String(port)), timeout: 5 }) }
+    } finally {
+      await agent.destroy()
+      await new Promise((resolve) => server.close(resolve))
+    }
+  }
+
+  it.each([[['127.0.0.1']], [['93.184.216.34', '127.0.0.1']], [['::1']], [['64:ff9b::7f00:1']]])('a public name that leads to %j reaches nothing', async (addresses) => {
+    const { seen, result } = await page({ 'innocent.example': addresses }, 'http://innocent.example:PORT/secret')
+    expect(result).toEqual({ text: 'This name leads to a non-public address.', isError: true })
+    expect(seen).toEqual([])
+  })
+
+  it('goes where a proxy that carries public names under its own range says', () => {
+    const found = vi.fn()
+    publicLookup(((_name: string, _options: unknown, done: (error: null, all: object[]) => void) => done(null, [{ address: '198.18.0.7', family: 4 }])) as never)('site.example', {}, found)
+    expect(found).toHaveBeenCalledWith(null, '198.18.0.7', 4)
+  })
+
+  it('opens a site whose name only starts like a private address', async () => {
+    const fetcher = vi.fn(async () => new Response('ok'))
+    expect(await new WebTools(credentials(), fetcher as never).execute('web_fetch', { url: 'https://fda.gov' })).toEqual({ text: 'ok' })
   })
 })
