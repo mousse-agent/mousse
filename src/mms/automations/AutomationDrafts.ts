@@ -597,7 +597,7 @@ export class AutomationDrafts {
   /**
    * Turn on: the person makes the draft an automation of their own, or an agent does (`by`: its thread, whose mode its
    * May is held to as well). Its problems are worked out again first; its May is held to the mode the person holds now;
-   * a reused thread is made now. `ownerBegan`: the person, or a turn that goes back to them, turns it on.
+   * a reused thread is made now. `ownerBegan`: the person, or a turn nothing from outside had reached, turns it on.
    */
   turnOn(draftId: string, by?: { threadId: string }, ownerBegan = true): ScheduledJob {
     const job = this.draftJob(draftId)

@@ -7,6 +7,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A message you send reaches the agent sooner, most of all right after a push, a fetch or a new branch. Each open Claude thread sends its history once more on its next message.
+- A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
+- New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
+- Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.
 - Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
 - Your Groups on this computer are no longer lost when networking restarts or is turned off, and signing in to another Mousse ID never shows the last account's Groups.
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
@@ -24,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send while the agent works now goes in before it starts more tools, on every provider, and the button that skips the wait is now called Send now.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
+- Group channels now show their recent messages at once when you open them again, even after a restart, and stay where you were reading when new ones arrive.
 - Browser tabs now share the room as you open more, with short names and each site's icon.
 - Links that open a new tab, and middle clicks, now work on every page in the browser, and closing a page keeps the tabs you opened from it.
 - Right-clicking a page in the browser now offers links, images, text editing, search and page actions.
@@ -36,6 +40,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
+- On a Mac, only one Mousse background service runs at a time now, and the networking helper has only the permissions it needs.
 - Usage History counts thread worktrees under their project, lists chats without a project as No project, names new Antigravity sessions after their thread, and estimates Gemini costs.
 - A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
@@ -72,7 +77,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Settings → Storage now lists every worktree by state, with its size, last use and why, and lets you restore, trim, keep ready, forget or remove each one.
 - You can now name extra folders to trim per project, such as .venv, in Settings → Storage.
 - Bots and threads remember how you left the side panel, including its width and whether it was open. Threads also remember when you hide the info card.
-- Browser observations now include bounded visible page text (leaving out passwords and form values), distinguish pending navigations and failed captures, refuse blind clicks when the model cannot see images, and deliver browser pictures to Gemini Helium on Antigravity.
+- Browser observations now include bounded visible page text, distinguish pending navigations and failed captures, refuse blind clicks when the model cannot see images, and deliver browser pictures to Gemini Helium on Antigravity.
 - Group channels hide the Refresh messages button while live updates are connected, showing it with Retry only when reconnecting or unavailable.
 - A message from your phone waits for an approval card restored after a restart, then runs after you answer it.
 - Clicking the reply count on a finished turn's Worked for line now opens only the hidden replies, keeping tool calls and thoughts collapsed, and agents are guided not to bury answers before trailing tool calls.

@@ -183,7 +183,7 @@ describe('a consult', () => {
   it('is told it has no MCP tools, never that it holds them', async () => {
     const definitions = f.host.definitions
     const current = definitions.revision(botId, f.store.registry(botId)!.revision!)!
-    const published = definitions.publishRevision({ ...current, context: [{ key: 'docs', title: 'Docs expert', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto', depth: 'normal' } }] })
+    const published = definitions.publishRevision({ ...current, context: [{ key: 'docs', title: 'Docs expert', agent: { instructions: 'You know the docs.' }, model: { mode: 'auto' } }] })
     f.store.setPublished(botId, published.revision!)
     const work = await run('r1')
     expect(work.prepared.instructions).toContain("- Your owner's MCP servers: GitHub, Notes")

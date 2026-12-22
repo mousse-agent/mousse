@@ -60,6 +60,26 @@ describe('offered messages in the situation (issue #2490)', () => {
 })
 
 describe('a running epoch', () => {
+  it('names every chat row a turn is handed: only the new ones while it runs, the recent chat when it starts, none for a line of the summary', async () => {
+    const handed: Array<[string, string[]]> = []
+    const { fx, turn, settle } = setup(undefined, { rowsHanded: (id, rows) => { handed.push([id, rows.map((row) => row.text)]) } })
+    fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: 'Before.', activationId: 'a0' })
+    fx.message({ botId: 'ada', id: 'bm_botmsg_b_1', author: 'bot', kind: 'notice', text: 'News one.' })
+    await turn('a1')
+    await settle('a1')
+    fx.message({ botId: 'ada', id: 'bm_botmsg_b_2', author: 'bot', kind: 'notice', text: 'News two.' })
+    await turn('a2')
+    await settle('a2')
+    await turn('a3')
+    expect(handed).toEqual([['a1', ['Before.', 'News one.']], ['a2', ['News two.']], ['a3', []]])
+    await settle('a3')
+    // Long chat after it folds the first messages into the summary, which only names another bot's.
+    for (let i = 0; i < 8; i++) fx.message({ botId: 'ada', id: `o-${i}`, author: 'owner', text: `Long ${i}. ${'word '.repeat(1_500)}`, activationId: `b${i}` })
+    const { text } = await turn('a4', 'full')
+    expect(text).toMatch(/Chat summary[^]*a message from bot \(name not kept\) \(j2\)[^]*Owner: Before\.[^]*Recent chat/)
+    expect([text.includes('News one.'), handed.at(-1)![1].includes('News one.')]).toEqual([false, false])
+  })
+
   it('sends only what its conversation does not hold: work\'s report, not the chat\'s own rows nor the owner\'s new message', async () => {
     const { fx, turn, settle } = setup()
     fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: 'Owner message 1.', activationId: 'a1' })

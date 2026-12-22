@@ -1,5 +1,5 @@
 import type { BotBudget } from './definition'
-import { isSpecialAsk, type BotAskRequest } from './escalation'
+import { isPasswordAsk, isSpecialAsk, type BotAskRequest } from './escalation'
 import { botGrantTool } from './manifest'
 
 /**
@@ -60,7 +60,6 @@ const TOOL_TEXT: Record<string, AskText> = {
   bot_schedule_remove: { title: 'remove its schedules', note: '' },
   bot_schedule_list: { title: 'see its schedules', note: '' },
   set_profile: { title: 'change its name, description or look', note: '' },
-  set_depth: { title: 'change how long it thinks', note: '' },
   use_model: { title: 'switch its model', note: '' },
   permission_ask: { title: 'ask you for permissions', note: '' },
   run_report: { title: 'report on its automation runs', note: '' },
@@ -119,8 +118,12 @@ function budgetText(key: string, amount: number | undefined, budget: BotBudget |
   }
 }
 
+/** Why a turn asks before it looks up a password. The card adds which one, read as it is shown (`BotChatProjection.card`). */
+export const PASSWORD_ASK_NOTE = 'It has read something from outside in this turn, so it asks first.'
+
 /** `request` in plain words. `budget`, the bot's current limits, turns a limit ask into its new total. */
 export function askText(request: BotAskRequest, options: { budget?: BotBudget; computer?: string } = {}): AskText {
+  if (isPasswordAsk(request)) return { title: 'look up a password it keeps', note: PASSWORD_ASK_NOTE }
   if (isSpecialAsk(request)) return request.ask === 'export_memory' ? { title: 'save its memory to a folder', note: 'You pick the folder. Nothing else changes.' } : { title: 'allow this request', note: 'This request grants no tools.' }
   if ('path' in request) return OLD_FILES_TEXT
   // A folder ask: "read F: on Desktop" (its card: "Read F: on Desktop?"). The owner may widen it on the card.

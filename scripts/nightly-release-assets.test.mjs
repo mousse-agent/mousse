@@ -151,13 +151,13 @@ describe('uploadWithFeedOrdering', () => {
         uploadWithFeedOrdering({
           fileNames: ['nightly-mac.yml'],
           mode: 'feeds-only',
-          requireAssets: ['Mousse-arm64-mac.zip', 'Mousse-x64-mac.zip'],
+          requireAssets: ['Mousse-arm64-mac.zip', 'Mousse-arm64.dmg'],
           hashFile: async () => hexA,
           listAssets: async () => [asset('Mousse-arm64-mac.zip', hexA)],
           uploadFiles: async (names) => events.push(`upload:${names.join(',')}`),
           reconcile: async () => events.push('reconcile')
         }),
-      /Mousse-x64-mac\.zip/
+      /Mousse-arm64\.dmg/
     )
     assert.deepEqual(events, [])
   })

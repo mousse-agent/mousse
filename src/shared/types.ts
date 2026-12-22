@@ -115,7 +115,7 @@ export interface ScheduledJobBot {
   say?: string
   /** The owner's message or tapped answer started the turn that added this timer. */
   ownerAsked?: boolean
-  /** What it does was last written by the owner, or by a turn that goes back to them (`BotEngine.ownerBegan`). */
+  /** What it does was last written by the owner, or by a turn nothing from outside had reached (`BotEngine.ownerBegan`). */
   ownerBegan?: true
   botId: string
   scheduleId: string
