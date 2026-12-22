@@ -563,7 +563,7 @@ export class GroupBotBridge {
   /** The poll running for each binding: polls of one binding never overlap. */
   private readonly running = new Map<string, Promise<unknown>>()
   /** The state each running poll works on, by binding: `forget` reaches it too. */
-  private readonly working = new Map<string, (mousseBotId: string, cut: Cut) => void>()
+  private readonly working = new Map<string, (mousseBotId: string, cut: Cut) => () => void>()
 
   constructor(
     private readonly groups: GroupBotClient,
@@ -589,17 +589,34 @@ export class GroupBotBridge {
    * not written yet is not written with it. Throws when that can't be saved.
    */
   forget(mousseBotId: string, cut: Cut): void {
-    for (const binding of this.store.kept()) {
-      const working = this.working.get(key(binding))
-      if (working) {
-        working(mousseBotId, cut)
-        continue
+    const undo: (() => void)[] = []
+    try {
+      for (const binding of this.store.kept()) {
+        const working = this.working.get(key(binding))
+        if (working) {
+          undo.push(working(mousseBotId, cut))
+          continue
+        }
+        let before: GroupBotBridgeState
+        try {
+          before = this.store.load(binding)
+        } catch (error) {
+          if (error instanceof DamagedState) continue
+          throw error
+        }
+        this.store.save(binding, without(before, mousseBotId, cut))
+        undo.push(() => this.store.save(binding, before))
       }
-      try {
-        this.store.save(binding, without(this.store.load(binding), mousseBotId, cut))
-      } catch (error) {
-        if (!(error instanceof DamagedState)) throw error
+    } catch (error) {
+      // Then nothing is forgotten, here as in the bot's record.
+      for (const back of undo) {
+        try {
+          back()
+        } catch {
+          // It keeps less than it could.
+        }
       }
+      throw error
     }
   }
 
@@ -781,17 +798,37 @@ export class GroupBotBridge {
   private async pollState(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
     let state = this.store.load(binding)
     if (state.revoked) return 'revoked'
-    /** What was forgotten since this poll began, for words it holds outside the state. */
-    const cuts: Cut[] = []
-    this.working.set(key(binding), (mousseBotId, cut) => {
-      state = without(state, mousseBotId, cut)
-      if (mousseBotId === binding.mousseBotId) cuts.push(cut)
-      save()
+    /**
+     * What was forgotten since this poll began. Each save takes it out of the whole state again, as words held elsewhere
+     * during a wait come back into it; and nothing is sent but what the state has (`send`).
+     */
+    const cuts: { bot: string; cut: Cut }[] = []
+    const save = () => {
+      state = cuts.reduce((now, { bot, cut }) => without(now, bot, cut), state)
+      this.store.save(binding, state)
+    }
+    /** For words that never come into the state, such as a turn's prompt. */
+    const forgetful: Cut = (text) => cuts.reduce((words, { bot, cut }) => (bot === binding.mousseBotId ? cut(words) : words), text)
+    this.working.set(key(binding), (bot, cut) => {
+      const before = state
+      cuts.push({ bot, cut })
+      const undo = () => {
+        cuts.splice(cuts.findIndex((one) => one.cut === cut), 1)
+        state = before
+      }
+      try {
+        save()
+      } catch (error) {
+        undo()
+        throw error
+      }
+      return () => {
+        undo()
+        save()
+      }
     })
-    const since = (from: number): Cut => (text) => cuts.slice(from).reduce((words, cut) => cut(words), text)
     const offered = await this.groups.capabilities()
     if (!NEEDED.every((op) => offered.includes(op))) return 'unsupported'
-    const save = () => this.store.save(binding, state)
     const revoke = () => {
       state = { ...state, pending: [], revoked: true }
       save()
@@ -998,7 +1035,6 @@ export class GroupBotBridge {
         state = { ...state, answered: state.answered?.filter((a) => a.messageId !== messageId), asking: state.asking?.filter((a) => a.messageId !== messageId) }
         save()
       }
-      const from0 = cuts.length
       // Taken off, or another bot bound, while the channel was read: nothing is asked.
       if (!entitled(mention.memberId)) return settle()
       const { reply, question, needs: own } = await this.turns.mention({
@@ -1019,12 +1055,12 @@ export class GroupBotBridge {
       const now = this.current ? this.current(binding) : binding
       if (!now || !stillHolds(needs, now)) return settle()
       if (question) await makeRoom(OPEN_QUESTIONS - 1)
-      const asks = question && groupQuestionOf(cutQuestion(question, since(from0)))
+      const asks = question && groupQuestionOf(cutQuestion(question, forgetful))
       const before = state.asked?.[mention.channelId] ?? { count: 0, keys: [] }
       const keyed = (words: string) => wordsKey(mention.channelId, words)
       const words = asks && { ...asks, question: askedAs(asks.question, before.count, (as) => before.keys.includes(keyed(as))) }
-      const open = words && { questionId: randomUUID().replaceAll('-', ''), key: keyed(words.question), mousseBotId: binding.mousseBotId, channelId: mention.channelId, since: mention.sequence, suffix: words.question.slice(asks.question.length), about: asker.about.length > ABOUT ? [asker.about[0]!, ...asker.about.slice(1 - ABOUT)] : asker.about, asker: asker.memberId, text: { ...words, asked: since(from0)(asker.asked) } }
-      const text = fitted(since(from0)(reply ?? ''), words)
+      const open = words && { questionId: randomUUID().replaceAll('-', ''), key: keyed(words.question), mousseBotId: binding.mousseBotId, channelId: mention.channelId, since: mention.sequence, suffix: words.question.slice(asks.question.length), about: asker.about.length > ABOUT ? [asker.about[0]!, ...asker.about.slice(1 - ABOUT)] : asker.about, asker: asker.memberId, text: { ...words, asked: forgetful(asker.asked) } }
+      const text = fitted(forgetful(reply ?? ''), words)
       const taken = state.asking?.find((a) => a.messageId === mention.messageId)
       const from = answered ? { answered: { ...answered, text: undefined, sealed: undefined, slow: undefined } } : taken && { asking: { ...taken, slow: undefined } }
       const redo = (answered ?? taken)?.redo
@@ -1095,7 +1131,6 @@ export class GroupBotBridge {
     /** Carry on with an answer that counted. */
     const resume = async (answered: AnsweredGroupQuestion) => {
       const { question, memberId, messageId, sequence } = answered
-      const from0 = cuts.length
       try {
         const had = recorded(answered)
         let { text } = answered
@@ -1113,7 +1148,7 @@ export class GroupBotBridge {
           state = { ...state, answered: state.answered?.filter((a) => a.messageId !== messageId) }
           return save()
         }
-        const cut = since(from0)
+        const cut = forgetful
         text = { question: cut(text.question), asked: cut(text.asked), answer: cut(text.answer) }
         const asked = `${text.asked}\n\n${followUp(text.question, text.answer)}`
         // Its turn is keyed by the answer's message, so starting it again after a restart never runs it twice.
@@ -1252,7 +1287,6 @@ export class GroupBotBridge {
         const question = asked ? state.questions?.find((q) => q.key === asked && q.channelId === mention.channelId) : undefined
         if (answer && asked && !seen && (question || state.asked?.[mention.channelId]?.keys.includes(asked))) {
           // An answer is never a mention to reply to: one that is late, or not theirs to give, only moves the feed on.
-          const from0 = cuts.length
           const person = question && (!question.text || question.quiet || answersQuestion(question.text, answer)) ? await counts(question, mention) : undefined
           const whole = person && question && (await this.whole(binding, question))
           // One with something forgotten in it reads differently here: what people answer is what its channel shows.
@@ -1269,7 +1303,7 @@ export class GroupBotBridge {
           // What a bot that is not bound any more asked is only closed.
           const theirs = taken !== undefined && taken.mousseBotId !== binding.mousseBotId
           const told = theirs && settled ? closing(taken, answer.question) : settled
-          const answered = taken && !theirs ? { question: wordless(taken), text: { question: since(from0)(taken.text!.question), asked: since(from0)(taken.text!.asked), answer: since(from0)(answer.answer) }, memberId, messageId, sequence } : undefined
+          const answered = taken && !theirs ? { question: wordless(taken), text: { question: forgetful(taken.text!.question), asked: forgetful(taken.text!.asked), answer: forgetful(answer.answer) }, memberId, messageId, sequence } : undefined
           if (replaced()) return 'ok'
           // In one save: read, no longer open, and to be told and carried on with. An answered question did arrive.
           state = {
