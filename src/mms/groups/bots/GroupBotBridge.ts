@@ -187,6 +187,8 @@ const NEEDED = ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.
 const KEPT = 256
 /** Open questions kept per bot; the oldest is closed when there are more. */
 const OPEN_QUESTIONS = 16
+/** Questions kept beside them whose words can't be read now: the oldest are forgotten, and stay open in the channel. */
+const UNREAD_QUESTIONS = 64
 /** How much is kept of what a question was asked for, in characters. */
 const ASKED_CHARS = 4000
 /** What finding mentions in the channels' history needs. Without it only the feed is read. */
@@ -761,11 +763,13 @@ export class GroupBotBridge {
         dispatched: false
       }
       const questions = open ? [...(state.questions ?? []), open] : state.questions
-      // One whose words can't be read now can't be closed either: it stays, and a later one goes.
-      const over = questions?.filter((q) => q.text).slice(0, Math.max(0, questions.length - OPEN_QUESTIONS)) ?? []
+      // Only one whose words can be read, and that is posted, can be closed to make room.
+      const posted = questions?.filter((q) => q.text && !state.pending.some((p) => p.opId === questionOp(q.questionId))) ?? []
+      const over = posted.slice(0, Math.max(0, (questions?.filter((q) => q.text).length ?? 0) - OPEN_QUESTIONS))
+      const unread = questions?.filter((q) => !q.text).slice(0, -UNREAD_QUESTIONS) ?? []
       const closed = over.map((q) => closing(q, q.text!.question))
       // In one save: carried on with, and what it said.
-      state = { ...state, ...(questions ? { questions: questions.filter((q) => !over.includes(q)) } : {}), ...(open ? { asked: { ...state.asked, [open.channelId]: { count: before.count + 1, keys: [...before.keys, open.key].slice(-ASKED) } } } : {}), pending: [...state.pending, pending, ...closed] }
+      state = { ...state, ...(questions ? { questions: questions.filter((q) => !over.includes(q) && !unread.includes(q)) } : {}), ...(open ? { asked: { ...state.asked, [open.channelId]: { count: before.count + 1, keys: [...before.keys, open.key].slice(-ASKED) } } } : {}), pending: [...state.pending, pending, ...closed] }
       settle()
       for (const next of [pending, ...closed]) await send(next)
     }
@@ -883,9 +887,9 @@ export class GroupBotBridge {
         const seen = state.handled.includes(mention.messageId)
         const answer = readGroupAnswer(mention.text)
         const asked = answer && wordsKey(mention.channelId, answer.question)
-        if (answer && asked && !seen && state.asked?.[mention.channelId]?.keys.includes(asked)) {
+        const question = asked ? state.questions?.find((q) => q.key === asked && q.channelId === mention.channelId) : undefined
+        if (answer && asked && !seen && (question || state.asked?.[mention.channelId]?.keys.includes(asked))) {
           // An answer is never a mention to reply to: one that is late, or not theirs to give, only moves the feed on.
-          const question = state.questions?.find((q) => q.key === asked && q.channelId === mention.channelId)
           const open = question && (!question.text || answersQuestion(question.text, answer)) ? question : undefined
           const person = open && (await counts(open, mention))
           if (person && !open.text && open.sealed !== undefined && Date.now() - (open.waiting ?? Date.now()) < VAULT_WAIT_MS) {

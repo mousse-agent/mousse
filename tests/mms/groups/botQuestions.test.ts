@@ -9,6 +9,7 @@
  *   bound bot changes between any two steps, while the bot can't start
  * - never: the owner's private chat, an owner action, a second turn for one answer
  */
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -410,17 +411,61 @@ describe('a question in a Group', () => {
     expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
   })
 
-  it('stays open past sixteen others that were asked while the vault did not answer', async () => {
-    await askColour()
+  /** Open questions of the bot, as the state holds them; each was posted at the start of the channel. */
+  const opened = (n: number, name = 'Old') => Array.from({ length: n }, (_, i) => {
+    const question = `${name} ${i}?`
+    return {
+      questionId: createHash('md5').update(question).digest('hex'), mousseBotId: binding.mousseBotId, channelId: general, since: '0', at: '0', asker: ana,
+      key: createHash('sha256').update(`${general}\n${question}`).digest('hex').slice(0, 32),
+      text: { question, choices: [{ label: 'Blue' }], other: true, asked: 'hi' }
+    }
+  })
+  const openNow = () => (kept().load(binding).questions ?? []).map((q) => q.text?.question)
+
+  it('makes room among those that can be read, also when sixteen others cannot', async () => {
+    kept().save(binding, { handled: [], pending: [], caughtUp: true, questions: opened(16) })
     vault.answers = false
-    for (let i = 0; i < 17; i++) await askColour(general, { ...COLOUR, question: `Which ${i}?` })
+    bridge = restart()
+    for (let i = 0; i < 17; i++) await askColour(general, { ...COLOUR, question: `New ${i}?` })
+    expect(settled().map((s) => s.question)).toEqual(['New 0?'])
     vault.answers = true
-    // The two oldest that can be read made room.
-    expect(settled().map((s) => s.question)).toEqual(['Which 0?', 'Which 1?'])
+    await bridge.poll(binding)
+    expect(openNow()).toHaveLength(32)
+    answer(ben, 'Blue', { question: 'Old 0?' })
+    await carryOn()
+    expect(settled()).toContainEqual({ question: 'Old 0?', words: 'Answered by Ben: Blue' })
+    // All can be read again, so that turn brought them down to the sixteen newest, and told of each one closed.
+    expect(openNow()).toEqual(Array.from({ length: 16 }, (_, i) => `New ${i + 1}?`))
+    expect(settled().filter((s) => s.words === 'Closed without an answer.')).toHaveLength(16)
+  }, 60_000)
+
+  it('does not close a question that still waits to be posted, to make room', async () => {
+    kept().save(binding, { handled: [], pending: [], caughtUp: true, questions: opened(15) })
+    during = (method, input) => { if (method === 'groups.bots.reply' && input.text!.includes('Which colour?')) throw Object.assign(new Error('busy'), { code: 'busy' }) }
+    await askColour()
+    for (let i = 0; i < 16; i++) await askColour(general, { ...COLOUR, question: `New ${i}?` })
+    expect(settled().map((s) => s.question)).not.toContain('Which colour?')
+    during = undefined
+    await bridge.poll(binding)
     answer(ben, 'Blue', { question: 'Which colour?' })
     await carryOn()
     expect(settled().at(-1)).toEqual({ question: 'Which colour?', words: 'Answered by Ben: Blue' })
   }, 60_000)
+
+  it('knows an answer to an open question also after more questions than it remembers', async () => {
+    kept().save(binding, { handled: [], pending: [], caughtUp: true, questions: opened(1), asked: { [general]: { count: 300, keys: [] } } })
+    mention(ben, '> Old 0?\n\nBlue')
+    await carryOn()
+    expect(settled()).toEqual([{ question: 'Old 0?', words: 'Answered by Ben: Blue' }])
+  })
+
+  it('keeps a bounded number of questions it cannot read', async () => {
+    kept().save(binding, { handled: [], pending: [], caughtUp: true, questions: opened(80) })
+    vault.answers = false
+    bridge = restart()
+    await askColour()
+    expect(kept().load(binding).questions).toHaveLength(65)
+  })
 
   it('keeps a question in memory when another bot is saved, or its own save fails', async () => {
     vault.answers = false
