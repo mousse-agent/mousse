@@ -130,7 +130,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   },
   {
     id: 'browser',
-    line: 'a browser to open pages, click, type and read them, when web_fetch is not enough',
+    line: 'a browser to open pages, click, type and read them',
     tools: BOT_BROWSER_TOOLS,
     guidance: bullet(BROWSER_BULLET)
   },
@@ -271,7 +271,7 @@ export function piDescription(text: string): string {
 }
 
 /** The catalogue's rule in the base text: when to read a group, and how to call its tools. */
-export const THREAD_CATALOGUE_RULE = `- Beyond the tools you see, more come in the groups below. When a request fits a group, read it with ${THREAD_CATALOGUE_TOOL} {"group": "<id>"} the first time in a conversation, then call its tools with ${THREAD_USE_TOOL} {"tool": "<name>", "arguments": {...}}; its entry counts as these instructions. Never answer in chat or use the shell instead, and never say a tool is missing before you look.`
+export const THREAD_CATALOGUE_RULE = `- Beyond the tools you see, more come in the groups below. When a request fits a group, read it with ${THREAD_CATALOGUE_TOOL} {"group": "<id>"} the first time in a conversation, then call its tools with ${THREAD_USE_TOOL} {"tool": "<name>", "arguments": {...}}; its entry counts as these instructions. Never say a tool is missing before you look.`
 
 /** The index of the base text: one line per group for the thread's role. */
 export function threadCatalogueIndex(options?: { subagent?: boolean }): string {

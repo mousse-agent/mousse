@@ -113,6 +113,14 @@ describe('a question in the chat', () => {
     expect(typed.prepared.prompt).toContain('Which day suits you?')
   })
 
+  it('a call with more questions than fit asks none, and says how many fit', async () => {
+    const turn = await chatTurn('Plan my week.', 'many')
+    const four = [FLATS, ...['Which day?', 'Which area?', 'Which budget?'].map((question) => ({ question, choices: ['A', 'B'] }))]
+    expect((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: four })).text).toContain('Ask at most 3 questions at once.')
+    const asked = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: four.slice(0, 3) })).text) as { questionIds: string[] }
+    expect(asked.questionIds).toHaveLength(3)
+  })
+
   it('a tapped answer is not the owner’s own words: its turn may use threads but cannot switch models; a typed one can', async () => {
     const { bubble } = await asked({ question: 'Which model should I use?', choices: ['Opus 4.6', 'Something cheaper'] })
     await tap(bubble.question!.questionId, 'Opus 4.6')
