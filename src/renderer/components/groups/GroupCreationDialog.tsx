@@ -124,7 +124,6 @@ export function GroupCreationDialog({
       className="group-dialog group-creation"
       title={titles[step]}
       onClose={flow.dismiss}
-      keepOnBackdrop={busy || step === 'check'}
       headerStart={
         canBack && (
           <button className="settings-icon-btn" title="Back" aria-label="Back" onClick={flow.back}>

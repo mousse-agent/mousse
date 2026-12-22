@@ -162,7 +162,6 @@ export function ChannelEditor({
       className="group-dialog"
       onClose={close}
       closeDisabled={busy}
-      keepOnBackdrop
       footer={
         <>
           <span role="status">
@@ -277,7 +276,6 @@ export function ManageGroup({
         title="Remove from Group"
         className="group-dialog"
         closeDisabled={busy}
-        keepOnBackdrop
         onClose={() => {
           if (!busy) setRemoval(null)
         }}
@@ -312,7 +310,6 @@ export function ManageGroup({
         if (!busy) show('group')
       }}
       closeDisabled={busy}
-      keepOnBackdrop
       footer={
         (rename || policy) && (
           <button

@@ -110,7 +110,7 @@ export function AccountAllowHost() {
   }
   const question = accountQuestion(card)
   return (
-    <Modal open keepOnBackdrop hideTitle className="access-ask-prompt" title={question} onClose={close}>
+    <Modal open hideTitle className="access-ask-prompt" title={question} onClose={close}>
       <div className="settings-scope">
         <AllowPrompt
           key={card.request}

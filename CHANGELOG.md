@@ -7,6 +7,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The sidebar's Working list opens faster when you point at it, even while the mouse is still moving.
+- Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
+- Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
+- With Group by status on, the open thread now leaves Working as soon as its work ends.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
@@ -21,6 +24,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Cua Driver for computer use now updates along with Mousse, by itself, between agents' turns. Settings shows its version, and a failed update says why, with Retry.
 - A device's Routes card now shows two short lists, one for how this computer reaches it and one for how it may connect here, and you add or remove a route from a menu instead of flipping switches.
 - Group bots whose device was removed or unlinked now appear as Inactive and cannot be mentioned or added to channels.
+- Dragging the side panel or the sidebar wider or narrower is smoother in chats with long replies.
 - A bot holds its updates while you type and sends them after your message, and what it sent while you were away shows in one "While you were away" view.
 - Using your own Cloudflare tunnel now gives you a box to paste its address right in the setup, then makes the link.
 - Long dictations from your phone now show up about as fast as short ones, because your computer transcribes them while you talk.
