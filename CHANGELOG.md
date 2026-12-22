@@ -9,21 +9,28 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.
 - The project menu of a new thread now lists the projects of all your computers, whichever one is selected. Pick a project the selected computer does not have and the thread moves to one that has it, or add the project to the computer you wanted.
 - On a Linux computer without a screen, a picture in a chat no longer stops Mousse's service.
+- After Mousse restarts, a thread whose subagents still work shows Waiting again instead of looking finished.
 - A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
 - An agent that waits for news about a pull request is now woken when Mousse stops watching it, for example because it can no longer be read. Before, it kept waiting and nothing told it.
+- Mousse no longer stops when an agent's question runs out of time while the database fails, or when another program holds the automations list at that moment.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
 - A save can no longer leave a file half written, and a file that is not UTF-8 text now opens read-only instead of being damaged by an edit.
+- Bots can now make pictures without you picking an image model first, with an account you already have such as Codex or OpenRouter. The limit of 20 a day is gone, and the chat shows which account made each picture.
 - Bots can now lay out a card their own way, with pictures, tables and charts.
 - Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
 - A bot's cards and any applet can now show pictures from the web.
+- Messages you send in a row now sit close together, and the end of a chat no longer slides under the "Working" pill above the message box.
 - Applets in a side chat now load and work there, and asking for a fix writes in that side chat.
 - Opening or reviewing a side chat's changes now shows them beside the main thread, instead of nothing or the side chat in its place.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
 - Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
+- Changing the pause that ends your turn now works at once in a voice chat that is already open.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - Undo now shows which files it will change before it does anything, and its button no longer goes missing after a quick reply.
+- Voice replies can now use lists. You see 1, 2, 3 on screen and hear first, second, third.
+- Voice chat no longer goes silent when a numbered list starts right under the line before it, and it now says an answer that is only a number.
 - A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
 - The terminal now works like the one that comes with your system: full color, copy and paste, links you can open, emoji and 10,000 lines to scroll back to.
 - A terminal you open on another computer now keeps running while you are away from it.

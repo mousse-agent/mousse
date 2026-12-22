@@ -4791,7 +4791,23 @@ export class OrchestratorService extends EventEmitter {
     this.recoverOrphanedFollowUps()
     this.recoverAgentThreadCreations()
     this.restorePausedTurnStates()
+    this.restoreWaitingParents()
     return interrupted
+  }
+
+  /**
+   * Boot: a thread whose subagents still work shows Waiting again. The mark lives in memory, and otherwise only a change
+   * of a task's status sets it (`delegation.status`), which may be hours away.
+   */
+  private restoreWaitingParents(): void {
+    if (!this.runtimeManager) return
+    for (const threadId of this.runEngine.delegations.listWaitingParents()) {
+      try {
+        if (this.threadStore?.getThread(threadId)) this.runtimeManager.setPendingDelegations(threadId, true)
+      } catch (error) {
+        console.warn('a thread that waits on its subagents could not be shown as waiting', { threadId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
   }
 
   /** Whether the thread's message queue holds an item that runs `runId`. A queue that cannot be read counts as holding it. */

@@ -122,7 +122,7 @@ export interface PersonalBotsClient {
    * model. Only a service that sent `slots` has it.
    */
   setSlots(botId: string, slots: Partial<BotModelSlots>): Promise<BotSummary>
-  /** The Images row (#1088): a model to make pictures with, or null for none. Only a service that sent `imageProviders` has it. */
+  /** The Images row (#1088): a model to make pictures with, or null, and Mousse chooses. Only a service that sent `imageProviders` has it. */
   setImage(botId: string, pick: BotModelPick | null): Promise<BotSummary>
   /** Adds or changes a custom slot (`pick`), or removes it (null). An older service lacks it and rejects. */
   setCustomSlot(botId: string, name: string, pick: BotModelPick | null, description?: string): Promise<BotSummary>

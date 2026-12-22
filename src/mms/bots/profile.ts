@@ -19,7 +19,7 @@ export interface BotProfileFacts {
   facePicture?: BotFacePicture
   filesFolder: string
   rows: BotModelSlots
-  /** The Images row, or null when the owner picked none. */
+  /** The Images row, or null when the owner picked none and Mousse chooses. */
   image: BotModelPick | null
   custom: Array<{ name: string; description?: string }>
   /** Undefined where the devices can't be read. */
@@ -70,7 +70,7 @@ const howYouRun: SectionBuilder = (facts, name) => {
     lines: [
       `Model: ${name(facts.rows.talk)}`,
       ...(facts.rows.work ? [`Model for work: ${name(facts.rows.work)}`] : []),
-      `Pictures (make_image): ${facts.image ? name(facts.image) : 'none: your owner picked no image model in Runs on'}`,
+      `Pictures (make_image): ${facts.image ? name(facts.image) : 'on an account your owner has that can make them'}`,
       ...(facts.custom.length ? [`Custom slots: ${facts.custom.map((slot) => (slot.description ? `${slot.name} (${slot.description})` : slot.name)).join(', ')}`] : []),
       'Your owner changes these in About → Runs on.'
     ]
@@ -108,7 +108,6 @@ const whatYouMayDo: SectionBuilder = (facts) => {
     ["use your owner's threads", allowed.threads, off.threads],
     ['use apps on this computer', allowed.computer === true, off.computer],
     ["use your owner's skills", !off.skills, off.skills],
-    ['make pictures', allowed.images === true],
     ...(allowed.automation.length || off.automation ? [['use the automation tools', allowed.automation.length > 0, off.automation] as [string, boolean, boolean?]] : [])
   ]
   const yes = powers.filter(([, has, isOff]) => has && !isOff).map(([what]) => what)
