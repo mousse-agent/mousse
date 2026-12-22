@@ -67,7 +67,8 @@ import type { MousseConfigStore } from '../config/MousseConfigStore'
 import { OwnerNameRefused } from '../settings/OwnerAddress'
 import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
-import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
+import type { DiscardedCopy, GitOperationHandle, StatusReadOptions } from '../git/GitService'
+import { agentWorksIn, changeFolder, refuseWhileAgentWorks } from '../git/agentFolders'
 import { listClaimedQueue, listVisibleQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
@@ -735,9 +736,10 @@ async function localActionRun<T>(
   threadId: string,
   source: 'undo' | 'revert' | 'clear' | 'compact',
   action: () => Promise<T>,
-  options: { gate?: () => RestoreReview | null; outcome?: RunOutcome } = {}
+  options: { gate?: () => RestoreReview | null; outcome?: RunOutcome; folder?: string } = {}
 ): Promise<{ runId: string; result: T } | { review: RestoreReview }> {
   const busy = new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
+  if (options.folder) await refuseWhileAgentWorks(options.folder)
   if (ctx.mms.runEngine.getActiveRun(threadId)) throw busy
   const gate = options.gate
   try {
@@ -1679,7 +1681,7 @@ async function runUserThreadGitAction<T>(
   try {
     const { result, action } = await new ThreadActionService(directory).runCheckpointedAction({
       threadId: workspace.threadId, turnId: randomUUID(), conversationBranchId: workspace.conversationBranchId,
-      workspacePath: root, actor: { kind: 'user' }, allowDirtyInput: true, presentationMessageStart: 0, presentationMessageEnd: 0,
+      workspacePath: root, actor: { kind: 'user' }, allowDirtyInput: true, changesFolder: true, presentationMessageStart: 0, presentationMessageEnd: 0,
       conversationBoundary: { headEntryId: null }, ...extra
     }, mutate)
     announce(action)
@@ -1691,14 +1693,6 @@ async function runUserThreadGitAction<T>(
     }
     throw error
   }
-}
-
-/**
- * Runs an action that does not move the thread's branch under the thread's Git locks, like push. Without them
- * it would queue inside GitService ahead of a commit that already holds the repository lease and stall it.
- */
-async function underThreadLocks<T>(target: GitMutationTarget, label: string, run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  return target.directory && target.workspace ? withGitMutationLocks(target.directory, target.root, label, run, signal) : run()
 }
 
 /**
@@ -1799,18 +1793,17 @@ const PROJECT_SELECTION_MARKER = 'git-selection-marker.json'
 /**
  * Where the selection of the folder a request names lives: a thread's own worktree keeps an overlay in the thread's
  * folder; any other folder (a project's, or a thread working in it) uses the real index and the project's marker.
- * `write` is set for a change: the marker's folder is then noted for the sweep, a copy of a staged version the change
- * replaces can be kept, and the change refuses while a turn works in the folder.
+ * `write` is set for a change: the marker's folder is then noted for the sweep, and a copy of a staged version the
+ * change replaces can be kept.
  */
 function selectionPlaceFor(ctx: HandlerContext, p: Record<string, unknown>, root: string, write = false): SelectionPlace {
   const threadId = asOptionalString(p.threadId, 256)
   const worktree = threadId ? threadWorktreeDirectory(ctx, threadId) : null
-  const assertIdle = write ? () => assertSelectionIdle(ctx, worktree ? threadId! : null, requestProjectId(ctx, p)) : undefined
-  if (worktree) return { kind: 'thread', overlayFile: join(worktree, THREAD_SELECTION_FILE), ...(assertIdle ? { assertIdle } : {}) }
+  if (worktree) return { kind: 'thread', overlayFile: join(worktree, THREAD_SELECTION_FILE) }
   const projectId = requestProjectId(ctx, p)
   if (!projectId) throw new DomainRpcError('project_not_found', 'The project of this folder is needed for its selection.')
   const owner = write ? projectKeptFilesOwnerFor(ctx, p, root) : projectKeptFilesOwner(profileHome(ctx), projectId)
-  return { kind: 'project', markerFile: join(owner, PROJECT_SELECTION_MARKER), ...(write ? { keepOwner: owner } : {}), ...(assertIdle ? { assertIdle } : {}) }
+  return { kind: 'project', markerFile: join(owner, PROJECT_SELECTION_MARKER), ...(write ? { keepOwner: owner } : {}) }
 }
 
 /** The thread's folder when it works in a worktree of its own that is ready; null for a thread in its project's folder. */
@@ -1819,22 +1812,6 @@ function threadWorktreeDirectory(ctx: HandlerContext, threadId: string): string 
   const directory = ctx.mms.threads.getThreadDir(threadId)
   const workspace = new ThreadWorkspaceManager(directory).load()
   return workspace && !workspace.prepared && !isProjectFolderWorkspace(workspace) ? directory : null
-}
-
-/**
- * A selection change refuses while a turn works in the folder: the thread's own turn in its worktree, and in a project's
- * folder any thread working there, its chat history work included.
- */
-function assertSelectionIdle(ctx: HandlerContext, threadId: string | null, projectId: string | undefined): void {
-  if (threadId) {
-    if (ctx.mms.orchestrator.isTurnActive(threadId)) throw new DomainRpcError('thread_busy', THREAD_BUSY_TEXT)
-    return
-  }
-  if (!projectId) return
-  for (const thread of ctx.mms.threads.listAllThreads()) {
-    if (thread.projectId !== projectId || threadPlacement(thread) !== 'project-folder') continue
-    if (ctx.mms.orchestrator.isTurnActive(thread.id) || ctx.mms.orchestrator.isConversationHistoryBusy(thread.id)) throw new DomainRpcError('thread_busy', THREAD_BUSY_TEXT)
-  }
 }
 
 /** Tells every view of the folder to read its selection again. */
@@ -1956,8 +1933,14 @@ function discardOwnerFor(ctx: HandlerContext, p: Record<string, unknown>): strin
   try { return projectId ? projectKeptFilesOwner(profileHome(ctx), projectId) : undefined } catch { return undefined }
 }
 
+/** The folder's Git status, with whether an agent works there: what turns the Git buttons off, here and on other computers. */
+async function gitStatusOf(ctx: HandlerContext, root: string, options?: StatusReadOptions): Promise<GitStatusSnapshot> {
+  const status = await ctx.mms.gitService.getStatus(root, options)
+  return await agentWorksIn(root) ? { ...status, agentWorking: true } : status
+}
+
 async function gitStatusResult(ctx: HandlerContext, root: string, extra: Record<string, unknown> = {}): Promise<{ status: GitStatusSnapshot }> {
-  return { status: await ctx.mms.gitService.getStatus(root), ...extra } as { status: GitStatusSnapshot }
+  return { status: await gitStatusOf(ctx, root), ...extra }
 }
 
 /**
@@ -5725,15 +5708,16 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       rejectUnknownKeys(p, ['threadId', 'confirmed'])
       if (p.confirmed !== true) throw new DomainRpcError('confirmation_required', 'Discarding changes needs the user’s confirmation.')
       const operation = threadOperationContext(ctx, p)
-      if (ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
       await ensureWorkspaceMaterialized(ctx, operation.threadId, operation.projectPath)
       const workspace = new ThreadWorkspaceManager(operation.threadDirectory).load()
       // The project folder's uncommitted changes are the person's own; this button only ever cleans a thread's worktree.
       if (isProjectFolderWorkspace(workspace)) throw new DomainRpcError('thread_in_project_folder', 'This chat works in the project folder, whose uncommitted changes are yours; Mousse does not discard them.')
       if (!workspace || workspace.prepared || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
+      await refuseWhileAgentWorks(workspace.worktreePath)
+      if (ctx.mms.orchestrator.isConversationHistoryBusy(operation.threadId)) throw new DomainRpcError('thread_busy', 'Wait for active or queued work to finish.')
       // Everything uncommitted goes, the results of the thread's turns included. The files as they are now are recorded
       // as a snapshot first (the turns' receipts keep theirs), and a copy stays for the thread's Undo window.
-      return await withGitMutationLocks(operation.threadDirectory, workspace.worktreePath, 'discard-pending-changes', async () => {
+      return await withGitMutationLocks(operation.threadDirectory, workspace.worktreePath, { change: 'discard-pending-changes' }, async () => {
         let before: string
         // The files are recorded first. When the record cannot be written (a pending operation), a plain snapshot stands in,
         // kept as one of the thread's copies so it expires with them; when either fails, nothing is discarded. The copy of
@@ -5938,7 +5922,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         latest?.scope === 'conversation'
           ? new ConversationActionService(operation.threadDirectory).apply(branchId, 'undo', operation.currentGeneration, expectedTurnId, validate, restore)
           : await new UndoService(operation.threadDirectory).undoLatest(branchId, workspace!.worktreePath, undefined, operation.currentGeneration, restore, 'undo', expectedTurnId, validate),
-      { gate, outcome: { undoStrategy } })
+      { gate, outcome: { undoStrategy }, folder: latest?.scope === 'conversation' ? undefined : workspace?.worktreePath })
       if ('review' in ran) return ran.review
       const { runId, result: action } = ran
       ctx.emitEvent?.('actions.updated', { threadId: operation.threadId, action }, operation.threadId)
@@ -5955,7 +5939,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const reviewedDiffSha = asReviewedDiffSha(p)
       const ran = await localActionRun(ctx, operation.threadId, 'revert', () =>
         new CodeRevertService(operation.threadDirectory).revertCode(actionId, workspace.worktreePath, operation.currentGeneration),
-      { gate: () => restoreGate(ctx, { threadId: operation.threadId, workspace, target, kind: 'revert', reviewedDiffSha }) })
+      { gate: () => restoreGate(ctx, { threadId: operation.threadId, workspace, target, kind: 'revert', reviewedDiffSha }), folder: workspace.worktreePath })
       if ('review' in ran) return ran.review
       const { runId, result: action } = ran
       return { action, runId }
@@ -6039,6 +6023,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!loaded || loaded.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
       // Refused at once while a turn runs (the locks would wait for it), and again under the locks below. A switch
       // that stopped is finished first; the branch being left is read after it.
+      await refuseWhileAgentWorks(loaded.worktreePath)
       assertHistoryIdle(ctx, operation.threadId)
       await recoverBranchSwitch(ctx, operation.threadId, operation.threadDirectory, loaded.worktreePath)
       // Recovery is Mousse's own write: the generation the caller checked against moves past it.
@@ -6148,6 +6133,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       try {
         aborted = await new ManagedConflictService(operation.threadDirectory).abort(record.operationType === 'publish' ? operation.projectPath : workspace!.worktreePath, operationId)
       } catch (error) {
+        if (error instanceof AppError && error.code === 'thread_busy') throw error
         // Why the merge could not be aborted is for the person to read in the banner or the CLI.
         throw new DomainRpcError(isLeaseBusy(error) ? 'thread_busy' : 'abort_failed', isLeaseBusy(error) ? THREAD_BUSY_TEXT : recoveryErrorText(error))
       }
@@ -6174,6 +6160,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const workspace = new ThreadWorkspaceManager(operation.threadDirectory).load()
       if (isProjectFolderWorkspace(workspace)) throw new DomainRpcError('thread_in_project_folder', PROJECT_FOLDER_PUBLISH_REASON)
       if (!workspace || workspace.prepared || workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Thread workspace is not ready')
+      await refuseWhileAgentWorks(workspace.worktreePath)
       // The thread's name is the commit message in the primary checkout, where the person's own history reads it.
       const message = ctx.mms.threads.getThread(operation.threadId)?.name?.trim() || undefined
       return await new PublishService(operation.threadDirectory).publish(workspace.worktreePath, operation.projectPath, targetBranch, undefined, { message, expectedSourceSha: asOptionalString(p.expectedSourceSha, 64), expectedTargetSha: asOptionalString(p.expectedTargetSha, 64), expectedJournalRevision: asOptionalBoundedInt(p.expectedJournalGeneration, 'expectedJournalGeneration', { min: 0, max: Number.MAX_SAFE_INTEGER }) ?? operation.currentGeneration, operationId: asOptionalString(p.operationId, 256) })
@@ -6323,7 +6310,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     // The Git panel's reads never set a worktree up or bring a retired one back: a folder not on disk reads as missing.
     case 'git.status': {
       const p = isObject(params) ? params : {}
-      const status = await readGit(ctx, p, (root, shareKey) => ctx.mms.gitService.getStatus(root, { shareKey, fresh: typeof p.attempt === 'number' }))
+      const status = await readGit(ctx, p, (root, shareKey) => gitStatusOf(ctx, root, { shareKey, fresh: typeof p.attempt === 'number' }))
       // How long a Discard here keeps its copy, for the confirmation to say: the owner's Undo window.
       const owner = discardOwnerFor(ctx, p)
       return { status: owner ? { ...status, discardKeptForMs: keptCopyWindowMs(owner) } : status }
@@ -6373,15 +6360,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const selection = asCommitSelection(p.selection)
       const thread = threadWorktree(target)
       const place = selectionPlaceFor(ctx, p, target.root, true)
-      // Only a chosen commit refuses while a turn works there; the others keep their rules.
-      const chosenPlace = selection?.mode === 'chosen' ? place : { ...place, assertIdle: undefined }
       if (thread) {
         // A thread's commits are recorded one by one with the actions that made them, so an amend is refused before Git runs.
         if (amend) throw gitThreadRules.create('git_amend_in_thread')
         // Committed through the user's hooks as one commit; a rejected commit is recorded as a failed action.
         await followedGitAction(ctx, p, target.root, 'commit', (request, signal) =>
-          runUserThreadGitAction(ctx, thread, { signal }, () => ctx.mms.gitService.commit(target.root, gitUserAction(ctx, 'Commit'), message, { all: true, expectedBranch, ...(selection ? { selection } : {}), place: chosenPlace, ...request })))
-      } else await followedGitAction(ctx, p, target.root, 'commit', (request) => ctx.mms.gitService.commit(target.root, gitUserAction(ctx, amend ? 'Amend the last commit' : 'Commit'), message, { amend, expectedBranch, ...(selection ? { selection } : {}), place: chosenPlace, ...request }))
+          runUserThreadGitAction(ctx, thread, { signal }, () => ctx.mms.gitService.commit(target.root, gitUserAction(ctx, 'Commit'), message, { all: true, expectedBranch, ...(selection ? { selection } : {}), place, ...request })))
+      } else await followedGitAction(ctx, p, target.root, 'commit', (request) => ctx.mms.gitService.commit(target.root, gitUserAction(ctx, amend ? 'Amend the last commit' : 'Commit'), message, { amend, expectedBranch, ...(selection ? { selection } : {}), place, ...request }))
       announceSelection(ctx, p, place)
       return gitStatusResult(ctx, target.root)
     }
@@ -6389,23 +6374,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const target = await gitMutationTarget(ctx, p)
       const expectedBranch = asOptionalString(p.expectedBranch, 512)
-      const { root, directory, workspace: metadata } = target
+      const { root, workspace } = target
       // A thread's own branch goes to its pull request's branch when that is provably the same repository (never a client's choice).
       const threadId = asOptionalString(p.threadId, 256)
-      const prTarget = metadata && threadId ? await pullRequestPushTarget(ctx, threadId, root) : null
-      let notice: string | undefined
+      const prTarget = workspace && threadId ? await pullRequestPushTarget(ctx, threadId, root) : null
       const toPullRequest = prTarget?.remote && prTarget.branch ? { toRemote: prTarget.remote, toBranch: prTarget.branch } : {}
-      await followedGitAction(ctx, p, root, 'push', (request, signal) => {
-        if (!metadata || !directory) return ctx.mms.gitService.push(root, gitUserAction(ctx, 'Push'), { expectedBranch, ...request })
-        return withGitMutationLocks(directory, root, 'user-git-push', async () => {
-          const manager = new ThreadWorkspaceManager(directory)
-          if ((await manager.verify()).lifecycle !== 'ready' || manager.load()?.headSha !== metadata.headSha) throw new DomainRpcError('task_revision_changed', 'Task revision changed before push; refresh the reviewed revision')
-          // A push sends commits. Files that are not committed are not in them, and they are not a reason to hold the commits back.
-          const uncommitted = (await workspaceGitAsync(root, ['status', '--porcelain', '--untracked-files=all'])).split(/\r?\n/).filter(Boolean).length
-          await ctx.mms.gitService.push(root, gitUserAction(ctx, 'Push'), { expectedBranch, ...toPullRequest, ...request })
-          if (uncommitted) notice = uncommittedNotPushedNotice(uncommitted)
-        }, signal)
-      })
+      await followedGitAction(ctx, p, root, 'push', (request) => ctx.mms.gitService.push(root, gitUserAction(ctx, 'Push'), { expectedBranch, ...toPullRequest, ...request }))
+      // A push sends commits. A thread's files that are not committed are not in them, and it says so.
+      const uncommitted = workspace ? (await workspaceGitAsync(root, ['status', '--porcelain', '--untracked-files=all']).catch(() => '')).split(/\r?\n/).filter(Boolean).length : 0
+      const notice = uncommitted ? uncommittedNotPushedNotice(uncommitted) : undefined
       return gitStatusResult(ctx, root, notice ? { notice } : {})
     }
     case 'git.suggestCommitMessage': {
@@ -6462,7 +6439,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'git.fetch': {
       const p = isObject(params) ? params : {}
       const target = await gitMutationTarget(ctx, p)
-      const result = await followedGitAction(ctx, p, target.root, 'fetch', (request, signal) => underThreadLocks(target, 'user-git-fetch', () => ctx.mms.gitService.fetch(target.root, gitUserAction(ctx, 'Fetch'), request), signal))
+      const result = await followedGitAction(ctx, p, target.root, 'fetch', (request) => ctx.mms.gitService.fetch(target.root, gitUserAction(ctx, 'Fetch'), request))
       return gitStatusResult(ctx, target.root, { ...result })
     }
     case 'git.pull': {
@@ -6567,8 +6544,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const target = await gitMutationTarget(ctx, p)
       const [path] = await gitPaths(ctx, target.root, [asString(p.path, 'path', 4096)])
       const place = selectionPlaceFor(ctx, p, target.root, true)
-      // Before a snapshot is taken for the recorded action: a running turn refuses at once.
-      place.assertIdle?.()
       // Owned as a Discard's copy is: a thread's revert, in its worktree or its project's folder, is a recorded action of
       // the person and the thread keeps the copy; the person's own checkout keeps it for the project.
       const thread = recordedThreadTarget(ctx, p, target)
@@ -6586,7 +6561,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const target = await gitMutationTarget(ctx, p)
       const revertId = asString(p.revertId, 'revertId', 128)
       const place = selectionPlaceFor(ctx, p, target.root, true)
-      place.assertIdle?.()
       const thread = recordedThreadTarget(ctx, p, target)
       const owner = thread?.directory ?? projectKeptFilesOwnerFor(ctx, p, target.root)
       // A revert recorded while the thread stood otherwise in its project's folder is in the other journal.
@@ -6635,13 +6609,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const projectId = asString(p.projectId, 'projectId', 256)
       const project = ctx.mms.projects.getProject(projectId)
       if (!project) throw new Error(`Project not found: ${projectId}`)
-      if (await ctx.mms.gitService.isRepo(project.path)) throw new Error('This project is already a Git repository.')
       const visibility = asString(p.visibility, 'visibility', 16)
       if (visibility !== 'private' && visibility !== 'public') throw new Error('visibility must be private or public')
-      const result = await ctx.mms.gitService.github.createRepository(project.path, {
-        name: asString(p.name, 'name', 100),
-        visibility
-      }, gitUserAction(ctx, 'Create GitHub repository'))
+      const result = await changeFolder(project.path, async () => {
+        if (await ctx.mms.gitService.isRepo(project.path)) throw new Error('This project is already a Git repository.')
+        return ctx.mms.gitService.github.createRepository(project.path, { name: asString(p.name, 'name', 100), visibility }, gitUserAction(ctx, 'Create GitHub repository'))
+      })
       return { result }
     }
     case 'github.cloneRepository': {
@@ -6649,10 +6622,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       for (const key of Object.keys(p)) {
         if (!['repository', 'destination'].includes(key)) throw new Error(`${key} is not allowed`)
       }
-      const destination = await ctx.mms.gitService.github.cloneRepository({
-        repository: asString(p.repository, 'repository', 512),
-        destination: asString(p.destination, 'destination', 4096)
-      }, gitUserAction(ctx, 'Clone repository'))
+      const input = { repository: asString(p.repository, 'repository', 512), destination: asString(p.destination, 'destination', 4096) }
+      const destination = await changeFolder(input.destination, () => ctx.mms.gitService.github.cloneRepository(input, gitUserAction(ctx, 'Clone repository')))
       const project = ctx.mms.projects.openProject(destination)
       await refreshProjectOrigin(project, readProjectRemotes(project.path))
       const projects = ctx.mms.projects.listProjects()

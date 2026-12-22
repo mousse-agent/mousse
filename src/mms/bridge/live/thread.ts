@@ -2,6 +2,7 @@ import type { NodeId } from '../../../shared/net'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { Thread } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
+import { onAgentFolders } from '../../git/agentFolders'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../../run/delegation/subagentEvents'
 import { withHiddenBots } from '../remote/botReach'
 import { MmsRemoteBackend, remoteThreadEventData } from '../remote/MmsBackend'
@@ -115,6 +116,9 @@ export class ThreadSource implements LiveSource {
       )
 
     this.notices(sink, on)
+    // An agent of any thread entered or left a folder: the computer reads the status of the one it shows again. Under a
+    // key of its own, so it never takes the place of a change to what a project's next commit takes.
+    disposers.push(onAgentFolders(() => sink.notice('agent folders', 'git.selectionChanged', { threadId })))
     return () => {
       for (const dispose of disposers.splice(0)) dispose()
     }

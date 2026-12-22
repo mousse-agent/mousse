@@ -156,7 +156,7 @@ export class PublishService {
     signal?: AbortSignal,
     options: PublishOptions = {}
   ): Promise<PublishResult> {
-    return withGitMutationLocks(this.threadDirectory, primaryCheckout, 'publish', async () => {
+    return withGitMutationLocks(this.threadDirectory, primaryCheckout, { change: 'publish' }, async () => {
       const previous = options.operationId ? this.journal.latestByOperation().get(options.operationId) : undefined
       if (previous?.state === 'completed') {
         const result = previous.details as PublishResult

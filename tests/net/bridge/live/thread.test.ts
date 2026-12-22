@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LiveViews } from '../../../../src/mms/bridge/live/LiveViews'
 import { ThreadSource } from '../../../../src/mms/bridge/live/thread'
 import { MmsRemoteBackend } from '../../../../src/mms/bridge/remote/MmsBackend'
+import { enterFolder } from '../../../../src/mms/git/agentFolders'
 import type { Channel } from '../../../../src/mms/netEngine/session/transport'
 import { NetError, type NodeId } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
@@ -84,6 +85,23 @@ it('offers "Always for this thread" only on a card where the device may make the
     limits[reader] = before
     watched.stop()
   }
+}, 60_000)
+
+it('says when an agent enters or leaves a folder, so the Git buttons of another computer go off and on', async () => {
+  const { f, thread } = await routedOwner()
+  const t = thread()
+  const { changes, stop } = watchSource(
+    new ThreadSource(f.mms, new MmsRemoteBackend(f.mms), t.id, { of: () => 'full', onChange: () => () => undefined })
+  )
+  const told = () => changes.splice(0).filter((change) => change.type === 'git.selectionChanged')
+  const notice = { type: 'git.selectionChanged', data: { threadId: t.id } }
+  const leave = await enterFolder(f.targetPath, new AbortController().signal)
+  expect(told()).toEqual([notice])
+  leave()
+  expect(told()).toEqual([notice])
+  stop()
+  ;(await enterFolder(f.targetPath, new AbortController().signal))()
+  expect(told()).toEqual([])
 }, 60_000)
 
 /** A thread that is in no cache (the daemon just started): its transcript is read off the event loop. */
