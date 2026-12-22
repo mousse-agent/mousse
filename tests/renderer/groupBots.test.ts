@@ -64,7 +64,7 @@ function server() {
   const request = vi.fn(async (method: string, input: Record<string, unknown>): Promise<unknown> => {
     switch (method) {
       case 'groups.bots.bindings.list':
-        return { bindings }
+        return { bindings, memory: 'memory:mine' }
       case 'groups.bots.register':
         if (registerFails) {
           committed = true
@@ -89,10 +89,14 @@ function server() {
       case 'groups.bots.bindings.tools':
         return { tools: [{ id: 'web', kind: 'web', name: 'Web' }, { id: 'app:mail', kind: 'app', name: 'Mail' }] }
       case 'groups.bots.bindings.tools.set': {
-        const tools = [...(bindings[0].tools ?? []), ...(input.on as string[])].filter((id) => !(input.off as string[]).includes(id))
+        // The service saves memory under a mark of its own for each time it is switched on.
+        const on = (input.on as string[]).map((id) => (id.startsWith('memory:') ? `${id}:first` : id))
+        const tools = [...(bindings[0].tools ?? []), ...on].filter((id) => !(input.off as string[]).includes(id))
         bindings[0] = { ...bindings[0], tools }
         return { binding: bindings[0] }
       }
+      case 'groups.bots.bindings.memory':
+        return { id: 'memory:mine', notes: 2 }
       case 'groups.bots.own.remove':
         runs.splice(0)
         return { revision: '6' }
@@ -694,4 +698,45 @@ it('shares no tool until its owner switches it on, and sends only what was switc
   await click('Tools for Helper')
   await flush()
   expect(['Web', 'Mail'].map((name) => toggle(name).getAttribute('aria-checked'))).toEqual(['false', 'true'])
+})
+
+it('shares no memory until its owner switches it on and saves, and Cancel shares nothing', async () => {
+  const s = server()
+  view.group.bots.push({ botId, name: 'Helper', ownerMemberId: me, online: true })
+  // On for another account only: off for this one, and counted as no tool.
+  s.bindings.push({ groupId, botId, mousseBotId: 'mousse-bot-1', allowed: [me], tools: ['memory:theirs'] })
+  act(() => root.render(createElement(GroupBots, { view, localBots, onChanged: () => {}, request: s.request } as never)))
+  await flush()
+  expect(button('Tools for Helper').textContent).toBe('Tools')
+  expect(button('Memory for Helper').textContent).toBe('Memory')
+  const memory = () => document.body.querySelector<HTMLButtonElement>('[role="dialog"] button[role="switch"]')!
+  const open = async () => {
+    await click('Memory for Helper')
+    await flush()
+  }
+  await open()
+  expect(memory().getAttribute('aria-checked')).toBe('false')
+  await act(async () => memory().click())
+  await click('Cancel')
+  expect(s.bindings[0].tools).toEqual(['memory:theirs'])
+  await open()
+  expect(memory().getAttribute('aria-checked')).toBe('false')
+  await act(async () => memory().click())
+  await click('Save')
+  await flush()
+  expect(s.bindings[0].tools).toEqual(['memory:mine:first'])
+  expect(button('Memory for Helper').textContent).toBe('Memory · On')
+  // Saved again as it is: the choice that is on is not taken back.
+  await open()
+  await click('Save')
+  await flush()
+  expect(s.request).toHaveBeenLastCalledWith('groups.bots.bindings.list', {})
+  expect(s.request.mock.calls.filter(([method]) => method === 'groups.bots.bindings.tools.set').at(-1)![1]).toMatchObject({ on: ['memory:mine'], off: [] })
+  s.bindings[0].tools = ['memory:mine:first']
+  await open()
+  expect(memory().getAttribute('aria-checked')).toBe('true')
+  await act(async () => memory().click())
+  await click('Save')
+  await flush()
+  expect(s.bindings[0].tools).toEqual([])
 })
