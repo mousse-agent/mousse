@@ -496,7 +496,8 @@ export class FakeNetwork {
 
   /**
    * `grant.set_ways` at `host`: the grant keeps its number and role and takes `ways` at the next revision; the
-   * caller's connections over a way turned off close (`route_not_allowed`), the others stay.
+   * caller's connections over a way turned off close (`route_not_allowed`). The others stay, but the calls open on them
+   * end, as the helper this app ships with does.
    */
   setWays(host: string, grant: number, expected: number, ways: string[]): Record<string, unknown> {
     const found = this.grantsAt(host).find((item) => Number(item.grant) === grant)
@@ -510,6 +511,7 @@ export class FakeNetwork {
     for (const conn of [...this.conns])
       if (conn.a.identity === found.caller && conn.b.identity === host && !next.includes(wayOfRoute(conn.route)))
         this.down(conn, 'route_not_allowed')
+    this.cutCalls(host, found.caller)
     return { grant, ways: next, revision, changed: true }
   }
 
@@ -679,11 +681,16 @@ export class FakeNetwork {
     for (const side of [conn.a, conn.b]) side.connDown(conn, conn.id[side.identity]!, reason)
   }
 
-  /** Ends every call `caller` has open at `host` while their connection stays up, as an edit of its grant can. */
+  /**
+   * Ends every call open between `caller` and `host` on a connection `caller` dialled, while that stays up, as an edit
+   * of its grant does. `caller` hears first: what `host` still says into one until it hears too is lost.
+   */
   cutCalls(host: string, caller: string): void {
     for (const conn of this.conns)
       if (conn.a.identity === caller && conn.b.identity === host)
-        for (const end of [...conn.ends]) end.helper.endGone(end, 'cancelled')
+        for (const end of [...conn.ends])
+          if (end.helper === conn.a) end.helper.endGone(end, 'cancelled')
+          else setTimeout(() => end.helper.endGone(end, 'cancelled'), 20)
   }
 
   /** @internal Opens a stream from `from` on `conn`; the other helper reports it to its app. */

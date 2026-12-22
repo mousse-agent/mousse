@@ -319,6 +319,20 @@ describe('one way to a device', () => {
     await both([moved], ['tcp://100.101.7.8:47100'])
   }, 60_000)
 
+  it('tells a computer that only uses this one of each change, though every change ends the calls open between them', async () => {
+    const b = await computer(fabric, 'only-b'),
+      a = await computer(fabric, 'only-a')
+    reachable(b, TAILNET)
+    const { callerOnOwner: aOnB, ownerOnCaller: bOnA } = await fabric.pair(b, a, { back: false })
+    const hears = (off: string[]) =>
+      eventually(() => expect(device(a, bOnA)?.reach).toEqual({ addresses: off.length ? [] : [TAILNET], off }))
+    await hears([])
+    for (const on of [false, true, false, true]) {
+      await way(b, aOnB, 'tailnet', on)
+      await hears(on ? [] : ['tailnet'])
+    }
+  }, 60_000)
+
   it('takes only a known way, on or off', async () => {
     const { a, bOnA } = await pair('fields')
     for (const fields of [{ way: 'quic', on: false }, { way: 'lan' }, { way: 'lan', on: 'no' }, { way: 'tailnet', on: false, force: 1 }, {}])

@@ -130,6 +130,9 @@ const only = (header: EngineMessage['header'], keys: readonly string[]): boolean
  *   using the other: that takes an Allow to its own request, or a call over the connection that was served there, and
  *   never happens in a direction its owner removed until that owner asks again. A message may only narrow: "not
  *   granted" ends this computer's use of the other, "not used" is noted on the row, and a removal ends the pairing.
+ * - `access.changed`: what the receiver may do at the sender, or where it can reach it, may have changed, so it asks
+ *   again. Said after each change, and whenever an exchange opens: the change itself may have cut the one before (a
+ *   grant's edit ends the calls open under it), with what was being said on it.
  */
 export class EngineAccess {
   private readonly clients = new Map<NodeId, AccessLink>()
@@ -211,7 +214,7 @@ export class EngineAccess {
       if (!link.refused && link.connection.isOpen()) this.reopen(node)
       this.port.changed()
     })
-    this.tell(node, link)
+    this.greet(node, link)
     this.port.changed()
   }
 
@@ -242,8 +245,23 @@ export class EngineAccess {
         this.port.changed()
       }
     })
-    this.tell(node, link)
+    this.greet(node, link)
     this.port.changed()
+  }
+
+  /** What is said on an exchange that just opened: what holds here now, and to ask again (`access.changed`). */
+  private greet(node: NodeId, link: AccessLink): void {
+    this.tell(node, link)
+    this.sayChanged(link)
+  }
+
+  private sayChanged(link: AccessLink): void {
+    if (!isLive(link)) return
+    try {
+      link.channel.send({ t: 'access.changed' })
+    } catch {
+      // Said when the exchange opens again.
+    }
   }
 
   /** The open exchange with `node`, this computer's own first. */
@@ -262,10 +280,13 @@ export class EngineAccess {
     }
   }
 
-  /** What `node` (every pairing, without one) may do here, or where it may reach this computer, changed: it asks again. */
+  /**
+   * What `node` (every pairing, without one) may do here, or where it may reach this computer, changed: it asks again.
+   * Said on both exchanges: one of them may be gone with nobody here knowing yet.
+   */
   changedHere(node?: NodeId): void {
     if (this.stopped) return
-    for (const to of node ? [node] : new Set([...this.clients.keys(), ...this.hosts.keys()])) this.send(to, { t: 'access.changed' })
+    for (const [to, link] of [...this.clients, ...this.hosts]) if (!node || to === node) this.sayChanged(link)
   }
 
   /**
