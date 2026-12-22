@@ -269,15 +269,15 @@
     "digest": "a2dd348075261274",
     "security": "23c8269058d1b9db"
   },
-  "git.checkUpstream": {
-    "version": 1,
-    "digest": "be5c180f1cc0b52d",
-    "security": "23c8269058d1b9db"
-  },
   "git.checkout": {
     "version": 1,
     "digest": "f53d0aa6063bfdc2",
     "security": "6f012c3ca58ce7c5"
+  },
+  "git.checkUpstream": {
+    "version": 1,
+    "digest": "be5c180f1cc0b52d",
+    "security": "23c8269058d1b9db"
   },
   "git.commit": {
     "version": 2,
@@ -923,16 +923,6 @@
     "version": 2,
     "digest": "0ceaf82dc268f6e8",
     "security": "72e89bafebed915a"
-  },
-  "routed.stream.close": {
-    "version": 2,
-    "digest": "f1e5dce141a8cf04",
-    "security": "2455464eaace895f"
-  },
-  "routed.stream.open": {
-    "version": 2,
-    "digest": "f1e5dce141a8cf04",
-    "security": "2455464eaace895f"
   },
   "runs.cancelPause": {
     "version": 1,

@@ -90,7 +90,7 @@ export interface RoutedOwnerOptions {
     connected?: (node: NodeId) => boolean
     awayMs?: number
     deviceName?: (node: NodeId) => string
-    onFirstTerminal?: (info: { node: NodeId; name: string; threadId: string }) => void
+    onFirstTerminal?: (info: { node: NodeId; name: string; threadId?: string }) => void
     onFirstUse?: (info: { node: NodeId; name: string; threadId?: string }) => void
   }
 }

@@ -440,7 +440,7 @@ describe('a bot’s chat', () => {
     h.there.chip(KEEPER, { icon: 'read', text: 'Reading' })
     h.there.write(KEEPER, 'msg_1', 'The servers')
     await vi.waitFor(() => expect(heard.filter(({ type }) => type === 'bots.reply').map(({ data }) => [data.botId, data.text])).toEqual([[`${h.node}:${KEEPER}`, 'The servers']]), soon)
-    expect(heard.some(({ type, data }) => type === 'bots.activity' && data.chip?.label === 'Reading')).toBe(true)
+    expect(heard.some(({ type, data }) => type === 'bots.activity' && data.chip?.text === 'Reading')).toBe(true)
     expect(h.texts(registry)).toEqual(['message 1', 'edited', 'message 3'])
   })
 

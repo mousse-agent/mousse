@@ -3783,7 +3783,7 @@ export class NetEngineService implements EngineDirectoryPort {
     return started.sessions.client(node).connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
   }
 
-  client(node: NodeId): BridgeClient {
+  client(node: NodeId): EngineClient {
     const started = this.started
     if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
     if (this.cutOff(node)) throw new NetError('incompatible_peer')
