@@ -70,6 +70,12 @@ function conversation(
     denied: (id) => {
       const { view } = state()
       if (view && current(view) && key(view) === id) void state().refresh()
+    },
+    failed: (id) => {
+      const { view } = state()
+      // In the open channel the message says so itself.
+      if (view && key(view) === id) return
+      showToast({ key: 'groups.failed', tone: 'attention', message: 'A Group message was not sent. Open its channel to try again.' })
     }
   }, parked)
   return {

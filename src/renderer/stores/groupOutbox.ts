@@ -56,18 +56,14 @@ export function createGroupOutbox(
     send(input: GroupSend): Promise<GroupReceipt>
     sent(channel: string): void
     denied(channel: string): void
+    /** A message was given up. The channel may not be on screen. */
+    failed(channel: string): void
   },
   /** What an earlier outbox of this profile still held (`park`). It waits for the Groups to be listed. */
   parked: ParkedMessages = new Map()
 ) {
   const store = createStore(() => ({
-    channels: new Map(
-      [...parked].map(([channel, messages]): [string, readonly Outgoing[]] => [
-        channel,
-        // Long after it was written a message goes out only when the person asks again.
-        messages.map((m) => (Date.now() - m.since < GIVE_UP_MS ? m : { ...m, state: 'failed' as const }))
-      ])
-    ),
+    channels: new Map(parked),
     /** The messages this window sent, by the server's ID: their rows and mentions stay the same once read back. */
     written: new Map<string, GroupSend>()
   }))
@@ -140,6 +136,9 @@ export function createGroupOutbox(
     if (running.has(channel)) return
     running.add(channel)
     let tries = 0
+    // Since the last delivery the channel had to wait: held back, offline, between attempts, or the computer slept.
+    // Past its time a message then goes out only when the person asks again.
+    let waited = false
     try {
       for (;;) {
         const message = list(channel).find((m) => m.state === 'queued')
@@ -147,7 +146,8 @@ export function createGroupOutbox(
         const { input, maybe } = message
         const id = input.clientMessageId
         let code: string | undefined = 'offline'
-        if (!held && !missing.has(channel) && port.online()) {
+        const expired = () => Date.now() - message.since >= GIVE_UP_MS
+        if (!held && !missing.has(channel) && port.online() && !(waited && expired())) {
           change(channel, id, { maybe: true })
           try {
             const receipt = await attempt(input)
@@ -159,6 +159,7 @@ export function createGroupOutbox(
             ) {
               confirm(channel, input, receipt)
               tries = 0
+              waited = false
               continue
             }
           } catch (error) {
@@ -167,18 +168,22 @@ export function createGroupOutbox(
           if (!find(channel, id)) continue
           if (NOT_TAKEN.has(code) || !TRANSIENT.has(code)) change(channel, id, { maybe })
         }
-        if (!TRANSIENT.has(code) || Date.now() - message.since >= GIVE_UP_MS) {
+        if (!TRANSIENT.has(code) || expired()) {
           change(channel, id, { state: 'failed' })
           tries = 0
+          port.failed(channel)
           if (code === 'access_denied') port.denied(channel)
           continue
         }
+        waited = true
         await pause(RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]!)
       }
     } finally {
       running.delete(channel)
     }
   }
+  // A message handed over keeps its time, also while the Groups are not listed yet.
+  for (const channel of parked.keys()) void run(channel)
   return {
     store,
     /** Shows the message at once and sends it when its turn comes. */
@@ -227,7 +232,6 @@ export function createGroupOutbox(
       if (!held) return
       held = false
       wake()
-      for (const id of channels.keys()) void run(id)
     },
     /** Whether a message is still on its way: leaving now would lose it. */
     sending: () => unsent(store.getState().channels),

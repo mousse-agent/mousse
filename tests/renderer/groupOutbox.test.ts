@@ -23,6 +23,7 @@ const accept = (sent: GroupSend) => {
 }
 const send = vi.fn((sent: GroupSend) => deliver(sent))
 const denied = vi.fn()
+const failedIn = vi.fn()
 let outbox: ReturnType<typeof createGroupOutbox>
 const queue = () => outbox.store.getState().channels.get('c') ?? []
 const states = () => queue().map((m) => m.state)
@@ -38,7 +39,8 @@ beforeEach(() => {
   deliver = async (sent) => accept(sent)
   send.mockClear()
   denied.mockClear()
-  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied })
+  failedIn.mockClear()
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn })
   outbox.read('c', '10')
 })
 afterEach(() => {
@@ -136,7 +138,7 @@ it.each([
   await pass(away)
   expect(send).toHaveBeenCalledTimes(1)
   deliver = async (sent) => accept(sent)
-  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied }, parked)
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn }, parked)
   await pass(1000)
   // Nothing goes out before this profile's Groups are listed.
   expect(send).toHaveBeenCalledTimes(1)
@@ -144,6 +146,51 @@ it.each([
   await pass(0)
   expect(queue()[0]).toMatchObject({ state, input: { clientMessageId: 'id-1' }, maybe: true })
   expect(send).toHaveBeenCalledTimes(attempts)
+})
+
+it('never sends a message by itself after a long wait, and tells when it gives up', async () => {
+  outbox.add('c', input(1))
+  const parked = outbox.park()
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn }, parked)
+  outbox.add('gone', input(2))
+  send.mockClear()
+  // Taken up in time, but the Groups are listed only an hour later, and one list leaves a channel out.
+  await pass(3_600_000)
+  expect(failedIn.mock.calls.map(([id]) => id).sort()).toEqual(['c', 'gone'])
+  outbox.listed(new Set(['c']))
+  await pass(GIVE_UP_MS)
+  expect(send).not.toHaveBeenCalled()
+  expect(states()).toEqual(['failed'])
+  outbox.retry('c', 'id-1')
+  await pass(0)
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(states()).toEqual(['sent'])
+})
+
+it('sends nothing late after the computer slept between two attempts', async () => {
+  deliver = async () => {
+    throw refuse('unavailable')
+  }
+  outbox.add('c', input(1))
+  outbox.add('c', input(2))
+  await pass(0)
+  vi.setSystemTime(Date.now() + 3_600_000)
+  deliver = async (sent) => accept(sent)
+  await pass(1000)
+  expect(states()).toEqual(['failed', 'failed'])
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it('still tries a message once that waited its whole time behind a slow one', async () => {
+  const slow = Promise.withResolvers<GroupReceipt>()
+  deliver = () => slow.promise
+  outbox.add('c', input(1))
+  outbox.add('c', input(2))
+  await pass(GIVE_UP_MS + 1000)
+  deliver = async (sent) => accept(sent)
+  slow.resolve(accept(input(1)))
+  await pass(0)
+  expect(states()).toEqual(['sent', 'sent'])
 })
 
 it('shows a refusal at once and goes on with the next message', async () => {
