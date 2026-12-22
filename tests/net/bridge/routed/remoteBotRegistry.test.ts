@@ -339,15 +339,16 @@ describe('losing bots of another computer', () => {
 })
 
 describe('what does not forget another computer’s bots', () => {
-  const failures: Array<[string, (h: Harness, registry: RemoteBotRegistry) => void]> = [
-    ['Bridge goes off here', (h, registry) => { h.bridge.on = false; registry.reconcile() }],
-    ['the computers can’t be known now', (h, registry) => { h.roster.list = undefined; registry.reconcile() }],
-    ['it is not listed, but can’t be told gone', (h, registry) => { h.roster.list = []; h.roster.unsure = (node) => node === h.node; registry.reconcile() }],
-    ['its Mousse needs an update', (h) => { h.drop(); h.setStatus('update', { side: 'there' } as never) }],
-    ['Mousse restarts there', (h) => h.restart()],
-    ['its bots can’t be read there for a moment', (h) => { h.there.access.broken = true; h.restart(); void h.connect() }]
+  /** With how that computer’s bots stand here then. */
+  const failures: Array<[string, string, (h: Harness, registry: RemoteBotRegistry) => void]> = [
+    ['Bridge goes off here', 'offline', (h, registry) => { h.bridge.on = false; registry.reconcile() }],
+    ['the computers can’t be known now', 'live', (h, registry) => { h.roster.list = undefined; registry.reconcile() }],
+    ['it is not listed, but can’t be told gone', 'live', (h, registry) => { h.roster.list = []; h.roster.unsure = (node) => node === h.node; registry.reconcile() }],
+    ['its Mousse needs an update', 'refused', (h) => { h.drop(); h.setStatus('update', { side: 'there' } as never) }],
+    ['Mousse restarts there', 'catching_up', (h) => h.restart()],
+    ['its bots can’t be read there for a moment', 'catching_up', (h) => { h.there.access.broken = true; h.restart(); void h.connect() }]
   ]
-  it.each(failures)('%s', async (_name, fail) => {
+  it.each(failures)('%s', async (_name, state, fail) => {
     const h = harness()
     const registry = h.open()
     await h.listed(registry)
@@ -359,6 +360,7 @@ describe('what does not forget another computer’s bots', () => {
     const before = h.disk()
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     fail(h, registry)
+    await vi.waitFor(() => expect(registry.reach()).toMatchObject([{ state }]), soon)
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(registry.rows().map((bot) => bot.botId)).toEqual([KEEPER, WRITER])
     expect(h.texts(registry)).toEqual(['message 1', 'message 2'])
