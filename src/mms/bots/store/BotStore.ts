@@ -1298,7 +1298,7 @@ export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
 const resultPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:result`
 const promptPlace = (activationId: string, n: number) => `${GROUP_WORDS_PREFIX}${activationId}:d${n}`
-const silentPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:silent`
+const silentPlace = (activationId: string, n: number) => `${GROUP_WORDS_PREFIX}${activationId}:silent:${n}`
 const againPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:again`
 const messagePlace = (id: string) => `${GROUP_WORDS_PREFIX}message:${id}`
 /**
@@ -2137,6 +2137,9 @@ export class BotStore {
       id, ...from
     ) > 0
     if (moved && group) this.keepWords(group, resultPlace(id), patch.result!)
+    // None now: nor the words of an earlier one.
+    const without = moved && patch.result !== undefined && !patch.result ? this.ofGroup(id) : undefined
+    if (without) this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', without, resultPlace(id))
     return moved
   }
 
@@ -2153,7 +2156,7 @@ export class BotStore {
   /** The runtime of a Group turn's dispatch `n` said that it has no last message. */
   setSilent(id: string, n: number): void {
     const group = this.ofGroup(id)
-    if (group) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', group, silentPlace(id), JSON.stringify({ n }))
+    if (group) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', group, silentPlace(id, n), '{}')
   }
 
   /** Whether a Group turn's last message is still on its way in this run of Mousse: the bot engine sets it. */
@@ -3029,8 +3032,8 @@ export class BotStore {
     if (said.length) return said.some((message) => gone(message.id))
     if (row.wordsUnreadable?.result === 'gone') return true
     // Nothing is there. It said nothing only if its runtime told so: else its answer never came, or is still on its way.
-    const told = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, silentPlace(row.id))
-    const silent = told !== undefined && (JSON.parse(String(told.value)) as { n?: unknown }).n === this.lastMainDispatch(row.id)?.n
+    const last = this.lastMainDispatch(row.id)?.n
+    const silent = last !== undefined && this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, silentPlace(row.id, last)) !== undefined
     return !silent && !this.groupWordsOwed?.(row.id)
   }
 

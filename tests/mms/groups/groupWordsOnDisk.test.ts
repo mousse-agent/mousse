@@ -404,11 +404,61 @@ describe('a stop or a vault at a bad moment', () => {
     expect(await answered).toEqual({ reply: ANSWER })
   })
 
+  it('knows that the last dispatch said nothing, though an earlier one says so after it', async () => {
+    await open()
+    const { row, payload } = await begin()
+    await f.restart()
+    const second = await start(f, row.id, 2)
+    await ended(second.payload)
+    f.bots.settle(second.payload, {})
+    f.bots.settle(payload, {})
+    await flush()
+    expect(await turns().mention(asking())).toEqual({})
+    await f.restart({ crashed: true })
+    expect(await turns().mention(asking())).toEqual({})
+    expect(groupTurns()).toHaveLength(1)
+  })
+
+  it.each(['failed', 'interrupted'] as const)('does not wait for an answer of a turn that %s, whatever could not be saved', async (how) => {
+    await open()
+    const { payload } = await begin()
+    const waits = turns().mention(asking())
+    f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE '%:silent:%' BEGIN SELECT RAISE(ABORT, 'cut'); END")
+    f.runs.markTerminal(payload.runId, how, how === 'interrupted' ? { interruptedBy: 'user' } : { error: 'no' })
+    await f.bots.settleRun(payload.runId)
+    f.bots.settle(payload, {})
+    await flush()
+    f.store.db.database.exec('DROP TRIGGER cut')
+    expect(await waits).toEqual({})
+    expect(await turns().mention(asking())).toEqual({})
+  })
+
+  it('never posts what a paused turn had written when it was cut off', async () => {
+    await open()
+    const { row, payload } = await begin()
+    f.bots.service.pause(bot)
+    f.runs.markTerminal(payload.runId, 'interrupted', { interruptedBy: 'bot_paused' })
+    await f.bots.settleRun(payload.runId)
+    await flush()
+    f.bots.settle(payload, { text: 'half of an ans' })
+    await flush()
+    await f.bots.service.resume(bot)
+    await flush()
+    const next = f.store.lastMainDispatch(row.id)!
+    if (next.n > 1) {
+      const { payload: second } = await start(f, row.id, next.n)
+      await ended(second)
+      f.bots.settle(second, {})
+      await flush()
+    }
+    expect(JSON.stringify([await turns().mention(asking()), f.store.activation(row.id)!.result])).not.toContain('half of an ans')
+  })
+
   it('knows that a turn said nothing, also when that could not be saved at first', async () => {
     await open()
     const { payload } = await begin()
     await ended(payload)
-    f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE '%:silent' BEGIN SELECT RAISE(ABORT, 'cut'); END")
+    f.store.db.database.exec("CREATE TRIGGER cut BEFORE INSERT ON bot_memory_state WHEN NEW.key LIKE '%:silent:%' BEGIN SELECT RAISE(ABORT, 'cut'); END")
     f.bots.settle(payload, {})
     await expect(turns().mention(asking())).rejects.toThrow(TurnUnread)
     f.store.db.database.exec('DROP TRIGGER cut')

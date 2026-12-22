@@ -10847,8 +10847,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const key = `${row.id}:${dispatch.n}`
     try {
       if (!text?.trim()) this.store.setSilent(row.id, dispatch.n)
-      // Only the last dispatch's is the turn's answer: an earlier one may hand over late.
-      else if (dispatch.endedAt !== null && this.store.lastMainDispatch(row.id)?.n === dispatch.n) this.store.setLateResult(row.id, text)
+      // Only the last dispatch's is the turn's answer: an earlier one may hand over late. A turn that is paused was cut
+      // off, and answers anew when it goes on.
+      else if (dispatch.endedAt !== null && row.status === 'done' && this.store.lastMainDispatch(row.id)?.n === dispatch.n) this.store.setLateResult(row.id, text)
       this.unsavedWords.delete(key)
       this.owedWords.delete(key)
     } catch (error) {
@@ -10871,6 +10872,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Whether an ended turn has, or may still get, an answer that the chat lacks. */
   groupReplyUnposted(activationId: string): boolean {
     if (!this.unposted.has(activationId) && !this.groupWordsOwed(activationId)) return false
+    // One that failed or was stopped has no answer to wait for.
+    if (this.store.activation(activationId)?.status !== 'done') return false
     const main = this.store.lastMainDispatch(activationId)
     return !main || !this.store.message(`bm_${activationId}_d${main.n}`)
   }
