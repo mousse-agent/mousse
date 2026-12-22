@@ -5,6 +5,7 @@ import {
   MAX_BOT_MEMORY_READ_AROUND,
   MAX_BOT_MEMORY_SEARCH_LIMIT,
   MAX_BOT_MEMORY_TEXT_CHARS,
+  parseMemoryRef,
   type BotMemorySearchKind,
   type BotMemoryTool
 } from '../../../../shared/bots/personal/memory'
@@ -104,8 +105,14 @@ export const BOT_MEMORY_TOOL_DEFINITIONS: Record<BotMemoryTool, Tool> = {
   }
 }
 
-/** `outside`: something outside started the turn, so `memory_read` gives it no password. */
-interface MemoryCaller { botId: string; activationId: string; lane: BotLane; outside: boolean }
+/** `outside`: something from outside has reached the turn, so `memory_read` gives it only the `passwords` its owner allowed. */
+interface MemoryCaller { botId: string; activationId: string; lane: BotLane; outside: boolean; passwords: readonly string[] }
+
+/** What a search or read found, as the bot gets it. What a tool said once is from outside for this turn too. */
+function recalled<T extends { outside?: true }>(rows: readonly T[], ctx: ToolCallContext): Array<Omit<T, 'outside'>> {
+  if (rows.some((row) => row.outside)) ctx.turn.bot?.readsOutside?.()
+  return rows.map(({ outside: _outside, ...row }) => row)
+}
 
 const error = (text: string): ToolOutcome => ({ text, isError: true })
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
@@ -135,7 +142,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
     if (host.scopedTurn?.(activation.activationId)) return 'This turn answers a chat Group: it has no memory to read or save.'
     if (ctx.turn.bot && ctx.turn.bot.activationId !== activation.activationId) return 'This turn does not belong to that bot.'
     // A consult (a context thread) has a run's memory rights, even inside a chat: run notes only, no forget.
-    return { botId: activation.botId, activationId: activation.activationId, outside: activation.outside === true, lane: activation.role === 'context' || activation.role === 'subagent' || activation.lane === 'run' ? 'run' : activation.memoryLane ?? 'run' }
+    return { botId: activation.botId, activationId: activation.activationId, outside: activation.outside === true, passwords: activation.passwords ?? [], lane: activation.role === 'context' || activation.role === 'subagent' || activation.lane === 'run' ? 'run' : activation.memoryLane ?? 'run' }
   }
 
   const report = (ctx: ToolCallContext, activation: { botId: string; activationId: string }, tool: BotMemoryTool, result: unknown) => {
@@ -192,14 +199,14 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
       const readless = stats.searches >= 3 && !stats.reads && !stats.counted
       if (readless) stats.counted = true
       store.noteSearch(botId, query.trim() ? { query, hits: hits.length } : undefined, readless ? 1 : 0)
-      return json({ note: QUOTED, hits, ...(hits.length ? {} : { tip: 'Nothing found. Try other words, fewer words, or no query to see the latest.' }) })
+      return json({ note: QUOTED, hits: recalled(hits, ctx), ...(hits.length ? {} : { tip: 'Nothing found. Try other words, fewer words, or no query to see the latest.' }) })
     }),
-    tool('memory_read', (args) => `Read back · ${str(args.ref) ?? str(args.activationId) ?? ''}`.trim(), (args, ctx, { botId, activationId: turn, outside }, store) => {
+    tool('memory_read', (args) => `Read back · ${str(args.ref) ?? str(args.activationId) ?? ''}`.trim(), (args, ctx, { botId, activationId: turn, outside, passwords }, store) => {
       const ref = str(args.ref)
       const activationId = str(args.activationId)
       if (!ref && !activationId) return error('memory_read needs a ref (j123, m12) or an activationId.')
       const result = ref
-        ? store.read(botId, { ref, secrets: !outside, ...(int(args.before) !== undefined ? { before: int(args.before)! } : {}), ...(int(args.after) !== undefined ? { after: int(args.after)! } : {}) })
+        ? store.read(botId, { ref, ...(!outside ? { secrets: 'all' as const } : passwords.includes(parseMemoryRef(ref)?.id ?? '') ? { secrets: 'current' as const } : {}), ...(int(args.before) !== undefined ? { before: int(args.before)! } : {}), ...(int(args.after) !== undefined ? { after: int(args.after)! } : {}) })
         : store.read(botId, { activationId: activationId!, ...(str(args.cursor) ? { cursor: str(args.cursor)! } : {}) })
       if ('error' in result) return error(result.error)
       if (result.rows.some((row) => row.secret)) store.endNoticesConversation(botId, turn)
@@ -209,7 +216,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
         stats.counted = false
         store.noteSearch(botId, undefined, -1)
       }
-      return json({ note: QUOTED, ...result })
+      return json({ note: QUOTED, ...result, rows: recalled(result.rows, ctx) })
     }),
     tool('memory_list', () => 'List memory', (args, _ctx, { botId }, store) => {
       const listing = store.list(botId, args.history === true)
