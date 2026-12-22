@@ -17,7 +17,7 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
  * per bot (the least recently used one not held closes), and a deleted bot's or thread's site data erased.
  */
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux' && process.env.DISPLAY) app.commandLine.appendSwitch('ozone-platform', 'x11')
+if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 const PROFILE = 'one'

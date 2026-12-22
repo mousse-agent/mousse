@@ -191,7 +191,7 @@ export function browserTools(host: AppToolHost): MousseTool[] {
     },
     {
       name: 'browser_observe',
-      description: 'Reads bounded visible page text (excluding form inputs and passwords) and, when this model supports images in tool results, takes a fresh picture of a tab (default your current tab) and claims it when free. Act only when actionable is true and on what the latest picture shows: x and y of browser_act are its pixels. Observe again after the page changes or a person hands the tab back.',
+      description: 'Reads bounded visible page text (with what is typed in its fields) and, when this model supports images in tool results, takes a fresh picture of a tab (default your current tab) and claims it when free. Act only when actionable is true and on what the latest picture shows: x and y of browser_act are its pixels. Observe again after the page changes or a person hands the tab back.',
       inputSchema: OBSERVE_SCHEMA,
       access: 'reads',
       class: 'read',

@@ -23,7 +23,7 @@ import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { CHAT_METHODS } from '../../shared/chats'
-import { GROUP_BOT_BINDING_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS } from '../../shared/groups'
+import { GROUP_BOT_BINDING_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten } from '../../shared/groups'
 import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
 import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
@@ -334,6 +334,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'groups.bots.look',
   'groups.watch',
   'groups.unwatch',
+  'groups.cached',
   ...HOSTED_GROUP_METHODS,
   ...CHAT_RESOURCE_METHODS,
   ...CHAT_NETWORK_METHODS,
@@ -1639,6 +1640,10 @@ export function registerGuiIpc(
       // Opening history updates the read position. Never feed it back into another open.
       if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
+      }
+      if (change?.kind === 'groups.forgotten') {
+        const { groupId, channelId, before } = event.data as GroupForgotten
+        target('groups:forgotten', { profileId: binding.profileId, groupId, channelId, before })
       }
     }
     const activity = activityForWindow(win, binding.profileId)

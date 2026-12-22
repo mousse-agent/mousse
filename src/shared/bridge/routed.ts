@@ -1718,6 +1718,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A local window asks what the profile’s own Groups client on its computer offers; only a local connection may call it.'
   },
   {
+    methods: ['groups.cached'],
+    reason: 'Kept Group messages stay on the computer that read them; only a local window may read them.'
+  },
+  {
     methods: ['groups.watch', 'groups.unwatch'],
     reason: 'Live Group updates are sent on the connection of a local window only; a window of another computer is never subscribed.'
   },

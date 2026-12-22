@@ -454,6 +454,13 @@ it('keeps the main window’s newer thread list in the warm-start cache when the
     .toEqual([['profile', 'threads:updated', newThreads]])
 })
 
+it('tells a window that shows Groups which kept messages were deleted, and not the pill', () => {
+  const what = { groupId: 'g', channelId: 'c', before: '4' }
+  deliver([main, pill], 'ui.notify', { kind: 'groups.forgotten', ...what })
+  expect(main.webContents.send).toHaveBeenCalledWith('groups:forgotten', { profileId: 'profile', ...what })
+  expect(pill.webContents.send).not.toHaveBeenCalled()
+})
+
 it('forwards settings and bots, plus messages, turns and requests of the pill’s current thread', async () => {
   const settings = { pill: { enabled: true } }
   deliver([pill], 'settings.changed', { settings })
