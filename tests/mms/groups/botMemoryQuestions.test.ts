@@ -48,7 +48,7 @@ const post = (row: Omit<Row, 'messageId' | 'sequence' | 'channelId'>) => {
 }
 const said = () => log.filter((m) => m.botId).map((m) => m.text)
 const asked = () => said().flatMap((text) => readGroupQuestion(text)?.question ?? []).at(-1)
-const answer = (words: string) => post({ memberId: ben, mentions: [groupBot], text: groupAnswerText({ questionId: asked()!.questionId, answer: words, own: false }) })
+const answer = (words: string) => post({ memberId: ben, mentions: [groupBot], text: groupAnswerText({ question: asked()!.question, answer: words }) })
 const files = () => fileBridgeStore(join(dir, 'bridge'))
 const binding = () => bindings.list()[0]!
 /** Each switching on is a choice of its own, as the app saves it. */
@@ -58,7 +58,7 @@ const memoryIs = (on: boolean) => (on ? choose(choiceOf(accountA)) : choose())
 
 const call = async (method: string, input: Record<string, string>) => {
   if (method === 'groups.bots.mentions') return { mentions: log.filter((m) => !m.botId && m.mentions && Number(m.sequence) > Number(input.after ?? 0)).map((m) => ({ ...m, cursor: m.sequence })) }
-  if (method === 'groups.info') return { channels: [], bots: [{ botId: groupBot }], members: [ana, ben].map((memberId) => ({ memberId })) }
+  if (method === 'groups.info') return { channels: [], bots: [{ botId: groupBot }], members: [ana, ben].map((memberId) => ({ memberId, name: memberId === ben ? 'Ben' : 'Ana' })) }
   if (method === 'groups.channels.info') return { isGeneral: true, adminsOnly: false, botIds: [groupBot], memberIds: [] }
   if (method === 'groups.history') return { messages: log.filter((m) => Number(m.sequence) < Number(input.before)).slice(-12) }
   if (method === 'groups.bots.reply.status') return receipts.has(input.opId) ? { state: 'committed' } : { state: 'not_committed' }
@@ -166,7 +166,7 @@ describe.each([['switched off', false], ['left on', true]] as const)('with memor
     await bridge().poll(binding())
     posted(SECRET)
     // The answer itself counted, whatever became of what the bot said next.
-    expect(said().flatMap((text) => readGroupSettlement(text) ?? []).map((s) => s.by?.memberId)).toEqual([ben])
+    expect(said().flatMap((text) => readGroupSettlement(text) ?? []).map((s) => s.words)).toEqual(['Answered by Ben: Yes'])
     expect(files().load(binding())).toMatchObject({ answered: [], pending: [] })
   })
 

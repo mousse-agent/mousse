@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import type { GroupPage, GroupSend } from '../../src/shared/groups'
-import { groupAnswerText, groupQuestionText, groupSettlementText } from '../../src/shared/groupQuestions'
+import { askedAgain, groupAnswerText, groupQuestionText, groupSettlementText } from '../../src/shared/groupQuestions'
 import { atlas } from '../fixtures/groups/atlas'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -23,7 +23,7 @@ const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const hex = (c: string) => c.repeat(32)
 const [mina, jo, sam] = ['1', '2', '3'].map(hex)
-const question = { questionId: hex('a'), question: 'Which colour?', choices: [{ label: 'Blue' }, { label: 'Red', detail: 'As last year' }], other: true }
+const question = { question: 'Which colour?', choices: [{ label: 'Blue' }, { label: 'Red', detail: 'As last year' }], other: true }
 
 let host: HTMLElement
 let root: Root
@@ -37,11 +37,11 @@ let me: string
 let mentions: boolean
 let profile = 0
 
-const post = (message: { memberId: string; text: string; botId?: string }) =>
+const post = (message: { memberId: string; text: string; botId?: string; mentions?: string[] }) =>
   void log.push({ messageId: String(log.length + 1).padStart(32, '0'), sequence: String(log.length + 1), ...message })
 const ask = (over = {}) => post({ memberId: mina, botId: 'notes', text: groupQuestionText({ ...question, ...over }, 'Happy to.') })
-const settle = (memberId: string, answer: string, botId: string | undefined = 'notes') =>
-  post({ memberId: mina, ...(botId ? { botId } : {}), text: groupSettlementText({ questionId: question.questionId, by: { memberId, messageId: hex('b'), answer } }) })
+const settle = (name: string, answer: string, botId: string | undefined = 'notes') =>
+  post({ memberId: mina, ...(botId ? { botId } : {}), text: groupSettlementText({ question: question.question, by: { name, answer } }) })
 
 function Window({ id }: { id: string }) {
   useProfileGroups(id, true)
@@ -126,29 +126,29 @@ describe('a bot question in a Group channel', () => {
     expect(card()!.closest('[data-message-id]')).not.toBeNull()
     expect(host.querySelector('.group-input-area .bot-ask-replies, .group-input-area .group-question')).toBeNull()
     expect(host.textContent).toContain('Happy to.')
-    expect(host.textContent).not.toContain('[mousse:')
+    expect(host.textContent).not.toContain('To answer, mention me')
     expect(buttons()).toEqual(['Blue', 'Red', 'Other…'])
     await click('Blue')
-    expect(sends).toMatchObject([{ groupId: 'atlas', channelId: 'general', mentions: ['notes'], text: groupAnswerText({ questionId: question.questionId, answer: 'Blue', own: false }) }])
+    expect(sends).toMatchObject([{ groupId: 'atlas', channelId: 'general', mentions: ['notes'], text: groupAnswerText({ question: question.question, answer: 'Blue' }) }])
     // Sent is not yet counted.
     expect(card()!.textContent).toContain('Answer sent. Waiting for Notes…')
     expect(buttons()).toEqual([])
-    settle(jo, 'Blue')
+    settle('Jo', 'Blue')
     await refresh()
     expect(card()!.dataset.status).toBe('answered')
-    expect(card()!.textContent).toContain('Jo answered: Blue')
+    expect(card()!.textContent).toContain('Answered by Jo: Blue')
   })
 
   it.each([['Mina', mina], ['Jo', jo], ['Sam', sam]])('shows %s the same single answer, once the bot says whose counted', async (_name, person) => {
     me = person
     ask()
-    post({ memberId: jo, text: groupAnswerText({ questionId: question.questionId, answer: 'Red', own: false }) })
-    post({ memberId: mina, text: groupAnswerText({ questionId: question.questionId, answer: 'Blue', own: false }) })
-    settle(jo, 'Red')
-    settle(mina, 'Blue')
+    post({ memberId: jo, text: groupAnswerText({ question: question.question, answer: 'Red' }) })
+    post({ memberId: mina, text: groupAnswerText({ question: question.question, answer: 'Blue' }) })
+    settle('Jo', 'Red')
+    settle('Mina', 'Blue')
     await open()
-    expect(card()!.textContent).toContain('Jo answered: Red')
-    expect(card()!.textContent).not.toContain('Mina answered')
+    expect(card()!.textContent).toContain('Answered by Jo: Red')
+    expect(card()!.textContent).not.toContain('by Mina')
     expect(buttons()).toEqual([])
   })
 
@@ -157,23 +157,44 @@ describe('a bot question in a Group channel', () => {
     ask()
     await open()
     expect(host.querySelectorAll('.group-question')).toHaveLength(1)
-    settle(jo, 'Red')
+    settle('Jo', 'Red')
     await refresh()
     expect(host.querySelectorAll('.group-question')).toHaveLength(1)
-    expect(card()!.textContent).toContain('Jo answered: Red')
+    expect(card()!.textContent).toContain('Answered by Jo: Red')
+  })
+
+  it('is a question of its own when the same is asked again', async () => {
+    ask()
+    settle('Jo', 'Red')
+    const again = askedAgain(question.question, 2)
+    ask({ question: again })
+    await open()
+    const cards = [...host.querySelectorAll<HTMLElement>('.group-question')]
+    expect(cards.map((c) => c.dataset.status)).toEqual(['answered', 'open'])
+    await act(async () => [...cards[1]!.querySelectorAll('button')].find((b) => b.textContent!.startsWith('Blue'))!.click())
+    expect(sends.map((s) => s.text)).toEqual([`> ${again}\n\nBlue`])
+  })
+
+  it('waits only for the bot that was answered when two asked the same', async () => {
+    ask()
+    post({ memberId: mina, botId: 'build', text: groupQuestionText(question) })
+    post({ memberId: jo, text: groupAnswerText({ question: question.question, answer: 'Blue' }), mentions: ['build'] })
+    await open()
+    const cards = [...host.querySelectorAll<HTMLElement>('.group-question')]
+    expect(cards.map((c) => c.textContent!.includes('Answer sent.'))).toEqual([false, true])
   })
 
   it('stays open for others while someone else’s answer is not confirmed', async () => {
     ask()
-    post({ memberId: sam, text: groupAnswerText({ questionId: question.questionId, answer: 'Red', own: false }) })
+    post({ memberId: sam, text: groupAnswerText({ question: question.question, answer: 'Red' }) })
     await open()
     expect(buttons()).toEqual(['Blue', 'Red', 'Other…'])
   })
 
   it('is not settled by a person or another bot', async () => {
     ask()
-    settle(sam, 'Red', '')
-    settle(sam, 'Red', 'build')
+    settle('Sam', 'Red', '')
+    settle('Sam', 'Red', 'build')
     await open()
     expect(card()!.dataset.status).toBe('open')
     expect(buttons()).toEqual(['Blue', 'Red', 'Other…'])
@@ -191,7 +212,7 @@ describe('a bot question in a Group channel', () => {
       field.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await click('Send')
-    expect(sends.map((s) => s.text)).toEqual([groupAnswerText({ questionId: question.questionId, answer: 'Teal', own: true })])
+    expect(sends.map((s) => s.text)).toEqual([groupAnswerText({ question: question.question, answer: 'Teal' })])
     expect([...useGroupsStore.getState().chat!.store.getState().drafts.values()]).toEqual(['half a message'])
   })
 
@@ -219,7 +240,7 @@ describe('a bot question in a Group channel', () => {
 
   it('gives the buttons back when the bot never confirms', async () => {
     ask()
-    post({ memberId: jo, text: groupAnswerText({ questionId: question.questionId, answer: 'Red', own: false }) })
+    post({ memberId: jo, text: groupAnswerText({ question: question.question, answer: 'Red' }) })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
     await open()
     expect(buttons()).toEqual([])

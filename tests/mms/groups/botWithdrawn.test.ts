@@ -18,7 +18,7 @@ const [groupId, botId, channelId, person] = ['a', 'b', 'c', 'e'].map(hex)
 /** The owner's choice that let the bot use its memory there (`GROUP_TOOL_MEMORY`), as it was when it read it. */
 const MEMORY = 'memory:local:1'
 const questionId = hex('7')
-const question = { questionId, question: 'Shall I book it?', choices: [{ label: 'Yes' }, { label: 'No' }], other: false }
+const question = { question: 'Shall I book it?', choices: [{ label: 'Yes' }, { label: 'No' }], other: false }
 const waits = {
   'a question': { opId: `group-question-${questionId}`, text: groupQuestionText(question) },
   'a question from memory': { opId: `group-question-${questionId}`, text: groupQuestionText(question), needs: [MEMORY] },
@@ -45,7 +45,7 @@ function setup(what: keyof typeof waits) {
   const store = memoryBridgeStore()
   store.save(bound, {
     cursor: '1', caughtUp: true, handled: [],
-    ...(what.startsWith('a question') ? { questions: [{ ...question, mousseBotId: 'bot-1', channelId, asker: person, asked: 'hi' }] } : {}),
+    ...(what.startsWith('a question') ? { questions: [{ ...question, questionId, mousseBotId: 'bot-1', channelId, asker: person, asked: 'hi' }] } : {}),
     pending: [{ ...waits[what], channelId, memberId: person, mousseBotId: 'bot-1', dispatched: false }]
   } as never)
   child.asked = ({ id, op }) => {
@@ -552,7 +552,7 @@ describe("a question's settlement", () => {
   function settling(refuses: () => string | undefined, adminsOnly: () => boolean) {
     const all = setup('a reply')
     const { child, store, bound } = all
-    const text = groupSettlementText({ questionId, by: { memberId: person, messageId: hex('9'), answer: 'Yes' } })
+    const text = groupSettlementText({ question: question.question, by: { name: 'Mina', answer: 'Yes' } })
     store.save(bound, { ...store.load(bound), pending: [{ opId: `group-settled-${questionId}`, channelId, text, dispatched: false }] })
     const answer = child.asked
     child.asked = (request) => {

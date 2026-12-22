@@ -75,7 +75,13 @@ A bot that can't answer well without knowing something asks the channel, with `q
 - **It never gives a permission.** The choices are words. One that would act for the owner, a permission request and the question of one of the owner's threads are refused in a Group. The turn an answer starts holds what the owner chose for that Group and that person, and nothing more.
 - **It survives a restart.** Open questions, and answers that counted but were not yet carried on with, are kept with the bot's state in `groups/bot-bridge`. A bot keeps its 16 newest questions open; older ones close.
 
-On the wire these are plain messages: readable words, then one marked line (`src/shared/groupQuestions.ts`). An answer is a message that mentions the bot. An app that doesn't know the marks shows the words and the line. A message is read as a question or a settlement only when a bot wrote it and it is exactly what Mousse writes; the same marks in a bot's own words are broken up before they are posted.
+On the wire these are plain messages in ordinary words (`src/shared/groupQuestions.ts`), so an app that doesn't know them, the phone app included, shows them as they are:
+
+- **The question** is the last paragraph of what the bot says: one line each for the question, its numbered choices, and how to answer.
+- **An answer** mentions the bot and quotes the question (`> Which colour?`), with the answer under it.
+- **What became of it** quotes the question too: "Answered by Ben: Blue", or "Closed without an answer."
+
+The quote says which question is meant, so a bot never asks the same words twice in a channel: asked again, the question reads "Which colour? (asked again)". Its computer remembers the last 1,024. A late answer to an earlier question so never counts for a later one, and a quote of anything else is an ordinary mention. A message is read as a question or its outcome only when a bot wrote it and it is exactly what Mousse writes; a bot's own words that would read as one are changed before they are posted.
 
 ## Messages kept on this computer
 

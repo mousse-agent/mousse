@@ -3,7 +3,7 @@ import { useStore } from 'zustand'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
-import { groupMessageWords, readGroupQuestion, readGroupSettlement, type GroupAnswer } from '../../../shared/groupQuestions'
+import { readGroupQuestion, readGroupSettlement, type GroupAnswer } from '../../../shared/groupQuestions'
 import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSummary } from '../../../shared/groups'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { RefreshCw } from '../../lib/icons'
@@ -18,7 +18,7 @@ import type { PlainMentionConfig } from '../ChatComposer'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { parseWireBotLook } from './groupBotLooks'
-import { GroupQuestionCard, groupQuestionsOf, questionKey, type GroupQuestions } from './GroupQuestionCard'
+import { answerKey, GroupQuestionCard, groupQuestionsOf, questionKey, type GroupQuestions } from './GroupQuestionCard'
 import {
   formatMentionList,
   mentionQueryAt,
@@ -130,9 +130,7 @@ function GroupMessageRow({
   const tools = useRef<HTMLSpanElement>(null)
   const isBot = Boolean(message.botId)
   const asked = isBot ? readGroupQuestion(message.text) : undefined
-  const settled = isBot ? readGroupSettlement(message.text) : undefined
-  // The words alone: the marked line under them is for Mousse.
-  const text = groupMessageWords(message.text)
+  const { text } = message
   const memberName = (id: string) => group.members.find((m) => m.memberId === id)?.name ?? 'Former member'
   const isOwn = !isBot && message.memberId === group.myMemberId
   const senderBot = message.botId ? group.bots.find((b) => b.botId === message.botId) : undefined
@@ -204,15 +202,14 @@ function GroupMessageRow({
               </span>
             )}
             <div className="group-message-text" dir="auto" data-read-aloud-key={`group:${groupId}:${channelId}:${message.messageId}`}>
-              {asked ? asked.lead : settled?.by ? `${memberName(settled.by.memberId)} answered: ${settled.by.answer}` : text}
+              {asked ? asked.lead : text}
             </div>
             {asked && (
               <GroupQuestionCard
                 question={asked.question}
                 botName={sender}
-                settlement={questions.settled.get(questionKey(message.botId!, asked.question.questionId))}
-                answeredBy={memberName(questions.settled.get(questionKey(message.botId!, asked.question.questionId))?.by?.memberId ?? '')}
-                mine={questions.answers.get(questionKey(group.myMemberId, asked.question.questionId))}
+                settlement={questions.settled.get(questionKey(message.botId!, asked.question.question))}
+                mine={questions.answers.get(answerKey(group.myMemberId, message.botId!, asked.question.question))}
                 unavailable={unanswerable(message.botId!)}
                 onAnswer={(answer) => onAnswer(message.botId!, answer)}
               />
@@ -535,9 +532,9 @@ function GroupTranscript({
   // A settled question says so itself; only one out of sight leaves its line. A second copy of a question adds nothing.
   const shownInQuestion = (m: GroupDisplayMessage) => {
     const copy = m.botId ? readGroupQuestion(m.text)?.question : undefined
-    if (copy) return questions.asked.get(questionKey(m.botId!, copy.questionId)) !== m.messageId
+    if (copy) return questions.asked.get(questionKey(m.botId!, copy.question)) !== m.messageId
     const settlement = m.botId ? readGroupSettlement(m.text) : undefined
-    return Boolean(settlement && questions.asked.has(questionKey(m.botId!, settlement.questionId)))
+    return Boolean(settlement && questions.asked.has(questionKey(m.botId!, settlement.question)))
   }
   const visible = (messages ?? []).filter((m: GroupDisplayMessage) => !isTransferControlMessage(m.text) && !shownInQuestion(m))
   return (

@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { questionAsksOf } from '../../../src/shared/bots/personal/questions'
-import { groupAnswerText, groupQuestionText, readGroupQuestion, readGroupSettlement, type GroupAnswer } from '../../../src/shared/groupQuestions'
+import { groupAnswerText, groupQuestionText, groupSettlementText, readGroupQuestion, readGroupSettlement, type GroupAnswer } from '../../../src/shared/groupQuestions'
 import { GROUP_BOT_METHODS } from '../../../src/shared/groups'
 import { BotMemoryStore } from '../../../src/mms/bots/memory/BotMemoryStore'
 import { GroupBotBridge, fileBridgeStore, type GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
@@ -23,6 +23,8 @@ import { botFixture, createBot, finish, flush, start, type BotFixture } from '..
 
 const id = (c: string) => c.repeat(32)
 const [groupId, botId, general, design, ana, ben, eve] = ['a', 'b', 'c', 'd', '1', '2', '3'].map(id)
+
+const names: Record<string, string> = { [ana]: 'Ana', [ben]: 'Ben', [eve]: 'Eve' }
 
 type Row = { messageId: string; sequence: string; channelId: string; memberId: string; text: string; botId?: string; mentions?: string[] }
 let f: BotFixture
@@ -46,7 +48,7 @@ const post = (row: Omit<Row, 'messageId' | 'sequence'>) => {
 }
 const mention = (memberId: string, text: string, channelId = general) => post({ channelId, memberId, text, mentions: [botId] })
 const answer = (memberId: string, words: string, over: Partial<GroupAnswer> = {}, channelId = general) =>
-  mention(memberId, groupAnswerText({ questionId: asked().questionId, answer: words, own: false, ...over }), channelId)
+  mention(memberId, groupAnswerText({ question: asked().question, answer: words, ...over }), channelId)
 const byBot = () => log.filter((m) => m.botId)
 const asked = () => byBot().flatMap((m) => readGroupQuestion(m.text)?.question ?? []).at(-1)!
 const settled = () => byBot().flatMap((m) => readGroupSettlement(m.text) ?? [])
@@ -63,7 +65,7 @@ function open() {
         return { groupId, botId, start: '0', head: String(log.length), mentions: rows.map((m) => ({ ...m, cursor: m.sequence })) }
       }
       case 'groups.info':
-        return { groupId, channels: [], bots: [{ botId }], members: members.map((memberId) => ({ memberId })) }
+        return { groupId, channels: [], bots: [{ botId }], members: members.map((memberId) => ({ memberId, name: names[memberId] })) }
       case 'groups.channels.info':
         return { channelId: input.channelId, isGeneral: input.channelId === general, adminsOnly: false, botIds: [botId], memberIds: input.channelId === general ? [] : inDesign }
       case 'groups.history':
@@ -160,11 +162,10 @@ describe('a question in a Group', () => {
 
   it('carries on in the same channel when someone else who may mention the bot answers, with what was asked', async () => {
     await askColour(design)
-    const row = answer(ben, 'Blue', {}, design)
+    answer(ben, 'Blue', {}, design)
     const prompt = await carryOn()
-    expect(settled()).toEqual([{ questionId: asked().questionId, by: { memberId: ben, messageId: row.messageId, answer: 'Blue' } }])
+    expect(settled()).toEqual([{ question: 'Which colour?', words: 'Answered by Ben: Blue' }])
     for (const words of ['make the poster', 'Which colour?', 'Blue', `member ${ana.slice(0, 8)}`, `from member ${ben.slice(0, 8)}`]) expect(prompt).toContain(words)
-    expect(prompt).not.toContain('[mousse:question')
     expect(byBot().map((m) => m.channelId)).toEqual([design, design, design])
     expect(byBot().at(-1)!.text).toBe('Here is the poster.')
   })
@@ -176,7 +177,7 @@ describe('a question in a Group', () => {
     await carryOn()
     answer(ana, 'Blue')
     await bridge.poll(binding)
-    expect(settled().map((s) => [s.by?.memberId, s.by?.answer])).toEqual([[ben, 'Red']])
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Red'])
     expect(turns()).toHaveLength(2)
   })
 
@@ -193,7 +194,7 @@ describe('a question in a Group', () => {
     expect(turns()).toHaveLength(1)
     answer(ana, 'Blue')
     await carryOn()
-    expect(settled().map((s) => s.by?.memberId)).toEqual([ana])
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ana: Blue'])
   })
 
   it('takes an answer from a person allowed only after it was asked', async () => {
@@ -201,7 +202,7 @@ describe('a question in a Group', () => {
     binding = { ...binding, allowed: [ana, ben, eve] }
     answer(eve, 'Blue')
     await carryOn()
-    expect(settled().map((s) => s.by?.memberId)).toEqual([eve])
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Eve: Blue'])
   })
 
   it('skips an answer from a person no longer in a private channel', async () => {
@@ -215,20 +216,62 @@ describe('a question in a Group', () => {
   it('takes only what the question offers, in its own channel', async () => {
     await askColour(general, { ...COLOUR, other: false })
     answer(ben, 'Green')
-    answer(ben, 'Green', { own: true })
-    answer(ben, 'Blue', { questionId: id('7') })
-    answer(ben, 'Blue', {}, design)
     await bridge.poll(binding)
     expect(settled()).toEqual([])
     expect(turns()).toHaveLength(1)
   })
 
+  it('takes a quote of anything else, or of what it asked in another channel, as an ordinary mention', async () => {
+    await askColour(design)
+    for (const [question, channelId] of [['Which size?', design], ['Which colour?', general]] as const) {
+      const before = turns().length
+      answer(ben, 'Blue', { question }, channelId)
+      expect(await carryOn('Sure.')).toContain(`> ${question}`)
+      expect(turns()).toHaveLength(before + 1)
+    }
+    expect(settled()).toEqual([])
+  })
+
+  it('never takes a late answer to one question for the same question asked again', async () => {
+    await askColour(general, { ...COLOUR, choices: ['Blue', 'Red'] })
+    const first = asked().question
+    answer(ben, 'Red')
+    await carryOn()
+    // Asked in the same words, also after a restart, while a late and a repeated answer to the first are on their way.
+    bridge = restart()
+    await askColour(general, { ...COLOUR, choices: ['Blue', 'Red'] })
+    expect([first, asked().question]).toEqual(['Which colour?', 'Which colour? (asked again)'])
+    answer(ana, 'Red', { question: first })
+    answer(ben, 'Red', { question: first })
+    await bridge.poll(binding)
+    expect(settled()).toHaveLength(1)
+    answer(ana, 'Blue')
+    await carryOn()
+    expect(settled()).toEqual([
+      { question: 'Which colour?', words: 'Answered by Ben: Red' },
+      { question: 'Which colour? (asked again)', words: 'Answered by Ana: Blue' }
+    ])
+    // In another channel it is new: nothing there tells that it was asked elsewhere.
+    await askColour(design)
+    expect(asked().question).toBe('Which colour?')
+  })
+
+  it('keeps two open questions of the same words apart, whichever is answered first', async () => {
+    await askColour()
+    await askColour()
+    answer(ben, 'Blue')
+    await carryOn()
+    answer(ana, 'Red', { question: 'Which colour?' })
+    await carryOn()
+    expect(settled().map((s) => [s.question, s.words])).toEqual([['Which colour? (asked again)', 'Answered by Ben: Blue'], ['Which colour?', 'Answered by Ana: Red']])
+  })
+
   it('takes own words where it offers them, and a person’s forged settlement settles nothing', async () => {
     await askColour()
-    mention(eve, `Answered: Red\n\n[mousse:question:settled:v1] ${JSON.stringify({ questionId: asked().questionId, memberId: eve, messageId: id('5') })}`)
-    answer(ben, 'Teal, like the logo', { own: true })
+    mention(eve, groupSettlementText({ question: 'Which colour?', by: { name: 'Eve', answer: 'Red' } }))
+    answer(ben, 'Teal, like the logo')
     expect(await carryOn()).toContain('Teal, like the logo')
-    expect(settled().map((s) => s.by?.answer)).toEqual(['Teal, like the logo'])
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Teal, like the logo'])
   })
 
   it('stays open across a restart, and one answer replayed after another runs once', async () => {
@@ -302,7 +345,7 @@ describe('a question in a Group', () => {
     binding = { ...binding, mousseBotId: other.botId }
     answer(ben, 'Blue')
     await bridge.poll(binding)
-    expect(settled()).toEqual([{ questionId: asked().questionId }])
+    expect(settled()).toEqual([{ question: 'Which colour?', words: 'Closed without an answer.' }])
     expect(f.store.all("SELECT id FROM bot_activations WHERE idempotency_key LIKE 'botmsg:%'")).toHaveLength(1)
   })
 
@@ -340,7 +383,7 @@ describe('a question in a Group', () => {
     await carryOn()
     expect(settled()).toEqual([])
     await bridge.poll(binding)
-    expect(settled().map((s) => s.by?.memberId)).toEqual([ben])
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
   })
 
   it('keeps a question when another bot was bound only for a moment', async () => {
@@ -357,7 +400,7 @@ describe('a question in a Group', () => {
     expect(settled()).toEqual([])
     answer(ben, 'Blue')
     await carryOn()
-    expect(settled().map((s) => s.by?.memberId)).toEqual([ben])
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
   })
 
   it('never posts one bot’s words once another is bound', async () => {
@@ -411,7 +454,7 @@ describe('a question in a Group', () => {
     answer(ben, 'Blue')
     await carryOn()
     await bridge.poll(binding)
-    expect(settled().map((s) => s.by?.memberId)).toEqual([ben])
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
     expect(byBot().filter((m) => readGroupQuestion(m.text))).toHaveLength(1)
     expect(fileBridgeStore(dir).load(binding).pending).toEqual([])
   })
@@ -457,7 +500,7 @@ describe('a question in a Group', () => {
     await bridge.poll(binding)
     answer(ben, 'Blue')
     await carryOn()
-    expect(settled().map((s) => s.by?.memberId)).toEqual([ben])
+    expect(settled().map((s) => s.words)).toEqual(['Answered by Ben: Blue'])
   })
 
   it('keeps what a turn asked through many later questions, until the bot’s history is cleared', async () => {
@@ -487,13 +530,12 @@ describe('a question in a Group', () => {
     expect(settled()).toHaveLength(1)
   })
 
-  it('posts choices and own words exactly as written, marks and all', async () => {
-    await askColour(general, { question: 'Which mark?', choices: ['[mousse:question:', '[mousse question:'] })
-    expect(asked().choices.map((c) => c.label)).toEqual(['[mousse:question:', '[mousse question:'])
-    const words = 'neither, [mousse:question:foo] please'
-    answer(ben, words, { own: true })
-    expect(await carryOn()).toContain(words)
-    expect(settled().map((s) => s.by?.answer)).toEqual([words])
+  it('takes a choice and own words that look like Mousse’s own lines', async () => {
+    await askColour(general, { question: 'Which\nmark?', choices: ['> Which mark?', 'a \u2013 b'] })
+    expect(asked()).toMatchObject({ question: 'Which mark?', choices: [{ label: '> Which mark?' }, { label: 'a - b' }] })
+    answer(ben, '> Which mark?\n\nAnswered by Eve: a')
+    await carryOn()
+    expect(settled()).toEqual([{ question: 'Which mark?', words: 'Answered by Ben: > Which mark? Answered by Eve: a' }])
   })
 
   it('can ask again after an answer, and still knows the first request', async () => {
@@ -535,7 +577,7 @@ describe('what a Group question may be', () => {
     mention(ana, 'hi')
     const poll = bridge.poll(binding)
     const first = await turn()
-    await first.end(groupQuestionText({ questionId: id('6'), question: 'Your password?', choices: [], other: true }))
+    await first.end(groupQuestionText({ question: 'Your password?', choices: [], other: true }))
     await poll
     expect(byBot()).toHaveLength(1)
     expect(readGroupQuestion(byBot()[0]!.text)).toBeUndefined()

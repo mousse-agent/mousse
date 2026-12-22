@@ -5,38 +5,45 @@ import {
   readGroupQuestion,
   readGroupSettlement,
   type GroupAnswer,
-  type GroupQuestion,
-  type GroupSettlement
+  type GroupQuestion
 } from '../../../shared/groupQuestions'
 import type { GroupPage } from '../../../shared/groups'
 import { BotQuestionReplies } from '../bots/BotQuestionReplies'
 
 type Message = GroupPage['messages'][number]
-/** What the channel says of its bots' questions. Only the bot that asked settles its question. */
+/** What the channel says of its bots' questions, each named by its words. Only the bot that asked settles its question. */
 export type GroupQuestions = {
-  /** The message that asks each question: the first, should the bot's computer have had to send it again. */
+  /** The message that asks each question: the first, should there be a second copy. */
   asked: ReadonlyMap<string, string>
-  settled: ReadonlyMap<string, GroupSettlement>
-  /** The message of each person's last answer to a question, by member and question. */
+  /** What the bot says became of each: whose answer counted, or that none did. */
+  settled: ReadonlyMap<string, string>
+  /** The message of each person's last answer to a question, by member, bot and question. */
   answers: ReadonlyMap<string, string>
 }
-export const questionKey = (botId: string, questionId: string) => `${botId}:${questionId}`
+export const questionKey = (botId: string, question: string) => `${botId}:${question}`
+export const answerKey = (memberId: string, botId: string, question: string) => `${memberId}:${questionKey(botId, question)}`
 
 export function groupQuestionsOf(messages: readonly Message[]): GroupQuestions {
   const asked = new Map<string, string>()
-  const settled = new Map<string, GroupSettlement>()
+  const settled = new Map<string, string>()
   const answers = new Map<string, string>()
-  for (const { botId, memberId, messageId, text } of messages) {
+  /** The bots that asked a question in these words. */
+  const askers = new Map<string, string[]>()
+  for (const { botId, memberId, messageId, text, mentions } of messages) {
     if (botId) {
-      const question = readGroupQuestion(text)?.question
-      const asks = question && questionKey(botId, question.questionId)
-      if (asks && !asked.has(asks)) asked.set(asks, messageId)
+      const question = readGroupQuestion(text)?.question.question
+      const asks = question && questionKey(botId, question)
+      if (asks && !asked.has(asks)) {
+        asked.set(asks, messageId)
+        askers.set(question, [...(askers.get(question) ?? []), botId])
+      }
       const settlement = readGroupSettlement(text)
-      const key = settlement && questionKey(botId, settlement.questionId)
-      if (key && !settled.has(key)) settled.set(key, settlement)
+      const key = settlement && questionKey(botId, settlement.question)
+      if (key && !settled.has(key)) settled.set(key, settlement.words)
     } else {
       const answer = readGroupAnswer(text)
-      if (answer) answers.set(questionKey(memberId, answer.questionId), messageId)
+      for (const bot of (answer && askers.get(answer.question)) ?? [])
+        if (!mentions || mentions.includes(bot)) answers.set(answerKey(memberId, bot, answer!.question), messageId)
     }
   }
   return { asked, settled, answers }
@@ -49,12 +56,11 @@ const CONFIRM_MS = 20_000
  * A bot's question in a Group channel, in the bot's own message: the answers a bot chat offers, for everyone there.
  * The computer the bot runs on decides whose answer counts; until its word is in the channel nothing here says so.
  */
-export function GroupQuestionCard({ question, botName, settlement, answeredBy, mine, unavailable, onAnswer }: {
+export function GroupQuestionCard({ question, botName, settlement, mine, unavailable, onAnswer }: {
   question: GroupQuestion
   botName: string
-  settlement?: GroupSettlement
-  /** The name of the person whose answer counted. */
-  answeredBy?: string
+  /** The bot's word on whose answer counted, or that none did. */
+  settlement?: string
   /** The message of this person's last answer, once it is in the channel. */
   mine?: string
   /** Why this person can't answer here. */
@@ -90,11 +96,11 @@ export function GroupQuestionCard({ question, botName, settlement, answeredBy, m
     field.current?.form?.scrollIntoView?.({ block: 'nearest' })
   }, [own !== undefined])
 
-  const answer = async (words: string, inOwnWords: boolean) => {
+  const answer = async (words: string) => {
     if (sending) return false
     setSending(true)
     setFailed(false)
-    const messageId = await onAnswer({ questionId: question.questionId, answer: words, own: inOwnWords }).catch(() => undefined)
+    const messageId = await onAnswer({ question: question.question, answer: words }).catch(() => undefined)
     setSending(false)
     if (messageId) {
       setSent(messageId)
@@ -103,9 +109,7 @@ export function GroupQuestionCard({ question, botName, settlement, answeredBy, m
     return messageId !== undefined
   }
   const status = settlement
-    ? settlement.by
-      ? `${answeredBy ?? 'Former member'} answered: ${settlement.by.answer}`
-      : 'Closed without an answer'
+    ? settlement
     : unavailable !== undefined
       ? unavailable
       : waiting
@@ -122,8 +126,8 @@ export function GroupQuestionCard({ question, botName, settlement, answeredBy, m
       {open && unavailable === undefined && !waiting && (
         <BotQuestionReplies
           key={unconfirmed ?? ''}
-          question={{ questionId: question.questionId, status: 'open', choices: question.choices, other: question.other }}
-          onAnswer={(choice) => answer(choice, false)}
+          question={{ questionId: question.question, status: 'open', choices: question.choices, other: question.other }}
+          onAnswer={(choice) => answer(choice)}
           onOther={() => setOwn((was) => (was === undefined ? '' : undefined))}
         />
       )}
@@ -132,7 +136,7 @@ export function GroupQuestionCard({ question, botName, settlement, answeredBy, m
           className="group-question-own"
           onSubmit={(event) => {
             event.preventDefault()
-            if (own.trim()) void answer(own.trim(), true)
+            if (own.trim()) void answer(own.trim())
           }}
         >
           <textarea
