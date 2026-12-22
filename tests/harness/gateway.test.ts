@@ -317,6 +317,25 @@ describe('harness gateway: instances', () => {
     await vi.waitFor(() => expect(existsSync(stateDir)).toBe(false))
   })
 
+  it('ends a picture being made on an entry that is turned off, for a turn on any other, as one that may have been made', async () => {
+    let sent!: () => void
+    const asked = new Promise<void>((resolve) => { sent = resolve })
+    const codex = adapterDriver(fake('codex'), {
+      runtime: {
+        imageModels: () => [{ id: 'gpt-image-2', label: 'GPT Image 2', price: { input: 0, output: 0 } }],
+        generateImage: (_spec, signal) => new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
+          sent()
+        })
+      }
+    })
+    const harness = testHarness({ drivers: [adapterDriver(pi()), codex], instances: instances(), profileHome: home() })
+    const picture = harness.generateImage({ instanceId: 'codex', model: 'gpt-image-2', prompt: 'A fox' }).catch((error: unknown) => error)
+    await asked
+    await harness.instances.setEnabled('codex', false)
+    expect(await picture).toMatchObject({ kind: 'no_answer' })
+  })
+
   it('keeps unknown stored records and fields untouched', async () => {
     let stored: unknown = { future: { driver: 'acp', enabled: true, config: { x: 1 } }, claude: { driver: 'claude', enabled: true, extra: 'kept' } }
     const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })

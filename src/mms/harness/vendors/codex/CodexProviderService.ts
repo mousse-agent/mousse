@@ -2730,6 +2730,7 @@ export class CodexProviderService {
     // A key replaced since the last check gets its own, so the models listed are this key's.
     await abortable(this.routeAccount(this.agreedRoute()!, signal), signal)
     const table = this.routeTableNow()
+    if (this.keyCheck?.subject !== routeSubject(table)) throw new ImageRequestError('unsupported', 'The API key changed while its models were read.')
     this.assertImageModel(model)
     return { token: table.key, baseUrl: table.baseUrl }
   }
@@ -3414,8 +3415,9 @@ export class CodexProviderService {
     this.clearLoaded()
     this.orphans.clear()
     this.forgetCommands()
-    // The next process must prove its own sign-in before it gets a turn.
-    this.probeResult = undefined
+    // The next process must prove its own sign-in before it gets a turn. One closed because it takes a single use (an
+    // opaque auth store) leaves its check, as `probe` does, so the entry stays listed between uses.
+    if (!app.terminal?.coldOnly || app.recycleRequired) this.probeResult = undefined
     for (const [threadId, run] of [...this.turns]) {
       this.turns.delete(threadId)
       run.fail(reason)

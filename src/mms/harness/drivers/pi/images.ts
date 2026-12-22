@@ -50,7 +50,9 @@ export async function runPiImage(models: PiImageModels, providerId: string, spec
     throw harnessAppError({ code: 'model_unavailable', message: `${spec.model} is not an image model of this provider.` })
   const signIn = await models.getAuth(model)
   if (!signIn) throw harnessAppError({ code: 'signed_out', message: 'This provider is not signed in.' })
-  const said = (text: string) => withoutKey(text, signIn.auth.apiKey)
+  // The key the request really carries: pi-ai reads the sign-in again as it sends, and it may have changed since.
+  let key = signIn.auth.apiKey
+  const said = (text: string) => withoutKey(text, key)
   // Reported before the answer's body is read; stays undefined when none came.
   let status: number | undefined
   const result: AssistantImages = await models.generateImages(model, { input: [{ type: 'text', text: spec.prompt }] }, {
@@ -58,6 +60,11 @@ export async function runPiImage(models: PiImageModels, providerId: string, spec
     maxRetries: 0,
     timeoutMs: PI_IMAGE_TIMEOUT_MS,
     onResponse: (response) => { status = response.status },
+    // A redirect would send the request a second time.
+    fetch: (url, init) => {
+      key = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i, '') ?? key
+      return fetch(url, { ...init, redirect: 'error' })
+    },
     ...(spec.shape ? { aspectRatio: ASPECT[spec.shape] } : {})
   })
   if (result.stopReason !== 'stop') {

@@ -16,7 +16,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotImageMaker, NO_IMAGE_ACCOUNT_TEXT } from '../../src/mms/bots/images/BotImageMaker'
 import { botFilesFolder } from '../../src/mms/bots/grants/compile'
 import { ImageRequestError, type GeneratedImage, type ImageFailureKind, type ImageModelFacts, type ImageRequestSpec } from '../../src/mms/harness/driver'
@@ -302,16 +302,26 @@ describe('the image call on Pi', () => {
   })
 
   it("reads a failure from the answer's status, and keeps the key out of what the provider said", async () => {
-    const asked = (answer: { status?: number; result: Record<string, unknown> }) => runPiImage({
+    const asked = (answer: { status?: number; sends?: string; result: Record<string, unknown> }) => runPiImage({
       getModelOfType: (_type: string, _provider: string, id: string) => model(id),
       getAuth: async () => ({ auth: { apiKey: 'k3y' } }),
-      generateImages: async (_model: unknown, _context: unknown, options: { onResponse?: (response: { status: number }) => void }) => {
+      generateImages: async (_model: unknown, _context: unknown, options: { fetch?: typeof fetch; onResponse?: (response: { status: number }) => void }) => {
+        if (answer.sends) await options.fetch!('https://x/images', { method: 'POST', headers: { authorization: `Bearer ${answer.sends}` } })
         if (answer.status) options.onResponse?.({ status: answer.status })
         return answer.result
       }
     } as unknown as PiImageModels, 'openrouter', { model: 'google/gemini-nano-banana-3', prompt: 'A fox' }, new AbortController().signal)
     await expect(asked({ status: 500, result: { stopReason: 'error', output: [], errorMessage: '402 quota of k3y' } })).rejects.toMatchObject({ kind: 'failed', detail: '402 quota of [redacted]' })
     await expect(asked({ result: { stopReason: 'error', output: [], errorMessage: 'fetch failed: connect ECONNREFUSED 1.2.3.4:443' } })).rejects.toMatchObject({ kind: 'unreachable' })
+    // The key replaced since: the one its request carried is what is kept out. And a redirect, a second request, isn't followed.
+    const fetched = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 401 }))
+    try {
+      const answer = asked({ status: 401, sends: 'n3w', result: { stopReason: 'error', output: [], errorMessage: 'bad key n3w' } })
+      await expect(answer).rejects.toMatchObject({ kind: 'signed_out', detail: 'bad key [redacted]' })
+      expect(fetched).toHaveBeenCalledExactlyOnceWith('https://x/images', expect.objectContaining({ redirect: 'error' }))
+    } finally {
+      fetched.mockRestore()
+    }
     expect(await asked({ status: 200, result: { stopReason: 'stop', output: [{ type: 'text', text: 'Made with k3y' }, { type: 'image', mimeType: 'image/png', data: PNG }] } })).toMatchObject({ text: 'Made with [redacted]' })
   })
 })
