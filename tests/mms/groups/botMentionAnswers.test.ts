@@ -142,4 +142,35 @@ describe('a Group mention', () => {
     await bridge.poll(binding)
     expect(posted.map((p) => p.text)).toEqual(['Back.'])
   })
+
+  it('holds the web and nothing of the owner: no files, commands, apps, threads, jobs, secrets or asks', async () => {
+    feed.push(mentionOf(1))
+    const poll = bridge.poll(binding)
+    const turn = await groupTurn()
+    expect([...turn.prepared.policy.tools!.allow].sort()).toEqual(['web_fetch', 'web_search'])
+    await finish(f, turn.payload, 'completed', { text: 'Done.' })
+    await poll
+    // The same bot's own chat keeps what its owner gave it.
+    await f.bots.service.chatSend({ botId: binding.mousseBotId, text: 'Hi', clientRequestId: 'own' })
+    const own = f.store.laneActivations(binding.mousseBotId, 'chat', ['running']).find((a) => a.idempotencyKey === 'chat:own')!
+    expect((await start(f, own.id)).prepared.policy.tools!.allow).toContain('permission_ask')
+  })
+
+  it('takes in no other message while it runs, and joins no other turn', async () => {
+    const send = (messageId: string, node: string, text: string) =>
+      f.bots.receiveBotMessage({ botId: binding.mousseBotId, from: { node, botId: owner, name: 'x', chain: 0 }, message: text, messageId, device: { limit: 'ask' }, origin: 'webhook' })
+    const runningNow = () => f.store.laneActivations(binding.mousseBotId, 'chat', ['running'])[0]!
+    await send('m1', `group-${groupId}`, 'in general')
+    await flush()
+    const group = await start(f, runningNow().id)
+    await send('m2', 'node-1', 'another bot')
+    await send('m3', `group-${groupId}`, 'in design')
+    expect(group.prepared.steer?.peek()).toBeUndefined()
+    await finish(f, group.payload, 'completed', { text: 'For general.' })
+    await flush(20)
+    const other = await start(f, runningNow().id)
+    expect(other.prepared.prompt).toContain('another bot')
+    expect(other.prepared.prompt).not.toContain('in design')
+    expect(other.prepared.steer?.peek()).toBeUndefined()
+  })
 })
