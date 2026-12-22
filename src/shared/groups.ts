@@ -599,7 +599,6 @@ export type HostedGroupCalls = {
   'groups.hosted.status': [{ operationId: string }, CreationResult]
   'groups.hosted.cancel': [{ operationId: string }, CancelCreation]
   'groups.hosted.sync': [Record<string, never>, HostedSyncResult]
-  'groups.hosted.clear': [Record<string, never>, { cleared: number }]
 }
 export type HostedGroupMethod = keyof HostedGroupCalls
 export const HOSTED_GROUP_METHODS = [
@@ -608,6 +607,5 @@ export const HOSTED_GROUP_METHODS = [
   'groups.hosted.create',
   'groups.hosted.status',
   'groups.hosted.cancel',
-  'groups.hosted.sync',
-  'groups.hosted.clear'
+  'groups.hosted.sync'
 ] as const satisfies readonly HostedGroupMethod[]
