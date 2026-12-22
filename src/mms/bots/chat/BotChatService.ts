@@ -18,6 +18,7 @@ import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTI
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
 import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
+import { cardWebPictures } from '../../../shared/bots/personal/cardHtml'
 import { BOT_THREADS_PERMISSION, botExtensionIdValid, botGrantTool, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
 
 /** Most extensions New bot connects at once. */
@@ -409,17 +410,17 @@ export class BotChatService {
 
   /**
    * The summary with which devices reach the bot, for the menu's Make private (this computer alone, or other devices
-   * too), the key its face picture was drawn from, so the app draws it again only when that changes
+   * too: a list, or every device), the key its face picture was drawn from, so the app draws it again only when that changes
    * (`bots.facePicture.save`), and its open browser tab (`browser`).
    */
   private withReach(summary: BotSummary): BotSummary {
     const access = this.options.deviceAccess?.get(summary.id).access
-    const alone = access && (access.mode === 'this_computer' || (access.mode === 'chosen' && access.nodes.length === 0))
+    const reach = access?.mode === 'chosen' && access.nodes.length === 0 ? 'this_computer' : access?.mode
     const key = this.engine.facePictureKey(summary.id)
     const browser = this.engine.browserTabSummary(summary.id)
     return {
       ...summary,
-      ...(access ? { reach: alone ? 'this_computer' as const : 'chosen' as const } : {}),
+      ...(reach ? { reach } : {}),
       facePicture: key ? { key } : {},
       ...(browser ? { browser } : {})
     }
@@ -1738,7 +1739,7 @@ export class BotChatService {
 
   /**
    * `bots.chat.webPicture`: a piece of a picture from the web that a message of the bot shows (`![…](https://…)`, a
-   * gallery card, or an applet), fetched and kept by this computer's service, for this computer's window and the owner's
+   * card, or an applet), fetched and kept by this computer's service, for this computer's window and the owner's
    * other devices alike. Only an address the named message of this bot shows as a picture is ever fetched: in the words
    * of one of its own replies or reports, or in a card or an applet it made, never the owner's words, nor another bot's
    * message posted here (its text comes from that bot's computer). A window or
@@ -1782,11 +1783,11 @@ export class BotChatService {
     return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64'), ...(info ? { info } : {}) }
   }
 
-  /** The web address `src` names when a gallery card or an applet on `row` shows it as a picture; null otherwise. */
+  /** The web address `src` names when a card or an applet on `row` shows it as a picture; null otherwise. */
   private madeWebImage(row: BotMessageRow, src: string): string | null {
     const address = webImageAddress(src)
     if (!address) return null
-    if (row.cards?.some((card) => card.type === 'gallery' && card.files.some((file) => webImageAddress(file.path) === address))) return address
+    if (row.cards?.some((card) => (card.type === 'gallery' ? card.files.some((file) => webImageAddress(file.path) === address) : card.type === 'html' && cardWebPictures(card.html).includes(address)))) return address
     const shows = (row.attachments ?? []).some(({ applet }) => {
       if (!applet?.threadId) return false
       try {
@@ -1956,7 +1957,7 @@ export class BotChatService {
       const pick = slots[row]
       return pick && !isPinned(pick) ? [[row, pick.model]] : []
     })) as Partial<Record<BotModelSlotKey, string>>
-    const { last: _last, reachOnCreate: _reach, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
+    const { last: _last, reachOnCreate: _reach, lastEveryDevice: _every, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
     const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)), images: this.options.images.usage(botId) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
@@ -1978,6 +1979,7 @@ export class BotChatService {
     }
     const remembered = this.engine.lastPicks()
     const last = remembered ? shownRows(remembered) : undefined
+    const lastMade = this.engine.lastMade()
     const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
     // New bot's Devices step: the owner's other devices (phones too), offered only where the choice can be saved.
     const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
@@ -2002,6 +2004,7 @@ export class BotChatService {
       ...imageChoices,
       ...(last ? { last: { talk: offeredNow(last.talk), work: offeredNow(last.work) } } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
+      ...(lastMade && this.options.deviceAccess?.get(lastMade).access.mode === 'every_device' ? { lastEveryDevice: true as const } : {}),
       sandboxOnCreate: true,
       ...(devices.length ? { devices } : {}),
       computer: 'this_computer',
@@ -2027,7 +2030,7 @@ export class BotChatService {
         if (!other.online) return { id: other.node, name: other.name, offline: true, unavailable: `${other.name} is offline.` }
         if (purpose === 'new') return { id: other.node, name: other.name, unavailable: 'A bot runs on the computer that holds it.' }
         if (other.fullBotAccess) return { id: other.node, name: other.name }
-        return { id: other.node, name: other.name, unavailable: `Needs Full bot access on ${other.name}.` }
+        return { id: other.node, name: other.name, unavailable: `Needs Full control on ${other.name}.` }
       })
     ]
   }

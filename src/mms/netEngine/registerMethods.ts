@@ -1,18 +1,20 @@
+import { isRunning } from '../../shared/bridge/workRunning'
 import { AppError } from '../../shared/errors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import { isId, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
 import type { AccessPresetFields } from '../../shared/net/accessPresets'
-import { isAgentReach, isBotLevel } from '../../shared/net/local'
+import { isAgentReach } from '../../shared/net/local'
 import { isPermissionMode } from '../../shared/permissionMode'
 import {
+  DEVICE_WAYS,
   DIRECT_ADDRESS_MAX,
-  GRANT_WAYS,
-  isGrantWay,
+  isDeviceWay,
   isNetEngineWay,
   NET_ENGINE_LOCAL_METHODS,
   NET_ENGINE_WAYS,
   type NetEngineLocalMethod
 } from '../../shared/netEngine/local'
+import type { DeviceRemoval } from '../bridge/routed/deviceRuns'
 import { DomainRpcError, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { NetEngineService } from './NetEngineService'
 import { isPlusPictureId } from './plus'
@@ -23,20 +25,19 @@ import { KEYS } from '../../shared/bridge/refDeclarations'
 const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.invite.cancel': ['invitation'],
   'netEngine.approve': ['request'],
-  'netEngine.phoneBots.set': ['node'],
   'netEngine.join': ['ticket'],
   'netEngine.join.code': ['invitation', 'code'],
   'netEngine.plus.code': ['code'],
   'netEngine.plus.setPicture': ['id'],
   'netEngine.retry': ['node'],
   'netEngine.route.choose': ['node', 'key'],
-  'netEngine.grant.setWays': ['node'],
   'netEngine.remove': ['node'],
   'netEngine.address.add': ['node', 'address'],
   'netEngine.removeEverywhere.plan': ['node'],
-  'netEngine.removeEverywhere': ['node'],
   'netEngine.removeEverywhere.answer': ['identity', 'host'],
   'netEngine.route.remove': ['node', 'destination'],
+  'netEngine.way.set': ['node'],
+  'netEngine.ended.dismiss': ['node'],
   'netEngine.address.use': ['node'],
   'netEngine.join.preview': ['ticket'],
   'netEngine.join.check': ['ticket'],
@@ -84,10 +85,9 @@ const hexList = (value: unknown): value is string[] =>
 function accessFields(value: unknown): value is AccessPresetFields {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const fields = value as Record<string, unknown>
-  const keys: Array<keyof AccessPresetFields> = ['work', 'terminal', 'editor', 'maxPermissionMode', 'agentReach', 'bots']
+  const keys: Array<keyof AccessPresetFields> = ['work', 'terminal', 'editor', 'maxPermissionMode', 'agentReach']
   return (
     Object.keys(fields).every((key) => (keys as string[]).includes(key)) &&
-    isBotLevel(fields.bots) &&
     typeof fields.work === 'boolean' &&
     typeof fields.terminal === 'boolean' &&
     typeof fields.editor === 'boolean' &&
@@ -119,13 +119,15 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     if (typeof fields[field] !== 'string' || !fields[field])
       throw new DomainRpcError('bad_request', `${method} needs ${field}`)
   if (
-    (method === 'netEngine.approve' || method === 'netEngine.removeEverywhere.answer' || method === 'netEngine.phoneBots.set') &&
+    (method === 'netEngine.approve' || method === 'netEngine.removeEverywhere.answer') &&
     typeof fields.yes !== 'boolean'
   )
     throw new DomainRpcError('bad_request', `${method} needs yes`)
   if (method === 'netEngine.removeEverywhere.answer' && !Number.isSafeInteger(fields.grant))
     throw new DomainRpcError('bad_request', `${method} needs grant`)
-  if (method === 'netEngine.removeEverywhere') {
+  if (method === 'netEngine.remove' && fields.running !== undefined && !isRunning(fields.running))
+    throw new DomainRpcError('bad_request', `${method} takes running as ask, or the answer to it`)
+  if (method === 'netEngine.remove' && fields.hosts !== undefined) {
     const hosts = fields.hosts
     const ok =
       Array.isArray(hosts) &&
@@ -137,7 +139,7 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
           typeof (h as Record<string, unknown>).host === 'string' &&
           Number.isSafeInteger((h as Record<string, unknown>).grant)
       )
-    if (!ok) throw new DomainRpcError('bad_request', `${method} needs hosts [{host, grant}]`)
+    if (!ok) throw new DomainRpcError('bad_request', `${method} takes hosts [{host, grant}]`)
   }
   if (method === 'netEngine.enable' && fields.leaveBridge !== undefined && typeof fields.leaveBridge !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} takes leaveBridge as true or false`)
@@ -161,17 +163,15 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     (String(fields.address).length > DIRECT_ADDRESS_MAX || String(fields.code).length > 64)
   )
     throw new DomainRpcError('bad_request', `${method}: address or code too long`)
-  // Every invitation names the one way its device may use to reach this computer.
+  // Every invitation names the one way its device comes in by to pair.
   if (method === 'netEngine.invite' && !isNetEngineWay(fields.way))
     throw new DomainRpcError('bad_request', `${method} needs way, one of ${NET_ENGINE_WAYS.join(', ')}`)
-  if (
-    method === 'netEngine.grant.setWays' &&
-    (!Array.isArray(fields.ways) ||
-      !fields.ways.length ||
-      !fields.ways.every(isGrantWay) ||
-      new Set(fields.ways).size !== fields.ways.length)
-  )
-    throw new DomainRpcError('bad_request', `${method} needs ways, one or more of ${GRANT_WAYS.join(', ')}, each once`)
+  if (method === 'netEngine.way.set' && !isDeviceWay(fields.way))
+    throw new DomainRpcError('bad_request', `${method} needs way, one of ${DEVICE_WAYS.join(', ')}`)
+  if (method === 'netEngine.way.set' && typeof fields.on !== 'boolean')
+    throw new DomainRpcError('bad_request', `${method} needs on`)
+  if (method === 'netEngine.way.set' && fields.force !== undefined && typeof fields.force !== 'boolean')
+    throw new DomainRpcError('bad_request', `${method} takes force as true or false`)
   if (method === 'netEngine.invite' && fields.access !== undefined && (fields.kind !== 'link' || !accessFields(fields.access)))
     throw new DomainRpcError('bad_request', `${method} takes access, as a preset's fields, with kind "link"`)
   if (method === 'netEngine.approve' && fields.access !== undefined && !accessFields(fields.access))
@@ -248,7 +248,9 @@ function sshProfileChoice(
  */
 export function registerNetEngineMethods(
   registry: DomainHandlerRegistry,
-  forProfile: (id: string) => NetEngineService | Promise<NetEngineService>
+  forProfile: (id: string) => NetEngineService | Promise<NetEngineService>,
+  /** Carries out a removal the way the person answered about the threads the device runs here (`removeDevice`). */
+  removal: (id: string, removal: DeviceRemoval) => Promise<void> = (_id, { remove }) => remove(() => undefined).then(() => undefined)
 ): void {
   for (const method of NET_ENGINE_LOCAL_METHODS)
     registry.register({
@@ -294,9 +296,6 @@ export function registerNetEngineMethods(
               await engine.tellName()
               await engine.pairing().approve(p.request, p.yes, p.access)
               return engine.status()
-            case 'netEngine.phoneBots.set':
-              engine.setPhoneBots(p.node, p.yes)
-              return engine.status()
             case 'netEngine.join': {
               const row = await engine.join(
                 p.ticket,
@@ -336,19 +335,36 @@ export function registerNetEngineMethods(
             case 'netEngine.route.choose':
               await engine.chooseRoute(p.node, p.key)
               return engine.status()
-            case 'netEngine.grant.setWays':
-              await engine.setGrantWays(p.node, p.ways)
+            case 'netEngine.way.set':
+              await engine.setWay(p.node, p.way, p.on, p.force === true)
+              return engine.status()
+            case 'netEngine.ended.dismiss':
+              engine.dismissEnded(p.node)
               return engine.status()
             case 'netEngine.retry':
               await engine.retry(p.node)
               return engine.status()
             case 'netEngine.remove':
-              if (p.direction === 'in' || p.direction === 'out')
-                await engine.pairing().removeDirection(p.node, p.direction)
-              else await engine.pairing().remove(p.node)
+              // This computer uses it no more: what the device runs here is not touched.
+              if (p.direction === 'out') await engine.pairing().removeDirection(p.node, 'out')
+              else
+                await removal(binding!.profileId, {
+                  node: p.node,
+                  running: p.running,
+                  remove: async (ask) => {
+                    // "Also from": taken off the owner's other computers first, while its id is still known here.
+                    if (p.hosts) {
+                      const { identity, name } = engine.device(p.node)
+                      await engine.plus.removeEverywhere(identity, name, p.hosts)
+                    }
+                    if (p.direction === 'in') await engine.pairing().removeDirection(p.node, 'in', ask)
+                    else await engine.removeDevice(p.node, ask)
+                  }
+                })
               return engine.status()
             case 'netEngine.address.add':
-              await engine.addAddress(p.node, p.address)
+              if (p.replaces !== undefined && typeof p.replaces !== 'string') throw new NetError('bad_request', 'replaces must be an address.')
+              await engine.addAddress(p.node, p.address, p.replaces)
               return engine.status()
             case 'netEngine.plus.signIn':
               return await engine.plus.signIn()
@@ -372,11 +388,6 @@ export function registerNetEngineMethods(
             case 'netEngine.removeEverywhere.plan': {
               const { identity } = engine.device(p.node)
               return { hosts: await engine.plus.plan(identity) }
-            }
-            case 'netEngine.removeEverywhere': {
-              const { identity, name } = engine.device(p.node)
-              await engine.plus.removeEverywhere(identity, name, p.hosts)
-              return engine.status()
             }
             case 'netEngine.removeEverywhere.answer':
               await engine.plus.answer(p.identity, p.host, p.grant, p.yes)
@@ -406,7 +417,7 @@ export function registerNetEngineMethods(
               await engine.removeHostTunnel(p.route)
               return engine.status()
             case 'netEngine.routes.test':
-              return engine.testRoute(p.route)
+              return await engine.testRoute(p.route)
             case 'netEngine.cloudflare.connect':
               engine.cloudflare.start()
               return engine.status()
@@ -416,15 +427,16 @@ export function registerNetEngineMethods(
             case 'netEngine.cloudflare.forget':
               await engine.cloudflare.forget()
               return engine.status()
+            // Awaited here, as every other call: a failure is worded for the person below.
             case 'netEngine.ssh.resolve':
-              return engine.sshAdd().resolve(p.target)
+              return await engine.sshAdd().resolve(p.target)
             case 'netEngine.ssh.probe':
-              return engine.sshAdd().probe(p.routeId, text(p.host))
+              return await engine.sshAdd().probe(p.routeId, text(p.host))
             case 'netEngine.ssh.trust':
               await engine.sshAdd().trust(p.routeId, p.sha256, text(p.host))
               return {}
             case 'netEngine.ssh.profiles':
-              return engine.sshAdd().profiles(p.routeId, text(p.host), text(p.user))
+              return await engine.sshAdd().profiles(p.routeId, text(p.host), text(p.user))
             case 'netEngine.ssh.connect': {
               const row = await engine.sshConnect({
                 routeId: p.routeId,

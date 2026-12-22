@@ -25,8 +25,8 @@ async function profile(settings: Record<string, unknown> = {}) {
   const { db, policy } = net.runtime()
   const restricted = newId('node')
   const granted = newId('node')
-  policy.set(restricted, { bots: 'off', editor: false, work: false })
-  policy.set(granted, { bots: 'full', editor: true, work: true })
+  policy.set(restricted, { maxPermissionMode: 'ask', editor: false, work: false })
+  policy.set(granted, { maxPermissionMode: 'full', editor: true, work: true })
   if (Object.keys(settings).length) {
     const row = db.database.prepare('SELECT value FROM net_service_config').get()!
     const config = { ...JSON.parse(String(row.value)), ...settings }
@@ -76,8 +76,8 @@ it.each([
 
   expect(net.status().enabled).toBe(true)
   expect(net.status().error).toBeUndefined()
-  expect(net.runtime().policy.get(restricted)).toMatchObject({ bots: 'off', editor: false, work: false })
-  expect(net.runtime().policy.get(granted)).toMatchObject({ bots: 'full', editor: true, work: true })
+  expect(net.runtime().policy.get(restricted)).toMatchObject({ maxPermissionMode: 'ask', editor: false, work: false })
+  expect(net.runtime().policy.get(granted)).toMatchObject({ maxPermissionMode: 'full', editor: true, work: true })
   const saved = JSON.parse(String(persisted(path).settings?.value)) as Record<string, unknown>
   expect(saved).not.toHaveProperty('features')
   expect(saved).not.toHaveProperty('preparedForJoin')
@@ -89,8 +89,8 @@ it('restarts with the saved limits of each device', async () => {
   await net.start()
 
   expect(net.status().enabled).toBe(true)
-  expect(net.runtime().policy.get(restricted)).toMatchObject({ bots: 'off', editor: false, work: false })
-  expect(net.runtime().policy.get(granted)).toMatchObject({ bots: 'full', editor: true, work: true })
+  expect(net.runtime().policy.get(restricted)).toMatchObject({ maxPermissionMode: 'ask', editor: false, work: false })
+  expect(net.runtime().policy.get(granted)).toMatchObject({ maxPermissionMode: 'full', editor: true, work: true })
 })
 
 it('refuses an older device policy layout before either network runtime opens', async () => {

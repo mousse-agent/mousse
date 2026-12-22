@@ -122,7 +122,6 @@ describe('phase1b.editor-app', () => {
       source: 'engine' as const,
       node: four.onOwner,
       user: owner.mms.net.runtime().identity.self()!.user,
-      role: 'owner' as const,
       grant: row.grant,
       endpoint: row.endpoint
     }

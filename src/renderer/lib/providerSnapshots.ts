@@ -2,7 +2,6 @@ import { useCallback, useEffect } from 'react'
 import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot, type ProviderSnapshotsEvent, type StatusDescription } from '../../shared/harness/status'
 import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
-import type { PermissionLimits } from '../../shared/permissionMode'
 import { legacyProviderForInstance, listingKey, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import { useAppStore } from '../stores/appStore'
@@ -667,16 +666,18 @@ export function useRunningOperation(instanceId: string, node?: string): Provider
 // ---------------------------------------------------------------------------------------------
 // Model pickers
 
+/** What an entry says the agent can do: all of it from a snapshot, only its permission modes from a listing (`LlmProviderOption.caps`). */
+type PickerCaps = NonNullable<LlmProviderOption['caps']> & Partial<HarnessCaps>
+
 /** A catalog entry with what the instance's snapshot reports, when there is one. */
-export type ProviderWithStatus = LlmProviderOption & { caps?: HarnessCaps; permissionLimits?: PermissionLimits; status?: StatusDescription }
+export type ProviderWithStatus = LlmProviderOption & { caps?: PickerCaps; status?: StatusDescription }
 
 /** A picker entry: one provider instance and its visible models, with what the daemon reports. */
 export interface PickerProvider extends LlmProviderOption {
   instanceId: string
   /** The `llmProvider` name a selection on this instance stores. */
   llmProvider: string
-  caps?: HarnessCaps
-  permissionLimits?: PermissionLimits
+  caps?: PickerCaps
   status?: StatusDescription
 }
 

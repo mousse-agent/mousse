@@ -72,7 +72,7 @@ const missing = (): never => {
  */
 export function stagedFileLost(where: {
   bots?: readonly string[]
-  canReach(botId: string, node: string): boolean
+  lost(botId: string, node: string): boolean
   blocked(node: string): boolean
   present?: readonly string[]
 }): (botId: string, node: string) => boolean {
@@ -80,7 +80,7 @@ export function stagedFileLost(where: {
     (where.bots !== undefined && !where.bots.includes(botId)) ||
     where.blocked(node) ||
     (where.present !== undefined && !where.present.includes(node)) ||
-    !where.canReach(botId, node)
+    where.lost(botId, node)
 }
 
 /**

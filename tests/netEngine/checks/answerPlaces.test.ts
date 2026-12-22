@@ -35,16 +35,20 @@ describe('an answer to a question over a connection whose places are full', () =
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 
-  /** Holds every place of the caller's connection to the owner that is not kept for answers, with ordinary streams. */
+  /**
+   * Holds every place that is not kept for answers, with ordinary streams. Two computers that just paired both dial, so
+   * more than one connection can be up, and calls use any one of them: each is filled.
+   */
   function holdOrdinaryPlaces(): EngineStream[] {
     const connections = (caller.engine as unknown as { connections: Map<number, EngineConnection> }).connections
-    const connection = [...connections.values()].find((candidate) => candidate.peer === ownerOnCaller && candidate.isOpen())
-    expect(connection).toBeDefined()
+    const open = [...connections.values()].filter((candidate) => candidate.peer === ownerOnCaller && candidate.isOpen())
+    expect(open).not.toEqual([])
     const held: EngineStream[] = []
     // As many as ordinary calls may take; those already open (the thread's subscription, the lists) count too, so a
     // few of these wait for a place, as a burst of reads after a wake does.
     const { appStreamsPerConnection: cap, appUserActionReserve: answers } = engineLimits()
-    for (let i = 0; i < cap - answers; i += 1) held.push(connection!.open('mousse.rpc', 'routed.projects.list'))
+    for (const connection of open)
+      for (let i = 0; i < cap - answers; i += 1) held.push(connection.open('mousse.rpc', 'routed.projects.list'))
     return held
   }
 
