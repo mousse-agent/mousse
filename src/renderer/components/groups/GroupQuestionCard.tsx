@@ -11,46 +11,44 @@ import type { GroupPage } from '../../../shared/groups'
 import { BotQuestionReplies } from '../bots/BotQuestionReplies'
 
 type Message = GroupPage['messages'][number]
-/** What the channel says of its bots' questions, each named by its words. Only the bot that asked settles its question. */
+/** What the channel says of its bots' questions, by the message that asks. Only the bot that asked settles its question. */
 export type GroupQuestions = {
-  /** The message that asks each question: the first, should there be a second copy. */
-  asked: ReadonlyMap<string, string>
   /** What the bot says became of each: whose answer counted, or that none did. */
   settled: ReadonlyMap<string, string>
-  /** The message of each person's last answer to a question, by member, bot and question. */
+  /** The messages that say so, which their question shows instead. */
+  told: ReadonlySet<string>
+  /** The message of each person's last answer to a question (`answerKey`). */
   answers: ReadonlyMap<string, string>
 }
-export const questionKey = (botId: string, question: string) => `${botId}:${question}`
-export const answerKey = (memberId: string, botId: string, question: string) => `${memberId}:${questionKey(botId, question)}`
+export const answerKey = (memberId: string, askedIn: string) => `${memberId}:${askedIn}`
 
 /** `mentionsOf`: whom a message mentions, or nothing while that is not known. */
 export function groupQuestionsOf(messages: readonly Message[], mentionsOf: (message: Message) => readonly string[] | undefined = (m) => m.mentions): GroupQuestions {
-  const asked = new Map<string, string>()
   const settled = new Map<string, string>()
+  const told = new Set<string>()
   const answers = new Map<string, string>()
-  /** The bots that asked a question in these words. */
-  const askers = new Map<string, string[]>()
+  /** The last message in which each bot asked these words: a bot that lost what it asked may ask them again. */
+  const askedIn = new Map<string, Map<string, string>>()
   for (const message of messages) {
     const { botId, memberId, messageId, text } = message
     if (botId) {
       const question = readGroupQuestion(text)?.question.question
-      const asks = question && questionKey(botId, question)
-      if (asks && !asked.has(asks)) {
-        asked.set(asks, messageId)
-        askers.set(question, [...(askers.get(question) ?? []), botId])
-      }
+      if (question) askedIn.set(question, new Map(askedIn.get(question)).set(botId, messageId))
       const settlement = readGroupSettlement(text)
-      const key = settlement && questionKey(botId, settlement.question)
-      if (key && !settled.has(key)) settled.set(key, settlement.words)
+      const asks = settlement && askedIn.get(settlement.question)?.get(botId)
+      if (!asks) continue
+      told.add(messageId)
+      if (!settled.has(asks)) settled.set(asks, settlement.words)
     } else {
       const answer = readGroupAnswer(text)
-      const bots = (answer && askers.get(answer.question)) ?? []
-      const mentions = bots.length ? mentionsOf(message) : undefined
+      const asks = answer && askedIn.get(answer.question)
+      if (!asks) continue
+      const mentions = mentionsOf(message)
       // Not known whom it mentions: only one bot asked that, or it is not said.
-      for (const bot of mentions ? bots.filter((b) => mentions.includes(b)) : bots.length === 1 ? bots : []) answers.set(answerKey(memberId, bot, answer!.question), messageId)
+      for (const [bot, asked] of asks) if (mentions ? mentions.includes(bot) : asks.size === 1) answers.set(answerKey(memberId, asked), messageId)
     }
   }
-  return { asked, settled, answers }
+  return { settled, told, answers }
 }
 
 /** How long an answer waits for the bot before the buttons come back: it may be off, busy, or not take this person's. */

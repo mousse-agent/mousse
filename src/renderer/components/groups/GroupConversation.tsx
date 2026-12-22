@@ -3,7 +3,7 @@ import { useStore } from 'zustand'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
-import { readGroupQuestion, readGroupSettlement, type GroupAnswer } from '../../../shared/groupQuestions'
+import { readGroupQuestion, type GroupAnswer } from '../../../shared/groupQuestions'
 import { isGroupMessageText, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSummary } from '../../../shared/groups'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { RefreshCw } from '../../lib/icons'
@@ -18,7 +18,7 @@ import type { PlainMentionConfig } from '../ChatComposer'
 import { ChatAvatar } from '../chats/ChatsSidebar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import { parseWireBotLook } from './groupBotLooks'
-import { answerKey, GroupQuestionCard, groupQuestionsOf, questionKey, type GroupQuestions } from './GroupQuestionCard'
+import { answerKey, GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import {
   formatMentionList,
   mentionQueryAt,
@@ -208,8 +208,8 @@ function GroupMessageRow({
               <GroupQuestionCard
                 question={asked.question}
                 botName={sender}
-                settlement={questions.settled.get(questionKey(message.botId!, asked.question.question))}
-                mine={questions.answers.get(answerKey(group.myMemberId, message.botId!, asked.question.question))}
+                settlement={questions.settled.get(message.messageId)}
+                mine={questions.answers.get(answerKey(group.myMemberId, message.messageId))}
                 unavailable={unanswerable(message.botId!)}
                 onAnswer={(answer) => onAnswer(message.botId!, answer)}
               />
@@ -529,14 +529,8 @@ function GroupTranscript({
   // Retention removed messages before the first one shown here.
   const removed = history?.floor !== undefined && history.floor !== '0'
   const questions = useMemo(() => groupQuestionsOf(messages ?? [], mentionsOf), [messages, mentionsOf])
-  // A settled question says so itself; only one out of sight leaves its line. A second copy of a question adds nothing.
-  const shownInQuestion = (m: GroupDisplayMessage) => {
-    const copy = m.botId ? readGroupQuestion(m.text)?.question : undefined
-    if (copy) return questions.asked.get(questionKey(m.botId!, copy.question)) !== m.messageId
-    const settlement = m.botId ? readGroupSettlement(m.text) : undefined
-    return Boolean(settlement && questions.asked.has(questionKey(m.botId!, settlement.question)))
-  }
-  const visible = (messages ?? []).filter((m: GroupDisplayMessage) => !isTransferControlMessage(m.text) && !shownInQuestion(m))
+  // A settled question says so itself; only one out of sight leaves its line.
+  const visible = (messages ?? []).filter((m: GroupDisplayMessage) => !isTransferControlMessage(m.text) && !questions.told.has(m.messageId))
   return (
     <div
       ref={log}

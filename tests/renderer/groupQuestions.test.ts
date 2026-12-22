@@ -152,15 +152,18 @@ describe('a bot question in a Group channel', () => {
     expect(buttons()).toEqual([])
   })
 
-  it('shows a question that was sent twice once', async () => {
+  it('shows the same words again as a question of its own, should the bot have lost what it asked', async () => {
     ask()
+    settle('Jo', 'Red')
     ask()
     await open()
-    expect(host.querySelectorAll('.group-question')).toHaveLength(1)
-    settle('Jo', 'Red')
+    const cards = () => [...host.querySelectorAll<HTMLElement>('.group-question')].map((c) => c.dataset.status)
+    expect(cards()).toEqual(['answered', 'open'])
+    settle('Mina', 'Blue')
     await refresh()
-    expect(host.querySelectorAll('.group-question')).toHaveLength(1)
-    expect(card()!.textContent).toContain('Answered by Jo: Red')
+    expect(cards()).toEqual(['answered', 'answered'])
+    expect(host.textContent).toContain('Answered by Jo: Red')
+    expect(host.textContent).toContain('Answered by Mina: Blue')
   })
 
   it('is a question of its own when the same is asked again', async () => {
