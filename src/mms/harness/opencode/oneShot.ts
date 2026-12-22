@@ -182,6 +182,41 @@ export async function readSealedSignIn(database: string | undefined, id: string)
   }
 }
 
+/** What a server with its database in memory (`OPENCODE_MEMORY_ENV`) was handed, to give a renewal back from. */
+export type HandedSignIn = { database: string; account: Extract<StoredSignIn, { kind: 'oauth' }> } | undefined
+
+/** OpenCode's database in memory: it writes no session, and holds none of the user's sign-ins. */
+export const OPENCODE_MEMORY_ENV: Readonly<Record<string, string>> = Object.freeze({ OPENCODE_DB: ':memory:' })
+
+/**
+ * Hands the user's sign-in for `integrationID` to such a server. One the user has only in variables is in the server's
+ * environment already. An account sign-in is handed over only while a renewal could be saved: OpenCode may renew it, and
+ * the user's own would then no longer work.
+ */
+export async function handSignIn(client: OpencodeClient, database: string | undefined, integrationID: string, signal?: AbortSignal): Promise<HandedSignIn> {
+  const stored = await readOpencodeSignIn(database, integrationID)
+  if (!stored || !database) return undefined
+  if (stored.kind === 'key') {
+    await client.request('POST', '/api/credential', { body: { integrationID, value: { type: 'key', key: stored.key } }, ...(signal ? { signal } : {}) })
+    return undefined
+  }
+  await checkSignInWritable(database, stored.id)
+  await client.request('POST', '/api/credential', { body: { id: stored.id, integrationID, value: stored.value }, ...(signal ? { signal } : {}) })
+  return { database, account: stored }
+}
+
+/** Saves a sign-in the server renewed where the user's OpenCode finds it; asked of the server before it ends. */
+export async function takeBackSignIn(client: OpencodeClient, handed: HandedSignIn, label: string, instanceId: string): Promise<void> {
+  if (!handed) return
+  const listed = await client.data('GET', '/api/credential', { signal: AbortSignal.timeout(5_000) })
+  const row = (Array.isArray(listed) ? listed : []).find((entry) => isRecord(entry) && entry.id === handed.account.id) as Record<string, unknown> | undefined
+  const now = isRecord(row?.value) ? row.value : undefined
+  if (!now || sameSignIn(now, handed.account.value)) return
+  await saveRenewal(label, instanceId, handed.database, handed.account, now)
+  // The next renewal is over this one, which is the user's row now.
+  handed.account = { ...handed.account, raw: JSON.stringify(now), value: now }
+}
+
 /** JSON with its keys sorted, so two values compare by content. */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
