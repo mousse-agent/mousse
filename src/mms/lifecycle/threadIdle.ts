@@ -18,7 +18,8 @@ export interface ThreadIdleServices {
   /** Pending messages in the thread's durable queue, read from disk (not through a session). */
   pendingQueueLength(threadId: string): number
   questions: { listPendingForThread(threadId: string): unknown[] }
-  ptyManager: { list(threadId: string): Array<{ ptyId: string }>; isAlive(ptyId: string): boolean }
+  /** Whether a terminal of the thread is open or being opened. */
+  ptyManager: { usedBy(threadId: string): boolean }
   threadRuntimes: {
     /** Only a runtime that is already loaded; never `getOrHydrate`. */
     get(threadId: string): { agents: { list(): Array<{ status: string }> } } | undefined
@@ -51,7 +52,7 @@ function ownPendingWork(services: ThreadIdleServices, threadId: string): string 
   if (run) return run.status === 'queued' ? 'A run is waiting to start' : run.status === 'paused' ? 'A run is paused until a usage limit resets' : 'A run is active'
   if (services.pendingQueueLength(threadId) > 0) return 'Messages are waiting in the queue'
   if (services.questions.listPendingForThread(threadId).length) return 'A question is waiting for an answer'
-  if (services.ptyManager.list(threadId).some((pty) => services.ptyManager.isAlive(pty.ptyId))) return 'A terminal is open'
+  if (services.ptyManager.usedBy(threadId)) return 'A terminal is open'
   const activity = services.threadRuntimes.getActivitySnapshot()[threadId]
   if (activity === 'waiting' || activity === 'awaiting_input' || activity === 'processing') return 'The thread is working or waiting for input'
   if (services.threadRuntimes.get(threadId)?.agents.list().some((agent) => RUNNING_AGENT.has(agent.status))) return 'An agent is running'

@@ -83,8 +83,10 @@ In detail:
 
 1. Takes a snapshot of the files.
 2. Compares its tree with the latest recorded snapshot: `snapshotSha`, else the latest action's end, else `headSha` (a workspace from before snapshots), else HEAD.
-3. When they differ, the files were changed outside a Mousse action (an editor, a terminal, `git` in a shell). That is recorded as a completed action of the actor `user` with a receipt, a turn id `user-changes:<id>`, no messages and no conversation start boundary, so the app never offers it as a turn to undo. The turn then starts from that snapshot, and Undo of the turn leaves the edits alone.
+3. When they differ, the files were changed outside a Mousse action (an editor, a terminal, `git` in a shell). That is recorded as a completed action of the actor `user` with a receipt, a turn id `user-changes:<id>`, no messages and no conversation start boundary, so the app never offers it as a turn to undo. The turn then starts from that snapshot, and Undo of the turn leaves the edits alone. A terminal takes no lease and records nothing itself: what was done in it before a message is found here like any other edit.
 4. When they are the same, nothing is recorded and the new snapshot becomes the latest.
+
+A turn in the thread's own worktree skips the snapshot when nothing there changed since the last recorded one (`OrchestratorService.ownWorktreeStart`): HEAD and the retained ref are read from Git's files, and `filesAreAtSnapshot` asks Git, with the last snapshot's index, whether any file changed or was added.
 
 Turn start no longer requires a clean worktree, no longer moves uncommitted changes aside, and no longer compares the branch name or HEAD. `ThreadWorkspaceManager.verify` reports a workspace ready when the worktree exists and no Mousse operation is waiting for recovery (`recovery_required`, `prepared`, `git_applied`, `context_pending`).
 
