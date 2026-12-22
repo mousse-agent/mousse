@@ -10,7 +10,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotFacePictures } from '../../../src/mms/bots/facePicture'
 import { faceLookKey, normalizeBotLook } from '../../../src/shared/bots/personal/look'
-import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { GROUP_BOT_METHODS, type BotMention } from '../../../src/shared/groups'
 import { GroupBotBridge, memoryBridgeStore, type GroupBotBinding } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { engineGroupTurns } from '../../../src/mms/groups/bots/engineTurns'
@@ -147,12 +146,12 @@ describe('a Group mention', () => {
     expect(posted.map((p) => p.text)).toEqual(['Back.'])
   })
 
-  it('holds the web and nothing of the owner: no files, commands, apps, threads, jobs, secrets or asks', async () => {
+  it('holds no tool, and is told of none', async () => {
     f.host.instructions = (bot) => `shell:${bot.allowed?.shell} files:${'fileAccess' in bot}`
     feed.push(mentionOf(1))
     const poll = bridge.poll(binding)
     const turn = await groupTurn()
-    expect([...turn.prepared.policy.tools!.allow].sort()).toEqual(['web_fetch', 'web_search'])
+    expect(turn.prepared.policy.tools!.allow).toEqual([])
     // Nor is it told of the rest.
     expect(turn.prepared.instructions).toContain('shell:false files:false')
     await finish(f, turn.payload, 'completed', { text: 'Done.' })
@@ -165,20 +164,34 @@ describe('a Group mention', () => {
     expect(prepared.instructions).toContain('shell:true files:true')
   })
 
-  it("never gets back a web tool its owner took from the bot's main thread, nor names a file on this computer", async () => {
-    // The web held as a runtime's own tools only, and one of them left out of the main thread.
+  it("refuses what someone asks it to use, and raises no card in the owner's own chat", async () => {
+    feed.push(mentionOf(1))
+    const poll = bridge.poll(binding)
+    const turn = await groupTurn()
+    const { authority } = turn.prepared
+    // The first the bot may not use anywhere, so its own chat would ask the owner; the others it may use there.
+    for (const call of [
+      { kind: 'app', tool: 'browser_open', args: {} },
+      { kind: 'app', tool: 'web_search', args: { query: 'x' } },
+      { kind: 'app', tool: 'files_read', args: { path: 'a' } },
+      { kind: 'mcp', server: 'mail', tool: 'search', args: {} }
+    ] as const)
+      expect(authority.check(call as never), JSON.stringify(call)).toMatchObject({ ok: false, refused: { askId: '' } })
+    expect(f.store.escalations({ activationId: turn.payload.activationId })).toEqual([])
+    expect(f.store.activation(turn.payload.activationId)?.status).toBe('running')
+    await finish(f, turn.payload, 'completed', { text: "I can't open pages here." })
+    await poll
+    expect(posted.map((p) => p.text)).toEqual(["I can't open pages here."])
+  })
+
+  it('names no file on this computer', async () => {
     const current = f.host.definitions.revision(binding.mousseBotId, f.store.registry(binding.mousseBotId)!.revision!)!
-    const permissions = { ...current.permissions, tools: ['web_search', 'web_fetch'] as typeof current.permissions.tools, appTools: [] }
-    const main = { ...current.main, narrow: { tools: ['web_fetch'] as typeof current.permissions.tools } }
-    f.store.setPublished(binding.mousseBotId, f.host.definitions.publishRevision({ ...current, permissions, main }).revision!)
-    f.store.approve(binding.mousseBotId, botManifestDigest(permissions), permissions)
     f.host.instructions = (bot) => `identity: ${bot.identity}`
     const face = vi.spyOn(BotFacePictures.prototype, 'current').mockReturnValue({ path: '/home/someone/face.png', key: faceLookKey(normalizeBotLook(current.look)) })
     try {
       feed.push(mentionOf(1))
       const poll = bridge.poll(binding)
       const turn = await groupTurn()
-      expect(turn.prepared.policy.tools!.allow).toEqual(['web_fetch'])
       expect(turn.prepared.instructions).toContain('identity: ')
       expect(turn.prepared.instructions).not.toContain('someone')
       await finish(f, turn.payload, 'completed', { text: 'Done.' })
