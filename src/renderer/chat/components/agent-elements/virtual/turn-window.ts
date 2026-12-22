@@ -17,6 +17,11 @@ import type { FollowMode } from "./follow-mode";
  * the hook measures the real value and passes it to `buildLayout`.
  */
 export const ROW_GAP = 24;
+/**
+ * The gap under a row joined to the next one: the person's messages sent in a row with no reply between them sit as
+ * tight as the bubbles of one Steer block (steer-group.css).
+ */
+export const JOINED_ROW_GAP = 4;
 /** Extra pixels mounted above and below the viewport. */
 export const OVERSCAN_PX = 600;
 /** Middle rows; row 0 and the last row come on top, so 60 mounted at most. */
@@ -85,7 +90,7 @@ export function holdLeadTurnKey(turns: readonly TurnLike[], memory: LeadTurnMemo
 }
 
 export type TurnLayout = {
-  /** The gap between neighbouring rows, spacers included. */
+  /** The gap between neighbouring rows (but joined ones), and after a spacer. */
   gap: number;
   keys: readonly string[];
   heights: readonly number[];
@@ -99,23 +104,27 @@ export function buildLayout(
   measured: ReadonlyMap<string, number>,
   estimate: (key: string, index: number) => number,
   gap: number = ROW_GAP,
+  /** Whether the row is joined to the next one: `JOINED_ROW_GAP` under it, not `gap`. */
+  joined: (index: number) => boolean = () => false,
 ): TurnLayout {
   const heights: number[] = new Array(keys.length);
   const offsets: number[] = new Array(keys.length);
   let cursor = 0;
+  let bottom = 0;
   for (let index = 0; index < keys.length; index += 1) {
     const key = keys[index]!;
     const height = measured.get(key) ?? estimate(key, index);
     heights[index] = height;
     offsets[index] = cursor;
-    cursor += height + gap;
+    bottom = cursor + height;
+    cursor = bottom + (joined(index) ? JOINED_ROW_GAP : gap);
   }
   return {
     gap,
     keys,
     heights,
     offsets,
-    total: keys.length === 0 ? 0 : cursor - gap,
+    total: bottom,
   };
 }
 
@@ -481,6 +490,7 @@ const CODE_LINE_HEIGHT = 20;
 const CODE_BODY_MAX = 400;
 const CODE_CHROME = 56;
 const IMAGE_ROW = 136;
+const BUBBLE_PADDING = 24;
 const TOOL_ROW = 44;
 const TOOLBAR = 48;
 const MAX_TURN_HEIGHT = 20_000;
@@ -517,15 +527,16 @@ function assistantTextHeight(text: string): number {
   return height;
 }
 
-/** What a turn is likely to measure, before it has been mounted once. */
-export function estimateTurnHeight(turn: TurnLike): number {
-  let height = BASE_TURN_HEIGHT;
+/** What a turn is likely to measure, before it has been mounted once. `joined`: its bubble alone, joined to the next. */
+export function estimateTurnHeight(turn: TurnLike, joined = false): number {
+  let height = joined ? BUBBLE_PADDING : BASE_TURN_HEIGHT;
   let userChars = 0;
   for (const part of turn.userMsg?.parts ?? []) {
     if (isTextPart(part)) userChars += part.text.length;
     else if (isImagePart(part)) height += IMAGE_ROW;
   }
   height += Math.ceil(userChars / USER_CHARS_PER_LINE) * LINE_HEIGHT;
+  if (joined) return Math.min(MAX_TURN_HEIGHT, height);
   for (const message of turn.assistantMsgs) {
     for (const part of message.parts ?? []) {
       if (isTextPart(part)) height += assistantTextHeight(part.text);
