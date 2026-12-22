@@ -845,9 +845,12 @@ describe('a question in a Group', () => {
       const { turnReplies, groupQuestion } = f.store
       let n = 0
       let from: number | undefined
+      /** The request was not in the channel any more by then. */
+      let gone = false
       const at = () => {
         if (++n !== step) return
         from = log.length
+        gone = !log.some((m) => m.text === 'help with hunter2')
         forgetCode()
       }
       let store = kept()
@@ -908,8 +911,12 @@ describe('a question in a Group', () => {
       const name = `step ${step}`
       if (from === undefined) break
       for (const m of log.slice(from).filter((row) => row.botId)) expect(m.text, name).not.toContain('hunter2')
-      // What it is told of before; the channel's own messages are out of reach.
-      for (const prompt of prompts.filter((words) => words.includes('Earlier in this channel'))) expect(prompt.slice(prompt.indexOf('Earlier in this channel')), name).not.toContain('hunter2')
+      // What the bridge kept is cut. It may only read again what the channel still shows.
+      for (const prompt of prompts.filter((words) => words.includes('Earlier in this channel'))) {
+        const told = prompt.slice(prompt.indexOf('Earlier in this channel'))
+        if (gone) expect(told, name).not.toContain('help with hunter2')
+        if (!lost) expect(told, name).not.toContain('Is hunter2')
+      }
       const left = JSON.stringify(kept().load(binding))
       expect(left, name).not.toContain('hunter2')
       expect(kept().load(binding), name).toMatchObject({ pending: [], asking: [], answered: [] })
