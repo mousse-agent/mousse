@@ -100,6 +100,9 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
           stop()
           // It runs from a timer or an event: what can't be read, or what it rests on, is never posted, and never thrown from here.
           try {
+            const turn = original && store.activation(original.id)
+            // Lost while it was waited for: its message starts it again.
+            if (turn && !answers.length && store.groupTurnLost?.(turn)) throw new Error('its words were lost')
             const question = original && store.groupQuestion(original.id)
             const said = answers.length || !original ? answers : store.turnReplies(original.id)
             const reply = said.join('\n\n').trim()
@@ -160,8 +163,9 @@ export function engineGroupTurns(deps: { engine: GroupTurnEngine; store: GroupTu
         engine.events.on('changed', onChanged)
         try {
           const before = store.activationByKey(key)
-          if (before?.endedAt && !store.groupTurnLost?.(before)) {
-            // It ended before this: its record has all of it, and nothing is asked of the engine.
+          if (before?.endedAt && !store.groupTurnLost?.(before) && (store.groupQuestion(before.id) || store.turnReplies(before.id).length)) {
+            // It ended before this, and its record has what it said: nothing is asked of the engine. With nothing in it, the
+            // engine may still have words to hand over.
             original = before
             return settle()
           }
