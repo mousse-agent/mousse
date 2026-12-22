@@ -24,6 +24,7 @@ export type MousseNoticeKind =
   | 'work_note'
   | 'thread_message'
   | 'bot_message'
+  | 'group_mention'
   | 'owner_bot_message'
   | 'bot_news'
   | 'bot_subagent'
