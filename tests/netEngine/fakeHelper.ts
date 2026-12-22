@@ -239,7 +239,7 @@ export class FakeNetwork {
   /** Whether a stream the dialler opens is handed to the app with its grant's role (§8.4); false plays older ones. */
   streamRoles = true
   private nextGrant = 1
-  private readonly conns = new Set<Conn>()
+  readonly conns = new Set<Conn>()
   private next = 1
   readonly crossed: Crossed[] = []
   /** Send link invitations by id, with their host. */

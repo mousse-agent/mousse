@@ -5,7 +5,6 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { linkState } from '../../src/shared/netEngine/deviceState'
-import type { EngineSessions } from '../../src/mms/netEngine/sessions'
 import { type Fabric, eventually, type Computer } from './checks/harness'
 import { computer, device, fabricOf, sleep, stored } from './linkStateKit'
 
@@ -138,15 +137,16 @@ describe('both sides know how a pairing ended', () => {
     const owner = await computer(fabric, 'cut-owner'),
       caller = await computer(fabric, 'cut-caller')
     const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
-    const inUse = () =>
-      (caller.mms.netEngine as unknown as { started: { sessions: EngineSessions } }).started.sessions.client(ownerOnCaller).connection
-    const connection = inUse()
+    // Which of the open connections is in use may still change (the one that paired them joins a second later): none is
+    // opened for a cut.
+    const before = [...fabric.network.conns]
     // More than once: each cut is recovered from.
     for (let cut = 0; cut < 2; cut++) {
       fabric.network.cutCalls(owner.endpoint, caller.endpoint)
       await sleep(400)
     }
-    expect(inUse()).toBe(connection)
+    expect([...fabric.network.conns].filter((conn) => !before.includes(conn))).toHaveLength(0)
+    expect(caller.mms.netEngine.online(ownerOnCaller)).toBe(true)
     await owner.dispatch('netEngine.remove', { node: callerOnOwner }, true)
     await eventually(() => ended(caller, ownerOnCaller))
   }, 60_000)
