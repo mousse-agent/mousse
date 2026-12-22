@@ -389,8 +389,7 @@ const hostedRefs: Record<HostedGroupMethod, MethodRefs> = {
   'groups.hosted.create': { params: { text: ['name', 'displayName'] } },
   'groups.hosted.status': 'none',
   'groups.hosted.cancel': 'none',
-  'groups.hosted.sync': 'none',
-  'groups.hosted.clear': 'none'
+  'groups.hosted.sync': 'none'
 }
 
 /** The hosted creation adapter's profile methods (issue #3287). Only a local window may call them. */

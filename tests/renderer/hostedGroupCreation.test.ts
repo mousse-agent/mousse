@@ -180,6 +180,19 @@ it('rotates the creation adapter when the account changes and removes it on sign
   expect(plus()).toBeNull()
 })
 
+// Clearing deletes this device's Group keys. Only MMS knows whether the account really left; a window sees the same
+// change when the networking helper restarts.
+it('never asks to clear hosted Groups, when the helper goes away or the account changes', async () => {
+  const request = await mount(state(true))
+  for (const next of [state(false), state(true), { ...state(true), recoveryScope: 'other' }, { ...state(true), linked: false, recoveryScope: 'signed-out' }]) {
+    hosted = next
+    await fire('engine')
+    await act(async () => undefined)
+  }
+  expect(useGroupsStore.getState().creation?.scope).toBe('signed-out')
+  expect(request.mock.calls.map(([method]) => method)).not.toContain('groups.hosted.clear')
+})
+
 it('says when only hosted Groups could be listed because the chat side did not answer', async () => {
   listReply = { groups: [], chatUnavailable: true }
   await mount(state(true))
