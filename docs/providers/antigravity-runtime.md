@@ -159,14 +159,19 @@ in a place of its own with the same sealed settings (`AntigravityProviderService
   (`invoke_subagent`), which calls `generate_image` ("powered by Nano Banana") and leaves the file in the folder of the
   session that asked, `antigravity-acp/brain/<session id>/`. Seen once on agy 1.6.2, in a thread's turn: a 1024×1024 JPEG
   in 26 seconds.
-- **What it may use:** one `image-generator` subagent, one `generate_image` and the subagent's `send_message`, each let
-  through once when `agy` asks. Any other tool ends the request, as in a title's.
+- **What it may use:** one `image-generator` subagent, one `generate_image`, and `send_message` once that subagent was
+  called. The subagent's type must be named, when `agy` reports the call or when it asks. Any other tool ends the
+  request, as in a title's, and then no picture is taken from it, even one already in the folder.
 - **One picture:** the subagent may try an image three times. The prompt asks for one, and Mousse looks at the session's
-  folder four times a second and ends the run at the first whole picture. Mousse never sends the request again.
-- **Another account is asked** only when the subagent never started: signed out, quota used up, or no such call.
+  folder four times a second and ends the run at the first whole picture: the same size in two looks, and it ends as its
+  type does. Mousse never sends the request again.
+- **Another account is asked** only when none can have been made: `agy` was never asked, or it answered (signed out,
+  quota used up, a failed model request, words only) with no sign of the subagent. If it is lost or runs out of time
+  after it was asked, no other account is.
 - **Which model passes it on:** the smallest the account lists, at its lowest level.
 - **Its launch** keeps Google's default customizations, as the run above had them.
-- **After:** the subagent's own session files are the place's leftovers too.
+- **After:** the subagent's own session files are the place's leftovers too. Its saved conversation names the folder it
+  worked in, as the agent's does (agy 1.6.2), so both prove to be the place's.
 
 Not yet seen on a real account: this sealed run itself, so whether `agy` asks before these tools and accepts them under
 `strict` is not proven.

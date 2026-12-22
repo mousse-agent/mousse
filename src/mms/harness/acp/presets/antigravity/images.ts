@@ -45,39 +45,67 @@ export function antigravityPictureAgent(models: readonly LlmModelOption[]): stri
   return model && (effort ? `${model.id}:${effort}` : model.id)
 }
 
-/** The tools of a picture's run: its one subagent, that one's one picture, and the subagent's answer to the agent. */
+/**
+ * The tools of a picture's run: its one subagent, that one's one picture, and what the subagent answers the agent. A
+ * message goes only between the agents of the run, each of whose own tools is checked here too.
+ */
 export class AntigravityPictureTools {
-  /** The calls let through, by id: a later report of one may leave its name out. */
+  /** The calls let through, by id: a later report of one may leave its name and arguments out. */
   private readonly calls = new Map<string, string>()
 
-  /** The subagent was called, and started: from here on a picture may have been made and counted. */
-  asked = false
+  /** The subagent was called, and is not reported as failed. */
+  private called = false
 
-  readonly allows = (tool: OneShotTool): boolean => {
-    const id = tool.toolCallId
-    if (!id) return false
-    const name = tool.name ?? this.calls.get(id)
-    if (name === 'send_message') return this.let(id, name)
-    if (name !== 'invoke_subagent' && name !== 'generate_image') return false
-    const type = (tool.rawInput as { TypeName?: unknown } | null | undefined)?.TypeName
-    if (name === 'invoke_subagent' && type !== undefined && type !== 'image-generator') return false
-    // One subagent and one picture: a second call of either is another request.
-    if ([...this.calls].some(([other, called]) => called === name && other !== id)) return false
-    this.asked = name === 'generate_image' || tool.status !== 'failed'
-    return this.let(id, name)
+  /** A picture was started, or a call ran that may have started one. Never taken back. */
+  started = false
+
+  /** A picture may have been made and counted. */
+  get asked(): boolean {
+    return this.started || this.called
   }
 
-  private let(id: string, name: string): true {
-    this.calls.set(id, name)
-    return true
+  readonly allows = (tool: OneShotTool): boolean => {
+    const id = tool.toolCallId ?? ''
+    const name = tool.name ?? this.calls.get(id)
+    if (id && name && this.may(id, name, tool)) {
+      this.calls.set(id, name)
+      if (name === 'invoke_subagent') this.called = tool.status !== 'failed'
+      if (name === 'generate_image') this.started = true
+      return true
+    }
+    // Refused, but it ran already: one that names no tool, or one of these two, may have been a picture's.
+    const ran = tool.status === 'in_progress' || tool.status === 'completed'
+    if (ran && (!name || name === 'invoke_subagent' || name === 'generate_image')) this.started = true
+    return false
+  }
+
+  private may(id: string, name: string, tool: OneShotTool): boolean {
+    const called = (what: string) => [...this.calls].find(([, call]) => call === what)?.[0]
+    if (name === 'send_message') return called('invoke_subagent') !== undefined
+    if (name !== 'invoke_subagent' && name !== 'generate_image') return false
+    // One subagent and one picture: a second call of either is another request.
+    const first = called(name)
+    if (first !== undefined && first !== id) return false
+    if (name === 'generate_image') return true
+    // Named as the image one, now or when this call was let through.
+    const type = (tool.rawInput as { TypeName?: unknown } | null | undefined)?.TypeName
+    return type === undefined ? first === id : type === 'image-generator'
   }
 }
 
 const MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' } as const
 
+/** Whether a picture of each type ends as that type does: one cut short does not. */
+const WHOLE: Record<keyof typeof MIME, (bytes: Buffer) => boolean> = {
+  png: (bytes) => bytes.subarray(-8, -4).toString('latin1') === 'IEND',
+  jpg: (bytes) => bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9,
+  webp: (bytes) => bytes.length >= bytes.readUInt32LE(4) + 8,
+  gif: (bytes) => bytes.at(-1) === 0x3b
+}
+
 /**
- * Looks for the picture in a session's folder: a file that is one by its first bytes and has the same size as at the
- * look before, so one still being written is left for the next. `last`: nothing writes there any more.
+ * Looks for the picture in a session's folder: a file that is a whole one by its first and last bytes and has the same
+ * size as at the look before, so one still being written is left for the next. `last`: nothing writes there any more.
  */
 export function pictureIn(folder: string): (last?: boolean) => GeneratedImage | undefined {
   const sizes = new Map<string, number>()
@@ -93,7 +121,7 @@ export function pictureIn(folder: string): (last?: boolean) => GeneratedImage | 
         }
         const bytes = readFileSync(path)
         const type = imageTypeOf(bytes)
-        if (type) return { mimeType: MIME[type], data: bytes.toString('base64') }
+        if (type && WHOLE[type](bytes)) return { mimeType: MIME[type], data: bytes.toString('base64') }
       } catch {
         // Gone or not readable yet: the next look.
       }
@@ -115,12 +143,17 @@ function namesIn(folder: string): string[] {
   }
 }
 
-/** Why a run made no picture: before the subagent was called nothing was, so another account may be asked. */
-export function pictureFailure(asked: boolean, failure: unknown, text: string): ImageRequestError {
+/**
+ * Why a run gave no picture. Another account may be asked only when none can have been made: no call that makes one was
+ * seen (`asked`), and the agent answered or was never `sent` the request. After a lost connection it may have been.
+ */
+export function pictureFailure(run: { asked: boolean; sent: boolean; failure?: unknown; text: string }): ImageRequestError {
+  const { asked, sent, failure, text } = run
+  const answered = failure === undefined
   const code = failure instanceof AppError ? failure.code : undefined
-  const detail = failure === undefined ? text : failure instanceof Error ? failure.message : String(failure)
-  if (!asked) return new ImageRequestError(code === 'signed_out' ? 'signed_out' : code === 'rate_limited' ? 'busy' : 'unsupported', detail)
-  if (failure === undefined) return new ImageRequestError('no_image', detail)
-  // The agent ended, or ran out of time, while its subagent worked.
-  return new ImageRequestError(!code || code === 'timeout' ? 'no_answer' : 'failed', detail)
+  const detail = answered ? text : failure instanceof Error ? failure.message : String(failure)
+  const lost = !answered && (!code || code === 'timeout' || code === 'protocol')
+  if (lost && (asked || sent)) return new ImageRequestError('no_answer', detail)
+  if (asked) return new ImageRequestError(answered ? 'no_image' : 'failed', detail)
+  return new ImageRequestError(code === 'signed_out' ? 'signed_out' : code === 'rate_limited' ? 'busy' : 'unsupported', detail)
 }

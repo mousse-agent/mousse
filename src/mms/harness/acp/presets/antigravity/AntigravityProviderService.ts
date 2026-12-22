@@ -8,6 +8,7 @@ import type { LlmModelOption, LlmProviderOption } from '../../../../../shared/se
 import { ANTIGRAVITY_INSTANCE_ID } from '../../../../../shared/providerInstances'
 import type { UserQuestionService } from '../../../../orchestrator/UserQuestionService'
 import { atomicWriteJsonSync } from '../../../../data/AtomicFs'
+import { AppError } from '../../../../../shared/errors'
 import { harnessAppError } from '../../../../../shared/harness/types'
 import { accountEmail } from '../../../../../shared/harness/status'
 import { compareVersions, ImageRequestError, type GeneratedImage, type ImageModelFacts, type ImageRequestSpec, type LiveProcessHost, type OneShotSpec, type RuntimeUsage } from '../../../driver'
@@ -51,6 +52,16 @@ const USER_AGY_TTL_MS = 15_000
 const underTest = (): boolean => process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST)
 
 export const ANTIGRAVITY_PROVIDER_ID = 'antigravity'
+
+/** Why nothing of an ended run is used, whatever it answered: its process may still run, or it wrote in its empty folder. */
+function unsealed(run: { reaped: boolean; written?: string }): Error | undefined {
+  if (!run.reaped) return harnessAppError({ code: 'protocol', message: 'The Antigravity process did not end after its request.' })
+  if (run.written)
+    return harnessAppError({ code: 'one_shot_tool_refused', reason: 'tool_detected', message: `Antigravity left ${run.written} in the empty folder of a request that runs no tools, so Mousse did not use its answer.` })
+  return undefined
+}
+
+const isToolRefusal = (failure: unknown): boolean => failure instanceof AppError && failure.code === 'one_shot_tool_refused'
 
 /** A single request running now, in its place; `picture`: it makes one. */
 interface OneShotPlace { place: Place; proc?: PlaceProcess; picture?: true; launching(executable: string): void }
@@ -844,10 +855,8 @@ export class AntigravityProviderService {
             beforePrompt: () => events.sending()
           }
         })
-        if (run.failure !== undefined) throw run.failure
-        if (!run.reaped) throw harnessAppError({ code: 'protocol', message: 'The Antigravity process did not end after its request.' })
-        if (run.written)
-          throw harnessAppError({ code: 'one_shot_tool_refused', reason: 'tool_detected', message: `Antigravity left ${run.written} in the empty folder of a request that runs no tools, so Mousse did not use its answer.` })
+        const failure = run.failure ?? unsealed(run)
+        if (failure !== undefined) throw failure
         return run.text
       }
     }
@@ -861,29 +870,33 @@ export class AntigravityProviderService {
   /**
    * One picture (`DriverRuntime.generateImage`), by `agy`'s own image subagent in a single request of its own, sealed as
    * a title's is except for the tools of `AntigravityPictureTools`. The run ends at the first whole picture in the
-   * session's folder: the subagent would look at it, and may make another. It is never sent again.
+   * session's folder: the subagent would look at it, and may make another. It is never sent again. A picture there when
+   * the run ended by itself, or was lost, is taken too; none is from a run that used another tool.
    */
   async generateImage(spec: ImageRequestSpec, signal: AbortSignal): Promise<GeneratedImage> {
     const agent = antigravityPictureAgent(this.models())
     if (!agent) throw new ImageRequestError('unsupported', 'Antigravity lists no model.')
     const tools = new AntigravityPictureTools()
     const made = new AbortController()
+    let sent = false
     let picture: GeneratedImage | undefined
     let look = (_last: boolean): void => {}
     let looking: ReturnType<typeof setInterval> | undefined
     const run = await this.runInPlace({
       picture: true,
       launching: () => {},
-      request: { model: agent, system: '', prompt: antigravityPicturePrompt(spec), signal: AbortSignal.any([signal, made.signal]), onActivity: () => {}, allowsTool: tools.allows },
+      request: { model: agent, system: '', prompt: antigravityPicturePrompt(spec), signal: AbortSignal.any([signal, made.signal]), onActivity: () => {}, beforePrompt: () => { sent = true }, allowsTool: tools.allows },
       onSession: (folder, own) => {
         const find = pictureIn(folder)
         look = (last) => {
           for (const session of subagentSessions(folder)) {
-            tools.asked = true
+            tools.started = true
             own(session)
           }
           picture ??= find(last)
-          if (picture) made.abort()
+          if (!picture) return
+          tools.started = true
+          made.abort()
         }
         looking = setInterval(() => look(false), PICTURE_LOOK_MS)
       },
@@ -891,10 +904,12 @@ export class AntigravityProviderService {
         clearInterval(looking)
         look(true)
       }
-    }).catch((error: unknown) => ({ text: '', failure: error }))
+    }).catch((error: unknown) => ({ text: '', failure: error, reaped: true, written: undefined }))
     signal.throwIfAborted()
-    if (picture) return picture
-    throw pictureFailure(tools.asked, run.failure, run.text)
+    // Another tool may have put that file there: a run that broke its seal gives no picture. One lost after it does.
+    const broken = isToolRefusal(run.failure) ? run.failure : unsealed(run)
+    if (picture && broken === undefined) return picture
+    throw pictureFailure({ asked: tools.asked, sent, failure: broken ?? run.failure, text: run.text })
   }
 
   /**

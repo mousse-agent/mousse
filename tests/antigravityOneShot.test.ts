@@ -13,9 +13,11 @@
  * request's, a recorded running process's, an ended one's.
  *
  * A picture is one such request that may use agy's image subagent only (`generateImage`). Its agent may: make one, and
- * go on (never ends); ask leave for the subagent, its picture, its answer, another subagent, a second picture, a command;
- * report the subagent failed; end with words and no picture; say the quota is used up; ask for a sign-in; be lost before
- * or after the subagent starts; run until Stop. The picture file: whole, still growing, not a picture, there after Stop.
+ * go on (never ends); ask leave for the subagent, its picture, its answer, another subagent, one it does not name, a
+ * second picture, a command, a message with no subagent; report the subagent failed, before or after its picture started;
+ * end with words and no picture; say the quota is used up; ask for a sign-in; be lost before it is asked, once asked, or
+ * after the subagent starts; use another tool, or write in its folder, once a picture is there; run until Stop. The
+ * picture file: whole, cut short, still growing, not a picture, there after Stop.
  */
 import { spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -59,8 +61,9 @@ type Process = { requests: Array<[string, Record<string, unknown>]>; close: Retu
 /**
  * An Antigravity service whose agent processes are scripted: `prompt` answers each `session/prompt`. Ending a process
  * (kill or close) reports its exit, unless `onKill` says otherwise: it runs first, and `'stays'` keeps it running.
+ * `onOpen` runs as it opens its session.
  */
-function fixture(prompt: Script, options: { onKill?: (process: Process) => void | 'stays'; entry?: boolean } = {}) {
+function fixture(prompt: Script, options: { onKill?: (process: Process) => void | 'stays'; onOpen?: (process: Process) => void; entry?: boolean } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-agy-one-shot-'))
   homes.push(home)
   const processes: Process[] = []
@@ -97,6 +100,7 @@ function fixture(prompt: Script, options: { onKill?: (process: Process) => void 
               requests.push([method, params])
               abort.signal.throwIfAborted()
               if (method === methods.agent.initialize) return { protocolVersion: PROTOCOL_VERSION }
+              if (method === methods.agent.session.new) options.onOpen?.(process)
               if (method === methods.agent.session.new) return {
                 sessionId: `session-${processes.length}`,
                 configOptions: [{ id: 'model', type: 'select', options: [{ value: 'account-model', name: 'Account Model' }] }]
@@ -380,7 +384,7 @@ describe('Antigravity one-shot', () => {
 })
 
 describe('a picture on Antigravity', () => {
-  const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('a red kite')])
+  const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('a red kite'), Buffer.from([0xff, 0xd9])])
   /** agy's image subagent as agy 1.6.2 reports its start. */
   const helper = { toolCallId: 'call-1', name: 'invoke_subagent', title: 'Run invoke_subagent', rawInput: { TypeName: 'image-generator', Role: 'Image Generator', Prompt: 'a red kite' } }
   const started = { ...helper, sessionUpdate: 'tool_call', status: 'in_progress' }
@@ -433,24 +437,39 @@ describe('a picture on Antigravity', () => {
   })
 
   it.each([
-    ['a command', [{ toolCallId: 'x', name: 'run_command', title: 'Run command', rawInput: { CommandLine: 'ls' } }], 'unsupported'],
-    ['a tool with no name', [{ toolCallId: 'x', title: 'Generate image' }], 'unsupported'],
-    ['another subagent', [{ ...helper, rawInput: { ...helper.rawInput, TypeName: 'research' } }], 'unsupported'],
-    ['a second image subagent', [helper, { ...helper, toolCallId: 'x' }], 'failed'],
-    ['a second picture', [helper, { toolCallId: 'p', name: 'generate_image' }, { toolCallId: 'x', name: 'generate_image' }], 'failed']
-  ] as const)('ends at %s, asked for or reported, and makes none', async (_name, calls, kind) => {
+    // Asked for, it never ran; reported as running, it may have been a picture unless its name says otherwise.
+    ['a command', [{ toolCallId: 'x', name: 'run_command', title: 'Run command', rawInput: { CommandLine: 'ls' } }], 'unsupported', 'unsupported'],
+    ['a message with no subagent', [{ toolCallId: 'x', name: 'send_message' }], 'unsupported', 'unsupported'],
+    ['a tool with no name', [{ toolCallId: 'x', title: 'Generate image' }], 'unsupported', 'failed'],
+    ['another subagent', [{ ...helper, rawInput: { ...helper.rawInput, TypeName: 'research' } }], 'unsupported', 'failed'],
+    ['a subagent it does not name', [{ ...helper, rawInput: undefined }], 'unsupported', 'failed'],
+    ['another subagent under the first one\'s call', [helper, { ...helper, rawInput: { TypeName: 'research' } }], 'failed', 'failed'],
+    ['a second image subagent', [helper, { ...helper, toolCallId: 'x' }], 'failed', 'failed'],
+    ['a second picture', [helper, { toolCallId: 'p', name: 'generate_image' }, { toolCallId: 'x', name: 'generate_image' }], 'failed', 'failed']
+  ] as const)('ends at %s, asked for or reported, and makes none', async (_name, calls, asked, reported) => {
     const asking = fixture(async (agent) => {
       for (const call of calls) await askLeave(agent, { ...call })
       return await never()
     })
-    await expect(make(asking)).rejects.toMatchObject({ name: 'ImageRequestError', kind })
+    await expect(make(asking)).rejects.toMatchObject({ name: 'ImageRequestError', kind: asked })
     expect(answers).toEqual([...calls.slice(1).map(() => 'allow'), 'cancelled'])
     const reporting = fixture(async (agent) => {
       for (const call of calls) agent.update({ ...call, sessionUpdate: 'tool_call', status: 'in_progress' })
       return await never()
     })
-    await expect(make(reporting)).rejects.toMatchObject({ name: 'ImageRequestError', kind })
+    await expect(make(reporting)).rejects.toMatchObject({ name: 'ImageRequestError', kind: reported })
     for (const s of [asking, reporting]) expect([s.processes.length, s.leftovers()]).toEqual([1, []])
+  })
+
+  it('a call it reported in full may be asked for by its id alone', async () => {
+    const s = fixture(async (agent) => {
+      agent.update({ ...helper, sessionUpdate: 'tool_call', status: 'pending' })
+      await askLeave(agent, { toolCallId: helper.toolCallId })
+      save(s, agent)
+      return await never()
+    })
+    await expect(make(s)).resolves.toMatchObject({ mimeType: 'image/jpeg' })
+    expect(answers).toEqual(['allow'])
   })
 
   it.each([
@@ -469,7 +488,17 @@ describe('a picture on Antigravity', () => {
       agent.update({ ...helper, sessionUpdate: 'tool_call_update', status: 'failed' })
       return { stopReason: 'end_turn' }
     }, 'unsupported'],
+    ['agy says its model request failed', async (agent: Agent) => {
+      agent.update(text('\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n'))
+      return { stopReason: 'end_turn' }
+    }, 'unsupported'],
     // It may have been made.
+    ['the image subagent fails after it started a picture', async (agent: Agent) => {
+      agent.update(started)
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'call-2', name: 'generate_image', status: 'in_progress' })
+      agent.update({ ...helper, sessionUpdate: 'tool_call_update', status: 'failed' })
+      return { stopReason: 'end_turn' }
+    }, 'no_image'],
     ['the subagent ends without one', async (agent: Agent) => {
       agent.update(started)
       agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed' })
@@ -482,7 +511,7 @@ describe('a picture on Antigravity', () => {
     expect(s.processes).toHaveLength(1)
   })
 
-  it('an agent lost before its subagent starts made nothing; one lost after may have', async () => {
+  it('an agent lost once it was asked may have made one, whatever it reported; one lost before made none', async () => {
     const lost = async (reports: unknown[]) => {
       const s = fixture(async (agent) => {
         for (const report of reports) agent.update(report)
@@ -491,16 +520,36 @@ describe('a picture on Antigravity', () => {
       })
       return await make(s).catch((error: { kind: string }) => error.kind)
     }
-    expect(await lost([])).toBe('unsupported')
+    expect(await lost([])).toBe('no_answer')
     expect(await lost([started])).toBe('no_answer')
+    expect(await lost([started, { ...helper, sessionUpdate: 'tool_call_update', status: 'failed' }])).toBe('no_answer')
+    const early = fixture(never, { onOpen: (process) => process.exit() })
+    expect(await make(early).catch((error: { kind: string }) => error.kind)).toBe('unsupported')
+    expect(early.processes[0].requests.map(([method]) => method)).not.toContain(methods.agent.session.prompt)
   })
 
-  it('a picture saved just before the agent ended is still taken', async () => {
+  it('a picture saved just before the agent ended, or was lost, is still taken', async () => {
+    for (const lost of [false, true]) {
+      const s = fixture(async (agent) => {
+        save(s, agent)
+        if (lost) s.processes[0].exit()
+        return { stopReason: 'end_turn' }
+      })
+      await expect(make(s)).resolves.toMatchObject({ mimeType: 'image/jpeg' })
+      expect(s.leftovers()).toEqual([])
+    }
+  })
+
+  it.each([
+    ['reports a command', (agent: Agent) => agent.update({ sessionUpdate: 'tool_call', toolCallId: 'x', name: 'run_command', status: 'in_progress' })],
+    ['wrote in its folder', (agent: Agent) => writeFileSync(join(agent.cwd, 'notes.txt'), 'x')]
+  ])('a picture is not taken from an agent that %s: that may be where it came from', async (_name, breach) => {
     const s = fixture(async (agent) => {
       save(s, agent)
+      breach(agent)
       return { stopReason: 'end_turn' }
     })
-    await expect(make(s)).resolves.toMatchObject({ mimeType: 'image/jpeg' })
+    await expect(make(s)).rejects.toMatchObject({ name: 'ImageRequestError', kind: 'failed' })
     expect(s.leftovers()).toEqual([])
   })
 
@@ -532,7 +581,7 @@ describe('a picture on Antigravity', () => {
     vi.spyOn(service, 'configured').mockReturnValue(true)
     ;(service as unknown as { settings: { models: LlmModelOption[] } }).settings.models = [{ id: 'account-model', label: 'Account Model' }]
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await expect(service.generateImage(spec, new AbortController().signal)).resolves.toEqual({ mimeType: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64') })
+    await expect(service.generateImage(spec, new AbortController().signal)).resolves.toEqual({ mimeType: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 0xff, 0xd9]).toString('base64') })
     expect(readFileSync(log, 'utf8')).toContain('"optionId":"allow"')
     expect(ended).toHaveBeenCalledOnce()
   })
@@ -547,6 +596,21 @@ describe('a picture on Antigravity', () => {
     writeFileSync(join(folder, 'red_kite.jpg'), JPEG)
     expect(look()).toBeUndefined()
     expect(look()).toEqual({ mimeType: 'image/jpeg', data: JPEG.toString('base64') })
+  })
+
+  it.each([
+    ['PNG', Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('pixels'), Buffer.from([0, 0, 0, 0]), Buffer.from('IEND'), Buffer.from([0xae, 0x42, 0x60, 0x82])])],
+    ['JPEG', JPEG],
+    ['WebP', Buffer.concat([Buffer.from('RIFF'), Buffer.from([10, 0, 0, 0]), Buffer.from('WEBPpixels')])],
+    ['GIF', Buffer.from('GIF89apixels;')]
+  ])('a %s cut short is not taken, even when nothing writes any more', (_type, whole) => {
+    const folder = mkdtempSync(join(tmpdir(), 'mousse-agy-picture-'))
+    homes.push(folder)
+    writeFileSync(join(folder, 'red_kite'), whole.subarray(0, -1))
+    const look = pictureIn(folder)
+    expect([look(), look(), look(true)]).toEqual([undefined, undefined, undefined])
+    writeFileSync(join(folder, 'red_kite'), whole)
+    expect(look(true)?.data).toBe(whole.toString('base64'))
   })
 
   it('is offered by a signed-in entry that lists its models, and by no other', () => {
