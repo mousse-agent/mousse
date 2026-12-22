@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
 - Voice chat now speaks the replies in a new chat, instead of staying on Thinking.
 - When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
 - On Linux and macOS, Stop now ends a Claude Code that does not close by itself, along with the commands it left running.
