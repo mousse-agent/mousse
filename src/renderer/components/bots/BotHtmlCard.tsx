@@ -7,6 +7,7 @@ import { useNearViewport } from '../../lib/nearViewport'
 import { usePictures } from '../../lib/remotePictures'
 import { webPictureKey } from '../../lib/webPictures'
 import { subscribeAppletAppearance } from '../applets/appearance'
+import geist from '../../assets/fonts/geist/Geist-Variable.woff2'
 
 /**
  * A card of the bot's own HTML (`show_card`, type `html`), drawn as a still picture is.
@@ -48,11 +49,16 @@ img,svg{max-width:100%}img{height:auto}
 table{border-collapse:collapse}th{text-align:start}
 </style></head><body></body></html>`
 
+/** The app's own font, which its stylesheet gives this window alone. A card's page may load none, so it is handed this one. */
+let chatFont: Promise<FontFace> | undefined
+const loadChatFont = (): Promise<FontFace> => (chatFont ??= new FontFace('Geist', `url("${geist}")`, { weight: '100 900' }).load())
+
 /**
- * How often a card is measured again at one width. What is in it changes its height as its pictures come in and as the
- * theme changes. One whose styles follow their frame's height would change it on every turn, and the chat with it.
+ * How often a card is measured again at one width. What is in it changes its height as its pictures and its font come in
+ * and as the theme changes. One whose styles follow their frame's height would change it on every turn, and the chat
+ * with it.
  */
-const PICTURE_TURNS = 64
+const TURNS = 64
 
 export function BotHtmlCard({ card, botId, messageId }: { card: HtmlCard; botId?: string; messageId?: string }) {
   const [section, setSection] = useState<HTMLElement | null>(null)
@@ -77,6 +83,10 @@ export function BotHtmlCard({ card, botId, messageId }: { card: HtmlCard; botId?
     setPage(doc)
   }
   useLayoutEffect(write, [])
+
+  useEffect(() => {
+    if (page && typeof FontFace !== 'undefined') loadChatFont().then((font) => page.fonts.add(font), () => { /* The next font of the chat's list. */ })
+  }, [page])
 
   useEffect(() => page ? subscribeAppletAppearance((look) => {
     const root = page.documentElement
@@ -108,7 +118,7 @@ export function BotHtmlCard({ card, botId, messageId }: { card: HtmlCard; botId?
     let turns = 0
     const watch = new ResizeObserver(() => {
       const now = scroller.current?.clientWidth ?? 0
-      if (now !== width) [width, turns] = [now, PICTURE_TURNS]
+      if (now !== width) [width, turns] = [now, TURNS]
       if (turns-- > 0) fit()
     })
     watch.observe(page.body)

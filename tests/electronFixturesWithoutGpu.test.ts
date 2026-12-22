@@ -92,7 +92,7 @@ const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/renderer/bot-chat-pin-electron.test.ts:36': { starts: 'tests/fixtures/bot-chat-pin/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-pin/main.ts (line 33) in a temporary folder' },
   'tests/renderer/bot-chat-scroll-electron.test.ts:43': { starts: 'tests/fixtures/bot-chat-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-scroll/main.ts (line 40) in a temporary folder' },
   'tests/renderer/bot-chat-width-electron.test.ts:48': { starts: 'tests/fixtures/bot-chat-width/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-width/main.ts (line 45) in a temporary folder' },
-  'tests/renderer/bot-html-card-electron.test.ts:46': { starts: 'tests/fixtures/bot-html-card/main.ts', how: 'esbuild bundle of tests/fixtures/bot-html-card/main.ts (line 43) in a temporary folder' },
+  'tests/renderer/bot-html-card-electron.test.ts:48': { starts: 'tests/fixtures/bot-html-card/main.ts', how: 'esbuild bundle of tests/fixtures/bot-html-card/main.ts (line 45) in a temporary folder' },
   'tests/renderer/image-clipboard-electron.test.ts:52': { starts: 'tests/fixtures/image-clipboard/main.ts', how: 'esbuild bundle of tests/fixtures/image-clipboard/main.ts (line 48) in a temporary folder' },
   'tests/renderer/archived-list-electron.test.ts:56': { starts: 'tests/fixtures/archived-list/main.ts', how: 'esbuild bundle of tests/fixtures/archived-list/main.ts (line 53) in a temporary folder' },
   'tests/renderer/shell-scroll-electron.test.ts:34':{ starts: 'tests/fixtures/shell-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/shell-scroll/main.ts (line 31) in a temporary folder' },

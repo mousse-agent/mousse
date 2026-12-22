@@ -89,6 +89,15 @@ const box = (element: Element) => { const { left, top, width, height } = element
     const outer = frame().getBoundingClientRect()
     return { x: Math.round(outer.left + inner.left + 4), y: Math.round(outer.top + inner.top + inner.height / 2) }
   },
+  /** How wide narrow and wide letters are in the card: the same in the fixture's fallback font, and not in the app's. */
+  letters: () => ['i', 'm'].map((letter) => {
+    const word = inside().createElement('span')
+    word.textContent = letter.repeat(20)
+    inside().body.append(word)
+    const { width } = word.getBoundingClientRect()
+    word.remove()
+    return width
+  }),
   /** The card's height in each of the next `count` frames, told apart. */
   heights: async (count: number) => {
     const seen = new Set<number>()

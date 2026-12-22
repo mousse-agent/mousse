@@ -28,6 +28,8 @@ interface Evidence {
   names: string[]
   /** The heights a card whose styles follow its frame's height still takes after a while. */
   follows: number[]
+  /** The widths of twenty i's and twenty m's in it. */
+  letters: [number, number]
   ran: number; reached: string[]; scrolled: number; heard: string[]; errors: string[]
   /** The window is still where it was. */
   at: boolean
@@ -81,7 +83,8 @@ it('is drawn as written: its pictures, its chart, its table and what fades in', 
   expect([...evidence.shown].sort()).toEqual(['https://pictures.invalid/paper.png', 'https://pictures.invalid/rome.png'])
 })
 
-it("has the chat's colours, follows a theme change, and is drawn again when its row moves", () => {
+it("has the chat's font and colours, follows a theme change, and is drawn again when its row moves", () => {
+  expect(evidence.letters[0]).toBeLessThan(evidence.letters[1])
   expect([evidence.layout.colour, evidence.layout.scheme]).toEqual(['rgb(1, 2, 3)', 'dark'])
   expect([evidence.recoloured.colour, evidence.recoloured.scheme]).toEqual(['rgb(9, 8, 7)', 'light'])
   expect(evidence.moved).toEqual(evidence.recoloured)

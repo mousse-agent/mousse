@@ -27,7 +27,7 @@ async function main() {
     const asset = { '/entry.js': 'application/javascript', '/entry.css': 'text/css' }[request.url ?? '']
     response.setHeader('Content-Type', asset ?? 'text/html')
     if (!asset && request.url !== '/' && request.url !== '/control') asked.push(request.url!)
-    response.end(asset ? readFileSync(join(directory, request.url!.slice(1))) : request.url === '/control' ? '<!doctype html>' : '<!doctype html><html data-theme="dark"><meta charset="utf-8"><link rel="stylesheet" href="/entry.css"><style>*{box-sizing:border-box}:root{--text-primary:rgb(1, 2, 3)}body{margin:0}</style><div id="root"></div><script src="/entry.js"></script></html>')
+    response.end(asset ? readFileSync(join(directory, request.url!.slice(1))) : request.url === '/control' ? '<!doctype html>' : '<!doctype html><html data-theme="dark"><meta charset="utf-8"><link rel="stylesheet" href="/entry.css"><style>*{box-sizing:border-box}:root{--text-primary:rgb(1, 2, 3)}body{margin:0;font-family:Geist,monospace}</style><div id="root"></div><script src="/entry.js"></script></html>')
   })
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
   const home = `http://127.0.0.1:${(server.address() as { port: number }).port}`
@@ -47,6 +47,7 @@ async function main() {
     await execute("qa.render('layout', 600)")
     await settle()
     evidence.layout = await execute('qa.drawn()')
+    evidence.letters = await execute('qa.letters()')
     evidence.shown = await execute('qa.asked()')
     await execute('qa.recolour()')
     await settle()
