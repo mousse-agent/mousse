@@ -54,8 +54,9 @@ async function helperAlive(): Promise<boolean> {
 
 const front = new LanFront({
   log,
-  makeMdns: () => makeFrontMdns(log),
+  makeMdns: (onSendStatus) => makeFrontMdns(log, undefined, undefined, onSendStatus),
   helperAlive,
+  onLanHealth: (blockedLinks) => send({ type: 'lanHealth', blockedLinks }),
   onBound: (answer) => send({ type: 'bound', answer, port: front.listenPort() })
 })
 

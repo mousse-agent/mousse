@@ -2004,6 +2004,30 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(host.textContent).not.toContain('route_not_allowed')
   })
 
+  it('names blocked macOS Local Network access on the Same network route row instead of bare Failed', async () => {
+    daemon({
+      lanAccess: {
+        state: 'blocked',
+        reason: 'local_network_denied',
+        interfaces: ['en1'],
+        errno: 'EHOSTUNREACH'
+      },
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connected',
+          online: true,
+          route: 'relay',
+          routeChoice: { checks: [{ key: 'local', failed: true }] }
+        })
+      ]
+    })
+    await mount()
+    expect(routeRows()).toContainEqual(
+      expect.stringMatching(/^Same network · Local Network access may be blocked · Failed$/)
+    )
+  })
+
   it('shows the transport of a connection only the other computer made', async () => {
     daemon({
       devices: [
