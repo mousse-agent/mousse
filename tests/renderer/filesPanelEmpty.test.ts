@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reloadWindow } from '../../src/renderer/services/reloadWindow'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../../src/renderer/stores/filesStore'
-import type { GitThreadHead, MainView, Thread } from '../../src/shared/types'
+import type { FilesChangedEvent, GitThreadHead, MainView, Thread } from '../../src/shared/types'
 import { ownedTemp } from '../support/tmp'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -29,18 +29,23 @@ vi.mock('../../src/renderer/components/FileTree', () => ({
 
 const { MainViewTabs } = await import('../../src/renderer/components/MainViewTabs')
 const { FilesPanel } = await import('../../src/renderer/components/FilesPanel')
+const { forgetFollowedFolders } = await import('../../src/renderer/lib/filesChanged')
+const { forgetThreadLocations } = await import('../../src/renderer/hooks/useActiveProjectPath')
 const { ToastHost, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 
 let root: Root
 let host: HTMLElement
 let listDir: ReturnType<typeof vi.fn>
-let headsChanged: ((event: { threadIds: string[] }) => void) | undefined
+let filesChanged: ((event: FilesChangedEvent) => void) | undefined
+const worktreeChanged = (threadId: string) => filesChanged?.({ threadId, changed: ['folder', 'files', 'git'] })
 const initialApp = useAppStore.getState()
 const initialFiles = useFileWorkspaceStore.getState()
 const threadFolders: Record<string, string | null> = {}
 const threadHeads: Record<string, GitThreadHead> = {}
 
 beforeEach(() => {
+  forgetThreadLocations()
+  forgetFollowedFolders()
   useAppStore.setState({ openedSurfaceKinds: ['files'], mainView: 'files' })
   host = document.createElement('div')
   document.body.append(host)
@@ -55,14 +60,16 @@ beforeEach(() => {
       getActiveProjectPath: async (threadId?: string | null) => (threadId ? threadFolders[threadId] ?? null : null)
     },
     git: {
-      heads: async ({ threadIds }: { threadIds: string[] }) => ({ threads: Object.fromEntries(threadIds.map((id) => [id, threadHeads[id] ?? { project: true }])) }),
-      onHeadsChanged: (listener: typeof headsChanged) => {
-        headsChanged = listener
-        return () => { headsChanged = undefined }
-      }
+      heads: async ({ threadIds }: { threadIds: string[] }) => ({ threads: Object.fromEntries(threadIds.map((id) => [id, threadHeads[id] ?? { project: true }])) })
     },
     workspace: { getStatus: async () => ({}) },
     fs: {
+      // Not watched yet: a test that is about a change says so itself.
+      follow: () => new Promise(() => undefined),
+      onChanged: (listener: typeof filesChanged) => {
+        filesChanged = listener
+        return () => { filesChanged = undefined }
+      },
       readFile: async () => text('hello'), saveFile: async (_path: string, content: string) => ({ revision: content }), readAsset: async () => null, listDir, listDrives: async () => ({ home: '/home/me', drives: [{ path: '/', label: '/' }] })
     },
     threads: { select: async () => undefined }
@@ -170,11 +177,11 @@ describe('Files panel without an open file', () => {
     if (legacy) expect(host.textContent).toContain('Path is outside the project root')
     await browseTo(folder)
     window.mousse.app.getFilesRoot = async () => { throw new Error('Checkout drive not answering') }
-    await act(async () => headsChanged?.({ threadIds: [threadId] }))
+    await act(async () => worktreeChanged(threadId))
     expect(tree().dataset.listRoot).toBe(folder)
     if (legacy) {
       window.mousse.app.getFilesRoot = async () => checkout
-      await act(async () => headsChanged?.({ threadIds: [threadId] }))
+      await act(async () => worktreeChanged(threadId))
     }
 
     readFile.mockClear()
@@ -232,14 +239,14 @@ describe('Files panel without an open file', () => {
     expect(editor()).toBeNull()
 
     window.mousse.app.getFilesRoot = async () => threadFolders[threadId]!
-    await act(async () => headsChanged?.({ threadIds: [threadId] }))
+    await act(async () => worktreeChanged(threadId))
     expect(readFile.mock.calls.map(([path, project, thread, folder]) => [win32.normalize(path), project, thread, folder]))
       .toEqual([[projectFile, undefined, threadId, undefined]])
     expect(editor()?.value).toBe('same bytes')
     await editText('my project edit')
 
     threadFolders[threadId] = worktree
-    await act(async () => headsChanged?.({ threadIds: [threadId] }))
+    await act(async () => worktreeChanged(threadId))
     const reload = vi.fn()
     await act(async () => { expect(await reloadWindow(reload)).toBe('unsaved') })
     expect(disk.get(projectFile)).toBe('same bytes')
@@ -398,10 +405,12 @@ describe('Files panel without an open file', () => {
     await act(async () => { void reloadWindow(vi.fn()) })
     const slowRead = answer!
     expect(slowRead).toBeDefined()
-    window.mousse.fs.readFile = read
+    // The tab is read again when its profile is back; what the disk says is not known yet when the edit is discarded.
+    window.mousse.fs.readFile = async () => { throw new Error('The other computer is offline') }
     const { profileId } = useAppStore.getState()
     await act(async () => useAppStore.setState({ profileId: 'another-profile' }))
     await act(async () => useAppStore.setState({ profileId }))
+    window.mousse.fs.readFile = read
     await act(async () => press('Discard edit')!.click())
     await settles(() => saves.length > 0)
     expect(saves).toEqual(['opened'])
@@ -429,6 +438,7 @@ describe('Files panel without an open file', () => {
     await act(async () => tree().click())
     expect(editor()?.readOnly).toBe(false)
     disk = { ...disk, revision: 'other bytes', notUtf8: true }
+    await act(async () => filesChanged?.({ root: '/repo', changed: ['files'] }))
     await settles(() => editor()?.readOnly === true)
     expect(editor()?.readOnly).toBe(true)
   })
@@ -609,6 +619,112 @@ describe('Files panel without an open file', () => {
   })
 })
 
+describe('an open file that something else changed', () => {
+  it('shows what is on disk now, and keeps unsaved edits and says so instead of taking or overwriting it', async () => {
+    const threadId = 'changed-outside'
+    const disk = new Map([['/repo/notes.txt', 'first']])
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ ...filesOpen, activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
+    window.mousse.fs.readFile = async (path, _project, _thread, folder) => text(disk.get(posix.resolve(folder ?? '/repo', path))!)
+    const saveFile = vi.fn(async () => ({ revision: '' }))
+    window.mousse.fs.saveFile = saveFile
+    const fileChanged = () => act(async () => filesChanged?.({ root: '/repo', changed: ['files'] }))
+    await mountFiles()
+    await act(async () => tree().click())
+    expect(editor()?.value).toBe('first')
+
+    disk.set('/repo/notes.txt', 'second')
+    await fileChanged()
+    expect(editor()?.value).toBe('second')
+
+    await editText('mine')
+    disk.set('/repo/notes.txt', 'third')
+    await fileChanged()
+    expect(editor()?.value).toBe('mine')
+    expect(host.textContent).toContain('This file changed on disk. Your edits were kept.')
+    await fileChanged()
+    expect(await reloadWindow(async () => undefined)).not.toBe('reloaded')
+    expect(saveFile).not.toHaveBeenCalled()
+  })
+
+  it('is read once more however many changes are told while it is being read, and not after the panel is gone', async () => {
+    const threadId = 'read-slowly'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ ...filesOpen, activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
+    let disk = 'first'
+    const reads: Array<(content: string) => void> = []
+    window.mousse.fs.readFile = async () => text(disk)
+    const fileChanged = () => act(async () => filesChanged?.({ root: '/repo', changed: ['files'] }))
+    const later = () => act(async () => { await new Promise((done) => setTimeout(done, 500)) })
+    await mountFiles()
+    await act(async () => tree().click())
+    expect(editor()?.value).toBe('first')
+
+    window.mousse.fs.readFile = () => new Promise((done) => { reads.push((content) => done(text(content))) })
+    for (let n = 0; n < 5; n++) await fileChanged()
+    expect(reads).toHaveLength(1)
+    disk = 'second'
+    await act(async () => reads[0]!('first'))
+    await later()
+    expect(reads).toHaveLength(2)
+    await act(async () => reads[1]!(disk))
+    await later()
+    expect(reads).toHaveLength(2)
+    expect(editor()?.value).toBe('second')
+
+    await fileChanged()
+    await fileChanged()
+    expect(reads).toHaveLength(3)
+    act(() => root.unmount())
+    root = createRoot(host)
+    await later()
+    expect(reads).toHaveLength(3)
+  })
+
+  it('follows nothing and reads nothing while the panel is hidden, an open search included, and searches again once it shows', async () => {
+    const threadId = 'hidden-panel'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ ...filesOpen, profileReady: true, activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
+    const follow = vi.fn(async (_folders: unknown[], _again?: boolean) => undefined)
+    const search = vi.fn(async () => ({ root: '/repo', source: null, results: [], indexed: 1, indexedAt: 1, truncated: false, indexing: false, complete: true }))
+    Object.assign(window.mousse.fs, { follow, search })
+    const show = (showing: boolean) => act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel, { showing }))))
+    const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)) })
+    await show(true)
+    await act(async () => tree().click())
+    await act(async () => host.querySelector<HTMLButtonElement>('.main-view-tab-select[title="Files"]')!.click())
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Search files"]')!.click())
+    await act(async () => {
+      const input = host.querySelector<HTMLInputElement>('.files-header-search input')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'notes')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await wait(500)
+    expect(search).toHaveBeenCalled()
+    expect(follow.mock.lastCall![0]).toContainEqual({ threadId, files: true })
+
+    // Changed twice while it is read, so it is to be read once more; but the panel is hidden before that.
+    const reads: Array<() => void> = []
+    window.mousse.fs.readFile = () => new Promise((done) => { reads.push(() => done(text('hello'))) })
+    await act(async () => filesChanged?.({ root: '/repo', changed: ['files'] }))
+    await act(async () => filesChanged?.({ root: '/repo', changed: ['files'] }))
+    expect(reads).toHaveLength(1)
+    search.mockClear()
+    await show(false)
+    await act(async () => reads[0]!())
+    await wait(500)
+    expect(reads).toHaveLength(1)
+    expect(follow.mock.lastCall![0]).toEqual([])
+
+    await act(async () => filesChanged?.({ threadId, changed: ['files', 'search'] }))
+    await wait(300)
+    expect(search).not.toHaveBeenCalled()
+    await show(true)
+    await wait(500)
+    expect(search).toHaveBeenCalled()
+  })
+})
+
 describe('the folder the Files tree shows', () => {
   it.each([
     ['\\\\server\\share\\other\\notes.txt'],
@@ -687,7 +803,7 @@ describe('the folder the Files tree shows', () => {
 
     threadFolders[threadId] = worktree
     threadHeads[threadId] = { own: true, branch: 'notes', generation: 0, lifecycle: 'ready', folder: worktree }
-    await act(async () => headsChanged?.({ threadIds: [threadId] }))
+    await act(async () => worktreeChanged(threadId))
     const reload = vi.fn()
     await act(async () => { expect.soft(await reloadWindow(reload)).toBe('unsaved') })
     expect(disk.get(worktree + '/notes.txt')).toBe('same bytes')

@@ -25,6 +25,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A terminal you open on another computer now keeps running while you are away from it.
 - Files you edit before you send a message now always stay as you left them when you undo that message.
 - Mousse no longer opens a profile last used with a version older than 0.1.4. It tells you so and leaves the data as it is. Open the profile once with Mousse 0.3.0 first, then with this version.
+- The file list, open files, Changes, the branch name and file search now follow every change right away, also one made in a terminal or another editor.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Settings > Devices is new. It shows this computer and one device side by side: what each may do on the other, and every way they connect, which you add, turn off or test in one place.
