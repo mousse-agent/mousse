@@ -503,13 +503,19 @@ export class OpencodeSessions {
     // Called whenever a steer leaves `steers` (read or cancelled).
     let steersChanged: (() => void) | undefined
     // Batches for the next prompt of the turn (the run's end), and the ones it carries.
-    const nextPrompt: Array<{ token: string; text: string; images: readonly ChatImageAttachment[] }> = []
+    const nextPrompt: Array<{ token: string; text: string; images: readonly ChatImageAttachment[]; person: boolean }> = []
     let running = false
+    // The execution of the prompt in flight works on it: only then can an interrupt stop it.
+    let working = false
     // Send now is cutting the execution: OpenCode resumes with the steers in its inbox (`resume=true`).
     let interrupting = false
     // A person's steer is cutting the reply being written: the execution is interrupted for good, and the next prompt
     // carries the steer (`nextPrompt`).
     let cutting = false
+    // The cut's interrupt request, until OpenCode answered it: the next prompt is not sent before.
+    let cutRequest: Promise<void> | undefined
+    // OpenCode did not interrupt this step: the next one is tried again.
+    let cutRefused = false
     // The calls OpenCode runs now. A call it only writes is not one: OpenCode starts a message's calls once it is whole.
     const executing = new Set<string>()
     let loopDone = false
@@ -644,6 +650,13 @@ export class OpencodeSessions {
     }
 
     const onEvent = (event: Record<string, unknown>) => {
+      handleEvent(event)
+      if (!/^session\.(step|text|reasoning|tool)\./.test(str(event.type) ?? '')) return
+      working = true
+      if (event.type === 'session.step.started') cutRefused = false
+      cutIfWaiting()
+    }
+    const handleEvent = (event: Record<string, unknown>) => {
       const type = str(event.type) ?? ''
       const data = isRecord(event.data) ? event.data : {}
       const block = `${str(data.assistantMessageID) ?? ''}:${typeof data.ordinal === 'number' ? data.ordinal : 0}`
@@ -784,7 +797,7 @@ export class OpencodeSessions {
       if (loopDone) return delivery.rejected(batch.token, { until: 'turn_end' })
       // Between prompts (the run's end): the next prompt carries it.
       if (trigger === 'boundary' || !running || (cutting && batch.messages.length)) {
-        nextPrompt.push({ token: batch.token, text: batch.text, images: batch.images })
+        nextPrompt.push({ token: batch.token, text: batch.text, images: batch.images, person: batch.person })
         return delivery.providerOwned(batch.token)
       }
       if (trigger === 'interrupt') {
@@ -812,29 +825,38 @@ export class OpencodeSessions {
       if (!batch.canProceed()) return delivery.rejected(batch.token)
       // OpenCode reads a steer only once the whole message is written and every call in it has run. While none runs yet,
       // a person's steer cuts the message instead, so no call it is still writing starts first.
-      if (batch.person && !executing.size && !interrupting) return cutFor(batch)
+      if (batch.person && !executing.size && !interrupting) {
+        nextPrompt.push({ token: batch.token, text: batch.text, images: batch.images, person: true })
+        delivery.providerOwned(batch.token)
+        cutIfWaiting()
+        return
+      }
       await steerIn(batch)
     }
     /**
-     * Interrupts the execution and leaves the batch to the next prompt. Not a steer with `resume=true`: OpenCode does not
-     * resume when it read the steer just before the interrupt came, and the turn would end unanswered.
+     * Interrupts the execution for a person's message the next prompt carries, while no call runs; before the execution
+     * works on its prompt there is nothing to stop yet, and its first event asks again. Not a steer with `resume=true`:
+     * OpenCode does not resume when it read the steer just before the interrupt came, and the turn would end unanswered.
      */
-    const cutFor = async (batch: DeliveryBatch): Promise<void> => {
+    const cutIfWaiting = (): void => {
+      if (!running || !working || cutting || cutRefused || interrupting || executing.size || input.signal?.aborted || !nextPrompt.some((entry) => entry.person)) return
       cutting = true
-      nextPrompt.push({ token: batch.token, text: batch.text, images: batch.images })
-      input.delivery!.providerOwned(batch.token)
       const settle = ending
-      try {
-        await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/interrupt`)
-      } catch {
-        // Not interrupted: it goes in at the run's end, and waits until then.
-        if (settle !== ending || !running) return
-        cutting = false
-        input.delivery!.providerOwned(batch.token, { until: 'turn_end' })
-        return
-      }
-      const timer = setTimeout(() => { if (cutting) settle?.({ kind: 'interrupted' }) }, this.options.interruptWaitMs ?? 10_000)
-      timer.unref?.()
+      cutRequest = client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/interrupt`)
+        .then((reply) => !(isRecord(reply) && reply.interrupted === false), () => false)
+        .then((interrupted) => {
+          if (settle !== ending || !running) return
+          if (interrupted) {
+            // OpenCode confirms with `session.execution.interrupted`; past the wait the run counts as ended.
+            const timer = setTimeout(() => { if (cutting) settle?.({ kind: 'interrupted' }) }, this.options.interruptWaitMs ?? 10_000)
+            timer.unref?.()
+            return
+          }
+          // Not interrupted: the next step tries again, else it goes in at the run's end.
+          cutting = false
+          cutRefused = true
+          for (const entry of nextPrompt) input.delivery?.providerOwned(entry.token, { until: 'turn_end' })
+        })
     }
     /** Into the running run: OpenCode's loop reads it at its next step and waits for a running tool by itself. */
     const steerIn = async (batch: DeliveryBatch): Promise<boolean> => {
@@ -902,7 +924,16 @@ export class OpencodeSessions {
       let carried: string[] = []
       try {
         for (;;) {
+          // What came while the session opened goes in with the prompt.
+          if (nextPrompt.length) {
+            const waiting = nextPrompt.splice(0)
+            carried.push(...waiting.map((entry) => entry.token))
+            const files = filesOf(waiting.flatMap((entry) => [...entry.images]))
+            body = { ...body, text: `${str(body.text) ?? ''}\n\nAdditional guidance:\n${waiting.map((entry) => entry.text).join('\n')}`, ...(files.length ? { files: [...(Array.isArray(body.files) ? body.files : []), ...files] } : {}) }
+          }
           running = true
+          working = false
+          cutRefused = false
           await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body, ...(input.signal ? { signal: input.signal } : {}) })
             .catch((error: unknown) => {
               if (input.signal?.aborted) return
@@ -916,6 +947,9 @@ export class OpencodeSessions {
           if (input.signal?.aborted) stop()
           const end = await ended
           running = false
+          // An interrupt still on its way would otherwise stop the next prompt.
+          await cutRequest
+          cutRequest = undefined
           for (const callId of [...openTools.keys()]) closeTool(callId, 'unfinished')
           if (end.kind === 'failed' && !input.signal?.aborted) {
             if (reportedUsage) input.onUsage?.(usage)

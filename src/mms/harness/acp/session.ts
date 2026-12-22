@@ -2339,10 +2339,11 @@ export class AcpSessions {
       /**
        * Whether a person's steer cancels the running prompt and goes in as the next one, rather than as a second prompt.
        * The agent reads a second prompt only once the message it is writing is whole and every call in it has run (seen on
-       * agy 1.6.1), so while no call runs a cancel keeps new ones from starting first. Not with background work, which
-       * the cancel could end too.
+       * agy 1.6.1, which also keeps a prompt cancelled the moment it was sent), so while no call runs a cancel keeps new
+       * ones from starting first. Not with background work, which the cancel could end too (a subagent the agent answered
+       * twice since is over, as at the turn's end).
        */
-      const cutsForSteer = () => !openTools.size && !launchedSubagents.size && !turnProcess.backgroundTasks?.size
+      const cutsForSteer = () => !openTools.size && !turnProcess.backgroundTasks?.size && ![...launchedSubagents.values()].some((sub) => sub.textResponses < 2)
       /** Cancels the running prompt for the drained steers: the next prompt carries them. */
       const cut = (): void => {
         cancelSent = true

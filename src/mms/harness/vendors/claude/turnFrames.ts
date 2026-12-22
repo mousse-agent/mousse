@@ -26,6 +26,12 @@ function isAbortedResult(message: SDKMessage): boolean {
   return reason === 'aborted_streaming' || reason === 'aborted_tools'
 }
 
+/**
+ * Tools whose running call a `now` message leaves alone while it cuts the reply (seen on Claude Code 2.1.354): the call
+ * ends on its own and its result is kept. An MCP call is cancelled instead, and so is WebFetch.
+ */
+const RUNS_ON_THROUGH_A_CUT: ReadonlySet<string> = new Set(['Bash', 'Write'])
+
 /** Where a turn's frames are reported; the slice of the chat input the stream needs. */
 export interface TurnFrameSink {
   onText: (text: string) => void
@@ -54,12 +60,6 @@ export interface TurnFrameSink {
  * session id. Both ways of running a turn (a one-shot query and a live one) feed their frames here;
  * what a result means stays with the caller.
  */
-/**
- * Tools whose running call a `now` message leaves alone while it cuts the reply (seen on Claude Code 2.1.354 for `Bash`
- * and `Write`): the call ends on its own and its result is kept. An MCP call is cancelled instead, and so is WebFetch.
- */
-const RUNS_ON_THROUGH_A_CUT: ReadonlySet<string> = new Set(['Bash', 'Read', 'Write', 'Edit', 'NotebookEdit', 'Glob', 'Grep'])
-
 /** The model Claude Code names on a message it made up itself, with no request to the model. */
 const SYNTHETIC_MODEL = '<synthetic>'
 

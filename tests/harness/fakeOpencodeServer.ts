@@ -40,6 +40,8 @@ export interface FakeOpencode {
   onInterrupt: (session: FakeSession, resume: boolean) => void
   /** `interrupt` fails (HTTP 500) and nothing is interrupted. */
   refuseInterrupt?: boolean
+  /** Holds the answer to `interrupt` until it resolves. */
+  interruptGate?: Promise<void>
   /** What happens on `DELETE .../inbox/:inboxID` (default: the item is cancelled, `session.inbox.cancelled`). */
   onInboxCancel: (session: FakeSession, inboxId: string) => void
   /** What happens when a permission request is answered. */
@@ -169,6 +171,7 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
       }
       if (req.method === 'POST' && rest === 'interrupt') {
         if (fake.refuseInterrupt) return json(500, {})
+        await fake.interruptGate
         json(200, { interrupted: true })
         const resume = url.searchParams.get('resume') === 'true'
         setImmediate(() => fake.onInterrupt(session, resume))

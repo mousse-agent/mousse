@@ -363,6 +363,7 @@ interface DrainedSteer {
   text: string
   token: string
   images?: ChatImageAttachment[]
+  person: boolean
 }
 
 /** What a turn produced so far; kept when it ends early. */
@@ -758,6 +759,13 @@ export class CursorSessions {
     let interruptRun: (() => void) | undefined
     // Each open call of the run, with its title and name, so the run's end closes it as the call it was.
     const tools = new Map<string, { title: string; toolName?: string; useToolTarget?: string }>()
+    // The run in flight reported something, so Cursor has its prompt: one cancelled before that could be lost.
+    let working = false
+    // Cursor takes a steer only at the run's next safe step, after the calls the model is writing. A person's message
+    // the next run carries cancels this one instead, as soon as it works and while no call runs.
+    const cutIfWaiting = (): void => {
+      if (running && working && !tools.size && !stop.aborted && pendingSteers.some((entry) => entry.person)) interruptRun?.()
+    }
     let loopDone = false
     // However the turn ends early (a Stop, a failure, the host gone): batches no run carried go back (held after a
     // Stop), and a follow-up the server queued that never started is uncertain.
@@ -773,7 +781,7 @@ export class CursorSessions {
       if (!delivery) return
       if (stop.aborted) return delivery.held(batch.token)
       if (steerFailure || loopDone) return delivery.rejected(batch.token, { until: 'turn_end' })
-      const entry: DrainedSteer = { text: batch.text, token: batch.token, ...(batch.images.length ? { images: [...batch.images] } : {}) }
+      const entry: DrainedSteer = { text: batch.text, token: batch.token, person: batch.person, ...(batch.images.length ? { images: [...batch.images] } : {}) }
       // Between runs (the boundary): the next run carries it.
       if (trigger === 'boundary' || !running) {
         pendingSteers.push(entry)
@@ -791,13 +799,11 @@ export class CursorSessions {
         interruptRun?.()
         return
       }
-      // Cursor takes a steer only at the run's next safe step, after the calls the model is writing. While none runs, a
-      // person's batch cancels the run instead and goes as the next one, so no new call starts first.
-      if (batch.person && !tools.size && interruptRun) {
+      if (batch.person && !tools.size) {
         if (!batch.canProceed()) return delivery.rejected(batch.token)
         pendingSteers.push(entry)
         delivery.providerOwned(batch.token)
-        interruptRun()
+        cutIfWaiting()
         return
       }
       // A batch with images waits for the run's end (or Send now): `Run.steer` takes text alone.
@@ -830,6 +836,14 @@ export class CursorSessions {
     for (;;) {
       if (stop.aborted) throw new TurnStopped()
       if (steerFailure) throw steerFailure
+      // What came while the agent opened, or a run was being prepared, goes in with the run.
+      while (!adopt && pendingSteers.length) {
+        const waiting = pendingSteers.splice(0)
+        carried.push(...waiting)
+        prompt += `\n\nAdditional guidance:\n${waiting.map((entry) => entry.text).join('\n')}`
+        images = [...images, ...(await stoppable(prepareSteerImages(input.prepareImages, waiting.flatMap((entry) => entry.images ?? [])), stop)).map((image) => ({ data: image.data, mimeType: image.mimeType }))]
+      }
+      working = false
       const params = { agentId, text: prompt, ...(images.length ? { images } : {}), model, mode: 'agent' as const, ...(mcpServers ? { mcpServers } : {}) }
       // The run is registered before it is sent: a Stop while the send is in flight cancels it as
       // soon as its id is known (and the gateway's deadline ends the host when that never comes).
@@ -879,7 +893,7 @@ export class CursorSessions {
       const base = progress.text ? `${progress.text}\n\n` : ''
       if (base) input.onTextSeparator?.(progress.text.length, '\n\n')
       let runText = ''
-      host.watchRun(runId, {
+      const listener: CursorRunListener = {
         update: (update) => {
           switch (update.type) {
             case 'text-delta':
@@ -929,7 +943,7 @@ export class CursorSessions {
           }
         },
         end: (end) => endRun(end)
-      })
+      }
       // Send now: cancel the run (with the gateway's deadline) and send the batch as the next one.
       let cancelling = false
       interruptRun = () => {
@@ -950,6 +964,15 @@ export class CursorSessions {
         }, { provider: '', sessionId: agentId }, { threadId: input.threadId, ...(this.options.cancelDeadlineMs !== undefined ? { deadlineMs: this.options.cancelDeadlineMs } : {}) })
           .catch((error: unknown) => { steerFailure ??= error instanceof Error ? error : new Error(String(error)) })
       }
+      // Watched last: updates that came before this are handed over at once.
+      host.watchRun(runId, {
+        ...listener,
+        update: (update) => {
+          listener.update(update)
+          working = true
+          cutIfWaiting()
+        }
+      })
       let end: RunEnd
       try {
         end = await ended

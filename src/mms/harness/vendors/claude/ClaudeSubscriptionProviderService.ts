@@ -3989,15 +3989,16 @@ export class ClaudeSubscriptionProviderService {
         const dispatch = (prepared: readonly ChatImageAttachment[]): Promise<void> => {
           if (pending?.returned) return Promise.resolve()
           // A person's batch cuts the reply being written, where no call it issued is lost by that (`steerCutsReply`);
-          // any other, and an agent's note, waits for the next step. Decided at the push: images may have taken a while.
-          const priority: 'now' | 'next' = interrupt || (batch.person && frames.steerCutsReply()) ? 'now' : 'next'
+          // any other, and an agent's note, waits for the next step. Decided again at the push: a call may start while
+          // a subagent moves to the background.
+          const priority = (): 'now' | 'next' => (interrupt || (batch.person && frames.steerCutsReply()) ? 'now' : 'next')
           return liveSession.steer(run, steerContent(batch.text, prepared), (id) => {
             if (pending) dropPendingLiveSteer(pending)
             pushed(id)
           }, {
             interrupt,
             priority,
-            subagents: priority === 'now' ? frames.foregroundSubagents() : [],
+            subagents: priority() === 'now' ? frames.foregroundSubagents() : [],
             // Moved once: a later steer does not ask again.
             moved: (callId) => frames.markBackgrounded(callId),
             notMovable: (callId) => {

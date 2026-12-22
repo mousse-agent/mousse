@@ -262,11 +262,15 @@ describe('Cursor behind the gateway', () => {
 describe('Cursor delivery: text into the running run (`Run.steer`), images with the next run, Send now', () => {
   const STEER = 'Use pnpm, not npm'
   const IMAGE = { name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }
-  function world(steer: (params: Record<string, unknown>, fake: FakeCursorHost) => unknown = () => ({ outcome: 'complete_delivered' })) {
+  function world(steer: (params: Record<string, unknown>, fake: FakeCursorHost) => unknown = () => ({ outcome: 'complete_delivered' }), sending?: (n: number) => Promise<void> | undefined) {
     let runs = 0
     const host = new FakeCursorHost({
       create: () => ({ agentId: 'agent-1' }),
-      send: () => ({ runId: `run-${++runs}` }),
+      send: async () => {
+        const n = ++runs
+        await sending?.(n)
+        return { runId: `run-${n}` }
+      },
       steer,
       cancel: (params, fake) => {
         setTimeout(() => fake.emit({ event: 'run_end', runId: params.runId as string, status: 'cancelled' }), 5)
@@ -303,6 +307,88 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     expect(await handle.result).toMatchObject({ aborted: false })
     expect(w.sent()).toEqual([{ text: 'hi' }, { text: STEER, ...(images ? { images: [{ data: 'AAAA', mimeType: 'image/png' }] } : {}) }])
     expect(w.control.read).toEqual([STEER])
+    w.control.close()
+  })
+
+  it('a second steer while the first one starts its run cancels that run as soon as it works, and is the run after it', async () => {
+    let sent!: () => void
+    const sending = new Promise<void>((resolve) => { sent = resolve })
+    const w = world(undefined, (n) => (n === 2 ? sending : undefined))
+    const handle = await w.turn()
+    await w.running(1)
+    w.writes('run-1', 'working')
+    w.control.steer(STEER)
+    await w.running(2)
+    w.control.steer('And skip the docs')
+    await vi.waitFor(() => expect(w.control.state('And skip the docs')).toBe('provider_owned'))
+    sent()
+    await vi.waitFor(() => expect(w.control.read).toEqual([STEER]))
+    // Cursor showed nothing of that run yet, so its prompt may not be kept: not cancelled before it does.
+    expect(w.host.calls('cancel')).toHaveLength(1)
+    w.writes('run-2', 'Switching')
+    await w.running(3)
+    w.end('run-3')
+    expect(await handle.result).toMatchObject({ aborted: false })
+    expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }, { runId: 'run-2' }])
+    expect(w.sent().map((run) => run.text)).toEqual(['hi', STEER, 'And skip the docs'])
+    expect(w.control.read).toEqual([STEER, 'And skip the docs'])
+    w.control.close()
+  })
+
+  it('a steer that comes as the run is being sent cancels it once it works, or once its first call ended', async () => {
+    for (const first of ['text', 'call'] as const) {
+      const w = world()
+      const handle = await w.turn()
+      await w.running(1)
+      // Nothing of the run came back yet.
+      w.control.steer(STEER)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(w.host.calls('cancel')).toEqual([])
+      if (first === 'call') {
+        w.toolStart('run-1', 'call-1')
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        expect(w.host.calls('cancel')).toEqual([])
+        w.toolEnd('run-1', 'call-1')
+      } else w.writes('run-1', 'working')
+      await w.running(2)
+      expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }])
+      w.end('run-2')
+      await handle.result
+      expect(w.control.read).toEqual([STEER])
+      w.control.close()
+    }
+  })
+
+  it('a steer queued before the agent is open goes in with the first run', async () => {
+    const w = world()
+    w.control.steer(STEER)
+    const handle = await w.turn()
+    await w.running(1)
+    expect(w.sent()).toEqual([{ text: `hi\n\nAdditional guidance:\n${STEER}` }])
+    w.end('run-1')
+    await handle.result
+    expect(w.host.calls('cancel')).toEqual([])
+    expect(w.control.read).toEqual([STEER])
+    w.control.close()
+  })
+
+  it("a steer does not wait for a follow-up run the server queued for an agent's note", async () => {
+    const w = world(() => ({ outcome: 'queued', runId: 'run-follow' }))
+    const handle = await w.turn()
+    await w.running(1)
+    w.writes('run-1', 'working')
+    w.control.steer('A note', { person: false })
+    await vi.waitFor(() => expect(w.control.state('A note')).toBe('provider_owned'))
+    w.control.steer(STEER)
+    await vi.waitFor(() => expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }]))
+    await vi.waitFor(() => expect(w.control.read).toEqual(['A note']))
+    w.writes('run-follow', 'Noted')
+    await vi.waitFor(() => expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }, { runId: 'run-follow' }]))
+    await w.running(2)
+    w.end('run-2')
+    expect(await handle.result).toMatchObject({ aborted: false })
+    expect(w.sent()).toEqual([{ text: 'hi' }, { text: STEER }])
+    expect(w.control.read).toEqual(['A note', STEER])
     w.control.close()
   })
 

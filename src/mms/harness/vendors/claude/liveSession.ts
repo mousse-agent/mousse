@@ -518,9 +518,9 @@ export interface SteerOptions {
   interrupt?: boolean
   /**
    * `now`: the message cuts the reply the model writes; `next` (SDK 0.3.353): Claude Code takes it at its next step,
-   * after a running tool ends on its own. Default `now`.
+   * after a running tool ends on its own. A function is asked right at the push. Default `now`.
    */
-  priority?: 'now' | 'next'
+  priority?: 'now' | 'next' | (() => 'now' | 'next')
   /**
    * The turn's own subagent calls still in the foreground that Claude Code runs as a task (`task_started`): each is
    * moved to the background before the push. A subagent call with no task yet is not moved: Claude Code drops a call
@@ -1072,7 +1072,7 @@ export class LiveSession<Turn = unknown> {
             // Built at the push: what it says about the turn's calls is true now.
             message: { role: 'user', content: typeof content === 'function' ? content() : content },
             parent_tool_use_id: null,
-            priority: options.interrupt ? 'now' : options.priority ?? 'now',
+            priority: options.interrupt ? 'now' : (typeof options.priority === 'function' ? options.priority() : options.priority) ?? 'now',
             session_id: this.sessionId ?? ''
           })
           break

@@ -210,9 +210,11 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
   })
 
   it.each([
-    ['cancels the prompt while it only writes: no call starts first, and the steer is the next prompt', false],
-    ['goes in as a second prompt while the turn has background work, which a cancel could end', true]
-  ] as const)("a person's steer with no call running %s", async (_name, background) => {
+    ['cancels the prompt while it only writes: no call starts first, and the steer is the next prompt', undefined],
+    ['goes in as a second prompt while the turn has a background subagent, which a cancel could end', 'running'],
+    ['cancels the prompt once the agent answered that subagent', 'answered']
+  ] as const)("a person's steer with no call running %s", async (_name, subagent) => {
+    const background = subagent === 'running'
     const writing = gate()
     const goOn = gate()
     let calls = 0
@@ -223,11 +225,15 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
           await work.notify(`then ${work.text}`)
           return 'end_turn'
         }
-        if (background) {
+        if (subagent) {
           await work.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', name: 'invoke_subagent', title: 'invoke_subagent', status: 'in_progress', rawInput: { Subagents: [{ Role: 'Scout', Prompt: 'look' }] } })
           await work.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'completed' })
         }
-        await work.notify('On it.')
+        // Two answers of the agent after the launch (each a step with words): its subagent is over.
+        for (const words of subagent === 'answered' ? ['On', ' it.'] : ['On it.']) {
+          await work.notify(words)
+          await work.update({ sessionUpdate: 'usage_update', used: 1, size: 100 })
+        }
         writing.open()
         if (await Promise.race([goOn.opened.then(() => false), work.cancelled.then(() => true)])) return 'cancelled'
         calls += 1
