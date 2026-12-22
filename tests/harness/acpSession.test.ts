@@ -205,7 +205,7 @@ describe('ACP sessions', () => {
     expect(agent.calls.map((call) => call.method)).toEqual(['session/prompt'])
   })
 
-  it('Interrupt & send cancels the prompt and restarts it with the batch, read once', async () => {
+  it('Send now cancels the prompt and restarts it with the batch, read once', async () => {
     const agent = scriptedAgent({
       prompt: async (text, ctx) => {
         if (text === 'long task') {
@@ -255,7 +255,7 @@ describe('ACP sessions', () => {
     expect(original).toEqual([{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }])
   })
 
-  it('ends an agent that ignores the cancel Interrupt & send sends, and fails the turn without replaying it', async () => {
+  it('ends an agent that ignores the cancel Send now sends, and fails the turn without replaying it', async () => {
     const agent = scriptedAgent({ prompt: async (_text, ctx) => { await ctx.notify('working'); return new Promise<string>(() => {}) } })
     const { sessions, saved } = core(agent.connect, { cancelDeadlineMs: 50 })
     const delivery = fakeDelivery()
@@ -514,7 +514,7 @@ describe('ACP sessions', () => {
     })
   })
 
-  describe("a generic agent's delivery: a steer waits for the prompt's end; Interrupt & send cancels it", () => {
+  describe("a generic agent's delivery: a steer waits for the prompt's end; Send now cancels it", () => {
     const STEER = 'Use pnpm, not npm'
     const gate = () => {
       let open!: () => void
@@ -537,7 +537,7 @@ describe('ACP sessions', () => {
       return { control, result, prompts, questions }
     }
 
-    // A person's steer waits for the running tool only, then cancels the prompt (Interrupt & send's path, no click); an
+    // A person's steer waits for the running tool only, then cancels the prompt (Send now's path, no click); an
     // agent's note waits for the prompt's end, and nothing is cancelled for it.
     it.each([["a person's", true], ["an agent's", false]] as const)("%s steer during a tool goes in as the next prompt once the tool (person) or the prompt (agent) ends", async (_name, person) => {
       const toolStarted = gate()
@@ -569,7 +569,7 @@ describe('ACP sessions', () => {
       expect(turn.control.read).toEqual([STEER])
     })
 
-    it("Interrupt & send while a tool runs cancels the prompt at once; the next prompt carries the steer, read once", async () => {
+    it("Send now while a tool runs cancels the prompt at once; the next prompt carries the steer, read once", async () => {
       const toolStarted = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
@@ -595,7 +595,7 @@ describe('ACP sessions', () => {
       expect(turn.control.log.map(([event]) => event)).toEqual(['offer:interrupt', 'providerOwned', 'consumed'])
     })
 
-    it("while the agent's call waits for the person's answer, nothing goes in and Interrupt & send is refused", async () => {
+    it("while the agent's call waits for the person's answer, nothing goes in and Send now is refused", async () => {
       const asked = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
@@ -618,7 +618,7 @@ describe('ACP sessions', () => {
       const [pending] = turn.questions.listPendingForThread('t')
       turn.questions.settle(pending!.requestId, { q: 'npm' }, { kind: 'user', via: 'gui' })
       await answer
-      // Answered: the wait is the prompt's end again, which Interrupt & send may cut.
+      // Answered: the wait is the prompt's end again, which Send now may cut.
       await vi.waitFor(() => expect(turn.control.wait()?.reason.interruptible).toBe(true))
       expect(turn.control.interrupt()).toEqual({ ok: true })
       await turn.result
@@ -1340,7 +1340,7 @@ describe('ACP rows keep the agent\'s words', () => {
     ])
   })
 
-  // Nothing runs, so the steer cuts the prompt by Interrupt & send's path with no click; the next prompt carries the
+  // Nothing runs, so the steer cuts the prompt by Send now's path with no click; the next prompt carries the
   // steer, and Mousse puts a blank line into the reply's text between the two prompts' words.
   it.each([
     ['while the reply row is still open', false],

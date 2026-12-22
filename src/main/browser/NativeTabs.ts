@@ -20,7 +20,9 @@ import { rmSync, statSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ensureDownloadDir, pickDownloadPath, safeDownloadFilename } from './downloads'
 import { focusKey } from './focusKey'
-import { BaseWindow, BrowserWindow, WebContentsView, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { CANCEL_PICK, PICK_ELEMENT, PICK_WORLD, elementAt, type PickedRect } from './elementPicker'
+import { pageIcon } from './pageIcon'
+import { BaseWindow, BrowserWindow, WebContentsView, type ContextMenuParams, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { isWebUrl, type BrowserSession, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
 
 /**
@@ -45,7 +47,13 @@ type Tab = {
   mount: TabMount
   owner: BrowserOwner
   openerId?: string
+  /** A window its opener opened to talk to (a sign-in pop-up): it closes with its opener. A link's tab stays. */
+  tied: boolean
+  /** The site's icon (a `data:` address) and the origin it is of. */
+  icon?: { origin: string; data: string }
   documentVersion: number
+  /** Counts the pages the tab went to (`pageVersion`). */
+  pageVersion: number
   /** Someone else controls the tab: a person's own input here is blocked (`setLocked`). */
   locked: boolean
   /** The transparent view laid over the tab where it is shown while locked. */
@@ -76,10 +84,18 @@ export interface NativeTabEvents {
   popup?(openerId: string, id: string, options: { background: boolean }): void
   /** A page asks for a new tab; false refuses it (the caps on tabs pages open). */
   mayOpenPage?(openerId: string): boolean
+  /** A page's new tab was refused because too many are open. */
+  pageRefused?(openerId: string): void
+  /** The person pressed or typed on a tab while someone else controls it. */
+  blocked?(id: string): void
+  /** The person asked for the page's menu (a right click), at a point of the tab's view. */
+  contextMenu?(id: string, params: ContextMenuParams): void
   /** The tab's address, title, loading or history changed. */
   changed?(id: string): void
-  /** The tab ended: closed here, or its page closed itself. */
-  closed?(id: string, tab: { owner: BrowserOwner; openerId?: string }): void
+  /** A download of the tab ended, saved or not. */
+  downloaded?(id: string, record: BrowserHostDownloadRecord): void
+  /** The tab ended: closed here, or its page closed itself. `nextId`: its neighbour in the thread's order. */
+  closed?(id: string, tab: { owner: BrowserOwner; openerId?: string; nextId?: string }): void
 }
 
 /** The most tabs one profile holds, of every kind: the service lists them all in one answer, which holds no more. */
@@ -412,6 +428,14 @@ function viewportPoint(view: WebContentsView, x: number, y: number): { x: number
   }
 }
 
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin
+  } catch {
+    return ''
+  }
+}
+
 function isWebPage(url: string): boolean {
   return url === 'about:blank' || isWebUrl(url)
 }
@@ -493,8 +517,29 @@ export class NativeTabs {
     return this.register(view, copyOwner(owner), undefined, options?.downloadDir)
   }
 
+  /**
+   * A tab on `url` that a link of `openerId`'s page asked for from its menu: same owner, session and download folder.
+   * Undefined when the caps refuse it.
+   */
+  openLink(openerId: string, url: string): string | undefined {
+    const opener = this.tab(openerId)
+    if (!isWebUrl(url)) return undefined
+    if (!this.pageMayOpen(openerId, opener.owner)) return undefined
+    const view = new WebContentsView({ webPreferences: { ...guestPreferences, session: opener.view.webContents.session } })
+    const id = this.register(view, opener.owner, { openerId, tied: false }, opener.downloadDir)
+    this.navigate(id, url)
+    return id
+  }
+
+  private pageMayOpen(openerId: string, owner: BrowserOwner): boolean {
+    if (this.countIn(owner.profileId) < TABS_PER_PROFILE && this.events.mayOpenPage?.(openerId) !== false) return true
+    this.events.pageRefused?.(openerId)
+    return false
+  }
+
   private recordDownload(tab: Tab, record: BrowserHostDownloadRecord): void {
     const count = (tab.downloads?.count ?? 0) + 1
+    for (const [id, entry] of this.tabs) if (entry === tab) this.events.downloaded?.(id, record)
     const recent = [...(tab.downloads?.recent ?? []), record].slice(-BROWSER_DOWNLOAD_MAX_RECORDS)
     tab.downloads = {
       count,
@@ -570,7 +615,8 @@ export class NativeTabs {
     })
   }
 
-  private register(view: WebContentsView, owner: BrowserOwner, openerId?: string, downloadDir?: string): string {
+  private register(view: WebContentsView, owner: BrowserOwner, opened?: { openerId: string; tied: boolean }, downloadDir?: string): string {
+    const openerId = opened?.openerId
     const id = randomUUID()
     const page = view.webContents
     const changed = () => {
@@ -601,14 +647,31 @@ export class NativeTabs {
       const tab = this.tabs.get(id)
       if (tab && !details.isSameDocument) {
         tab.pendingUrl = isWebUrl(details.url) ? details.url : undefined
+        tab.pageVersion += 1
       }
       bumpDocument()
     })
     page.on('did-navigate', () => {
       const tab = this.tabs.get(id)
-      if (tab) tab.pendingUrl = undefined
+      if (tab) {
+        tab.pendingUrl = undefined
+        tab.pageVersion += 1
+        if (tab.icon && tab.icon.origin !== originOf(page.getURL())) tab.icon = undefined
+      }
       bumpDocument()
       changed()
+    })
+    page.on('page-favicon-updated', (_event, urls) => {
+      const origin = originOf(page.getURL())
+      void pageIcon(page.session, urls, origin).then((data) => {
+        const tab = this.tabs.get(id)
+        if (!data || !tab || page.isDestroyed() || originOf(page.getURL()) !== origin) return
+        tab.icon = { origin, data }
+        changed()
+      })
+    })
+    page.on('context-menu', (_event, params) => {
+      if (this.tabs.has(id)) this.events.contextMenu?.(id, params)
     })
     page.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
       if (!isMainFrame) return
@@ -651,18 +714,20 @@ export class NativeTabs {
     page.on('will-redirect', event => {
       if (event.isMainFrame && !isWebPage(event.url)) event.preventDefault()
     })
-    page.setWindowOpenHandler(({ url, disposition }) => {
-      if (openerId || !isWebPage(url)) return { action: 'deny' }
-      if (this.countIn(owner.profileId) >= TABS_PER_PROFILE || this.events.mayOpenPage?.(id) === false) return { action: 'deny' }
+    page.setWindowOpenHandler(({ url, disposition, features }) => {
+      if (!isWebPage(url) || !this.pageMayOpen(id, owner)) return { action: 'deny' }
+      // A window with its own size is one the page keeps talking to; anything else is a tab in its own right.
+      const tied = disposition === 'new-window' && features !== ''
       return {
         action: 'allow',
+        outlivesOpener: !tied,
         overrideBrowserWindowOptions: {
           webPreferences: { ...guestPreferences, session: page.session }
         },
         createWindow: options => {
           // Adopt Electron's child so its opener, form submission and session survive.
           const child = new WebContentsView(options)
-          const childId = this.register(child, owner, id, this.tabs.get(id)?.downloadDir)
+          const childId = this.register(child, owner, { openerId: id, tied }, this.tabs.get(id)?.downloadDir)
           this.events.popup?.(id, childId, { background: disposition === 'background-tab' })
           return child.webContents
         }
@@ -676,9 +741,11 @@ export class NativeTabs {
       mount: { kind: 'hidden' },
       owner,
       documentVersion: 1,
+      pageVersion: 1,
       locked: false,
       readyForEmulation: false,
       usedAt: Date.now(),
+      tied: opened?.tied === true,
       ...(openerId ? { openerId } : {}),
       ...(downloadDir ? { downloadDir } : {})
     })
@@ -688,6 +755,8 @@ export class NativeTabs {
   private forget(id: string): void {
     const tab = this.tabs.get(id)
     if (!tab) return
+    const siblings = [...this.tabs].filter(([, other]) => inScope(other.owner, tab.owner)).map(([other]) => other)
+    const at = siblings.indexOf(id)
     this.tabs.delete(id)
     // A closed page leaves no dead view on the panel it was shown in.
     const parent = tab.mount.kind === 'hidden' ? this.host : tab.mount.window
@@ -695,9 +764,10 @@ export class NativeTabs {
     tab.locked = false
     this.syncShield(tab)
     for (const [childId, child] of this.tabs) {
-      if (child.openerId === id) this.close(childId)
+      if (child.openerId === id && child.tied) this.close(childId)
     }
-    this.events.closed?.(id, { owner: tab.owner, ...(tab.openerId ? { openerId: tab.openerId } : {}) })
+    const nextId = [...siblings.slice(at + 1), ...siblings.slice(0, at).reverse()].find((other) => this.tabs.has(other))
+    this.events.closed?.(id, { owner: tab.owner, ...(tab.openerId ? { openerId: tab.openerId } : {}), ...(nextId ? { nextId } : {}) })
   }
 
   private tab(id: string): Tab {
@@ -713,6 +783,21 @@ export class NativeTabs {
   /** Monotonic per-tab document version; advances on main-frame navigation so stale input can be rejected. */
   documentVersion(id: string): number {
     return this.tab(id).documentVersion
+  }
+
+  /** Rises when the tab goes to another page; unlike `documentVersion`, not when a page only changes its own address. */
+  pageVersion(id: string): number {
+    return this.tab(id).pageVersion
+  }
+
+  /** The document that has the page's keyboard now, the page's own or a frame's: another one reads differently. */
+  focusedDocument(id: string): string {
+    try {
+      const frame = this.tab(id).view.webContents.focusedFrame
+      return frame ? `${frame.processId}:${frame.routingId}:${frame.origin}` : ''
+    } catch {
+      return ''
+    }
   }
 
   /** The page's size in CSS pixels: the holding phone's emulated size, or the view's bounds. */
@@ -1046,6 +1131,69 @@ export class NativeTabs {
     }
   }
 
+  /** The site's icon as a `data:` address, once it was read. */
+  icon(id: string): string | undefined {
+    return this.tabs.get(id)?.icon?.data
+  }
+
+  /**
+   * Lets the person pick an element of the page: it lights up under the mouse until a click takes it. Undefined when it
+   * ended without one: Escape, `cancelPick`, another page, or a tab that is not theirs to use or no longer on screen.
+   */
+  async pick(id: string): Promise<PickedRect | undefined> {
+    const tab = this.tab(id)
+    const page = tab.view.webContents
+    if (tab.locked || tab.mount.kind === 'hidden') return undefined
+    page.focus()
+    let left: (() => void) | undefined
+    const gone = new Promise<undefined>((resolve) => { left = () => resolve(undefined) })
+    const navigating = (details: { isMainFrame: boolean; isSameDocument: boolean }) => { if (details.isMainFrame && !details.isSameDocument) left!() }
+    page.once('destroyed', left!)
+    page.once('render-process-gone', left!)
+    page.on('did-start-navigation', navigating)
+    try {
+      return await Promise.race([page.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: PICK_ELEMENT }]), gone]) as PickedRect | undefined ?? undefined
+    } catch {
+      return undefined
+    } finally {
+      page.off('destroyed', left!)
+      page.off('render-process-gone', left!)
+      page.off('did-start-navigation', navigating)
+    }
+  }
+
+  cancelPick(id: string): void {
+    const page = this.tabs.get(id)?.view.webContents
+    if (page && !page.isDestroyed()) page.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: CANCEL_PICK }]).catch(() => undefined)
+  }
+
+  /** The element at a point of the tab's view, or undefined when the page could not say in time. */
+  async elementAt(id: string, x: number, y: number): Promise<PickedRect | undefined> {
+    const page = this.tab(id).view.webContents
+    const zoom = page.getZoomFactor()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, FOCUS_READ_MS, undefined) })
+    try {
+      return await Promise.race([page.executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: elementAt(x / zoom, y / zoom) }]), timeout]) as PickedRect | undefined ?? undefined
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** A picture (PNG) of what the tab shows now, or of `rect` of its page in CSS pixels. Undefined when it draws nothing. */
+  async picture(id: string, rect?: Rectangle): Promise<Buffer | undefined> {
+    const page = this.tab(id).view.webContents
+    const zoom = page.getZoomFactor()
+    const area = rect && {
+      x: Math.floor(rect.x * zoom), y: Math.floor(rect.y * zoom),
+      width: Math.max(1, Math.ceil(rect.width * zoom)), height: Math.max(1, Math.ceil(rect.height * zoom))
+    }
+    const image = await page.capturePage(area)
+    return image.isEmpty() ? undefined : image.toPNG()
+  }
+
   /** Loads a web page as the tab's document. Anything but http(s) is refused. */
   navigate(id: string, url: string): void {
     if (!isWebUrl(url)) throw new Error('Only web addresses open in the browser')
@@ -1087,6 +1235,8 @@ export class NativeTabs {
     const beforeMount = tab.mount
     if (next.kind !== 'hidden') tab.view.setBounds(next.bounds)
     tab.mount = next
+    // Off screen, nothing would say that a pick goes on.
+    if (next.kind === 'hidden' && beforeMount.kind !== 'hidden') this.cancelPick(id)
     const hiddenChanged = (beforeMount.kind === 'hidden') !== (next.kind === 'hidden')
     const boundsChanged = next.kind !== 'hidden' && (
       beforeMount.kind === 'hidden' ||
@@ -1107,6 +1257,7 @@ export class NativeTabs {
     const tab = this.tabs.get(id)
     if (!tab || tab.locked === locked) return
     tab.locked = locked
+    if (locked) this.cancelPick(id)
     this.syncShield(tab)
   }
 
@@ -1143,6 +1294,13 @@ export class NativeTabs {
       const contents = view.webContents
       contents.on('will-navigate', (event) => event.preventDefault())
       contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      const blocked = () => {
+        for (const [id, entry] of this.tabs) if (entry === tab) this.events.blocked?.(id)
+      }
+      contents.on('before-mouse-event', (_event, mouse) => { if (mouse.type === 'mouseDown') blocked() })
+      contents.on('before-input-event', (_event, input) => {
+        if (input.type === 'keyDown' && !input.isAutoRepeat && !['Shift', 'Control', 'Alt', 'Meta'].includes(input.key)) blocked()
+      })
       contents.once('did-finish-load', () => {
         if (tab.shield?.view === view && !tab.view.webContents.isDestroyed() && tab.view.webContents.isFocused()) contents.focus()
       })

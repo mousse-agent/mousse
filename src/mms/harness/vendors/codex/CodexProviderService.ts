@@ -4551,7 +4551,7 @@ export class CodexProviderService {
           if (!batch.canProceed()) return delivery.rejected(batch.token)
           // What Codex holds unread stays tracked until the cut turn completes: one it shows it read meanwhile (its
           // `userMessage` item) is read, and only what it never read goes first into the next turn.
-          // Interrupt & send for what Codex already holds carries nothing of its own.
+          // Send now for what Codex already holds carries nothing of its own.
           if (!batch.messages.length) delivery.consumed(batch.token)
           else {
             carryNext(entry)
@@ -4640,7 +4640,7 @@ export class CodexProviderService {
         if (lastTurn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(lastTurn.error, current.lastError), current, conn, signal)
         if (lastTurn.status === 'interrupted') {
           signal.throwIfAborted()
-          // Cut for Interrupt & send: the run goes on with what waits, or ends with what it has when Codex had read it all.
+          // Cut for Send now: the run goes on with what waits, or ends with what it has when Codex had read it all.
           if (!cutTurns.has(lastTurn.id)) throw new Error('Codex interrupted the turn')
         }
         if (!waiting.length) {

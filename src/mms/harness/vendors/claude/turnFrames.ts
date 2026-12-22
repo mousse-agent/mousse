@@ -26,6 +26,12 @@ function isAbortedResult(message: SDKMessage): boolean {
   return reason === 'aborted_streaming' || reason === 'aborted_tools'
 }
 
+/**
+ * Tools whose running call a `now` message leaves alone while it cuts the reply (seen on Claude Code 2.1.354): the call
+ * ends on its own and its result is kept. An MCP call is cancelled instead, and so is WebFetch.
+ */
+const RUNS_ON_THROUGH_A_CUT: ReadonlySet<string> = new Set(['Bash', 'Write'])
+
 /** Where a turn's frames are reported; the slice of the chat input the stream needs. */
 export interface TurnFrameSink {
   onText: (text: string) => void
@@ -89,6 +95,8 @@ export class TurnFrames {
    * ran (an immediate message cut its input as it streamed, spike S1): no result will ever come for it.
    */
   private readonly inputComplete = new Set<string>()
+  /** The turn's own assistant message is still being written: more calls may follow the ones it has issued. */
+  private writing = false
   /** Where the text of the current segment starts (a steer starts a new one); a result fills it in when it streamed nothing. */
   segmentStart = 0
   /**
@@ -203,6 +211,21 @@ export class TurnFrames {
       })
   }
 
+  /**
+   * Whether a person's steer goes in as `now` (it cuts the reply being written) rather than `next` (Claude Code reads it
+   * once the whole message is written and every call in it has run). `now` with none of the turn's own calls running.
+   * Also `now` while the model still writes and exactly one call it issued runs, if that call survives the cut: it ends
+   * on its own, no further call starts, and the steer is read right after it. With a second call issued, Claude Code
+   * would tell the model the person refused the waiting one, so those run first.
+   */
+  steerCutsReply(): boolean {
+    if (this.foregroundCalls().length === 0) return true
+    if (!this.writing) return false
+    const issued = [...this.tools].filter(([callId]) =>
+      !this.parents.get(callId) && !this.handedOff.has(callId) && !this.backgrounded.has(callId) && (this.inputComplete.has(callId) || this.taskIds.has(callId)))
+    return issued.length === 1 && RUNS_ON_THROUGH_A_CUT.has(issued[0]![1])
+  }
+
   /** Claude Code could not move the subagent call `callId` to the background: the turn waits for it. */
   markNotMovable(callId: string): void {
     if (this.tools.has(callId)) this.unmovable.add(callId)
@@ -244,6 +267,11 @@ export class TurnFrames {
     if ((message.type === 'stream_event' && message.event.type === 'message_start' && !message.parent_tool_use_id) || isAbortedResult(message)) {
       this.closeDropped(message.type === 'result')
       this.flushNextMessage()
+    }
+    if (message.type === 'result') this.writing = false
+    if (message.type === 'stream_event' && !message.parent_tool_use_id) {
+      if (message.event.type === 'message_start') this.writing = true
+      else if (message.event.type === 'message_stop' || (message.event.type === 'message_delta' && message.event.delta.stop_reason)) this.writing = false
     }
     this.waiting()
     // The provider answered: the retries before were of a request that went through.

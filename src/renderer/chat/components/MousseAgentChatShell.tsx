@@ -108,7 +108,7 @@ function TurnProgressProvider({ threadId, startingSince, children }: { threadId?
   return <TurnProgressContext.Provider value={turnProgress}>{children}</TurnProgressContext.Provider>
 }
 
-/** The Steer block's wait line and Interrupt & send (`SteerWaitLine`): only what reads it renders when the wait changes. */
+/** The Steer block's wait line and Send now (`SteerWaitLine`): only what reads it renders when the wait changes. */
 function SteerWaitProvider({ threadId, children }: { threadId?: string | null; children: ReactNode }) {
   const wait = useAppStore(state => (threadId ? state.turnStates[threadId]?.steerWait : undefined))
   const value = useMemo<SteerWaitContextValue>(() => ({ threadId, ...(wait ? { wait } : {}) }), [threadId, wait])

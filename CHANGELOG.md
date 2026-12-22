@@ -6,12 +6,19 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The sidebar's Working list opens faster when you point at it, even while the mouse is still moving.
 - Clicking outside a window such as New thread, Search, New project or an image preview no longer closes it. Press Escape or its close button.
 - Clicking New thread no longer flashes its small menu for a moment, and the project picker now fades out when it closes.
 - With Group by status on, the open thread now leaves Working as soon as its work ends.
+- A message you send while the agent works now goes in before it starts more tools, on every provider, and the button that skips the wait is now called Send now.
 - The line under a bot's name in its chat opens the list of its jobs and threads again, in place of the separate jobs button.
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
+- Browser tabs now share the room as you open more, with short names and each site's icon.
+- Links that open a new tab, and middle clicks, now work on every page in the browser, and closing a page keeps the tabs you opened from it.
+- Right-clicking a page in the browser now offers links, images, text editing, search and page actions.
 - An Antigravity thread no longer looks busy for up to an hour after its reply when a command it had asked for was canceled.
+- You can now pick an element of a page, or take a picture of the whole page, and add it to the chat.
+- Clicking a page the agent is using now lights up Take control.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
 - Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
@@ -139,7 +146,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Reviews by Antigravity now start read-only instead of failing, and an agent that cannot be kept read-only reviews in a copy of its own.
 - A review shows right in the chat with its answer, and you can send its takeaways to your next message.
 - Agents can start a subagent that already knows the conversation so far, on exactly the model you named.
-- A message you send while the agent works now goes in at once, shows what it waits for, and offers Interrupt & send.
+- A message you send while the agent works now goes in at once, shows what it waits for, and offers Send now.
 - A message you send while the agent works no longer also shows a "Steered" banner above the composer; it shows in the reply.
 - Switching back to a thread now opens it where you left off reading, instead of at the bottom.
 - A bot's list of threads it started keeps them after its chat is reset, and threads on hold get their own heading.

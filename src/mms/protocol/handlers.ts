@@ -4253,10 +4253,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { ok: sent.ok, ...(sent.notice ? { notice: sent.notice } : {}), items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'queue.interrupt': {
-      // Interrupt & send on a live turn's waiting steers: the wait the click was shown for (`SteerWaitState.waitRev`).
+      // Send now on a live turn's waiting steers: the wait the click was shown for (`SteerWaitState.waitRev`).
       // Only a person sends it: a window on this computer, or one on another of the user's computers (a routed call).
-      // The CLI and agents have no Interrupt & send: it ends what another caller's turn runs.
-      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Interrupt & send is only for a person at a Mousse window')
+      // The CLI and agents have no Send now: it ends what another caller's turn runs.
+      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Send now is only for a person at a Mousse window')
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'runId', 'waitRev'])
       const threadId = asString(p.threadId, 'threadId', 256)

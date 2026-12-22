@@ -23,8 +23,8 @@ import { withSpokenSteerPreamble } from '../run/spokenReply'
  *   running call only reads or only waits (`SteerToolRef.safeToStop`, `stopCost`). With nothing running, a provider
  *   that takes it mid-turn at once does (`native` folds or cuts it in, `cut_on_announce` is Mousse's own cut); otherwise
  *   (a `turn_end` provider, a provider that refused mid-turn steers for now, a call that reads or waits running) it goes
- *   by Interrupt & send's own path (`interrupt`, the click's offer), with no click. While a call that acts runs (a
- *   command, an edit, a change through MCP, a subagent starting), it waits for that call only, and Interrupt & send is
+ *   by Send now's own path (`interrupt`, the click's offer), with no click. While a call that acts runs (a
+ *   command, an edit, a change through MCP, a subagent starting), it waits for that call only, and Send now is
  *   offered: `native` hands it to the provider at once (the provider takes it after the call), `cut_on_announce` and
  *   `turn_end` offer it once the call ends, by the same cheap rule. An automatic interrupt the provider refuses is not
  *   tried again until what runs or what waits changes.
@@ -86,7 +86,7 @@ interface Pending {
   attempt: string
   /** An automatic interrupt (`interruptsNow`), not a person's click: it must not stop the turn's background work. */
   automatic?: true
-  /** An Interrupt & send: what it was clicked to stop (`stopKey`). A stop decided later goes ahead only while it holds. */
+  /** A Send now: what it was clicked to stop (`stopKey`). A stop decided later goes ahead only while it holds. */
   stops?: string
   done: Promise<void>
   resolve: () => void
@@ -246,7 +246,7 @@ export class DeliveryController implements TurnDeliveryPort {
   }
 
   /**
-   * Interrupt & send (a person's click, `queue.interrupt`): checked synchronously against the wait it was shown for.
+   * Send now (a person's click, `queue.interrupt`): checked synchronously against the wait it was shown for.
    * Stale (another wait since, nothing interruptible, an offer on its way, the turn over): nothing happens.
    */
   interrupt(waitRev: number): { ok: true } | { ok: false; reason: 'stale' | 'not_interruptible' } {
@@ -336,7 +336,7 @@ export class DeliveryController implements TurnDeliveryPort {
   }
 
   /**
-   * Whether a person's queued steer goes in now by Interrupt & send's own path, with no click: stopping what runs is
+   * Whether a person's queued steer goes in now by Send now's own path, with no click: stopping what runs is
    * cheap (nothing runs, or every call only reads or only waits), the provider can be interrupted, and nobody is asked
    * and nothing compacts. With nothing running, a provider that takes a steer mid-turn at once takes it from its
    * mid-turn offer instead: `native` folds or cuts it in itself, unless it refused mid-turn steers for now;
@@ -493,7 +493,7 @@ export class DeliveryController implements TurnDeliveryPort {
       if (!row || row.dispatchToken !== pending.token || (row.state !== 'dispatched' && row.state !== 'provider_owned')) return false
     }
     if (!this.allows(pending.trigger, this.personIn(pending))) return false
-    // Interrupt & send stops what ran when it was clicked: a tool that ended or started since makes a later stop wrong.
+    // Send now stops what ran when it was clicked: a tool that ended or started since makes a later stop wrong.
     return pending.stops === undefined || pending.stops === this.stopKey()
   }
 

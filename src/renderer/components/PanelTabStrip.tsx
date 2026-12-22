@@ -15,6 +15,8 @@ export interface PanelStripTab {
   /** The tooltip, when more than the label. */
   title?: string
   icon: typeof Globe
+  /** A picture in place of the icon: the site's own, as a `data:` address. */
+  image?: string
   selected: boolean
   closable: boolean
   /** Delete closes it from the keyboard (a file, a document): a terminal or a page is never closed by a stray key. */
@@ -213,7 +215,9 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
               onClick={() => { closingKey.current = null; if (!tab.disabled) onSelect(tab) }}
               onKeyDown={(event) => onTabKeyDown(event, index)}
             >
-              <Icon size={14} strokeWidth={2} className="main-view-tab-icon" />
+              {tab.image
+                ? <img src={tab.image} alt="" width={14} height={14} draggable={false} className="main-view-tab-icon main-view-tab-image" />
+                : <Icon size={14} strokeWidth={2} className="main-view-tab-icon" />}
               <span className="main-view-tab-label">{tab.label}{tab.dirty ? ' •' : ''}</span>
               {tab.activity && <span className={`main-view-tab-activity is-${tab.activity}`} aria-hidden="true" />}
               {tab.detail && <span className="main-view-tab-detail">{tab.detail}</span>}
