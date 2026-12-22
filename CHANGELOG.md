@@ -193,7 +193,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your replies in a bot chat now keep their quote after they are sent, even right under the message they answer.
 - Turns and Git actions start sooner when many threads are open.
 - Pinned threads stay at the top of the Threads list while Group by status is on, even while they work.
-- A bot you add to a Group now answers when people mention it, also right after you add it. There it uses none of its tools, files or apps.
+- A bot you add to a Group now answers when people mention it, also right after you add it. In Group info, choose which tools it may use there: none until you do.
 - Opening a web page no longer refuses sites whose names start with fc or fd, and never reaches devices on your own network.
 - Jumping to a removed message in a bot chat now says it is no longer available.
 - New long bot replies stay expanded while you stay in the chat, and fold when you come back.

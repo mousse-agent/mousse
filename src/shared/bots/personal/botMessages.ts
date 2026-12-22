@@ -38,6 +38,11 @@ export const GROUP_TURN_NODE_PREFIX = 'group-'
 export function isGroupTurnKey(key: string): boolean {
   return key.startsWith(BOT_MESSAGE_KEY_PREFIX + GROUP_TURN_NODE_PREFIX)
 }
+/** The Group, the person and the Group bot of a mention's turn, from its key; undefined for any other turn. */
+export function groupTurnOf(key: string): { groupId: string; memberId: string; groupBotId: string } | undefined {
+  const parts = /^botmsg:group-([0-9a-f]{32}):([0-9a-f]{32}):([0-9a-f]{32})-[0-9a-f]{32}$/.exec(key)
+  return parts ? { groupId: parts[1]!, memberId: parts[2]!, groupBotId: parts[3]! } : undefined
+}
 /**
  * The start of the id of the message's row in the receiving bot's chat: `bm_botmsg_<sender's bot id>_<message id>`
  * (`botMessageRowId`); rows written before the sender was kept are `bm_botmsg_<message id>`.

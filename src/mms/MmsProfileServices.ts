@@ -1189,6 +1189,8 @@ export class MmsProfileServices {
       // Naming a new bot: one short call on the model its activations would use.
       oneShot: ({ selection, prompt, signal }) => botNameOneShot(harness, { selection, prompt, ...(signal ? { signal } : {}) }),
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
+      // Read at every call of a turn that answers in a chat Group (the bindings are made below, like the book).
+      groupTools: (turn) => this.groupBotBindings?.toolsFor(turn) ?? [],
       instructions: (bot) => botInstructions({ ...bot, ...(bot.inGroup ? {} : { homeFolder: homedir() }) }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
       // No internet: a bot waits instead of failing. One monitor decides for every bot turn, from what their providers
