@@ -945,7 +945,7 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-memory-search { flex: 1; min-width: 120px; }
 /* Dialog inputs are boxed (chats.css); the search field keeps its soft fill. */
 .chat-dialog.bot-dialog .bot-memory-search input[type=search] { width: auto; height: 100%; padding: 0 var(--space-8) 0 calc(var(--space-8) * 2 + 14px); border: 0; border-radius: inherit; background: transparent; box-shadow: none; }
-.chat-dialog.bot-dialog .bot-memory-search:has(.settings-search-clear) input[type=search] { padding-right: calc(20px + var(--space-8)); }
+.chat-dialog.bot-dialog .bot-memory-search[data-filled] input[type=search] { padding-right: calc(20px + var(--space-8)); }
 /* The top padding is room for the first entry's action bar. */
 .bot-memory-list { max-height: min(60vh, 520px); overflow: auto; margin: 0 -8px; padding: 14px 8px 0; }
 .bot-memory-list ul { list-style: none; margin: 0; padding: 0; }
