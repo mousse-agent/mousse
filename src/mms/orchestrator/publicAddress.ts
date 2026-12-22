@@ -18,10 +18,6 @@ publicIpv6.addSubnet('64:ff9b::', 96, 'ipv6')
 // Inside 2000::/3 but carrying another address, or set aside: Teredo and the special-use block, documentation, 6to4.
 for (const [network, prefix] of [['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20]] as const) closed.addSubnet(network, prefix, 'ipv6')
 
-/** Where some proxies and VPNs put every public name they carry ("fake IP"): no network of the owner's is there. */
-const carried = new BlockList()
-carried.addSubnet('198.18.0.0', 15, 'ipv4')
-
 /** Whether `address` (an IP address, never a name) is one a public site can have. */
 export function isPublicAddress(address: string): boolean {
   const family = isIP(address)
@@ -39,7 +35,7 @@ export function publicLookup(lookup: typeof systemLookup = systemLookup): Lookup
   return (hostname, options, callback) => {
     lookup(hostname, { ...options, all: true }, (error, addresses) => {
       if (error) return callback(error, '', 0)
-      if (!addresses.length || addresses.some(({ address, family }) => !isPublicAddress(address) && !(family === 4 && carried.check(address, 'ipv4'))))
+      if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address)))
         return callback(new NonPublicAddressError('This name leads to a non-public address.'), '', 0)
       if (options.all) return callback(null, addresses)
       callback(null, addresses[0]!.address, addresses[0]!.family)

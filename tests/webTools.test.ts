@@ -88,7 +88,7 @@ describe('web pages are opened only at public addresses', () => {
     }
   }
 
-  it.each([[['127.0.0.1']], [['93.184.216.34', '127.0.0.1']], [['::1']], [['64:ff9b::7f00:1']]])('a public name that leads to %j reaches nothing', async (addresses) => {
+  it.each([[['127.0.0.1']], [['93.184.216.34', '127.0.0.1']], [['::1']], [['64:ff9b::7f00:1']], [['198.18.0.7']]])('a public name that leads to %j reaches nothing', async (addresses) => {
     const { seen, result } = await page({ 'innocent.example': addresses }, 'http://innocent.example:PORT/secret')
     expect(result).toEqual({ text: 'This name leads to a non-public address.', isError: true })
     expect(seen).toEqual([])
@@ -123,12 +123,6 @@ describe('web pages are opened only at public addresses', () => {
     } finally {
       vi.unstubAllGlobals()
     }
-  })
-
-  it('goes where a proxy that carries public names under its own range says', () => {
-    const found = vi.fn()
-    publicLookup(((_name: string, _options: unknown, done: (error: null, all: object[]) => void) => done(null, [{ address: '198.18.0.7', family: 4 }])) as never)('site.example', {}, found)
-    expect(found).toHaveBeenCalledWith(null, '198.18.0.7', 4)
   })
 
   it('opens a site whose name only starts like a private address', async () => {
