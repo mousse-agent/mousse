@@ -530,13 +530,13 @@ export interface BotEngineHost {
   schedulesChanged?(): void
   /**
    * Another device's limit here now, for a turn held to it (`deviceOf`): the most this computer lets it run a turn in
-   * (Settings, Devices), or null once it no longer reaches the bot (it left the account, is blocked, its bot level is
-   * Off, or the bot's Devices leave it out). Undefined, or absent: it can't be read now (Net is not running), and the
+   * (Settings, Devices), or null once it no longer reaches the bot (it left the account, is blocked, or the bot's
+   * Devices leave it out). Undefined, or absent: it can't be read now (Net is not running), and the
    * limit saved with the turn holds alone.
    */
   deviceLimit?(botId: string, node: string): PermissionMode | null | undefined
   /**
-   * Another device's bot level here now (Settings, Devices), as `BotReachPort.level` reads it. Undefined, or absent: it
+   * What another device may do with the bots here now (`botLevelOf`), as `BotReachPort.level` reads it. Undefined, or absent: it
    * can't be read now (Net is not running).
    */
   deviceLevel?(node: string): BotLevel | undefined
@@ -16987,6 +16987,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       lane: 'run',
       trigger: { kind: 'work', title: '', input: '', from: '', slot }
     }).pick
+  }
+
+  /** The bot the owner made last, of those still here: New bot's Devices start from its choice. */
+  lastMade(): string | undefined {
+    const bots = this.store.listRegistry().filter((entry) => !entry.deletedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    return bots.find((row) => {
+      try {
+        const entry = this.host.definitions.get(row.botId)
+        const definition = entry?.published ?? entry?.draft
+        return definition !== undefined && !isBuiltInBot(definition)
+      } catch {
+        // A bot whose definition can't be read is skipped.
+        return false
+      }
+    })?.botId
   }
 
   /**

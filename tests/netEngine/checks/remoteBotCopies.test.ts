@@ -105,11 +105,11 @@ describe('bots of another computer on the viewing computer', () => {
     await vi.waitFor(() => expect(streamCopies()).not.toContain(`private:mousse:bot:${writer}`), { timeout: 20_000 })
   }, 120_000)
 
-  it('loses every bot of the owner when its bot level for the viewer goes to Off: rows, chat copies and stream copies', async () => {
+  it('loses every bot of the owner when the owner blocks it: rows, chat copies and stream copies', async () => {
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)?.offline).toBeUndefined(), { timeout: 30_000 })
     expect(disk().chats.map(([bot]) => bot)).toEqual([keeper])
 
-    await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'off' }, true)
+    await owner.dispatch('bridge.policy', { node: viewerOnOwner, blocked: true }, true)
     await vi.waitFor(() => expect(registry().rows()).toEqual([]), { timeout: 30_000 })
     expect(registry().chats.messages(ownerOnViewer, keeper)).toEqual([])
     expect(disk()).toEqual({ feeds: [], chats: [] })

@@ -110,7 +110,7 @@ The reverse tunnel for the join also applies any `LocalForward`, `RemoteForward`
 
 ## Connect over SSH (new networking)
 
-**Use another computer → Connect over SSH** adds a computer that already runs Mousse and that you can `ssh` into with a key or agent. This computer's network helper signs in with your system `ssh`, runs `mousse-cli net-engine ssh` there to list its profiles and ask for access, then reaches that computer's helper through `mousse-helper pipe`. Mousse must be open there, for the account you sign in as. The design is mousse-net `docs/phase1b-design.md` §3.
+**Settings → Devices → Add a device → Computer**, with an address you can `ssh` into typed on its side, adds a computer that already runs Mousse and accepts your key or agent. This computer's network helper signs in with your system `ssh`, runs `mousse-cli net-engine ssh` there to list its profiles and ask for access, then reaches that computer's helper through `mousse-helper pipe`. Mousse must be open there, for the account you sign in as. The design is mousse-net `docs/phase1b-design.md` §3.
 
 Mousse writes the two programs SSH runs into `~/.mousse/bin` each time it starts: `mousse-helper` and `mousse-cli` as `sh` scripts on macOS and Linux, and `mousse-helper.cmd` and `mousse-cli.cmd` on Windows. Each sets `MOUSSE_HOME` and runs the installed app, so an update never changes what SSH runs. From a Linux AppImage they run the AppImage file itself (`--cli` and `--net-helper`), because the folder the app runs from is a temporary mount that goes away when it quits; an update that renames the file points them at the new one.
 

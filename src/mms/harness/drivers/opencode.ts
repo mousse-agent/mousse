@@ -18,7 +18,9 @@ import { OPENCODE_BOT_WITHHELD, OPENCODE_NATIVE_TOOLS, opencodeBotEnv } from '..
 import { noCommandsBotSandbox } from '../../bots/sandbox/BotSandboxResolver'
 import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
-import { opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
+import type { AcpChatInput } from '../acp/session'
+import type { OpencodeClient } from '../opencode/client'
+import { OPENCODE_MEMORY_ENV, handSignIn, opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, takeBackSignIn, type HandedSignIn, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
 
 /**
  * OpenCode on its own server API (`opencode serve`, `../opencode/`). It runs an executable the user sets, else the copy
@@ -218,6 +220,9 @@ const OPENCODE_CAPABILITIES: ProviderCapabilities = Object.freeze({
   childPolicy: OPENCODE_CAPS.childPolicy
 })
 
+/** How often a sign-in that a Group turn's server may have renewed is read back. */
+const SIGN_IN_TAKE_BACK_MS = 10_000
+
 export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriver {
   /** What each entry's last check read that its single requests' routes depend on (`opencode/oneShot.ts`). */
   const oneShotCache = new Map<string, OpencodeOneShotCache>()
@@ -351,7 +356,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
    * own (`opencode/botApprovals.ts` `OPENCODE_BOT_ENV`), which reads no config from the bot's folders or above them and
    * runs no formatter, language server or snapshot, so nothing a bot writes is ever run outside its permissions.
    */
-  const makeServer = (bots: boolean): OpencodeServer => {
+  const makeServer = (bots: boolean, memory?: () => OpencodeSessions): OpencodeServer => {
     const serverDir = join(context.stateDir, bots ? 'server-bots' : 'server')
     return new OpencodeServer({
       label,
@@ -366,15 +371,15 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
         return {
           command: found.command,
           args: [...found.args, ...(context.config.args ?? [])],
-          env: bots ? opencodeBotEnv(env, label) : env,
+          env: { ...(bots ? opencodeBotEnv(env, label) : env), ...(memory ? OPENCODE_MEMORY_ENV : {}) },
           cwd: serverDir,
           ...(found.root && agents ? { track: () => agents.track(found.root!) } : {})
         }
       },
       ...(options.startServer ? { start: options.startServer } : {}),
       ...(options.serverIdleMs !== undefined ? { idleMs: options.serverIdleMs } : {}),
-      onEvent: (event) => (bots ? botSessions : sessions).dispatch(event),
-      onExit: () => (bots ? botSessions : sessions).serverEnded()
+      onEvent: (event) => (memory?.() ?? (bots ? botSessions : sessions)).dispatch(event),
+      onExit: () => (memory?.() ?? (bots ? botSessions : sessions)).serverEnded()
     })
   }
   const server = makeServer(false)
@@ -383,6 +388,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   const stopServers = () => {
     server.stop()
     botServer.stop()
+    for (const turn of unwritten) turn.server.stop()
   }
 
   /** The server's client, after the managed copy's files were checked. */
@@ -392,14 +398,15 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   }
   const started = (signal?: AbortSignal) => startedOn(server, signal)
 
-  const sessionsOn = (on: OpencodeServer): OpencodeSessions => new OpencodeSessions({
+  const sessionsOn = (on: OpencodeServer, kept = true): OpencodeSessions => new OpencodeSessions({
     label,
     defaultInstanceId: context.instanceId,
     server: { running: () => on.running(), hold: () => on.hold(), client: (signal?: AbortSignal) => startedOn(on, signal) },
     ...(options.interruptWaitMs !== undefined ? { interruptWaitMs: options.interruptWaitMs } : {}),
     store: {
-      saved: (threadId) => state.sessions?.[threadId],
+      saved: (threadId) => (kept ? state.sessions?.[threadId] : undefined),
       setSaved: (threadId, saved) => {
+        if (!kept) return
         if (saved) state.sessions = { ...state.sessions, [threadId]: saved }
         else if (state.sessions) {
           const { [threadId]: _dropped, ...rest } = state.sessions
@@ -419,6 +426,43 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   })
   const sessions = sessionsOn(server)
   const botSessions = sessionsOn(botServer)
+
+  /** Turns of which nothing may stay on disk, each on a server of its own (`unwrittenChat`). */
+  const unwritten = new Set<{ server: OpencodeServer; sessions: OpencodeSessions }>()
+
+  /**
+   * A bot's turn in a chat Group (`TurnInput.unwritten`): on a server of its own that keeps OpenCode's database in memory
+   * and ends with the turn. The user's sign-in for the model is handed to it, and one it renewed is saved as theirs.
+   */
+  const unwrittenChat = async (input: AcpChatInput): Promise<string> => {
+    let own!: OpencodeSessions
+    const server = makeServer(true, () => own)
+    own = sessionsOn(server, false)
+    const turn = { server, sessions: own }
+    unwritten.add(turn)
+    const release = server.hold()
+    let client: OpencodeClient | undefined
+    let handed: HandedSignIn
+    const takeBack = async (): Promise<void> => {
+      if (client && handed) await takeBackSignIn(client, handed, label, context.instanceId).catch((error: unknown) => {
+        console.warn(`[opencode] ${label}'s sign-in could not be read back from a Group turn: OpenCode may ask to sign in again.`, { instanceId: context.instanceId, error: error instanceof Error ? error.message : String(error) })
+      })
+    }
+    // Also while it runs: were Mousse to stop, a renewal would go with the server.
+    const renewals = setInterval(() => { void takeBack() }, SIGN_IN_TAKE_BACK_MS)
+    renewals.unref?.()
+    try {
+      client = await startedOn(server, input.signal)
+      handed = await handSignIn(client, opencodeDatabasePath({ ...context.env.env, ...(context.config.env ?? {}) }), input.model.split('/')[0]!, input.signal)
+      return await own.chat(input)
+    } finally {
+      clearInterval(renewals)
+      await takeBack()
+      release()
+      await server.stopped()
+      unwritten.delete(turn)
+    }
+  }
 
   /** Which of OpenCode's providers have a connection (a sign-in or a key), read from the server. */
   const readConnections = async (signal?: AbortSignal): Promise<string[]> => {
@@ -446,7 +490,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
 
   const client: AcpTurnClient = {
     // A bot's turn runs on the bots' server; both share the entry's saved sessions, one per thread.
-    chat: (input) => (input.botAuthority ? botSessions : sessions).chat(input),
+    chat: (input) => (input.unwritten ? unwrittenChat(input) : (input.botAuthority ? botSessions : sessions).chat(input)),
     commitConversation: (threadId, headEntryId) => {
       sessions.commitConversation(threadId, headEntryId)
       botSessions.commitConversation(threadId, headEntryId)
@@ -457,7 +501,10 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     },
     standaloneWorkspace,
     configured: () => runtime.configured(),
-    interrupt: async (sessionId) => ((await botSessions.interrupt(sessionId)) === 'interrupted' ? 'interrupted' : sessions.interrupt(sessionId))
+    interrupt: async (sessionId) => {
+      for (const on of [...[...unwritten].map((turn) => turn.sessions), botSessions]) if ((await on.interrupt(sessionId)) === 'interrupted') return 'interrupted'
+      return sessions.interrupt(sessionId)
+    }
   }
   const adapter = new AcpAdapter(() => client, { driver: 'opencode', label, capabilities: OPENCODE_CAPABILITIES })
 
@@ -557,9 +604,10 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     terminate: (ref) => {
       void sessions.interrupt(ref.sessionId).catch(() => undefined)
       void botSessions.interrupt(ref.sessionId).catch(() => undefined)
+      for (const turn of unwritten) void turn.sessions.interrupt(ref.sessionId).catch(() => undefined)
     },
     stop: async () => {
-      await Promise.all([server.stopped(), botServer.stopped()])
+      await Promise.all([server.stopped(), botServer.stopped(), ...[...unwritten].map((turn) => turn.server.stopped())])
     },
     ...(agents && registry ? {
       install: async (onProgress) => {

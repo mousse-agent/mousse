@@ -9,11 +9,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot in a Group can now ask the channel a question. Anyone who may mention it can answer in the message, and the first answer counts for everyone.
 - What a bot is asked and says in a Group is now encrypted in its records on this computer. Records from before stay as they are.
 - The text of messages you and your bots send in Groups is no longer kept unencrypted on this computer, and what earlier versions kept is wiped.
+- A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
 - A save can no longer leave a file half written, and a file that is not UTF-8 text now opens read-only instead of being damaged by an edit.
+- Picking an extension's panel from the + menu now opens it, in threads and with bots, and closing its tab closes it. Before, nothing happened.
 - A bot's cards and any applet can now show pictures from the web.
 - Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
+- Auto is back in the permission menu for chats on another computer, and a chat set to Auto there now shows as Auto. Both computers need this version.
 - Voice chat now closes the first time you ask, without asking if you are sure.
 - Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
 - Undo now shows which files it will change before it does anything, and its button no longer goes missing after a quick reply.
@@ -24,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse no longer opens a profile last used with a version older than 0.1.4. It tells you so and leaves the data as it is. Open the profile once with Mousse 0.3.0 first, then with this version.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
+- Settings > Devices is new. It shows this computer and one device side by side: what each may do on the other, and every way they connect, which you add, turn off or test in one place.
 - Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.
 - A thread that has been working for a long time no longer looks stuck on "Running tools" when you open it: you see its latest steps, with none missing in between.
 - Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
@@ -59,12 +63,27 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
 - On a Mac, only one Mousse background service runs at a time now, and the networking helper has only the permissions it needs.
 - Usage History counts thread worktrees under their project, lists chats without a project as No project, names new Antigravity sessions after their thread, and estimates Gemini costs.
-- A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.
+- Each device now shows once in Devices, however many times it was paired, and there is one Remove that ends both sides and says which computers it couldn't reach.
+- Pairing a device again right after you removed it, or after a restart, no longer hangs or leaves only one of the two connected.
+- Adding a device is one page: the code to scan is already there, and a link, an address or an SSH name from the other computer goes in the same box.
+- Changing what a device may do here now applies at once, without the device dropping off and coming back.
+- When Mousse opens on a thread of another computer, that thread now keeps updating. Before, it could stop after ten minutes, or after the other computer was away, until you opened it again.
+- If you lower a device's access, turn it off or remove it while its threads still run here, Mousse asks before it changes anything.
+- What needs you in Devices, such as a device asking to connect or one to pair again, is listed at the top in plain words with its button.
+- Turn on Tailscale or a tunnel on two paired computers and they now use it by themselves. A device is no longer held to the way it was paired over, and nobody types an address.
+- When connecting to a device fails, Mousse now says what went wrong and what to do in plain words, never with an internal code.
+- A bot can be on all your devices, also ones you add later: turn it on in New bot or in the bot's About. Pairing a phone no longer asks about bots.
+- What a device may do with your bots now follows its Access: every device you let in can chat with the bots you share with it, and one with Full control can also set them up. The separate switch for bots is gone.
+- A tunnel added by its https:// link no longer says "Couldn't connect from here".
+- A paired device now shows once, says when the other computer stopped letting this one in, and one Remove clears it for good on both computers.
+- When another computer removes this one, it now leaves your device list by itself, and pairing the two again right away always works.
+- Pairing by hand with a computer that Mousse ID already connected now finishes instead of waiting forever.
+- Computers signed in to the same Mousse ID now also connect straight over your own network, without turning anything on, so they keep working while Mousse's servers are away.
+- Signing out of Mousse ID no longer breaks the pairing of a computer or phone you had paired by hand, and signing in no longer asks about a computer you already paired.
+- A pairing that expired, was declined or was given up now goes away by itself instead of staying half finished.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
 - A command line command whose output is closed early, for example piped into `head`, now stops quietly instead of showing an error window and staying open.
-- A newly paired phone now asks once whether it may use your bots, answered with Allow or Don't allow, instead of a switch with a separate Save.
 - Cua Driver for computer use now updates along with Mousse, by itself, between agents' turns. Settings shows its version, and a failed update says why, with Retry.
-- A device's Routes card now shows two short lists, one for how this computer reaches it and one for how it may connect here, and you add or remove a route from a menu instead of flipping switches.
 - Group bots whose device was removed or unlinked now appear as Inactive and cannot be mentioned or added to channels.
 - Dragging the side panel or the sidebar wider or narrower is smoother in chats with long replies.
 - A bot holds its updates while you type and sends them after your message, and what it sent while you were away shows in one "While you were away" view.
@@ -380,6 +399,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Mousse ID picture or username changed elsewhere now shows as soon as you press Refresh in Settings, and a picture that failed to load tries again when you are back online.
 - Each device's Routes in Settings → Devices now lets you choose which ways it may use to reach this computer.
 - A terminal closed right after it opened no longer takes 7.5 seconds to end now and then.
+- On a Mac with Apple's own Git, messages and Git actions now start a little sooner.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

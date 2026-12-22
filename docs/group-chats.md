@@ -147,20 +147,29 @@ until Mousse restarts.
 ### What a bot keeps of a Group
 
 - What a bot is asked in a Group, what it answers and the question it asks are in its records
-  (`bots/bots.db`) only as the OS vault encrypted them (`GroupWords`). Without a vault they are
-  in memory only.
+  (`bots/bots.db`, the `group-words:` rows) only as the OS vault encrypted them
+  (`GroupWords`). Without a vault they are in memory only.
 - After a restart a reply that can't be read yet waits, and is posted once it can. A turn that a
   restart left without what it was asked, or without its answer, is asked again once, with the
   message from the channel.
 - A Group turn runs on a thread of its own (`Thread.unwritten`). That thread's file says that a
   message was there, whose and when, never what it said, so search has nothing to find.
-- Claude Code, Codex and Pi save no session of a Group turn. **Other agents a bot can run on
-  (OpenCode, Cursor and agents over ACP, such as Antigravity) still keep their own.** So do
-  servers of the model's provider, which Mousse has no say in.
+- The program the bot runs on saves no session of a Group turn (`TurnInput.unwritten`):
+
+  | Runs on | How |
+  |---|---|
+  | Claude Code | `persistSession: false` |
+  | Codex | an `ephemeral` thread |
+  | Pi | `--no-session`, as every bot turn |
+  | OpenCode | a server of its own for the turn, with its database in memory. It is handed the user's sign-in for the model; one it renews is saved as theirs |
+  | Antigravity | **not possible**: `agy` writes `conversations/<session>.db` in its app data and has no switch for it |
+
+  Cursor and other ACP agents run no bots. What the model's provider keeps on its servers is not
+  in Mousse's hands.
 - This holds for new turns, also in a bot's existing chats. Records an earlier version wrote stay
   as they are, readable where they were: nothing goes over them, moves them or deletes them.
-- An earlier version of Mousse can't open the new records. After going back to one, a Group turn
-  that had not ended may start or answer with the encrypted text.
+- An earlier version of Mousse can't open the new records and does not post them. A Group turn
+  that had not ended when you go back to one tells the bot to stay silent.
 
 ## Checking the integration
 

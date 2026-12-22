@@ -37,7 +37,6 @@ import type { EngineMessage } from './frame'
 import {
   Channel,
   fromWireError,
-  GRANT_ROLE,
   isBotLabel,
   isControlLabel,
   REFUSED_HERE,
@@ -174,11 +173,14 @@ export class EngineClient implements BridgeClient {
     return !this.closed && this.connection.isOpen() ? 'open' : 'closed'
   }
 
-  /** The `mousse.hello` exchange; the connection is handoff-ready once it answers. */
+  /**
+   * The `mousse.hello` exchange; the connection is handoff-ready once it answers. Its stream ends there: a connection
+   * has few control places (`controlStreamsPerConnection`), and what the two computers say later needs one.
+   */
   async hello(
     name: string,
     deadlineMs = engineLimits().helloDeadlineMs
-  ): Promise<{ name: string; features: string[]; role?: string }> {
+  ): Promise<{ name: string; features: string[] }> {
     const startedAt = Date.now()
     const port = this.port.proof
     const peer = this.connection.peer
@@ -264,9 +266,8 @@ export class EngineClient implements BridgeClient {
     const features = Array.isArray(reply.header.features)
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []
-    // This computer's role there (§8.4), from an app that says it.
-    const role = typeof reply.header.role === 'string' && GRANT_ROLE.test(reply.header.role) ? reply.header.role : undefined
-    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}) }
+    channel?.end()
+    return { name: String(reply.header.name ?? ''), features }
   }
 
   /** Sends this side's `hello.proof` on the hello's channel and waits for `hello.ok`. */

@@ -45,8 +45,8 @@ export function DevicesSettings() {
   useEffect(() => {
     if (chosen && (!computer || computer.disabled)) setChosen('')
   }, [chosen, computer])
-  const picker = <ComputerPicker value={computer?.node ?? ''} computers={computers} onChange={setChosen} />
+  const picker = <ComputerPicker label="on" own="This computer" value={computer?.node ?? ''} computers={computers} onChange={setChosen} />
   if (computer && !computer.disabled)
-    return <RemoteDevicesSection key={computer.node} node={computer.node} name={computer.name} picker={picker} />
+    return <RemoteDevicesSection key={computer.node} node={computer.node} name={computer.name} picker={picker} onBack={() => setChosen('')} />
   return <EngineDevicesSection computerMenu={picker} />
 }

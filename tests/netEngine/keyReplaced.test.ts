@@ -15,7 +15,7 @@ import type { AppPipe } from '../../src/mms/netEngine/helper/appChannel'
 import { HELPER_EXIT, HelperExited, type LaunchedHelper } from '../../src/mms/netEngine/helper/process'
 import { EnginePeerStore } from '../../src/mms/netEngine/store'
 import type { NodeId } from '../../src/shared/net'
-import { engineRow } from '../../src/renderer/components/netEngine/engineRows'
+import { linkState } from '../../src/shared/netEngine/deviceState'
 import type { FakeHelper } from './fakeHelper'
 import { Fabric, eventually, type Computer } from './checks/harness'
 
@@ -155,7 +155,7 @@ describe('a lost network key', () => {
     const status = mac.mms.netEngine.status()
     const device = status.devices.find((item) => item.node === ownerOnCaller)!
     expect(device.keyReplaced).toBe(true)
-    expect(engineRow(device)).toMatchObject({ line: 'Pair again', actions: ['remove'] })
+    expect(linkState(device)).toEqual({ kind: 'pair_again', why: 'key_lost' })
     // Add over SSH from that computer again finds no row and no request to reuse: a fresh grant follows.
     expect(mac.mms.netEngine.prepareEngine().rowFor(owner.endpoint)).toBeUndefined()
     expect(host.requests.get(requestId)?.state).toBe('removed')
