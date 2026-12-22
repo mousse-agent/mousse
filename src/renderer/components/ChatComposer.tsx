@@ -100,8 +100,9 @@ import {
 } from '../lib/composerThreadChips'
 import { threadLinkStatus } from '../../shared/threadAttention'
 import { threadLink } from '../../shared/threadLink'
+import { parseRef } from '../../shared/ref'
 import { parseQualifiedId } from '../../shared/threadRef'
-import { threadComputerState, threadIdOfHere, useComputers, useComputersStore, useSelfComputerKnown } from '../lib/computers'
+import { linkedThreadIdHere, threadComputerState, useComputers, useComputersStore, useSelfComputerKnown } from '../lib/computers'
 import { threadTagDetail, threadTagFooter, threadTagRows, useThreadTagSearch, type ThreadTagRow } from '../lib/threadTags'
 import { openFileInPanel, openLinkedThread } from '../utils/chatLinks'
 import {
@@ -2915,7 +2916,7 @@ function ComposerAttachmentChip({ index, token, kind, hover }: { index: number; 
  * remove mark while the pointer is on the chip.
  */
 function ComposerThreadChip({ index, token, threadId: linked, hover }: { index: number; token: string; threadId: string; hover: 'chip' | 'close' | null }) {
-  const threadId = threadIdOfHere(linked)
+  const threadId = useAppStore((state) => linkedThreadIdHere(linked, useComputersStore.getState(), state.threads))
   const thread = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
   const activity = useAppStore((state) => state.threadActivity[threadId])
   const lastPhase = useAppStore((state) => state.turnStates[threadId]?.phase)
@@ -2929,7 +2930,7 @@ function ComposerThreadChip({ index, token, threadId: linked, hover }: { index: 
     ? reach
     : thread
       ? threadLinkStatus(activity, lastPhase, false, thread.setupFailure !== undefined, thread.lastRun)
-      : node ? 'quiet' : 'missing'
+      : node || parseRef(threadId) ? 'quiet' : 'missing'
   const parts = threadChipParts(token)
   return (
     <span
