@@ -112,4 +112,27 @@ describe('scripts/sign-mac.mjs', () => {
     expect(capturedIgnore?.(join(app, 'Contents/Resources/keep-ignored'))).toBe(true)
     expect(capturedIgnore?.(join(app, 'Contents/MacOS/Mousse'))).toBe(false)
   })
+
+  it('repeats a step that fails three times at most, and says why when it never works', async () => {
+    const app = mkdtempSync(join(tmpdir(), 'mousse-sign-mac-'))
+    dirs.push(app)
+    mkdirSync(join(app, 'Contents/Resources/net-helper'), { recursive: true })
+    writeFileSync(join(app, HELPER_RELATIVE_PATH), '')
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const sleep = vi.fn(async () => undefined)
+    const failing = (times: number) => {
+      let calls = 0
+      return vi.fn(() => {
+        if (++calls <= times) throw new Error('The timestamp service is not available.')
+      })
+    }
+    const runCodesign = failing(1)
+    const bundle = failing(3)
+    await signMac({ app, identity: '-' }, {}, { runCodesign, signAsync: async () => bundle(), sleep })
+    expect([runCodesign.mock.calls.length, bundle.mock.calls.length]).toEqual([2, 4])
+
+    const never = vi.fn(async () => { throw new Error('no identity found') })
+    await expect(signMac({ app, identity: '-' }, {}, { runCodesign: () => undefined, signAsync: never, sleep })).rejects.toThrow('no identity found')
+    expect(never).toHaveBeenCalledTimes(4)
+  })
 })

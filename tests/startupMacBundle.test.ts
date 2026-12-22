@@ -120,6 +120,31 @@ describe('a login agent installed before agents named their bundle', () => {
     expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toBe(before)
   })
 
+  const agentOf = (app: string) => buildLaunchAgentPlist(`${app}/Contents/MacOS/Mousse`, '/h', 'com.ryspa.mousse')
+
+  it('is pointed at this app when its own app is gone', async () => {
+    const { cli, home } = bundle(INFO)
+    const gone = '/Users/alice/Downloads/Mousse.app'
+    const shim = agentOf(gone).replace('Contents/MacOS/Mousse</string>\n    <string>--cli<', 'Contents/Resources/mousse-cli<')
+    for (const text of [agentOf(gone), shim]) {
+      installed(home, text)
+      expect(await tieLaunchAgentToBundle(cli, home)).toBe(true)
+      expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toBe(buildLaunchAgentPlist(cli, '/h', 'com.ryspa.mousse'))
+    }
+  })
+
+  it('is left alone when its own app is still there, or was edited by hand', async () => {
+    const { cli, home } = bundle(INFO)
+    const other = bundle(INFO).cli.replace(/\/Contents\/Resources\/mousse-cli$/u, '')
+    mkdirSync(join(other, 'Contents', 'MacOS'))
+    writeFileSync(join(other, 'Contents', 'MacOS', 'Mousse'), '')
+    for (const text of [agentOf(other), agentOf('/gone/Mousse.app').replace('<true/>', '<false/>')]) {
+      installed(home, text)
+      expect(await tieLaunchAgentToBundle(cli, home)).toBe(false)
+      expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toBe(text)
+    }
+  })
+
   it('leaves alone a plist changed while it was rewriting it', async () => {
     const { cli, home } = bundle(INFO)
     const live = getLaunchAgentPath(home)
@@ -180,133 +205,49 @@ describe('a login agent installed before agents named their bundle', () => {
   })
 })
 
+/** `launchctl print` of a job that runs `program`. */
+const printed = (program: string) => ({ code: 0, stdout: `gui/501/com.ryspa.mousse.mms = {\n\tprogram = ${program}\n}\n`, stderr: '' })
+const notLoaded = { code: 113, stdout: '', stderr: 'Could not find service' }
+const done = { code: 0, stdout: '', stderr: '' }
+const ioError = 'Bootstrap failed: 5: Input/output error'
+
+/** A bundle whose own login agent is on disk, and a `launchctl` that answers from a script and records its calls. */
+function agentOnDisk(answers: { print?: Array<{ code: number; stdout: string; stderr: string }>; bootstrap?: Array<typeof done>; kickstart?: Array<typeof done> }) {
+  const { cli, home } = bundle(INFO)
+  mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true })
+  writeFileSync(getLaunchAgentPath(home), buildLaunchAgentPlist(cli, '/Users/alice/.mousse', 'com.ryspa.mousse'))
+  const app = cli.replace(/\/Contents\/Resources\/mousse-cli$/u, '')
+  const calls: string[] = []
+  const next = (list: Array<typeof done> | undefined, otherwise: typeof done) => (list && list.length > 1 ? list.shift()! : list?.[0] ?? otherwise)
+  const run = async (_cmd: string, args: string[]) => {
+    calls.push(args[0]!)
+    if (args[0] === 'print') return next(answers.print, notLoaded)
+    if (args[0] === 'bootstrap') return next(answers.bootstrap, done)
+    if (args[0] === 'kickstart') return next(answers.kickstart, done)
+    return done
+  }
+  return { calls, app, start: (retryMs?: number) => startMacosLaunchdService(cli, run, 501, home, retryMs) }
+}
+
 describe('starting the macOS LaunchAgent', () => {
-  it('kickstarts first, falls back to bootstrap, treats already-loaded as success, and reloads cached shim jobs', async () => {
-    const calls: string[][] = []
-    const okRun = async (cmd: string, args: string[]) => {
-      calls.push([cmd, ...args])
-      if (args[0] === 'print') return { code: 113, stdout: '', stderr: 'not loaded' }
-      return { code: 0, stdout: '', stderr: '' }
-    }
-    expect(await startMacosLaunchdService(okRun, 501, '/Users/alice')).toEqual({ ok: true })
-    expect(calls).toEqual([
-      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'print-disabled', 'gui/501'],
-      ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms']
-    ])
+  it('kickstarts, and loads an agent that is not loaded yet', async () => {
+    const loaded = agentOnDisk({})
+    expect(await loaded.start()).toEqual({ ok: true })
+    expect(loaded.calls).toEqual(['print', 'kickstart'])
 
-    calls.length = 0
-    const fallbackRun = async (cmd: string, args: string[]) => {
-      calls.push([cmd, ...args])
-      if (args[0] === 'print') return { code: 113, stdout: '', stderr: 'not loaded' }
-      if (args[0] === 'kickstart') return { code: 113, stdout: '', stderr: 'Could not find service' }
-      return { code: 0, stdout: '', stderr: '' }
-    }
-    expect(await startMacosLaunchdService(fallbackRun, 501, '/Users/alice')).toEqual({ ok: true })
-    expect(calls).toEqual([
-      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'print-disabled', 'gui/501'],
-      ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'bootstrap', 'gui/501', '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist']
-    ])
+    const fresh = agentOnDisk({ kickstart: [notLoaded] })
+    expect(await fresh.start()).toEqual({ ok: true })
+    expect(fresh.calls).toEqual(['print', 'kickstart', 'bootstrap'])
+  })
 
-    // Race: job gets loaded between failed kickstart and bootstrap ("already loaded").
-    calls.length = 0
-    let kickCount = 0
-    const raceRun = async (cmd: string, args: string[]) => {
-      calls.push([cmd, ...args])
-      if (args[0] === 'print') return { code: 113, stdout: '', stderr: 'not loaded' }
-      if (args[0] === 'print-disabled') return { code: 0, stdout: 'disabled services = {\n}\n', stderr: '' }
-      if (args[0] === 'kickstart') {
-        kickCount++
-        return kickCount === 1
-          ? { code: 113, stdout: '', stderr: 'Could not find service' }
-          : { code: 0, stdout: '', stderr: '' }
-      }
-      return { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Service already loaded' }
+  it('kickstarts a job that got loaded meanwhile, however macOS words that', async () => {
+    for (const stderr of ['Bootstrap failed: 5: Service already loaded', ioError]) {
+      const print = [notLoaded]
+      const agent = agentOnDisk({ print, kickstart: [notLoaded, done], bootstrap: [{ code: 5, stdout: '', stderr }] })
+      print.push(printed(`${agent.app}/Contents/MacOS/Mousse`))
+      expect(await agent.start()).toEqual({ ok: true })
+      expect(agent.calls).toEqual(['print', 'kickstart', 'bootstrap', 'print', 'kickstart'])
     }
-    expect(await startMacosLaunchdService(raceRun, 501, '/Users/alice')).toEqual({ ok: true })
-    expect(calls).toEqual([
-      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'print-disabled', 'gui/501'],
-      ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'bootstrap', 'gui/501', '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist'],
-      ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms']
-    ])
-
-    // Race: macOS reports the same race as "Bootstrap failed: 5: Input/output error"; recheck print confirms it registered.
-    calls.length = 0
-    let ioPrints = 0
-    let ioKicks = 0
-    const ioErrRaceRun = async (cmd: string, args: string[]) => {
-      calls.push([cmd, ...args])
-      if (args[0] === 'print-disabled') return { code: 0, stdout: 'disabled services = {\n}\n', stderr: '' }
-      if (args[0] === 'print') {
-        ioPrints++
-        return ioPrints === 1
-          ? { code: 113, stdout: '', stderr: 'not loaded' }
-          : { code: 0, stdout: 'gui/501/com.ryspa.mousse.mms = {\n\tprogram = /Applications/Mousse.app/Contents/MacOS/Mousse\n}\n', stderr: '' }
-      }
-      if (args[0] === 'kickstart') {
-        ioKicks++
-        return ioKicks === 1
-          ? { code: 113, stdout: '', stderr: 'Could not find service' }
-          : { code: 0, stdout: '', stderr: '' }
-      }
-      return { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }
-    }
-    expect(await startMacosLaunchdService(ioErrRaceRun, 501, '/Users/alice')).toEqual({ ok: true })
-    expect(calls).toEqual([
-      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'print-disabled', 'gui/501'],
-      ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'bootstrap', 'gui/501', '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist'],
-      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'kickstart', 'gui/501/com.ryspa.mousse.mms']
-    ])
-
-    // Disabled LaunchAgent left on disk: return disabled=true without trying bootstrap.
-    calls.length = 0
-    const disabledRun = async (cmd: string, args: string[]) => {
-      calls.push([cmd, ...args])
-      if (args[0] === 'print') return { code: 113, stdout: '', stderr: 'not loaded' }
-      return { code: 0, stdout: 'disabled services = {\n\t"com.ryspa.mousse.mms" => disabled\n}\n', stderr: '' }
-    }
-    expect(await startMacosLaunchdService(disabledRun, 501, '/Users/alice')).toMatchObject({ ok: false, disabled: true })
-    expect(calls).toEqual([
-      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'print-disabled', 'gui/501']
-    ])
-
-    // Cached shim job loaded in launchd after a detached start upgraded the plist on disk: bootout + bootstrap.
-    calls.length = 0
-    const staleShimRun = async (cmd: string, args: string[]) => {
-      calls.push([cmd, ...args])
-      if (args[0] === 'print') {
-        return {
-          code: 0,
-          stdout: 'gui/501/com.ryspa.mousse.mms = {\n\tprogram = /Applications/Mousse.app/Contents/Resources/mousse-cli\n}\n',
-          stderr: ''
-        }
-      }
-      return { code: 0, stdout: '', stderr: '' }
-    }
-    expect(await startMacosLaunchdService(staleShimRun, 501, '/Users/alice')).toEqual({ ok: true })
-    expect(calls).toEqual([
-      ['launchctl', 'print', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'bootout', 'gui/501/com.ryspa.mousse.mms'],
-      ['launchctl', 'bootstrap', 'gui/501', '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist']
-    ])
-
-    const failRun = async (_cmd: string, args: string[]) => ({
-      code: 1,
-      stdout: '',
-      stderr: args[0] === 'kickstart' ? 'not found' : 'bootstrap failed'
-    })
-    expect(await startMacosLaunchdService(failRun, 501, '/Users/alice')).toEqual({
-      ok: false,
-      detail: 'bootstrap failed'
-    })
   })
 
   it('detects a cached shim job only when the plist on disk already points at Contents/MacOS/Mousse', async () => {
@@ -326,53 +267,25 @@ describe('starting the macOS LaunchAgent', () => {
   })
 })
 
-describe('a registered LaunchAgent that launchd will not start', () => {
-  // Each row reaches a job launchd already holds, then its kickstart fails: the start must fail with launchctl's error
-  // at once, not report success and leave the app waiting out its start timeout.
-  const target = 'gui/501/com.ryspa.mousse.mms'
+describe('a LaunchAgent that launchd will not start', () => {
+  // The start fails with launchctl's error at once: the app then starts the service itself.
   const kickError = { code: 37, stdout: '', stderr: 'Could not kickstart service: 37: Operation already in progress' }
-  const notLoaded = { code: 113, stdout: '', stderr: 'Could not find service' }
-  const loaded = (program: string) => ({ code: 0, stdout: `${target} = {\n\tprogram = ${program}\n}\n`, stderr: '' })
-  const noneDisabled = { code: 0, stdout: 'disabled services = {\n}\n', stderr: '' }
-  it.each([
-    {
-      row: 'bootstrap says already loaded',
-      print: [notLoaded],
-      bootstrap: { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Service already loaded' }
-    },
-    {
-      row: 'bootstrap fails with an I/O error and print then finds the job',
-      print: [notLoaded, loaded('/Applications/Mousse.app/Contents/MacOS/Mousse')],
-      bootstrap: { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }
-    },
-    {
-      row: 'reloading a cached shim job fails and print then finds the job',
-      print: [
-        loaded('/Applications/Mousse.app/Contents/Resources/mousse-cli'),
-        loaded('/Applications/Mousse.app/Contents/MacOS/Mousse')
-      ],
-      bootstrap: { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }
-    }
-  ])('$row → fails with the kickstart error', async ({ print, bootstrap }) => {
-    const prints = [...print]
-    const run = async (_cmd: string, args: string[]) => {
-      if (args[0] === 'print') return prints.shift() ?? notLoaded
-      if (args[0] === 'print-disabled') return noneDisabled
-      if (args[0] === 'bootstrap') return bootstrap
-      if (args[0] === 'kickstart') return kickError
-      return { code: 0, stdout: '', stderr: '' }
-    }
-    expect(await startMacosLaunchdService(run, 501, '/Users/alice')).toEqual({
-      ok: false,
-      detail: kickError.stderr
-    })
+
+  it('fails with the bootstrap error when it cannot be loaded', async () => {
+    const agent = agentOnDisk({ kickstart: [notLoaded], bootstrap: [{ code: 5, stdout: '', stderr: ioError }] })
+    expect(await agent.start()).toEqual({ ok: false, detail: ioError })
+  })
+
+  it('fails with the kickstart error when it is loaded', async () => {
+    const print = [notLoaded]
+    const agent = agentOnDisk({ print, kickstart: [notLoaded, kickError], bootstrap: [{ code: 5, stdout: '', stderr: ioError }] })
+    print.push(printed(`${agent.app}/Contents/MacOS/Mousse`))
+    expect(await agent.start()).toEqual({ ok: false, detail: kickError.stderr })
   })
 })
 
 describe('reloading the LaunchAgent while its old job is still ending', () => {
   // As on macOS 15: `bootout` returns first, and until the old job has ended `bootstrap` fails and loads nothing.
-  const ioError = 'Bootstrap failed: 5: Input/output error'
-
   it('the service reloading itself repeats bootstrap until the job loads', async () => {
     if (process.platform === 'win32') return
     const { home } = bundle(INFO)
@@ -393,29 +306,58 @@ describe('reloading the LaunchAgent while its old job is still ending', () => {
   })
 
   it('the app reloading an old shim job repeats bootstrap, and never kickstarts the job that is ending', async () => {
-    const shim = { code: 0, stdout: 'gui/501/com.ryspa.mousse.mms = {\n\tprogram = /Applications/Mousse.app/Contents/Resources/mousse-cli\n}\n', stderr: '' }
-    const gone = { code: 113, stdout: '', stderr: 'Could not find service' }
     // Loaded, then still ending, then gone.
-    const prints = [shim, shim, gone]
-    const calls: string[] = []
-    const run = async (_cmd: string, args: string[]) => {
-      calls.push(args[0]!)
-      if (args[0] === 'print') return prints.shift() ?? gone
-      if (args[0] === 'bootstrap') return calls.filter((call) => call === 'bootstrap').length < 3 ? { code: 5, stdout: '', stderr: ioError } : { code: 0, stdout: '', stderr: '' }
-      return { code: 0, stdout: '', stderr: '' }
-    }
-    expect(await startMacosLaunchdService(run, 501, '/Users/alice')).toEqual({ ok: true })
-    expect(calls).toEqual(['print', 'bootout', 'bootstrap', 'print', 'bootstrap', 'print', 'bootstrap'])
+    const print: Array<typeof done> = []
+    const failed = { code: 5, stdout: '', stderr: ioError }
+    const agent = agentOnDisk({ print, bootstrap: [failed, failed, done] })
+    const shim = printed(`${agent.app}/Contents/Resources/mousse-cli`)
+    print.push(shim, shim, notLoaded)
+    expect(await agent.start()).toEqual({ ok: true })
+    expect(agent.calls).toEqual(['print', 'bootout', 'bootstrap', 'print', 'bootstrap', 'print', 'bootstrap'])
   })
 
   it('the app gives up with the bootstrap error when the job never loads', async () => {
-    const shim = { code: 0, stdout: 'program = /Applications/Mousse.app/Contents/Resources/mousse-cli', stderr: '' }
-    let prints = 0
-    const run = async (_cmd: string, args: string[]) => {
-      if (args[0] === 'print') return prints++ === 0 ? shim : { code: 113, stdout: '', stderr: 'Could not find service' }
-      return args[0] === 'bootstrap' ? { code: 5, stdout: '', stderr: ioError } : { code: 0, stdout: '', stderr: '' }
+    const print: Array<typeof done> = []
+    const agent = agentOnDisk({ print, bootstrap: [{ code: 5, stdout: '', stderr: ioError }] })
+    print.push(printed(`${agent.app}/Contents/Resources/mousse-cli`), notLoaded)
+    expect(await agent.start(150)).toEqual({ ok: false, detail: ioError })
+  })
+})
+
+describe('installing the login agent while launchd holds one for another program', () => {
+  // `service install`, and "Start at login" in a window: the new agent runs now, not from the next login on.
+  const install = async (program: (app: string) => string) => {
+    const { cli, home } = bundle(INFO)
+    const app = cli.replace(/\/Contents\/Resources\/mousse-cli$/u, '')
+    const calls: string[] = []
+    let loaded: string | undefined = program(app)
+    vi.mocked(runCommand).mockImplementation(async (_cmd, args) => {
+      calls.push(args[0]!)
+      if (args[0] === 'print') return loaded ? printed(loaded) : notLoaded
+      if (args[0] === 'bootout') loaded = undefined
+      if (args[0] !== 'bootstrap') return done
+      if (loaded) return { code: 5, stdout: '', stderr: ioError }
+      loaded = `${app}/Contents/MacOS/Mousse`
+      return done
+    })
+    try {
+      await installMacosStartup(cli, '/Users/alice/.mousse', home)
+    } finally {
+      vi.mocked(runCommand).mockImplementation(async () => done)
     }
-    expect(await startMacosLaunchdService(run, 501, '/Users/alice', 150)).toEqual({ ok: false, detail: ioError })
+    return { calls, runsThisApp: loaded === `${app}/Contents/MacOS/Mousse` }
+  }
+
+  it('loads the new one at once', async () => {
+    expect(await install(() => '/Users/alice/Downloads/Mousse.app/Contents/MacOS/Mousse')).toEqual({
+      calls: ['print', 'bootout', 'bootstrap'],
+      runsThisApp: true
+    })
+  })
+
+  it("does not end this app's own job", async () => {
+    const { calls } = await install((app) => `${app}/Contents/MacOS/Mousse`)
+    expect(calls).not.toContain('bootout')
   })
 })
 

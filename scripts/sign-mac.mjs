@@ -70,10 +70,26 @@ function defaultSignAsync(opts) {
   return signAsync(opts)
 }
 
+/** Waits before each repeat: electron-builder's own, for the signing this hook replaces (Apple's timestamp server fails at times). */
+const RETRY_WAITS_MS = [5_000, 10_000, 15_000]
+
+async function withRetries(step, sleep) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await step()
+    } catch (error) {
+      if (attempt >= RETRY_WAITS_MS.length) throw error
+      console.warn(`Signing failed, trying again: ${error instanceof Error ? error.message : String(error)}`)
+      await sleep(RETRY_WAITS_MS[attempt])
+    }
+  }
+}
+
 export default async function signMac(opts, packager, deps = {}) {
   const exists = deps.existsSync ?? existsSync
   const runCodesign = deps.runCodesign ?? defaultRunCodesign
   const signAsync = deps.signAsync ?? defaultSignAsync
+  const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
 
   const helperPath = join(opts.app, HELPER_RELATIVE_PATH)
   const hardenedRuntime = Boolean(opts.optionsForFile?.(opts.app)?.hardenedRuntime ?? packager?.platformSpecificBuildOptions?.hardenedRuntime)
@@ -86,11 +102,8 @@ export default async function signMac(opts, packager, deps = {}) {
       hardenedRuntime,
       keychain: opts.keychain
     })
-    runCodesign(args)
+    await withRetries(() => runCodesign(args), sleep)
   }
 
-  return signAsync({
-    ...opts,
-    ignore: composeIgnore(opts.ignore)
-  })
+  return withRetries(() => signAsync({ ...opts, ignore: composeIgnore(opts.ignore) }), sleep)
 }

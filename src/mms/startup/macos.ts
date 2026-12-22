@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -122,7 +123,11 @@ export function buildLaunchctlPrintArgs(uid: number = os.userInfo().uid): string
   return ['print', `${getGuiDomain(uid)}/${MACOS_LABEL}`]
 }
 
-/** `homeDir` is Mousse's data directory; the LaunchAgent plist belongs under the user's own home. */
+/**
+ * Writes the login agent and loads it. `homeDir` is Mousse's data directory; the LaunchAgent plist belongs under the
+ * user's own home. A job launchd still holds for another program (an app that was moved or deleted) is loaded again
+ * at once, not at the next login.
+ */
 export async function installMacosStartup(
   cliPath: string,
   homeDir: string,
@@ -134,6 +139,12 @@ export async function installMacosStartup(
   const bundle = appBundleOf(cliPath)
   const bundleId = bundle ? await bundleIdentifier(bundle) : undefined
   await fs.writeFile(plistPath, buildLaunchAgentPlist(cliPath, homeDir, bundleId), 'utf8')
+
+  const program = launchAgentCommand(cliPath)[0]!
+  const printed = await runCommand('launchctl', buildLaunchctlPrintArgs()).catch(() => undefined)
+  // The agent's own service never ends itself here: it already runs from this install.
+  const stale = printed?.code === 0 && !launchdPrintRuns(printed.stdout, program) && process.env.XPC_SERVICE_NAME !== MACOS_LABEL
+  if (stale && (await reloadJob(runCommand, program, userHome)).ok) return
 
   const bootstrapArgs = buildLaunchctlBootstrapArgs(plistPath)
   const bootstrapResult = await runCommand('launchctl', bootstrapArgs)
@@ -171,9 +182,7 @@ function unescapeXml(value: string): string {
 export function launchdAgentRunsHome(
   homeDir: string,
   userHome: string = os.homedir(),
-  readFile: (filePath: string, encoding: 'utf8') => string = (filePath, encoding) =>
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    (require('node:fs') as typeof import('node:fs')).readFileSync(filePath, encoding)
+  readFile: (filePath: string, encoding: 'utf8') => string = readFileSync
 ): boolean {
   let text: string
   try {
@@ -191,18 +200,41 @@ export function launchdAgentRunsHome(
  * fails with "5: Input/output error" and loads nothing. The job was gone within half a second on macOS 15.
  */
 const RELOAD_RETRY_MS = 10_000
-const ALREADY_LOADED_ERROR = /already loaded|already exists|EALREADY/iu
 const SHIM_PROGRAM = /^\s*program = .*\/Contents\/Resources\/mousse-cli$/mu
-const DISABLED_ENTRY = new RegExp(`"${MACOS_LABEL.replace(/\./g, '\\.')}"\\s*=>\\s*(?:disabled|true)\\b`, 'iu')
+/** How long the app's own reload repeats it: nothing runs meanwhile, and the app can start the service itself. */
+const APP_RELOAD_RETRY_MS = 5_000
+/** How much longer it is repeated once the old job is gone. */
+const GONE_RETRY_MS = 1_000
 
 /** True when `launchctl print` reports the loaded job still points at the old `Contents/Resources/mousse-cli` shim. */
 export function launchdPrintUsesShim(printed: string): boolean {
   return SHIM_PROGRAM.test(printed)
 }
 
-/** True when `launchctl print-disabled` marks the LaunchAgent as disabled by the user/system. */
-export function launchdPrintDisabled(output: string): boolean {
-  return DISABLED_ENTRY.test(output)
+/** The program of the job `launchctl print` shows. */
+function launchdPrintProgram(printed: string): string | undefined {
+  return /^\s*program = (.+)$/mu.exec(printed)?.[1]?.trim()
+}
+
+/** Whether both paths name one program: the same text, or the same file under two names. */
+function sameProgram(a: string | undefined, b: string): boolean {
+  if (a === undefined) return false
+  if (a === b) return true
+  try {
+    return realpathSync.native(a) === realpathSync.native(b)
+  } catch {
+    return false
+  }
+}
+
+function launchdPrintRuns(printed: string, program: string): boolean {
+  return sameProgram(launchdPrintProgram(printed), program)
+}
+
+/** The program the plist `text` runs. */
+function plistProgram(text: string): string | undefined {
+  const raw = /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>/u.exec(text)?.[1]
+  return raw === undefined ? undefined : unescapeXml(raw)
 }
 
 /**
@@ -220,69 +252,45 @@ export async function launchdJobUsesShim(
   return printed?.code === 0 && launchdPrintUsesShim(printed.stdout)
 }
 
+type LaunchdStart = { ok: boolean; detail?: string }
+
 /**
- * Starts the launchd agent, as the desktop app does when no service runs and the agent runs its home: one supervised
- * service runs instead of the app spawning a second copy that fights launchd for `mms.owner.json`.
+ * Starts the login agent, as the desktop app does when no service runs and the agent runs its home, so launchd
+ * supervises the one service. `cliPath` is this app's own launcher (`resolveCliPathForInstall`).
  *
- * - If launchd still holds a cached job pointing at the old `Contents/Resources/mousse-cli` shim (for example after a
- *   detached start upgraded the plist on disk), reloads the job with `bootout` + `bootstrap`, repeating `bootstrap`
- *   while the old job is still ending.
- * - If the job is not loaded and `launchctl print-disabled` marks it disabled, returns `{ ok: false, disabled: true }`
- *   so manual launch falls through to the app's own daemon instead of failing.
- * - Otherwise tries `kickstart` first; if the job is not loaded yet, falls back to `bootstrap` (which starts it
- *   because `RunAtLoad` is true).
- * - If `bootstrap` fails due to a race (whether "already loaded" or macOS's `Bootstrap failed: 5: Input/output error`),
- *   rechecks `launchctl print`; if the job registered meanwhile, retries `kickstart` once. Only a `kickstart` that
- *   succeeds counts: a registered job that still will not start returns launchctl's error, so the app reports it at
- *   once instead of waiting out the start timeout.
+ * launchd is used only when both the plist and the job it holds run this app's own program. A plist an older build
+ * wrote, or one for an app that is gone, is rewritten first (`tieLaunchAgentToBundle`), and a job loaded from another
+ * plist is loaded again. An agent of another copy of Mousse is not touched and not started. Not ok means the app
+ * starts the service itself; ok means only that launchd took the request (`macosLaunchdServiceRunning` tells whether
+ * the service runs).
  */
 export async function startMacosLaunchdService(
+  cliPath: string,
   run: typeof runCommand = runCommand,
   uid: number = os.userInfo().uid,
   userHome: string = os.homedir(),
-  reloadRetryMs: number = RELOAD_RETRY_MS
-): Promise<{ ok: boolean; disabled?: boolean; detail?: string }> {
+  reloadRetryMs: number = APP_RELOAD_RETRY_MS
+): Promise<LaunchdStart> {
   try {
-    const domain = getGuiDomain(uid)
-    const target = `${domain}/${MACOS_LABEL}`
+    const target = `${getGuiDomain(uid)}/${MACOS_LABEL}`
     const plistPath = getLaunchAgentPath(userHome)
-    const printed = await run('launchctl', ['print', target]).catch(() => undefined)
-    if (printed?.code === 0 && launchdPrintUsesShim(printed.stdout)) {
-      await run('launchctl', ['bootout', target]).catch(() => undefined)
-      const retryUntil = Date.now() + reloadRetryMs
-      for (;;) {
-        const reloaded = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
-        if (reloaded.code === 0) return { ok: true }
-        if (ALREADY_LOADED_ERROR.test(`${reloaded.stderr}\n${reloaded.stdout}`)) return kickstartLoaded(run, target)
-        const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
-        const loaded = recheck?.code === 0
-        // The old job is still ending, or has just gone: a kickstart now would succeed and start nothing.
-        const ending = !loaded || launchdPrintUsesShim(recheck.stdout)
-        if (ending && Date.now() < retryUntil) {
-          await new Promise((resolve) => setTimeout(resolve, 100))
-          continue
-        }
-        if (loaded) return kickstartLoaded(run, target)
-        return {
-          ok: false,
-          detail: reloaded.stderr.trim() || `reload bootstrap exit ${reloaded.code}`
-        }
-      }
+    const program = launchAgentCommand(cliPath)[0]!
+    await tieLaunchAgentToBundle(cliPath, userHome)
+    const agentProgram = plistProgram(await fs.readFile(plistPath, 'utf8'))
+    if (!sameProgram(agentProgram, program)) {
+      return { ok: false, detail: `the login agent runs ${agentProgram ?? 'no program'}, not this app` }
     }
-    if (printed?.code !== 0) {
-      const disabledOut = await run('launchctl', ['print-disabled', domain]).catch(() => undefined)
-      if (disabledOut?.code === 0 && launchdPrintDisabled(disabledOut.stdout)) {
-        return { ok: false, disabled: true, detail: `LaunchAgent ${MACOS_LABEL} is disabled in launchd` }
-      }
+    const printed = await run('launchctl', ['print', target]).catch(() => undefined)
+    if (printed?.code === 0 && !launchdPrintRuns(printed.stdout, program)) {
+      return await reloadJob(run, program, userHome, uid, reloadRetryMs)
     }
     const kicked = await run('launchctl', ['kickstart', target])
     if (kicked.code === 0) return { ok: true }
     const bootstrapped = await run('launchctl', buildLaunchctlBootstrapArgs(plistPath, uid))
     if (bootstrapped.code === 0) return { ok: true }
-    if (ALREADY_LOADED_ERROR.test(`${bootstrapped.stderr}\n${bootstrapped.stdout}`)) return kickstartLoaded(run, target)
-    // macOS can report an already-loaded race as "Bootstrap failed: 5: Input/output error"; recheck registration.
+    // Loaded meanwhile. macOS reports that as "already loaded" or as "Bootstrap failed: 5: Input/output error".
     const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
-    if (recheck?.code === 0) return kickstartLoaded(run, target)
+    if (recheck?.code === 0 && launchdPrintRuns(recheck.stdout, program)) return kickstartLoaded(run, target)
     return {
       ok: false,
       detail:
@@ -295,19 +303,75 @@ export async function startMacosLaunchdService(
   }
 }
 
-/** Kickstarts a job launchd already holds. Success only when `kickstart` succeeds; otherwise launchctl's error. */
-async function kickstartLoaded(
+/**
+ * Whether launchd runs this app's service now. It can take a `kickstart` or a `bootstrap` and still run nothing, for
+ * example with Mousse turned off under Login Items > Allow in the Background.
+ */
+export async function macosLaunchdServiceRunning(
+  cliPath: string,
+  run: typeof runCommand = runCommand,
+  uid: number = os.userInfo().uid
+): Promise<boolean> {
+  const printed = await run('launchctl', buildLaunchctlPrintArgs(uid)).catch(() => undefined)
+  if (printed?.code !== 0 || !/^\s*pid = \d+$/mu.test(printed.stdout)) return false
+  return launchdPrintRuns(printed.stdout, launchAgentCommand(cliPath)[0]!)
+}
+
+/**
+ * Ends the job launchd holds for another program and loads the plist, repeating `bootstrap` while the old job is
+ * still ending.
+ */
+async function reloadJob(
   run: typeof runCommand,
-  target: string
-): Promise<{ ok: boolean; detail?: string }> {
-  const kicked = await run('launchctl', ['kickstart', target]).catch((error: unknown) => ({
-    code: -1,
-    stdout: '',
-    stderr: error instanceof Error ? error.message : String(error)
-  }))
+  program: string,
+  userHome: string,
+  uid: number = os.userInfo().uid,
+  retryMs: number = RELOAD_RETRY_MS
+): Promise<LaunchdStart> {
+  const target = `${getGuiDomain(uid)}/${MACOS_LABEL}`
+  await run('launchctl', ['bootout', target]).catch(() => undefined)
+  let retryUntil = Date.now() + retryMs
+  let gone = false
+  for (;;) {
+    const loaded = await run('launchctl', buildLaunchctlBootstrapArgs(getLaunchAgentPath(userHome), uid))
+    if (loaded.code === 0) return { ok: true }
+    const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
+    if (recheck?.code === 0 && launchdPrintRuns(recheck.stdout, program)) return kickstartLoaded(run, target)
+    // The old job is still ending: a kickstart now would succeed and start nothing. Once it is gone, a bootstrap that
+    // keeps failing is launchd's answer.
+    if (recheck?.code !== 0 && !gone) {
+      gone = true
+      retryUntil = Math.min(retryUntil, Date.now() + GONE_RETRY_MS)
+    }
+    if (Date.now() >= retryUntil) return { ok: false, detail: loaded.stderr.trim() || `reload bootstrap exit ${loaded.code}` }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
+/** Kickstarts a job launchd already holds. Success only when `kickstart` succeeds; otherwise launchctl's error. */
+async function kickstartLoaded(run: typeof runCommand, target: string): Promise<LaunchdStart> {
+  const kicked = await run('launchctl', ['kickstart', target])
   if (kicked.code === 0) return { ok: true }
   return { ok: false, detail: kicked.stderr.trim() || kicked.stdout.trim() || `kickstart exit ${kicked.code}` }
 }
+
+/**
+ * Whether `text` is, word for word, an agent Mousse writes for an app bundle whose program is no longer there (the
+ * app was moved, or deleted and installed elsewhere).
+ */
+function agentOfMissingApp(text: string, homeDir: string): boolean {
+  const program = plistProgram(text)
+  const bundle = program ? appBundleOf(program) : undefined
+  if (!program || !bundle || existsSync(program)) return false
+  const bundleId = /<key>AssociatedBundleIdentifiers<\/key>\s*<array>\s*<string>([^<]*)<\/string>/u.exec(text)?.[1]
+  return [
+    [`${bundle}/Contents/MacOS/Mousse`, '--cli', 'service', 'run'],
+    [`${bundle}/Contents/Resources/mousse-cli`, 'service', 'run']
+  ].some((args) => renderLaunchAgentPlist(args, homeDir, bundleId) === text)
+}
+
+/** A place an app runs from only for now: a mounted disk image, or the copy macOS makes of a quarantined app. */
+const PASSING_BUNDLE = /^\/Volumes\/|\/AppTranslocation\//u
 
 /**
  * Upgrades a login agent written by an older build:
@@ -315,8 +379,10 @@ async function kickstartLoaded(
  * - moves `ProgramArguments` from the unsigned `Contents/Resources/mousse-cli` shim to signed
  *   `Contents/MacOS/Mousse --cli service run`.
  *
- * Only a plist this build (or its shim predecessor) would have written word for word for `cliPath` is rewritten;
- * anything edited by hand or written for another launcher is left alone. The file is re-read just before replacing
+ * Also points an agent whose app is gone at this one, unless this app runs from a disk image or a quarantined copy.
+ *
+ * Only a plist this build (or its shim predecessor) would have written word for word is rewritten; anything edited by
+ * hand, or written for another launcher or another copy that is still there, is left alone. The file is re-read just before replacing
  * so concurrent edits win. Says whether it rewrote it.
  */
 export async function tieLaunchAgentToBundle(
@@ -344,7 +410,8 @@ export async function tieLaunchAgentToBundle(
     renderLaunchAgentPlist([shimPath, 'service', 'run'], decodedHome, bundleId),
     buildLaunchAgentPlist(cliPath, decodedHome)
   ])
-  if (!knownPrevious.has(text)) return false
+  const orphan = !PASSING_BUNDLE.test(cliPath) && agentOfMissingApp(text, decodedHome)
+  if (!knownPrevious.has(text) && !orphan) return false
   const next = `${plistPath}.${process.pid}.tmp`
   await fs.writeFile(next, desired, 'utf8')
   const still = await fs.readFile(plistPath, 'utf8').catch(() => undefined)

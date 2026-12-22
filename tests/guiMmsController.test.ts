@@ -239,7 +239,7 @@ describe('GuiMmsController lifecycle', () => {
     const gui = new GuiMmsController({
       homeDir: launchdHome,
       systemdService: null,
-      launchdService: { runsHome: (h) => h === launchdHome, start }
+      launchdService: { runsHome: (h) => h === launchdHome, start, running: async () => true }
     })
     try {
       const spawnSpy = vi.spyOn(gui as unknown as { spawnDaemon: () => Promise<never> }, 'spawnDaemon')
@@ -250,45 +250,6 @@ describe('GuiMmsController lifecycle', () => {
       await gui.stop().catch(() => undefined)
       await launchdServer?.stop().catch(() => undefined)
       await launchdMms?.stop().catch(() => undefined)
-      rmSync(launchdHome, { recursive: true, force: true })
-    }
-  })
-
-  it('never falls through to spawnDaemon when launchdService fails for a launchd-owned home', async () => {
-    const launchdHome = mkdtempSync(join(tmpdir(), 'mousse-gui-launchd-fail-'))
-    const start = vi.fn(async () => ({ ok: false, detail: 'launchctl refused' }))
-    const gui = new GuiMmsController({
-      homeDir: launchdHome,
-      systemdService: null,
-      launchdService: { runsHome: (h) => h === launchdHome, start }
-    })
-    try {
-      const spawnSpy = vi.spyOn(gui as unknown as { spawnDaemon: () => Promise<never> }, 'spawnDaemon')
-      await expect(gui.start()).rejects.toMatchObject({ code: 'service_not_ready', message: expect.stringContaining('launchctl refused') })
-      expect(start).toHaveBeenCalledTimes(1)
-      expect(spawnSpy).not.toHaveBeenCalled()
-    } finally {
-      await gui.stop().catch(() => undefined)
-      rmSync(launchdHome, { recursive: true, force: true })
-    }
-  })
-
-  it('falls through to spawnDaemon when launchdService reports the agent is disabled', async () => {
-    const launchdHome = mkdtempSync(join(tmpdir(), 'mousse-gui-launchd-disabled-'))
-    const start = vi.fn(async () => ({ ok: false, disabled: true, detail: 'disabled in launchd' }))
-    const gui = new GuiMmsController({
-      homeDir: launchdHome,
-      systemdService: null,
-      launchdService: { runsHome: (h) => h === launchdHome, start }
-    })
-    try {
-      const spawnSpy = vi.spyOn(gui as unknown as { spawnDaemon: () => Promise<never> }, 'spawnDaemon')
-        .mockRejectedValueOnce(new Error('spawned-fallback'))
-      await expect(gui.start()).rejects.toThrow('spawned-fallback')
-      expect(start).toHaveBeenCalledTimes(1)
-      expect(spawnSpy).toHaveBeenCalledTimes(1)
-    } finally {
-      await gui.stop().catch(() => undefined)
       rmSync(launchdHome, { recursive: true, force: true })
     }
   })
