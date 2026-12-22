@@ -25,7 +25,7 @@ async function fixture() {
   // A real fixture shell avoids executing the developer's interactive shell startup.
   const pty = new PtyManager({ spawnPty: (_shell, _args, options) => nativePty.spawn(process.platform === 'win32' ? 'cmd.exe' : '/bin/bash', process.platform === 'win32' ? ['/d', '/q'] : ['--noprofile', '--norc'], options) })
   const profileId = '11111111-1111-4111-8111-111111111111'
-  const mms = { profileId, ptyManager: pty,
+  const mms = { profileId, ptyManager: pty, worktreeList: { leaving: () => false },
     threads: { getThreadDir: () => threadDirectory }, threadRuntimes: { registerPty() {} },
     platform: { browser: { listPublicSessions: () => [] } }
   } as unknown as MmsProfileServices
