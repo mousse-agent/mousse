@@ -37,15 +37,21 @@ function itemOf(value: unknown): BotItem | undefined {
   return { ...item, links: Array.isArray(item.links) ? item.links.filter((link): link is string => typeof link === 'string') : [], rev: typeof item.rev === 'number' ? item.rev : 0 } as BotItem
 }
 
+/** An item written before a password was saved may say it. */
+function shownItem(item: BotItem | undefined, hide: (text: string) => string): BotItem | undefined {
+  return item && { ...item, text: hide(item.text), ...(item.note === undefined ? {} : { note: hide(item.note) }), links: item.links.map(hide) }
+}
+
 /** Every item of a bot, open and closed, by its latest change. */
 export function botItems(store: BotMemoryStore, botId: string): BotItem[] {
   // The keys `item:…` and nothing else: `;` is the character after `:`.
   const rows = store.db.statement("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;'").all(botId) as Array<{ value: unknown }>
-  return rows.map((row) => itemOf(row.value)).filter((item): item is BotItem => Boolean(item)).sort((a, b) => b.rev - a.rev)
+  const hide = store.hiding(botId)
+  return rows.map((row) => shownItem(itemOf(row.value), hide)).filter((item): item is BotItem => Boolean(item)).sort((a, b) => b.rev - a.rev)
 }
 
 export function botItem(store: BotMemoryStore, botId: string, id: string): BotItem | undefined {
-  return itemOf(store.db.statement('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?').get(botId, `${BOT_ITEM_KEY}${id.slice(1)}`)?.value)
+  return shownItem(itemOf(store.db.statement('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?').get(botId, `${BOT_ITEM_KEY}${id.slice(1)}`)?.value), store.hiding(botId))
 }
 
 /** The change counter: the newest change of any item has it. */
@@ -83,8 +89,9 @@ export type BotItemSaveResult =
 
 const refuse = (reason: string): BotItemSaveResult => ({ error: 'refused', reason })
 
-function checkedText(text: string, max: number, what: string): string | BotItemSaveResult {
-  const line = oneLine(text)
+function checkedText(store: BotMemoryStore, botId: string, text: string, max: number, what: string): string | BotItemSaveResult {
+  // An open item is part of every message: a password memory keeps is only named in it.
+  const line = oneLine(store.hideSecrets(botId, text))
   if (line.length > max) return refuse(`Keep ${what} to one line of at most ${max} characters (got ${line.length}): the details are in the chat row it points to.`)
   const guard = guardMemoryText(line)
   return guard.ok ? line : refuse(guard.message)
@@ -107,9 +114,9 @@ function put(store: BotMemoryStore, botId: string, item: BotItem): void {
  * returns that item. A write outside a chat turn the owner started is marked (`by: 'run'`) until such a turn confirms it.
  */
 export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItemSave): BotItemSaveResult {
-  const text = input.text === undefined ? undefined : checkedText(input.text, MAX_BOT_ITEM_TEXT_CHARS, 'an item')
+  const text = input.text === undefined ? undefined : checkedText(store, botId, input.text, MAX_BOT_ITEM_TEXT_CHARS, 'an item')
   if (typeof text === 'object') return text
-  const note = input.note === undefined ? undefined : checkedText(input.note, MAX_BOT_ITEM_NOTE_CHARS, 'a note')
+  const note = input.note === undefined ? undefined : checkedText(store, botId, input.note, MAX_BOT_ITEM_NOTE_CHARS, 'a note')
   if (typeof note === 'object') return note
   const links: string[] = []
   for (const value of input.links ?? []) {

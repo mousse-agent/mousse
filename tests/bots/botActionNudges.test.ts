@@ -60,7 +60,7 @@ it('a held action an older build reminded of shows once after the upgrade: one o
   f.store.run("INSERT INTO bot_messages(id, bot_id, at, author, kind, text, activation_id, reply_to) VALUES(?, ?, ?, 'bot', 'notice', 'Wants to send', ?, ?)",
     `${original}_n1`, t.botId, f.store.now(), t.action.activation_id, original)
   f.store.run('UPDATE bot_actions SET nudges = 1 WHERE id = ?', t.action.id)
-  f.store.db.database.exec('DROP INDEX bot_messages_held; ALTER TABLE bot_messages DROP COLUMN held; DELETE FROM run_schema_migrations WHERE version > 24; PRAGMA user_version = 24')
+  f.store.db.database.exec('DROP INDEX bot_messages_held; ALTER TABLE bot_messages DROP COLUMN held; ALTER TABLE bot_memories DROP COLUMN secret; ALTER TABLE bot_reminders DROP COLUMN owner_began; DELETE FROM run_schema_migrations WHERE version > 24; PRAGMA user_version = 24')
   await f.restart()
   expect(f.store.db.userVersion()).toBe(BOTS_DB_VERSION)
   const chat = f.bots.service.chatList(t.botId)

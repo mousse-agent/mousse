@@ -10,7 +10,8 @@
  *   forget redacts a row's text in place.
  * - `bot_journal_fts`: an external-content FTS5 index over the journal, kept in step by triggers in
  *   the writer's transaction, and rebuildable (`'rebuild'`).
- * - `bot_memories`: memory entries, one row per version; a forgotten entry keeps its hash only.
+ * - `bot_memories`: memory entries, one row per version; a forgotten entry keeps its hash only. A password, key or
+ *   code is in `secret` (v27), which no index holds.
  * - `bot_memories_fts`: an FTS5 index over memory versions that still have text.
  * - `bot_memory_state`: the chat summary, the window start, capture cursors, the thread messages chat
  *   rows stand for, frozen packs, stats.
@@ -98,6 +99,9 @@ CREATE TABLE bot_memory_state(
   PRIMARY KEY(bot_id, key)
 ) STRICT;
 `
+
+/** v27: the password, key or code kept with a memory entry, apart from its text (docs/bot-memory.md). */
+export const BOT_MEMORY_SECRET_SQL = '\nALTER TABLE bot_memories ADD COLUMN secret TEXT;\n'
 
 /** The name the architecture plan uses (bot-architecture.md §5.1.2). */
 export const BOT_MEMORY_SCHEMA_V4 = BOT_MEMORY_SCHEMA_SQL
