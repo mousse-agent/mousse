@@ -344,7 +344,7 @@ export type ClaudeSubscriptionChatInput = {
   delivery?: TurnDeliveryPort
   /** A batch is read: the reply's rows split there. */
   onSteerRead?: () => void
-  /** The turn ended at the aborted result of an Interrupt & send's interrupt (`LiveRun.sendNowAbort`): what it wrote is all it says. */
+  /** The turn ended at the aborted result of a Send now's interrupt (`LiveRun.sendNowAbort`): what it wrote is all it says. */
   onSendNowCut?: () => void
   /** A one-shot turn restarted with a steer ended with no words of the model's after it (`TurnResult.steerUnanswered`). */
   onSteerUnanswered?: () => void
@@ -3918,7 +3918,7 @@ export class ClaudeSubscriptionProviderService {
       if (live && liveRun) {
         for (const [id, entry] of pushedSteers) {
           if (entry.settled) continue
-          // Interrupt & send's interrupt aborted the request that would have carried a steer only taken: not read.
+          // Send now's interrupt aborted the request that would have carried a steer only taken: not read.
           const fate = await live.unreadFate(liveRun, id, success && !sendNowCut)
           if (entry.settled) continue
           if (fate === 'read') {
@@ -3945,7 +3945,7 @@ export class ClaudeSubscriptionProviderService {
     /**
      * A batch offered to the turn (`TurnDelivery.offer`). On a live turn it is pushed as a user message: `now` while the
      * model writes (it cuts the reply), `next` while a tool runs (Claude Code takes it at its next step, and the tool
-     * ends on its own); Interrupt & send pushes `now` and stops the running tools. On a one-shot turn the query is
+     * ends on its own); Send now pushes `now` and stops the running tools. On a one-shot turn the query is
      * interrupted and restarted with it. `canProceed` is asked right before the push and before an interrupt.
      */
     const offer = (batch: DeliveryBatch, trigger: DeliveryTrigger): void => {
@@ -3965,7 +3965,7 @@ export class ClaudeSubscriptionProviderService {
       if (live && liveRun) {
         if (liveRun.settled || liveRun.abandoned || liveRun.resultSeen) return delivery.rejected(token, { until: 'turn_end' })
         const interrupt = trigger === 'interrupt'
-        // Interrupt & send for messages Claude Code already holds (`next`): nothing new is pushed; the tools the turn
+        // Send now for messages Claude Code already holds (`next`): nothing new is pushed; the tools the turn
         // waits for stop, and Claude Code reads them at its next request.
         if (interrupt && !batch.messages.length) {
           const owned = new Set(batch.owned.map((entry) => entry.token))
@@ -3976,9 +3976,6 @@ export class ClaudeSubscriptionProviderService {
           void live.stopFor(liveRun, ids[ids.length - 1]!, frames.foregroundCalls(), canProceed, batch.automatic === true).finally(() => delivery.consumed(token))
           return
         }
-        // A person's batch cuts the reply being written; one that comes while a tool runs, and an agent's note, wait
-        // for the next step.
-        const priority: 'now' | 'next' = interrupt || (batch.person && frames.foregroundCalls().length === 0) ? 'now' : 'next'
         const pushed = (id: string): void => {
           pushedSteers.set(id, { token, steered, settled: false, placed: false })
           frames.atNextMessage(() => steerPlace(id))
@@ -3991,13 +3988,18 @@ export class ClaudeSubscriptionProviderService {
         if (pending) pendingLiveSteers.push(pending)
         const dispatch = (prepared: readonly ChatImageAttachment[]): Promise<void> => {
           if (pending?.returned) return Promise.resolve()
+          // A person's batch cuts the reply being written, where no call it issued is lost by that (`steerCutsReply`);
+          // any other, and an agent's note, waits for the next step. Decided again at the push: a call may start while
+          // a subagent moves to the background.
+          const cuts = (): boolean => interrupt || (batch.person && frames.steerCutsReply())
           return liveSession.steer(run, steerContent(batch.text, prepared), (id) => {
             if (pending) dropPendingLiveSteer(pending)
             pushed(id)
           }, {
             interrupt,
-            priority,
-            subagents: priority === 'now' ? frames.foregroundSubagents() : [],
+            // Never past a subagent still in the foreground: the cut would end it.
+            priority: () => (cuts() && !frames.foregroundSubagents().length ? 'now' : 'next'),
+            subagents: cuts() ? frames.foregroundSubagents() : [],
             // Moved once: a later steer does not ask again.
             moved: (callId) => frames.markBackgrounded(callId),
             notMovable: (callId) => {
@@ -4033,7 +4035,7 @@ export class ClaudeSubscriptionProviderService {
       }
       // A one-shot query: interrupted, then restarted with the batch. At the query's end (the boundary) it is the restart.
       if (trigger !== 'boundary' && !canProceed()) return delivery.rejected(token)
-      // Interrupt & send for what the restart already carries brings nothing of its own.
+      // Send now for what the restart already carries brings nothing of its own.
       if (!batch.messages.length) delivery.consumed(token)
       else {
         steers.push({ text: batch.text, token, ...(images.length ? { images } : {}), steered })

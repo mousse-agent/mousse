@@ -173,7 +173,8 @@ import { discardPendingChangesAsync, gitAsync as workspaceGitAsync } from '../ac
 import { IndexLockedError, leftAsItIsText } from '../actions/provenDiscard'
 import { getMousseHomeDir } from '../data/paths'
 import { usageHistoryReader } from '../usageHistory/usageHistoryReader'
-import { nameUsageProjects } from '../usageHistory/usageProjects'
+import { nameUsageProjects, projectRepositoryKeys } from '../usageHistory/usageProjects'
+import { antigravityThreadsForSessions } from '../harness/acp/presets/antigravity/AntigravityProviderService'
 import { USAGE_AGENT_LABELS, USAGE_HISTORY_RANGES, type UsageAgentId } from '../../shared/usageHistory'
 import { abortKeptNotice, keepCopy, keepExistingCommit, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
 import { takeSnapshotAsync } from '../actions/snapshots'
@@ -4252,10 +4253,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { ok: sent.ok, ...(sent.notice ? { notice: sent.notice } : {}), items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'queue.interrupt': {
-      // Interrupt & send on a live turn's waiting steers: the wait the click was shown for (`SteerWaitState.waitRev`).
+      // Send now on a live turn's waiting steers: the wait the click was shown for (`SteerWaitState.waitRev`).
       // Only a person sends it: a window on this computer, or one on another of the user's computers (a routed call).
-      // The CLI and agents have no Interrupt & send: it ends what another caller's turn runs.
-      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Interrupt & send is only for a person at a Mousse window')
+      // The CLI and agents have no Send now: it ends what another caller's turn runs.
+      if (!isPerson(ctx.connection)) throw new DomainRpcError('forbidden', 'Send now is only for a person at a Mousse window')
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'runId', 'waitRev'])
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -5343,7 +5344,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const agent = typeof p.agent === 'string' && Object.hasOwn(USAGE_AGENT_LABELS, p.agent) ? p.agent as UsageAgentId : undefined
       const history = await usageHistoryReader(ctx.mms.getHomeDir()).history({ range, ...(timeZone ? { timeZone } : {}), ...(agent ? { agent } : {}) })
       // Folders, projects and sessions stay on this computer: another one gets the totals only.
-      if (!connectionIsLocal(ctx.connection)) return { ...history, sources: history.sources.map((source) => ({ ...source, path: '' })), projects: [], topSessions: [] }
+      const visibleHistory = { ...history }
+      delete visibleHistory.localProjectSessions
+      if (!connectionIsLocal(ctx.connection)) return { ...visibleHistory, sources: history.sources.map((source) => ({ ...source, path: '' })), projects: [], topSessions: [] }
       const threadsFor = (ids: string[]) => {
         let map: Map<string, string>
         try {
@@ -5351,12 +5354,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         } catch {
           map = new Map()
         }
-        for (const [sessionId, threadId] of ctx.mms.antigravity?.threadsForSessions(ids) ?? []) {
+        for (const [sessionId, threadId] of antigravityThreadsForSessions(ctx.mms.getProfileHomeDir(), ids)) {
           if (!map.has(sessionId)) map.set(sessionId, threadId)
         }
         return map
       }
-      return nameUsageProjects(history, ctx.mms.projects.listProjects(), threadsFor, (id) => ctx.mms.threads.getThread(id)?.name)
+      const projects = ctx.mms.projects.listProjects()
+      return nameUsageProjects(history, projects, await projectRepositoryKeys(projects), threadsFor, (id) => ctx.mms.threads.getThread(id))
     }
     case 'providers.getUsageFor': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Usage is read on its own computer')

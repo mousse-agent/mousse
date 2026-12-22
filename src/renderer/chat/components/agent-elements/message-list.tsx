@@ -29,10 +29,11 @@ import { FoldLayoutProvider } from "./message-fold";
 import { ImageGalleryProvider } from "./image-gallery";
 import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
-import { HandedFileChips, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
+import { HandedFileChips, handedPictureUrl, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
 import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
+import { isQualifiedId } from "../../../../shared/threadRef";
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
@@ -1428,6 +1429,9 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
       // Rect-based so nested `relative` wrappers / transforms can't skew it.
       const measured = (id: string) => {
         const target = content.querySelector(`[data-prompt-id="${escapeId(id)}"]`);
+        // A turn skipped while a divider is dragged (`skipTurnsOutOfSight`) keeps its last offset: reading it here would
+        // lay it out. The drag's end resizes the content, which places every tick again.
+        if (target?.checkVisibility?.({ contentVisibilityAuto: true }) === false) return undefined;
         return target instanceof HTMLElement
           ? target.getBoundingClientRect().top - containerRect.top + container.scrollTop
           : undefined;
@@ -2828,6 +2832,7 @@ export const MessageList = memo(function MessageList({
     collectThreadImages(
       normalizedMessages.filter((message) => !isResultNotice(message)),
       (src, messageId) => threadImageUrl(src, messageId, threadId),
+      isQualifiedId(threadId) ? undefined : handedPictureUrl,
     );
 
   // A thread opened at its newest page while older messages exist above it (`earlierByThread`) anchors a short

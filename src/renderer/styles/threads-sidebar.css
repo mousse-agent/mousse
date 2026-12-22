@@ -822,7 +822,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
    at rest takes part. Only the Working section's cap moves; the list takes what is left. */
 /* The slides are set on the plain sections, not only on a focused sidebar, so they also run on the way back to rest. */
 .threads-sidebar-working {
-  transition: max-height 0.28s ease;
+  transition: max-height 0.18s ease-out;
 }
 
 /* Grown only as far as its rows end or the list's peek begins (useWorkingRoom), so the slide aims where it will stop
@@ -843,7 +843,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 .threads-sidebar-working-scroll,
 .threads-sidebar-scroll {
-  transition: opacity 0.28s ease;
+  transition: opacity 0.18s ease-out;
 }
 
 .threads-sidebar[data-section-focus='list'] .threads-sidebar-working-scroll,

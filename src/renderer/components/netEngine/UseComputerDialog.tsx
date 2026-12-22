@@ -107,7 +107,6 @@ export function UseComputerDialog({
     <Modal
       open
       className="engine-pair-modal"
-      keepOnBackdrop
       title={aside ? (more.find((item) => item.value === tab)?.label ?? 'Use another computer') : 'Use another computer'}
       headerStart={
         !choosing ? (

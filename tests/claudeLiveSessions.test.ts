@@ -12,7 +12,7 @@ import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService
 import { authCheckFailure, ClaudeSubscriptionProviderService, runClaudeAuthCommand, type ClaudeLiveHost, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { BackgroundObligations, LiveSession, type LiveTimings } from '../src/mms/harness/vendors/claude/liveSession'
 import { claudeAccountSubject } from '../src/mms/harness/vendors/claude/accountSubject'
-import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart, toolUse } from './run/fakeClaudeCli'
+import { FakeClaudeCli, lifecycle, messageStart, messageStop, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart, toolUse } from './run/fakeClaudeCli'
 import type { DeliveryTrigger, TurnDeliveryPort } from '../src/mms/harness/adapter'
 import { deliveryControl, fakeDelivery } from './support/deliveryControl'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES, ClaudeSubscriptionAdapter } from '../src/mms/harness/drivers/claudeCode/adapter'
@@ -3244,7 +3244,38 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     return { process, abort, turn, onSteer, returnSteer, uncertain, queued, steer: process.uuid(1) }
   }
 
-  it('Interrupt & send for B stops the command by its task; the interrupt it falls back to is checked again, and sent only while it may', async () => {
+  // A message still being written may hold more calls: `next` is read only after all of them ran. `now` cuts it there,
+  // and Claude Code lets a running command end, but it cancels an MCP call and tells the model the person refused a
+  // call that still waits for its turn.
+  const RUNNING = [toolStart('call-1', 'Bash'), toolUse('call-1', 'Bash')]
+  it.each([
+    ['one command runs and the model still writes: it cuts the message', RUNNING, true, 'now'],
+    ['a second command is only being written: it is dropped with the message', [...RUNNING, toolStart('call-2', 'Bash')], true, 'now'],
+    ['an earlier command ended', [toolStart('call-0', 'Bash'), toolUse('call-0', 'Bash'), toolResult('call-0'), ...RUNNING], true, 'now'],
+    ['the message is whole', [...RUNNING, messageStop()], true, 'next'],
+    ['a second command waits for its turn', [...RUNNING, toolStart('call-2', 'Bash'), toolUse('call-2', 'Bash')], true, 'next'],
+    ['an MCP call runs', [toolStart('call-1', 'mcp__docs__search'), toolUse('call-1', 'mcp__docs__search')], true, 'next'],
+    ["it is an agent's note", RUNNING, false, 'next']
+  ] as const)('a steer when %s', async (_name, frames, person, priority) => {
+    const f = fixture()
+    silent(f.cli)
+    const abort = new AbortController()
+    const queued = steers([], { person })
+    const turn = f.chat({ signal: abort.signal, delivery: queued.port })
+    turn.catch(() => undefined)
+    await inputs(f.cli, 1)
+    const process = f.cli.last
+    process.emit(messageStart(process.uuid(0)), textDelta('On it.', process.uuid(0)), ...frames)
+    await later(10)
+    queued.offer('use pnpm')
+    await inputs(f.cli, 2)
+    expect(process.inputs[1]).toMatchObject({ priority })
+    expect(process.interrupts).toBe(0)
+    abort.abort()
+    await turn.catch(() => undefined)
+  })
+
+  it('Send now for B stops the command by its task; the interrupt it falls back to is checked again, and sent only while it may', async () => {
     const f = fixture()
     const { process, abort, turn, queued, onSteer } = await steeredDuringCommand(f)
     process.emit(taskStarted('bash-call', 'task-1'))
@@ -3555,11 +3586,11 @@ describe('a steer Claude Code has not read when the turn ends', () => {
 })
 
 /**
- * Interrupt & send on Claude Code through the real `DeliveryController`: the steer B is pushed (`next`) while a command
+ * Send now on Claude Code through the real `DeliveryController`: the steer B is pushed (`next`) while a command
  * runs; the click asks Claude Code to stop the command by its task, and when that stop fails, falls back to one
  * interrupt, decided then against what the turn does then.
  */
-describe('Interrupt & send on Claude Code, through the real delivery controller', () => {
+describe('Send now on Claude Code, through the real delivery controller', () => {
   const noop = () => {}
   const sinkOf = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop })
   const hostOf = (): AdapterHost => ({

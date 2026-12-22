@@ -277,7 +277,7 @@ export interface PlanWindowUse {
 /**
  * When the orchestrator offers queued messages to a live turn (`TurnDelivery.offer`):
  * - `mid_turn`: while the turn runs, as the provider's `humanSteerMode` / `agentNoticeDelivery` allow;
- * - `interrupt`: Interrupt & send: stop what runs and continue with the batch now. A person pressed it, or the batch holds
+ * - `interrupt`: Send now: stop what runs and continue with the batch now. A person pressed it, or the batch holds
  *   a person's message and stopping what runs is cheap (the model only thinks or writes, or every running call only
  *   reads or waits), so the orchestrator sends it the same way with no click;
  * - `boundary`: the provider's own turn ended (`TurnDeliveryPort.atBoundary`): continue with the batch as its next turn.
@@ -306,7 +306,7 @@ export interface OwnedDelivery {
 export interface DeliveryBatch {
   readonly token: string
   readonly messages: readonly DeliveryMessage[]
-  /** The text the model reads: the messages' texts, one per line (a voice chat's reply instruction first). */
+  /** The text the model reads: the messages' texts, one per line (a voice chat's reply instruction, then takeaways, first). */
   readonly text: string
   readonly images: readonly ChatImageAttachment[]
   /** A person's message is in it. */
@@ -358,7 +358,7 @@ export interface TurnDeliveryPort {
   consumed(token: string): void
   /**
    * The provider refused or never received the batch: it is queued again. `until: 'turn_end'`: the provider can take
-   * nothing more mid-turn; it waits for `atBoundary` (or Interrupt & send).
+   * nothing more mid-turn; it waits for `atBoundary` (or Send now).
    */
   rejected(token: string, opts?: { until?: 'turn_end' }): void
   /** Whether the provider read the batch cannot be established (a cancel nobody confirmed). A person resends or dismisses it. */

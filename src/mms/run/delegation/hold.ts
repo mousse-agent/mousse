@@ -1,4 +1,5 @@
 import { Delegations, DELEGATION_RESULT_MAX_CHARS, childResult } from '../Delegations'
+import { ContextTransfers } from '../handoff/Transfers'
 import { Inbox } from '../Inbox'
 import type { RunStore } from '../RunStore'
 import {
@@ -12,7 +13,7 @@ import {
 } from '../types'
 import type { SubagentHoldReason } from '../../../shared/subagents'
 import { BOT_WORK_ROW_SQL } from './botWork'
-import { DIRECT_FORK_ROW_SQL } from './forkedSubagent'
+import { DIRECT_FORK_ROW_SQL, isDirectForkDelegation, shareReviewReply } from './forkedSubagent'
 import { FOLLOW_UP_SOURCES } from './sources'
 
 /**
@@ -412,7 +413,7 @@ function deliveryFailureResult(row: InboxRecord, run: RunRecord | null): Delegat
  * run (`latestResultRun`, `isResultRun`): its text, else its error, else `NO_FINAL_MESSAGE`, with the
  * outcome of that run. If a notice the child was waiting on could not be delivered (an exhausted row newer than the
  * task), the task publishes `failed` with that error instead, so the parent hears. A cancelled
- * delegation is never published.
+ * delegation is never published. A direct review's reply is shared with its parent here too (`shareReviewReply`).
  *
  * This replaces the immediate publication in a run's terminal write. It runs on every change of
  * what the predicate reads (`RunStore.settleHold`): a run of the child ending, an inbox row of it
@@ -444,6 +445,14 @@ export function settleWaitingDelegations(store: RunStore, childThreadId: string)
           ? resultOf(store, source)
           : ({ runStatus: 'failed', error: 'The subagent has no finished run.' } satisfies DelegationResult)
       published.push(delegations.publish(delegation, result))
+      if (source && isDirectForkDelegation(delegation.delegationId) && result.runStatus === 'completed' && result.text && result.text !== NO_FINAL_MESSAGE)
+        shareReviewReply(new ContextTransfers(store), {
+          parentThreadId: delegation.parentThreadId,
+          childThreadId,
+          sourceRunOrdinal: source.ordinal,
+          text: result.text,
+          model: delegation.model
+        })
     }
     return published
   })

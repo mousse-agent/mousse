@@ -99,6 +99,16 @@ describe("a thread of another computer's browser", () => {
     expect(asked).toBeLessThanOrEqual(11)
   })
 
+  it('rings Take control when its picture is pressed without it, and sends nothing', async () => {
+    act(() => root.render(createElement(RemoteThreadBrowser, { threadId: THREAD, name: 'Shop', computer: 'Mac mini', visible: true })))
+    await settle()
+    act(() => host.querySelector('img')!.dispatchEvent(new Event('load')))
+    expect(host.querySelector('.is-calling')).toBeNull()
+    act(() => host.querySelector('img')!.click())
+    expect(host.querySelector('.is-calling')?.textContent).toBe('Take control')
+    expect(requests.some((request) => request.method === 'threads.remote.browserControl')).toBe(false)
+  })
+
   it('closes the tab it shows from here, under the thread’s id', async () => {
     view = { ...view, frame: { ...view.frame!, control: { epoch: 4, held: false } } }
     act(() => root.render(createElement(RemoteThreadBrowser, { threadId: THREAD, name: 'Shop', computer: 'Mac mini', visible: true })))

@@ -330,6 +330,12 @@ app.whenReady().then(async () => {
   assert.equal(registry!.contents(front).session, links.session)
   host.select(me, 'botHome', botHome)
   const point = await links.executeJavaScript(`(() => { const r = document.getElementById('behind').getBoundingClientRect(); return { x: Math.round(r.x + 5), y: Math.round(r.y + r.height / 2) } })()`) as { x: number; y: number }
+  // A page shown just now drops input for a few milliseconds, so the one click waits until the page sees the mouse.
+  await links.executeJavaScript("window.addEventListener('mousemove', () => { document.title = 'awake' }, { once: true }); 0")
+  await until(() => {
+    links.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
+    return links.getTitle() === 'awake'
+  }, 'the shown page to take input')
   links.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1, modifiers: ['control'] })
   links.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1, modifiers: ['control'] })
   await until(() => host.state(me, 'botHome').tabs.length === before.length + 2, 'the page to open a tab behind')

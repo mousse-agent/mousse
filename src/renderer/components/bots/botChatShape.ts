@@ -399,7 +399,7 @@ export function presenceRow(presence: BotPresence): { tone: BotRowTone; text: st
  * What the header says under a bot's name, from its presence: what it does now, with how many more things run ("Typing…",
  * "Working on Price check +1", "Managing Flat hunt", "Starting soon · Train times", "Waiting on Build logs"), or what it
  * waits on you for ("Asked: Which flat?"), in its sidebar row's tone (`typing` in green). A line about you has no "+N": it
- * names none of what runs (the jobs button counts that). "free", quiet, while nothing of it runs. Nothing while it is
+ * names none of what runs (the list the line opens has it). "free", quiet, while nothing of it runs. Nothing while it is
  * paused (the line above the composer says so, with Resume) or waiting for the internet (the chat's live bubble says
  * so): the header never says either twice.
  */

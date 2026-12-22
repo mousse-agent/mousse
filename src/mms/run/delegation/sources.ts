@@ -76,9 +76,11 @@ const JOIN_SOURCES: ReadonlySet<string> = new Set(['provider-continuation', 'wak
  * subagent's takeaway. A turn that only continues work (`continue`: the resume after a usage-limit pause, a Continue
  * after a restart or an approval, `run.continuationOf`) or that Mousse starts to deliver something (`join`: a wake with a
  * subagent's result, a late or unread steer, a provider's own continuation, a goal's next turn, a settle notice) leaves
- * them for that message.
+ * them for that message. A steer its turn never read (`steer`, `steer-late`) is that message only when a person typed it
+ * (`typed`), never as an agent's note or a notice.
  */
-export function transferModeOf(source: string | undefined, run: { continuationOf?: string } = {}): 'submit' | 'continue' | 'join' {
+export function transferModeOf(source: string | undefined, run: { continuationOf?: string; typed?: boolean } = {}): 'submit' | 'continue' | 'join' {
+  if (source === 'steer' || source === 'steer-late') return run.typed ? 'submit' : 'join'
   if (JOIN_SOURCES.has(source ?? '')) return 'join'
   // A Continue after a restart or an approval carries on the run it continues, whoever pressed it.
   if (source === 'resume' || source === 'resume_now' || run.continuationOf) return 'continue'

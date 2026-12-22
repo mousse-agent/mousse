@@ -181,6 +181,7 @@ describe('the Hub over an engine pairing', () => {
       expect(text).not.toContain('secret-engine-project')
       expect(text).not.toContain(logs.replaceAll('\\', '\\\\'))
       expect(reply).toMatchObject({ projects: [], topSessions: [] })
+      expect(reply).not.toHaveProperty('localProjectSessions')
       // Filtering by an agent with no entries still succeeds and returns zero totals.
       const codex = parseUsageHistory(
         await hub('usageHistory', { target, range: '24h', timeZone: 'UTC', agent: 'codex' })

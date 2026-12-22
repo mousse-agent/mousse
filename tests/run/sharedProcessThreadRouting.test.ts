@@ -235,7 +235,7 @@ describe("Cursor's one host shared by threads", () => {
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(host.calls('cancel')).toEqual([])
     expect(host.calls('send').map((params) => requestText(params.text))).not.toContain('use pnpm')
-    // The command ends: the run is cancelled for the steer (Interrupt & send's path, no click), B's run only, and the
+    // The command ends: the run is cancelled for the steer (Send now's path, no click), B's run only, and the
     // steer goes in as B's next run.
     host.emit({ event: 'delta', runId: runB!, update: { type: 'tool-call-completed', callId: 'cmd-b', toolCall: { type: 'shell', args: { command: 'npm test' }, result: { status: 'success', value: { exitCode: 0 } } } } } as never)
     await waitFor(() => host.calls('cancel').length > 0, "B's run cancelled for the steer")
