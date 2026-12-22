@@ -50,7 +50,7 @@ export function antigravityPictureAgent(models: readonly LlmModelOption[]): stri
  * message goes only between the agents of the run, each of whose own tools is checked here too.
  */
 export class AntigravityPictureTools {
-  /** The calls let through, by id: a later report of one may leave its name and arguments out. */
+  /** The calls let through, by session and id: a later report of one may leave its name and arguments out. */
   private readonly calls = new Map<string, string>()
 
   /** The subagent was called, and is not reported as failed. */
@@ -64,10 +64,11 @@ export class AntigravityPictureTools {
     return this.started || this.called
   }
 
-  readonly allows = (tool: OneShotTool): boolean => {
-    const id = tool.toolCallId ?? ''
+  readonly allows = (tool: OneShotTool, sessionId = ''): boolean => {
+    // An id is a call's own only in its session, and the subagent has another.
+    const id = `${sessionId} ${tool.toolCallId}`
     const name = tool.name ?? this.calls.get(id)
-    if (id && name && this.may(id, name, tool)) {
+    if (tool.toolCallId && name && this.may(id, name, tool)) {
       this.calls.set(id, name)
       if (name === 'invoke_subagent') this.called = tool.status !== 'failed'
       if (name === 'generate_image') this.started = true
@@ -93,19 +94,29 @@ export class AntigravityPictureTools {
   }
 }
 
-const MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' } as const
+const MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' } as const
 
-/** Whether a picture of each type ends as that type does: one cut short does not. */
+/**
+ * Whether a file of each type is all there. A PNG and a JPEG are read part by part, by the length each part gives: one
+ * may hold a smaller picture (a preview), whose end is not the file's.
+ */
 const WHOLE: Record<keyof typeof MIME, (bytes: Buffer) => boolean> = {
-  png: (bytes) => bytes.subarray(-8, -4).toString('latin1') === 'IEND',
-  jpg: (bytes) => bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9,
-  webp: (bytes) => bytes.length >= bytes.readUInt32LE(4) + 8,
-  gif: (bytes) => bytes.at(-1) === 0x3b
+  png: (bytes) => {
+    for (let at = 8; at + 12 <= bytes.length; at += 12 + bytes.readUInt32BE(at))
+      if (bytes.toString('latin1', at + 4, at + 8) === 'IEND') return true
+    return false
+  },
+  jpg: (bytes) => {
+    for (let at = 2; at + 4 <= bytes.length && bytes[at] === 0xff; at += 2 + bytes.readUInt16BE(at + 2))
+      if (bytes[at + 1] === 0xda) return bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9
+    return false
+  },
+  webp: (bytes) => bytes.length >= bytes.readUInt32LE(4) + 8
 }
 
 /**
- * Looks for the picture in a session's folder: a file that is a whole one by its first and last bytes and has the same
- * size as at the look before, so one still being written is left for the next. `last`: nothing writes there any more.
+ * Looks for the picture in a session's folder: a file that is one by its first bytes, is all there and has the same size
+ * as at the look before, so one still being written is left for the next. `last`: nothing writes there any more.
  */
 export function pictureIn(folder: string): (last?: boolean) => GeneratedImage | undefined {
   const sizes = new Map<string, number>()
@@ -121,7 +132,7 @@ export function pictureIn(folder: string): (last?: boolean) => GeneratedImage | 
         }
         const bytes = readFileSync(path)
         const type = imageTypeOf(bytes)
-        if (type && WHOLE[type](bytes)) return { mimeType: MIME[type], data: bytes.toString('base64') }
+        if (type && type !== 'gif' && WHOLE[type](bytes)) return { mimeType: MIME[type], data: bytes.toString('base64') }
       } catch {
         // Gone or not readable yet: the next look.
       }

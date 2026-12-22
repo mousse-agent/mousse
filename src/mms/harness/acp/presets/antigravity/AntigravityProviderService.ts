@@ -882,6 +882,7 @@ export class AntigravityProviderService {
     let picture: GeneratedImage | undefined
     let look = (_last: boolean): void => {}
     let looking: ReturnType<typeof setInterval> | undefined
+    const failed = (failure: unknown, text = '') => pictureFailure({ asked: tools.asked, sent, failure, text })
     const run = await this.runInPlace({
       picture: true,
       launching: () => {},
@@ -904,12 +905,15 @@ export class AntigravityProviderService {
         clearInterval(looking)
         look(true)
       }
-    }).catch((error: unknown) => ({ text: '', failure: error, reaped: true, written: undefined }))
+    }).catch((error: unknown) => {
+      signal.throwIfAborted()
+      throw failed(error)
+    })
     signal.throwIfAborted()
     // Another tool may have put that file there: a run that broke its seal gives no picture. One lost after it does.
     const broken = isToolRefusal(run.failure) ? run.failure : unsealed(run)
     if (picture && broken === undefined) return picture
-    throw pictureFailure({ asked: tools.asked, sent, failure: broken ?? run.failure, text: run.text })
+    throw failed(broken ?? run.failure, run.text)
   }
 
   /**

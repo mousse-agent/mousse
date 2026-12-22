@@ -16,8 +16,9 @@
  * go on (never ends); ask leave for the subagent, its picture, its answer, another subagent, one it does not name, a
  * second picture, a command, a message with no subagent; report the subagent failed, before or after its picture started;
  * end with words and no picture; say the quota is used up; ask for a sign-in; be lost before it is asked, once asked, or
- * after the subagent starts; use another tool, or write in its folder, once a picture is there; run until Stop. The
- * picture file: whole, cut short, still growing, not a picture, there after Stop.
+ * after the subagent starts; use another tool, or write in its folder, once a picture is there; give the subagent's call
+ * the id of its own; run until Stop. The picture file: whole, cut short (after a smaller picture inside it too), still
+ * growing, not a picture, there after Stop. The check of the ended run: done, or failed.
  */
 import { spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -50,7 +51,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-type Agent = { handlers: AcpClientHandlers; update(update: unknown): void; aborted: AbortSignal; cwd: string; sessionId: string }
+type Agent = { handlers: AcpClientHandlers; update(update: unknown, session?: string): void; aborted: AbortSignal; cwd: string; sessionId: string }
 /** What the agent's own requests were answered, in order. */
 const answers: unknown[] = []
 afterEach(() => { answers.length = 0 })
@@ -106,7 +107,7 @@ function fixture(prompt: Script, options: { onKill?: (process: Process) => void 
                 configOptions: [{ id: 'model', type: 'select', options: [{ value: 'account-model', name: 'Account Model' }] }]
               }
               if (method === methods.agent.session.prompt) {
-                const agent: Agent = { handlers: launched.handlers, update: (update) => active.onUpdate?.(update), aborted: abort.signal, cwd: launched.cwd!, sessionId: String(params.sessionId) }
+                const agent: Agent = { handlers: launched.handlers, update: (update, session = String(params.sessionId)) => active.onUpdate?.(update, session), aborted: abort.signal, cwd: launched.cwd!, sessionId: String(params.sessionId) }
                 // The connection closing rejects the request, as the SDK does.
                 const closed = new Promise((_resolve, reject) => abort.signal.addEventListener('abort', () => reject(abort.signal.reason), { once: true }))
                 return await Promise.race([closed, prompt(agent)])
@@ -116,7 +117,7 @@ function fixture(prompt: Script, options: { onKill?: (process: Process) => void 
             notify: vi.fn(async () => undefined)
           }
         },
-        onUpdate: undefined as ((update: unknown) => void) | undefined
+        onUpdate: undefined as ((update: unknown, sessionId?: string) => void) | undefined
       }
       const process: Process = { requests, close, launched, update: (update) => active.onUpdate?.(update), exit }
       processes.push(process)
@@ -384,7 +385,11 @@ describe('Antigravity one-shot', () => {
 })
 
 describe('a picture on Antigravity', () => {
-  const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('a red kite'), Buffer.from([0xff, 0xd9])])
+  /** A JPEG by its parts: `preview` in one of its own (as a smaller picture is kept), then the picture's data. */
+  const jpeg = (preview: Buffer) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, preview.length + 2]), preview, Buffer.from([0xff, 0xda, 0, 2]), Buffer.from('a red kite'), Buffer.from([0xff, 0xd9])])
+  const JPEG = jpeg(Buffer.from('notes'))
+  const chunk = (type: string, data: Buffer) => Buffer.concat([Buffer.from([0, 0, 0, data.length]), Buffer.from(type), data, Buffer.alloc(4)])
+  const png = (preview: Buffer) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('teXt', preview), chunk('IDAT', Buffer.from('a red kite')), chunk('IEND', Buffer.alloc(0))])
   /** agy's image subagent as agy 1.6.2 reports its start. */
   const helper = { toolCallId: 'call-1', name: 'invoke_subagent', title: 'Run invoke_subagent', rawInput: { TypeName: 'image-generator', Role: 'Image Generator', Prompt: 'a red kite' } }
   const started = { ...helper, sessionUpdate: 'tool_call', status: 'in_progress' }
@@ -459,6 +464,25 @@ describe('a picture on Antigravity', () => {
     })
     await expect(make(reporting)).rejects.toMatchObject({ name: 'ImageRequestError', kind: reported })
     for (const s of [asking, reporting]) expect([s.processes.length, s.leftovers()]).toEqual([1, []])
+  })
+
+  it("a call's id is its own only in its session: the subagent's calls may have the agent's ids", async () => {
+    const s = fixture(async (agent) => {
+      agent.update(started)
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: helper.toolCallId, name: 'generate_image', status: 'in_progress' }, 'subagent-1')
+      // The agent's first call is still known by its id, so this is a second subagent.
+      agent.update({ ...started, toolCallId: 'x' })
+      return await never()
+    })
+    await expect(make(s)).rejects.toMatchObject({ name: 'ImageRequestError', kind: 'failed' })
+    const unnamed = fixture(async (agent) => {
+      agent.update(started)
+      const answer = await agent.handlers.requestPermission({ sessionId: 'subagent-1', toolCall: { toolCallId: helper.toolCallId }, options } as never)
+      answers.push(answer.outcome.outcome)
+      return await never()
+    })
+    await expect(make(unnamed)).rejects.toMatchObject({ name: 'ImageRequestError', kind: 'failed' })
+    expect(answers).toEqual(['cancelled'])
   })
 
   it('a call it reported in full may be asked for by its id alone', async () => {
@@ -553,6 +577,21 @@ describe('a picture on Antigravity', () => {
     expect(s.leftovers()).toEqual([])
   })
 
+  it('a picture is not taken when the check of its run could not be finished', async () => {
+    const s = fixture(async (agent) => {
+      save(s, agent)
+      return { stopReason: 'end_turn' }
+    })
+    // The release throws after the picture was found (its folder went away while it was read, say).
+    const service = s.service as unknown as { runInPlace(run: unknown): Promise<unknown> }
+    const run = service.runInPlace.bind(s.service)
+    vi.spyOn(service, 'runInPlace').mockImplementation(async (input) => {
+      await run(input)
+      throw new Error('ENOENT: no such file or directory')
+    })
+    await expect(make(s)).rejects.toMatchObject({ name: 'ImageRequestError', kind: 'no_answer' })
+  })
+
   it('Stop ends the agent and gives no picture, even one already there', async () => {
     const stop = new AbortController()
     const s = fixture(async (agent) => {
@@ -581,7 +620,7 @@ describe('a picture on Antigravity', () => {
     vi.spyOn(service, 'configured').mockReturnValue(true)
     ;(service as unknown as { settings: { models: LlmModelOption[] } }).settings.models = [{ id: 'account-model', label: 'Account Model' }]
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await expect(service.generateImage(spec, new AbortController().signal)).resolves.toEqual({ mimeType: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 0xff, 0xd9]).toString('base64') })
+    await expect(service.generateImage(spec, new AbortController().signal)).resolves.toEqual({ mimeType: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xda, 0, 2, 1, 2, 0xff, 0xd9]).toString('base64') })
     expect(readFileSync(log, 'utf8')).toContain('"optionId":"allow"')
     expect(ended).toHaveBeenCalledOnce()
   })
@@ -599,14 +638,16 @@ describe('a picture on Antigravity', () => {
   })
 
   it.each([
-    ['PNG', Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('pixels'), Buffer.from([0, 0, 0, 0]), Buffer.from('IEND'), Buffer.from([0xae, 0x42, 0x60, 0x82])])],
-    ['JPEG', JPEG],
-    ['WebP', Buffer.concat([Buffer.from('RIFF'), Buffer.from([10, 0, 0, 0]), Buffer.from('WEBPpixels')])],
-    ['GIF', Buffer.from('GIF89apixels;')]
-  ])('a %s cut short is not taken, even when nothing writes any more', (_type, whole) => {
+    ['PNG', png(Buffer.from('notes')), undefined],
+    ['PNG holding a smaller one', png(png(Buffer.from('notes'))), png(Buffer.from('notes'))],
+    ['JPEG', JPEG, undefined],
+    ['JPEG holding a smaller one', jpeg(JPEG), JPEG],
+    ['WebP', Buffer.concat([Buffer.from('RIFF'), Buffer.from([10, 0, 0, 0]), Buffer.from('WEBPpixels')]), undefined]
+  ])('a %s cut short is not taken, even when nothing writes any more', (_type, whole, preview) => {
     const folder = mkdtempSync(join(tmpdir(), 'mousse-agy-picture-'))
     homes.push(folder)
-    writeFileSync(join(folder, 'red_kite'), whole.subarray(0, -1))
+    // Cut before its last byte, or right where the smaller one ends.
+    writeFileSync(join(folder, 'red_kite'), whole.subarray(0, preview ? whole.indexOf(preview) + preview.length : -1))
     const look = pictureIn(folder)
     expect([look(), look(), look(true)]).toEqual([undefined, undefined, undefined])
     writeFileSync(join(folder, 'red_kite'), whole)

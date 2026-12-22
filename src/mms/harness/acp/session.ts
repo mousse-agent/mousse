@@ -305,7 +305,7 @@ export interface AcpProcess extends AcpConnection {
    */
   refuseTools?: (what: string) => void
   /** The tools this one-shot may use all the same (`OneShotInput.allowsTool`). */
-  allowsTool?: (tool: OneShotTool) => boolean
+  allowsTool?: (tool: OneShotTool, sessionId?: string) => boolean
   /** Settles once the process has ended (its factory's `onExit`). */
   exited?: Promise<void>
   /** Background commands/subagents still running in the agent process after a turn settled (`quirks.backgroundWork`). */
@@ -427,7 +427,7 @@ export interface OneShotInput {
    * For a request that makes something (an Antigravity picture): a tool this says yes to is let through once, every
    * other one still ends the request. {@link ONE_SHOT_INSTRUCTION} is then left out of the prompt.
    */
-  allowsTool?(tool: OneShotTool): boolean
+  allowsTool?(tool: OneShotTool, sessionId?: string): boolean
   /** Tests: {@link ONE_SHOT_DEADLINE_MS} and {@link ONE_SHOT_OUTPUT_CAP}. */
   deadlineMs?: number
   outputCap?: number
@@ -1295,7 +1295,7 @@ export class AcpSessions {
       requestPermission: async (request) => {
         // A one-shot runs no tool but those it allows: refused unasked, and the request ends.
         if (active?.refuseTools) {
-          const allow = active.allowsTool?.(request.toolCall) ? request.options.map(classify).find((option) => option?.kind === 'allow_once') : undefined
+          const allow = active.allowsTool?.(request.toolCall, request.sessionId) ? request.options.map(classify).find((option) => option?.kind === 'allow_once') : undefined
           if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
           active.refuseTools(request.toolCall?.title ?? 'a tool')
           return { outcome: { outcome: 'cancelled' } }
@@ -1425,9 +1425,9 @@ export class AcpSessions {
       }
       // From its output, beside the SDK: a tool reported while the process ends still refuses the answer.
       handlers.observe = (message) => {
-        const sent = message as { method?: unknown; params?: { update?: OneShotTool & { sessionUpdate?: unknown; title?: unknown } } } | null
+        const sent = message as { method?: unknown; params?: { sessionId?: string; update?: OneShotTool & { sessionUpdate?: unknown; title?: unknown } } } | null
         const update = sent?.method === methods.client.session.update ? sent.params?.update : undefined
-        if ((update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') && !active?.allowsTool?.(update))
+        if ((update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') && !active?.allowsTool?.(update, sent?.params?.sessionId))
           active?.refuseTools?.(typeof update.title === 'string' ? update.title : 'a tool')
       }
       handlers.refuseRequest = (method) => refuseFile(active?.refuseTools ?? (() => undefined), ACP_TERMINAL_METHODS.includes(method) ? `a terminal (${method})` : `an unknown request (${method})`)
@@ -2813,7 +2813,7 @@ export class AcpSessions {
       closeAcpConnection(active)
     }
     // Set before `initialize`: whatever the agent asks for from its start is refused.
-    if (input.allowsTool) active.allowsTool = (tool) => input.allowsTool!(tool)
+    if (input.allowsTool) active.allowsTool = (tool, sessionId) => input.allowsTool!(tool, sessionId)
     active.refuseTools = (what) => fail(harnessAppError({ code: 'one_shot_tool_refused', message: `${label} tried to use a tool (${what}) in a request that runs none, so Mousse stopped it.` }))
     const deadlineMs = input.deadlineMs ?? ONE_SHOT_DEADLINE_MS
     const deadline = setTimeout(() => fail(harnessAppError({ code: 'timeout', message: `${label} did not answer within ${Math.round(deadlineMs / 1000)} seconds.` })), deadlineMs)
@@ -2822,12 +2822,12 @@ export class AcpSessions {
     let text = ''
     let prompting = false
     // From the start too: a tool call before any prompt is refused like one during it.
-    active.onUpdate = (update) => {
+    active.onUpdate = (update, sessionId) => {
       if (!update || typeof update !== 'object' || failed) return
       const event = update as OneShotTool & { sessionUpdate?: string; content?: { type?: string; text?: string }; title?: string }
       // A tool is refused before anything else runs, a slow activity callback included.
       if (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') {
-        if (active.allowsTool?.(event)) input.onActivity()
+        if (active.allowsTool?.(event, sessionId)) input.onActivity()
         else active.refuseTools?.(event.title ?? event.name ?? 'a tool')
         return
       }

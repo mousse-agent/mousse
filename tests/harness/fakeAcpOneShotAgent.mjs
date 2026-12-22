@@ -43,7 +43,7 @@ agent({ name: 'fake-one-shot' })
       await update({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'generate_image', title: 'Generate image', status: 'in_progress' })
       const folder = join(process.env.FAKE_ACP_APP_DATA, 'brain', c.params.sessionId)
       mkdirSync(folder, { recursive: true })
-      writeFileSync(join(folder, 'kite.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 0xff, 0xd9]))
+      writeFileSync(join(folder, 'kite.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xda, 0, 2, 1, 2, 0xff, 0xd9]))
       await new Promise(() => setInterval(() => {}, 1000))
     } else if (mode === 'write') {
       writeFileSync(join(process.cwd(), 'notes.txt'), 'written by the agent')
