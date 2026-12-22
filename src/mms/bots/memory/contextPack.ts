@@ -104,7 +104,7 @@ interface SituationFact {
 }
 
 /** The situation's `owner` line while no name is set (docs/plans/what-bots-call-you.md). */
-export const OWNER_NAME_UNSET_LINE = 'What to call the owner: no name is set, so use none.'
+export const OWNER_NAME_UNSET_LINE = 'What to call the owner: no name is set.'
 
 /**
  * What only the one chat turn that holds the ask is told (docs/plans/what-bots-call-you.md). Its marked line is posted
