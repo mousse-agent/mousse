@@ -44,6 +44,7 @@ import { watchDeletedShownThread } from './lib/leaveDeletedThread'
 
 import { openSurface } from './lib/surfaces'
 import { DEFAULT_THREADS_SIDEBAR_WIDTH, resizerKeyTarget } from './lib/resizerKeys'
+import { skipTurnsOutOfSight } from './lib/resizeDrag'
 import { mainAreaStyle, mainAreaWidthAtPointer, mainAreaWidthBounds } from './lib/panelSplit'
 import { selectThread } from './lib/threadActions'
 import { useShownBotThread } from './lib/botThread'
@@ -245,7 +246,9 @@ export default function App() {
     pointerId: number | null
     clientX: number | null
     frame: number | null
-  }>({ kind: null, pointerId: null, clientX: null, frame: null })
+    /** Lays out the turns skipped during the drag. */
+    showTurns: (() => void) | null
+  }>({ kind: null, pointerId: null, clientX: null, frame: null, showTurns: null })
   const sidebarRef = useRef<HTMLElement>(null)
   const threadsPaneRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -660,6 +663,8 @@ export default function App() {
   const endResize = useCallback((pointerId?: number) => {
     if (!resizeRef.current.kind || (pointerId !== undefined && resizeRef.current.pointerId !== pointerId)) return
     flushResize()
+    resizeRef.current.showTurns?.()
+    resizeRef.current.showTurns = null
     resizeRef.current.kind = null
     resizeRef.current.pointerId = null
     document.body.style.cursor = ''
@@ -670,6 +675,8 @@ export default function App() {
   const startResize = useCallback((kind: 'main' | 'threads', event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     event.preventDefault()
+    resizeRef.current.showTurns?.()
+    resizeRef.current.showTurns = skipTurnsOutOfSight()
     resizeRef.current.kind = kind
     resizeRef.current.pointerId = event.pointerId
     event.currentTarget.setPointerCapture(event.pointerId)
