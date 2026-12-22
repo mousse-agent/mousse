@@ -1,9 +1,19 @@
-import type { Project } from '../../shared/types'
+import type { Project, Thread } from '../../shared/types'
+import { groupUnavailable } from '../lib/projectPlace'
+import { newThreadCheckout, type ProjectGroup } from '../lib/projectGroups'
 
-/** One project card in the New thread picker. */
+/** One project card in the New thread picker: a project, wherever its checkouts are. */
 export interface PickerCard {
+  /** The project's group (`groupProjects`). */
+  id: string
+  /** The project that names the group, and that a star pins. */
+  main: Project
+  /**
+   * The checkout a thread starts in: the one last picked for a new thread, else the sidebar's (`newThreadCheckout`), or
+   * the group's first while none can run one.
+   */
   project: Project
-  /** "This computer", or the name of the computer that holds the project. */
+  /** "This computer", or the name of the computer that holds `project`. */
   computer: string
   /** The newest update of the project's threads (ISO); absent when it has none. */
   lastUsed?: string
@@ -19,8 +29,8 @@ export interface PickerSections {
 
 const byRecent = (a: PickerCard, b: PickerCard) =>
   (b.lastUsed ?? '').localeCompare(a.lastUsed ?? '') ||
-  b.project.createdAt.localeCompare(a.project.createdAt) ||
-  a.project.name.localeCompare(b.project.name)
+  b.main.createdAt.localeCompare(a.main.createdAt) ||
+  a.main.name.localeCompare(b.main.name)
 
 /**
  * A folder as its card shows it: a home folder on any computer (macOS, Linux or Windows) as "~", so the part that tells
@@ -31,40 +41,50 @@ export function shortPath(path: string): string {
   return path.replace(/^(?:\/Users\/(?!Shared(?:\/|$))[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\(?!Public(?:\\|$))[^\\]+)(?=[\\/]|$)/, '~')
 }
 
-/** Whether every word of the query is in the project's name, computer or folder. */
-export function matchesQuery(card: PickerCard, query: string): boolean {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  if (words.length === 0) return true
-  const text = `${card.project.name} ${card.computer} ${card.project.path}`.toLowerCase()
-  return words.every((word) => text.includes(word))
+/** Whether every word of the query is in the text: a project's name with one checkout's computer and folder. */
+export function matchesQuery(text: string, query: string): boolean {
+  const lower = text.toLowerCase()
+  return query.trim().toLowerCase().split(/\s+/).filter(Boolean).every((word) => lower.includes(word))
 }
 
 /**
  * The picker's cards: starred projects (the sidebar's pinned ones) first, then the rest; each part newest used first,
- * never used last. Projects of every computer are listed, each on its own card.
+ * never used last. A project on several computers is one card. The query and `on` (one computer) pick among its
+ * checkouts, so searching for a computer's name starts the thread there.
  */
 export function pickerSections(
-  projects: readonly Project[],
+  groups: readonly ProjectGroup[],
+  threads: readonly Thread[],
   lastUsed: ReadonlyMap<string, string>,
   computerName: (node: string) => string,
-  query: string
+  query: string,
+  on: (project: Project) => boolean = () => true,
+  /** The project last picked for a new thread. */
+  remembered?: string
 ): PickerSections {
-  const cards = projects
-    .map((project): PickerCard => ({
+  const nameOf = (project: Project) => (project.node ? computerName(project.node) : 'This computer')
+  const cards = groups.flatMap((group): PickerCard[] => {
+    const members = group.members.filter((project) => on(project) && matchesQuery(`${group.project.name} ${project.name} ${nameOf(project)} ${project.path}`, query))
+    if (members.length === 0) return []
+    const shown = { ...group, members }
+    const last = members.find((member) => member.id === remembered && !member.offline && !member.notShared)
+    const project = last ?? newThreadCheckout(shown, threads) ?? members[0]!
+    return [{
+      id: group.id,
+      main: group.project,
       project,
-      computer: project.node ? computerName(project.node) : 'This computer',
-      lastUsed: lastUsed.get(project.id),
-      starred: Boolean(project.pinnedAt),
-      unavailable: project.offline ? 'Offline' : project.notShared ? 'Not shared' : undefined
-    }))
-    .filter((card) => matchesQuery(card, query))
-    .sort(byRecent)
+      computer: nameOf(project),
+      lastUsed: members.map((member) => lastUsed.get(member.id) ?? '').sort().at(-1) || undefined,
+      starred: Boolean(group.project.pinnedAt),
+      unavailable: groupUnavailable(shown)
+    }]
+  }).sort(byRecent)
   return { starred: cards.filter((card) => card.starred), recent: cards.filter((card) => !card.starred) }
 }
 
-/** Where the highlight starts: the project last picked for a new thread when it is listed, else the first card. */
-export function initialIndex(cards: readonly PickerCard[], rememberedProjectId: string | null): number {
-  const index = rememberedProjectId ? cards.findIndex((card) => card.project.id === rememberedProjectId) : -1
+/** Where the highlight starts: the project last picked for a new thread (its group) when it is listed, else the first card. */
+export function initialIndex(cards: readonly PickerCard[], rememberedGroupId: string | undefined): number {
+  const index = rememberedGroupId ? cards.findIndex((card) => card.id === rememberedGroupId) : -1
   return Math.max(index, 0)
 }
 
