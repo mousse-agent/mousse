@@ -347,32 +347,26 @@ describe('Search everything', () => {
     thread('t2', 'Nightly build triage', { projectId: 'p1', startedByBot: alpha }),
     thread('t3', 'Mac nightly signing check', { projectId: 'p1', startedByBot: alpha, archivedAt: '2026-02-01T00:00:00.000Z' }),
     // alpha's own chat runs in this thread; it is found as the bot, never as a thread.
-    thread('home', 'Nightly chat with alpha'),
-    thread('chat-thread', 'Release crew nightly')
+    thread('home', 'Nightly chat with alpha')
   ]
   const bots = [
     { id: 'b1', name: 'alpha', description: 'Runs the nightly builds.\nAnd the weekly sweeps.', homeThreadId: 'home' },
     { id: 'b2', name: 'Funbo', description: 'Keeps dependencies fresh.', last: { text: 'The nightly bump is merged.' } },
     { id: 'b3', name: 'Garden', description: 'Waters the plants.' }
   ]
-  const chats = [
-    { id: 'c1', name: 'Release crew', kind: 'group' as const, threadId: 'chat-thread', lastMessage: { text: 'Nightly 0.48 is signed.' } },
-    { id: 'c2', name: 'Opus', kind: 'direct' as const, lastMessage: { text: 'Lunch?' } }
-  ]
   const hit = (threadId: string, messageId: string, threadName: string): ThreadSearchResult =>
     ({ threadId, threadName, matchType: 'message', messageId, snippet: `the nightly ${messageId}` }) as ThreadSearchResult
   const build = (query: string, messages: ThreadSearchResult[] = []) =>
-    buildPaletteGroups({ query, commands: allCommands, threads, projects, bots, chats, messages, mode: 'messages' })
+    buildPaletteGroups({ query, commands: allCommands, threads, projects, bots, messages, mode: 'messages' })
   const group = (groups: PaletteGroup[], label: string) => groups.find((entry) => entry.label === label)?.items ?? []
 
-  it('groups threads, bot threads, archived threads, bots, chats and messages, the same for every query', () => {
+  it('groups threads, bot threads, archived threads, bots and messages, the same for every query', () => {
     const groups = build('nightly', [hit('t9', 'm1', 'Weekly issue sweep')])
     expect(labels(groups)).toEqual([
       'Threads: Nightly installer drops the tray icon',
       'Bot threads: Nightly build triage',
       'Archived: Mac nightly signing check',
       'Bots: alpha, Funbo',
-      'Chats: Release crew',
       'Messages: Weekly issue sweep, the nightly m1'
     ])
   })
@@ -393,7 +387,7 @@ describe('Search everything', () => {
       // A device outside the bot's Reach gets the thread without its label: a thread like any other.
       thread('q3', 'Weather for Sunday')
     ]
-    const groups = buildPaletteGroups({ query: 'weather', commands: [], threads: withQuickChats, projects, bots, chats })
+    const groups = buildPaletteGroups({ query: 'weather', commands: [], threads: withQuickChats, projects, bots })
     // A Quick chat is the owner's own thread, not one of the bot's.
     expect(group(groups, 'Threads')).toEqual([
       { kind: 'thread', key: 'thread:q1', id: 'q1', title: 'Weather for Saturday', detail: 'Quick chat with Funbo' },
@@ -401,7 +395,7 @@ describe('Search everything', () => {
     ])
     expect(group(groups, 'Archived')).toMatchObject([{ id: 'q2', detail: 'Meeting notes by Funbo' }])
     // Its name finds the bot, whose chat Enter opens; its threads are found by their titles.
-    const byName = flattenGroups(buildPaletteGroups({ query: 'funbo', commands: [], threads: withQuickChats, projects, bots, chats }))
+    const byName = flattenGroups(buildPaletteGroups({ query: 'funbo', commands: [], threads: withQuickChats, projects, bots }))
     expect(byName[0]).toMatchObject({ kind: 'bot', id: 'b2' })
     expect(byName.some((item) => item.kind === 'thread')).toBe(false)
   })
@@ -414,20 +408,13 @@ describe('Search everything', () => {
     expect(group(build('garden'), 'Bots')).toMatchObject([{ id: 'b3', detail: 'Waters the plants.' }])
   })
 
-  it('finds a chat by name or by its latest message, a group saying so', () => {
-    expect(group(build('nightly'), 'Chats')).toEqual([{ kind: 'chat', key: 'chat:c1', id: 'c1', title: 'Release crew', detail: 'Group · Nightly 0.48 is signed.' }])
-    expect(group(build('opus'), 'Chats')).toMatchObject([{ id: 'c2', detail: 'Lunch?' }])
-  })
-
-  it("puts a hit in a bot's or a chat's own thread under that bot or chat, and the hit opens it", () => {
-    const groups = build('nightly', [hit('home', 'm1', 'Nightly chat with alpha'), hit('chat-thread', 'm2', 'Release crew nightly')])
+  it("puts a hit in a bot's own thread under that bot, and the hit opens its chat", () => {
+    const groups = build('nightly', [hit('home', 'm1', 'Nightly chat with alpha')])
     expect(group(groups, 'Messages')).toMatchObject([
       { kind: 'bot', id: 'b1', title: 'alpha', detail: 'Bot chat' },
-      { kind: 'message', threadId: 'home', place: { kind: 'bot', id: 'b1' } },
-      { kind: 'chat', id: 'c1', title: 'Release crew', detail: 'Group' },
-      { kind: 'message', threadId: 'chat-thread', place: { kind: 'chat', id: 'c1' } }
+      { kind: 'message', threadId: 'home', place: { kind: 'bot', id: 'b1' } }
     ])
-    expect(flattenGroups(groups).some((item) => item.kind === 'thread' && (item.id === 'home' || item.id === 'chat-thread'))).toBe(false)
+    expect(flattenGroups(groups).some((item) => item.kind === 'thread' && item.id === 'home')).toBe(false)
   })
 
   it('resolves bot chat hits carrying botId directly (including without homeThreadId) and highlights multi-word matches', () => {

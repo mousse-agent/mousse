@@ -275,10 +275,7 @@ describe('a routed call runs as a person on another computer', () => {
   it('is refused the things only a window of this computer may do', async () => {
     const { call, f } = await owner()
     // Nothing for a local window is reachable: not routed, so not registered.
-    for (const method of [
-      'files.writeDirect',
-      'files.root'
-    ])
+    for (const method of ['files.root'])
       await expect(
         f
           .caller()

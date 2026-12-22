@@ -83,6 +83,7 @@ import {
 } from '../mms/protocolEventBridge'
 import { SettingsStore } from '../../mms/settings/SettingsStore'
 import { listEditors, openInEditor, openRemoteInEditor } from '../editors'
+import { afterEarlierSaves } from './saveTurns'
 import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictureBytes, showFileInFolder, writeFilePreview } from '../localFiles'
 import { createSiteFaviconCache } from '../siteFavicons'
 import { startFileDrag } from './fileDragIpc'
@@ -4132,16 +4133,11 @@ export function registerGuiIpc(
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
 
+  // A read answers the folder and revision of the file; `folder` is the one an open file was read in.
   registerHandler(
     'fs:readFile',
-    async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, view: boolean | { expectedRoot?: string } = false) => {
-      const params = { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath }
-      // A thread's editor binds the read to the workspace it opened; a details read also names the file's canonical path.
-      if (view && typeof view === 'object') return guiMms.readThreadEditorFile({ ...params, ...canonicalFileParams(true, threadId) }, view.expectedRoot)
-      const details = view === true
-      const reply = await guiMms.request<FileText>('files.read', { ...params, ...canonicalFileParams(details, threadId) })
-      return details ? reply : reply.content
-    }
+    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string) =>
+      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, ...(folder ? { folder } : {}) })
   )
   registerHandler(
     'fs:readAsset',
@@ -4404,27 +4400,15 @@ export function registerGuiIpc(
       try { if (!event.sender.isDestroyed()) event.sender.send('threads:saveProgress', { saveId, saved, size }) } catch { /* ignored */ }
     } : undefined))
   registerHandler(
-    'fs:writeFile',
-    async (
-      _e,
-      filePath: string,
-      content: string,
-      projectId?: string,
-      threadId?: string | null,
-      root?: string,
-      expectedRoot?: string
-    ) => {
+    'fs:saveFile',
+    async (_e, filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string) => {
       // A request to the daemon is one frame of at most 4 MiB; say so before sending rather than fail inside the transport.
       if (saveExceedsRequest(content)) throw new Error(SAVE_TOO_LARGE_MESSAGE)
-      const params = {
-        ...filesScope(projectId, threadId),
-        ...browsedRoot(root),
-        path: filePath,
-        content,
-        expectedProfileId: guiMms.getWindowBinding()?.profileId
-      }
-      if (threadId && !root) await guiMms.writeThreadEditorFile(params, expectedRoot)
-      else await guiMms.request('files.writeDirect', params)
+      const save = () => guiMms.request<{ revision: string }>('files.save', {
+        ...filesScope(undefined, threadId), ...browsedRoot(root), path: filePath, content, folder: opened.folder, revision: opened.revision
+      })
+      const node = threadId ? parseQualifiedId(threadId)?.node : undefined
+      return node ? afterEarlierSaves(node, save) : save()
     }
   )
 
