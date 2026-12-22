@@ -141,6 +141,18 @@ export class DeviceWays {
     }
   }
 
+  /**
+   * `node` took a grant: every way that is on opens at once, not after the helper's next list. Opening one makes the
+   * helper end what it serves the device just then, so it goes before the device's first calls.
+   */
+  granted(node: NodeId): void {
+    void this.turn(node, async () => {
+      const row = this.row(node)
+      if (!row || !this.port.helper() || !this.widens(row)) return
+      await this.port.grants.set(row.grant, allowedWays(row.waysOff))
+    }).catch(() => this.retryLater())
+  }
+
   /** Finishes changes cut short, takes away again what came back of a way that is off, and opens every other way. */
   enforce(): void {
     const peers = this.port.peers()
@@ -162,9 +174,14 @@ export class DeviceWays {
     }
   }
 
+  /** Whether this computer opens the ways of `row`'s grant: the account keeps those of its own. */
+  private widens(row: EnginePeerRow): boolean {
+    return isServingState(row.state) && !!row.grant && row.source !== 'account' && allowedWays(row.waysOff).length > 0
+  }
+
   /** Whether the helper lets the device in over fewer ways than it may use: a grant starts with its invitation's one. */
   private narrow(row: EnginePeerRow): boolean {
-    if (!isServingState(row.state) || !row.grant || row.source === 'account') return false
+    if (!this.widens(row)) return false
     const listed = this.port.grants.of(row.grant)
     return !!listed && allowedWays(row.waysOff).some((way) => !listed.includes(way))
   }
