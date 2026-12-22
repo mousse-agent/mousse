@@ -72,6 +72,20 @@ describe('the lock of a thread', () => {
     await expect(waitAcquireExecutionLease(dir, { signal: stop.signal })).rejects.toBeInstanceOf(LeaseBusyError)
   })
 
+  it('passes over a waiter whose signal is aborted but that has not heard of it yet', async () => {
+    const holder = tryAcquireExecutionLease(dir)!
+    const stop = new AbortController()
+    // The same Stop ends the holder first: its release runs before the waiter's own listener.
+    stop.signal.addEventListener('abort', () => releaseExecutionLeaseHandle(holder))
+    const aborted = expect(waitAcquireExecutionLease(dir, { source: 'aborted', signal: stop.signal })).rejects.toThrow('Lease acquire aborted')
+    const next = waitAcquireExecutionLease(dir, { source: 'next' })
+    stop.abort()
+    expect(executionLeaseOwner(dir)?.source).toBe('next')
+    await aborted
+    releaseExecutionLeaseHandle(await next)
+    expect(isExecutionLeaseHeld(dir)).toBe(false)
+  })
+
   it('ends a wait at its time limit, and polls for nothing until then', async () => {
     vi.useFakeTimers()
     const holder = tryAcquireExecutionLease(dir, { source: STORAGE_CLEANUP_LEASE_SOURCE })!

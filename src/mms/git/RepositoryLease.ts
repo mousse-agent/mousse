@@ -53,8 +53,11 @@ type Waiter = { identity: RepositoryIdentity; signal?: AbortSignal; resolve: (h:
 const queues = new Map<string, Waiter[]>()
 /** Keys whose head waiter is trying for the OS lock. */
 const pumping = new Set<string>()
-/** The leases this process holds, by key, each with the stopped Git command's processes it is kept for. */
-const held = new Map<string, { stoppedGitPids: number[] }>()
+/**
+ * The leases this process holds, by key, each with the stopped Git command's processes it is kept for. The lock is kept
+ * here too: a caller that lost its handle would otherwise let go of the lock whenever its file is garbage collected.
+ */
+const held = new Map<string, { lock: OsLock; stoppedGitPids: number[] }>()
 /** Why the last try for each repository waited for could not use its lock file, to name it when a wait ends busy. */
 const failures = new Map<string, unknown>()
 
@@ -62,7 +65,7 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 /** The lease, once `lock` is held: its release lets go of the lock and passes the turn on. */
 function grant(identity: RepositoryIdentity, lock: OsLock): RepositoryLeaseHandle {
-  const holder = { stoppedGitPids: [] as number[] }
+  const holder = { lock, stoppedGitPids: [] as number[] }
   held.set(identity.key, holder)
   let released = false
   return {

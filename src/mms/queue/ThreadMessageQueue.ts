@@ -397,6 +397,14 @@ export function listVisibleQueue(items: QueuedMessage[]): QueuedMessage[] {
   return sortQueue(items.filter((item) => !item.internal && (item.state === 'pending' || item.state === 'steering' || item.state === 'uncertain' || (item.intent === 'steer' && item.state === 'claimed'))))
 }
 
+/**
+ * The waiting messages that start a turn, in the order they run: the next turn takes the first. A held settle notice
+ * starts none by itself (`QueuedMessage.heldNotice`).
+ */
+export function listTurnMessages(items: QueuedMessage[]): QueuedMessage[] {
+  return sortQueue(items.filter((item) => item.intent === 'normal' && item.state === 'pending' && !item.heldNotice))
+}
+
 /** Claimed normal items still reserved by an owner. */
 export function listClaimedQueue(items: QueuedMessage[]): QueuedMessage[] {
   return sortQueue(items.filter((item) => item.state === 'claimed'))
@@ -635,10 +643,7 @@ export function claimNextNormal(
   items: QueuedMessage[],
   owner: ClaimOwnerInput
 ): { items: QueuedMessage[]; claimed: QueuedMessage | null } {
-  const pending = listPendingQueue(items)
-  // A held settle notice never starts a turn by itself (`QueuedMessage.heldNotice`).
-  const next =
-    pending.find((item) => item.intent === 'normal' && item.state === 'pending' && !item.heldNotice) ?? null
+  const [next] = listTurnMessages(items)
   if (!next) return { items: sortQueue(items), claimed: null }
 
   const claim: QueuedMessageClaim = {

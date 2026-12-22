@@ -15,6 +15,7 @@ import {
   listClaimedQueue,
   listPendingQueue,
   listVisibleQueue,
+  listTurnMessages,
   mergeSettleNotice,
   markWaitingForLease,
   normalizeQueuedMessages,
@@ -560,6 +561,18 @@ describe('DESIGN.md queue invariants', () => {
       'claimed-steer-user',
       'uncertain-user'
     ])
+  })
+
+  it('a held settle notice is not among the messages that start a turn, wherever it waits', () => {
+    const notice = mergeSettleNotice([], {
+      threadId: 't1',
+      item: { watchId: 'w1', threadId: 't2', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
+      text: 'notice', hops: 1, held: true
+    }).items
+    expect(listTurnMessages(notice)).toEqual([])
+    const items = enqueueMessage(enqueueMessage(notice, { threadId: 't1', content: 'first' }).items, { threadId: 't1', content: 'second' }).items
+    expect(listTurnMessages(items).map((item) => item.content)).toEqual(['first', 'second'])
+    expect(claimNextNormal(items, { ownerPid: 1, ownerToken: 'tok' }).claimed?.content).toBe('first')
   })
 
   it('mergeSettleNotice creates and merges internal items hidden from listVisibleQueue', () => {

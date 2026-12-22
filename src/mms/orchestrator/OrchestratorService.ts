@@ -386,6 +386,7 @@ import {
   markWaitingForLease,
   listClaimedQueue,
   listPendingQueue,
+  listTurnMessages,
   listVisibleQueue,
   promoteQueuedMessageToSteer,
   QueueAccessError,
@@ -13328,6 +13329,8 @@ export class OrchestratorService extends EventEmitter {
     for (const continuation of this.pendingContinuations.values()) if (continuation.threadId === threadId) return 'continuation pending'
     try {
       if (!store.getThread(threadId)) return 'thread unavailable'
+      // Work on the thread that is no turn of it, such as recording an agent's result.
+      if (isExecutionLeaseHeld(store.getThreadDir(threadId))) return 'thread locked'
       // Archive, delete, expiry and retention close the thread's admission while they run.
       if (store.lifecycleStore?.get(threadId)) store.assertThreadAdmission(threadId)
       // No queued message, steer items, claims and messages on their way into the transcript included.
@@ -17051,7 +17054,8 @@ export class OrchestratorService extends EventEmitter {
       this.settleRunAfterTurn(opts?.runId, requeued, turnFailure, !opts?.bot && (this.lifecycle.stopping || this.isShutdownAbort(opts?.externalSignal?.reason)))
       if (opts?.schedule && opts.runId && !requeued) this.reportScheduledOccurrence(session, opts.schedule, opts.runId, turnResponse)
       if (opts?.schedule) this.scheduledTurnThreads.delete(session.threadId)
-      this.releaseSessionExecutionLease(session)
+      // Its own: the admission, which ends just below, keeps every other turn out.
+      this.releaseTurnLease(session, session.executionLease)
       // Read before the reset below: a Stop that reached this turn wakes nothing at its settle (`settleTurnHandoff`).
       const stoppedAtSettle = session.abortRequested || session.stopping
       this.clearTurnAdmission(session, opts?.runId, stoppedAtSettle)
@@ -17243,16 +17247,17 @@ export class OrchestratorService extends EventEmitter {
     turn.abort.abort()
   }
 
-  private releaseSessionExecutionLease(session: ThreadSession): void {
-    if (!session.executionLease) return
-    releaseExecutionLeaseHandle(session.executionLease)
-    session.executionLease = null
+  /** Gives back the lease a turn of `session` took. Nothing happens once it did: the thread's next turn may hold it by then. */
+  private releaseTurnLease(session: ThreadSession | null, lease: ThreadLeaseHandle | null): void {
+    if (lease) releaseExecutionLeaseHandle(lease)
+    if (session && session.executionLease === lease) session.executionLease = null
   }
 
   private async executeWorkflowChatTurn(
     session: ThreadSession,
     request: NormalizedOrchestratorSendRequest,
     turnAbort: AbortController,
+    lease: ThreadLeaseHandle | null,
     onAccepted: () => void,
     opts?: { runId?: string; queueItemId?: string; claimOwnerToken?: string; suppressAutoQueueDrain?: boolean; externalSignal?: AbortSignal; onTurnSettled?: (aborted: boolean) => void; onUserInputAccepted?: () => void }
   ): Promise<OrchestratorResponse> {
@@ -17318,7 +17323,7 @@ export class OrchestratorService extends EventEmitter {
         outcome === 'stopped' ? 'turn-interrupted' : outcome === 'completed' ? 'turn-completed' : 'turn-failed',
         { threadId: session.threadId }
       )
-      this.releaseSessionExecutionLease(session)
+      this.releaseTurnLease(session, lease)
       if (accepted && !opts?.suppressAutoQueueDrain) session.drainAfterSettle = true
     }
   }
@@ -17727,7 +17732,7 @@ export class OrchestratorService extends EventEmitter {
       this.endSetupStep(session.threadId)
       closeRepositoryFacts()
       setupSignal.throwIfAborted()
-      return await this.executeWorkflowChatTurn(session, request, turnAbort, () => {
+      return await this.executeWorkflowChatTurn(session, request, turnAbort, lease, () => {
         admission.accepted = true
         nameAcceptedFirstBranch()
       }, opts)
@@ -18788,7 +18793,7 @@ export class OrchestratorService extends EventEmitter {
       await this.persistDurable()
       this.emitTurnMessages(session, rowsAtStart)
       settleOnce(false, false, true)
-      this.releaseSessionExecutionLease(session)
+      this.releaseTurnLease(session, lease)
       // The queue is held while the run is paused (`scheduleQueueDrain`); this drain is what picks up the continue
       // message of a pause whose timer or Resume now fired before the turn had finished settling.
       if (!suppressAutoQueueDrain) session.drainAfterSettle = true
@@ -18834,7 +18839,7 @@ export class OrchestratorService extends EventEmitter {
       const response: OrchestratorResponse = { message, actions: [], error: providerError, ...(capped ? { partial: capped } : {}) }
       this.emit('response', response)
       settleOnce(false, true)
-      this.releaseSessionExecutionLease(session)
+      this.releaseTurnLease(session, lease)
       if (!suppressAutoQueueDrain) session.drainAfterSettle = true
       return response
     }
@@ -19124,7 +19129,7 @@ export class OrchestratorService extends EventEmitter {
     this.emit('response', response)
     this.emitTurnMessages(session, rowsAtStart)
     settleOnce(aborted, executionFailed)
-    this.releaseSessionExecutionLease(session)
+    this.releaseTurnLease(session, lease)
     if (!suppressAutoQueueDrain) session.drainAfterSettle = true
     return response
     } finally {
@@ -19224,7 +19229,7 @@ export class OrchestratorService extends EventEmitter {
     // queued since goes on with it.
     const wait = this.leaseWaits.get(session.threadId)
     if (wait && isExecutionLeaseHeld(wait.threadDir)) {
-      const pending = listPendingQueue(session.queue).filter((item) => item.intent === 'normal' && item.state === 'pending')
+      const pending = listTurnMessages(session.queue)
       if (pending.length > 0 && wait.itemIds.has(pending[0]!.id)) {
         for (const item of pending) if (!item.heldAfterStop) wait.itemIds.add(item.id)
         settle('idle')
@@ -19454,7 +19459,7 @@ export class OrchestratorService extends EventEmitter {
       return true
     }
     if (!paused) return false
-    const next = listPendingQueue(items).find((item) => item.intent === 'normal' && item.state === 'pending')
+    const [next] = listTurnMessages(items)
     return !next || next.id !== paused.outcome?.pause?.resumeItemId
   }
 
@@ -19556,7 +19561,8 @@ export class OrchestratorService extends EventEmitter {
   private hasPendingNormalQueueItem(threadId: string): boolean {
     try {
       // A message sent with Steer into a turn of the previous daemon that never read it is still `steering`: it runs too.
-      return listPendingQueue(this.queueStore?.list(threadId) ?? []).some((item) => (item.intent === 'normal' && item.state === 'pending') || item.state === 'steering')
+      const items = this.queueStore?.list(threadId) ?? []
+      return listTurnMessages(items).length > 0 || items.some((item) => item.state === 'steering')
     } catch {
       // An unreadable queue is left to the session load, which reports it.
       return true
@@ -19611,8 +19617,8 @@ export class OrchestratorService extends EventEmitter {
    * before the restart.
    */
   private waitForLeaseAtStartup(threadId: string, session: ThreadSession): void {
-    for (const item of listPendingQueue(session.queue)) {
-      if (item.intent !== 'normal' || item.state !== 'pending' || item.heldAfterStop || !item.waitsForLease) continue
+    for (const item of listTurnMessages(session.queue)) {
+      if (item.heldAfterStop || !item.waitsForLease) continue
       this.waitForThreadLease(threadId, item.id, { startup: true })
     }
   }
@@ -19634,9 +19640,7 @@ export class OrchestratorService extends EventEmitter {
       // Only enqueue threads that still have pending normal work.
       this.refreshSessionQueueFromDisk(session)
       this.returnOrphanedSteers(session)
-      const hasPendingNormal = listPendingQueue(session.queue).some(
-        (item) => item.intent === 'normal' && item.state === 'pending'
-      )
+      const hasPendingNormal = listTurnMessages(session.queue).length > 0
       // A compaction a restart cut short holds nothing (its row was
       // settled as interrupted when the session loaded, and its saved hold is removed here).
       if (!hasPendingNormal || this.pausedHoldsQueue(threadId, session.queue) || this.compactionHoldsQueue(threadId) || this.restartHoldsQueue(threadId)) return
@@ -19682,7 +19686,7 @@ export class OrchestratorService extends EventEmitter {
       // The drain claims the first pending message: never one a Stop held, which waits for the person. A message that
       // waited for the lease was put ahead of those; it may have been run, removed or held since.
       this.refreshSessionQueueFromDisk(session)
-      if (listPendingQueue(session.queue).find((item) => item.intent === 'normal' && item.state === 'pending')?.heldAfterStop) {
+      if (listTurnMessages(session.queue)[0]?.heldAfterStop) {
         this.startupDrainScheduled.delete(threadId)
         continue
       }
@@ -19698,10 +19702,7 @@ export class OrchestratorService extends EventEmitter {
             try {
               if (!session.deleted && !session.isTurnRunning()) {
                 this.refreshSessionQueueFromDisk(session)
-                const more = listPendingQueue(session.queue).some(
-                  (item) => item.intent === 'normal' && item.state === 'pending'
-                )
-                if (more && !this.startupDrainScheduled.has(threadId)) {
+                if (listTurnMessages(session.queue).length > 0 && !this.startupDrainScheduled.has(threadId)) {
                   this.startupDrainScheduled.add(threadId)
                   this.startupDrainPending.push(threadId)
                 }
@@ -19855,7 +19856,6 @@ export class OrchestratorService extends EventEmitter {
     const held = session.executionLease
     const lease = held ?? await waitAcquireExecutionLease(directory, { source: 'agent-workspace', signal: this.lifecycle.signal })
     try {
-      session.executionLease = lease
       const project = resolveThreadProjectPath(this.projectManager, this.threadStore, session.threadId)
       if (!project) throw new Error('Isolated agents require a project')
       if (!held || !session.workspace) {
@@ -19866,7 +19866,7 @@ export class OrchestratorService extends EventEmitter {
       session.projectCwd = session.workspace.projectPath
       return await work()
     } finally {
-      if (!held) { releaseExecutionLeaseHandle(lease); session.executionLease = null }
+      if (!held) releaseExecutionLeaseHandle(lease)
     }
   }
 
@@ -20616,7 +20616,7 @@ export class OrchestratorService extends EventEmitter {
           waitMs: REMOTE_WAIT_MS
         })
       } catch (err) {
-        if (signal.aborted || (err instanceof Error && /abort/i.test(err.message))) {
+        if (signal.aborted) {
           return { text: '', silent: true, aborted: true }
         }
         return {
@@ -20668,9 +20668,8 @@ export class OrchestratorService extends EventEmitter {
       }
       session.turnAdmitted = true
       admittedSession = session
-      // Transfer lease ownership to the regular turn path so every exit releases it.
+      // The turn gives it back as it ends; the end of this call does when no turn ran.
       session.executionLease = lease
-      lease = null
       const workflow = await this.admitBackgroundWorkflowTurn({
         content,
         source: 'remote',
@@ -20682,10 +20681,7 @@ export class OrchestratorService extends EventEmitter {
         onAdmissionHandedOff: () => { admittedSession = null },
         onUserInputAccepted: opts?.onUserInputAccepted
       })
-      if (workflow) {
-        this.releaseSessionExecutionLease(session)
-        return workflow
-      }
+      if (workflow) return workflow
       let wasAborted = false
       const runId = await this.recordRemoteRun(threadId, opts?.verifiedOwner)
       admittedSession = null
@@ -20730,9 +20726,8 @@ export class OrchestratorService extends EventEmitter {
       return { text: '', silent: false, error: err instanceof Error ? err.message : String(err) }
     } finally {
       stops?.dispose()
-      if (lease) releaseExecutionLeaseHandle(lease)
+      this.releaseTurnLease(admittedSession, lease)
       if (admittedSession) {
-        this.releaseSessionExecutionLease(admittedSession)
         this.endAdmission(admittedSession)
         admittedSession.admissionRunId = undefined
         admittedSession.abortRequested = false
@@ -20849,7 +20844,6 @@ export class OrchestratorService extends EventEmitter {
         }
       )
       if (!response.workflowRun) return { text: response.message, silent: false, transcriptWritten: true }
-      this.releaseSessionExecutionLease(session)
       observed = this.workflowChat.observe(response.workflowRun, input.signal, input.terminalOnly)
       const { snapshot, aborted } = await observed
       const run = { ...response.workflowRun, state: snapshot.manifest.state }

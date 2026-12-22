@@ -10,9 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
+import { executionLeaseOwner, isExecutionLeaseHeld } from '../src/mms/queue/ThreadExecutionLease'
 import { RunEngine } from '../src/mms/run/RunEngine'
+import { DomainRpcError } from '../src/mms/protocol/domainRegistry'
 import type { WorkflowChatRun } from '../src/shared/workflowChat'
-import { piAdapter } from './run/phase6Fixture'
+import { piAdapter, waitFor } from './run/phase6Fixture'
 import { createOrchestrator } from './run/testOrchestrator'
 
 describe('remote turn input acceptance', () => {
@@ -20,15 +22,17 @@ describe('remote turn input acceptance', () => {
   let store: ThreadDataStore
   let orch: OrchestratorService
   let chatCalls: number
+  let reply: () => string | Promise<string>
 
   beforeEach(() => {
     home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-accept-')))
     process.env.MOUSSE_HOME = home
     store = new ThreadDataStore(new ProjectManager())
     chatCalls = 0
+    reply = () => 'reply'
     orch = createOrchestrator(home, store, [piAdapter(() => {
       chatCalls += 1
-      return 'reply'
+      return reply()
     })])
   })
 
@@ -134,6 +138,46 @@ describe('remote turn input acceptance', () => {
     expect(result.error).toBeUndefined()
     expect(result.transcriptWritten).toBe(true)
     expect(orch.getMessages(thread.id).some((m) => m.workflowRun?.runId === 'run-1')).toBe(true)
+  }, 30_000)
+
+  it('leaves the lock with the turn that runs by the time a workflow it waited for ends', async () => {
+    const thread = store.createThread('Workflow, then a message')
+    const directory = store.getThreadDir(thread.id)
+    stubWorkflowChat(thread.id)
+    let observing = false
+    ;(orch as any).workflowChat.observe = (_run: unknown, signal: AbortSignal) => {
+      observing = true
+      return new Promise((_done, fail) => signal.addEventListener('abort', () => fail(signal.reason), { once: true }))
+    }
+    const stop = new AbortController()
+    const workflow = orch.runRemoteTurn(thread.id, '/review', store, { signal: stop.signal })
+    await waitFor(() => observing, 'the workflow to be waited for')
+    expect(isExecutionLeaseHeld(directory)).toBe(false)
+
+    let finish!: (text: string) => void
+    reply = () => new Promise((done) => { finish = done })
+    const next = orch.send('next', false, { threadId: thread.id })
+    await waitFor(() => chatCalls === 1, 'the next turn to run')
+    const holder = executionLeaseOwner(directory)
+    expect(holder).not.toBeNull()
+
+    stop.abort()
+    await expect(workflow).resolves.toMatchObject({ aborted: true })
+    expect(executionLeaseOwner(directory)).toBe(holder)
+    expect(orch.getOrCreateSession(thread.id).executionLease?.owner).toBe(holder)
+
+    finish('done')
+    await expect(next).resolves.toMatchObject({ message: 'done' })
+    expect(isExecutionLeaseHeld(directory)).toBe(false)
+  }, 30_000)
+
+  it('gives the lock back when a workflow is refused before its turn runs', async () => {
+    const thread = store.createThread('Refused workflow')
+    stubWorkflowChat(thread.id)
+    ;(orch as any).workflowChat.prepare = async () => { throw new DomainRpcError('workflow_not_found', 'No such workflow') }
+    await expect(orch.runRemoteTurn(thread.id, '/nothing', store)).resolves.toMatchObject({ error: 'No such workflow' })
+    expect(isExecutionLeaseHeld(store.getThreadDir(thread.id))).toBe(false)
+    await expect(orch.runRemoteTurn(thread.id, 'hello', store)).resolves.toMatchObject({ text: 'reply' })
   }, 30_000)
 
   it('refuses a remote turn on a bot\'s thread before storing the message (PR 6 §6)', async () => {

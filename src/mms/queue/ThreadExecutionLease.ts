@@ -44,7 +44,7 @@ export class LeaseBusyError extends Error {
   }
 }
 
-interface Waiter { source?: string; assertCurrent: () => void; granted: (handle: ThreadLeaseHandle) => void; refused: (error: unknown) => void }
+interface Waiter { source?: string; signal?: AbortSignal; assertCurrent: () => void; granted: (handle: ThreadLeaseHandle) => void; refused: (error: unknown) => void }
 
 const holders = new Map<string, ThreadLeaseHandle>()
 const waiters = new Map<string, Waiter[]>()
@@ -109,6 +109,7 @@ export async function waitAcquireExecutionLease(threadDir: string, opts: Acquire
     }
     const waiter: Waiter = {
       source,
+      signal,
       assertCurrent,
       granted: (handle) => { settle(); done(handle) },
       refused: (error) => { settle(); fail(error) }
@@ -139,10 +140,12 @@ export function releaseExecutionLeaseHandle(handle: ThreadLeaseHandle): void {
   while (line?.length && !holders.has(key)) {
     const next = line.shift()!
     try {
+      // Aborted, but not told yet: the holder let go from an earlier listener of the same signal.
+      if (next.signal?.aborted) throw new LeaseBusyError('Lease acquire aborted')
       next.assertCurrent()
       next.granted(take(handle.threadDir, next.source))
     } catch (error) {
-      // The thread was moved or deleted while this one waited.
+      // Aborted, or the thread was moved or deleted while this one waited.
       next.refused(error)
     }
   }

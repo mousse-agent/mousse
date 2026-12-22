@@ -8,7 +8,7 @@ import { ProjectManager } from '../../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import { DEFAULT_MAX_TURNS } from '../../src/mms/run/EffectWorker'
-import { holdQueueAfterStop, listPendingQueue } from '../../src/mms/queue/ThreadMessageQueue'
+import { holdQueueAfterStop, listPendingQueue, mergeSettleNotice } from '../../src/mms/queue/ThreadMessageQueue'
 import type { RunEngine } from '../../src/mms/run/RunEngine'
 import {
   releaseExecutionLeaseHandle,
@@ -259,6 +259,28 @@ describe('a send that lost the race for the thread lease', () => {
     expect(ran('LEASE-CL')).toBe(1)
     expect(listPendingQueue(queue().list(thread.id))).toHaveLength(0)
     expect(leaseWaits().has(thread.id)).toBe(false)
+  })
+
+  it('does not claim a message again while the lease is held when a held notice waits before it', async () => {
+    const thread = store.createThread('Held notice first')
+    queue().mutate(thread.id, (items) => mergeSettleNotice(items, {
+      threadId: thread.id,
+      item: { watchId: 'w1', threadId: 'other', runId: 'r1', event: 'ended', status: 'completed', title: 'Other', cut: false },
+      text: 'NOTICE', hops: 1, held: true
+    }).items)
+    const lease = hold(thread.id)
+    const sent = await orch.send('LEASE-N behind a held notice', false, { threadId: thread.id })
+    expect(listPendingQueue(queue().list(thread.id)).map((item) => item.id).indexOf(sent.queueItem!.id)).toBe(1)
+    const claims = vi.spyOn(executionLease, 'tryAcquireExecutionLease')
+    const internals = orch as unknown as { scheduleQueueDrain: (session: unknown) => void }
+    for (let round = 0; round < 3; round += 1) {
+      internals.scheduleQueueDrain(orch.getOrCreateSession(thread.id))
+      await settle(50)
+    }
+    expect(claims).not.toHaveBeenCalled()
+
+    releaseExecutionLeaseHandle(lease)
+    await waitFor(() => ran('LEASE-N') === 1, 'the message to run once the lease is released', 3_000)
   })
 
   it('marks a send and a handed-back claim that lost the lease, and runs each once after the release', async () => {

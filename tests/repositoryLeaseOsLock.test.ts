@@ -15,6 +15,7 @@ import { resolveRepositoryIdentity, type RepositoryIdentity } from '../src/mms/g
 import { acquireRepositoryLease, getRepositoryLockPath, REPOSITORY_LEASE_TIMING, RepositoryLeaseBusyError } from '../src/mms/git/RepositoryLease'
 import { GIT_STOP_TIMING, gitStopProbe, runGitProcess } from '../src/mms/git/runGitProcess'
 import { withGitMutationLocks } from '../src/mms/actions/GitOperationCoordinator'
+import { OsLock } from '../src/mms/platform/osLock'
 import { sqliteFilePath } from '../src/mms/data/sqliteFilePath'
 import { STORE_TRASH_RETRY, trashProjectStoreWhenFree, trashRemovedProjectStores } from '../src/mms/actions/SnapshotRefReleaseService'
 import { snapshotTrashRoot } from '../src/mms/workspace/SnapshotWorkspace'
@@ -33,7 +34,7 @@ function repo(): string {
 
 beforeAll(() => {
   const work = mkdtempSync(join(tmpdir(), 'mousse-lease-os-child-')); dirs.push(work)
-  // `hold <repo>`: takes the lease, says `held`, keeps it until killed.
+  // `hold <repo>`: takes the lease, forgets its handle, says `held` after a garbage collection, keeps it until killed.
   // `race <repo> <log> <go>`: waits for `go`, takes the lease, records when it held it, and lets go.
   writeFileSync(join(work, 'child.ts'), [
     `import { appendFileSync, existsSync } from 'node:fs'`,
@@ -44,6 +45,7 @@ beforeAll(() => {
     `const sleeper = new Int32Array(new SharedArrayBuffer(4))`,
     `if (mode === 'hold') {`,
     `  await acquireRepositoryLease(identity)`,
+    `  for (let i = 0; i < 5; i += 1) { await new Promise((done) => setTimeout(done, 10)); (globalThis as any).gc() }`,
     `  console.log('held')`,
     `  setInterval(() => undefined, 60_000)`,
     `} else {`,
@@ -74,7 +76,7 @@ afterEach(async () => {
 })
 
 function child(args: string[]): ChildProcess {
-  const made = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const made = spawn(process.execPath, ['--expose-gc', script, ...args], { stdio: ['ignore', 'pipe', 'inherit'] })
   children.push(made)
   return made
 }
@@ -231,16 +233,25 @@ describe('the repository lock file', () => {
   it.skipIf(process.platform === 'win32')('never holds a lock on a lock file that another took the place of while it waited', async () => {
     const base = mkdtempSync(join(tmpdir(), 'mousse-lease-inode-')); dirs.push(base)
     const identity = identityAt(join(base, 'mousse'))
-    const first = await acquireRepositoryLease(identity, { maxWaitMs: 5_000 })
-    const waiting = acquireRepositoryLease(identity, { maxWaitMs: 3_000 })
-    await new Promise((done) => setTimeout(done, 100))
-    // The file is replaced, and the new one is locked by someone else.
+    const lockAt = (path: string): DatabaseSync => {
+      const db = new DatabaseSync(path, { timeout: 0 })
+      db.exec('BEGIN EXCLUSIVE')
+      return db
+    }
+    // Held by a connection that is none of the lease's own, so the waiter opens this file and keeps trying it.
+    mkdirSync(identity.metadataDir, { recursive: true })
+    const original = lockAt(getRepositoryLockPath(identity))
+    const tries = vi.spyOn(OsLock.prototype, 'tryLock')
+    const waiting = acquireRepositoryLease(identity, { maxWaitMs: 1_000 })
+    await vi.waitFor(() => expect(tries.mock.results.filter((result) => result.value === false).length).toBeGreaterThan(1))
+    // The file is replaced, and the new one is locked by someone else; then the original is let go.
     unlinkSync(getRepositoryLockPath(identity))
-    const other = new DatabaseSync(getRepositoryLockPath(identity), { timeout: 0 })
-    other.exec('BEGIN EXCLUSIVE')
-    first.release()
+    const other = lockAt(getRepositoryLockPath(identity))
+    original.close()
     await expect(waiting).rejects.toBeInstanceOf(RepositoryLeaseBusyError)
-    other.exec('ROLLBACK'); other.close()
+    other.close()
+    // Free again, the file at the path now is the one that is locked.
+    await acquires(identity)
   })
 
   it('moves the stores of removed projects that no thread uses to the trash when storage cleanup runs', () => {

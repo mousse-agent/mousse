@@ -29,7 +29,7 @@ import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
 import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
-import { waitAcquireExecutionLease, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
+import { waitAcquireExecutionLease, LeaseBusyError, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
 import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
@@ -807,7 +807,7 @@ const THREAD_BUSY_TEXT = 'The current turn is still running. Try again once it f
 
 /** Another holder of the thread's execution lease (a turn, a sweep) refused this action after its wait. */
 function isLeaseBusy(error: unknown): boolean {
-  return /execution lease busy/i.test(error instanceof Error ? error.message : String(error))
+  return error instanceof LeaseBusyError
 }
 
 /** Recovery and Abort wait for no turn: a running one is said at once, instead of after the lease wait times out. */
