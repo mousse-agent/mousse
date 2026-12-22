@@ -22,10 +22,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Clicking a page the agent is using now lights up Take control.
 - Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
 - Files an agent attaches to its reply now show as small previews, the same as files you send, and a video opens in a player over the chat.
-- On a Mac, only one Mousse background service runs at a time now, and the networking helper has only the permissions it needs.
 - Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
+- On a Mac, only one Mousse background service runs at a time now, and the networking helper has only the permissions it needs.
 - Usage History counts thread worktrees under their project, lists chats without a project as No project, names new Antigravity sessions after their thread, and estimates Gemini costs.
 - A tunnel added by its https:// link no longer says "Couldn't connect from here" on a device's Routes card, and Use this route works for it.
 - Adding an SSH route to a Linux computer running the AppImage now connects.
