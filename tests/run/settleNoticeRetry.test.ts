@@ -5,7 +5,8 @@
  *
  * Inputs: the queue refuses once then takes it, or refuses for a long time then recovers; the notice reaches the queue
  * another way meanwhile; the work ends while a needs-input notice waits to be tried again; the service stops while a
- * retry waits; a notice about a thread on another computer, whose reply is kept for the retry.
+ * retry waits; a notice about a thread on another computer, whose reply is kept for the retry; the read that would expire
+ * a watch fails (#3768).
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,6 +17,7 @@ import type { RemoteWatchReads } from '../../src/mms/orchestrator/remoteSettleFo
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
+import type { RunRecord } from '../../src/mms/run/types'
 
 const SENDER = 'sender-thread'
 const TARGET = 'target-thread'
@@ -96,6 +98,19 @@ describe('a settle notice whose delivery failed is tried again', () => {
     expect(deliver).toHaveBeenCalledTimes(3)
     // Every try carries the same notice.
     expect(new Set(deliver.mock.calls.map(([, notice]) => (notice as PlannedSettleNotice).text)).size).toBe(1)
+  })
+
+  it('a watch whose expiry could not be read is expired once the database answers again', async () => {
+    const running = { runId: 'target-run', status: 'running' } as RunRecord
+    const { service: s } = make(vi.fn(), { target: { getRun: () => running, continuationOf: () => undefined, queueRun: () => undefined, queueItemForRun: () => undefined, queueItem: () => undefined, activeRun: () => running } })
+    const { watch } = s.watches.create({ messageKey: 'expiring', watcherThreadId: SENDER, watcherRunId: 'sender-run', watcherStopGeneration: 0, targetThreadId: TARGET, runId: 'target-run', ttlMs: 60_000 })
+    s.start()
+    const read = vi.spyOn(s.watches, 'listActive').mockImplementation(() => { throw new Error('disk I/O error') })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(read).toHaveBeenCalled()
+    read.mockRestore()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(s.watches.get(watch.watchId)).toMatchObject({ state: 'expired' })
   })
 
   it('keeps trying at the capped wait until a queue that was down a long time takes the notice', async () => {
