@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { appendFileSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
 import { methods, type NewSessionResponse } from '@agentclientprotocol/sdk'
@@ -144,6 +144,49 @@ export function antigravityProviderDir(profileHome: string): string {
   return join(profileHome, 'providers', 'antigravity')
 }
 
+/** One `[sessionId, threadId]` per line: the sessions a thread had before its latest, which is all the settings keep. */
+const SESSION_THREADS_FILE = 'session-threads.jsonl'
+
+/**
+ * The Mousse thread of each of these Antigravity session ids, where one had it: read from the files of every entry of
+ * the profile (the first one's folder, and each added entry's `harness/antigravity_<slug>`).
+ */
+export function antigravityThreadsForSessions(profileHome: string, sessionIds: readonly string[]): Map<string, string> {
+  const found = new Map<string, string>()
+  if (!sessionIds.length) return found
+  const wanted = new Set(sessionIds)
+  const note = (sessionId: unknown, threadId: unknown): void => {
+    if (typeof sessionId === 'string' && typeof threadId === 'string' && wanted.has(sessionId)) found.set(sessionId, threadId)
+  }
+  const dirs = [antigravityProviderDir(profileHome)]
+  try {
+    for (const name of readdirSync(join(profileHome, 'harness'))) if (name.startsWith('antigravity_')) dirs.push(join(profileHome, 'harness', name))
+  } catch {
+    // No added entries.
+  }
+  for (const dir of dirs) {
+    try {
+      for (const line of readFileSync(join(dir, SESSION_THREADS_FILE), 'utf8').split('\n')) {
+        try {
+          const [sessionId, threadId] = JSON.parse(line) as unknown[]
+          note(sessionId, threadId)
+        } catch {
+          // An empty or half-written line.
+        }
+      }
+    } catch {
+      // No past sessions recorded.
+    }
+    try {
+      const { sessions } = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')) as ProfileSettings
+      for (const [threadId, saved] of Object.entries(sessions ?? {})) note(saved?.sessionId, threadId)
+    } catch {
+      // No settings yet, or unreadable ones: the entry itself says so.
+    }
+  }
+  return found
+}
+
 export class AntigravityProviderService {
   private readonly settingsPath: string
   private readonly profileDir: string
@@ -222,6 +265,8 @@ export class AntigravityProviderService {
       store: {
         saved: (threadId) => this.settings.sessions?.[threadId],
         setSaved: (threadId, saved) => {
+          const prior = this.settings.sessions?.[threadId]?.sessionId
+          if (prior !== saved?.sessionId) this.rememberSessions([[prior, threadId], [saved?.sessionId, threadId]])
           if (saved) this.settings.sessions = { ...this.settings.sessions, [threadId]: saved }
           else if (this.settings.sessions) {
             const { [threadId]: _dropped, ...rest } = this.settings.sessions
@@ -300,6 +345,18 @@ export class AntigravityProviderService {
     if (this.settingsError) return
     mkdirSync(this.profileDir, { recursive: true })
     atomicWriteJsonSync(this.settingsPath, this.settings)
+  }
+
+  /** Keeps which thread each session was, for Usage History. A name only: a failed write never fails the turn. */
+  private rememberSessions(pairs: Array<[sessionId: string | undefined, threadId: string]>): void {
+    const lines = pairs.filter(([sessionId]) => sessionId).map((pair) => `${JSON.stringify(pair)}\n`).join('')
+    if (!lines || this.settingsError) return
+    try {
+      mkdirSync(this.profileDir, { recursive: true })
+      appendFileSync(join(this.profileDir, SESSION_THREADS_FILE), lines)
+    } catch {
+      // The session then shows without its thread's name.
+    }
   }
 
   /** The stored agent path, args and variables: the instance config's, never `settings.json`. */
@@ -859,17 +916,6 @@ export class AntigravityProviderService {
     return this.acp.stopThread(threadId)
   }
 
-  /** The Mousse thread that owns each of these Antigravity session ids, where one does. */
-  threadsForSessions(sessionIds: readonly string[]): Map<string, string> {
-    const found = new Map<string, string>()
-    if (!sessionIds.length || !this.settings.sessions) return found
-    const wanted = new Set(sessionIds)
-    for (const [threadId, saved] of Object.entries(this.settings.sessions)) {
-      if (saved?.sessionId && wanted.has(saved.sessionId)) found.set(saved.sessionId, threadId)
-    }
-    return found
-  }
-
   /** The installation's install, whichever profile started it: running, and its latest progress line. */
   installState(): { installing: boolean; progress?: string } {
     return antigravityInstallState(this.installationHome)
@@ -938,6 +984,7 @@ export class AntigravityProviderService {
       this.isolationError = undefined
       this.settings.models = []
       delete this.settings.modelsRefreshedAt
+      this.rememberSessions(Object.entries(this.settings.sessions ?? {}).map(([threadId, saved]) => [saved.sessionId, threadId]))
       this.settings.sessions = {}
       this.save()
       this.notifyChanged()
