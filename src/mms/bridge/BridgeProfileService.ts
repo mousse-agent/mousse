@@ -1080,15 +1080,9 @@ export class BridgeProfileService {
     this.routes.cleanUpBlockedDevices()
     void this.track(this.dispatch.recover())
   }
-  /** An engine pairing's client is ready. */
-  peerOnline(node: NodeId): void {
-    if (this.stopped || !this.bridgeOn()) return
-    this.peers.changed()
-  }
-  /** An engine pairing's last client closed. */
-  peerOffline(node: NodeId): void {
-    if (this.stopped) return
-    this.peers.changed()
+  /** A computer came online or went away over the engine. */
+  peersChanged(): void {
+    if (!this.stopped) this.peers.changed()
   }
   /**
    * The bytes of a value another device sends with a message (`stage.put` on the bulk lane), checked like the call that

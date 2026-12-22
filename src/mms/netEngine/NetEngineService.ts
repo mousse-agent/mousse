@@ -2481,13 +2481,7 @@ export class NetEngineService implements EngineDirectoryPort {
    * `online` (a client ready, a cut-off cleared) and leaves it (closed, cut off, removed, networking stopped).
    */
   private tellBridge(node: NodeId, status: ComputerStatus | undefined, before: ComputerStatus | undefined): void {
-    const was = before?.kind === 'online'
-    const is = status?.kind === 'online'
-    if (was === is) return
-    const bridge = this.options.bridge()
-    if (!bridge) return
-    if (is) bridge.peerOnline(node)
-    else bridge.peerOffline(node)
+    if ((before?.kind === 'online') !== (status?.kind === 'online')) this.options.bridge()?.peersChanged()
   }
 
   /** Tells the windows to read the status again. */

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { NetError, newId } from '../../../../src/shared/net'
 import { executeBridgeHubLocal } from '../../../../src/mms/bridge/hub'
-import { fixture, cleanup, scriptTurns } from './fixture'
+import { fixture, cleanup } from './fixture'
 afterEach(cleanup)
 
 it('recovers a lost post-effect response over actual TLS after caller SQLite restart using rpc.result only', async () => {

@@ -21,7 +21,7 @@ import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { encodeMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
 import { Channel, type EngineConnection, type EngineStream } from '../../src/mms/netEngine/session/transport'
-import type { NodeId, StreamId } from '../../src/shared/net'
+import type { NodeId } from '../../src/shared/net'
 
 /** A pipe whose helper side is the test: frames the app wrote, and frames pushed to the app. */
 function pipe() {
