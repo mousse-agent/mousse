@@ -24,6 +24,8 @@ export interface CardPageSize {
   /** As wide as what is in it, which is no less than `inner`, the width it was given. */
   width: number
   inner: number
+  /** What is in it, or how it looks, is new since the last one: a width asked for before may be wrong now. */
+  fresh: boolean
 }
 
 /** The place of a card's picture `index` in its source. */
@@ -35,42 +37,44 @@ export const cardPageSize = (data: unknown): CardPageSize | null => {
 }
 
 /**
- * How often a card is measured again at one width. What is in it changes its height as its pictures and its font come in
- * and as the theme changes. One whose styles follow their frame's height would change it on every turn, and the chat
- * with it.
+ * How often a card is measured again at one width, until the window hands it something new. One whose styles follow
+ * their frame's height would change it on every turn, and the chat with it.
  */
 const TURNS = 64
 
 const SCRIPT = `
 const root = document.documentElement, body = document.body
-let shown = [], ready, held = false, at = -1, turns = 0
-const measure = () => parent.postMessage({
+let shown = [], dressed, last = Promise.resolve(), held = false, at = -1, turns = 0
+const measure = (fresh) => parent.postMessage({
   height: Math.ceil(Math.max(root.getBoundingClientRect().height, body.getBoundingClientRect().top + body.scrollHeight)),
-  width: root.scrollWidth, inner: innerWidth
+  width: root.scrollWidth, inner: innerWidth, fresh
 }, '*')
 const turn = () => {
   if (!held) return
   if (innerWidth !== at) { at = innerWidth; turns = ${TURNS} }
-  if (turns-- > 0) measure()
+  if (turns-- > 0) measure(false)
 }
+const anew = () => { if (held) { at = innerWidth; turns = ${TURNS}; measure(true) } }
 const dress = async (font) => { if (font) try { document.fonts.add(await new FontFace('Geist', 'url(' + font + ')', { weight: '100 900' }).load()) } catch {} }
+const there = (image) => image.complete || new Promise((done) => { image.onload = image.onerror = done })
 addEventListener('message', ({ source, data }) => {
   if (source !== parent) return
   for (const name in data.look) root.style.setProperty(name, data.look[name])
-  // In its font from the start, or a line that can't wrap is measured in another.
-  if (data.html !== undefined) (ready ??= dress(data.font)).then(() => {
+  if (data.html === undefined) return anew()
+  // Measured in its font and with its pictures there, or its width is another's.
+  last = last.then(async () => {
+    await (dressed ??= dress(data.font))
+    held = false
     const old = shown
     shown = data.pictures.map((picture) => URL.createObjectURL(picture))
     body.innerHTML = data.html.replace(/blob:card\\/(\\d+)/g, (place, index) => shown[index] ?? place)
     for (const url of old) URL.revokeObjectURL(url)
+    await Promise.all([...document.images].map(there))
     held = true
-    turns = ${TURNS}
-    turn()
+    anew()
   })
-  turn()
 })
 addEventListener('resize', turn)
-document.addEventListener('load', turn, true)
 new ResizeObserver(turn).observe(body)
 `
 

@@ -17,11 +17,14 @@ export const LAYOUT = `<!doctype html><html><head><title>Rome</title><style>
 /** Words, and a table too wide for any chat. */
 export const WIDE = `<p>Prices</p><table><tr>${Array.from({ length: 24 }, (_, index) => `<td style="min-width:90px">Column ${index}</td>`).join('')}</tr></table>`
 
-/** A line that can't wrap, so its width is its font's. */
-export const LINE = `<p style="white-space:nowrap">${'Millimetre by millimetre. '.repeat(6)}</p>`
+/** A line that can't wrap, so its width is its font's, and its picture's. */
+export const LINE = `<p style="white-space:nowrap">${'Millimetre by millimetre. '.repeat(6)}<img loading="lazy" src="${PHOTO}"></p>`
 
 /** Nothing but what is placed over the page. */
 export const FIXED = `<div style="position:fixed;top:0;left:0;right:0;padding:20px">Saturday itinerary</div>`
+
+/** The same at the foot of a page that has no height. */
+export const FOOT = `<div style="position:fixed;bottom:0;left:0;right:0;padding:20px">Sunday itinerary</div>`
 
 /** Styles that follow the frame's height, which follows theirs: taller by the frame, and gone once it is tall. */
 export const FOLLOWS = `<style>* { height: 100% } .tall { height: 300px } @media (min-height: 200px) { .tall { display: none } }</style><div class="tall">Tall</div><p>Below</p><p>Last</p>`

@@ -315,11 +315,14 @@ export function galleryPictureName(path: string): string {
 
 const CHECK_MARKS: Record<BotChecklistState, string> = { done: '[x]', doing: '[~]', todo: '[ ]', skipped: '[-]' }
 
+/** A card its words can be read from: a gallery needs no more than its files' names, as another device has it. */
+type WordedCard = BotCard | BotChatCard | { type: 'gallery'; title?: string; files: Array<{ name: string; caption?: string }> }
+
 /**
  * A card as plain text: facts as "Label: value" lines, a checklist as "[x] …" lines, progress as "3 of 5 · label", a
  * gallery as its files' names, HTML as its words. Each under its title when it has one.
  */
-export function plainCard(card: BotCard | BotChatCard): string {
+export function plainCard(card: WordedCard): string {
   if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
   if (card.type === 'watcher_result') return ''
   if (card.type === 'watcher') return `Background: ${card.title} · ${oneLine(card.command).slice(0, 300)}`
@@ -334,6 +337,6 @@ export function plainCard(card: BotCard | BotChatCard): string {
 }
 
 /** A message's cards as plain text, each a paragraph. */
-export function plainCards(cards: readonly (BotCard | BotChatCard)[] | undefined): string {
+export function plainCards(cards: readonly WordedCard[] | undefined): string {
   return (cards ?? []).map(plainCard).filter(Boolean).join('\n\n')
 }

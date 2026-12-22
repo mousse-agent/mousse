@@ -30,7 +30,7 @@ const STILL: Config = {
     'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'table', 'caption', 'colgroup', 'col', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'img', 'progress', 'meter',
     'svg', 'g', 'defs', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'title', 'desc', 'lineargradient', 'radialgradient', 'stop', 'clippath'
   ],
-  FORBID_ATTR: ['href', 'xlink:href', 'srcset', 'background'],
+  FORBID_ATTR: ['href', 'xlink:href', 'srcset', 'background', 'loading'],
   // An address is a picture handed over (`blob:`) or one written into the source. Every other attribute's value is held
   // to this too, so what doesn't begin as an address does (`0 0 40 20`, `url(#fade)`) stays.
   ALLOWED_URI_REGEXP: /^(?:blob:|data:image\/|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
@@ -61,7 +61,9 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
   const urls = usePictures(readers, useNearViewport(section))
 
   // Its size, whenever its page says one. A layout wider than the chat gets its width and scrolls sideways in its box;
-  // it is asked for once, at the chat's own width, or one that follows its frame's width would grow with it.
+  // it is asked for once, at the chat's own width, or one that follows its frame's width would grow with it; and again
+  // when what is in it is new. One that is no height at all, with every picture there, shows nothing: its words are.
+  const whole = pictures.every(({ key }) => urls.has(key))
   useEffect(() => {
     if (lost) return
     const missing = setTimeout(() => setLost(true), ANSWER_MS)
@@ -69,15 +71,16 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
       const view = frame.current
       const size = view && source === view.contentWindow ? cardPageSize(data) : null
       if (!view || !size) return
-      clearTimeout(missing)
+      if (size.height || !whole) clearTimeout(missing)
       view.style.height = `${size.height}px`
       rememberAppletHeight(heightKey, size.height)
       const room = scroller.current?.clientWidth ?? 0
+      if (size.fresh) view.style.minWidth = ''
       if (!view.style.minWidth && Math.abs(size.inner - room) <= 1 && size.width > size.inner) view.style.minWidth = `${size.width}px`
     }
     window.addEventListener('message', hear)
     return () => { clearTimeout(missing); window.removeEventListener('message', hear) }
-  }, [lost, heightKey])
+  }, [lost, heightKey, whole])
 
   // At another width of the chat, its own is asked for again.
   useEffect(() => {
@@ -119,7 +122,7 @@ export function BotHtmlCard({ card, botId, messageId, place = 0 }: { card: HtmlC
   return <section ref={setSection} className="bot-card bot-html" aria-label={card.title ?? 'Card'}>
     {card.title && <p className="bot-card-title">{card.title}</p>}
     {lost
-      ? <p className="bot-html-words">{cardHtmlText(card.html)}</p>
+      ? <p className="bot-html-words">{cardHtmlText(card.html) || 'A drawing'}</p>
       : <div ref={scroller} className="bot-html-scroll">
         <iframe ref={frame} sandbox="allow-scripts" srcDoc={PAGE} title={card.title ?? 'Card'} tabIndex={-1} style={{ height: rememberedAppletHeight(heightKey) ?? 0 }} onLoad={() => setLoads((count) => count + 1)} />
       </div>}

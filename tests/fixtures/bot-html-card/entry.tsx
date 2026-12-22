@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom'
 import type { PersonalBotsClient } from '../../../src/renderer/services/personalBotsClient'
 import { BotCards } from '../../../src/renderer/components/bots/BotCards'
 import { setBotsClient } from '../../../src/renderer/stores/botsStore'
-import { BREAKS, ENDLESS, FIXED, FOLLOWS, HOSTILE, LAYOUT, LINE, PAPER, PHOTO, WIDE } from './source'
+import { BREAKS, ENDLESS, FIXED, FOLLOWS, FOOT, HOSTILE, LAYOUT, LINE, PAPER, PHOTO, WIDE } from './source'
 import '../../../src/renderer/styles/app.css'
 import '../../../src/renderer/styles/chats.css'
 import '../../../src/renderer/styles/bots.css'
@@ -40,7 +40,7 @@ window.addEventListener('click', (event) => heard.push(`click ${(event.target as
 window.addEventListener('keydown', (event) => heard.push(`key ${event.key}`))
 
 const root = createRoot(document.getElementById('root')!)
-const SOURCES = { layout: LAYOUT, line: LINE, fixed: FIXED, hostile: HOSTILE, wide: WIDE, follows: FOLLOWS, endless: ENDLESS, breaks: BREAKS }
+const SOURCES = { layout: LAYOUT, line: LINE, fixed: FIXED, foot: FOOT, hostile: HOSTILE, wide: WIDE, follows: FOLLOWS, endless: ENDLESS, breaks: BREAKS }
 const chat = () => document.getElementById('chat')!
 const frame = () => document.querySelector<HTMLIFrameElement>('.bot-html iframe')!
 const box = (element: Element) => { const { left, top, width, height } = element.getBoundingClientRect(); return { left, top, width, height } }
@@ -97,7 +97,9 @@ const widths = (element: Element) => ({ scrollWidth: element.scrollWidth, client
   scrolled: () => chat().scrollTop,
   scroll: (top: number) => { chat().scrollTop = top },
   heard: () => [...heard],
+  resizeFont: (size: string) => { document.body.style.fontSize = size },
   asked: () => [...asked],
+  forget: () => { asked.length = 0 },
   errors: () => errors,
   unmount: () => root.unmount()
 }

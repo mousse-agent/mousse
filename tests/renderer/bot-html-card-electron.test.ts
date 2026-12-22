@@ -27,16 +27,19 @@ interface Drawn extends Placed {
   /** What a script of the card's would have counted, and what the frame has of the app's own interface. */
   ran: number; app: string
 }
+/** Two cards of one message: each frame's width and height, the room they have, and how wide the first one's line and picture are. */
+interface Pair { frames: [number, number][]; room: number; line: number; photo: number; said: number }
 interface Evidence {
-  /** Two cards of one message: each frame's width and height, the room they have, and how wide the first one's line is. */
-  pair: { frames: [number, number][]; room: number; line: number; said: number }
+  pair: Pair
+  /** The same at a larger size of the chat's text. */
+  larger: Pair
   fixed: Drawn; layout: Drawn; recoloured: Drawn; moved: Drawn; wide: Drawn; narrowed: Drawn; hostile: Drawn
   /** One far below what the chat shows. */
   below: Placed
   /** Its frame has a process of its own, and what the window's code gets when it reaches in. */
   apart: boolean; reach: string
-  /** Cards that hang or end their page, each in a window of its own for 11 seconds. */
-  bad: Record<'endless' | 'breaks', { early: string | null; stall: number; words: string | null; errors: string[] }>
+  /** Cards that hang, end their page or show nothing, each in a window of its own for 11 seconds. */
+  bad: Record<'endless' | 'breaks' | 'foot', { early: string | null; stall: number; words: string | null; errors: string[] }>
   /** The pictures asked of the bot's computer: for the ordinary card alone, and in all. */
   shown: string[]; askedFor: string[]
   /** What the window's own address was asked for beside its page. */
@@ -118,13 +121,15 @@ it('scrolls sideways in its own box when it is wider than the chat, which does n
 })
 
 it('each card has its own size, and one a pixel too wide comes to rest', () => {
-  const { frames: [line, box], room, line: words, said } = evidence.pair
-  expect(box).toEqual([room + 1, 90])
-  // As wide as its line, in the chat's font from the start.
-  expect(line![0]).toBe(words)
-  expect(line![0]).toBeGreaterThan(room + 1)
-  expect(line![1]).toBeLessThan(90)
-  expect(said).toBe(0)
+  for (const { frames: [line, box], room, line: words, photo, said } of [evidence.pair, evidence.larger]) {
+    expect(box).toEqual([room + 1, 90])
+    // As wide as its line, in the chat's font and with its picture from the start.
+    expect(line![0]).toBe(words)
+    expect(line![0]).toBeGreaterThan(room + 1)
+    expect(line![1]).toBeLessThan(90)
+    expect([photo, said]).toEqual([8, 0])
+  }
+  expect(evidence.larger.line).toBeGreaterThan(evidence.pair.line)
 })
 
 it('is as tall as what is in it when all of that is fixed', () => {
@@ -137,9 +142,9 @@ it("comes to rest when its styles follow its own frame's height", () => {
   expect(evidence.follows.height).toBeLessThan(500)
 })
 
-it('never holds up the chat: one that hangs or breaks its page is left out, and its words are shown', () => {
+it('never holds up the chat: one that hangs, breaks its page or shows nothing is left out, and its words are shown', () => {
   expect(evidence.apart).toBe(true)
-  for (const [card, words] of [[evidence.bad.endless, /^Columns\na\n/], [evidence.bad.breaks, /^Boxes\nb\n/]] as const) {
+  for (const [card, words] of [[evidence.bad.endless, /^Columns\na\n/], [evidence.bad.breaks, /^Boxes\nb\n/], [evidence.bad.foot, /^Sunday itinerary$/]] as const) {
     expect(card.early).toBeNull()
     expect(card.words).toMatch(words)
     expect(card.stall).toBeLessThan(1_000)

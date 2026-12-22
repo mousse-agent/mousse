@@ -63,7 +63,7 @@ async function main() {
   const settle = () => delay(250)
   const { window, execute } = await open()
   // Each with a session, and so a process for its cards, of its own.
-  const bad = await Promise.all(['endless', 'breaks'].map(async (name) => ({ name, ...(await open(name)) })))
+  const bad = await Promise.all(['endless', 'breaks', 'foot'].map(async (name) => ({ name, ...(await open(name)) })))
   const control = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition('control'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
   const card = () => window.webContents.mainFrame.frames[0]!
   const drawn = async () => ({ ...(await execute<object>('qa.placed()')), ...((await card().executeJavaScript(INSIDE)) as object) })
@@ -83,7 +83,13 @@ async function main() {
     // First of all, while the window has read no font for its cards yet.
     await execute('qa.pair()')
     await delay(1_000)
-    evidence.pair = { frames: await execute('qa.frames()'), room: await execute('qa.room()'), line: await card().executeJavaScript('document.documentElement.scrollWidth'), ...(await execute<object>('qa.rests(500)')) }
+    const pair = async () => ({ frames: await execute('qa.frames()'), room: await execute('qa.room()'), line: await card().executeJavaScript('document.documentElement.scrollWidth'), photo: await card().executeJavaScript('document.images[0].width'), ...(await execute<object>('qa.rests(500)')) })
+    evidence.pair = await pair()
+    await execute("qa.resizeFont('20px')")
+    await settle()
+    evidence.larger = await pair()
+    await execute("qa.resizeFont('')")
+    await execute('qa.forget()')
     await execute("qa.render('fixed', 600)")
     await settle()
     evidence.fixed = await drawn()
