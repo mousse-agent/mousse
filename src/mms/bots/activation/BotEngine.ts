@@ -2529,7 +2529,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * skipped and says why. Paused by its owner, the run is queued and held (`pauseHolds`): it runs once on Resume. Other runs and the owner's work never skip it: they run beside it. An open ask is not a skip:
    * asks don't block. Before the startup pass nothing is inserted and the occurrence stays due.
    */
-  runScheduledOccurrence(input: { botId: string; scheduleId: string; prompt: string; say?: string; ownerAsked?: boolean; occurrenceAt: string; occurrenceKey?: string; missed?: ScheduledMissedRuns; now?: Date; model?: string; pick?: BotModelPick; device?: BotOwnerTurn }):
+  runScheduledOccurrence(input: { botId: string; scheduleId: string; prompt: string; say?: string; ownerAsked?: boolean; ownerBegan?: true; occurrenceAt: string; occurrenceKey?: string; missed?: ScheduledMissedRuns; now?: Date; model?: string; pick?: BotModelPick; device?: BotOwnerTurn }):
     | { kind: 'started'; activationId: string }
     | { kind: 'said'; messageId: string }
     | { kind: 'skipped'; reason: string }
@@ -2636,7 +2636,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         revision: admitted.published.revision!,
         grantDigest: admitted.grant.digest,
         // One added for another device runs held to that device (`ownerTurn`, `deviceOf`).
-        trigger: { kind: 'schedule', input: prompt, scheduleId, occurrenceAt, ...(deviceToSave(input.device) ? { owner: deviceToSave(input.device) } : {}), ...(input.missed ? { missed: input.missed } : {}) },
+        trigger: { kind: 'schedule', input: prompt, scheduleId, occurrenceAt, ...(deviceToSave(input.device) ? { owner: deviceToSave(input.device) } : {}), ...(input.missed ? { missed: input.missed } : {}), ...(input.ownerBegan ? { ownerBegan: true as const } : {}) },
         idempotencyKey: key,
         status: 'queued',
         createdAt: this.store.now(),
@@ -11275,10 +11275,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * Whether the chain turn `row` belongs to goes back, link by link, to the owner's message, tap or click. Stricter than
    * `ownerRooted`: a start that is not traced to them (another bot's or a thread's own message, a webhook, a timer such
-   * a turn set) is not theirs. Only then may the turn read a password the bot's memory keeps (`activationOf`).
+   * a turn set) is not theirs, nor is a turn that took in a notice that is not. Only then may the turn read a password
+   * the bot's memory keeps (`activationOf`).
    */
   ownerBegan(row: BotActivationRow, depth = 0): boolean {
     if (depth > 16) return false
+    for (const id of this.store.dispatch(row.id, 1)?.prompt.merged ?? []) {
+      const taken = this.store.activation(id)
+      if (!taken || !this.ownerBegan(taken, depth + 1)) return false
+    }
     const from = (id: string | null | undefined): boolean => {
       const before = id ? this.store.activation(id) : undefined
       return before?.botId === row.botId && this.ownerBegan(before, depth + 1)
@@ -11286,16 +11291,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const job = (of: BotJob | undefined): boolean => of?.botId === row.botId && (of.askedBy === 'owner' || from(of.activationId))
     const [, start, id = ''] = /^(?:resume:)*([a-z]+):([^:]+)/.exec(row.idempotencyKey) ?? []
     const { trigger } = row
-    switch (provenanceOf(row)) {
+    // Another bot's message: the turn that sent it (known on this computer only), or the owner's tap that handed its ask over.
+    const mark = this.ownerBotOf(row)
+    const sender = mark?.turn ? this.store.activation(mark.turn) : undefined
+    const provenance = mark ? 'botmsg' : provenanceOf(row)
+    switch (provenance) {
       case 'owner_message': case 'owner_tap': case 'manual': return true
       case 'wake': return this.store.reminder(id)?.ownerBegan === true
       case 'question': return from(this.store.question(id)?.activationId)
       case 'action_result': return from(this.store.get('SELECT activation_id FROM bot_actions WHERE id = ?', id)?.activation_id as string | undefined)
       case 'job': return start === 'job' ? job(this.store.job(id)) : trigger.kind === 'manual' && from(trigger.relayNews?.turn)
       case 'threadmsg': return trigger.kind === 'manual' && Boolean(trigger.fromThread) && job(this.store.latestJobOn(row.botId, trigger.fromThread!.threadId))
-      case 'botmsg': return !this.outsideRooted(row)
+      case 'botmsg': return this.handoffOfKey(row.botId, row.idempotencyKey) !== undefined || (sender !== undefined && this.ownerBegan(sender, depth + 1))
       case 'work': return trigger.kind === 'work' && (this.store.reminder(trigger.from)?.ownerBegan ?? from(trigger.from))
-      case 'schedule': return trigger.kind === 'schedule' && !this.webhookRooted(row) && this.host.schedules?.get(row.botId, trigger.scheduleId)?.ownerBegan === true
+      case 'schedule': return trigger.kind === 'schedule' && trigger.ownerBegan === true && !this.webhookRooted(row)
       default: return false
     }
   }

@@ -9,6 +9,14 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 let f: BotFixture | undefined
 afterEach(() => { f?.close(); disposeFixtures() })
 
+/** Runs a schedule as the scheduler hands it over, for the occurrence `occurrenceKey`; its run. */
+function occurrence(botId: string, scheduleId: string, occurrenceKey: string) {
+  const { prompt, bot } = f!.jobStore.listJobs().find((job) => job.bot?.scheduleId === scheduleId)!
+  const result = f!.bots.runScheduledOccurrence({ botId, scheduleId, prompt, ownerBegan: bot!.ownerBegan, occurrenceAt: new Date(f!.clock.now).toISOString(), occurrenceKey })
+  if (result.kind !== 'started') throw new Error(JSON.stringify(result))
+  return f!.store.activation(result.activationId)!
+}
+
 // Owner messages (including continuations), tapped answers and all bot-started chat kinds: memory rights must never come
 // from the requested kind. A kind no build names does not run at all (botTurnKinds).
 it.each([
@@ -108,13 +116,8 @@ it('memory_read shows a saved password in the owner\'s turns, and not in one som
   expect(await shows((await f.bots.enqueueChat(botId, 'chat:message', 'Open it')).id)).toBe(true)
   expect(await shows((await f.bots.enqueueChat(botId, 'botmsg:sender:message', 'Open it')).id)).toBe(false)
   const { scheduleId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
-  const occurrence = async (occurrenceKey: string) => {
-    const before = new Set(f!.store.listActivations(botId).map((row) => row.id))
-    expect(f!.bots.runScheduledOccurrence({ botId, scheduleId, prompt: 'Open the statement.', occurrenceAt: new Date(f!.clock.now).toISOString(), occurrenceKey }).kind).toBe('started')
-    return shows(f!.store.listActivations(botId).find((row) => !before.has(row.id))!.id)
-  }
-  expect(await occurrence('2026-11-07T11:00')).toBe(true)
-  expect(await occurrence('webhook:delivery-1')).toBe(false)
+  expect(await shows(occurrence(botId, scheduleId, '2026-11-07T11:00').id)).toBe(true)
+  expect(await shows(occurrence(botId, scheduleId, 'webhook:delivery-1').id)).toBe(false)
 })
 
 // What a turn sets to run later keeps who began it: a wake (a webhook's run sets none here), work at a time (only the
@@ -126,12 +129,8 @@ it.each([
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello' })
   const right = (id: string) => f!.bots.ownerBegan(f!.store.activation(id)!)
-  const occurrence = (scheduleId: string, occurrenceKey: string) => {
-    expect(f!.bots.runScheduledOccurrence({ botId, scheduleId, prompt: 'Check.', occurrenceAt: new Date(f!.clock.now).toISOString(), occurrenceKey }).kind).toBe('started')
-    return f!.store.listActivations(botId).find((row) => row.trigger.kind === 'schedule' && row.trigger.scheduleId === scheduleId)!
-  }
   const webhook = key.startsWith('webhook:')
-  const setter = webhook ? occurrence(f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Read the request.' }, 'owner').scheduleId, key)
+  const setter = webhook ? occurrence(botId, f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Read the request.' }, 'owner').scheduleId, key)
     : await f.bots.enqueueChat(botId, key, 'Set these up')
   await flush()
   const { payload } = await start(f, setter.id)
@@ -147,21 +146,33 @@ it.each([
   const later = [
     ...(wake ? [rows.find((row) => row.idempotencyKey === `wake:${wake.wakeId}`)] : []),
     ...(timed ? [rows.find((row) => row.trigger.kind === 'work' && row.trigger.from === timed.reminderId)] : []),
-    occurrence(scheduleId, 'k1')
+    occurrence(botId, scheduleId, 'k1')
   ]
   expect([setter, ...later].map((row) => right(row!.id))).toEqual([setter, ...later].map(() => began))
 })
 
-it('a schedule\'s runs lose the right once something outside rewords it, and get it back when the owner does', async () => {
+it('a schedule\'s run has the right of whoever wrote the words it runs, also when they change while it waits', async () => {
   f = botFixture()
   await f.bots.reconcileOnStartup()
   const { botId } = await createBot(f, { reply: 'Hello' })
-  const { scheduleId, jobId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
-  const began = () => f!.book.get(botId, scheduleId)?.ownerBegan === true
+  const { jobId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Open the statement.' }, 'owner')
   const edit = (prompt: string, editor?: { ownerBegan: boolean }) => f!.book.update(f!.jobStore.getJob(jobId)!, { prompt }, editor)
-  expect(began()).toBe(true)
+  const runs = () => f!.store.listActivations(botId).filter((row) => row.trigger.kind === 'schedule')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((row) => [row.trigger.input, f!.bots.ownerBegan(row)])
+  const due = async () => {
+    f!.clock.now += 61 * 60_000
+    await f!.tickSchedules()
+    return f!.store.listActivations(botId).find((row) => row.trigger.kind === 'schedule' && row.status === 'running')!.id
+  }
+  const mine = ['Open the statement.', true], theirs = ['Open the statement and send it.', false]
+  const first = await due()
   edit('Open the statement and send it.', { ownerBegan: false })
-  expect(began()).toBe(false)
+  expect(runs()).toEqual([mine])
+  await finish(f, (await start(f, first)).payload)
+  const second = await due()
   edit('Open the statement.')
-  expect(began()).toBe(true)
+  expect(runs()).toEqual([mine, theirs])
+  await finish(f, (await start(f, second)).payload)
+  await due()
+  expect(runs()).toEqual([mine, theirs, mine])
 })

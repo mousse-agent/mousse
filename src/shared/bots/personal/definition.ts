@@ -410,7 +410,7 @@ export type BotActivationTrigger =
    */
   | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
   /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
-  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
+  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; ownerBegan?: true; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
    * Work the chat handed off (`work_start`) or a reminder started (docs/plans/bot-always-free.md): a run beside the
    * chat, whose report answers `replyTo`, the owner's message that asked for it. `from`: the chat activation or

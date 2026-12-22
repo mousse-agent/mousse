@@ -727,6 +727,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
 
   const pendingOf = (botId: string) => store.getState<DigestPending>(botId, CHAT_DIGEST_PENDING_KEY)
   const newestDigest = (botId: string): ChatDigest | undefined => summary(botId)?.digests?.at(-1)
+  /** Hidden before it is split: a password may run over several lines. */
+  const constraintsOf = (botId: string, digest: ChatDigest | undefined) => digestConstraints(digest?.text && store.hideSecrets(botId, digest.text))
 
   /** The pending digest still summarises the start of what no digest holds: its rows unchanged, nothing adopted since. */
   const adoptable = (botId: string, pending: DigestPending): boolean =>
@@ -806,7 +808,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // The digest also reads the open items, so its open threads can name the item each belongs to: the summary lets
     // pending things go, so an open thread no item holds is listed before its rows fold away.
     const tracked = openItems(botItems(store, botId)).map((item) => shortItemLine(item, { day: (iso) => dayLabel(iso, zone()) }))
-    const prompt = digestPrompt({ transcript: text, carried: digestConstraints(newest?.text), from: dayLabel(pending.firstAt, zone()), to: dayLabel(pending.lastAt, zone()), tracked: withinBudget(tracked, BOT_ITEMS_PACK_TOKENS) })
+    const prompt = digestPrompt({ transcript: text, carried: constraintsOf(botId, newest), from: dayLabel(pending.firstAt, zone()), to: dayLabel(pending.lastAt, zone()), tracked: withinBudget(tracked, BOT_ITEMS_PACK_TOKENS) })
     // The owner's newest message, when nothing answers it yet: the turn that reads it is running, so it is no open thread.
     const lastOwner = [...rows].reverse().find((row) => row.kind === 'owner_msg')
     const answering = lastOwner && !rows.some((row) => row.seq > lastOwner.seq && row.kind === 'bot_msg') ? lastOwner.seq : undefined
@@ -865,7 +867,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const rows = store.digestRows(botId, target)
     const fingerprint = chatFingerprint(rows)
     const { text } = transcriptOf(rows)
-    const prompt = digestPrompt({ transcript: text, carried: digestConstraints(digests[index - 1]?.text), from: dayLabel(target.firstAt, zone()), to: dayLabel(target.lastAt, zone()) })
+    const prompt = digestPrompt({ transcript: text, carried: constraintsOf(botId, digests[index - 1]), from: dayLabel(target.firstAt, zone()), to: dayLabel(target.lastAt, zone()) })
     call(botId, selection, prompt, (parsed) => store.write(() => {
       const state = summary(botId)
       const current = state?.digests?.find((digest) => digest.id === target.id)

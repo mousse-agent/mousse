@@ -417,7 +417,7 @@ describe('personal bot transfer engine', () => {
     expect(dstSchedules.find((s) => s.scheduleId === sched1.scheduleId)?.paused).toBeFalsy()
     expect(dstSchedules.find((s) => s.scheduleId === sched2.scheduleId)?.paused).toBe(true)
     // … and who began each: only then may it read a password memory keeps.
-    expect(dstSchedules.map((s) => s.ownerBegan)).toEqual([true, true])
+    expect(dst.fixture.jobStore.listJobs().map((job) => job.bot?.ownerBegan)).toEqual([true, true])
     expect(dst.fixture.store.waitingReminders(botId).find((r) => r.id === reminderId)).toMatchObject({ ownerBegan: true })
 
     // Model pick re-stamped to target's auth identity

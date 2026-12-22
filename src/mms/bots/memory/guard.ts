@@ -154,10 +154,12 @@ function secretPattern(value: string): string {
 
 /**
  * Splits a text to save into its words and the password, key or token in it: `secret`, else all from the first thing
- * that looks like one to the end of the last. Each place the words say it is cut.
+ * that looks like one to the end of the last (one said twice is that one). Each place the words say it is cut.
  */
 export function takeCredential(text: string, secret?: string): { text: string; secret?: string } {
   const spans = secret === undefined ? credentialSpans(text) : []
+  const found = new Set(spans.map(([start, end]) => text.slice(start, end).trim()))
+  if (spans.length > 1 && found.size === 1) return takeCredential(text, [...found][0])
   const value = secret ?? (spans.length ? text.slice(spans[0]![0], spans.at(-1)![1]).trim() : undefined)
   if (!value) return { text }
   const rest = spans.length ? `${text.slice(0, spans[0]![0]).replace(/[\s:="'`]+$/, '')} ${text.slice(spans.at(-1)![1]).replace(/^["'`]/, '')}` : text
@@ -182,7 +184,7 @@ export function secretHider(secrets: ReadonlyArray<{ value: string; mark: string
     : text
 }
 
-const OWN_REFUSAL = /(?:^|[.!?;:]\s+|\n\s*)(?:[-*•]\s*)?i(?:['’]m| am)?\s+(?:can['’]?t|cannot|can not|won['’]?t|will (?:not|never)|(?:not|un)\s?(?:able|allowed|willing)|refuse|decline)\b/i
+const OWN_REFUSAL = /(?:^|[.!?;:]\s+|\n\s*)(?:[-*•]\s*)?[*_]*i(?:['’]m| am)?\s+(?:can['’]?t|cannot|can not|won['’]?t|will (?:not|never)|(?:not|un)\s?(?:able|allowed|willing)|refuse|decline)\b/i
 
 /** Whether a note says what the bot itself won't or can't do. Kept, the bot would follow it for good. */
 export function isOwnRefusal(text: string): boolean {

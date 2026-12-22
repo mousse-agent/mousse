@@ -797,7 +797,9 @@ export class BotChatProjection {
       .filter((until): until is string => Boolean(until))
       .sort((a, b) => Date.parse(a) - Date.parse(b))[0]
     const paused = pausedHere || limitedUntil !== undefined
-    const error: BotError | undefined = registry?.error?.error ?? (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
+    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
+    const stored = registry?.error?.error
+    const error: BotError | undefined = stored ? { ...stored, text: hide(stored.text) } : (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
     // Only asks whose card is posted: a chat turn's asks show once its message is complete.
     const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null)
     // A wake-up's or a thread's notice's turn shows once it runs, so the owner can stop it; waiting, it is not the bot's work yet.
@@ -812,7 +814,6 @@ export class BotChatProjection {
     const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
     const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
     const chatTurn = ownerTurn ?? botMessageTurn
-    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
@@ -851,8 +852,8 @@ export class BotChatProjection {
     const needsOwner = !paused && (asks.length + waitingOn.length + chatQuestions.length > 0 || held.length > 0
       || parkedNeedsOwner(this.store.activationsIn(definition.id, ['blocked']), { store: () => this.store }))
     // Threads it started that still work keep it busy: it manages them. Those that ended are listed, never counted.
-    const threads = this.launchedOf(definition.id)
-    const watchers = this.options.watchers?.(definition.id) ?? []
+    const threads = this.launchedOf(definition.id).map((thread) => ({ ...thread, title: hide(thread.title) }))
+    const watchers = (this.options.watchers?.(definition.id) ?? []).map((view) => ({ ...view, title: hide(view.title), command: hide(view.command), ...(view.lastLine ? { lastLine: hide(view.lastLine) } : {}) }))
     // Its checklist: open items kept in bot memory (`asks_save`, `item_save`).
     const tasks = this.tasksOf(definition.id, now)
     const managing = threads.filter(launchedActive)
@@ -872,7 +873,7 @@ export class BotChatProjection {
     // only: the older status fields keep what they said.
     const asked = waitingOn[0] ?? chatQuestions[0]
     const threadWaits = paused ? undefined : threads.find((thread) => thread.status === 'needs_input' && !thread.unreached)
-    const needsLine = asks[0] ? `Wants to ${this.card(asks[0]).title}`
+    const needsLine = asks[0] ? `Wants to ${hide(this.card(asks[0]).title)}`
       : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(hide(approvalLabel), 80)}`
         : asked ? `Asked: ${oneLine(hide(asked.spec.question) || 'Your answer is needed', 80)}`
           : needsOwner ? 'Needs you'
@@ -967,10 +968,11 @@ export class BotChatProjection {
   /** About this bot: what it can use beyond the starter grant, its runs, and its waiting reminders. */
   detail(definition: BotDefinition, now: number): BotDetail {
     const grant = this.store.activeGrant(definition.id)
+    const hide = this.options.hiding?.(definition.id) ?? ((text: string) => text)
     const lastRuns = this.store.lastScheduleRuns(definition.id)
     const runs: BotRunItem[] = (this.options.schedules?.(definition.id) ?? []).map((schedule) => {
       const last = lastRuns.get(schedule.scheduleId)
-      const does = scheduleDoes(schedule.prompt)
+      const does = scheduleDoes(hide(schedule.prompt ?? ''))
       return {
         id: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), kind: 'schedule' as const, ...(schedule.jobId ? { jobId: schedule.jobId } : {}), ...(schedule.paused ? { paused: true as const } : {}),
         ...(schedule.name ? { name: schedule.name } : {}), ...(does ? { does } : {}),
@@ -978,7 +980,7 @@ export class BotChatProjection {
       }
     })
     const reminders: BotReminderItem[] = this.store.waitingReminders(definition.id).filter((reminder) => !reminder.workId).map((reminder) => (
-      { id: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
+      { id: reminder.id, dueAt: reminder.dueAt, text: hide(reminder.text), ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
     ))
     const disabled = grant ? this.store.disabledPermissions(definition.id) : []
     // While "Allow everything" is on, a tool it gives can be switched off but not removed: it would come straight back.

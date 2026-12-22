@@ -126,8 +126,6 @@ export interface BotScheduleEntry {
   /** "every weekday · 09:00". */
   label: string
   createdBy: 'owner' | 'bot'
-  /** See `ScheduledJobBot.ownerBegan`. */
-  ownerBegan?: true
   createdAt: string
   /** A model picked by hand for its runs, by name; absent: the bot's Work rows. */
   model?: string
@@ -224,7 +222,6 @@ export class BotScheduleBook {
       name: job.name,
       label: `${job.bot.say !== undefined ? `Says “${job.bot.say}” · ` : ''}${this.jobLabelOf(when, job)}${scheduleEndLabel(job.expiresAt)}`,
       createdBy: job.bot.createdBy,
-      ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}),
       createdAt: job.createdAt,
       ...(job.bot.model ? { model: job.bot.model } : {}),
       ...(job.bot.model && job.bot.pick && !modelPickProblem(job.bot.pick) && job.bot.pick.model === job.bot.model ? { pick: copyPick(job.bot.pick) } : {}),

@@ -295,9 +295,11 @@ const KEPT_WORDS: ReadonlyArray<{ table: string; columns: readonly string[]; tur
 /** Bookkeeping in stored JSON that a cut leaves as it is (`cutJson`): a password may be a word like "done". */
 const JSON_NAMES = /^(?:type|kind|op|by|who|author|role|lane|mode|state|status|outcome|workTold|tool|icon|id|ref|key|[a-z]+(?:Id|Key|Digest))$/
 
-/** `raw` JSON with `cut` run over the words in it. */
+/** `raw` JSON with `cut` run over the words in it. A state kept as plain text (a mark, a time, an id) holds none. */
 function cutJson(raw: string, cut: (text: string) => string): string {
-  return JSON.stringify(JSON.parse(raw), (key, value) => typeof value === 'string' && !JSON_NAMES.test(key) ? cut(value) : value)
+  let kept: unknown
+  try { kept = JSON.parse(raw) } catch { return raw }
+  return JSON.stringify(kept, (key, value) => typeof value === 'string' && !JSON_NAMES.test(key) ? cut(value) : value)
 }
 
 /**
@@ -938,7 +940,7 @@ export class BotMemoryStore {
    * is kept apart from the text, which is all any turn gets unasked.
    */
   save(botId: string, input: BotMemorySave): BotMemorySaveResult {
-    const split = takeCredential(input.text.replace(SECRET_MARKS, ''), input.secret?.replace(SECRET_MARKS, '').trim() || undefined)
+    const split = takeCredential(input.text.replace(SECRET_MARKS, ''), input.secret?.replace(SECRET_MARKS, '').trim() ? input.secret.trim() : undefined)
     const text = this.hideSecrets(botId, split.text).trim().replace(/\s+/g, ' ')
     if (!text) return { error: 'refused', reason: split.secret ? 'Say in text what it is for.' : 'There is nothing to save.' }
     if (split.secret && split.secret.length > MAX_BOT_MEMORY_SECRET_CHARS) return { error: 'refused', reason: `A secret has at most ${MAX_BOT_MEMORY_SECRET_CHARS} characters (got ${split.secret.length}).` }
@@ -976,7 +978,7 @@ export class BotMemoryStore {
         const advice = this.copyAdvice(botId, entry)
         if (advice) return { error: 'refused', reason: advice }
         if ((ref.version ?? 1) !== entry.version)
-          return { error: 'stale', current: { id: entry.id, version: entry.version, ref: memoryRef(entry.id, entry.version), text: entry.text ?? '', ...(entry.reason?.startsWith('merged into ') ? { absorbedBy: entry.reason.slice(12) } : {}) } }
+          return { error: 'stale', current: { id: entry.id, version: entry.version, ref: memoryRef(entry.id, entry.version), text: this.hideSecrets(botId, entry.text ?? ''), ...(entry.reason?.startsWith('merged into ') ? { absorbedBy: entry.reason.slice(12) } : {}) } }
         if (entry.status !== 'active') return { error: 'refused', reason: entry.reason?.startsWith('merged into ') ? `${value} was ${entry.reason}. Read that entry instead.` : `${value} is not an active memory entry.` }
         if (input.lane === 'run' && (entry.kind !== 'run_note' || entry.writtenIn === 'owner_ui'))
           return { error: 'refused', reason: 'A run or a turn you started yourself can only absorb run notes that the owner has not edited. Ask the owner in the chat.' }
@@ -1042,7 +1044,7 @@ export class BotMemoryStore {
         id, version, ref: memoryRef(id, version),
         gauge: input.lane === 'run' ? runNotesGauge(after) : coreGauge(after),
         remaining: memoryCapacity(after)[kind].remaining,
-        ...(absorbed.size ? { absorbed: [...absorbed.values()].map((entry) => ({ ref: memoryRef(entry.id, entry.version), text: entry.text ?? '' })) } : {})
+        ...(absorbed.size ? { absorbed: [...absorbed.values()].map((entry) => ({ ref: memoryRef(entry.id, entry.version), text: this.hideSecrets(botId, entry.text ?? '') })) } : {})
       }
     })
   }

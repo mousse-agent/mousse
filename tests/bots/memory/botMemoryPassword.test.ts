@@ -70,6 +70,8 @@ describe('a password kept with a memory entry', () => {
     ['Router. password: blue moon', undefined, 'Router. password', 'blue moon'],
     ['Deploy key sk-abcdefghijklmnopqrstuvwx for staging', undefined, 'Deploy key for staging', 'sk-abcdefghijklmnopqrstuvwx'],
     [`The Wi-Fi password is "${VALUE}", upstairs too`, VALUE, 'The Wi-Fi password is , upstairs too', VALUE],
+    ['Hall Wi-Fi password: blue moon\nAttic Wi-Fi password: blue moon', undefined, 'Hall Wi-Fi password Attic Wi-Fi password', 'blue moon'],
+    ['Gate code', 'a•••••b', 'Gate code', 'a•••••b'],
     ['Server key', '-----BEGIN KEY-----\nab\n  cd\n-----END KEY-----', 'Server key', '-----BEGIN KEY-----\nab\n  cd\n-----END KEY-----']
   ])('takes it out of the text: %s', (text, given, kept, value) => {
     const { fx, save, secret } = setup()
@@ -106,6 +108,10 @@ describe('a password kept with a memory entry', () => {
     ok(saveBotItem(store, 'ada', { text: `Print ${VALUE} for guests`, lane: 'chat', activationId: 'a1' }))
     ok(save('Rain gear is in the hall'))
     ok(save('Wi-Fi password', { secret: VALUE }))
+    // A digest from before it was saved, with a password of two lines among the constraints the next digest carries over.
+    ok(save('Safe code', { secret: 'moonlight\ntide' }))
+    const digest = { id: 'd0', fromSeq: 0, throughSeq: 0, fingerprint: '', firstAt: store.now(), lastAt: store.now(), headline: 'Codes', text: 'Standing constraints:\n- The safe opens with moonlight\ntide\nDecisions:\n- none' }
+    store.write(() => store.setState('ada', 'chat_summary', { ...foldChatSummary([], undefined, 'UTC', store.now()), digests: [digest] }))
     const prompts: string[] = []
     const packs = createBotContextProvider({
       store, journal: createBotJournal({ store, readThread: () => ({ messages: [] }), listThreads: () => [] }),
@@ -116,6 +122,8 @@ describe('a password kept with a memory entry', () => {
     await packs.afterDispatch({ botId: 'ada', activationId: 'a3', dispatchId: 'a3:1', lane: 'chat', memoryLane: 'chat', threadId: 'home', endedBy: 'settled' })
     await packs.digestRunning('ada')
     expect(prompts.length).toBeGreaterThan(0)
+    expect(prompts[0]).toContain('The safe opens with [hidden: memory_read m4 shows it]')
+    expect(prompts[0]).not.toContain('moonlight')
     for (const text of [JSON.stringify(pack), ...prompts, JSON.stringify([store.active('ada'), store.list('ada', true), botItems(store, 'ada')])]) expect(text).not.toContain('sunshine')
     expect(store.search('ada', { query: 'sunshine' })).toEqual([])
     expect(store.search('ada', { query: 'rain', kinds: ['memory'] }).map((hit) => hit.ref)).toEqual(['m2'])
@@ -137,6 +145,25 @@ describe('a password kept with a memory entry', () => {
     ok(save('Alarm code', { secret: '4471' }))
     expect(save('Home codes', { merges: ['m3', 'm4'] })).toEqual({ error: 'refused', reason: 'm3 and m4 keep different passwords, and an entry keeps one. Leave them apart.' })
     expect(save(' ', { secret: 'x' })).toEqual({ error: 'refused', reason: 'Say in text what it is for.' })
+  })
+
+  it('combining entries that say it in words, or a ref that is out of date, does not tell it', () => {
+    const { save } = setup()
+    ok(save(`Guests join with ${VALUE}`))
+    ok(save('Router is in the hall'))
+    ok(save('Wi-Fi password', { secret: VALUE }))
+    const results = [save('Guests and router', { merges: ['m1v2', 'm2'] }), save('Guests and router', { merges: ['m1', 'm2'] })]
+    expect(results).toMatchObject([{ error: 'stale' }, { absorbed: [{ ref: 'm1' }, { ref: 'm2' }] }])
+    expect(JSON.stringify(results)).not.toContain('sunshine')
+  })
+
+  it('Forget works for a word that is also a mark Mousse keeps as plain text', () => {
+    const { fx, save } = setup()
+    ok(save('Alarm word', { secret: 'posted' }))
+    fx.store.write(() => fx.store.setState('ada', 'note', { text: 'The alarm word is posted' }))
+    fx.db.statement("INSERT INTO bot_memory_state(bot_id, key, value) VALUES('ada', 'schedule-ended:1', 'posted')").run()
+    ok(fx.store.forget('ada', { id: 'm1', by: 'owner_ui' }))
+    expect(fx.store.getState('ada', 'note')).toEqual({ text: 'The alarm word is [removed at your request]' })
   })
 
   it('the same words with another password are another entry', () => {
