@@ -293,7 +293,7 @@ export function JoinRoutes({
           {preview.destinations
             .map((item) =>
               // A relay hint comes with no address.
-              item.cls === 'relay' ? 'Through a relay' : `${item.label} (${ROUTE_WORDS[item.cls]})`
+              item.cls === 'relay' ? 'Through a relay' : `${ROUTE_WORDS[item.cls]} ${item.label}`
             )
             .join(', ')}
         </p>

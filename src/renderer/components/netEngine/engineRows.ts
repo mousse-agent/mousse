@@ -109,7 +109,7 @@ function pinnedRoute(routes: DeviceRoute[], device: NetEngineDevice, miss: NetEn
 
 /**
  * The way a device's live connection runs, by the name the way picker gives it, for "Connects over <way>, already
- * in use." (as "Connects over Same Wi-Fi" reads when using a computer).
+ * in use." (as "Connects over Same network" reads when using a computer).
  */
 export function engineWay(device: NetEngineDevice): string {
   const route = device.route ?? 'lan'

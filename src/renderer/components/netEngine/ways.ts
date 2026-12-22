@@ -8,7 +8,7 @@ import type {
 
 /** Each way by its real name, as Reach this computer names it. */
 export const WAY_LABEL: Readonly<Record<NetEngineWay, string>> = Object.freeze({
-  lan: 'Same Wi-Fi',
+  lan: 'Same network',
   tailnet: 'Tailscale',
   public: 'Port forward',
   tunnel: 'Cloudflare Tunnel',
@@ -82,7 +82,7 @@ export function linkWays(check: NetEngineJoinCheck): NetEngineWay[] {
   return WAY_ORDER.filter((way) => ways.has(way))
 }
 
-/** "Same Wi-Fi or Tailscale". */
+/** "Same network or Tailscale". */
 export const waysText = (ways: readonly NetEngineWay[]): string =>
   ways.map((way) => WAY_LABEL[way]).join(' or ')
 
@@ -101,7 +101,7 @@ export function cannotUse(
     if (missing?.way === 'tailnet')
       return { why: 'This computer isn’t on Tailscale.', todo: 'Turn Tailscale on here, then check again.' }
     if (missing?.way === 'lan')
-      return { why: 'This computer isn’t on a network.', todo: 'Join the same Wi-Fi, then check again.' }
+      return { why: 'This computer isn’t on a network.', todo: 'Join the same network, then check again.' }
     return {
       why: `${name}’s code has no way this computer can use.`,
       todo: `Make a new code on ${name} with another way.`

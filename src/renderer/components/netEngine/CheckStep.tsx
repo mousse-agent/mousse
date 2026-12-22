@@ -147,7 +147,8 @@ export function CheckStep({
       ) : (
         <p className="engine-check-title">Use {name} from here</p>
       )}
-      {ways.length > 0 && (
+      {/* The addresses below say the same with their address, when the link names any. */}
+      {ways.length > 0 && !preview?.destinations?.length && (
         <p className="settings-muted" title={probe?.reachable === true ? probe.route : undefined}>
           Connects over {waysText(ways)}
         </p>
@@ -181,13 +182,11 @@ export function CheckStep({
           {name} can be reached from this computer
         </p>
       ) : (
-        <p className="settings-muted" role="status">
-          {probe
-            ? 'Couldn’t check from here. Connect still tries.'
-            : check
-              ? 'Connect tries each way it names.'
-              : 'Reading the code…'}
-        </p>
+        (probe || !check) && (
+          <p className="settings-muted" role="status">
+            {probe ? 'Couldn’t check from here. Connect still tries.' : 'Reading the code…'}
+          </p>
+        )
       )}
       <AlsoLet
         name={name}

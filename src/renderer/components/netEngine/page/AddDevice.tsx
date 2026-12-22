@@ -150,7 +150,8 @@ export function AddDevice({
                 {ways.error}
               </p>
             ) : ways.list && !way ? (
-              <p className="dp-muted">Turn on a way to connect first.</p>
+              // Something from the other computer is being entered: this one needs no way of its own for that.
+              !busyThere && <p className="dp-muted">Turn on a way to connect first.</p>
             ) : invite.is === 'making' ? (
               <DelayedLoader label="Making a code" />
             ) : invite.is === 'failed' ? (
