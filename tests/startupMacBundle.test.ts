@@ -133,6 +133,24 @@ describe('a login agent installed before agents named their bundle', () => {
     }
   })
 
+  it('is not pointed at the Electron of a checkout, which would start without a script', async () => {
+    const { home } = bundle(INFO)
+    const electron = join(home, 'node_modules', 'electron', 'dist', 'Electron.app')
+    mkdirSync(join(electron, 'Contents', 'MacOS'), { recursive: true })
+    writeFileSync(join(electron, 'Contents', 'Info.plist'), INFO.replace('>Mousse<', '>Electron<').replace('com.ryspa.mousse', 'com.github.Electron'))
+    const before = agentOf('/Users/alice/Downloads/Mousse.app')
+    installed(home, before)
+    expect(await tieLaunchAgentToBundle(`${electron}/Contents/MacOS/Electron`, home)).toBe(false)
+    expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toBe(before)
+  })
+
+  it('is pointed at a self-built app with another product name, and runs its binary', async () => {
+    const { cli, home } = bundle(INFO.replace('>Mousse<', '>My Mousse<'))
+    installed(home, agentOf('/Users/alice/Downloads/Mousse.app'))
+    expect(await tieLaunchAgentToBundle(cli, home)).toBe(true)
+    expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toContain(`<string>${cli.replace('Resources/mousse-cli', 'MacOS/My Mousse')}</string>\n    <string>--cli</string>`)
+  })
+
   it('is left alone when its own app is still there, or was edited by hand', async () => {
     const { cli, home } = bundle(INFO)
     const other = bundle(INFO).cli.replace(/\/Contents\/Resources\/mousse-cli$/u, '')
@@ -205,8 +223,33 @@ describe('a login agent installed before agents named their bundle', () => {
   })
 })
 
-/** `launchctl print` of a job that runs `program`. */
-const printed = (program: string) => ({ code: 0, stdout: `gui/501/com.ryspa.mousse.mms = {\n\tprogram = ${program}\n}\n`, stderr: '' })
+/** `launchctl print` of a job that runs `program` for `home` (null: the job names none), as macOS 15 prints it. */
+const printed = (program: string, home: string | null = '/Users/alice/.mousse') => ({
+  code: 0,
+  stdout: `gui/501/com.ryspa.mousse.mms = {
+\tactive count = 1
+\tprogram = ${program}
+\targuments = {
+\t\t${program}
+\t}
+
+\tinherited environment = {
+\t\tSSH_AUTH_SOCK => /private/tmp/com.apple.launchd.x/Listeners
+\t}
+
+\tdefault environment = {
+\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin
+\t}
+
+\tenvironment = {
+${home === null ? '' : `\t\tMOUSSE_HOME => ${home}\n`}\t\tXPC_SERVICE_NAME => com.ryspa.mousse.mms
+\t}
+
+\tpid = 42
+}
+`,
+  stderr: ''
+})
 const notLoaded = { code: 113, stdout: '', stderr: 'Could not find service' }
 const done = { code: 0, stdout: '', stderr: '' }
 const ioError = 'Bootstrap failed: 5: Input/output error'
@@ -226,7 +269,7 @@ function agentOnDisk(answers: { print?: Array<{ code: number; stdout: string; st
     if (args[0] === 'kickstart') return next(answers.kickstart, done)
     return done
   }
-  return { calls, app, start: (retryMs?: number) => startMacosLaunchdService(cli, run, 501, home, retryMs) }
+  return { calls, app, start: (retryMs?: number) => startMacosLaunchdService(cli, '/Users/alice/.mousse', run, 501, home, retryMs) }
 }
 
 describe('starting the macOS LaunchAgent', () => {
@@ -326,14 +369,14 @@ describe('reloading the LaunchAgent while its old job is still ending', () => {
 
 describe('installing the login agent while launchd holds one for another program', () => {
   // `service install`, and "Start at login" in a window: the new agent runs now, not from the next login on.
-  const install = async (program: (app: string) => string) => {
+  const install = async (program: (app: string) => string, jobHome?: string | null, target = (_home: string) => '/Users/alice/.mousse') => {
     const { cli, home } = bundle(INFO)
     const app = cli.replace(/\/Contents\/Resources\/mousse-cli$/u, '')
     const calls: string[] = []
     let loaded: string | undefined = program(app)
     vi.mocked(runCommand).mockImplementation(async (_cmd, args) => {
       calls.push(args[0]!)
-      if (args[0] === 'print') return loaded ? printed(loaded) : notLoaded
+      if (args[0] === 'print') return loaded ? printed(loaded, jobHome) : notLoaded
       if (args[0] === 'bootout') loaded = undefined
       if (args[0] !== 'bootstrap') return done
       if (loaded) return { code: 5, stdout: '', stderr: ioError }
@@ -341,7 +384,7 @@ describe('installing the login agent while launchd holds one for another program
       return done
     })
     try {
-      await installMacosStartup(cli, '/Users/alice/.mousse', home)
+      await installMacosStartup(cli, target(home), home)
     } finally {
       vi.mocked(runCommand).mockImplementation(async () => done)
     }
@@ -358,6 +401,37 @@ describe('installing the login agent while launchd holds one for another program
   it("does not end this app's own job", async () => {
     const { calls } = await install((app) => `${app}/Contents/MacOS/Mousse`)
     expect(calls).not.toContain('bootout')
+  })
+
+  it.each([
+    { row: 'the job serves another home', job: '/Users/alice/other', target: () => '/Users/alice/.mousse', reloads: true },
+    { row: 'the job names no home and the new one is not the default', job: null, target: () => '/Users/alice/other', reloads: true },
+    { row: 'the job names no home and the new one is the default', job: null, target: (home: string) => join(home, '.mousse'), reloads: false },
+    { row: 'the same home written another way', job: '/Users/alice/./.mousse/', target: () => '/Users/alice/.mousse', reloads: false }
+  ])('$row → loads it again: $reloads', async ({ job, target, reloads }) => {
+    const { calls } = await install((app) => `${app}/Contents/MacOS/Mousse`, job, target)
+    expect(calls.includes('bootout')).toBe(reloads)
+  })
+
+  it("in a terminal of the agent's own service, leaves the reload to a process that outlives it", async () => {
+    const saved = process.env.XPC_SERVICE_NAME
+    process.env.XPC_SERVICE_NAME = 'com.ryspa.mousse.mms'
+    const { home } = bundle(INFO)
+    const fake = join(home, 'launchctl')
+    const log = join(home, 'calls')
+    writeFileSync(fake, `#!/bin/sh\necho "$1" >> "${log}"\n`)
+    chmodSync(fake, 0o755)
+    const path = process.env.PATH
+    process.env.PATH = `${home}:${path}`
+    try {
+      const { calls } = await install((app) => `${app}/Contents/MacOS/Mousse`, '/Users/alice/other')
+      expect(calls).toEqual(['print'])
+      await vi.waitFor(() => expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['bootout', 'bootstrap']))
+    } finally {
+      process.env.PATH = path
+      if (saved === undefined) delete process.env.XPC_SERVICE_NAME
+      else process.env.XPC_SERVICE_NAME = saved
+    }
   })
 })
 

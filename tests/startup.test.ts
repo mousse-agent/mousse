@@ -136,7 +136,13 @@ describe('whether the installed macOS LaunchAgent runs a home', () => {
     expect(launchdAgentRunsHome(asked, userHome)).toBe(runs)
   })
 
-  it('returns false when no plist exists or MOUSSE_HOME is missing', () => {
+  it('an agent that names no home runs the default one', () => {
+    install(buildLaunchAgentPlist('/Applications/Mousse.app/Contents/MacOS/Mousse', '/x').replace(/\s*<key>MOUSSE_HOME<\/key>\s*<string>\/x<\/string>/u, ''))
+    expect(launchdAgentRunsHome(join(userHome, '.mousse'), userHome)).toBe(true)
+    expect(launchdAgentRunsHome('/x', userHome)).toBe(false)
+  })
+
+  it('returns false when there is no plist, or it runs nothing', () => {
     expect(launchdAgentRunsHome('/Users/a/.mousse', userHome)).toBe(false)
     install('<plist version="1.0"><dict></dict></plist>')
     expect(launchdAgentRunsHome('/Users/a/.mousse', userHome)).toBe(false)

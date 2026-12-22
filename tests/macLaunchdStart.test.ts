@@ -39,6 +39,8 @@ function mac(opts: {
   agentApp?: (root: string) => string
   launchd?: 'works' | 'refuses' | 'runs nothing' | 'starts late'
   loaded?: boolean
+  /** The home of the job launchd holds, when it is not the plist's. */
+  jobHome?: string
 }) {
   const root = mkdtempSync(join(tmpdir(), 'mousse-launchd-start-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
@@ -72,10 +74,12 @@ function mac(opts: {
   }
 
   const launchd = opts.launchd ?? 'works'
-  let job: { program: string; pid?: number } | undefined = opts.loaded === false ? undefined : { program: programOf(agentApp) }
+  let job: { program: string; home: string; pid?: number } | undefined =
+    opts.loaded === false ? undefined : opts.jobHome ? { program: programOf(agentApp), home: opts.jobHome, pid: 7 } : { program: programOf(agentApp), home }
   let late: (() => Promise<boolean>) | undefined
   const startJob = async () => {
     const { program } = job!
+    if (job!.home !== home) return
     if (launchd === 'starts late') late = () => service(program)
     if (launchd !== 'works' || !existsSync(program)) return
     if (await service(program)) job!.pid = 42
@@ -84,7 +88,7 @@ function mac(opts: {
   const run = async (_command: string, args: string[]) => {
     if (args[0] === 'print') {
       if (!job) return { code: 113, stdout: '', stderr: 'Could not find service' }
-      return { ...ok, stdout: `x = {\n\tprogram = ${job.program}\n${job.pid ? `\tpid = ${job.pid}\n` : ''}}\n` }
+      return { ...ok, stdout: `x = {\n\tprogram = ${job.program}\n\tenvironment = {\n\t\tMOUSSE_HOME => ${job.home}\n\t}\n${job.pid ? `\tpid = ${job.pid}\n` : ''}}\n` }
     }
     if (args[0] === 'bootout') {
       job = undefined
@@ -94,7 +98,7 @@ function mac(opts: {
     if (args[0] === 'kickstart' && !job) return { code: 113, stdout: '', stderr: 'Could not find service' }
     if (args[0] === 'bootstrap') {
       if (job) return { code: 5, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }
-      job = { program: /<array>\s*<string>([^<]+)</u.exec(readFileSync(plist, 'utf8'))![1]! }
+      job = { program: /<array>\s*<string>([^<]+)</u.exec(readFileSync(plist, 'utf8'))![1]!, home }
     }
     await startJob()
     return ok
@@ -105,8 +109,8 @@ function mac(opts: {
     systemdService: null,
     launchdService: {
       runsHome: (h) => launchdAgentRunsHome(h, root),
-      start: () => startMacosLaunchdService(cliOf(app), run, 501, root),
-      running: () => macosLaunchdServiceRunning(cliOf(app), run, 501)
+      start: (h) => startMacosLaunchdService(cliOf(app), h, run, 501, root),
+      running: (h) => macosLaunchdServiceRunning(cliOf(app), h, run, 501, root)
     }
   })
   cleanups.push(() => gui.stop().catch(() => undefined))
@@ -160,6 +164,13 @@ describe.skipIf(process.platform === 'win32')('the app starting its service on a
       expect(readFileSync(plist, 'utf8')).toContain(`<string>${own}</string>`)
     }
   })
+
+  it('loads the job again when it still serves another home', async () => {
+    const { gui, spawned, started, own } = mac({ jobHome: '/Users/alice/other' })
+    await gui.start()
+    expect(started).toEqual([own])
+    expect(spawned).not.toHaveBeenCalled()
+  }, 20_000)
 
   it('leaves the agent of another copy alone, does not start that copy, and starts its own service', async () => {
     const { gui, started, plist, direct } = mac({ agentApp: (root) => makeApp(join(root, 'Old', 'Mousse.app')) })

@@ -217,13 +217,13 @@ export interface GuiMmsControllerOptions {
 export interface SystemdService {
   /** Read at once (a small file), so a start with no unit goes on to its own service without waiting. */
   runsHome(homeDir: string): boolean
-  start(): Promise<{ ok: boolean; detail?: string }>
+  start(homeDir: string): Promise<{ ok: boolean; detail?: string }>
 }
 
 /** The launchd agent, which can take a start and run nothing. */
 export interface LaunchdService extends SystemdService {
-  /** Whether launchd runs this app's service now. */
-  running(): Promise<boolean>
+  /** Whether launchd runs this app's service for `homeDir` now. */
+  running(homeDir: string): Promise<boolean>
 }
 
 const LINUX_SYSTEMD_SERVICE: SystemdService = {
@@ -233,8 +233,8 @@ const LINUX_SYSTEMD_SERVICE: SystemdService = {
 
 const MACOS_LAUNCHD_SERVICE: LaunchdService = {
   runsHome: (homeDir) => launchdAgentRunsHome(homeDir),
-  start: () => startMacosLaunchdService(resolveCliPathForInstall()),
-  running: () => macosLaunchdServiceRunning(resolveCliPathForInstall())
+  start: (homeDir) => startMacosLaunchdService(resolveCliPathForInstall(), homeDir),
+  running: (homeDir) => macosLaunchdServiceRunning(resolveCliPathForInstall(), homeDir)
 }
 
 /** How long launchd may run nothing after it took a start, before this app starts the service itself. */
@@ -1685,7 +1685,7 @@ export class GuiMmsController extends EventEmitter {
    * on the home being taken. Undefined when there is no such unit, or `systemctl` refused: this app starts it.
    */
   private async startThroughSystemd(unit: SystemdService): Promise<MmsRuntimeRecord | undefined> {
-    const started = await unit.start()
+    const started = await unit.start(this.homeDir)
     this.log('service.systemd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
     if (!started.ok) return undefined
     const record = await pollUntilRuntimeReady(this.homeDir, {
@@ -1709,7 +1709,7 @@ export class GuiMmsController extends EventEmitter {
    */
   private async startThroughLaunchd(agent: LaunchdService): Promise<MmsRuntimeRecord | undefined> {
     prepareOwnMacKeychainItem()
-    const started = await agent.start()
+    const started = await agent.start(this.homeDir)
     this.log('service.launchd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
     if (!started.ok) return undefined
     const deadline = Date.now() + GUI_DAEMON_START_TIMEOUT_MS
@@ -1721,7 +1721,7 @@ export class GuiMmsController extends EventEmitter {
       if (runtime.running && runtime.record) return runtime.record
       if (Date.now() >= checkAt) {
         checkAt = Date.now() + LAUNCHD_CHECK_INTERVAL_MS
-        if (resolveOwnerStatus(this.homeDir).owned || (await agent.running())) runningAt = Date.now()
+        if (resolveOwnerStatus(this.homeDir).owned || (await agent.running(this.homeDir))) runningAt = Date.now()
         else if (Date.now() - runningAt >= LAUNCHD_IDLE_LIMIT_MS) {
           this.log('service.launchd-idle', { ms: Date.now() - runningAt })
           return undefined

@@ -29,6 +29,22 @@ export async function bundleIdentifier(bundle: string): Promise<string | undefin
   }
 }
 
+/** Whether `cliPath` is a packaged app's (not Electron's own app, which runs a checkout and needs a script to run). */
+function isPackagedCli(cliPath: string): boolean {
+  return cliPath.endsWith('/Contents/Resources/mousse-cli') || cliPath.endsWith('/Contents/MacOS/Mousse')
+}
+
+/** The app binary's name in `Contents/MacOS`: `Mousse`, or the product name of a build that changed it. */
+function bundleExecutable(bundle: string): string {
+  try {
+    const info = readFileSync(path.posix.join(bundle, 'Contents', 'Info.plist'), 'utf8')
+    const name = /<key>CFBundleExecutable<\/key>\s*<string>([^</]+)<\/string>/u.exec(info)?.[1]
+    return name ? unescapeXml(name) : 'Mousse'
+  } catch {
+    return 'Mousse'
+  }
+}
+
 /**
  * Program and leading arguments for the macOS LaunchAgent. Inside a Mousse.app bundle, launchd runs
  * `Contents/MacOS/Mousse --cli service run` directly instead of the unsigned `Contents/Resources/mousse-cli` shell
@@ -36,9 +52,7 @@ export async function bundleIdentifier(bundle: string): Promise<string | undefin
  */
 export function launchAgentCommand(cliPath: string): string[] {
   const bundle = appBundleOf(cliPath)
-  if (bundle && (cliPath.endsWith('/Contents/Resources/mousse-cli') || cliPath.endsWith('/Contents/MacOS/Mousse'))) {
-    return [`${bundle}/Contents/MacOS/Mousse`, '--cli', 'service', 'run']
-  }
+  if (bundle && isPackagedCli(cliPath)) return [`${bundle}/Contents/MacOS/${bundleExecutable(bundle)}`, '--cli', 'service', 'run']
   return [cliPath, 'service', 'run']
 }
 
@@ -125,8 +139,8 @@ export function buildLaunchctlPrintArgs(uid: number = os.userInfo().uid): string
 
 /**
  * Writes the login agent and loads it. `homeDir` is Mousse's data directory; the LaunchAgent plist belongs under the
- * user's own home. A job launchd still holds for another program (an app that was moved or deleted) is loaded again
- * at once, not at the next login.
+ * user's own home. A job launchd still holds for another program (an app that was moved or deleted) or another data
+ * directory is loaded again at once, not at the next login.
  */
 export async function installMacosStartup(
   cliPath: string,
@@ -140,11 +154,13 @@ export async function installMacosStartup(
   const bundleId = bundle ? await bundleIdentifier(bundle) : undefined
   await fs.writeFile(plistPath, buildLaunchAgentPlist(cliPath, homeDir, bundleId), 'utf8')
 
-  const program = launchAgentCommand(cliPath)[0]!
+  const job: AgentJob = { program: launchAgentCommand(cliPath)[0]!, homeDir, userHome }
   const printed = await runCommand('launchctl', buildLaunchctlPrintArgs()).catch(() => undefined)
   // The agent's own service never ends itself here: it already runs from this install.
-  const stale = printed?.code === 0 && !launchdPrintRuns(printed.stdout, program) && process.env.XPC_SERVICE_NAME !== MACOS_LABEL
-  if (stale && (await reloadJob(runCommand, program, userHome)).ok) return
+  if (printed?.code === 0 && !launchdPrintRuns(printed.stdout, job) && launchdPrintPid(printed.stdout) !== process.pid) {
+    // In a terminal of the agent's service, which the reload ends: a process of its own finishes it.
+    if (process.env.XPC_SERVICE_NAME === MACOS_LABEL ? reloadLaunchAgent(userHome) : (await reloadJob(runCommand, job)).ok) return
+  }
 
   const bootstrapArgs = buildLaunchctlBootstrapArgs(plistPath)
   const bootstrapResult = await runCommand('launchctl', bootstrapArgs)
@@ -175,9 +191,15 @@ function unescapeXml(value: string): string {
     .replace(/&amp;/g, '&')
 }
 
+/** Whether `home`, a service's `MOUSSE_HOME` (unset: `.mousse` in the user's home), is `homeDir`. */
+function sameHome(home: string | undefined, homeDir: string, userHome: string): boolean {
+  return samePath(path.posix.resolve(home || path.posix.join(userHome, '.mousse')), path.posix.resolve(homeDir))
+}
+
 /**
  * Whether the installed LaunchAgent runs the service of `homeDir`: its `MOUSSE_HOME` names that home, as
- * `buildLaunchAgentPlist` writes it. `userHome` is where launchd reads `Library/LaunchAgents` from.
+ * `buildLaunchAgentPlist` writes it, or it has none and that home is the default one. `userHome` is where launchd reads
+ * `Library/LaunchAgents` from.
  */
 export function launchdAgentRunsHome(
   homeDir: string,
@@ -191,8 +213,8 @@ export function launchdAgentRunsHome(
     return false
   }
   const raw = /<key>MOUSSE_HOME<\/key>\s*<string>([^<]*)<\/string>/u.exec(text)?.[1]
-  if (raw === undefined) return false
-  return path.posix.resolve(unescapeXml(raw)) === path.posix.resolve(homeDir)
+  if (raw === undefined && plistProgram(text) === undefined) return false
+  return sameHome(raw === undefined ? undefined : unescapeXml(raw), homeDir, userHome)
 }
 
 /**
@@ -216,9 +238,26 @@ function launchdPrintProgram(printed: string): string | undefined {
   return /^\s*program = (.+)$/mu.exec(printed)?.[1]?.trim()
 }
 
-/** Whether both paths name one program: the same text, or the same file under two names. */
-function sameProgram(a: string | undefined, b: string): boolean {
-  if (a === undefined) return false
+function launchdPrintPid(printed: string): number | undefined {
+  const pid = /^\s*pid = (\d+)$/mu.exec(printed)?.[1]
+  return pid === undefined ? undefined : Number(pid)
+}
+
+/**
+ * The `MOUSSE_HOME` the job `launchctl print` shows gets: its own (`environment = {`, from the plist), else the login
+ * session's (`launchctl setenv`).
+ */
+function launchdPrintHome(printed: string): string | undefined {
+  for (const block of ['environment', 'inherited environment', 'default environment']) {
+    const lines = new RegExp(`^\\s*${block} = \\{\\n([\\s\\S]*?)^\\s*\\}$`, 'mu').exec(printed)?.[1]
+    const home = lines && /^\s*MOUSSE_HOME => (.+)$/mu.exec(lines)?.[1]
+    if (home) return home
+  }
+  return undefined
+}
+
+/** Whether both paths are one: the same text, or the same file under two names. */
+function samePath(a: string, b: string): boolean {
   if (a === b) return true
   try {
     return realpathSync.native(a) === realpathSync.native(b)
@@ -227,8 +266,17 @@ function sameProgram(a: string | undefined, b: string): boolean {
   }
 }
 
-function launchdPrintRuns(printed: string, program: string): boolean {
-  return sameProgram(launchdPrintProgram(printed), program)
+/** What this app's login agent runs: its program, for one data directory. */
+interface AgentJob {
+  program: string
+  homeDir: string
+  userHome: string
+}
+
+/** Whether the job `launchctl print` shows is `job`. */
+function launchdPrintRuns(printed: string, job: AgentJob): boolean {
+  const program = launchdPrintProgram(printed)
+  return program !== undefined && samePath(program, job.program) && sameHome(launchdPrintHome(printed), job.homeDir, job.userHome)
 }
 
 /** The program the plist `text` runs. */
@@ -247,7 +295,7 @@ export async function launchdJobUsesShim(
   userHome: string = os.homedir()
 ): Promise<boolean> {
   const plist = await fs.readFile(getLaunchAgentPath(userHome), 'utf8').catch(() => undefined)
-  if (!plist || !plist.includes('/Contents/MacOS/Mousse</string>')) return false
+  if (!plist || !/\/Contents\/MacOS\/[^<]+<\/string>/u.test(plist)) return false
   const printed = await run('launchctl', ['print', `${getGuiDomain(uid)}/${MACOS_LABEL}`]).catch(() => undefined)
   return printed?.code === 0 && launchdPrintUsesShim(printed.stdout)
 }
@@ -256,16 +304,18 @@ type LaunchdStart = { ok: boolean; detail?: string }
 
 /**
  * Starts the login agent, as the desktop app does when no service runs and the agent runs its home, so launchd
- * supervises the one service. `cliPath` is this app's own launcher (`resolveCliPathForInstall`).
+ * supervises the one service. `cliPath` is this app's own launcher (`resolveCliPathForInstall`), `homeDir` the data
+ * directory the plist names (`launchdAgentRunsHome`).
  *
- * launchd is used only when both the plist and the job it holds run this app's own program. A plist an older build
- * wrote, or one for an app that is gone, is rewritten first (`tieLaunchAgentToBundle`), and a job loaded from another
- * plist is loaded again. An agent of another copy of Mousse is not touched and not started. Not ok means the app
+ * launchd is used only when both the plist and the job it holds run this app's own program for that home. A plist an
+ * older build wrote, or one for an app that is gone, is rewritten first (`tieLaunchAgentToBundle`), and a job loaded
+ * from another plist is loaded again. An agent of another copy of Mousse is not touched and not started. Not ok means the app
  * starts the service itself; ok means only that launchd took the request (`macosLaunchdServiceRunning` tells whether
  * the service runs).
  */
 export async function startMacosLaunchdService(
   cliPath: string,
+  homeDir: string,
   run: typeof runCommand = runCommand,
   uid: number = os.userInfo().uid,
   userHome: string = os.homedir(),
@@ -274,15 +324,15 @@ export async function startMacosLaunchdService(
   try {
     const target = `${getGuiDomain(uid)}/${MACOS_LABEL}`
     const plistPath = getLaunchAgentPath(userHome)
-    const program = launchAgentCommand(cliPath)[0]!
+    const job: AgentJob = { program: launchAgentCommand(cliPath)[0]!, homeDir, userHome }
     await tieLaunchAgentToBundle(cliPath, userHome)
     const agentProgram = plistProgram(await fs.readFile(plistPath, 'utf8'))
-    if (!sameProgram(agentProgram, program)) {
+    if (agentProgram === undefined || !samePath(agentProgram, job.program)) {
       return { ok: false, detail: `the login agent runs ${agentProgram ?? 'no program'}, not this app` }
     }
     const printed = await run('launchctl', ['print', target]).catch(() => undefined)
-    if (printed?.code === 0 && !launchdPrintRuns(printed.stdout, program)) {
-      return await reloadJob(run, program, userHome, uid, reloadRetryMs)
+    if (printed?.code === 0 && !launchdPrintRuns(printed.stdout, job)) {
+      return await reloadJob(run, job, uid, reloadRetryMs)
     }
     const kicked = await run('launchctl', ['kickstart', target])
     if (kicked.code === 0) return { ok: true }
@@ -290,7 +340,7 @@ export async function startMacosLaunchdService(
     if (bootstrapped.code === 0) return { ok: true }
     // Loaded meanwhile. macOS reports that as "already loaded" or as "Bootstrap failed: 5: Input/output error".
     const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
-    if (recheck?.code === 0 && launchdPrintRuns(recheck.stdout, program)) return kickstartLoaded(run, target)
+    if (recheck?.code === 0 && launchdPrintRuns(recheck.stdout, job)) return kickstartLoaded(run, target)
     return {
       ok: false,
       detail:
@@ -309,22 +359,23 @@ export async function startMacosLaunchdService(
  */
 export async function macosLaunchdServiceRunning(
   cliPath: string,
+  homeDir: string,
   run: typeof runCommand = runCommand,
-  uid: number = os.userInfo().uid
+  uid: number = os.userInfo().uid,
+  userHome: string = os.homedir()
 ): Promise<boolean> {
   const printed = await run('launchctl', buildLaunchctlPrintArgs(uid)).catch(() => undefined)
-  if (printed?.code !== 0 || !/^\s*pid = \d+$/mu.test(printed.stdout)) return false
-  return launchdPrintRuns(printed.stdout, launchAgentCommand(cliPath)[0]!)
+  if (printed?.code !== 0 || launchdPrintPid(printed.stdout) === undefined) return false
+  return launchdPrintRuns(printed.stdout, { program: launchAgentCommand(cliPath)[0]!, homeDir, userHome })
 }
 
 /**
- * Ends the job launchd holds for another program and loads the plist, repeating `bootstrap` while the old job is
+ * Ends the job launchd holds for another program or home and loads the plist, repeating `bootstrap` while the old job is
  * still ending.
  */
 async function reloadJob(
   run: typeof runCommand,
-  program: string,
-  userHome: string,
+  job: AgentJob,
   uid: number = os.userInfo().uid,
   retryMs: number = RELOAD_RETRY_MS
 ): Promise<LaunchdStart> {
@@ -333,10 +384,10 @@ async function reloadJob(
   let retryUntil = Date.now() + retryMs
   let gone = false
   for (;;) {
-    const loaded = await run('launchctl', buildLaunchctlBootstrapArgs(getLaunchAgentPath(userHome), uid))
+    const loaded = await run('launchctl', buildLaunchctlBootstrapArgs(getLaunchAgentPath(job.userHome), uid))
     if (loaded.code === 0) return { ok: true }
     const recheck = await run('launchctl', ['print', target]).catch(() => undefined)
-    if (recheck?.code === 0 && launchdPrintRuns(recheck.stdout, program)) return kickstartLoaded(run, target)
+    if (recheck?.code === 0 && launchdPrintRuns(recheck.stdout, job)) return kickstartLoaded(run, target)
     // The old job is still ending: a kickstart now would succeed and start nothing. Once it is gone, a bootstrap that
     // keeps failing is launchd's answer.
     if (recheck?.code !== 0 && !gone) {
@@ -365,7 +416,7 @@ function agentOfMissingApp(text: string, homeDir: string): boolean {
   if (!program || !bundle || existsSync(program)) return false
   const bundleId = /<key>AssociatedBundleIdentifiers<\/key>\s*<array>\s*<string>([^<]*)<\/string>/u.exec(text)?.[1]
   return [
-    [`${bundle}/Contents/MacOS/Mousse`, '--cli', 'service', 'run'],
+    [program, '--cli', 'service', 'run'],
     [`${bundle}/Contents/Resources/mousse-cli`, 'service', 'run']
   ].some((args) => renderLaunchAgentPlist(args, homeDir, bundleId) === text)
 }
@@ -379,7 +430,8 @@ const PASSING_BUNDLE = /^\/Volumes\/|\/AppTranslocation\//u
  * - moves `ProgramArguments` from the unsigned `Contents/Resources/mousse-cli` shim to signed
  *   `Contents/MacOS/Mousse --cli service run`.
  *
- * Also points an agent whose app is gone at this one, unless this app runs from a disk image or a quarantined copy.
+ * Also points an agent whose app is gone at this one, unless this one is not a packaged app, or runs from a disk image
+ * or a quarantined copy.
  *
  * Only a plist this build (or its shim predecessor) would have written word for word is rewritten; anything edited by
  * hand, or written for another launcher or another copy that is still there, is left alone. The file is re-read just before replacing
@@ -410,7 +462,7 @@ export async function tieLaunchAgentToBundle(
     renderLaunchAgentPlist([shimPath, 'service', 'run'], decodedHome, bundleId),
     buildLaunchAgentPlist(cliPath, decodedHome)
   ])
-  const orphan = !PASSING_BUNDLE.test(cliPath) && agentOfMissingApp(text, decodedHome)
+  const orphan = isPackagedCli(cliPath) && !PASSING_BUNDLE.test(cliPath) && agentOfMissingApp(text, decodedHome)
   if (!knownPrevious.has(text) && !orphan) return false
   const next = `${plistPath}.${process.pid}.tmp`
   await fs.writeFile(next, desired, 'utf8')
