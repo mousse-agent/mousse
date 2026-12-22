@@ -248,6 +248,8 @@ export interface EngineLimits {
    * ("Use <name> from here…"); past it the row says it expired and the other computer's prompt closes.
    */
   accessAskMs: number
+  /** How long an end here (Remove, Stop) waits for the other computer to say it heard, before the connection closes. */
+  accessHeardMs: number
   /** The least time between two such requests from this computer to one other computer. */
   accessAskGapMs: number
   /**
@@ -373,6 +375,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   plusReadRetryMs: 1_000,
   plusReadTries: 5,
   accessAskMs: 2 * 60_000,
+  accessHeardMs: 1_000,
   accessAskGapMs: 30_000,
   accessPromptGapMs: 20_000,
   accessSeenMs: 60 * 60_000,
@@ -465,6 +468,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   plusReadRetryMs: 'MOUSSE_NET_ENGINE_PLUS_READ_RETRY_MS',
   plusReadTries: 'MOUSSE_NET_ENGINE_PLUS_READ_TRIES',
   accessAskMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_MS',
+  accessHeardMs: 'MOUSSE_NET_ENGINE_ACCESS_HEARD_MS',
   accessAskGapMs: 'MOUSSE_NET_ENGINE_ACCESS_ASK_GAP_MS',
   accessPromptGapMs: 'MOUSSE_NET_ENGINE_ACCESS_PROMPT_GAP_MS',
   accessSeenMs: 'MOUSSE_NET_ENGINE_ACCESS_SEEN_MS',

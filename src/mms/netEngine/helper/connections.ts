@@ -1031,6 +1031,8 @@ export class EngineHelper {
       this.clearAttachRetry(event.conn)
       this.unclaimed.delete(event.conn)
       this.pendingStreams.delete(event.conn)
+      // Who dialled it, for those told of its end after this: the helper names that only when it comes up.
+      event.dir ??= this.ups.get(event.conn)?.dir
       this.ups.delete(event.conn)
       this.awaitingDial.delete(event.conn)
       this.requested.delete(event.conn)
