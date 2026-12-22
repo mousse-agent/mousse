@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Mousse no longer freezes for several seconds when it tidies up the storage of a thread that just finished.
+- Other computers on your Mousse ID account now keep their saved identity when networking restarts, so links to them keep working.
 - Claude Code models stay selectable with a note when your gateway does not list them.
 - A message sent while the window is reconnecting to Mousse now waits and sends by itself once it reconnects, with Cancel, instead of failing with "Something went wrong".
 - A bot's chat header shows again what the bot is working on under its name: typing, the job or thread it runs, or what it is waiting on you for.
