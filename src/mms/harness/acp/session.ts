@@ -2675,7 +2675,8 @@ export class AcpSessions {
       if (quirks.backgroundWork && !input.bot) {
         for (const sub of launchedSubagents.values()) {
           active.mayWake = true
-          if (sub.textResponses >= 2) {
+          // After a steer an answer may be the steer's: the subagent may still run, so it stays named as running.
+          if (sub.textResponses >= 2 && !sub.steeredSince) {
             try {
               this.liveHost?.taskEnded?.(input.threadId, {
                 toolUseId: sub.callId,

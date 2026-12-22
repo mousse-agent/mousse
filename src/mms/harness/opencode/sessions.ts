@@ -514,6 +514,10 @@ export class OpencodeSessions {
     let cutting = false
     // The cut's interrupt request, until OpenCode answered it: the next prompt is not sent before.
     let interruptSent: Promise<boolean> | undefined
+    // The prompt in flight was asked to stop, whatever the answer was: its run ending `interrupted` is Mousse's own doing.
+    let interruptAsked = false
+    // An interrupt got no answer: it may still come and stop whatever the session runs then.
+    let interruptLost = false
     const interruptWaitMs = this.options.interruptWaitMs ?? 10_000
     // OpenCode did not interrupt this step: the next one is tried again.
     let cutRefused = false
@@ -865,7 +869,11 @@ export class OpencodeSessions {
     const sendInterrupt = (resume: boolean): Promise<boolean> => {
       const signal = AbortSignal.any([AbortSignal.timeout(interruptWaitMs), ...(input.signal ? [input.signal] : [])])
       const sent = client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/interrupt`, { ...(resume ? { query: { resume: 'true' } } : {}), signal })
-        .then((reply) => !(isRecord(reply) && reply.interrupted === false), () => false)
+        .then((reply) => !(isRecord(reply) && reply.interrupted === false), (error: unknown) => {
+          if (!(error instanceof OpencodeApiError)) interruptLost = true
+          return false
+        })
+      interruptAsked = true
       interruptSent = sent
       return sent
     }
@@ -945,9 +953,12 @@ export class OpencodeSessions {
           running = true
           working = false
           cutRefused = false
+          interruptAsked = false
           await client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/prompt`, { body, ...(input.signal ? { signal: input.signal } : {}) })
             .catch((error: unknown) => {
               if (input.signal?.aborted) return
+              // Nothing runs: a message handed back here is not offered into the session again.
+              running = false
               // Refused outright: OpenCode never had the messages it carried, so they are queued again.
               if (error instanceof OpencodeApiError && error.status < 500) for (const token of carried.splice(0)) input.delivery?.rejected(token)
               throw error
@@ -970,12 +981,14 @@ export class OpencodeSessions {
             this.interrupted.set(input.threadId, sessionId)
             throw opencodeTurnError(label, end.error)
           }
-          const cut = (interrupting || cutting) && end.kind === 'interrupted' && !input.signal?.aborted
+          const cut = interruptAsked && end.kind === 'interrupted' && !input.signal?.aborted
+          // An interrupt that may still come would stop the next prompt: what waits goes back to the queue instead.
+          const unsafe = interruptLost && end.kind !== 'interrupted'
           interrupting = false
           cutting = false
           // The run is over: what waits for its end goes in as the next prompt (a Send now's batch already does).
-          if (!input.signal?.aborted && end.kind === 'succeeded') await input.delivery?.atBoundary()
-          if (input.signal?.aborted || !nextPrompt.length || (end.kind === 'interrupted' && !cut)) {
+          if (!input.signal?.aborted && end.kind === 'succeeded' && !unsafe) await input.delivery?.atBoundary()
+          if (input.signal?.aborted || unsafe || !nextPrompt.length || (end.kind === 'interrupted' && !cut)) {
             if (reportedUsage) input.onUsage?.(usage)
             if (end.kind === 'interrupted' || input.signal?.aborted) this.interrupted.set(input.threadId, sessionId)
             return text

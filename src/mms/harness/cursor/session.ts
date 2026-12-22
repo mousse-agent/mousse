@@ -761,10 +761,12 @@ export class CursorSessions {
     const tools = new Map<string, { title: string; toolName?: string; useToolTarget?: string }>()
     // The run in flight reported something, so Cursor has its prompt: one cancelled before that could be lost.
     let working = false
+    // The run in flight is a follow-up the server started: the host reports none of its calls, so one may run unseen.
+    let unseen = false
     // Cursor takes a steer only at the run's next safe step, after the calls the model is writing. A person's message
     // the next run carries cancels this one instead, as soon as it works and while no call runs.
     const cutIfWaiting = (): void => {
-      if (running && working && !tools.size && !stop.aborted && pendingSteers.some((entry) => entry.person)) interruptRun?.()
+      if (running && working && !unseen && !tools.size && !stop.aborted && pendingSteers.some((entry) => entry.person)) interruptRun?.()
     }
     let loopDone = false
     // However the turn ends early (a Stop, a failure, the host gone): batches no run carried go back (held after a
@@ -799,12 +801,17 @@ export class CursorSessions {
         interruptRun?.()
         return
       }
-      if (batch.person && !tools.size) {
+      if (batch.person && !tools.size && !unseen) {
         if (!batch.canProceed()) return delivery.rejected(batch.token)
         pendingSteers.push(entry)
         delivery.providerOwned(batch.token)
         cutIfWaiting()
         return
+      }
+      if (unseen) {
+        if (!batch.canProceed()) return delivery.rejected(batch.token)
+        delivery.providerOwned(batch.token)
+        return steerUnseen(entry)
       }
       // A batch with images waits for the run's end (or Send now): `Run.steer` takes text alone.
       if (batch.images.length || !currentRun) return delivery.rejected(batch.token, { until: 'turn_end' })
@@ -830,6 +837,22 @@ export class CursorSessions {
       // `revert_to_followup`, or a run that cannot be steered: it goes as the next run, at this one's end.
       delivery.rejected(batch.token, { until: 'turn_end' })
     }
+    /**
+     * Into a follow-up run whose calls the host does not report: by `Run.steer`, at its next safe step. Never a cancel,
+     * which could end a call Mousse does not see. What it does not take waits for its end, as the next run.
+     */
+    const steerUnseen = async (entry: DrainedSteer): Promise<void> => {
+      const runId = currentRun
+      const ack = entry.images?.length || !runId ? undefined : await host.request('steer', { runId, text: entry.text }).catch(() => undefined)
+      if (ack?.outcome === 'complete_delivered' || (ack?.outcome === 'queued' && !ack.runId)) {
+        input.onSteerRead?.()
+        input.delivery?.consumed(entry.token)
+      } else if (ack?.outcome === 'queued' && ack.runId && !loopDone) followUps.push({ runId: ack.runId, token: entry.token })
+      else if (ack?.outcome === 'queued') input.delivery?.uncertain(entry.token)
+      else if (stop.aborted) input.delivery?.held(entry.token)
+      else if (loopDone) input.delivery?.rejected(entry.token)
+      else pendingSteers.push(entry)
+    }
     const unregister = input.delivery?.register({ offer })
     let adopt: { runId: string; token: string } | undefined
     try {
@@ -843,8 +866,8 @@ export class CursorSessions {
         prompt += `\n\nAdditional guidance:\n${waiting.map((entry) => entry.text).join('\n')}`
         images = [...images, ...(await stoppable(prepareSteerImages(input.prepareImages, waiting.flatMap((entry) => entry.images ?? [])), stop)).map((image) => ({ data: image.data, mimeType: image.mimeType }))]
       }
-      // A follow-up run (`adopt`) shows nothing before it ends, and the server already holds its text.
-      working = Boolean(adopt)
+      working = false
+      unseen = Boolean(adopt)
       const params = { agentId, text: prompt, ...(images.length ? { images } : {}), model, mode: 'agent' as const, ...(mcpServers ? { mcpServers } : {}) }
       // The run is registered before it is sent: a Stop while the send is in flight cancels it as
       // soon as its id is known (and the gateway's deadline ends the host when that never comes).
@@ -978,6 +1001,7 @@ export class CursorSessions {
       })
       caughtUp = true
       cutIfWaiting()
+      if (unseen) for (const entry of pendingSteers.splice(0)) void steerUnseen(entry)
       let end: RunEnd
       try {
         end = await ended

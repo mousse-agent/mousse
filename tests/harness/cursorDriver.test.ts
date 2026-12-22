@@ -396,21 +396,28 @@ describe('Cursor delivery: text into the running run (`Run.steer`), images with 
     w.control.close()
   })
 
-  it("a steer does not wait for a follow-up run the server queued for an agent's note", async () => {
-    const w = world(() => ({ outcome: 'queued', runId: 'run-follow' }))
+  it.each([['which takes it', true], ['which does not take it: it is the next run', false]] as const)("a steer goes into the follow-up run an agent's note became, %s, and never cancels it: its calls are not reported", async (_name, taken) => {
+    const w = world((params) => (params.runId === 'run-1' ? { outcome: 'queued', runId: 'run-follow' } : { outcome: taken ? 'complete_delivered' : 'revert_to_followup' }))
     const handle = await w.turn()
     await w.running(1)
     w.writes('run-1', 'working')
     w.control.steer('A note', { person: false })
     await vi.waitFor(() => expect(w.control.state('A note')).toBe('provider_owned'))
     w.control.steer(STEER)
-    // The host sends a follow-up run's words only at its end: nothing shows before the cancel.
-    await vi.waitFor(() => expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }, { runId: 'run-follow' }]))
-    await w.running(2)
-    w.end('run-2')
+    await vi.waitFor(() => expect(w.host.calls('steer').at(-1)).toEqual({ runId: 'run-follow', text: STEER }))
+    // One that comes while that run goes on takes the same way.
+    w.control.steer('And skip the docs')
+    await vi.waitFor(() => expect(w.host.calls('steer').at(-1)).toEqual({ runId: 'run-follow', text: 'And skip the docs' }))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(w.host.calls('cancel')).toEqual([{ runId: 'run-1' }])
+    w.end('run-follow')
+    if (!taken) {
+      await w.running(2)
+      w.end('run-2')
+    }
     expect(await handle.result).toMatchObject({ aborted: false })
-    expect(w.sent()).toEqual([{ text: 'hi' }, { text: STEER }])
-    expect(w.control.read).toEqual(['A note', STEER])
+    expect(w.sent()).toEqual([{ text: 'hi' }, ...(taken ? [] : [{ text: `${STEER}\nAnd skip the docs` }])])
+    expect(w.control.read).toEqual(['A note', STEER, 'And skip the docs'])
     w.control.close()
   })
 

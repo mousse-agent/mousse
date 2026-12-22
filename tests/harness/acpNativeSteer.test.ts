@@ -288,6 +288,8 @@ describe("Antigravity's own steer: a second prompt into the running one (agy 1.5
     finish.open()
     await turn.result
     expect(turn.hold.read).toEqual([STEER, 'And the time'])
+    // It stays background work after the turn, so the next turn's steer does not cancel it either.
+    expect(turn.sessions.stopThread('t')).toBe('stopped')
   })
 
   it('a steer that arrives as the prompt ends runs next, and is read once', async () => {

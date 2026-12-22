@@ -385,12 +385,46 @@ describe('a bot’s turn on OpenCode', () => {
     release()
   })
 
+  it('a run that ends interrupted after OpenCode failed the interrupt request is still cut for the steer', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    fake.refuseInterrupt = true
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(delivery.reports).toHaveLength(2))
+    fake.onPrompt = (prompted) => fake.reply(prompted.id, 'Using pnpm.')
+    fake.emit('session.execution.interrupted', { sessionID: session().id })
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Using pnpm.') })
+    expect(delivery.reports.at(-1)).toEqual(['consumed', token])
+  })
+
+  it('an interrupt that never got an answer may still come: the run ends the turn, and the steer is queued again, not sent into it', async () => {
+    const { fake, delivery, turn, session } = await steeredTurn({ runs: false })
+    let release!: () => void
+    fake.interruptGate = new Promise<void>((resolve) => { release = resolve })
+    fake.onInterrupt = () => {}
+    const token = delivery.offer('use pnpm', 'mid_turn')
+    await vi.waitFor(() => expect(fake.calls.some((call) => call.path.endsWith('/interrupt'))).toBe(true))
+    fake.reply(session().id, 'Read them.')
+    await expect(turn).resolves.toMatchObject({ text: expect.stringContaining('Read them.') })
+    expect(fake.calls.filter((call) => call.path.endsWith('/prompt'))).toHaveLength(1)
+    expect(delivery.reports.at(-1)).toEqual(['rejected', token])
+    release()
+  })
+
   it('a next prompt OpenCode refuses gives its messages back, to be queued again', async () => {
     const { fake, delivery, turn } = await steeredTurn({ runs: false })
     fake.promptAnswer = () => ({ status: 400, value: { message: 'no' } })
+    // The hold offers a message handed back again at once, while the turn still ends.
+    const rejected = delivery.port.rejected
+    let again: string | undefined
+    delivery.port.rejected = (...args) => {
+      rejected(...args)
+      again ??= (again = '', delivery.offer('use pnpm', 'mid_turn', { person: false }))
+    }
     const token = delivery.offer('use pnpm', 'mid_turn')
     await expect(turn).rejects.toThrow()
-    expect(delivery.reports.at(-1)).toEqual(['rejected', token])
+    expect(delivery.reports).toContainEqual(['rejected', token])
+    expect(delivery.reports.at(-1)).toEqual(['rejected', again])
+    expect(fake.calls.filter((call) => call.path.endsWith('/prompt') && call.body?.delivery === 'steer')).toEqual([])
   })
 
   it('a steer queued before the session is open goes in with the first prompt', async () => {
