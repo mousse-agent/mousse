@@ -6,12 +6,25 @@
  * form's `notes.json`, whole, damaged or cut short. Each is looked at as bytes, everywhere below the notes' folder.
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GroupNotes, type GroupNotesPlace } from '../../../src/mms/bots/memory/GroupNotes'
+import { atomicWriteFileSync } from '../../../src/mms/data/AtomicFs'
 import type { SecretCodec } from '../../../src/mms/providers/secretCodec'
+import { MmsProfileServices } from '../../../src/mms/MmsProfileServices'
+import { MousseConfigStore } from '../../../src/mms/config/MousseConfigStore'
+import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
+import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
 import { osVault } from '../../fixtures/osVault'
+
+vi.mock('../../../src/mms/data/AtomicFs', { spy: true })
+const service = vi.hoisted(() => ({ codec: undefined as unknown }))
+vi.mock('../../../src/mms/providers/secretCodec', async (original) => ({
+  ...(await original<typeof import('../../../src/mms/providers/secretCodec')>()),
+  createSecretCodec: () => service.codec
+}))
 
 const hex = (c: string) => c.repeat(32)
 const here: GroupNotesPlace = { botId: 'bot-1', account: hex('1'), groupId: hex('a') }
@@ -121,6 +134,32 @@ describe('notes of a Group', () => {
     expect(said).not.toContain('Porto')
   })
 
+  it.each([
+    ['only whose they are', (of: string) => [of]],
+    ['nothing for the notes', (of: string) => [of, null]],
+    ['a note without its text', (of: string) => [of, { v: 1, next: 2, notes: [{ id: 'g1' }] }]],
+    ['a number the next note would take', (of: string) => [of, { v: 1, next: 1, notes: [{ id: 'g1', text: 'One.', at: '' }] }]],
+    ['one number twice', (of: string) => [of, { v: 1, next: 3, notes: [{ id: 'g1', text: 'One.', at: '' }, { id: 'g1', text: 'Two.', at: '' }] }]],
+    ['no list at all', () => 'x']
+  ])('are damaged, not absent, when the file opens and holds %s', (_what, holds) => {
+    const left = vault.encrypt(JSON.stringify(holds(`${here.botId}/${here.account}/${here.groupId}`)))!
+    put(file(here), left)
+    expect(() => notes().list(here)).toThrow('Unreadable')
+    expect(() => notes().save(here, 'Written over?')).toThrow('Unreadable')
+    expect(readFileSync(file(here)).equals(left)).toBe(true)
+  })
+
+  it('are not replaced by what a failing vault makes of a change', () => {
+    notes().save(here, TEXT)
+    const before = readFileSync(file(here))
+    const real = vault.encrypt.bind(vault)
+    vault.encrypt = (plain) => real(plain.replace(TEXT, 'Wrong.'))
+    expect(() => notes().save(here, 'More.')).toThrow('read back')
+    vault.encrypt = () => Buffer.from('v10 nothing it can open again')
+    expect(() => notes().save(here, 'More.')).toThrow('read back')
+    expect(readFileSync(file(here)).equals(before)).toBe(true)
+  })
+
   it('are deleted by their owner without a vault, and with the bot, and nothing else is', () => {
     for (const place of [here, ...others]) notes().save(place, TEXT)
     state.protects = false
@@ -189,6 +228,93 @@ describe('notes an earlier form left readable', () => {
     warn.mockRestore()
   })
 
+  it('are added to the encrypted ones when both are there, and none is lost', () => {
+    notes().save(here, 'Kept.')
+    notes().save(here, 'Also kept.')
+    put(file(here, 'notes.json'), plainForm)
+    notes().convert()
+    expect(readable()).toEqual([])
+    expect(existsSync(file(here, 'notes.json'))).toBe(false)
+    // Both had a g2: the added one is numbered on.
+    expect(notes().list(here).map(({ id, text }) => [id, text])).toEqual([['g1', 'Kept.'], ['g2', 'Also kept.'], ['g3', TEXT]])
+    expect(notes().save(here, 'Next.')).toMatchObject({ note: { id: 'g4' } })
+    // The same file again, as after a stop just before it was removed: nothing twice.
+    const before = readFileSync(file(here))
+    put(file(here, 'notes.json'), plainForm)
+    notes().convert()
+    expect(existsSync(file(here, 'notes.json'))).toBe(false)
+    expect(readFileSync(file(here)).equals(before)).toBe(true)
+  })
+
+  it('damaged beside good ones are kept encrypted, whichever of the two is damaged, and through later changes', () => {
+    const cut = plainForm.slice(0, -10)
+    notes().save(here, 'Kept.')
+    put(file(here, 'notes.json'), cut)
+    notes().convert()
+    notes().save(here, 'Later.')
+    notes().forget(here, 'g1')
+    expect(texts()).toEqual(['Later.'])
+    expect(vault.decrypt(readFileSync(file(here)))).toContain('Porto')
+
+    const other = others[2]!
+    put(file(other, 'notes.json'), cut)
+    notes().convert()
+    put(file(other, 'notes.json'), JSON.stringify({ v: 1, next: 2, notes: [{ id: 'g1', text: 'Whole.', at: '2026-12-22T10:00:00.000Z' }] }))
+    notes().convert()
+    expect(texts(other)).toEqual(['Whole.'])
+    expect(vault.decrypt(readFileSync(file(other)))).toContain('Porto')
+    expect(readable()).toEqual([])
+  })
+
+  it('stay while the encrypted ones beside them do not open', () => {
+    notes().save(here, 'Kept.')
+    put(file(here, 'notes.json'), plainForm)
+    state.answers = false
+    expect(() => notes().convert()).toThrow()
+    expect(readFileSync(file(here, 'notes.json'), 'utf8')).toBe(plainForm)
+    state.answers = true
+    notes().convert()
+    expect(texts()).toEqual(['Kept.', TEXT])
+  })
+
+  it('stay, as do the encrypted ones, when the write fails', () => {
+    notes().save(here, 'Kept.')
+    put(file(here, 'notes.json'), plainForm)
+    const before = readFileSync(file(here))
+    vi.mocked(atomicWriteFileSync).mockImplementationOnce(() => { throw new Error('disk full') })
+    expect(() => notes().convert()).toThrow('disk full')
+    expect(readFileSync(file(here, 'notes.json'), 'utf8')).toBe(plainForm)
+    expect(readFileSync(file(here)).equals(before)).toBe(true)
+    expect(texts()).toEqual(['Kept.', TEXT])
+  })
+
+  it('stay, as do the encrypted ones, when what would be written holds less', () => {
+    notes().save(here, 'Kept.')
+    put(file(here, 'notes.json'), plainForm)
+    const before = readFileSync(file(here))
+    const real = vault.encrypt.bind(vault)
+    for (const lost of [TEXT, 'Kept.']) {
+      vault.encrypt = (plain) => real(plain.replace(lost, 'Wrong.'))
+      expect(() => notes().convert()).toThrow('read back')
+      expect(readFileSync(file(here, 'notes.json'), 'utf8')).toBe(plainForm)
+      expect(readFileSync(file(here)).equals(before)).toBe(true)
+    }
+    vault.encrypt = real
+    notes().convert()
+    expect(texts()).toEqual(['Kept.', TEXT])
+  })
+
+  it.each([['bot', here.botId], ['account', join(here.botId, here.account)]])('of a %s whose folder cannot be read do not keep the others readable', (_what, folder) => {
+    // A file where a folder goes: listing it fails.
+    put(join(home, 'bots', 'group-notes', folder), 'x')
+    const later = { ...here, botId: 'bot-2' }
+    put(file(later, 'notes.json'), plainForm)
+    expect(() => notes().convert()).toThrow()
+    // Looked at before they are read: reading encrypts them too.
+    expect(readable()).toEqual([])
+    expect(texts(later)).toEqual([TEXT])
+  })
+
   it('of one place that fails do not keep the others readable', () => {
     put(file(here, 'notes.json'), plainForm)
     put(file(others[2]!, 'notes.json'), plainForm)
@@ -199,4 +325,33 @@ describe('notes an earlier form left readable', () => {
     expect(existsSync(file(others[2]!, 'notes.json'))).toBe(false)
     expect(texts(others[2]!)).toEqual([TEXT])
   })
+
+  it('are encrypted by the start of the service itself, which a vault that does not answer never stops', async () => {
+    put(file(here, 'notes.json'), plainForm)
+    service.codec = vault
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const start = async () => {
+      const auth = new ProviderAuthService(join(home, 'provider-auth.json'))
+      const services = new MmsProfileServices(
+        MousseConfigStore.loadProfile(home),
+        { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
+        null,
+        home,
+        { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId: randomUUID() }
+      )
+      await services.stop()
+      auth.stop()
+    }
+    state.answers = false
+    await start()
+    expect(readFileSync(file(here, 'notes.json'), 'utf8')).toBe(plainForm)
+    const said = warn.mock.calls.filter(([line]) => String(line).startsWith('[groups] some bot notes'))
+    expect(said).toHaveLength(1)
+    expect(JSON.stringify(said)).not.toContain('Porto')
+    state.answers = true
+    await start()
+    warn.mockRestore()
+    expect(readable()).toEqual([])
+    expect(texts()).toEqual([TEXT])
+  }, 60_000)
 })

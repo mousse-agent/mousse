@@ -20,7 +20,9 @@ export interface GroupNote {
   text: string
   at: string
 }
-type File = { v: 1; next: number; notes: GroupNote[] }
+/** `damaged`: text of a first-form file that could not be read as notes, kept for a repair and used for nothing. */
+type File = { v: 1; next: number; notes: GroupNote[]; damaged?: string[] }
+type Sealed = File | { damaged: string[] }
 
 const PART = { botId: /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, account: /^(local|[0-9a-f]{32})$/, groupId: /^[0-9a-f]{32}$/ }
 
@@ -38,7 +40,8 @@ const PLAIN = 'notes.json'
  *   kept: there is no plain form.
  * - While the vault does not answer, or a file does not open, reading throws and the file stays as it is: nothing is
  *   written over it, and the notes are back once it opens. Only their owner deletes them, which needs no vault.
- * - Notes an earlier form left readable are encrypted at the start (`convert`), read back, and only then removed.
+ * - Notes an earlier form left readable are encrypted at the start (`convert`), read back, and only then removed. Where
+ *   there are encrypted ones already, those stay and the ones they lack are added.
  */
 export class GroupNotes {
   private readonly root: string
@@ -79,7 +82,7 @@ export class GroupNotes {
     }
     if (kept.length >= MAX_GROUP_NOTES) return { refused: `This Group's notes are full (${MAX_GROUP_NOTES}). Replace or forget one first.` }
     const note = { id: `g${file.next}`, text, at: new Date(this.now()).toISOString() }
-    this.write(place, { v: 1, next: file.next + 1, notes: [...kept, note] })
+    this.write(place, { ...file, next: file.next + 1, notes: [...kept, note] })
     return { note }
   }
 
@@ -103,15 +106,16 @@ export class GroupNotes {
 
   /** Leaves no notes of the first form readable. Without a vault they wait, unused, for the next start or use with one. */
   convert(): void {
+    let failed: unknown
+    // A folder or place that fails keeps no other from its turn.
     const names = (folder: string, part: RegExp) => {
       try {
         return fs.readdirSync(folder).filter((name) => part.test(name))
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-        throw error
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failed ??= error
+        return []
       }
     }
-    let failed: unknown
     for (const botId of names(this.root, PART.botId))
       for (const account of names(join(this.root, botId), PART.account))
         for (const groupId of names(join(this.root, botId, account), PART.groupId)) {
@@ -130,19 +134,11 @@ export class GroupNotes {
     fs.rmSync(join(folder, `${PLAIN}.tmp`), { force: true })
     const plain = join(folder, PLAIN)
     if (!fs.existsSync(plain)) return
-    if (!fs.existsSync(join(folder, SEALED))) {
-      const text = fs.readFileSync(plain, 'utf8')
-      let file: File | { damaged: string }
-      try {
-        file = checked(JSON.parse(text))
-      } catch {
-        // It may hold what people said, and is no use as it is: encrypted, it stays for a repair.
-        file = { damaged: text }
-      }
-      this.write(place, file)
-    }
-    // Only once what replaced it opens.
-    if (this.open(place) === undefined) return
+    const held = this.open(place)
+    const both = joined(held, fs.readFileSync(plain, 'utf8'))
+    if (JSON.stringify(held) !== JSON.stringify(both)) this.write(place, both)
+    // Only once all of it reads back from what replaced it.
+    if (JSON.stringify(this.open(place)) !== JSON.stringify(both)) throw new Error('Group notes did not read back')
     fs.rmSync(plain, { force: true })
   }
 
@@ -168,22 +164,21 @@ export class GroupNotes {
     }
     const plain = this.vault()?.decrypt(sealed)
     if (plain === undefined || plain === null) throw new Error('Group notes do not open now')
-    let of: unknown
-    let file: unknown
-    try {
-      ;[of, file] = JSON.parse(plain) as unknown[]
-    } catch {
-      // Never the parser's own error: it quotes the text, and errors are logged.
-      throw new Error('Unreadable Group notes')
-    }
-    if (of !== placeName(place)) throw new Error('Group notes of another place')
-    return file
+    const parts = parsed(plain)
+    // A part missing is damage, never "no notes": the next save would write over it.
+    if (!Array.isArray(parts) || parts.length !== 2 || parts[1] === null) throw new Error('Unreadable Group notes')
+    if (parts[0] !== placeName(place)) throw new Error('Group notes of another place')
+    return parts[1]
   }
 
-  private write(place: GroupNotesPlace, file: File | { damaged: string }): void {
+  private write(place: GroupNotesPlace, file: Sealed): void {
     // Encrypted before it reaches the file system, so no temporary file holds a note either.
-    const sealed = this.vault()?.encrypt(JSON.stringify([placeName(place), file]))
-    if (!sealed) throw new Error('No OS vault to protect Group notes')
+    const plain = JSON.stringify([placeName(place), file])
+    const vault = this.vault()
+    const sealed = vault?.encrypt(plain)
+    if (!vault || !sealed) throw new Error('No OS vault to protect Group notes')
+    // Opened before it replaces the notes there: after that, what a failing vault made of them would be all that is left.
+    if (vault.decrypt(sealed) !== plain) throw new Error('Group notes did not read back')
     ensurePrivateDirectory(this.root)
     atomicWriteFileSync(join(this.folder(place), SEALED), sealed, { mode: 0o600 })
   }
@@ -200,8 +195,42 @@ export class GroupNotes {
 
 const placeName = ({ botId, account, groupId }: GroupNotesPlace): string => `${botId}/${account}/${groupId}`
 
+/** Undefined when it is not JSON. Never the parser's own error: it quotes the text, and errors are logged. */
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+function isFile(value: unknown): value is File {
+  const file = value as File | null | undefined
+  if (file?.v !== 1 || !Number.isInteger(file.next) || !Array.isArray(file.notes)) return false
+  // Each note has a number of its own below the next one, or a new note could take it and be forgotten with it.
+  const free = (id: unknown) => typeof id === 'string' && /^g[1-9]\d*$/.test(id) && Number(id.slice(1)) < file.next
+  return file.notes.every((note) => free(note?.id) && typeof note.text === 'string' && typeof note.at === 'string') && new Set(file.notes.map((note) => note.id)).size === file.notes.length
+}
+
 function checked(value: unknown): File {
-  const file = value as File | undefined
-  if (file?.v !== 1 || !Number.isInteger(file.next) || !Array.isArray(file.notes)) throw new Error('Unreadable Group notes')
-  return file
+  if (!isFile(value)) throw new Error('Unreadable Group notes')
+  return value
+}
+
+/** The encrypted notes with those of a readable file added: nothing of either is lost, whichever is damaged. */
+function joined(held: unknown, text: string): Sealed {
+  const found = parsed(text)
+  const damaged = new Set((held as Sealed | undefined)?.damaged ?? [])
+  if (held !== undefined && !isFile(held) && !damaged.size) damaged.add(JSON.stringify(held))
+  if (!isFile(found)) damaged.add(text)
+  const rest = damaged.size ? { damaged: [...damaged] } : {}
+  if (!isFile(held)) return isFile(found) ? { ...found, ...rest } : { damaged: [...damaged] }
+  if (!isFile(found)) return { ...held, ...rest }
+  let next = Math.max(held.next, found.next)
+  const notes = [...held.notes]
+  for (const note of found.notes) {
+    if (notes.some((one) => one.text === note.text)) continue
+    notes.push(notes.some((one) => one.id === note.id) ? { ...note, id: `g${next++}` } : note)
+  }
+  return { ...held, next, notes, ...rest }
 }
