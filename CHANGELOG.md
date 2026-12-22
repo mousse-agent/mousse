@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Full access no longer stops to ask about a command Claude Code itself finds risky: it runs. You are still asked when one of your own Claude Code rules or hooks says so.
+- Full access no longer stops to ask about a command Claude Code itself finds risky: it runs. You are still asked when your own or your organization's Claude Code settings say so.
 - A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.

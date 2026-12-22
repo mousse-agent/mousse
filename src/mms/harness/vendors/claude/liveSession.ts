@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { WindowsProviderTree } from '../../windowsProviderProcess'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
 import type { Query, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { claudeReportedMode } from './fullAccessAsk'
 import { observeRateLimit, RejectedWindows } from './usageLimit'
 import type { SpawnedRoot } from '../../stopProcesses'
 import { providerTaskCommand, providerTaskKind, type ProviderBackgroundTask } from '../../../../shared/backgroundWork'
@@ -834,6 +835,11 @@ export class LiveSession<Turn = unknown> {
    * `system/init` frame lists). Unknown until an init frame lists capabilities; the interrupt's receipt then decides.
    */
   private cancelQueuedSupported: boolean | undefined
+  /**
+   * The permission mode the process says it runs in (`claudeReportedMode`, or its answer to a switch). It can differ from
+   * the one it was started in: a setting may forbid it. Undefined until it says one.
+   */
+  reportedMode: string | undefined
   /** The next close ends the process with SIGTERM rather than by closing its input (`terminate`). */
   private abrupt = false
   /** The session signalled its process and handed it to `hooks.reap`; the owner does not reap it again. */
@@ -1608,6 +1614,7 @@ export class LiveSession<Turn = unknown> {
   async setPermissionMode(mode: Parameters<Query['setPermissionMode']>[0]): Promise<void> {
     if (!this.query) return
     const applied = (await this.query.setPermissionMode(mode))?.mode
+    this.reportedMode = applied
     if (applied !== undefined && applied !== mode) throw new Error(`Claude Code switched to the ${applied} permission mode, not ${mode}`)
   }
   /**
@@ -1865,6 +1872,7 @@ export class LiveSession<Turn = unknown> {
 
   private routeSystem(message: SDKMessage & { type: 'system' }): void {
     const frame = message as unknown as Record<string, unknown>
+    this.reportedMode = claudeReportedMode(message) ?? this.reportedMode
     if (frame.subtype === 'task_started' && typeof frame.task_id === 'string' && !this.launches.has(frame.task_id)) {
       this.noteLaunch(frame.task_id, frame.tool_use_id)
       if (this.obligations.has(frame.task_id)) this.reportTasks(this.currentTasks())

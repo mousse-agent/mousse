@@ -22,6 +22,7 @@ const COMMAND = { command: 'rm -f $S/*.png' }
 const OWN_CHECK = {
   decisionReason: 'Dangerous rm operation on possibly-empty variable path: $S/*.png',
   decisionReasonType: 'safetyCheck',
+  decisionReasonCode: 'wide_removal',
   suppressAlwaysAllowRule: true
 }
 

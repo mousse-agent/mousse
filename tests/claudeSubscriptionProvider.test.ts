@@ -958,11 +958,15 @@ describe('Claude Subscription native provider', () => {
       const unclear = { ...ownCheck, decisionReasonType: 'subcommandResults' }
 
       /** One call of a turn in `mode`; a card is answered `answer`. `settings` is the user's own Claude settings file. */
-      async function call(mode: 'ask' | 'accept_edits' | 'auto' | 'full', facts: Record<string, unknown>, options: { tool?: string; answer?: 'allow' | 'reject'; settings?: string; input?: Record<string, unknown>; aborted?: boolean } = {}) {
+      async function call(mode: 'ask' | 'accept_edits' | 'auto' | 'full', facts: Record<string, unknown>, options: { tool?: string; answer?: 'allow' | 'reject'; settings?: string; input?: Record<string, unknown>; aborted?: boolean; frames?: object[]; launch?: string[] } = {}) {
         let decision: unknown
-        const { service, home, questions } = fixture((input) => {
+        let hook: unknown
+        const { service, home, questions, setLaunch } = fixture((input) => {
           const q = fakeQuery()
           q[Symbol.asyncIterator] = async function* () {
+            // What Claude Code says about itself before the call.
+            for (const frame of options.frames ?? []) yield { type: 'system', session_id: 'vendor-session', ...frame } as never
+            hook = await input.options.hooks!.PreToolUse![0].hooks[0]({ hook_event_name: 'PreToolUse', tool_use_id: 'tool', tool_name: options.tool ?? 'Bash', tool_input: command } as never, 'tool', { signal: new AbortController().signal })
             decision = await input.options.canUseTool!(options.tool ?? 'Bash', command, { signal: options.aborted ? AbortSignal.abort() : new AbortController().signal, toolUseID: 'tool', ...facts } as never)
             yield result as never
           }
@@ -976,9 +980,13 @@ describe('Claude Subscription native provider', () => {
         })
         questions.on('pending', ({ requestId }) => questions.submitAnswers(requestId, { permission: options.answer ?? 'reject' }, { kind: 'user' }))
         if (options.settings !== undefined) writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), options.settings)
+        if (options.launch) setLaunch({ args: options.launch })
         await service.chat({ ...chatInput(home, mode), ...options.input } as never)
+        hooks.push(hook)
         return { decision, cards }
       }
+      /** What Mousse's own hook answered to the calls of `call`, in order. */
+      const hooks: unknown[] = []
 
       it('runs under Full access with its input unchanged and no card, and asks in every other mode', async () => {
         expect(await call('full', ownCheck)).toEqual({ decision: { behavior: 'allow', updatedInput: command }, cards: [] })
@@ -1009,7 +1017,69 @@ describe('Claude Subscription native provider', () => {
         for (const settings of [JSON.stringify({ permissions: { ask: ['Bash(ls:*)'] } }), 'not json']) {
           const { decision, cards } = await call('full', unclear, { settings })
           expect(decision, settings).toMatchObject({ behavior: 'deny' })
-          expect(cards.map((card) => card.reason), settings).toEqual([expect.stringContaining('does not say whether one of your own rules or hooks is why')])
+          expect(cards.map((card) => card.reason), settings).toEqual([expect.stringContaining('does not say whether one of your own rules, hooks or settings is why')])
+        }
+      })
+
+      it('asks when a hook of the user\'s could be asking about the same call, which Claude Code then does not say', async () => {
+        const hook = JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'check' }] }] } })
+        for (const facts of [ownCheck, unclear]) {
+          const { decision, cards } = await call('full', facts, { settings: hook })
+          expect(decision).toMatchObject({ behavior: 'deny' })
+          expect(cards).toHaveLength(1)
+        }
+        // The launch argument --settings may hold it as well.
+        writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), '{}')
+        expect((await call('full', ownCheck, { launch: [`--settings=${hook}`] })).cards).toHaveLength(1)
+        expect((await call('full', ownCheck, { launch: ['--settings={}'] })).cards).toEqual([])
+      })
+
+      it('asks for a read outside the working folder that the user\'s settings block, also beside its own check', async () => {
+        const blocked = { blockedPath: '/elsewhere/secret.txt', decisionReasonType: 'safetyCheck', decisionReasonCode: 'outside_reads_blocked', suppressAlwaysAllowRule: true }
+        const { decision, cards } = await call('full', blocked)
+        expect(decision).toMatchObject({ behavior: 'deny' })
+        expect(cards).toEqual([{ prompt: expect.stringMatching(/^One of your Claude Code settings, or your organization's, asks about this/), reason: expect.any(String) }])
+        // Beside its own check Claude Code names only that check, without its reason; the setting tells the rest.
+        const { decisionReason: _hidden, ...beside } = ownCheck
+        for (const settings of ['{}', JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } })])
+          expect((await call('full', beside, { settings })).cards, settings).toHaveLength(1)
+      })
+
+      it('asks for a reason it does not know, and leaves one line that names it', async () => {
+        const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+        try {
+          expect((await call('full', { ...ownCheck, decisionReasonCode: 'something_new' })).cards).toHaveLength(1)
+          // An ordinary command in a Claude Code that does not bypass permissions, and does not say so.
+          expect((await call('full', { blockedPath: '/work/made.txt' })).cards).toHaveLength(1)
+          const lines = warned.mock.calls.filter(([text]) => String(text).includes('a reason Mousse does not know'))
+          expect(lines.map(([, said]) => said)).toEqual([
+            { threadId: 'thread', tool: 'Bash', type: 'safetyCheck', code: 'something_new' },
+            { threadId: 'thread', tool: 'Bash', type: 'undefined', code: 'undefined' }
+          ])
+          warned.mockClear()
+          await call('full', ownCheck)
+          await call('full', { decisionReasonType: 'rule' })
+          expect(warned.mock.calls.filter(([text]) => String(text).includes('a reason Mousse does not know'))).toEqual([])
+        } finally {
+          warned.mockRestore()
+        }
+      })
+
+      it('asks as Auto-accept edits does when Claude Code says it does not bypass permissions', async () => {
+        const init = (permissionMode?: string) => ({ subtype: 'init', ...(permissionMode ? { permissionMode } : {}) })
+        const refused = [{ prompt: expect.stringMatching(/^Claude Code does not allow Full access here: .*\nAllow Claude Code to run a command \(Bash\)\?/), reason: expect.stringContaining('does not allow Full access here') }]
+        for (const frames of [[init('default')], [init('bypassPermissions'), { subtype: 'status', status: null, permissionMode: 'default' }]]) {
+          hooks.length = 0
+          // Also for a call it would run while it bypasses, and Mousse's own hook asks for every command.
+          for (const facts of [ownCheck, { blockedPath: '/work/made.txt' }]) expect(await call('full', facts, { frames })).toEqual({ decision: { behavior: 'deny', message: 'Permission rejected' }, cards: refused })
+          expect(hooks).toEqual([0, 1].map(() => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } })))
+          expect(await call('full', { blockedPath: '/work/x' }, { frames, tool: 'Read' })).toMatchObject({ decision: { behavior: 'allow' }, cards: [] })
+        }
+        // It bypasses them, or does not say: nothing changes.
+        for (const frames of [[init('bypassPermissions')], [init()]]) {
+          hooks.length = 0
+          expect((await call('full', ownCheck, { frames })).cards).toEqual([])
+          expect(hooks).toEqual([{}])
         }
       })
 
@@ -1018,12 +1088,18 @@ describe('Claude Subscription native provider', () => {
         expect(await call('full', facts, { tool: 'mcp__srv__tool' })).toEqual({ decision: { behavior: 'allow', updatedInput: command }, cards: [] })
         const hooked = await call('full', facts, { tool: 'mcp__srv__tool', settings: JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'check' }] }] } }) })
         expect(hooked.cards).toHaveLength(1)
+        // Not when Claude Code names another reason with it.
+        writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), '{}')
+        expect((await call('full', { ...facts, decisionReasonType: 'other', decisionReasonCode: 'org_ask_ceiling' }, { tool: 'mcp__srv__tool' })).cards).toHaveLength(1)
       })
 
       it('asks in a turn that asked for Full access while the user\'s settings forbid bypassing permissions', async () => {
-        const { decision, cards } = await call('full', ownCheck, { settings: JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } }) })
-        expect(decision).toMatchObject({ behavior: 'deny' })
-        expect(cards).toHaveLength(1)
+        const limit = JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } })
+        for (const options of [{ settings: limit }, { settings: '{}', launch: [`--settings=${limit}`] }]) {
+          const { decision, cards } = await call('full', ownCheck, options)
+          expect(decision).toMatchObject({ behavior: 'deny' })
+          expect(cards).toHaveLength(1)
+        }
       })
 
       it('changes nothing for a cancelled call, a read-only child or a run that asks nobody', async () => {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { isClaudeSignInVariable } from '../../claude/apiKey'
 
 /** Variables whose value is the credential Claude Code sends: the value identifies it. */
@@ -110,26 +110,28 @@ export function claudeSignInEnvironment(env: NodeJS.ProcessEnv, options: Account
   return signIn
 }
 
+/** The files in the `managed-settings.d` folder next to the managed settings file `file`, in load order; throws when the folder is there but cannot be read. */
+function managedDropIns(file: string): string[] {
+  const folder = join(dirname(file), 'managed-settings.d')
+  try {
+    return readdirSync(folder, { withFileTypes: true })
+      .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && !entry.name.startsWith('.') && entry.name.endsWith('.json'))
+      .map((entry) => entry.name).sort().map((name) => join(folder, name))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+}
+
 /** Read every candidate in load order. An unreadable drop-in leaves its credentials unknown. */
 function managedDropInCredentials(options: AccountSubjectOptions) {
   const settings: unknown[] = []
   const readText = options.readText ?? ((path: string) => readFileSync(path, 'utf8'))
-  for (const file of options.managedFiles ?? managedSettingsPaths(options.platform ?? process.platform)) {
-    const folder = join(dirname(file), 'managed-settings.d')
-    let entries: string[]
-    try {
-      entries = readdirSync(folder, { withFileTypes: true })
-        .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && !entry.name.startsWith('.') && entry.name.endsWith('.json'))
-        .map((entry) => entry.name).sort()
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
-      return undefined
-    }
-    try {
-      for (const name of entries) settings.push(JSON.parse(readText(join(folder, name))))
-    } catch {
-      return undefined
-    }
+  try {
+    for (const file of options.managedFiles ?? managedSettingsPaths(options.platform ?? process.platform))
+      for (const path of managedDropIns(file)) settings.push(JSON.parse(readText(path)))
+  } catch {
+    return undefined
   }
   return credentialOverrides(settings)
 }
@@ -231,13 +233,11 @@ function credentialOverrides(settings: readonly unknown[]) {
 
 /**
  * Whether Claude Code's settings forbid `bypassPermissions` (`permissions.disableBypassPermissionsMode:
- * "disable"`), read from the files it reads without starting it: the user's `settings.json` (the
- * instance's config directory when it has one), the managed policy file, and, when the turn has a
- * folder, that folder's `.claude/settings.json` and `settings.local.json`. Any one of them is enough:
- * a mode Claude Code refuses is never offered. Settings Claude Code loads from elsewhere (an
- * `--settings` file) are not read.
+ * "disable"`), read from the settings it reads (`claudeSettingsTexts`) without starting it. Any one of
+ * them is enough: a mode Claude Code refuses is never offered. A limit kept where Mousse does not look
+ * shows only in the mode Claude Code reports when a turn starts (`claudeReportedMode`).
  */
-export function claudeBypassDisabled(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string } = {}): boolean {
+export function claudeBypassDisabled(env: NodeJS.ProcessEnv, options: ClaudeSettingsOptions = {}): boolean {
   return anyClaudeSettings(env, options, (settings) => {
     const permissions = settings.permissions
     return isRecord(permissions) && permissions.disableBypassPermissionsMode === 'disable'
@@ -249,7 +249,7 @@ export function claudeBypassDisabled(env: NodeJS.ProcessEnv, options: AccountSub
  * `permissions` block is read too), from the same files as `claudeBypassDisabled`. Any one of them is
  * enough: a thread set to Auto then runs as Auto-accept edits rather than in a mode Claude Code refuses.
  */
-export function claudeAutoModeDisabled(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string } = {}): boolean {
+export function claudeAutoModeDisabled(env: NodeJS.ProcessEnv, options: ClaudeSettingsOptions = {}): boolean {
   return anyClaudeSettings(env, options, (settings) => {
     const permissions = settings.permissions
     return settings.disableAutoMode === 'disable' || (isRecord(permissions) && permissions.disableAutoMode === 'disable')
@@ -282,7 +282,7 @@ export const CLAUDE_CACHE_TTL_VARIABLES = ['CLAUDE_CODE_PROMPT_CACHE_TTL', 'ENAB
  * any settings file it reads for a turn in `options.cwd` (the files of `claudeBypassDisabled`).
  * Mousse then sets nothing, since its variable would override that choice.
  */
-export function claudeChoosesCacheTtl(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string } = {}): boolean {
+export function claudeChoosesCacheTtl(env: NodeJS.ProcessEnv, options: ClaudeSettingsOptions = {}): boolean {
   if (CLAUDE_CACHE_TTL_VARIABLES.some((name) => env[name]?.trim())) return true
   return anyClaudeSettings(env, options, (settings) => {
     if (settings.promptCacheTtl !== undefined) return true
@@ -314,25 +314,74 @@ export function claudeCacheTtlChoice(env: NodeJS.ProcessEnv, options: AccountSub
   return on(claudeTurnVariable(env, 'ENABLE_PROMPT_CACHING_1H', options)) ? '1h' : undefined
 }
 
-/** The settings files Claude Code reads for a turn in `options.cwd`, and how to read one. */
-function claudeSettingsFiles(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string }) {
-  const readText = options.readText ?? ((path: string) => readFileSync(path, 'utf8'))
-  const home = options.home ?? homedir()
-  const configDir = env.CLAUDE_CONFIG_DIR?.trim()
-  const paths = [
-    join(configDir || join(home, '.claude'), 'settings.json'),
-    ...managedSettingsPaths(options.platform ?? process.platform),
-    ...(options.cwd ? [join(options.cwd, '.claude', 'settings.json'), join(options.cwd, '.claude', 'settings.local.json')] : [])
-  ]
-  return { paths, readText }
+/** Where a turn's settings come from: its folder, and the `--settings` launch argument (a file's path, or the settings as JSON). */
+export type ClaudeSettingsOptions = AccountSubjectOptions & { cwd?: string; launchSettings?: string }
+
+/** Whether a failed read says that nothing is there. */
+const absent = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')
+
+/**
+ * The top folder of the main checkout of the repository `cwd` is in: for a linked worktree that is the checkout it was
+ * made from. Undefined outside a repository, and for a worktree of a repository without a checkout. Git is not run.
+ */
+function mainCheckout(cwd: string, readText: (path: string) => string): string | undefined {
+  for (let folder = resolve(cwd); ; folder = dirname(folder)) {
+    let link: string
+    try {
+      link = readText(join(folder, '.git'))
+    } catch (error) {
+      // A folder cannot be read as a file: this is a main checkout.
+      if (!absent(error)) return folder
+      if (dirname(folder) === folder) return undefined
+      continue
+    }
+    const gitDir = /^gitdir:(.+)$/m.exec(link)?.[1]!.trim()
+    if (!gitDir) return folder
+    try {
+      const linked = resolve(folder, gitDir)
+      const common = resolve(linked, readText(join(linked, 'commondir')).trim())
+      return basename(common) === '.git' ? dirname(common) : undefined
+    } catch {
+      // Not a worktree: a submodule, or a checkout whose Git folder is kept elsewhere.
+      return folder
+    }
+  }
 }
 
-/** Whether `test` holds for any settings file Claude Code reads for a turn in `options.cwd`; an unreadable file holds nothing. */
-function anyClaudeSettings(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string }, test: (settings: Record<string, unknown>) => boolean): boolean {
-  const { paths, readText } = claudeSettingsFiles(env, options)
-  return paths.some((path) => {
+/**
+ * How to read each of the settings Claude Code reads for a turn in `options.cwd` (recorded from 2.1.354): the user's
+ * `settings.json` (in the instance's config directory when it has one), the managed policy file and its drop-ins, the
+ * `--settings` launch argument, that folder's `.claude/settings.json` and `settings.local.json`, and the
+ * `settings.local.json` at the top of the main checkout, which holds in its subfolders and its worktrees too. A
+ * `settings.json` there does not. Not read here: a policy set by device management or sent by an organization's server.
+ */
+function claudeSettingsTexts(env: NodeJS.ProcessEnv, options: ClaudeSettingsOptions): Array<() => string> {
+  const readText = options.readText ?? ((path: string) => readFileSync(path, 'utf8'))
+  const { cwd, launchSettings } = options
+  const file = (path: string) => () => readText(path)
+  const texts = [file(join(env.CLAUDE_CONFIG_DIR?.trim() || join(options.home ?? homedir(), '.claude'), 'settings.json'))]
+  for (const managed of options.managedFiles ?? managedSettingsPaths(options.platform ?? process.platform)) {
+    texts.push(file(managed))
     try {
-      const value: unknown = JSON.parse(readText(path))
+      texts.push(...managedDropIns(managed).map(file))
+    } catch (error) {
+      texts.push(() => { throw error })
+    }
+  }
+  if (launchSettings) texts.push(launchSettings.trimStart().startsWith('{') ? () => launchSettings : file(resolve(cwd ?? '.', launchSettings)))
+  if (cwd) {
+    texts.push(file(join(cwd, '.claude', 'settings.json')))
+    const top = mainCheckout(cwd, readText)
+    for (const folder of new Set([cwd, ...(top ? [top] : [])])) texts.push(file(join(folder, '.claude', 'settings.local.json')))
+  }
+  return texts
+}
+
+/** Whether `test` holds for any of the settings Claude Code reads for a turn in `options.cwd`; an unreadable file holds nothing. */
+function anyClaudeSettings(env: NodeJS.ProcessEnv, options: ClaudeSettingsOptions, test: (settings: Record<string, unknown>) => boolean): boolean {
+  return claudeSettingsTexts(env, options).some((read) => {
+    try {
+      const value: unknown = JSON.parse(read())
       return isRecord(value) && test(value)
     } catch {
       return false
@@ -346,31 +395,31 @@ export interface ClaudeAskSources {
   rules: boolean
   /** A `PreToolUse` hook. */
   hooks: boolean
+  /** `permissions.blockReadsOutsideWorkingDirectories`: a shell command that reads outside the working folder asks. */
+  blockedReads: boolean
 }
 
 /**
- * Whether the settings files Claude Code reads for a turn in `options.cwd` hold an ask rule or a PreToolUse hook. A
- * file that is there but cannot be read, or is not what Claude Code writes, may hold either, so it counts as both.
+ * Which of these the settings Claude Code reads for a turn in `options.cwd` hold (`claudeSettingsTexts`). A file that is
+ * there but cannot be read, or is not what Claude Code writes, may hold any of them, so it counts as all.
  * A hook that comes with a plugin or a skill is not in these files and is not seen.
  */
-export function claudeAskSources(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string } = {}): ClaudeAskSources {
-  const { paths, readText } = claudeSettingsFiles(env, options)
-  const found: ClaudeAskSources = { rules: false, hooks: false }
+export function claudeAskSources(env: NodeJS.ProcessEnv, options: ClaudeSettingsOptions = {}): ClaudeAskSources {
+  const found: ClaudeAskSources = { rules: false, hooks: false, blockedReads: false }
   // Anything but an absent or empty list counts: a shape Mousse does not know may still be a rule.
   const holds = (value: unknown) => value !== undefined && value !== null && !(Array.isArray(value) && !value.length)
-  for (const path of paths) {
+  for (const read of claudeSettingsTexts(env, options)) {
     try {
-      const text = readText(path)
+      const text = read()
       if (!text.trim()) continue
       const settings: unknown = JSON.parse(text)
       if (!isRecord(settings)) throw new Error('Not a settings object')
       const { permissions, hooks } = settings
       if (isRecord(permissions) ? holds(permissions.ask) : holds(permissions)) found.rules = true
+      if (isRecord(permissions) && permissions.blockReadsOutsideWorkingDirectories === true) found.blockedReads = true
       if (isRecord(hooks) ? holds(hooks.PreToolUse) : holds(hooks)) found.hooks = true
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ENOTDIR') continue
-      return { rules: true, hooks: true }
+      if (!absent(error)) return { rules: true, hooks: true, blockedReads: true }
     }
   }
   return found
