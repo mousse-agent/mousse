@@ -804,7 +804,10 @@ export interface AppState {
    * may be of a thread shown beside the open one (a side chat, a subagent).
    */
   openAppletDocument: (threadId: string, reference: AppletReference) => string
-  /** Shows a file a thread's agent wrote as a diff in the Documents tab, reusing its tab when it is already open. */
+  /**
+   * Shows a file a thread's agent wrote as a diff in the open thread's Documents tab, reusing its tab there when it is
+   * already open. The thread may be a side chat of the open one.
+   */
   openTurnFileDiff: (threadId: string, path: string, title: string) => string
   closeDocumentTab: (tabId: string) => void
   /** Selects a Documents tab in the active thread. */
@@ -2010,14 +2013,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   },
   openTurnFileDiff: (threadId, path, title) => {
     const state = get()
+    const ownerThreadId = state.activeThreadId ?? threadId
     const open = state.documentTabs.find((tab) =>
+      documentTabThread(tab) === ownerThreadId &&
       tab.turnFile?.threadId === threadId && tab.turnFile.profileId === state.profileId && tab.turnFile.path === path)
     const id = open?.id ?? crypto.randomUUID()
     set((s) => ({
       documentTabs: open
         ? s.documentTabs
-        : [...s.documentTabs, { id, title, markdown: '', turnFile: { threadId, profileId: s.profileId, path } }],
-      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
+        : [...s.documentTabs, { id, title, markdown: '', ownerThreadId, turnFile: { threadId, profileId: s.profileId, path } }],
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [ownerThreadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))

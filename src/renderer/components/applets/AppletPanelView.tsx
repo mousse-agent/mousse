@@ -5,7 +5,7 @@ import { Code2, Download, Eye, FileCode, Image as ImageIcon, RotateCcw, ShieldCh
 import { useAppStore } from '../../stores/appStore'
 import './applets.css'
 import { useAppletRuntime } from './useAppletRuntime'
-import { addAppletInputToDraft, appletBot, exportApplet, requestAppletRepair, showAppletThread, type AppletConversation } from './appletActions'
+import { addAppletInputToDraft, appletBot, chatTakesText, exportApplet, requestAppletRepair, showAppletThread, type AppletConversation } from './appletActions'
 import { AppletAwayNote, AppletConversationInput, AppletError, AppletFrame } from './AppletCard'
 import { errorMessage } from '../../lib/errorText'
 
@@ -63,6 +63,7 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
   const error = sourceOpen && applet.previewFailed ? null : applet.error
   // A remote applet whose computer is away, or shown from the copy here, can't be repaired from here.
   const away = Boolean(conversation?.bot?.offline || applet.readOnly)
+  const takesText = useAppStore((s) => Boolean(conversation || chatTakesText(s, threadId)))
 
   const toggleSource = async () => {
     setSourceOpen((value) => !value)
@@ -114,7 +115,7 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
         <AppletError
           error={error}
           onRetry={applet.retryLoad}
-          onRepair={away ? undefined : () => { if (requestAppletRepair(profileId, threadId, reference, error, conversation) && !conversation) showAppletThread(threadId) }}
+          onRepair={away || !takesText ? undefined : () => { if (requestAppletRepair(profileId, threadId, reference, error, conversation) && !conversation) showAppletThread(threadId) }}
         />
       )}
       {sourceOpen ? (
@@ -144,11 +145,11 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
       {conversationInput && (
         <AppletConversationInput
           text={conversationInput}
-          onAdd={() => {
+          onAdd={takesText ? () => {
             if (!addAppletInputToDraft(profileId, threadId, reference, conversationInput, conversation)) return
             setConversationInput(null)
             if (!conversation) showAppletThread(threadId)
-          }}
+          } : undefined}
           onDismiss={() => setConversationInput(null)}
         />
       )}

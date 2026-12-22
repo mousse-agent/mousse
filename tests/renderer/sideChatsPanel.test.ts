@@ -348,6 +348,22 @@ describe('an applet in a side chat', () => {
     expect(useAppStore.getState().mainView).toBe('sideChats')
   })
 
+  it.each(['deleted', 'archived'])('offers no fix request once its side chat is %s, in the chat or the Documents tab', async (how) => {
+    await act(async () => root.render(createElement(Fragment, null,
+      createElement(TranscriptThread.Provider, { value: 'mine' }, createElement(AppletCard, { reference: sideApplet })), createElement(DocumentPanel))))
+    await act(async () => { useAppStore.getState().openAppletDocument('mine', sideApplet) })
+    const fixes = () => [...host.querySelectorAll('button')].filter((item) => item.textContent?.trim() === 'Ask the assistant to fix this').length
+    await vi.waitFor(() => expect(fixes()).toBe(2))
+
+    await act(async () => useAppStore.setState(({ threads }) => ({
+      threads: how === 'deleted'
+        ? threads.filter((thread) => thread.id !== 'mine')
+        : threads.map((thread) => thread.id === 'mine' ? { ...thread, archivedAt: '2026-11-18T11:00:00.000Z' } : thread)
+    })))
+    expect(host.textContent).toContain('The applet stopped.')
+    expect(fixes()).toBe(0)
+  })
+
   it('is never asked from the thread its list shows next, while its row is on the way out', async () => {
     const list = (threadId: string) => createElement(TranscriptThread.Provider, { value: threadId }, createElement(AppletCard, { reference: sideApplet }))
     await act(async () => root.render(list('mine')))

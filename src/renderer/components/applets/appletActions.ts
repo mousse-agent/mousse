@@ -1,6 +1,7 @@
 import type { AppletReference } from '../../../shared/applets'
+import { isSideChatThread } from '../../../shared/threadLineage'
 import type { AppletBotRef } from '../../../shared/appletRuntime'
-import { useAppStore } from '../../stores/appStore'
+import { useAppStore, type AppState } from '../../stores/appStore'
 import { useSideChatsStore } from '../../stores/sideChatsStore'
 import { botThreadShownNow } from '../../lib/botThread'
 import { openThread } from '../../lib/openThread'
@@ -29,13 +30,22 @@ export function appletBot(conversation: AppletConversation | undefined): { bot: 
 }
 
 /**
+ * Whether the chat of the thread an applet is in can still take the applet's text: the thread is open or still listed,
+ * and a side chat is not archived, since its parent's panel no longer shows it then.
+ */
+export function chatTakesText({ activeThreadId, threads }: Pick<AppState, 'activeThreadId' | 'threads'>, threadId: string): boolean {
+  if (activeThreadId === threadId) return true
+  const thread = threads.find((entry) => entry.id === threadId)
+  return Boolean(thread && !(isSideChatThread(thread) && thread.archivedAt))
+}
+
+/**
  * Adds `text` to the draft of the thread the applet is in, which may be one shown beside the open thread (a side chat, a
- * subagent). False when the window has moved to another profile, or the thread is gone.
+ * subagent). False when the window has moved to another profile, or that chat can't take it (`chatTakesText`).
  */
 function appendToDraft(profileId: string | null, threadId: string, text: string): boolean {
   const state = useAppStore.getState()
-  if (state.profileId !== profileId) return false
-  if (state.activeThreadId !== threadId && !state.threads.some((thread) => thread.id === threadId)) return false
+  if (state.profileId !== profileId || !chatTakesText(state, threadId)) return false
   const draft = state.composerDrafts[threadId] ?? ''
   state.setComposerDraft(threadId, draft ? `${draft}\n\n${text}` : text)
   return true

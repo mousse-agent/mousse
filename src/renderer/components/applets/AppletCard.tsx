@@ -5,7 +5,7 @@ import { useAppStore } from '../../stores/appStore'
 import './applets.css'
 import { Button } from '../ui/Button'
 import { useAppletRuntime } from './useAppletRuntime'
-import { addAppletInputToDraft, openThreadApplet, requestAppletRepair, type AppletConversation } from './appletActions'
+import { addAppletInputToDraft, chatTakesText, openThreadApplet, requestAppletRepair, type AppletConversation } from './appletActions'
 
 export function isAppletPart(
   value: unknown
@@ -61,14 +61,14 @@ export function AppletAwayNote({ conversation, readOnly, error }: { conversation
   return <p className="mousse-applet-note" role="status">{bot.computer} is offline · changes here aren’t saved</p>
 }
 
-/** Text the applet asked to add to the conversation, with Add and Dismiss. */
-export function AppletConversationInput({ text, onAdd, onDismiss }: { text: string; onAdd: () => void; onDismiss: () => void }): ReactNode {
+/** Text the applet asked to add to the conversation, with Add and Dismiss. Without `onAdd`, its chat can't take it. */
+export function AppletConversationInput({ text, onAdd, onDismiss }: { text: string; onAdd?: () => void; onDismiss: () => void }): ReactNode {
   return (
     <aside className="mousse-applet-conversation-input scrollbar-ultra-thin">
       <p>{text}</p>
-      <Button size="sm" type="button" onClick={onAdd}>
+      {onAdd ? <Button size="sm" type="button" onClick={onAdd}>
         Add to conversation draft
-      </Button>
+      </Button> : <p className="mousse-applet-note" role="status">This applet’s chat is archived or deleted, so the text can’t be added.</p>}
       <Button size="sm" type="button" onClick={onDismiss}>
         Dismiss
       </Button>
@@ -104,6 +104,7 @@ export const AppletCard = memo(function AppletCard({ reference, conversation, on
   const { error, conversationInput, setConversationInput } = applet
   // A remote applet whose computer is away, or shown from the copy here, can't be repaired from here.
   const away = Boolean(conversation?.bot?.offline || applet.readOnly)
+  const takesText = useAppStore((s) => Boolean(conversation || (threadId && chatTakesText(s, threadId))))
 
   const openInPanel = conversation ? onOpen : threadId ? () => void openThreadApplet(threadId, reference) : undefined
   return (
@@ -114,7 +115,7 @@ export const AppletCard = memo(function AppletCard({ reference, conversation, on
         <AppletError
           error={error}
           onRetry={applet.retryLoad}
-          onRepair={away ? undefined : () => { requestAppletRepair(profileId, threadId, reference, error, conversation) }}
+          onRepair={away || !takesText ? undefined : () => { requestAppletRepair(profileId, threadId, reference, error, conversation) }}
         />
       )}
       <div
@@ -129,7 +130,7 @@ export const AppletCard = memo(function AppletCard({ reference, conversation, on
       {conversationInput && threadId && (
         <AppletConversationInput
           text={conversationInput}
-          onAdd={() => { if (addAppletInputToDraft(profileId, threadId, reference, conversationInput, conversation)) setConversationInput(null) }}
+          onAdd={takesText ? () => { if (addAppletInputToDraft(profileId, threadId, reference, conversationInput, conversation)) setConversationInput(null) } : undefined}
           onDismiss={() => setConversationInput(null)}
         />
       )}

@@ -102,6 +102,82 @@ describe('an edit in a thread shown beside the open one', () => {
   })
 })
 
+describe('an edit in a side chat of the open thread', () => {
+  const path = 'src/cart/Cart.tsx'
+  let ownTree: boolean
+  let selected: string[]
+  /** Each list the Changes tab was asked for, as `scope@thread`. */
+  let lists: string[]
+  beforeEach(() => {
+    ownTree = true
+    selected = []
+    lists = []
+    useAppStore.setState({ threads: [{ id: 't1' }, { id: 'side', lineage: { parentThreadId: 't1', relationship: 'side' } }] as never })
+    const mousse = window.mousse as unknown as Record<string, Record<string, unknown>>
+    mousse.threads = { select: async (id: string) => { selected.push(id); useAppStore.setState({ activeThreadId: id, openingThreadId: null }) } }
+    // A side chat works in its parent's folder, so it never has a worktree of its own.
+    mousse.workspace!.getStatus = async (id: string) => id === 't1' && ownTree
+      ? ownWorktree
+      : { metadata: { lifecycle: 'shared' }, execution: { lifecycle: 'shared', workspacePath: '/repo', primaryPath: '/repo' } }
+    mousse.review!.files = async ({ target, threadId, scope }: { target?: { threadId: string }; threadId?: string; scope: ReviewScope }) => {
+      lists.push(`${scope.kind}@${target?.threadId ?? threadId}`)
+      return listOf(scope, '/wt/t1')
+    }
+    // As the daemon answers: only for a file the asked thread's own agent wrote.
+    mousse.review!.turnFile = async ({ threadId, path: asked }: { threadId: string; path: string }) => {
+      if (threadId !== 'side' || !located[asked]) throw new Error('Only a file this thread’s agent wrote opens here')
+      return located[asked]
+    }
+  })
+  afterEach(() => useAppStore.setState({ threads: [] }))
+  const inSideChat = (child: ReturnType<typeof createElement>) => act(() => root.render(
+    createElement(TranscriptThread.Provider, { value: 'side' }, createElement(TurnIdContext.Provider, { value: turnId }, child))))
+  const clickEdit = async (file: string) => {
+    inSideChat(createElement(EditTool, { part: edit(file) }))
+    click(host.querySelector(`[aria-label="Open ${file.split('/').pop()} in Changes"]`))
+    await settle()
+  }
+  const request = () => useChangesStore.getState().byThread.t1
+
+  it.each([
+    { own: true, scope: 'thread' as const, requested: 'thread', shown: 'the thread\'s changes' },
+    { own: false, scope: 'worktree' as const, requested: 'uncommitted', shown: 'Uncommitted' }
+  ])('keeps the open thread and shows the file in $shown (own worktree: $own)', async ({ own, scope, requested }) => {
+    ownTree = own
+    listed = { [scope]: [path] }
+    await clickEdit(path)
+    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 't1', mainView: 'git' })
+    expect(selected).toEqual([])
+    expect(lists).toContain(`${scope}@t1`)
+    expect(request()).toMatchObject({ requested, pendingFile: { path } })
+    expect(useChangesStore.getState().byThread.side).toBeUndefined()
+  })
+
+  it('does the same from the turn\'s changed files and its Review', async () => {
+    listed = { thread: [path] }
+    inSideChat(createElement(TurnEditSummary, { messages, turnId, threadId: 'side' }))
+    click([...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Review')!)
+    await settle()
+    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 't1', mainView: 'git' })
+    expect(request()).toMatchObject({ requested: 'thread' })
+    click(toggle())
+    click(host.querySelector(`[aria-label="Review ${path}"]`))
+    await settle()
+    expect(request()).toMatchObject({ requested: 'thread', pendingFile: { path } })
+    expect(selected).toEqual([])
+  })
+
+  it('shows a file outside the folder in the open thread\'s Documents tab, looked up as the side chat\'s', async () => {
+    located = { [outside]: { kind: 'diff', path: outside, version: { original: { content: 'a\n', size: 2 }, modified: { content: 'b\n', size: 2 } } } as unknown as TurnFileResult }
+    await clickEdit(outside)
+    const { activeThreadId, mainView, documentTabs, activeDocumentTabByThread } = useAppStore.getState()
+    expect({ activeThreadId, mainView }).toEqual({ activeThreadId: 't1', mainView: 'documents' })
+    expect(documentTabs).toMatchObject([{ ownerThreadId: 't1', turnFile: { threadId: 'side', path: outside } }])
+    expect(activeDocumentTabByThread).toEqual({ t1: documentTabs[0]!.id })
+    expect(selected).toEqual([])
+  })
+})
+
 describe('a changed file of a thread on another computer', () => {
   const NODE = 'nod_0123456789abcdefghjkmnpqrs'
   const REMOTE = `${NODE}:t1`
