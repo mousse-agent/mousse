@@ -520,8 +520,11 @@ export class GroupService {
 
   /** Grows each time an account leaves, for a watch that is not yet with the client then. */
   private era = 0
-  /** An account left: nothing is sent before the Groups of the next one were listed. */
-  private unlisted = false
+  /**
+   * The era each window (by its lifetime) last listed the Groups in. After an account left, a window sends nothing
+   * before it listed them itself: what it holds may have been written under the account before.
+   */
+  private readonly listedIn = new WeakMap<AbortSignal, number>()
 
   /**
    * Ends the client process when it still works for someone: its unanswered requests fail and its watches end, so
@@ -530,7 +533,6 @@ export class GroupService {
   async retire(): Promise<void> {
     this.era++
     this.discoveredIds.clear()
-    this.unlisted = true
     // An ending client tells the windows itself. An idle one keeps running, so they are told here.
     if (!this.slots.active && !this.watches.size) return this.changed()
     this.slots = { active: 0 }
@@ -594,7 +596,7 @@ export class GroupService {
     if (!validInput(method, params)) throw failure('invalid_params')
     const input = structuredClone(params)
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
-    if (method === 'groups.send' && this.unlisted) throw failure()
+    if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
     if (this.slots.active >= 8) {
       console.warn('[groups] client busy', { op: method, active: this.slots.active })
       throw failure('busy')
@@ -619,7 +621,7 @@ export class GroupService {
         const page = result as { groups: GroupSummary[] }
         if (this.listFilter) page.groups = this.listFilter(page.groups)
         const groups = page.groups
-        this.unlisted = false
+        if (signal) this.listedIn.set(signal, this.era)
         for (const group of groups) {
           if (group.discovered) this.discoveredIds.add(group.groupId)
           else this.discoveredIds.delete(group.groupId)

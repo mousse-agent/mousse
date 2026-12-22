@@ -52,7 +52,7 @@ afterEach(() => {
 })
 
 describe('profile child transport', () => {
-  it('tells the windows when an account leaves an idle client, and sends nothing before the next list', async () => {
+  it('tells the windows when an account leaves an idle client, and sends nothing for a window before its own next list', async () => {
     const { child, groups, changed } = setup()
     const first = groups.call('groups.list', {})
     child.receive(hello)
@@ -61,12 +61,15 @@ describe('profile child transport', () => {
     await first
     await groups.retire()
     expect(changed).toHaveBeenCalledExactlyOnceWith('disconnect')
-    await expect(groups.call('groups.send', send)).rejects.toMatchObject({ code: 'unavailable' })
-    const again = groups.call('groups.list', {})
+    const [mine, other] = [new AbortController().signal, new AbortController().signal]
+    await expect(groups.call('groups.send', send, mine)).rejects.toMatchObject({ code: 'unavailable' })
+    const again = groups.call('groups.list', {}, mine)
     await vi.waitFor(() => expect(child.requests).toHaveLength(3))
     child.receive(frame({ re: 3, result: page }))
     await again
-    const sent = groups.call('groups.send', send)
+    // Another window has not heard of the change yet: what this one listed releases nothing there.
+    await expect(groups.call('groups.send', send, other)).rejects.toMatchObject({ code: 'unavailable' })
+    const sent = groups.call('groups.send', send, mine)
     await vi.waitFor(() => expect(child.requests).toHaveLength(4))
     child.receive(frame({ re: 4, result: receipt }))
     await expect(sent).resolves.toEqual(receipt)
