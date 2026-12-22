@@ -40,6 +40,8 @@ export interface GroupBotBinding {
 export interface PendingGroupReply {
   opId: string
   channelId: string
+  /** Who asked: an answer kept for them is dropped once they may no longer mention the bot (absent in older states). */
+  memberId?: string
   text: string
   /** Handed to the client: from now on it may have committed. */
   dispatched: boolean
@@ -95,7 +97,7 @@ const KEPT = 256
 /** What finding mentions in the channels' history needs. Without it only the feed is read. */
 const CATCH_UP = ['groups.info', 'groups.channels.info', 'groups.history', 'groups.messages.meta'] as const
 /** History pages (12 messages each) read back per channel for the mentions made before the first read. */
-const CATCH_UP_PAGES = 20
+const CATCH_UP_PAGES = 100
 /** A `before` past every message: the newest page. */
 const NEWEST = '9223372036854775807'
 /** Failures that pass: tried again. After any other, a channel is left out of the catch-up. */
@@ -227,14 +229,21 @@ export class GroupBotBridge {
     }
   }
 
+  /** Returns when the failure is that channel's own; throws when it may pass. A Group that can't be read either proves nothing. */
+  private async leaveOut(groupId: string, error: unknown): Promise<void> {
+    if (TRANSIENT.has(codeOf(error))) throw error
+    if (codeOf(error) === 'access_denied') await this.groups.call('groups.info', { groupId })
+  }
+
   /** Whether the bot is in that channel now. Every bot of the Group is in #general; its owner may read more than it. */
   private async inChannel({ groupId, botId }: GroupBotBinding, channelId: string): Promise<boolean> {
     try {
       const channel = await this.groups.call('groups.channels.info', { groupId, channelId })
       return channel.isGeneral || channel.botIds.includes(botId)
     } catch (error) {
-      if (codeOf(error) === 'access_denied' || codeOf(error) === 'not_found') return false
-      throw error
+      if (codeOf(error) !== 'access_denied' && codeOf(error) !== 'not_found') throw error
+      await this.leaveOut(groupId, error)
+      return false
     }
   }
 
@@ -259,7 +268,7 @@ export class GroupBotBridge {
         if (!isGeneral && !(await this.inChannel(binding, channelId))) continue
         heads[channelId] = (await this.groups.call('groups.history', { groupId, channelId, before: NEWEST })).head
       } catch (error) {
-        if (TRANSIENT.has(codeOf(error))) throw error
+        await this.leaveOut(groupId, error)
       }
     }
     return heads
@@ -285,7 +294,7 @@ export class GroupBotBridge {
           before = messages[0].sequence
         }
       } catch (error) {
-        if (TRANSIENT.has(codeOf(error))) throw error
+        await this.leaveOut(groupId, error)
       }
       found.push(...rows)
     }
@@ -308,6 +317,9 @@ export class GroupBotBridge {
       save()
     }
     const send = async (reply: PendingGroupReply) => {
+      // Never committed so far, so it can still be taken back.
+      const now = this.current ? this.current(binding) : binding
+      if (!now || (reply.memberId && !now.allowed.includes(reply.memberId))) return done(reply.opId)
       state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched: true } : p)) }
       save()
       try {
@@ -321,7 +333,8 @@ export class GroupBotBridge {
       } catch (error) {
         const denied = codeOf(error) === 'access_denied'
         if (denied && (await this.removed(binding))) throw new Denied()
-        if (denied || codeOf(error) === 'pass_required') {
+        // `busy`: this app or the client had no room for it. The client keeps each opId, so a second send never posts twice.
+        if (denied || codeOf(error) === 'pass_required' || codeOf(error) === 'busy') {
           // It never committed: sent later with the same opId, unless this bot may not post there now.
           if (denied && !(await this.mayPost(binding, reply.channelId))) return done(reply.opId)
           state = { ...state, pending: state.pending.map((p) => (p.opId === reply.opId ? { ...p, dispatched: false } : p)) }
@@ -384,7 +397,8 @@ export class GroupBotBridge {
       for (const mention of [...missed, ...page.mentions]) {
         const seen = state.handled.includes(mention.messageId)
         // The page may be minutes old, as each turn takes its time. A failure here leaves the mention for the next read.
-        const reads = seen || !offered.includes('groups.channels.info') || (await this.inChannel(binding, mention.channelId))
+        const checks = offered.includes('groups.channels.info')
+        const reads = seen || !checks || (await this.inChannel(binding, mention.channelId))
         // Marked handled before the bot is asked: a stop now loses this mention rather than running it twice.
         state = {
           ...state,
@@ -398,6 +412,7 @@ export class GroupBotBridge {
         if (!now) break
         if (!reads || !now.allowed.includes(mention.memberId)) continue
         // The channel's recent messages, read without moving the read position: the turn's only context besides the mention.
+        // Read as the owner: used only if the bot is still in the channel after it was read.
         const recent = await this.groups
           .call('groups.history', {
             groupId: binding.groupId,
@@ -406,6 +421,7 @@ export class GroupBotBridge {
           })
           .then((page) => page.messages.map((m) => ({ memberId: m.memberId, text: m.text })))
           .catch(() => [])
+        if (checks && recent.length && !(await this.inChannel(binding, mention.channelId).catch(() => false))) continue
         const { reply } = await this.turns.mention({
           mousseBotId: binding.mousseBotId,
           groupBotId: binding.botId,
@@ -423,6 +439,7 @@ export class GroupBotBridge {
         const pending: PendingGroupReply = {
           opId: `group-reply-${mention.messageId}`,
           channelId: mention.channelId,
+          memberId: mention.memberId,
           text,
           dispatched: false
         }

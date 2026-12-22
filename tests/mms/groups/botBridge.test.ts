@@ -545,4 +545,56 @@ describe('GroupBotBridge: refused, and permissions that change', () => {
     expect(g.calls('groups.bots.reply')).toEqual([])
     expect(store.load(binding).pending).toEqual([])
   })
+
+  it('drops an answer it could not send once the person is no longer allowed', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.post(mention(1))
+    g.refuse = new Set(['groups.bots.reply'])
+    await g.bridge(turns(), store).poll(binding)
+    expect(store.load(binding).pending).toHaveLength(1)
+    g.refuse = new Set()
+    g.allowed = []
+    g.call.mockClear()
+    await g.bridge(turns(), store).poll(binding)
+    expect(g.calls('groups.bots.reply')).toEqual([])
+    expect(store.load(binding).pending).toEqual([])
+  })
+
+  it('keeps a mention whose channel cannot be checked while the owner is signed out', async () => {
+    const g = changing()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    await g.bridge(bot, store).poll(binding)
+    g.post(mention(1))
+    g.listed = 'unreadable'
+    g.refuse = new Set(['groups.channels.info'])
+    await expect(g.bridge(bot, store).poll(binding)).rejects.toMatchObject({ code: 'access_denied' })
+    expect(bot.mention).not.toHaveBeenCalled()
+    g.listed = true
+    g.refuse = new Set()
+    await g.bridge(bot, store).poll(binding)
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
+  })
+
+  it('sends an answer again that the client had no room for', async () => {
+    const g = changing()
+    const store = memoryBridgeStore()
+    await g.bridge(turns(), store).poll(binding)
+    g.post(mention(1))
+    const real = g.call.getMockImplementation()!
+    let full = true
+    g.call.mockImplementation(async (method, input) => {
+      if (method === 'groups.bots.reply' && full) throw Object.assign(new Error('full'), { code: 'busy' })
+      return real(method, input)
+    })
+    await g.bridge(turns(), store).poll(binding)
+    full = false
+    g.call.mockClear()
+    await g.bridge(turns(), store).poll(binding)
+    expect(g.calls('groups.bots.reply')).toHaveLength(1)
+    expect(store.load(binding)).toMatchObject({ pending: [] })
+    expect(store.load(binding).uncertain).toBeUndefined()
+  })
 })
