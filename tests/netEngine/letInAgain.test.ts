@@ -37,20 +37,13 @@ const letWork = (enabled: boolean) => pair.ownerLocal('netEngine.workOnThreads',
 const letIn = (on: boolean) => pair.ownerLocal('bridge.policy', { node: pair.callerOnOwner, blocked: !on })
 
 it.each([
-  ['work on threads is turned off and on again', letWork, 'stays'],
-  // Turning a device off narrows its role, for which the helper drops the connection and makes it again (pairing flow
-  // design §8.3); the fake one leaves the second half to the test.
-  ['the device is turned off and on again', letIn, 'drops']
-] as const)('goes on by itself once %s', async (name, turn, link) => {
+  ['work on threads is turned off and on again', letWork],
+  ['the device is turned off and on again', letIn]
+] as const)('goes on by itself once %s', async (name, turn) => {
   const before = connection()
   await turn(false)
-  if (link === 'drops') {
-    await eventually(() => expect(before.isOpen()).toBe(false))
-    await pair.fabric.connect(pair.callerComputer, pair.ownerOnCaller)
-  }
   await eventually(() => expect(listed()).toBe('not shared'))
   const from = pair.events.length
-  const whileOff = connection()
   say(`while off, ${name}`)
   await new Promise((resolve) => setTimeout(resolve, 200))
   expect(shown(from)).not.toContain('Text of')
@@ -62,5 +55,5 @@ it.each([
   }, 5_000)
   say(`after, ${name}`)
   await eventually(() => expect(shown(from)).toContain(`Text of after, ${name}`), 5_000)
-  expect(connection()).toBe(whileOff)
+  expect(connection() === before && before.isOpen()).toBe(true)
 }, 60_000)

@@ -286,10 +286,10 @@ describe('a bot on every device', () => {
     const laptop = await pair(owner, await computer('held-laptop'))
     const tablet = await rosterDevice(owner, 'held-tablet')
     const policy = owner.mms.net.runtime().policy
-    for (const node of [laptop.node, tablet]) policy.set(node, { maxPermissionMode: 'full' })
     const withdraw = vi.spyOn(owner.mms.personalBots!.service, 'withdrawQueued')
-    // As the service asks it at each change; asked again later, nothing having changed.
-    policy.set(tablet, { terminal: true })
+    // Full brings them Full control of the bots too: as the service asks it at such a change; asked again later,
+    // nothing having changed.
+    for (const node of [laptop.node, tablet]) policy.set(node, { maxPermissionMode: 'full' })
     const asked = withdraw.mock.calls.at(-1)![0]
     const mode = (node: NodeId) => owner.mms.scheduled.permissionRequestNow({ permissionMode: 'full', permissionCeiling: 'full', heldTo: { botId: ids.Shared, node, limit: 'full' } })
     expect([mode(laptop.node), mode(tablet)]).toEqual(['full', 'full'])
