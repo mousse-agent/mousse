@@ -477,7 +477,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
         {settingsNav}
 
         <div className="settings-content" key={activeSection} ref={contentRef}>
-          <SettingsPageTitle title={activeSectionLabel} />
+          {/* Devices draws its own title row: whose devices these are, and Add a device. */}
+          {activeSection !== 'connections' && <SettingsPageTitle title={activeSectionLabel} />}
           {anchorNote && (
             <p ref={noteRef} className="settings-page-note" role="status" tabIndex={-1}>
               {anchorNote.text}

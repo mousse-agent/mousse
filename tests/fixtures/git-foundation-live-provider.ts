@@ -75,7 +75,8 @@ try {
   // Undo the edit while it is the latest turn. A subsequent read-only turn has
   // its own context boundary, so undoing that turn would correctly retain code.
   const status = await client.request<{ journalGeneration: number }>('actions.list', { threadId })
-  await client.request('actions.undoLatest', { threadId, expectedJournalGeneration: status.journalGeneration })
+  const review = await client.request<{ diffSha: string }>('actions.undoLatest', { threadId, expectedJournalGeneration: status.journalGeneration })
+  await client.request('actions.undoLatest', { threadId, expectedJournalGeneration: status.journalGeneration, reviewedDiffSha: review.diffSha })
   if (f.read(workspace) !== 'base\n') throw new Error('Live action undo did not restore base')
   const undone = await client.request<{ journalGeneration: number }>('actions.list', { threadId })
   await client.request('actions.redo', { threadId, expectedJournalGeneration: undone.journalGeneration })

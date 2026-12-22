@@ -144,9 +144,19 @@ describe('net-engine through a profile\'s local methods', () => {
     await eventually(() => expect(term.emitted).toHaveLength(1))
     const joining = third.dispatch('netEngine.join', { ticket: term.emitted[0]!.value.uri }, true)
     await expect(joining).rejects.toBeTruthy()
+    // The No used the invitation up: the command ends by itself.
+    expect(await inviting).toBe(1)
+    expect(rowFor(owner, third)).toBeUndefined()
+  }, 60_000)
+
+  it('Ctrl+C ends the invitation it made', async () => {
+    const term = terminal()
+    const inviting = executeNetEngineCommand({ kind: 'invite', way: 'lan' }, cli(owner), term.io)
+    await eventually(() => expect(term.emitted).toHaveLength(1))
     term.interrupt.abort()
     expect(await inviting).toBe(130)
-    expect(rowFor(owner, third)).toBeUndefined()
+    const open = owner.mms.netEngine.status().invites ?? []
+    expect(open.map((item) => item.invitation)).not.toContain(term.emitted[0]!.value.invitation)
   }, 60_000)
 
   it('status and devices read the profile; remove takes a device by its name', async () => {
@@ -286,6 +296,21 @@ describe('net-engine join of the code-free link invite makes, through two profil
     const joins = (joiner.fake?.requests ?? []).filter((message) => message.op === 'join')
     expect(joins).toEqual([expect.objectContaining({ arrival: 'link', confirmed: id })])
   }, 120_000)
+})
+
+describe('net-engine ssh add, against a stubbed service', () => {
+  it('shows the host key as ssh-keygen prints it, for the owner to compare', async () => {
+    const client: NetEngineCliClient = {
+      async request(method: string) {
+        if (method === 'netEngine.ssh.resolve') return { routeId: 'r1', user: 'me', hostname: 'box', port: 22, pinned: false } as never
+        if (method === 'netEngine.ssh.probe') return { keyType: 'ssh-ed25519', sha256: 'SHA256:abc', inUserKnownHosts: false } as never
+        throw new Error(method)
+      }
+    }
+    const term = terminal(['n'])
+    expect(await executeNetEngineCommand(prepare('ssh', 'add', 'me@box'), client, term.io)).toBe(1)
+    expect(term.said[0]).toBe("box's SSH key is ssh-ed25519 SHA256:abc")
+  })
 })
 
 describe('net-engine join of a code-free link, against a stubbed service', () => {

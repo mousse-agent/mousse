@@ -1,10 +1,10 @@
 import type { ChangeReceipt, ThreadAction } from '../../shared/threadActions'
 import type { UndoRetentionPolicy } from '../../shared/undoRetention'
-import { isPromptHistory, PROMPT_HISTORY_VIEW, promptHistoryOf, type PromptHistory } from '../../shared/promptHistory'
+import { isPromptHistory, PROMPT_HISTORY_VIEW, promptHistoryOf, type PromptHistory, type UndoTarget } from '../../shared/promptHistory'
 import { useAppStore } from '../stores/appStore'
 
 export interface ThreadActionHistory {
-  undoTarget?: { actionId: string; turnId: string; messageId: string; journalGeneration: number }
+  undoTarget?: UndoTarget
   redoTarget?: { actionId: string; turnId: string; journalGeneration: number }
   undoUnavailableReason?: string
   actions: ThreadAction[]

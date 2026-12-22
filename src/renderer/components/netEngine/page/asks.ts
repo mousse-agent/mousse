@@ -1,0 +1,98 @@
+import { askNode } from '../inviteAsks'
+import type { AccessPresetFields, AccessPresetId } from '../../../../shared/net/accessPresets'
+import { accessPreset } from '../../../../shared/net/accessPresets'
+import { groupedId, isInviteApproval, type NetEngineStatus } from '../../../../shared/netEngine/local'
+import { accountPhonesShown, platformLabel } from '../accountPhones'
+import type { PageCall } from './pageApi'
+
+/** What an asking device gets when this owner says yes. Its bots are never asked here: they are picked on its card. */
+export type AskAnswer = AccessPresetId
+
+/**
+ * A device that wants to use this computer and waits for a yes here: it used a code or link of this computer
+ * (`invite`), it signed in with the owner's Mousse ID (`account`), or this computer already uses it (`access`).
+ */
+export interface DeviceAsk {
+  kind: 'invite' | 'account' | 'access'
+  /** Its pill while it isn't in the list yet; the device's own for `access`. */
+  node: string
+  request: string
+  name: string
+  phone: boolean
+  platform?: string
+  /** The short id it shows too, to compare. */
+  shortId?: string
+  invitation?: string
+  /** A phone of the Mousse ID: what a no blocks, and Undo lets ask again. */
+  identity?: string
+  /** It has its yes and is being let in; `away`: it went away before that, and is let in once it is back. */
+  letting?: 'now' | 'away'
+}
+
+/** Everything that waits for a yes here, in the order it came. */
+export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
+  if (!status?.on) return []
+  const asks: DeviceAsk[] = status.approvals.flatMap((approval): DeviceAsk[] => {
+    if (isInviteApproval(approval))
+      return [
+        {
+          kind: 'invite',
+          node: askNode(approval.request),
+          request: approval.request,
+          name: approval.name || 'A device',
+          phone: false,
+          ...(approval.device ? { shortId: groupedId(approval.device) } : {}),
+          invitation: approval.invitation,
+          ...(approval.decision === 'allowed' ? { letting: approval.state === 'away' ? 'away' : 'now' } : {})
+        }
+      ]
+    return [
+      {
+        kind: 'account',
+        node: askNode(approval.request),
+        request: approval.request,
+        name: approval.name || 'A phone',
+        phone: true,
+        ...(platformLabel(approval.platform) ? { platform: platformLabel(approval.platform) } : {}),
+        shortId: groupedId(approval.device),
+        identity: approval.identity
+      }
+    ]
+  })
+  // A phone answered with Not now still waits, and can be let in later.
+  for (const phone of accountPhonesShown(status)?.phones ?? [])
+    if (phone.waiting && !phone.blocked && !asks.some((ask) => ask.request === phone.waiting))
+      asks.push({
+        kind: 'account',
+        node: `ask-${phone.waiting}`,
+        request: phone.waiting,
+        name: phone.name || 'A phone',
+        phone: true,
+        identity: phone.id,
+        ...(platformLabel(phone.platform) ? { platform: platformLabel(phone.platform) } : {})
+      })
+  for (const ask of status.accessAsks ?? [])
+    asks.push({ kind: 'access', node: ask.node, request: ask.request, name: ask.name, phone: false })
+  return asks
+}
+
+export const DEFAULT_ANSWER: AskAnswer = 'work'
+
+export const answerFields = (answer: AskAnswer): AccessPresetFields => ({ ...accessPreset(answer).fields })
+
+/** The request that answers `ask`. A no to a phone of the Mousse ID leaves it waiting; Block is a separate answer. */
+export function answerCall(
+  ask: DeviceAsk,
+  answer: AskAnswer | false,
+  status: Pick<NetEngineStatus, 'account'> | undefined
+): PageCall {
+  const yes = answer !== false
+  const access = answer ? { access: answerFields(answer) } : {}
+  if (ask.kind === 'access') return { method: 'netEngine.access.answer', params: { node: ask.node, request: ask.request, yes, ...access } }
+  if (ask.kind === 'invite') return { method: 'netEngine.approve', params: { request: ask.request, yes, ...access } }
+  const computers = (status?.account?.computers ?? []).map((computer) => computer.endpoint)
+  return {
+    method: 'netEngine.account.answer',
+    params: { request: ask.request, choice: yes ? 'allow' : 'block', ...access, ...(yes && computers.length ? { computers } : {}) }
+  }
+}

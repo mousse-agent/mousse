@@ -1,12 +1,11 @@
 import { AppError } from '../../shared/errors'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { readActions, readActionsCopy, writeActions } from './actionsFile'
 import { dirname, join, resolve } from 'node:path'
-import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { ThreadJournal } from '../data/ThreadJournal'
-import { EMPTY_CONVERSATION_BOUNDARY, type ConversationBoundary, type ThreadAction, type ExternalEffect } from '../../shared/threadActions'
+import type { ConversationBoundary, ThreadAction, ExternalEffect } from '../../shared/threadActions'
 import type { ConversationBranchId, WorkspaceActor } from '../../shared/workspace'
 import { releaseExecutionLeaseHandle, waitAcquireExecutionLease, type ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import { RepositoryIdentityError } from '../git/RepositoryIdentity'
@@ -16,7 +15,7 @@ import { assertHeldThreadLease, withGitMutationLocks } from './GitOperationCoord
 import { gitWorkCancelled } from '../git/runGitProcess'
 import { IN_PROGRESS_GIT_MARKERS } from '../git/gitMarkers'
 import { changedPathsAsync, git, gitAsync, tryGitAsync } from './git'
-import { coverageNotice, describeGitAsync, namedGapsAsync, readCheckpointSnapshotAsync, releaseCheckpointSnapshotAsync, sameTreeAsync, SnapshotRefusedError, snapshotUncoveredAsync, takeCheckpointSnapshotAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
+import { coverageNotice, describeGitAsync, turnGapsAsync, readCheckpointSnapshotAsync, releaseCheckpointSnapshotAsync, SnapshotRefusedError, snapshotUncoveredAsync, takeCheckpointSnapshotAsync, takeSnapshotAsync, type Snapshot } from './snapshots'
 import { activeHiddenStore } from '../git/hiddenStore'
 import { inThreadSnapshotScope, inThreadSnapshotScopeAsync, setSnapshotsOff } from '../workspace/SnapshotWorkspace'
 import { turnBoundaryStep } from '../diagnostics/turnBoundary'
@@ -27,8 +26,6 @@ export interface RunThreadActionOptions {
   actor?: WorkspaceActor
   runId?: string
   externalEffects?: ExternalEffect[]
-  /** An explicit human action covers the files as they are, without first recording outside changes. Never used on primary. */
-  allowDirtyInput?: boolean
   /** A person's own Git change: refused while an agent works in the folder (`changeFolder`). */
   changesFolder?: boolean
   heldThreadLease?: ThreadLeaseHandle
@@ -51,16 +48,6 @@ export interface RunThreadActionOptions {
   startNote?: string
 }
 
-/** Turn ids of the checkpoints that record changes made outside Mousse before a turn (see `recordOutsideChanges`). */
-export const USER_CHANGES_TURN_PREFIX = 'user-changes:'
-
-export interface OutsideChangesOptions extends Pick<RunThreadActionOptions, 'threadId' | 'conversationBranchId' | 'workspacePath' | 'heldThreadLease' | 'signal'> {
-  /** Where the next turn's messages start; the record covers none. Defaults to the end of the latest action. */
-  presentationMessageStart?: number
-  /** The conversation position the next turn starts from. Defaults to the latest action's. */
-  conversationBoundary?: ConversationBoundary
-}
-
 export { IN_PROGRESS_GIT_MARKERS }
 
 export class StaleThreadActionRevisionError extends AppError {
@@ -78,24 +65,16 @@ export class ActionExecutionError extends Error {
 }
 
 /**
- * What {@link ThreadActionService.checkTurnStart} found: `error` is what checking that `startSha` is a commit threw,
- * kept so that `beginTurn` throws it where it always did.
+ * Where an action starts, as {@link ThreadActionService.snapshotStart} or {@link ThreadActionService.checkTurnStart}
+ * found it. `error` is what checking that `startSha` is a commit threw, kept so that `beginTurn` throws it.
  */
-export interface TurnStartCheck { workspacePath: string; startSha: string; error?: unknown }
-
-/**
- * Where the next action starts. `startCheck` is set when `startSha` is a snapshot this call just made or found already
- * there (its commit is known to exist), so `beginTurn` needs no {@link ThreadActionService.checkTurnStart}; a start the
- * snapshot could not capture has none.
- */
-export interface OutsideChangesResult { startSha: string; action?: ThreadAction; startCheck?: TurnStartCheck }
-
-/** Written when a turn's start could not be snapshotted; the checkpoint of the action that starts there reads it. */
-export const UNCAPTURED_START_FILE = 'uncaptured-start.json'
-interface UncapturedStart { startSha: string; error: string }
-/** Written when a turn's end could not be snapshotted; the next record of outside changes says it holds that turn's changes. */
-export const UNRECORDED_END_FILE = 'unrecorded-end.json'
-interface UnrecordedEnd { actionId: string; turnId: string }
+export interface TurnStart {
+  workspacePath: string
+  startSha: string
+  /** Why the files could not be snapshotted: `startSha` only stands in for them (`ThreadAction.uncapturedStart`). */
+  uncaptured?: string
+  error?: unknown
+}
 
 export class ThreadActionService {
   private readonly journal: ThreadJournal
@@ -144,7 +123,7 @@ export class ThreadActionService {
     return current
   }
 
-  private newAction(options: RunThreadActionOptions, startSha: string, actions: readonly ThreadAction[]): ThreadAction {
+  private newAction(options: RunThreadActionOptions, startSha: string, actions: readonly ThreadAction[], uncapturedStart?: string): ThreadAction {
     return {
       id: randomUUID(), turnId: options.turnId, conversationBranchId: options.conversationBranchId,
       actor: options.actor ?? { kind: 'main' }, runId: options.runId,
@@ -153,6 +132,7 @@ export class ThreadActionService {
       conversationStartBoundary: options.conversationStartBoundary, conversationBoundary: options.conversationBoundary,
       startSha, endSha: startSha, commits: [], childIntegrations: [], changedPaths: [],
       externalEffects: options.externalEffects ?? [], reversible: true, state: 'running', createdAt: new Date().toISOString(),
+      ...(uncapturedStart ? { uncapturedStart } : {}),
       ...(options.startNote ? { startNote: options.startNote } : {})
     }
   }
@@ -162,7 +142,7 @@ export class ThreadActionService {
    * thread's folder. A caller that must not wait inside `beginTurn` (the turn is not registered yet) checks first,
    * where it already waits, and passes the result in.
    */
-  async checkTurnStart(workspacePath: string, startSha: string): Promise<TurnStartCheck> {
+  async checkTurnStart(workspacePath: string, startSha: string): Promise<TurnStart> {
     try {
       await inThreadSnapshotScopeAsync(this.threadDirectory, workspacePath, () => gitAsync(workspacePath, ['rev-parse', '--verify', `${startSha}^{commit}`]))
       return { workspacePath, startSha }
@@ -173,9 +153,9 @@ export class ThreadActionService {
 
   /**
    * Durable intent is established before model execution, under its task lease. `startSha` is the snapshot the turn
-   * starts from. With `checked` (from {@link checkTurnStart}, for this folder and start), no Git runs here.
+   * starts from. With `checked` (what found it, for this folder and start), no Git runs here.
    */
-  beginTurn(options: RunThreadActionOptions, startSha: string, checked?: TurnStartCheck): ThreadAction {
+  beginTurn(options: RunThreadActionOptions, startSha: string, checked?: TurnStart): ThreadAction {
     if (options.heldThreadLease) assertHeldThreadLease(this.threadDirectory, options.heldThreadLease)
     const existing = this.view().find((item) => item.turnId === options.turnId)
     if (existing) {
@@ -191,68 +171,36 @@ export class ThreadActionService {
       inThreadSnapshotScope(this.threadDirectory, options.workspacePath, () => git(options.workspacePath, ['rev-parse', '--verify', `${startSha}^{commit}`]))
     }
     const actions = this.view()
-    const action = this.newAction(options, startSha, actions)
+    const action = this.newAction(options, startSha, actions, checked?.uncaptured)
     this.journal.append({ operationId: action.id, operationType: 'action-checkpoint', state: 'running', expectedPreState: { startSha, actionId: action.id }, details: { action } })
     this.replace([...actions, action])
     return action
   }
 
   /**
-   * Takes the snapshot the next action starts from. When the files differ from the latest recorded snapshot, someone
-   * changed them outside a Mousse action (the user in an editor or a terminal, a tool, `git` in a shell): that is
-   * recorded as a completed `user` action of its own, so the turn that follows covers only its own work and Undo of
-   * the turn never takes the edits back. The record covers no messages and has no conversation start boundary, so the
-   * app never offers it as a turn to undo. Nothing is committed, switched or staged; the files are left as they are.
-   * A merge or rebase waiting in the worktree is recorded with the snapshot, not refused.
-   *
-   * Returns the snapshot the next action starts from. The caller holds the thread lease, as for `beginTurn`.
+   * Takes the snapshot the next action starts from and makes it the latest one, so the action covers only what changes
+   * after it: an edit the person made before stays when the action is undone. Nothing is committed, switched or staged,
+   * and a merge or rebase waiting in the worktree is recorded with the files, not refused. The caller holds the thread
+   * lease, as for `beginTurn`.
    */
-  async recordOutsideChanges(options: OutsideChangesOptions): Promise<OutsideChangesResult> {
-    return withGitMutationLocks(this.threadDirectory, options.workspacePath, 'outside-changes', () => { turnBoundaryStep('locks'); return this.recordOutsideChangesHeld(options) }, options.signal, options.heldThreadLease)
+  async snapshotStart(options: Pick<RunThreadActionOptions, 'threadId' | 'workspacePath' | 'heldThreadLease' | 'signal'>): Promise<TurnStart> {
+    return withGitMutationLocks(this.threadDirectory, options.workspacePath, 'turn-start', () => { turnBoundaryStep('locks'); return this.snapshotStartHeld(options) }, options.signal, options.heldThreadLease)
   }
 
-  /** `recordOutsideChanges` for a caller that already holds the mutation locks. */
-  async recordOutsideChangesHeld(options: OutsideChangesOptions): Promise<OutsideChangesResult> {
-    const metadata = await new ThreadWorkspaceManager(this.threadDirectory).loadOrSnapshotAsync()
-    const latest = this.latest(options.conversationBranchId)
+  /** `snapshotStart` for a caller that already holds the mutation locks. */
+  async snapshotStartHeld({ threadId, workspacePath }: Pick<RunThreadActionOptions, 'threadId' | 'workspacePath'>): Promise<TurnStart> {
     let snapshot: Snapshot
     try {
-      snapshot = await takeSnapshotAsync(options.workspacePath, { reason: 'before the next action', threadId: options.threadId })
+      snapshot = await takeSnapshotAsync(workspacePath, { reason: 'before the next action', threadId })
     } catch (error) {
-      // No snapshot now never stops the turn. The last recorded one stands in only as a placeholder: it is marked as not
-      // this turn's start, so the checkpoint records the turn from its end (nothing attributed, no files for Undo to restore).
-      const fallback = metadata?.snapshotSha ?? latest?.endSha ?? metadata?.headSha ?? ((await tryGitAsync(options.workspacePath, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])).stdout || undefined)
+      // No snapshot now never stops the turn. The last recorded one stands in only as a placeholder, and the action says so.
+      const metadata = await new ThreadWorkspaceManager(this.threadDirectory).loadOrSnapshotAsync()
+      const fallback = metadata?.snapshotSha ?? metadata?.headSha ?? ((await tryGitAsync(workspacePath, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])).stdout || undefined)
       if (!fallback) throw error
-      atomicWriteJsonSync(join(this.threadDirectory, UNCAPTURED_START_FILE), { startSha: fallback, error: String((error as Error).message ?? error).split(/\r?\n/)[0] } satisfies UncapturedStart)
-      return { startSha: fallback }
+      return { ...await this.checkTurnStart(workspacePath, fallback), uncaptured: String((error as Error).message ?? error).split(/\r?\n/)[0]! }
     }
-    rmSync(join(this.threadDirectory, UNCAPTURED_START_FILE), { force: true })
-    // The latest recorded snapshot. Workspaces recorded before snapshots have none; their last checkpoint commit was HEAD.
-    const known = metadata?.snapshotSha ?? latest?.endSha ?? metadata?.headSha ?? snapshot.head
-    const receipts = new ChangeReceiptService(this.threadDirectory)
-    let unrecorded: UnrecordedEnd | undefined
-    try { unrecorded = JSON.parse(readFileSync(join(this.threadDirectory, UNRECORDED_END_FILE), 'utf8')) as UnrecordedEnd } catch { unrecorded = undefined }
-    rmSync(join(this.threadDirectory, UNRECORDED_END_FILE), { force: true })
-    // A snapshot that reused the latest one has just checked it is there: it is not asked again.
-    if (!known || (known !== snapshot.sha && !(await tryGitAsync(options.workspacePath, ['cat-file', '-e', `${known}^{commit}`])).ok) || await sameTreeAsync(options.workspacePath, known, snapshot.sha)) {
-      await receipts.adoptSnapshot(options.workspacePath, snapshot)
-      return { startSha: snapshot.sha, startCheck: { workspacePath: options.workspacePath, startSha: snapshot.sha } }
-    }
-    const at = options.presentationMessageStart ?? latest?.presentationMessageEnd ?? 0
-    const action = await this.checkpointTurnHeld({
-      threadId: options.threadId, turnId: `${USER_CHANGES_TURN_PREFIX}${randomUUID()}`, actor: { kind: 'user' },
-      conversationBranchId: options.conversationBranchId, workspacePath: options.workspacePath,
-      presentationMessageStart: at, presentationMessageEnd: at,
-      conversationBoundary: options.conversationBoundary ?? latest?.conversationBoundary ?? EMPTY_CONVERSATION_BOUNDARY,
-      externalEffects: []
-    }, known, 'completed')
-    if (unrecorded) {
-      // Not only the person's edits: the turn before could not record its end, so its changes are in here too.
-      const all = this.list(), recorded = all.find((item) => item.id === action.id)
-      if (recorded) { recorded.notice = `These changes include those of turn ${unrecorded.turnId}, whose end could not be recorded.`; this.replace(all); action.notice = recorded.notice }
-    }
-    // The checkpoint's end is a snapshot it just made or found there.
-    return { startSha: action.endSha, action, startCheck: { workspacePath: options.workspacePath, startSha: action.endSha } }
+    await new ChangeReceiptService(this.threadDirectory).adoptSnapshot(workspacePath, snapshot)
+    return { workspacePath, startSha: snapshot.sha }
   }
 
   /** Checkpoint a turn while the caller owns the execution lease, or acquire it for standalone callers. */
@@ -395,11 +343,10 @@ export class ThreadActionService {
         const metadata = new ThreadWorkspaceManager(this.threadDirectory).load()
         if (metadata && metadata.lifecycle !== 'ready') throw new Error('Workspace requires recovery before this action.')
         this.assertExpectedRevision(options.expectedJournalRevision)
-        // Other changes made outside Mousse are recorded as their own action first, so this action covers only its own change.
-        const startSha = options.allowDirtyInput ? await this.startFromFiles(options) : (await this.recordOutsideChangesHeld(options)).startSha
+        const { startSha, uncaptured } = await this.snapshotStartHeld(options)
         const actions = this.list()
         if (actions.some((item) => item.turnId === options.turnId)) throw new Error('This turn already has a durable intent; execution must not be replayed.')
-        const action = this.newAction(options, startSha, actions)
+        const action = this.newAction(options, startSha, actions, uncaptured)
         actions.push(action)
         this.replace(actions)
         this.journal.append({
@@ -451,25 +398,6 @@ export class ThreadActionService {
     )
   }
 
-  private uncapturedStart(action: ThreadAction): UncapturedStart | undefined {
-    if (action.actor?.kind === 'user') return undefined
-    try {
-      const start = JSON.parse(readFileSync(join(this.threadDirectory, UNCAPTURED_START_FILE), 'utf8')) as UncapturedStart
-      return start.startSha === action.startSha ? start : undefined
-    } catch {
-      return undefined
-    }
-  }
-
-  /** The snapshot an explicit human action starts from: the files as they are, which the action then covers. */
-  private async startFromFiles(options: RunThreadActionOptions): Promise<string> {
-    let snapshot: Snapshot
-    try { snapshot = await takeSnapshotAsync(options.workspacePath, { reason: 'before the action', threadId: options.threadId }) }
-    catch { return (await this.recordOutsideChangesHeld(options)).startSha }
-    await new ChangeReceiptService(this.threadDirectory).adoptSnapshot(options.workspacePath, snapshot)
-    return snapshot.sha
-  }
-
   /** Recover an interrupted writer as captured code, never replay its model/tools. */
   async recoverPending(workspacePath: string, heldThreadLease?: ThreadLeaseHandle, signal?: AbortSignal): Promise<void> {
     const interrupted = (entry: { operationType: string; state: string }) => entry.operationType === 'action-checkpoint' && ['running', 'prepared', 'git_applied', 'recovery_required'].includes(entry.state)
@@ -490,7 +418,6 @@ export class ThreadActionService {
         if (receipt) {
           // The snapshot was already taken and recorded; only the action's own record is finished. Files are not touched.
           await receipts.replay(workspacePath, receipt)
-          if (this.uncapturedStart(action)) rmSync(join(this.threadDirectory, UNCAPTURED_START_FILE), { force: true })
           await releaseCheckpointSnapshotAsync(workspacePath, entry.operationId)
           action.receiptId = receipt.id; action.startSha = receipt.beforeSha; action.endSha = receipt.afterSha
           action.commits = receipt.introducedCommits
@@ -536,11 +463,10 @@ export class ThreadActionService {
     action.state = 'checkpointing'
     this.journal.append({ operationId: action.id, operationType: 'action-checkpoint', state: 'prepared', expectedPreState: { startSha: action.startSha }, details: { action, actionState: state } })
     const threadId = (await new ThreadWorkspaceManager(this.threadDirectory).loadOrSnapshotAsync())?.threadId
-    const reason = action.turnId.startsWith(USER_CHANGES_TURN_PREFIX) ? 'outside changes' : `end of turn ${action.turnId}`
     let snapshot: Snapshot
     let captured = false
     try {
-      snapshot = taken ?? await takeCheckpointSnapshotAsync(workspacePath, { reason, threadId, operationId: action.id })
+      snapshot = taken ?? await takeCheckpointSnapshotAsync(workspacePath, { reason: `end of turn ${action.turnId}`, threadId, operationId: action.id })
       captured = !taken
     } catch (error) {
       // A checkpoint that was stopped is not a snapshot that cannot be taken: it fails, and recovery takes it again.
@@ -555,7 +481,6 @@ export class ThreadActionService {
       snapshot = { sha: action.startSha, tree: await gitAsync(workspacePath, ['rev-parse', `${action.startSha}^{tree}`]), ...(head ? { head } : {}), ...(branch ? { branch } : {}),
         coverageGaps: [{ path: '.', reason: why }] }
       action.reversible = false
-      if (action.actor?.kind !== 'user') atomicWriteJsonSync(join(this.threadDirectory, UNRECORDED_END_FILE), { actionId: action.id, turnId: action.turnId } satisfies UnrecordedEnd)
       // A folder past what its hidden store keeps: Undo says why until a turn finds it back within bounds.
       if (error instanceof SnapshotRefusedError) setSnapshotsOff(this.threadDirectory, error.message)
     }
@@ -566,10 +491,9 @@ export class ThreadActionService {
     })
     // The turn's start could not be captured: the placeholder start is not used. The turn is recorded from its end, so no
     // file is attributed to it and code Undo restores nothing (the conversation still rewinds), and the gap says why.
-    const uncaptured = this.uncapturedStart(action)
-    if (uncaptured) {
+    if (action.uncapturedStart) {
       action.startSha = snapshot.sha
-      snapshot = { ...snapshot, coverageGaps: [{ path: '.', reason: `start of turn not captured: ${uncaptured.error}` }, ...(snapshot.coverageGaps ?? [])] }
+      snapshot = { ...snapshot, coverageGaps: [{ path: '.', reason: `start of turn not captured: ${action.uncapturedStart}` }, ...(snapshot.coverageGaps ?? [])] }
     }
     // What the start did not cover is the turn's too: a file left out at the start and recorded at the end was not made
     // by the turn, and a file whose exact bytes the start could not hold comes back from it in Git's form only. The
@@ -582,9 +506,8 @@ export class ThreadActionService {
       if (fromStart.length) snapshot = { ...snapshot, coverageGaps: [...(snapshot.coverageGaps ?? []), ...fromStart] }
     }
     if (snapshot.coverageGaps?.length) {
-      // A filtered file not checked yet is named only when the turn changed it (`namedGapsAsync`).
       const { coverageGaps: _all, ...rest } = snapshot
-      const named = await namedGapsAsync(workspacePath, action.startSha, snapshot.sha, _all)
+      const named = await turnGapsAsync(workspacePath, action.startSha, snapshot.sha, _all)
       snapshot = named.length ? { ...rest, coverageGaps: named } : rest
     }
     const { record, commits } = await describeGitAsync(workspacePath, action.startSha, snapshot)
@@ -609,8 +532,6 @@ export class ThreadActionService {
       contributions: integrations.map((item) => ({ receiptId: item.id, baseSha: item.beforeSha, resultSha: item.afterSha })),
       externalEffects: action.externalEffects, git: record
     })
-    // Before the receipt is durable, replay still needs the original marker to ignore the placeholder start.
-    if (uncaptured) rmSync(join(this.threadDirectory, UNCAPTURED_START_FILE), { force: true })
     if (captured || taken) await releaseCheckpointSnapshotAsync(workspacePath, action.id)
     action.receiptId = receipt.id
   }

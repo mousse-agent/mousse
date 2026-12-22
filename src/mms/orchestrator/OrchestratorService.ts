@@ -113,6 +113,7 @@ import { resolveSubagent, subagentsTitled, type SubagentAddressSources } from '.
 import { reservedAddressTitle } from '../run/addressing'
 import { cancelRequestKey, delegationRequestKey, followUpRequestKey } from '../run/delegation/policy'
 import { CommandRejection, RunStoreError } from '../run/db/RunStoreError'
+import { waitUntil } from '../run/waitUntil'
 import { EffectDeferredError, WorkerStoppedError, type EffectExecutor, type EffectWorker } from '../run/EffectWorker'
 import { steerStrategy, stopStrategy } from '../run/CommandPolicy'
 import { runningListText, runningNote, type RunningRegistry, type RunningScope, type RunningThreadInfo, type RunningViewer } from '../running/RunningRegistry'
@@ -365,7 +366,7 @@ import { CodeRevertService } from '../actions/CodeRevertService'
 import { PublishService } from '../actions/PublishService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
 import { ConversationBranchService } from '../actions/ConversationBranchService'
-import { ThreadActionService, UNCAPTURED_START_FILE, UNRECORDED_END_FILE, type TurnStartCheck } from '../actions/ThreadActionService'
+import { ThreadActionService, type TurnStart } from '../actions/ThreadActionService'
 import { cancelledIntegrationsNotice, cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationResultRefPrefix, formatSubagentResultReport, readSubagentResults, recordedFilesAt, remoteSubagentResultText, SUBAGENT_RESULTS_FILE, writeSubagentResults, type SubagentResultReport } from '../agents/subagentResultReport'
 import { conversationBoundaryOf, type ConversationBoundary, type ThreadAction } from '../../shared/threadActions'
@@ -2107,12 +2108,12 @@ export class OrchestratorService extends EventEmitter {
     // Liveness for the run engine's reconciler while the turn is quiet (a slow model, a tool, an
     // approval): the record has no effect of its own, so nothing else beats for it.
     const beat = setInterval(() => {
-      const current = engine.getRun(runId)
-      if (!current || TERMINAL_RUN_STATUSES.has(current.status)) {
-        lost.abort(new DOMException('The agent run ended elsewhere.', 'AbortError'))
-        return
-      }
       try {
+        const current = engine.getRun(runId)
+        if (!current || TERMINAL_RUN_STATUSES.has(current.status)) {
+          lost.abort(new DOMException('The agent run ended elsewhere.', 'AbortError'))
+          return
+        }
         engine.heartbeat(runId)
       } catch (error) {
         console.warn('definition run heartbeat failed', { runId, error: error instanceof Error ? error.message : String(error) })
@@ -2303,7 +2304,7 @@ export class OrchestratorService extends EventEmitter {
    * What this computer lets a device do now (its routed policy), set by the routes that take other computers' calls: a
    * held message from an agent there runs at Continue in no more than its device may now, and not at all once blocked.
    */
-  remoteSenderPolicy?: (node: string) => { blocked: boolean; maxPermissionMode: PermissionMode }
+  remoteSenderPolicy?: (node: string) => { blocked: boolean; work: boolean; maxPermissionMode: PermissionMode }
   /** `thread_create` calls with `computer` in progress, by request key, likewise. */
   private readonly remoteCreations = new Map<string, { fingerprint: string; task: Promise<AgentRemoteThreadResult> }>()
 
@@ -5470,7 +5471,7 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** A claimed entry the Stop fence refuses: the notice rows it carried are acknowledged, its claim completes and its run ends. */
+  /** A claimed entry that may not start (the Stop fence, a device that no longer works on threads here): the notice rows it carried are acknowledged, its claim completes and its run ends. */
   private refuseFencedQueueItem(session: ThreadSession, item: QueuedMessage, claimToken: string | undefined): void {
     const engine = this.runEngine
     try {
@@ -12509,33 +12510,26 @@ export class OrchestratorService extends EventEmitter {
    * of a thread that silently never started. Never waits for the model's reply.
    */
   waitForSetup(threadId: string, runId: string, timeoutMs = SETUP_WAIT_MS): Promise<SetupWaitResult> {
-    return new Promise((settle) => {
-      let done = false
-      const finish = (value: SetupWaitResult): void => {
-        if (done) return
-        done = true
-        clearTimeout(timer)
-        clearInterval(poll)
-        this.off('workspace-setup', onSetup)
-        settle(value)
-      }
-      const fromOutcome = (outcome: { ok: boolean; failure?: ThreadSetupFailure }): void => finish(outcome.ok ? { status: 'ready' } : { status: 'failed', ...(outcome.failure ? { failure: outcome.failure } : {}) })
-      const onSetup = (event: { threadId: string; runId?: string; ok: boolean; failure?: ThreadSetupFailure }): void => {
-        if (event.threadId === threadId && event.runId === runId) fromOutcome(event)
-      }
-      const check = (): void => {
+    return waitUntil<SetupWaitResult>({
+      look: () => {
         const outcome = this.setupOutcomes.get(runId)
-        if (outcome) return fromOutcome(outcome)
+        if (outcome) return outcome.ok ? { status: 'ready' } : { status: 'failed', ...(outcome.failure ? { failure: outcome.failure } : {}) }
         const run = this.runEngine.getRun(runId)
-        if (!run || !TERMINAL_RUN_STATUSES.has(run.status)) return
+        if (!run || !TERMINAL_RUN_STATUSES.has(run.status)) return undefined
         const failure = this.threadStore?.getThread(threadId)?.setupFailure
-        if (failure?.runId === runId) return finish({ status: 'failed', failure })
-        finish(run.status === 'completed' ? { status: 'ready' } : { status: 'failed', ...(run.outcome?.error ? { error: run.outcome.error } : {}) })
-      }
-      this.on('workspace-setup', onSetup)
-      const poll = setInterval(check, 500)
-      const timer = setTimeout(() => finish({ status: 'pending' }), timeoutMs)
-      check()
+        if (failure?.runId === runId) return { status: 'failed', failure }
+        return run.status === 'completed' ? { status: 'ready' } : { status: 'failed', ...(run.outcome?.error ? { error: run.outcome.error } : {}) }
+      },
+      last: () => ({ status: 'pending' }),
+      subscribe: (again) => {
+        const onSetup = (event: { threadId: string; runId?: string }): void => {
+          if (event.threadId === threadId && event.runId === runId) again()
+        }
+        this.on('workspace-setup', onSetup)
+        return () => this.off('workspace-setup', onSetup)
+      },
+      pollMs: 500,
+      timeoutMs
     })
   }
 
@@ -17122,8 +17116,7 @@ export class OrchestratorService extends EventEmitter {
    * - HEAD is where the baseline left it: the same commit, on the same branch or detached as it was;
    * - no file changed since (`filesAreAtSnapshot`): what the person edited before Send is theirs, and Undo leaves it.
    * A thread working in the person's own checkout (the project folder) never starts this way, nor does a record that is
-   * not ready, is on another conversation branch, or whose start or end could not be recorded; any mismatch reads the
-   * files as before.
+   * not ready or is on another conversation branch; any mismatch reads the files as before.
    */
   private async ownWorktreeStart(session: ThreadSession, conversationBranchId: string): Promise<string | undefined> {
     const workspace = session.workspace
@@ -17133,7 +17126,6 @@ export class OrchestratorService extends EventEmitter {
     const record = new ThreadWorkspaceManager(threadDir).load()
     if (!record || record.lifecycle !== 'ready' || isProjectFolderWorkspace(record) || record.snapshotOnly || record.worktreePath !== workspace.workspacePath || !record.retainedRef) return undefined
     if ((record.conversationBranchId ?? 'main') !== conversationBranchId) return undefined
-    if (existsSync(join(threadDir, UNRECORDED_END_FILE)) || existsSync(join(threadDir, UNCAPTURED_START_FILE))) return undefined
     // Where HEAD was at the baseline: as the action that recorded it found it, or, before any action, as the worktree was made.
     const latest = new ThreadActionService(threadDir).latest(conversationBranchId)
     const baseline = record.snapshotSha
@@ -17765,17 +17757,17 @@ export class OrchestratorService extends EventEmitter {
     const turnPresentationStart = session.messages.length
     const turnStartBoundary = conversationBoundaryOf(session.messages, turnPresentationStart)
     let turnStartSha: string | undefined
-    /** The snapshot just made or found the start's commit there: it is not checked again (`OutsideChangesResult`). */
-    let recordedStartCheck: TurnStartCheck | undefined
+    /** What found the start: `beginTurn` checks nothing again, and its action says when the files could not be captured. */
+    let turnStart: TurnStart | undefined
     let ownStart: string | undefined
     if (checkpointEnabled && checkpointCwd && !snapshotFolder && (ownStart = await this.ownWorktreeStart(session, conversationBranchId)) !== undefined) {
       // The thread's own worktree, still as Mousse last recorded it: the turn starts from that record.
       turnStartSha = ownStart
-      recordedStartCheck = { workspacePath: checkpointCwd, startSha: ownStart }
+      turnStart = { workspacePath: checkpointCwd, startSha: ownStart }
       turnBoundaryMark(session.threadId, 'ownWorktree')
     } else if (checkpointEnabled && checkpointCwd) {
       setupStep('snapshot')
-      // Edits made outside Mousse since the last action become an action of their own, so Undo of this turn leaves them.
+      // The files as they are now, edits made outside Mousse included, so Undo of this turn leaves those.
       const directory = session.threadId !== '__unbound__' ? this.resolveThreadDir(session.threadId) : undefined
       if (snapshotFolder) {
         // A folder with no worktree: a folder Mousse cannot snapshot (too large, a home folder) never fails the turn;
@@ -17783,13 +17775,10 @@ export class OrchestratorService extends EventEmitter {
         try {
           const prepared = await ensureSnapshotWorkspaceAsync({ threadDirectory: snapshotFolder.directory, threadId: snapshotFolder.threadId, workTree: snapshotFolder.workTree, projectId: snapshotFolder.projectId })
           checkpointCwd = prepared.record.workTree
-          const recorded = await new ThreadActionService(snapshotFolder.directory).recordOutsideChanges({
-            threadId: session.threadId, conversationBranchId, workspacePath: checkpointCwd,
-            heldThreadLease: session.executionLease ?? undefined, signal: setupSignal,
-            presentationMessageStart: turnPresentationStart, conversationBoundary: turnStartBoundary
+          turnStart = await new ThreadActionService(snapshotFolder.directory).snapshotStart({
+            threadId: session.threadId, workspacePath: checkpointCwd, heldThreadLease: session.executionLease ?? undefined, signal: setupSignal
           })
-          turnStartSha = recorded.startSha
-          recordedStartCheck = recorded.startCheck
+          turnStartSha = turnStart.startSha
           setSnapshotsOff(snapshotFolder.directory, undefined)
         } catch (error) {
           // A Stop that ended the wait for the folder's store ends the turn; it says nothing about the folder's snapshots.
@@ -17803,16 +17792,13 @@ export class OrchestratorService extends EventEmitter {
         }
       } else if (directory) {
         try {
-          const recorded = await new ThreadActionService(directory).recordOutsideChanges({
-            threadId: session.threadId, conversationBranchId, workspacePath: checkpointCwd,
-            heldThreadLease: session.executionLease ?? undefined, signal: setupSignal,
-            presentationMessageStart: turnPresentationStart, conversationBoundary: turnStartBoundary
+          turnStart = await new ThreadActionService(directory).snapshotStart({
+            threadId: session.threadId, workspacePath: checkpointCwd, heldThreadLease: session.executionLease ?? undefined, signal: setupSignal
           })
-          turnStartSha = recorded.startSha
-          recordedStartCheck = recorded.startCheck
+          turnStartSha = turnStart.startSha
           // The files were read with Git in this checkout: it is the one the next start compares against (`ownWorktreeStart`).
           const ready = session.workspace
-          if (recorded.startCheck && ready?.lifecycle === 'ready' && ready.placement !== 'project-folder' && ready.workspacePath) await recordCheckoutIdentity(directory, ready.workspacePath)
+          if (!turnStart.uncaptured && ready?.lifecycle === 'ready' && ready.placement !== 'project-folder' && ready.workspacePath) await recordCheckoutIdentity(directory, ready.workspacePath)
         } catch (error) {
           // A worktree folder given a new repository (Initialize Git) has no commit to snapshot yet: the turn runs with
           // its conversation recorded alone, and Undo says why. Anything else still fails the turn.
@@ -17828,8 +17814,8 @@ export class OrchestratorService extends EventEmitter {
     // What `beginTurn` checks of the start, read here without blocking, where the turn already waited for its snapshot:
     // `beginTurn` itself runs with nothing awaited before the turn is registered, and reports the result as it always has.
     const turnStartCheck = checkpointEnabled && turnStartSha && checkpointCwd
-      ? recordedStartCheck?.startSha === turnStartSha && recordedStartCheck.workspacePath === checkpointCwd
-        ? recordedStartCheck
+      ? turnStart?.startSha === turnStartSha && turnStart.workspacePath === checkpointCwd
+        ? turnStart
         : await new ThreadActionService(this.resolveThreadDir(session.threadId)!).checkTurnStart(checkpointCwd, turnStartSha)
       : undefined
     turnBoundaryMark(session.threadId, 'startCheck')
@@ -19332,6 +19318,14 @@ export class OrchestratorService extends EventEmitter {
       const goalLimit = strictestMode(item.permissionMode, this.goals.permissionLimit(session.threadId))
       if (goalLimit) item = { ...item, permissionMode: goalLimit }
     }
+    // A device's message starts within what the device may do here now, also one queued before that was lowered.
+    const sender = item.sentFrom?.node ? this.remoteSenderPolicy?.(item.sentFrom.node) : undefined
+    if (sender && !sender.work) {
+      this.refuseFencedQueueItem(session, item, claimToken)
+      this.scheduleQueueDrain(session, opts)
+      return
+    }
+    if (sender) item = { ...item, permissionMode: narrowPermissionMode(item.permissionMode, sender.maxPermissionMode) }
     const managedByStartup = opts?.managedByStartup === true
     // The Stop fence at promotion: an entry that starts work on behalf of a parent and was queued before a
     // Stop of its thread is refused (a Stop removes such entries itself; this catches one that outlived it).

@@ -4,6 +4,7 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { ChatMessage, ThreadMessagesSnapshot } from '../../src/shared/types'
 import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
 import { PresentationState } from '../../src/main/mms/PresentationState'
+import { messagesBefore } from '../../src/mms/protocol/transcriptPaging'
 
 const message = (id: string, patch: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id, role: 'user', content: id, timestamp: `2026-10-27T10:00:${id.padStart(2, '0').slice(-2)}Z`, ...patch }) as ChatMessage
@@ -48,19 +49,54 @@ describe('the older part of a long thread in the window', () => {
 
   it('puts a page of older messages in front, once each, and records what is still left', () => {
     view([message('8'), message('9')], { before: '8', count: 7 })
-    useAppStore.getState().applyEarlierMessages('nod_a:t', [message('5'), message('6'), message('7'), message('8')], { before: '5', count: 4 })
+    useAppStore.getState().applyEarlierMessages('nod_a:t', '8', [message('5'), message('6'), message('7'), message('8')], { before: '5', count: 4 })
     expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['5', '6', '7', '8', '9'])
     expect(useAppStore.getState().earlierByThread['nod_a:t']).toEqual({ before: '5', count: 4 })
-    useAppStore.getState().applyEarlierMessages('nod_a:t', [message('1'), message('2'), message('3'), message('4')], undefined)
+    useAppStore.getState().applyEarlierMessages('nod_a:t', '5', [message('1'), message('2'), message('3'), message('4')], undefined)
     expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9'])
     expect(useAppStore.getState().earlierByThread['nod_a:t']).toBeUndefined()
   })
 
-  it('records a page for a thread that is not in view without touching the shown transcript', () => {
+  it('leaves no hole between the copy of an earlier visit and a newest page that begins after it', () => {
+    view([message('1'), message('2')])
+    // Back in the thread: 3 to 6 came meanwhile, and the view brings only the newest page. 9 and a prompt sent from here are newer.
+    const sent = message('optimistic:a', { role: 'user', timestamp: '2026-10-27T10:59:00Z' })
+    useAppStore.setState((s) => ({ messages: [...s.messages, message('9'), sent] }))
+    view([message('7'), message('8')], { before: '7', count: 6 })
+    expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['7', '8', '9', 'optimistic:a'])
+    expect(useAppStore.getState().earlierByThread['nod_a:t']).toEqual({ before: '7', count: 6 })
+    // A page that begins at a row the window holds joins on to it: nothing goes.
+    view([message('8'), message('9')], { before: '8', count: 7 })
+    expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['7', '8', '9', 'optimistic:a'])
+  })
+
+  it('reaches every message again when a newest page begins after the rows being read, whatever changed in them', () => {
+    const all = ['1', '2', '3', '4', '6', '7', '8'].map((id) => message(id))
+    view([message('3'), message('4'), message('5')], { before: '3', count: 2 })
+    // A turn's change brings an older row, and 5 was taken back without this window hearing of it: counting rows adds up.
+    useAppStore.setState((s) => ({ messages: [message('2'), ...s.messages] }))
+    view(all.slice(5), { before: '7', count: 5 })
+    for (let left = useAppStore.getState().earlierByThread['nod_a:t']; left; left = useAppStore.getState().earlierByThread['nod_a:t']) {
+      const page = messagesBefore(all, left.before, 2, 1_000_000)!
+      useAppStore.getState().applyEarlierMessages('nod_a:t', left.before, page.messages, page.earlier)
+    }
+    expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(all.map((entry) => entry.id))
+  })
+
+  it('drops an older page that comes in after the transcript moved on, so nothing between them is lost', () => {
+    view([message('3'), message('4')], { before: '3', count: 2 })
+    view([message('7'), message('8')], { before: '7', count: 6 })
+    useAppStore.getState().applyEarlierMessages('nod_a:t', '3', [message('1'), message('2')], undefined)
+    expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['7', '8'])
+    expect(useAppStore.getState().earlierByThread['nod_a:t']).toEqual({ before: '7', count: 6 })
+  })
+
+  it('drops a page for a thread that is no longer in view, so it is loaded again when the thread is', () => {
     view([message('8'), message('9')])
-    useAppStore.getState().applyEarlierMessages('nod_b:t', [message('1')], { before: '1', count: 2 })
+    useAppStore.setState((s) => ({ earlierByThread: { ...s.earlierByThread, 'nod_b:t': { before: '2', count: 3 } } }))
+    useAppStore.getState().applyEarlierMessages('nod_b:t', '2', [message('1')], { before: '1', count: 2 })
     expect(useAppStore.getState().messages.map((entry) => entry.id)).toEqual(['8', '9'])
-    expect(useAppStore.getState().earlierByThread['nod_b:t']).toEqual({ before: '1', count: 2 })
+    expect(useAppStore.getState().earlierByThread['nod_b:t']).toEqual({ before: '2', count: 3 })
   })
 })
 
@@ -94,7 +130,7 @@ describe('a resync of a long thread of another computer', () => {
 
   it('keeps the older pages this window loaded, and the prompt where they left it', () => {
     view([message('8'), message('9')], { before: '8', count: 7 })
-    useAppStore.getState().applyEarlierMessages('nod_a:t', [message('5'), message('6'), message('7')], { before: '5', count: 4 })
+    useAppStore.getState().applyEarlierMessages('nod_a:t', '8', [message('5'), message('6'), message('7')], { before: '5', count: 4 })
     resync([message('8'), message('9'), message('10')], { before: '8', count: 7 })
     expect(shown()).toEqual(['5', '6', '7', '8', '9', '10'])
     expect(prompt()).toEqual({ before: '5', count: 4 })
@@ -102,7 +138,7 @@ describe('a resync of a long thread of another computer', () => {
 
   it('keeps no loaded page when the replacement does not start where they end (an undo removed it)', () => {
     view([message('8'), message('9')], { before: '8', count: 7 })
-    useAppStore.getState().applyEarlierMessages('nod_a:t', [message('5'), message('6'), message('7')], { before: '5', count: 4 })
+    useAppStore.getState().applyEarlierMessages('nod_a:t', '8', [message('5'), message('6'), message('7')], { before: '5', count: 4 })
     resync([message('1'), message('2')], { before: '8', count: 7 })
     expect(shown()).toEqual(['1', '2'])
   })

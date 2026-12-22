@@ -441,17 +441,6 @@ export interface ForkStarter {
   hidden?: boolean
 }
 
-/**
- * Thrown by a `runLocalAction` gate to refuse the action without creating a run; `value` is what
- * the caller returns instead (a restore that needs review, SPEC §16.3).
- */
-export class LocalActionGated<R = unknown> extends Error {
-  constructor(readonly value: R) {
-    super('local action gated')
-    this.name = 'LocalActionGated'
-  }
-}
-
 export interface ForkAccepted {
   threadId: string
   transferId: string
@@ -2608,7 +2597,7 @@ un_time_limits). */
    * run something else already ended (the reconciler, a stop) keeps that terminal state.
    *
    * `options.gate` runs under the thread's mutex before the run is created (no other run can start
-   * between the check and the action's run); it may throw `LocalActionGated` to refuse without a
+   * between the check and the action's run); it may throw to refuse without a
    * run. `options.outcome` is merged into the completed run's outcome (e.g. the undo strategy).
    */
   async runLocalAction<T>(

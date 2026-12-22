@@ -21,6 +21,10 @@ function setup(options: { fromAccount: boolean; refuse: string }) {
       rows.set(node, { ...row, ...change })
       return true
     },
+    rowsOfDevice: (row: Row) => [...rows.values()].filter((other) => other.endpoint === row.endpoint),
+    markRemoving: (nodes: string[]) => {
+      for (const node of nodes) rows.set(node, { ...rows.get(node)!, state: 'removing' })
+    },
     prune: (node: string) => rows.delete(node),
     all: () => [...rows.values()],
     inState: (state: string) => [...rows.values()].filter((row) => row.state === state)

@@ -29,12 +29,12 @@ export async function runThreadActionCommand(args: ParsedArgs): Promise<void> {
         break
       }
       case 'undo':
-        result = await context.client.request('actions.undoLatest', { threadId, expectedJournalGeneration })
+        result = await context.client.request('actions.undoLatest', { threadId, expectedJournalGeneration, reviewedDiffSha: flagString(args.flags, 'confirm') })
         break
       case 'revert-code': {
         const actionId = flagString(args.flags, 'action') ?? args.positional[0]
         if (!actionId) exitWithError('revert-code requires --action <id>.', args.globals.mode)
-        result = await context.client.request('actions.revertCode', { threadId, actionId, expectedJournalGeneration })
+        result = await context.client.request('actions.revertCode', { threadId, actionId, expectedJournalGeneration, reviewedDiffSha: flagString(args.flags, 'confirm') })
         break
       }
       case 'redo':

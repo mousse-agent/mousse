@@ -20,10 +20,6 @@ const base = { node, blocked: false, ...accessPreset('full').fields } as unknown
 
 const rows: Array<[string, Partial<NodePolicy>, string | undefined]> = [
   ['Full control', {}, undefined],
-  // The bot level is not one of the fields that make Full control.
-  ['Full control, bots Use', { bots: 'use' }, undefined],
-  ['Full control, bots Off', { bots: 'off' }, undefined],
-  ['Work on threads, bots Full', { ...accessPreset('work').fields, bots: 'full' }, 'full_control_needed'],
   ['Full control, blocked', { blocked: true }, 'blocked'],
   ['Work on threads', accessPreset('work').fields, 'full_control_needed'],
   ['View and chat', accessPreset('view').fields, 'full_control_needed'],
