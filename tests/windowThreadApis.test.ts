@@ -264,7 +264,7 @@ const router = new ThreadRouter({
       peerCalls.push({ node, method, params })
       return {}
     },
-    follow: () => { forwarded(); return { state: 'loading', close: () => undefined } },
+    follow: () => { forwarded(); return { state: 'loading', retry: () => undefined, close: () => undefined } },
     // Asking which rows that computer takes is not reaching it with the call: only a call counts as routed.
     versionsOrRefusal: async () => advertised
   } as never

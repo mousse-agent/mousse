@@ -690,7 +690,7 @@ export function remoteBotSummary(bot: BotSummary): BotSummary {
 }
 
 /**
- * A bot as a phone's lists carry it (`MmsListsSource`): only its threads on this computer. A thread on a further
+ * A bot as a phone's lists carry it (`src/mms/bridge/live/lists.ts`): only its threads on this computer. A thread on a further
  * computer is named by this computer's own id for that computer, which a phone can't turn into a computer it reaches;
  * "Managing …", which names threads, then names only the threads left, and so does its presence.
  */

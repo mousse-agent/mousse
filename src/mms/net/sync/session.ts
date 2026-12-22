@@ -260,7 +260,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     peer: boolean
     from: number
     until: number
-    own: NodeDelegation
   }
   /** `identity.self()`'s ids at one identity revision; see selfIds. */
   private selfAt?: {
@@ -1762,7 +1761,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       until = Math.min(until, current.expiresAt)
     }
     if (revision !== undefined)
-      this.identityChecked = { revision, peer: !!this.authenticatedPeer, from, until, own }
+      this.identityChecked = { revision, peer: !!this.authenticatedPeer, from, until }
   }
   /** The identity's revision, when it keeps one (`NetIdentityService` does; test doubles may not). */
   private identityRevision(): number | undefined {
@@ -1779,16 +1778,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       self = found ? { user: found.user, node: found.node } : undefined
     if (revision !== undefined) this.selfAt = { revision, self }
     return self
-  }
-  /** This computer's current delegation, from the last passed identity check while it still holds. */
-  private ownDelegation(): NodeDelegation {
-    const held = this.identityChecked,
-      now = this.clock.now()
-    if (held && held.revision === this.identityRevision() && held.from <= now && now < held.until)
-      return held.own
-    const self = this.options.identity.self()
-    if (!self) throw new NetError('not_enrolled')
-    return this.currentDelegation(self.user, self.node).document
   }
   private requireOpen(): void {
     if (this.revocationFence) throw this.revocationFence

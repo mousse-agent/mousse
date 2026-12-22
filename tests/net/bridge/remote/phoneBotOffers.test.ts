@@ -134,7 +134,7 @@ function computer(options: {
     fail: (when: false | 'before' | 'after') => { failing = when },
     /** Settings → Devices can't be read (a locked database). */
     unreadable: (on: boolean) => { unreadable = on },
-    /** The bots `node` finds in its own lists, as `MmsListsSource` filters them. */
+    /** The bots `node` finds in its own lists, as the live lists filter them. */
     finds: (node: string) => BOTS.filter((botId) => !reach.hiddenFor(node)?.(botId)),
     /** Turns one bot off for `node` in that bot's About → Devices. */
     turnOff: (botId: string, node: string) => {

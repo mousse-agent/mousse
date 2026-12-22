@@ -1249,10 +1249,6 @@ export class BridgeProfileService {
     }
     return messageSendersOf(sources, (params as BridgeActivityParams['bridge.messageSenders']).threadId)
   }
-  /** Trusted local connection producers retain profile ownership while draining. */
-  ownDrain<T>(work: Promise<T>): Promise<T> {
-    return this.track(work)
-  }
   private track<T>(work: Promise<T>): Promise<T> {
     this.tasks.add(work)
     void work.then(

@@ -128,7 +128,7 @@ export interface BotStreamsServices {
 /** Coalesces a burst (a send changes the bot, adds a row and starts a turn) into one snapshot or one row. */
 const SETTLE_MS = 40
 /** A live reply carries at most this much of its text, measured as it is sent (JSON-encoded, escapes included). */
-export const REPLY_BYTES = 24 * 1024
+const REPLY_BYTES = 24 * 1024
 
 
 /** The files of `botId`'s messages a device of the stream is told of: those of its files folder, as it reads them. */

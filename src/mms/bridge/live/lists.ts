@@ -14,7 +14,7 @@ import type { NodeId } from '../../../shared/net'
 import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
 import type { Thread, ThreadActivityState, TurnState } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { otherComputersSee } from '../../data/localOnlyThreads'
+import { otherComputersSee, threadSharing } from '../../data/localOnlyThreads'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { cachedProjectOrigin, refreshProjectOrigins } from '../../sourceControl/projectOrigin'
 import { withHiddenBots } from '../remote/botReach'
@@ -472,7 +472,12 @@ export class ListsSource implements LiveSource {
   private lookAtChats(): void {
     let chats: ListsChat[] = []
     try {
-      chats = this.services.platform.chats.snapshot().chats.map(chatOf)
+      // One whose thread is private is left out with it (`listed`); a thread this computer has no record of says nothing.
+      const sharing = threadSharing(this.services.threads)
+      chats = this.services.platform.chats
+        .snapshot()
+        .chats.filter((chat) => !chat.threadId || sharing(chat.threadId) !== 'hidden')
+        .map(chatOf)
     } catch {
       // A profile whose chat store cannot be read still lists its projects and threads.
     }

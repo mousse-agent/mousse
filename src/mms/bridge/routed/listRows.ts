@@ -17,7 +17,7 @@ import { parseThreadHide } from '../../../shared/threadHide'
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 
-/** The activity a sidebar row shows for a status of the lists stream; a failed turn leaves the row idle. */
+/** The activity a sidebar row shows for a status of the live lists; a failed turn leaves the row idle. */
 export function activityOfStatus(status: ListsStatus | undefined): ThreadActivityState | undefined {
   switch (status?.state) {
     case 'processing':

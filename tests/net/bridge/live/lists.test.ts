@@ -10,6 +10,7 @@ import { threadRow } from '../../../../src/mms/bridge/routed/listRows'
 import { refreshProjectOrigin } from '../../../../src/mms/sourceControl/projectOrigin'
 import { applyLists, type ListsState } from '../../../../src/shared/bridge/liveLists'
 import { newId } from '../../../../src/shared/net'
+import type { ChatSummary } from '../../../../src/shared/chats'
 import type { Project, Thread, ThreadActivityState } from '../../../../src/shared/types'
 import { readLists, watchSource } from './readSource'
 
@@ -30,7 +31,7 @@ const row = (n: number, extra: Partial<Thread> = {}): Thread => ({
 })
 
 /** A profile's services as the lists read them, over `threads` and `projects` the test changes. */
-function profile(threads: Thread[], projects: Project[] = []) {
+function profile(threads: Thread[], projects: Project[] = [], chats: ChatSummary[] = []) {
   const at = (id: string) => threads.findIndex((thread) => thread.id === id)
   const activity: Record<string, ThreadActivityState> = {}
   const store = Object.assign(new EventEmitter(), {
@@ -52,7 +53,7 @@ function profile(threads: Thread[], projects: Project[] = []) {
     threadRuntimes: Object.assign(new EventEmitter(), { getActivitySnapshot: () => activity }),
     questions: Object.assign(new EventEmitter(), { listPendingForThread: () => [], listPendingForDevice: () => [] }),
     events: new EventEmitter(),
-    platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } }
+    platform: { chats: { snapshot: () => ({ chats }), onChange: () => () => undefined } }
   }
   return {
     services: services as unknown as ListsServices,
@@ -90,6 +91,20 @@ describe('the threads another device lists', () => {
     expect(() => backend.snapshot(bot.id)).toThrow(expect.objectContaining({ code: 'stream_unknown' }))
     await expect(backend.execute('threads.get', { threadId: bot.id })).rejects.toMatchObject({ code: 'stream_unknown' })
     await expect(backend.stop(bot.id)).rejects.toMatchObject({ code: 'stream_unknown' })
+  })
+
+  it('lists no chat of a private thread or of one below it, and keeps a Space conversation and a chat whose thread is gone', () => {
+    const open = row(1),
+      secret = row(2, { localOnly: true }),
+      below = row(3, { lineage: { parentThreadId: secret.id, rootThreadId: secret.id, relationship: 'subagent' } } as Partial<Thread>)
+    const chat = (id: string, threadId?: string): ChatSummary => ({
+      id, kind: 'direct', name: id, threadId, participants: [], updatedAt: iso(0),
+      lastMessage: { text: `Words of ${id}` }, ...(threadId ? {} : { presentation: 'network' })
+    }) as unknown as ChatSummary
+    const p = profile([open, secret, below], [], [chat('open', open.id), chat('secret', secret.id), chat('below', below.id), chat('gone', row(9).id), chat('space')])
+    const { chats } = readLists(p.services)
+    expect(chats.map((entry) => entry.id)).toEqual(['open', 'gone', 'space'])
+    expect(JSON.stringify(chats)).not.toMatch(/secret|below/)
   })
 
   it.each([
