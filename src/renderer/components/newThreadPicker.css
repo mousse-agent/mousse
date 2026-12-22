@@ -183,3 +183,31 @@
   margin-left: auto;
   padding-right: 6px;
 }
+
+/* The computers whose projects are not in the grid (being read, unread, offline), above the footer. */
+.new-thread-picker-unread {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 6px 14px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.new-thread-picker-unread-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.new-thread-picker-retry {
+  display: inline-flex;
+  padding: 4px;
+  border-radius: var(--ui-control-radius);
+  color: var(--text-secondary);
+}
+
+.new-thread-picker-retry:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
