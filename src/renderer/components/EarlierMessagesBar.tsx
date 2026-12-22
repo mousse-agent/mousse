@@ -22,7 +22,7 @@ export function EarlierMessagesErrorView({ error, onRetry }: EarlierMessagesErro
 /** Loads the page of messages before `before` into the open thread. */
 export async function loadEarlierPage(threadId: string, before: string): Promise<void> {
   const page = await window.mousse.threads.loadEarlier(threadId, before)
-  useAppStore.getState().applyEarlierMessages(threadId, page.messages, page.earlier)
+  useAppStore.getState().applyEarlierMessages(threadId, before, page.messages, page.earlier)
   void hydrateMessageImages(threadId)
 }
 
