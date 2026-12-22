@@ -146,12 +146,12 @@ describe('a Group mention', () => {
     expect(posted.map((p) => p.text)).toEqual(['Back.'])
   })
 
-  it('holds no tool, and is told of none', async () => {
+  it('holds no tool but a question to the channel, and is told of none', async () => {
     f.host.instructions = (bot) => `shell:${bot.allowed?.shell} files:${'fileAccess' in bot}`
     feed.push(mentionOf(1))
     const poll = bridge.poll(binding)
     const turn = await groupTurn()
-    expect(turn.prepared.policy.tools!.allow).toEqual([])
+    expect(turn.prepared.policy.tools!.allow).toEqual(['question_ask'])
     // Nor is it told of the rest.
     expect(turn.prepared.instructions).toContain('shell:false files:false')
     await finish(f, turn.payload, 'completed', { text: 'Done.' })

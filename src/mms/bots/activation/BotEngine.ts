@@ -79,7 +79,7 @@ import {
 } from '../../../shared/bots/personal/escalation'
 import { findServer, installationOf, mcpAskFor, type BotMcpHost, type BotMcpServer } from '../mcp/BotMcp'
 import { canonicalGrantName } from '../../../shared/toolAliases'
-import { bringsOutside, BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_DROPPED_PERMISSIONS, BOT_IMAGE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_MCP_SERVER_SWITCH, BOT_MCP_SWITCH, BOT_SKILLS_SWITCH, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, botGrantTool, isAbsolutePath, isBotAutomationTool, isBotDefaultSwitch, manifestProblem } from '../../../shared/bots/personal/manifest'
+import { bringsOutside, BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_DROPPED_PERMISSIONS, BOT_IMAGE_TOOL, BOT_QUESTION_TOOL, BOT_RETIRED_APP_TOOLS, BOT_MCP_SERVER_SWITCH, BOT_MCP_SWITCH, BOT_SKILLS_SWITCH, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, botGrantTool, isAbsolutePath, isBotAutomationTool, isBotDefaultSwitch, manifestProblem } from '../../../shared/bots/personal/manifest'
 import { checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
 import type { ChargeResult, CountKind, CounterScope } from '../../../shared/harness/counters'
 import type { ReserveResult, SpendLimits, SpendRequest, SpendScope } from '../../../shared/harness/spend'
@@ -128,7 +128,7 @@ import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
-import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, plainChoices, skippedWorkLine, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type ThreadRelayQuestions, type BotGroupQuestion, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherStartCards } from '../chat/replyCards'
 import { botTaskItems } from './botTasks'
@@ -4649,7 +4649,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const chosen = this.groupTurnTools(row)
     if (call.kind === 'app') {
       const tool = botGrantTool(call.tool)
-      return (chosen.web && BOT_WEB_TOOLS.has(tool)) || (chosen.folders && GROUP_FOLDER_TOOLS.includes(tool))
+      return tool === BOT_QUESTION_TOOL || (chosen.web && BOT_WEB_TOOLS.has(tool)) || (chosen.folders && GROUP_FOLDER_TOOLS.includes(tool))
     }
     if (call.kind !== 'mcp') return false
     const grant = this.store.activeGrant(row.botId)
@@ -14118,6 +14118,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   askOwner(botId: string, activationId: string, given: readonly BotQuestionAsk[]): { asked: boolean; text: string; questionIds?: string[] } {
     const row = this.store.activation(activationId)
     if (!row || row.botId !== botId) return { asked: false, text: 'Only a bot can use this.' }
+    if (isGroupTurnKey(row.idempotencyKey)) return this.askInGroup(row, given)
     if (!asksOwner(row)) return { asked: false, text: QUESTION_NOT_OFFERED_TEXT }
     if (!given.length || given.length > MAX_QUESTIONS_PER_CALL) return { asked: false, text: `Ask 1 to ${MAX_QUESTIONS_PER_CALL} questions at once.` }
     // Each card, a gallery's pictures checked as `show_card` checks them.
@@ -14163,6 +14164,26 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
+   * `question_ask` in a turn that answers in a chat Group: one question for the people there, never the owner's own chat.
+   * Only its words and choices: a choice that acts in the owner's name, a card, a saved ask or a thread's question never
+   * leaves their chat. It is kept with the turn, so a restart does not lose it: the Group bridge reads it with the turn's
+   * answer (`engineGroupTurns`), posts it, and decides whose answer counts.
+   */
+  private askInGroup(row: BotActivationRow, given: readonly BotQuestionAsk[]): { asked: boolean; text: string } {
+    const [ask] = given
+    if (!ask || given.length > 1) return { asked: false, text: 'In a Group, ask one question at a time.' }
+    const { question, choices, other, card, ownerAsk, relay } = ask.spec
+    if (card || ownerAsk || relay || ask.follow?.kind === 'default' || choices.some((choice) => choice.restart || choice.handoff || choice.start))
+      return { asked: false, text: 'In a Group a question has only its words and choices: no card, default, saved ask or owner action.' }
+    if (row.status !== 'running') return { asked: false, text: 'This message has ended; nothing was asked.' }
+    const kept: BotGroupQuestion = { question, choices: choices.map(({ label, detail }) => ({ label, ...(detail ? { detail } : {}) })), other }
+    const before = this.store.groupQuestion(row.id)
+    if (before && JSON.stringify(before) !== JSON.stringify(kept)) return { asked: false, text: 'You already asked a question in this turn. End your turn; the answer starts a new one.' }
+    if (!before) this.store.saveGroupQuestion(row.botId, row.id, kept)
+    return { asked: true, text: "It is posted in the channel with your reply, with its buttons. Don't repeat it in your reply; end your turn. The first answer from someone who may mention you starts a new turn." }
+  }
+
+  /**
    * `question_ask` with `threadRequest` (docs/plans/owner-answer-relay.md): the chat turn shows its owner the question a
    * thread it started waits on, as Mousse reads it from the thread's request (`ownerRelayQuestion`): its words and options,
    * never the bot's. A card of several questions is one question of the bot's, answered with one Send. Nothing follows it
@@ -14170,7 +14191,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   askThreadQuestion(botId: string, activationId: string, requestId: string): { asked: boolean; text: string; questionIds?: string[] } {
     const row = this.store.activation(activationId)
-    if (!row || row.botId !== botId || row.lane !== 'chat') return { asked: false, text: 'Show your owner a thread\'s question from the chat only.' }
+    if (!row || row.botId !== botId || row.lane !== 'chat' || isGroupTurnKey(row.idempotencyKey)) return { asked: false, text: 'Show your owner a thread\'s question from the chat only.' }
     const question = this.host.ownerRelayQuestion?.(botId, requestId)
     if (!question) return { asked: false, text: 'Thread questions can\'t be shown here.' }
     if ('refused' in question) return { asked: false, text: question.refused }
