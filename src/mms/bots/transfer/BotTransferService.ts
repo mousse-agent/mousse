@@ -55,7 +55,7 @@ import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
-import type { BotPauseReason, BotStore } from '../store/BotStore'
+import { NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
 import { ownerAskOperationOf } from '../ownerAsks'
 
@@ -647,9 +647,9 @@ export class BotTransferService {
         revokedAt: typeof row.revoked_at === 'string' ? row.revoked_at : null
       }))
 
-    // Chat messages, rewriting attachment and gallery paths inside `filesFolder` to relative POSIX paths.
+    // Chat messages (a chat Group's stay out: nothing there would tell them apart), rewriting attachment and gallery paths inside `filesFolder` to relative POSIX paths.
     const messages = store
-      .all('SELECT * FROM bot_messages WHERE bot_id = ? ORDER BY seq ASC', botId)
+      .all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${NOT_OF_GROUP} ORDER BY seq ASC`, botId)
       .map((row) => {
         const rawAttachments = typeof row.attachments_json === 'string' ? (JSON.parse(row.attachments_json) as Array<Record<string, unknown>>) : null
         const attachments: BotTransferAttachment[] | null = rawAttachments

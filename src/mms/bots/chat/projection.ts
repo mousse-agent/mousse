@@ -841,6 +841,8 @@ export class BotChatProjection {
     const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
     const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
     const chatTurn = ownerTurn ?? botMessageTurn
+    // A chat Group's answer is that Group's: its thread is never named, so no window or device streams it here.
+    const streams = (row: BotActivationRow) => noticeClass(row) === 'botmsg' && !isGroupTurnKey(row.idempotencyKey)
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
@@ -949,9 +951,9 @@ export class BotChatProjection {
         ...(chatTurn.offline ? { offline: true as const } : {}),
         // Only another bot's message names its thread, so only its reply streams: a wake-up's or a thread's notice's words
         // may be internal or end silent (`[SILENT]`), and the chat shows only what it posts.
-        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && noticeClass(chatTurn) === 'botmsg' ? { threadId: chatTurn.threadId } : {}) } : {})
+        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && streams(chatTurn) ? { threadId: chatTurn.threadId } : {}) } : {})
       } } : {}),
-      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId && noticeClass(botMessageTurn) === 'botmsg'
+      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId && streams(botMessageTurn)
         ? { botMessageChat: { activationId: botMessageTurn.id, threadId: botMessageTurn.threadId } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),
