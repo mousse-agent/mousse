@@ -9,7 +9,7 @@
  *   bound bot changes between any two steps, while the bot can't start
  * - never: the owner's private chat, an owner action, a second turn for one answer
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -374,6 +374,24 @@ describe('a question in a Group', () => {
     await bridge.poll(binding)
     expect(settled()).toEqual([{ question: 'Which colour?', words: 'Closed without an answer.' }])
     expect(turns()).toHaveLength(1)
+  })
+
+  it('keeps a question in memory when another bot is saved, or its own save fails', async () => {
+    vault.now = false
+    let full = false
+    const store = fileBridgeStore(dir, { rename: (from, to) => { if (full) throw new Error('disk full'); renameSync(from, to) } }, () => osVault(vault))
+    const question = { questionId: id('6'), key: 'k', mousseBotId: 'bot', channelId: general, since: '1', asker: ana, text: { question: 'Which colour?', choices: [], other: true, asked: 'hi' } }
+    const answered = { question: { ...question, text: undefined }, memberId: ben, messageId: id('8'), sequence: '3', text: { question: 'Which size?', asked: 'hi', answer: 'A3' } }
+    store.save(binding, { handled: [], pending: [], questions: [question], answered: [answered] })
+    const other = { ...binding, botId: id('f') }
+    store.save(other, { handled: [], pending: [] })
+    full = true
+    expect(() => store.save(binding, { handled: [], pending: [] })).toThrow('disk full')
+    expect(store.load(binding)).toMatchObject({ questions: [{ text: { question: 'Which colour?' } }], answered: [{ text: { answer: 'A3' } }] })
+    full = false
+    vault.now = true
+    store.load(binding)
+    expect(kept().load(binding)).toMatchObject({ questions: [{ text: { question: 'Which colour?' } }], answered: [{ text: { answer: 'A3' } }] })
   })
 
   it('works without a vault as long as Mousse runs', async () => {
