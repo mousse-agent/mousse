@@ -48,20 +48,3 @@ export function compileAgentInstructions(input: {
     compiled: sections.join('\n\n')
   }
 }
-
-export function draftFromModePrompt(input: {
-  name: string
-  slug: string
-  prompt: string
-  purpose?: string
-}): { identity: { name: string; slug: string; purpose: string; tags: string[] }; systemPrompt: string } {
-  return {
-    identity: {
-      name: input.name,
-      slug: input.slug,
-      purpose: input.purpose ?? '',
-      tags: []
-    },
-    systemPrompt: input.prompt
-  }
-}

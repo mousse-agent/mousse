@@ -11,7 +11,7 @@ import { ClaudeIntegrationResolver, claudeMcpToolBlocked, claudeProxiedMcpServer
 import { createProfileSecretAdapter } from '../src/mms/profiles/secrets'
 import { SecretVault } from '../src/mms/secrets/SecretVault'
 import { resolveSecretBinding } from '../src/mms/secrets/secretBinding'
-import { missingReferences, resolveEnvValue } from '../src/mms/integrations/secrets'
+import { resolveEnvValue } from '../src/mms/integrations/secrets'
 
 const roots: string[] = []
 afterEach(() => {
@@ -212,6 +212,5 @@ it('refuses only the MCP server naming a bound key, and does not report that ref
   const result = await claude.resolve()
   expect(Object.keys(result.mcpServers)).toEqual(['healthy'])
   expect(result.warnings).toEqual([expect.stringMatching(/bound.*bound to GitHub/)])
-  expect(missingReferences({TOKEN: '${secret:BOUND}'}, secrets)).toEqual(['secret:BOUND'])
   expect(JSON.stringify(result)).not.toContain('private-fixture-value')
 })

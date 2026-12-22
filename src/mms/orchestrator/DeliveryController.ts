@@ -605,11 +605,6 @@ function toMessage(item: QueuedMessage, person: boolean): DeliveryMessage {
   return { messageId: item.id, text: item.content.trim(), ...(item.images?.length ? { images: item.images as ChatImageAttachment[] } : {}), person }
 }
 
-/** Whether `messageId` (a `DeliveryMessage`'s) names a bot turn's note rather than a queued message. */
-export function isBotNote(messageId: string): boolean {
-  return messageId.startsWith(BOT_PREFIX)
-}
-
 /** The delivery of a turn nothing is ever steered into (a one-shot run): it offers nothing and holds no token. */
 export function noDelivery(): TurnDeliveryPort {
   return {

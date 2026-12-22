@@ -46,14 +46,6 @@ export function noticeItemName(item: Pick<SubagentNoticeItem, 'title'>): string 
   return item.title?.replace(/\s+/g, ' ').trim() || 'Subagent'
 }
 
-/** One line for a notice: "API reviewer finished", or a count when it reports several. */
-export function noticeSummary(items: readonly SubagentNoticeItem[]): string {
-  if (items.length === 0) return 'Subagent result'
-  if (items.length === 1) return `${noticeItemName(items[0]!)} ${noticeOutcome(items[0]!).verb}`
-  const verbs = new Set(items.map((item) => noticeOutcome(item).verb))
-  return verbs.size === 1 ? `${items.length} subagents ${[...verbs][0]!.replace(/^was /, 'were ')}` : `${items.length} subagent results`
-}
-
 const MONITOR_KIND_WORDS = { command: 'Monitor', url: 'Monitor', background: 'Command', keep_working: 'Waiting' } as const
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`

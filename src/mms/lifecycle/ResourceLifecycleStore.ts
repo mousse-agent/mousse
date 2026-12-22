@@ -59,7 +59,6 @@ let activePassScope: LifecyclePassScope | undefined
  * that read the records at one count knows this process changed none of them while the count is the same.
  */
 let lifecycleWrites = 0
-export function lifecycleWriteCount(): number { return lifecycleWrites }
 
 /**
  * What one ownership pass shares while it runs (`withLifecyclePassScope`): the paths {@link assertLifecyclePath} already
@@ -184,26 +183,11 @@ export function noteLifecycleRead(path: string): void {
   activePassScope?.reads?.noteFile(path)
 }
 
-/** Notes whether something is at `path` in the read log of the pass running now, if it keeps one. */
-export function noteLifecycleExists(path: string): void {
-  activePassScope?.reads?.noteExists(path)
-}
-
-/** Notes a value only this process knows in the read log of the pass running now, if it keeps one. */
-export function noteLifecycleValue(key: string, read: () => string): void {
-  activePassScope?.reads?.noteValue(key, read)
-}
-
 /** Runs `work`, which must not await, inside `scope`; the scope before it is put back after. */
 export function withLifecyclePassScope<T>(scope: LifecyclePassScope, work: () => T): T {
   const previous = activePassScope
   activePassScope = scope
   try { return work() } finally { activePassScope = previous }
-}
-
-/** The pass running now (`withLifecyclePassScope`), if any. */
-export function currentLifecyclePassScope(): LifecyclePassScope | undefined {
-  return activePassScope
 }
 
 /**

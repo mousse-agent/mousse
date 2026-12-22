@@ -715,23 +715,6 @@ export function completeClaim(
 }
 
 /**
- * FIFO drain of the next normal pending item (removes it).
- * Prefer `claimNextNormal` for durable execution paths.
- * Always preserves claimed entries in the returned items list.
- */
-export function drainNextNormal(
-  items: QueuedMessage[]
-): { items: QueuedMessage[]; next: QueuedMessage | null } {
-  const pending = listPendingQueue(items)
-  const next = pending.find((item) => item.intent === 'normal' && item.state === 'pending') ?? null
-  if (!next) return { items: sortQueue(items), next: null }
-  return {
-    items: sortQueue(items.filter((item) => item.id !== next.id)),
-    next
-  }
-}
-
-/**
  * Drop the named steer items once the model has them (their text and ids are saved). Only the named ones go: an empty
  * list drops nothing, so a steer no turn has read yet is never dropped by a caller that had none to name.
  */

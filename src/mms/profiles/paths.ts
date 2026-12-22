@@ -134,15 +134,3 @@ export function createProfilePaths(installation: InstallationPaths, profileId: s
   }
   return Object.freeze(paths)
 }
-
-export function assertInstallationHome(paths: InstallationPaths, candidate: string): string {
-  const canonical = canonicalizeHome(candidate)
-  const same =
-    process.platform === 'win32'
-      ? canonical.toLowerCase() === paths.homeDir.toLowerCase()
-      : canonical === paths.homeDir
-  if (!same) {
-    throw new ProfilePathError('Path is not the installation home', { home: paths.homeDir, path: canonical })
-  }
-  return paths.homeDir
-}

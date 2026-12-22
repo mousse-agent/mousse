@@ -197,8 +197,6 @@ export function resolvedRun(run: Pick<InboxRun, 'items'>): boolean {
  * and a run with no report notifies from `look` down. The default is `look`.
  */
 export type NotifyLevel = 'needs_you' | 'look' | 'fyi' | 'every'
-export const NOTIFY_LEVELS: readonly NotifyLevel[] = ['needs_you', 'look', 'fyi', 'every']
-export const DEFAULT_NOTIFY_LEVEL: NotifyLevel = 'look'
 
 export const NOTIFY_LEVEL_LABELS: Record<NotifyLevel, string> = {
   needs_you: 'Needs you',

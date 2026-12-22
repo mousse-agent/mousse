@@ -7,7 +7,6 @@ import { useMonacoCodeFont } from '../../lib/monacoCodeFont'
 import { MarkdownPreview } from './MarkdownPreview'
 import { MarkdownViewTabs } from './MarkdownViewTabs'
 import {
-  isMarkdownEditorViewMode,
   restoreMarkdownSelection,
   variableCompletionInsertText,
   type MarkdownEditorSelection,
@@ -360,8 +359,4 @@ export function MarkdownDocumentEditor({
       </div>
     </div>
   )
-}
-
-export function parseMarkdownViewMode(value: string | null | undefined): MarkdownEditorViewMode | undefined {
-  return isMarkdownEditorViewMode(value) ? value : undefined
 }

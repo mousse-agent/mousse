@@ -14,11 +14,7 @@ import { gitAsync } from '../actions/git'
 import { cancelPendingIntegrations, cancelledIntegrationsNotice } from '../agents/ChildAgentIntegrationService'
 import { buildSubagentResultReportAsync } from '../agents/subagentResultReport'
 import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
-import {
-  isWorkflowWorkingDirectory,
-  type WorkflowWorkingDirectory,
-  type WorkspaceExecutionRoot
-} from '../../shared/workflows'
+import { type WorkflowWorkingDirectory, type WorkspaceExecutionRoot } from '../../shared/workflows'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import type { ProjectManager } from '../data/ProjectManager'
 import type { ThreadDataStore } from '../data/ThreadDataStore'
@@ -887,11 +883,4 @@ async function projectCwd(worktreePath: string, subdirectory: string): Promise<s
 
 function writeAgentRecord(path: string, record: AgentWorkspaceRecord): void {
   atomicWriteJsonSync(path, record)
-}
-
-export function assertWorkflowWorkingDirectory(value: unknown): WorkflowWorkingDirectory {
-  if (!isWorkflowWorkingDirectory(value)) {
-    throw new DomainRpcError('invalid_input', 'script.workingDirectory must be thread-workspace, run-staging, or profile-sandbox')
-  }
-  return value
 }

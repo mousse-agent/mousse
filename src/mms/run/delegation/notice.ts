@@ -285,11 +285,6 @@ function questionAnswerNotice(payload: QuestionAnswerPayload): string {
   return notice({ kind: 'question_answered', ref: payload.requestId }, parts)
 }
 
-/** One line per inbox row; server-authored, never model-supplied. */
-export function formatInboxNotice(row: InboxRecord, context: NoticeContext = {}): string {
-  return planWakeNotice([row], context).text
-}
-
 /** The wake turn's prompt or steer text for a batch of rows. */
 export function formatWakeNotice(rows: readonly InboxRecord[], context: NoticeContext = {}): string {
   return planWakeNotice(rows, context).text

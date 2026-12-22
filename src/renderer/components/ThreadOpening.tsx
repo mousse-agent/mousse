@@ -11,11 +11,6 @@ import { OPENING_CUE_MS, retryOpenThread } from '../lib/threadActions'
 import { openingCueOf, useAppStore } from '../stores/appStore'
 import '../styles/threadOpening.css'
 
-/** The thread slow to open, if any (`openingCueOf`): the title says it is opening. */
-export function useOpeningCue(): string | null {
-  return useAppStore(openingCueOf)
-}
-
 
 function useComputerName(node: string | undefined): string {
   return useComputer(node)?.name ?? UNKNOWN_COMPUTER_NAME

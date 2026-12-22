@@ -6,8 +6,6 @@ import { treeDigest, type ReleaseRecord } from './integrity'
 import { installedVersions, pointUnitAtLauncher, switchLauncher, versionExecutable, type LinuxInstall } from './linuxLayout'
 import { linuxAssetName } from './releaseAssets'
 
-export { childEnvironment, messageOf, settleSwitch, type Outcome } from './installer'
-
 /** A release file is about 200 MB and unpacks to about 550 MB; this much must be free before a download starts. */
 export const MIN_FREE_BYTES = 1_200 * 1024 * 1024
 const UNPACK_TIMEOUT_MS = 10 * 60_000

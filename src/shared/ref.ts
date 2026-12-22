@@ -51,29 +51,8 @@ export function formatRef(ref: Ref): RefString {
 }
 
 export const THREAD_REF_LINK_PREFIX = 'mousse://thread/'
-export const BOT_REF_LINK_PREFIX = 'mousse://bot/'
-
-function parseLink(prefix: string, href: unknown): Ref | undefined {
-  if (typeof href !== 'string' || href.slice(0, prefix.length).toLowerCase() !== prefix) return undefined
-  return parseRef(href.slice(prefix.length).replace(/\/$/, ''))
-}
 
 /** `mousse://thread/<ref>`. */
 export function threadRefLink(ref: Ref): string {
   return `${THREAD_REF_LINK_PREFIX}${formatRef(ref)}`
-}
-
-/** The thread a `mousse://thread/<ref>` link names (one trailing `/` allowed), else undefined. */
-export function parseThreadRefLink(href: unknown): Ref | undefined {
-  return parseLink(THREAD_REF_LINK_PREFIX, href)
-}
-
-/** `mousse://bot/<ref>`. */
-export function botRefLink(ref: Ref): string {
-  return `${BOT_REF_LINK_PREFIX}${formatRef(ref)}`
-}
-
-/** The bot a `mousse://bot/<ref>` link names (one trailing `/` allowed), else undefined. */
-export function parseBotRefLink(href: unknown): Ref | undefined {
-  return parseLink(BOT_REF_LINK_PREFIX, href)
 }

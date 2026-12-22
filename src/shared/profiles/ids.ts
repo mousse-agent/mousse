@@ -39,7 +39,3 @@ export function canonicalizeProfileSlug(value: string): string {
   }
   return slug
 }
-
-export function isReservedProfileSlug(slug: string): boolean {
-  return slug === DEFAULT_PROFILE_SLUG
-}

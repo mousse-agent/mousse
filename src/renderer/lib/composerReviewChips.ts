@@ -207,8 +207,3 @@ export function registerReviewChip(pick: ReviewChipEntry): string {
   }
   return token
 }
-
-/** For tests: forgets the registry, so the next read starts from local storage. */
-export function resetReviewChipsForTest(): void {
-  shared = null
-}

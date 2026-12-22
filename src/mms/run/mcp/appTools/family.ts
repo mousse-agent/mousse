@@ -55,18 +55,6 @@ export function familyRelation(lookup: FamilyLookup, callerThreadId: string, tar
   return null
 }
 
-const RELATION_WORDS: Readonly<Record<FamilyRelation, string>> = {
-  parent: 'your parent',
-  child: 'your subagent',
-  sibling: 'a sibling of yours',
-  descendant: 'a subagent below your subagents',
-  native: 'a helper its runtime started'
-}
-
-export function familyWords(relation: FamilyRelation): string {
-  return RELATION_WORDS[relation]
-}
-
 /**
  * Who may send a message to a thread of the caller's family (docs/plans/tool-api.md §2.1 `thread_send`): a note or work
  * goes to any family member (a read-only subagent sends work only below itself: `centralScope`). A native helper's

@@ -1,14 +1,5 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
-import {
-  BackgroundJobService,
-  ENDED_JOB_KEEP_MS,
-  JOB_OUTPUT_CHARS,
-  MAX_ENDED_JOBS_PER_OWNER,
-  MAX_MATCH_CHARS,
-  matchProblem,
-  type JobEnd,
-  type JobInfo
-} from '../background/BackgroundJobService'
+import { BackgroundJobService, matchProblem, type JobEnd, type JobInfo } from '../background/BackgroundJobService'
 
 /**
  * A bot's background watchers (`watch_start`): a command that runs on its own, beside the bot, until it exits, prints a
@@ -24,12 +15,6 @@ export const DEFAULT_WATCHER_MINUTES = 60
 export const MAX_WATCHER_MINUTES = 7 * 24 * 60
 /** Most characters of the command and the match. */
 export { MAX_WATCHER_COMMAND_CHARS } from '../../shared/bots/personal/wakes'
-export const MAX_WATCHER_MATCH_CHARS = MAX_MATCH_CHARS
-/** All of a command's output the bot can read (`watch_list` with its id): its last characters. */
-export const WATCHER_OUTPUT_CHARS = JOB_OUTPUT_CHARS
-/** A command that ended stays readable this long, the last few of each bot. */
-export const ENDED_WATCHER_KEEP_MS = ENDED_JOB_KEEP_MS
-export const MAX_ENDED_WATCHERS_PER_BOT = MAX_ENDED_JOBS_PER_OWNER
 
 /** How a watcher ended. `stopped`: by the bot, the owner, or the bot going (no wake follows). */
 export type WatcherEnd =

@@ -17,13 +17,6 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
  */
 export const PI_RETRY_SETTINGS = Object.freeze({ enabled: true, maxRetries: 5, baseDelayMs: 1600, provider: Object.freeze({ maxRetries: 0 }) })
 
-/** The longest Pi waits between attempts of one request under `retry`. */
-export function worstCaseBackoffMs(retry: { maxRetries: number; baseDelayMs: number } = PI_RETRY_SETTINGS): number {
-  let total = 0
-  for (let attempt = 1; attempt <= retry.maxRetries; attempt += 1) total += retry.baseDelayMs * 2 ** (attempt - 1)
-  return total
-}
-
 export interface PiSettingsInput {
   /** The shell Pi's `bash` tool runs (Windows: Git Bash). */
   shellPath?: string

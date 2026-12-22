@@ -187,12 +187,6 @@ export interface ProviderCheckpoint {
   preambleHash?: string
 }
 
-/** Truth returned when opening a provider session before prompt assembly. */
-export type SessionOpenResult =
-  | { state: 'resumed'; sessionId: string; headEntryId: string | null; runtimeKey: string; preambleHash?: string }
-  | { state: 'interrupted'; sessionId: string; headEntryId: string | null; runtimeKey: string; preambleHash?: string }
-  | { state: 'fresh'; reason: 'no_session' | 'runtime_changed' | 'session_missing' | 'cleared' | 'head_diverged' }
-
 export interface AttemptRecord {
   attemptId: string
   runId: string

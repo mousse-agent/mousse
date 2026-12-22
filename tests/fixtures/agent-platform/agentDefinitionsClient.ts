@@ -1,8 +1,7 @@
-import type { AgentPlatformRequester } from '../../shared/agentPlatform'
-import type { AgentDefinitionsClient } from '../components/agentDefinitions/client'
+import type { AgentPlatformRequester } from '../../../src/shared/agentPlatform'
 
-/** Uses the host's profile-bound bridge; no local persistence or fixture fallback. */
-export function createAgentDefinitionsClient(transport: AgentPlatformRequester): AgentDefinitionsClient {
+/** Calls the saved agent methods. */
+export function createAgentDefinitionsClient(transport: AgentPlatformRequester): Record<string, (params: any) => Promise<any>> {
   return {
     list: (params) => transport.request('agentDefinitions.list', params),
     get: (params) => transport.request('agentDefinitions.get', params),

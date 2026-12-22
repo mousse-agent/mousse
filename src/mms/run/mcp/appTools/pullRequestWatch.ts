@@ -3,8 +3,6 @@ import { PullRequestWatchError, type PullRequestWatchService } from '../../../gi
 import type { AppToolHost } from './host'
 import { json, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 
-export const PULL_REQUEST_WATCH_TOOL_NAMES = ['watch_pull_request', 'unwatch_pull_request'] as const
-
 const error = (text: string): ToolOutcome => ({ text, isError: true })
 
 function threadOf(ctx: ToolCallContext): string {
