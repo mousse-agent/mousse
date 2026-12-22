@@ -453,7 +453,13 @@ The executor lives in `src/mms/orchestrator/OrchestratorService.ts`: `effectExec
 - Boundary per adapter: pi = the `streamSimple` call/stream chunks; claude-subscription = SDK `query()` messages; antigravity = ACP JSON-RPC frames. Record at the wire where one exists (ACP); otherwise at the SDK call boundary and say so in the fixture header.
 - `tests/run/scenarios/*.ts` each run against every adapter present in the fixture dir: plain turn; steer mid-turn; steer mid-tool; stop mid-stream; provider error; context-overflow compaction; restart mid-turn (reopen db, `reconcileOnBoot`).
 - **Steer mid-tool** (`tests/run/scenarios/steer-mid-tool/`): a person steers while a command runs. No steer cancels the command: it runs to its end and keeps its result, then the steer is read once, in the same run. ACP agents, Antigravity included, send it as the next prompt once the prompt ends; Claude Code cuts it in once the model writes after the result. The Codex and Cursor fixtures have the steer reach the adapter after the command's result. Pi has no fixture; `steer-mid-turn` covers its steer. A cue frame marked `exclusive: true` settles its action before any later frame is read, so the steer lands while the command runs.
-- Recorder scripts under `scripts/run-record-*.mjs`, run by hand with real credentials; a nightly canary job is tracked separately (#79 follow-up).
+- **Recording a fixture** is done by hand with a real signed-in account, never in CI. A nightly canary job is tracked separately (#79 follow-up).
+  - ACP agents: `scripts/record-acp-fixture.mjs` opens one session, sends one prompt and writes the fixture. Its header comment has the command.
+  - Other adapters, and scenarios with a steer or a stop:
+    1. Wrap the boundary with `TranscriptRecorder` (`ReplayTransport.ts`). Call `recorder.out(frame)` with the same projection the adapter's replay file in `testkit/` compares, `recorder.in(frame)` for every value the provider returns, and `recorder.cue({ action, text })` when you steer or stop the run.
+    2. Send the prompt from `tests/run/scenarios/<scenario>/input.ts`, and steer or stop at the moment the cue marks.
+    3. Call `recorder.write('tests/run/fixtures/<scenario>/<adapter>.ndjson')`. The header records the boundary and the time.
+  - Remove account identifiers and secrets before committing, then run `npx vitest run tests/run/scenarios -t <scenario>`.
 
 ### 13.7 Exit criteria
 

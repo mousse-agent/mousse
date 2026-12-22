@@ -78,7 +78,7 @@ const SCOPE = Type.Union([Type.Literal('now'), Type.Literal('always')], { descri
 
 const CARD_TITLE = Type.Optional(Type.String({ description: `A short title, at most ${MAX_CARD_TITLE_CHARS} characters.` }))
 
-/** A card's four kinds (`cardOf` checks each strictly: its own fields only, within their limits). */
+/** A card's kinds (`cardOf` checks each strictly: its own fields only, within their limits). */
 const card = (description?: string) => Type.Union([
   Type.Object({
     type: Type.Literal('facts'),
@@ -110,7 +110,12 @@ const card = (description?: string) => Type.Union([
       path: Type.String({ description: 'A PNG, JPEG, GIF or WebP: in your files folder, its full path or one relative to the folder; on the web, its https: address.' }),
       caption: Type.Optional(Type.String({ description: `At most ${MAX_GALLERY_CAPTION_CHARS} characters.` }))
     }), { description: `1 to ${MAX_GALLERY_FILES} pictures.` })
-  }, { description: 'Pictures: ones from your files folder (you made, saved or were handed by a tool) and ones on the web.' })
+  }, { description: 'Pictures: ones from your files folder (you made, saved or were handed by a tool) and ones on the web.' }),
+  Type.Object({
+    type: Type.Literal('html'),
+    title: CARD_TITLE,
+    html: Type.String({ description: 'HTML with its styles in it (style attributes or a <style>) and inline SVG. It is as wide as the chat allows, which can be narrow, and as tall as what is in it. It has the chat\'s font and colours: var(--text-primary), var(--text-secondary), var(--accent), var(--surface-soft), var(--border). A PNG, JPEG, GIF or WebP from the web shows by its whole https: address. It is drawn as a still picture: scripts, links and controls do nothing there, and an applet is for those.' })
+  }, { description: 'A layout of your own, such as a table, a timeline, a ticket or a small chart.' })
 ], description ? { description } : {})
 
 /** What one `question_ask` question takes besides its words: its answers and what happens if the owner doesn't answer. */
@@ -398,7 +403,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_CARD_TOOL,
-    description: `Show a small card with your next message: facts (keys and values), a checklist, progress, or a gallery of pictures, from your files folder or the web. Use one when it reads better than prose, such as specs to compare, steps and where each stands, or pictures you made or found. Don't repeat what the card says in your words. Text only: no HTML.`,
+    description: `Show a small card with your next message: facts (keys and values), a checklist, progress, a gallery of pictures, from your files folder or the web, or a layout of your own in HTML. Use one when it reads better than prose, such as specs to compare, steps and where each stands, or pictures you made or found. Don't repeat what the card says in your words.`,
     parameters: Type.Object({ card: card() })
   },
   {

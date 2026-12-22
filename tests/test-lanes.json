@@ -114,6 +114,7 @@
     "tests/platformMainBundleImports.test.ts",
     "tests/preloadIsolation-electron.test.ts",
     "tests/renderer/bot-chat-pin-electron.test.ts",
+    "tests/renderer/bot-html-card-electron.test.ts",
     "tests/renderer/island-notice-electron.test.ts",
     "tests/renderer/menu-shortcut-gate-electron.test.ts",
     "tests/renderer/profile-footer-electron.test.ts",
