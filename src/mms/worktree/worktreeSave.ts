@@ -584,7 +584,7 @@ async function saveHoldsOnlyItsCommit(path: string, commonDir: string, save: Wor
  * has its registration and record dropped (`released`). `stillDue` runs right before the folder is renamed aside. The
  * caller holds the thread's lease, when there is a thread, and the repository's.
  */
-export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; path: string; commonDir: string; filters: boolean; untouched: () => Promise<string | undefined>; stillDue?: () => string | undefined }): Promise<ReleaseOutcome> {
+export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; path: string; commonDir: string; filters: boolean; untouched: () => Promise<string | undefined>; stillDue: () => string | undefined }): Promise<ReleaseOutcome> {
   const { list } = input
   const record = await list.atPath(input.path)
   if (!record || record.state.kind === 'lost' || (record.state.kind === 'live' || record.state.kind === 'trimmed') && !await present(input.path)) {
@@ -605,7 +605,7 @@ export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; pa
   let made: string | undefined
   let holdsNothing = false
   const swept = await sweepWorktreeAsync({
-    list, record, stillDue: input.stillDue ?? (() => undefined),
+    list, record, stillDue: input.stillDue,
     afterSave: async (save) => {
       made = save.commit
       const touched = await input.untouched()

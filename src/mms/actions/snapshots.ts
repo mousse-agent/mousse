@@ -1,6 +1,6 @@
 import { spawnGitSync, withGitDiskAdmission } from '../git/gitSpawn'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, rmSync, type Stats } from 'node:fs'
+import { existsSync, lstatSync, rmSync, type Stats } from 'node:fs'
 import { lstat, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, parse, resolve, sep } from 'node:path'
@@ -1344,6 +1344,29 @@ export function* takeSnapshotSteps(cwd: string, input: SnapshotInput, checkpoint
   return snapshot
 }
 
+
+/**
+ * Whether the files of a linked worktree are still those of its last recorded snapshot. Reads side by side against the
+ * index the last snapshot left (or the worktree's own, before its first one), whose stat data lets Git skip every file
+ * nobody touched; nothing is written and no lock is needed. An ignored file someone force-added, or stopped tracking,
+ * since shows only in the worktree's own index (`followTrackedFiles`). Anything unsure counts as changed: a snapshot then
+ * says.
+ */
+export async function filesAreAtSnapshot(worktree: string, gitDir: string, sha: string): Promise<boolean> {
+  const index = join(gitDir, 'mousse', 'snapshot-index')
+  const env = existsSync(index) ? { GIT_INDEX_FILE: index } : undefined
+  const forced = ['ls-files', '-z', '--cached', '--ignored', '--exclude-standard']
+  const [tracked, untracked, added, known] = await Promise.all([
+    tryGitAsync(worktree, ['diff-index', '--quiet', sha, '--'], env),
+    tryGitAsync(worktree, ['ls-files', '--others', '--exclude-standard', '--directory', '--no-empty-directory', '--', '.', NOT_MOUSSE], env),
+    tryGitAsync(worktree, forced),
+    tryGitAsync(worktree, forced, env)
+  ])
+  if (!tracked.ok || !untracked.ok || untracked.stdout || !added.ok || !known.ok) return false
+  // Sets: a path in a merge conflict is listed once per side.
+  const [now, before] = [added, known].map((listed) => new Set(nul(listed.stdout).filter(ownPath)))
+  return now!.size === before!.size && [...now!].every((path) => before!.has(path))
+}
 
 /** Records the worktree's files as a snapshot (see `takeSnapshotSteps`), without blocking the daemon. */
 export function takeSnapshotAsync(cwd: string, input: SnapshotInput): Promise<Snapshot> {
