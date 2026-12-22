@@ -1,4 +1,4 @@
-> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it. Spaces were removed too.
 
 # Mousse Net: Bridge and Spaces — implementation plan (draft 4)
 

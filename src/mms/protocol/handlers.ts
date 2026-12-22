@@ -28,10 +28,9 @@ import type { ProjectIconChoice } from '../../shared/projectIcon'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
-import { assertHeldThreadLease, withGitMutationLocks } from '../actions/GitOperationCoordinator'
-import { tryAcquireExecutionLease, waitAcquireExecutionLease, type ThreadLeaseHandle, heartbeatExecutionLease, releaseExecutionLeaseHandle, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner } from '../queue/ThreadExecutionLease'
+import { withGitMutationLocks } from '../actions/GitOperationCoordinator'
+import { waitAcquireExecutionLease, type ThreadLeaseHandle, releaseExecutionLeaseHandle, isExecutionLeaseHeld } from '../queue/ThreadExecutionLease'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
-import { ThreadTerminalWriters } from '../terminals/threadTerminalWriter'
 import { assertEpisodePath } from '../agents/WorkspaceAccessPolicy'
 import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../shared/permissionMode'
 import type { Answerer } from '../run/approvalRights'
@@ -116,7 +115,6 @@ import {
   asOptionalChatMode,
   asOptionalString,
   asThreadAnsweredAs,
-  asOptionalStringEnvMap,
   asOptionalTaskStatus,
   asScheduledJobPatch,
   asScope,
@@ -130,7 +128,7 @@ import { FIRST_SEND_BINDING_CAPABILITY, PROTOCOL_CAPABILITIES, PROTOCOL_METHODS,
 import type { ProtocolEventType } from './types'
 import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, withoutImageBytes, withImageBudget } from './transcriptPaging'
 import { isOpenActivityRow } from '../run/restartNote'
-import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_PTY_MAX_COLS, ROUTED_PTY_MAX_ROWS, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
 import { waitOnRun } from '../run/runWait'
 import { hasReadableMessage, messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
@@ -147,7 +145,7 @@ import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { PROJECT_FOLDER_PUBLISH_REASON, PROJECT_FOLDER_REASON, threadPlacement } from '../workspace/threadPlacement'
 import { isProjectFolderWorkspace, ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
-import { settledPreparation } from '../workspace/workspacePreparation'
+import { onWorkspaceSettled, settledPreparation } from '../workspace/workspacePreparation'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { uncommittedLeftBehindNote, WorkspaceResolver } from '../workspace/WorkspaceResolver'
 import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadRecovery } from '../workspace/workspaceRecovery'
@@ -165,7 +163,7 @@ import { UndoRetentionService } from '../actions/UndoRetentionService'
 import { ReceiptRefReleaseService } from '../actions/ReceiptRefReleaseService'
 import { readActions } from '../actions/actionsFile'
 import { releaseSnapshotRefs } from '../actions/SnapshotRefReleaseService'
-import { inThreadSnapshotScopeAsync, snapshotsOffReason } from '../workspace/SnapshotWorkspace'
+import { inThreadSnapshotScopeAsync, snapshotsOffReason, startedInSnapshotStore } from '../workspace/SnapshotWorkspace'
 import { RedoService } from '../actions/RedoService'
 import { CodeRevertService } from '../actions/CodeRevertService'
 import { ConversationBranchService, FIRST_BRANCH_ID } from '../actions/ConversationBranchService'
@@ -188,6 +186,7 @@ import { ensureBuiltInBot } from '../bots/builtIn'
 import { formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { lexicalGuard, type GuardedPath, type PathGuard, type PathIntent } from '../files/pathGuard'
 import { PathContainmentError, routedGuardFor } from '../files/routedGuard'
+import { syncProcessGraphicalSession } from '../harness/graphicalSession'
 import { ROUTED_STAGE_ITEM_BYTES } from '../../shared/bridge/routed'
 import { grepWorkspace } from '../files/WorkspaceGrep'
 import { getWorkspaceIndexRegistry } from '../files/WorkspaceIndexRegistry'
@@ -232,14 +231,16 @@ function asBotTerminalBot(value: unknown): string {
   return value
 }
 
+/** The size of the view that shows a terminal. */
+function asTerminalSize(p: Record<string, unknown>): { cols: number; rows: number } {
+  return { cols: asBoundedInt(p.cols, 'cols', { min: 1, max: ROUTED_PTY_MAX_COLS }), rows: asBoundedInt(p.rows, 'rows', { min: 1, max: ROUTED_PTY_MAX_ROWS }) }
+}
+
 /** A send's answer as a window is sent it: a queued message's images within the queue's preview budget. */
 function queueItemForClient<T>(sent: T): T {
   const item = (sent as { queueItem?: { images?: Array<{ name: string; mimeType: string; data?: string }> } } | null)?.queueItem
   return item?.images?.length ? { ...sent, queueItem: withImageBudget([item])[0] } : sent
 }
-
-/** The writer holds of open terminals, one per thread and caller (`pty.create`). */
-const threadTerminalWriters = new ThreadTerminalWriters()
 
 export interface HandlerContext {
   mms: MmsProfileServices
@@ -1024,6 +1025,25 @@ async function threadLinksPullRequest(ctx: HandlerContext, threadId: string, ide
 }
 
 /**
+ * A piece (`offset`, `length`) of the picture from the web at `address`, fetched and kept for this thread by this
+ * service. The caller has proved that something the thread shows names that address as a picture.
+ */
+async function threadWebPicture(ctx: HandlerContext, threadId: string, address: string, p: Record<string, unknown>): Promise<{ mimeType: string; size: number; offset: number; data: string }> {
+  const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
+  const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
+  let kept
+  try {
+    kept = await ctx.mms.webPictures.get({ kind: 'thread', id: threadId }, address)
+  } catch (error) {
+    if (error instanceof WebPictureError) throw new DomainRpcError('web_picture_failed', error.message, { reason: `web_${error.code}` })
+    throw error
+  }
+  if (offset > kept.size) throw new DomainRpcError('invalid_params', 'offset is outside the picture.')
+  const piece = await ctx.mms.webPictures.readPiece(kept, offset, length)
+  return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
+}
+
+/**
  * A thread's stored reply (an assistant message), from the loaded session or else from the thread's database; refused
  * for a thread that is not (or no longer) there. Undefined for a message that is gone or is not a reply.
  */
@@ -1453,6 +1473,9 @@ function branchNameSource(ctx: HandlerContext, threadId: string): string | undef
   return first ?? ctx.mms.threads.getThread(threadId)?.name
 }
 
+/** How often the lease is asked for (every 50 ms) while a worktree is made or brought back: two minutes, as a large one can take. */
+const WORKSPACE_WAIT_ATTEMPTS = 2_400
+
 /**
  * Makes sure a thread that works in its own worktree has one before a file write, terminal or Git action uses it.
  * A thread in its project's folder (`threadPlacement`) gets none: those actions run in the project folder.
@@ -1470,10 +1493,21 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
   if (!heldThreadLease) {
     await settledPreparation(directory)
     // Only making, claiming or rebuilding the worktree takes the thread's lease. A thread in its project's folder, or one
-    // whose worktree is ready, is used as it is: a Git action does not wait for a terminal open in the thread, which
-    // holds the lease for as long as it runs.
-    if (await workspaceNeedsWriter(manager, manager.load(), placement)) {
-      const lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace' })
+    // whose worktree is ready, is used as it is.
+    for (;;) {
+      // A turn that just started makes or brings back the worktree itself and holds the lease until it ends: this waits
+      // for the worktree, not for the turn. Listened for before the record is read, so none is missed.
+      const settled = new AbortController()
+      const forget = onWorkspaceSettled(directory, () => settled.abort())
+      let lease: ThreadLeaseHandle
+      try {
+        if (await worksInPlace(directory, manager, project)) return
+        if (!await workspaceNeedsWriter(manager, manager.load(), placement)) break
+        lease = await waitAcquireExecutionLease(directory, { source: 'task-workspace', signal: settled.signal, maxAttempts: WORKSPACE_WAIT_ATTEMPTS })
+      } catch (error) {
+        if (settled.signal.aborted) continue
+        throw error
+      } finally { forget() }
       try {
         return await ensureOwnedTaskWorkspace(ctx, params, lease)
       } finally {
@@ -1481,6 +1515,7 @@ async function ensureOwnedTaskWorkspace(ctx: HandlerContext, params: Record<stri
       }
     }
   }
+  if (heldThreadLease && await worksInPlace(directory, manager, project)) return
   const workspace = manager.load()
   if (workspace?.prepared) {
     await new WorkspaceResolver(directory, threadId, project, placement).resolve('agent', 'main', undefined, heldThreadLease, branchNameSource(ctx, threadId))
@@ -1503,7 +1538,7 @@ function worktreeLocked(): DomainRpcError {
   return new DomainRpcError('worktree_locked', 'Worktree mode is locked once a workspace is provisioned.')
 }
 
-/** Whether work started in the thread: a turn under way, a message, or a recorded action (a file write, a terminal's). */
+/** Whether work started in the thread: a turn under way, a message, or a recorded action (a file write). */
 function threadStartedWork(ctx: HandlerContext, threadId: string, directory: string): boolean {
   return ctx.mms.orchestrator.isTurnActive(threadId) || ctx.mms.orchestrator.getMessages(threadId).length > 0 || readActions(directory).length > 0
 }
@@ -1511,8 +1546,8 @@ function threadStartedWork(ctx: HandlerContext, threadId: string, directory: str
 /**
  * Whether the thread's workspace keeps it from switching between a worktree and its project folder: a worktree of its
  * own, or a project-folder record of a thread where work started. A project-folder record an empty chat got from a
- * branch switch holds nothing and is dropped by the switch (`dropUnusedProjectFolder`). A terminal on such a chat holds
- * neither the record nor the thread's lease (`terminalBeforeWork`).
+ * branch switch holds nothing and is dropped by the switch (`dropUnusedProjectFolder`). A terminal on such a chat makes
+ * no record (`terminalBeforeWork`).
  */
 function checkoutLocked(ctx: HandlerContext, threadId: string, directory: string, workspace: ThreadWorkspaceMetadata | undefined): boolean {
   if (!workspace || workspace.prepared || (workspace.lifecycle !== 'ready' && workspace.lifecycle !== 'provisioning')) return false
@@ -1523,7 +1558,7 @@ function checkoutLocked(ctx: HandlerContext, threadId: string, directory: string
 /**
  * Whether a terminal opened on the thread starts in its project's folder and leaves the thread's workspace alone: a
  * chat in a project where no work started and that has no worktree of its own (a prepared one is not yet its own). It
- * writes no workspace record or pin and takes no lease, so the checkout stays free until the first send applies it.
+ * writes no workspace record or pin, so the checkout stays free until the first send applies it.
  */
 function terminalBeforeWork(ctx: HandlerContext, threadId: string, directory: string, task: Thread): boolean {
   if (!task.projectId) return false
@@ -1537,11 +1572,19 @@ function worktreeNeedsRestore(manager: ThreadWorkspaceManager, workspace: Thread
   return manager.comesBackOnUse(workspace)
 }
 
+/**
+ * Whether the thread works in the project folder whatever its placement: a folder without Git, or one the thread started
+ * in with the folder's hidden store (`WorkspaceResolver.resolve`). It never has a worktree or a record of one.
+ */
+async function worksInPlace(directory: string, manager: ThreadWorkspaceManager, project: string): Promise<boolean> {
+  return !manager.load() && (startedInSnapshotStore(directory) || !(await manager.resolveRepositoryAsync(project)).capability.gitBacked)
+}
+
 /** Whether {@link ensureOwnedTaskWorkspace} has a worktree to claim, make or restore, which needs the thread's lease. */
 async function workspaceNeedsWriter(manager: ThreadWorkspaceManager, workspace: ThreadWorkspaceMetadata | undefined, placement: ReturnType<typeof threadPlacement>): Promise<boolean> {
   if (workspace?.prepared) return true
   if (placement === 'project-folder') return false
-  return !workspace || await worktreeNeedsRestore(manager, workspace)
+  return !workspace || workspace.lifecycle === 'provisioning' || Boolean(workspace.rebuilding) || await worktreeNeedsRestore(manager, workspace)
 }
 
 /** Refusals that follow from a thread's worktree being the thread's own. Each has a fixed code the GUI can show copy for. */
@@ -2858,17 +2901,30 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'applets.get':
     case 'applets.state.get':
     case 'applets.state.save':
-    case 'applets.export': {
+    case 'applets.export':
+    case 'applets.picture': {
       if (!isObject(params)) throw new Error('Expected applet request.')
       if (params.profileId !== undefined && params.profileId !== ctx.mms.profileId) throw new Error('Applet profile binding changed.')
-      const allowed = new Set(['profileId', 'threadId', 'appletId', 'revisionId', ...(method === 'applets.state.save' ? ['state'] : []), ...(method === 'applets.export' ? ['format','appearance'] : [])])
+      const allowed = new Set(['profileId', 'threadId', 'appletId', 'revisionId', ...(method === 'applets.state.save' ? ['state'] : []), ...(method === 'applets.export' ? ['format','appearance'] : []), ...(method === 'applets.picture' ? ['src', 'offset', 'length'] : [])])
       if (Object.keys(params).some(key => !allowed.has(key))) throw new Error('Unexpected applet request field.')
       const threadId = asString(params.threadId, 'threadId', 160)
       const appletId = asString(params.appletId, 'appletId', 80)
       const revisionId = asString(params.revisionId, 'revisionId', 80)
-      const messages = ctx.mms.threads.loadThreadData(threadId).messages
-      const visible = messages.some(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming && message.presentationParts?.some(part => part.type === 'applet' && part.reference.appletId === appletId && part.reference.revisionId === revisionId))
-      if (!visible) throw new DomainRpcError('applet_unavailable', 'Applet is not available in this conversation.')
+      const checkShown = () => {
+        const messages = ctx.mms.threads.loadThreadData(threadId).messages
+        const visible = messages.some(message => !message.hidden && message.role === 'assistant' && !message.incomplete && !message.streaming && message.presentationParts?.some(part => part.type === 'applet' && part.reference.appletId === appletId && part.reference.revisionId === revisionId))
+        if (!visible) throw new DomainRpcError('applet_unavailable', 'Applet is not available in this conversation.')
+      }
+      checkShown()
+      if (method === 'applets.picture') {
+        // Only an address this applet's own source writes out as a picture, never one a window or a page makes up.
+        const address = webImageAddress(asString(params.src, 'src', 8192))
+        if (!address || !ctx.mms.applets.webPictures(threadId, appletId, revisionId).includes(address)) throw new DomainRpcError('image_not_found', 'That applet shows no such picture.')
+        const piece = await threadWebPicture(ctx, threadId, address, params)
+        // Checked again once it is read, so a thread cleared meanwhile hands nothing over.
+        checkShown()
+        return piece
+      }
       if (method === 'applets.get') return ctx.mms.applets.load(threadId, appletId, revisionId)
       if (method === 'applets.state.get') return {state: ctx.mms.applets.loadState(threadId, appletId, revisionId)}
       if (method === 'applets.state.save') {
@@ -3582,18 +3638,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           if (!address) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
           return address
         }
-        const address = await shown()
-        let kept
-        try {
-          kept = await ctx.mms.webPictures.get({ kind: 'thread', id: threadId }, address)
-        } catch (error) {
-          if (error instanceof WebPictureError) throw new DomainRpcError('web_picture_failed', error.message, { reason: `web_${error.code}` })
-          throw error
-        }
-        if (offset > kept.size) throw new DomainRpcError('invalid_params', 'offset is outside the picture.')
-        const piece = await ctx.mms.webPictures.readPiece(kept, offset, length)
+        const piece = await threadWebPicture(ctx, threadId, await shown(), p)
         await shown()
-        return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
+        return piece
       }
       const unloaded = !ctx.mms.orchestrator.hasSession(threadId)
       const reply = unloaded
@@ -3706,8 +3753,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const directory = ctx.mms.threads.getThreadDir(threadId)
       const thread = await setDraftCheckout(directory, { enabled, picked: pickedCheckout }, async ({ enabled, picked }, latest) => {
         await settledPreparation(directory)
-        // Refused at once, without waiting for the lease a terminal open in the thread holds: the window then makes a
-        // new thread for the send.
+        // Refused at once, without waiting for the thread's lease: the window then makes a new thread for the send.
         const shown = ctx.mms.threads.getThread(threadId)
         if (shown && shown.worktreeEnabled !== enabled && checkoutLocked(ctx, threadId, directory, new ThreadWorkspaceManager(directory).load())) {
           if (!latest()) return shown
@@ -4548,21 +4594,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
       const agentId = asString(p.agentId, 'agentId', 256)
-      // A terminal opened from another computer (whose terminal switch is on: the routed row's check) takes a folder,
-      // command, shell arguments and variables as one opened here does: it is a shell on this computer as the owner either
-      // way. Its folder is held to the thread's, as a window's is.
+      // A terminal opened from another computer (whose terminal switch is on: the routed row's check) is the person's own
+      // shell on this computer, as one opened here is. Its folder is held to the thread's, as a window's is.
       const routed = ctx.connection?.bridgeCaller
       if (routed && threadId === '__unbound__') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       // A terminal of no thread that names no folder starts in the home folder, not wherever the service was started.
       let cwd = asOptionalString(p.cwd, 4096) ?? (threadId === '__unbound__' ? homedir() : process.cwd())
-      const command = asOptionalString(p.command, 4096)
       // The quick action that opened it, by name (`RunningRegistry` tells agents what runs in it).
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
-      const env = asOptionalStringEnvMap(p.env, 'env')
-      const shellArgs =
-        p.shellArgs === undefined
-          ? undefined
-          : asStringArray(p.shellArgs, 'shellArgs', { maxItems: 32, maxItemLen: 1024 })
+      // Linux: a shell started now belongs to the desktop as it is now, so what runs in it finds the clipboard and windows.
+      await syncProcessGraphicalSession()
+      const options = { threadId, ...(p.cols === undefined ? {} : asTerminalSize(p)), ...(label ? { label } : {}) }
       const task = threadId !== '__unbound__' ? ctx.mms.threads.getThread(threadId) : undefined
       if (threadId !== '__unbound__' && !task) throw new DomainRpcError('thread_not_found', 'Task not found for terminal', { threadId })
       const directory = task ? ctx.mms.threads.getThreadDir(threadId) : undefined
@@ -4581,23 +4623,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         if (!projectPath) throw new DomainRpcError('thread_has_no_folder', 'Task has no project workspace')
         let folder = projectPath
         if (p.cwd !== undefined) { try { folder = assertEpisodePath(projectPath, cwd) } catch { folder = projectPath } }
-        // Admitted like a terminal that takes the lease: not while the thread is trashed or deleted.
-        const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, startable(folder), command, { threadId, env, shellArgs, ...(label ? { label } : {}) }))
+        // Not while the thread is trashed or deleted.
+        const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, startable(folder), options))
         routed?.onTerminalCreated?.(ptyId)
         ctx.mms.threadRuntimes.registerPty(threadId, ptyId)
         return { ptyId, ptys: ctx.mms.ptyManager.list(threadId) }
       }
-      if (directory) await settledPreparation(directory)
       const manager = directory ? new ThreadWorkspaceManager(directory) : undefined
-      // A project terminal cannot bypass a task's writer ownership by naming its checkout.
-      if (!task) for (const candidate of ctx.mms.threads.listAllThreads()) {
-        const owned = new ThreadWorkspaceManager(ctx.mms.threads.getThreadDir(candidate.id)).load()
-        const roots = [owned?.worktreePath, join(ctx.mms.threads.getThreadDir(candidate.id), 'terminal-workspace')].filter((root): root is string => !!root && existsSync(root))
-        for (const root of roots) {
-          try { assertEpisodePath(root, cwd); throw new DomainRpcError('task_terminal_required', 'Use a task-bound terminal for an owned task workspace') }
-          catch (error) { if (String(error).includes('task-bound terminal')) throw error }
-        }
-      }
       const terminalFolder = (metadata: ThreadWorkspaceMetadata | undefined): void => {
         const projectPath = task?.projectId ? resolveThreadProjectPath(ctx.mms.projects, ctx.mms.threads, threadId) : undefined
         if (!metadata) {
@@ -4610,38 +4642,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           cwd = assertEpisodePath(metadata.worktreePath, cwd)
         }
       }
-      // A thread with no project and no workspace has nothing for its terminal to checkpoint or undo: the shell runs in
-      // the thread's scratch folder, so it takes no writer lease. It opens while a turn runs, and a prompt sent while it
-      // stays open runs at once (#1389). Admission still refuses a trashed or deleted thread.
-      const scratchOnly = !!task && !task.projectId && !manager?.load()
-      // The thread's terminals (from this computer, or from one other computer) are one writer under one lease: the
-      // first takes it and starts the terminal turn, the others join, and the last to end checkpoints and releases.
-      const member = directory && !scratchOnly ? await threadTerminalWriters.join(`${resolve(directory)}|${routed ? `node:${routed.node}` : 'local'}`, {
-        acquire: () => tryAcquireExecutionLease(directory, { source: 'task-terminal' }),
-        busy: () => new DomainRpcError('workspace_busy', leaseBusyMessage(readLeaseOwner(getExecutionLeasePath(directory)), 'Task writer is busy; wait for it to finish before opening a terminal')),
-        begin: async (lease) => {
-          if (task?.projectId) await ensureOwnedTaskWorkspace(ctx, { threadId }, lease)
-          const metadata = manager?.load()
-          terminalFolder(metadata)
-          if (!metadata) return async () => undefined
-          const actions = new ThreadActionService(directory)
-          const actionOptions = { threadId, turnId: `terminal:${randomUUID()}`, conversationBranchId: metadata.conversationBranchId, workspacePath: metadata.worktreePath,
-            actor: { kind: 'user' as const }, heldThreadLease: lease, presentationMessageStart: 0, presentationMessageEnd: 0,
-            conversationBoundary: { headEntryId: null },
-            externalEffects: [{ kind: 'unknown' as const, reversible: false as const, description: 'Interactive terminal commands may affect external services or ignored files.' }] }
-          // Edits made outside the terminal are recorded as their own action first; the terminal's action covers only what it changes.
-          const startSha = (await actions.recordOutsideChanges(actionOptions)).startSha
-          // What `beginTurn` checks of the start, read right after the snapshot without blocking; `beginTurn` then runs no Git.
-          const startCheck = await actions.checkTurnStart(actionOptions.workspacePath, startSha)
-          actions.beginTurn(actionOptions, startSha, startCheck)
-          return async (end) => { await actions.checkpointExistingTurn(actionOptions, startSha, end) }
-        },
-        release: (lease) => { releaseExecutionLeaseHandle(lease) },
-        // A terminal joining the hold is admitted like one taking the lease: not while the thread is trashed or deleted.
-        admit: (lease) => withThreadLifecyclePath(directory, 'execution', () => assertHeldThreadLease(directory, lease))
-      }) : undefined
-      let ptyId: string
-      // Sets up the folder and starts the shell; synchronous, so a lease-free terminal runs it inside the admission check.
+      // Sets up the folder and starts the shell; synchronous, so it runs inside the admission check.
       const open = (): string => {
         const metadata = manager?.load()
         terminalFolder(metadata)
@@ -4658,15 +4659,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           mkdirSync(cwd, { recursive: true })
           cwd = assertEpisodePath(directory!, binding.workspaceRelativePath)
         }
-        return ctx.mms.ptyManager.create(agentId, startable(cwd), command, { threadId, env, shellArgs, ...(label ? { label } : {}),
-          ownership: member ? { assert: () => assertHeldThreadLease(directory!, member.lease), heartbeat: () => { heartbeatExecutionLease(member.lease) },
-            settled: () => member.leave() } : undefined
-        })
+        // A thread's folder is kept by `opening` below. A terminal of no thread is seen by cleanup only once it runs, right
+        // after this, so it does not start in a worktree cleanup has already said goes.
+        if (!task && ctx.mms.worktreeList.leaving(cwd)) throw new DomainRpcError('folder_missing', 'That worktree is being put away, so the terminal cannot start in it.', { threadId })
+        return ctx.mms.ptyManager.create(agentId, startable(cwd), options)
       }
+      // A terminal is the person's own shell: it takes no lease, records no action and never waits for a turn. It waits only
+      // while its thread's folder is being made or brought back, and cleanup keeps the folder from the moment it is asked for.
+      const opened = task ? ctx.mms.ptyManager.opening(threadId) : undefined
+      let ptyId: string
       try {
-        ptyId = scratchOnly ? withThreadLifecyclePath(directory!, 'execution', open) : open()
-        member?.started()
-      } catch (error) { if (member) await member.leave(); throw error }
+        if (task?.projectId) await ensureOwnedTaskWorkspace(ctx, { threadId })
+        // Not while the thread is trashed or deleted.
+        ptyId = directory ? withThreadLifecyclePath(directory, 'execution', open) : open()
+      } finally { opened?.() }
       // A terminal another computer opened is that computer's from the moment it exists.
       routed?.onTerminalCreated?.(ptyId)
       // `__unbound__` is used by project terminals opened without an active
@@ -4690,8 +4696,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'pty.resize': {
       const p = isObject(params) ? params : {}
       const ptyId = asString(p.ptyId, 'ptyId', 256)
-      const cols = asBoundedInt(p.cols ?? 80, 'cols', { min: 1, max: 512 })
-      const rows = asBoundedInt(p.rows ?? 24, 'rows', { min: 1, max: 256 })
+      const { cols, rows } = asTerminalSize(p)
       ctx.mms.ptyManager.resize(ptyId, cols, rows)
       return { ok: true }
     }
@@ -4724,16 +4729,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       return ctx.mms.ptyManager.lookup(ptyId)
     }
-    case 'pty.scrollback': {
-      const p = isObject(params) ? params : {}
-      const ptyId = asOptionalString(p.ptyId, 256)
-      const threadId = asOptionalString(p.threadId, 256)
-      if (ptyId) {
-        return { ptyId, scrollback: ctx.mms.ptyManager.getScrollback(ptyId) }
-      }
-      const scrollbacks = ctx.mms.ptyManager.getScrollbacks(threadId)
-      return { scrollbacks }
-    }
     case 'pty.agentRead': {
       // An agent's `terminal_read` from another computer: this computer's own read, its secrets hidden here.
       const p = isObject(params) ? params : {}
@@ -4745,6 +4740,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       } catch (error) {
         throw error instanceof DomainRpcError ? error : new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
       }
+    }
+    case 'pty.outputSince': {
+      const p = isObject(params) ? params : {}
+      const ptyId = asString(p.ptyId, 'ptyId', 256)
+      const afterSequence = asAfterSequence(p.afterSequence)
+      return ctx.mms.ptyManager.getOutputSince(ptyId, afterSequence)
     }
     // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, made if it is
     // missing. The call names the bot and nothing about where or how the shell runs, so neither a window here nor another
@@ -4761,13 +4762,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!routed && !ctx.mms.personalBots?.botName(botId)) throw new DomainRpcError('bot_not_found', 'That bot is not on this computer.', { botId })
       const folder = ctx.mms.botFilesFolder(botId)
       mkdirSync(folder, { recursive: true })
-      const ptyId = ctx.mms.ptyManager.create(agentId, folder, undefined, { threadId: botTerminalOwner(botId) })
+      await syncProcessGraphicalSession()
+      const ptyId = ctx.mms.ptyManager.create(agentId, folder, { threadId: botTerminalOwner(botId), ...(p.cols === undefined ? {} : asTerminalSize(p)) })
       // A terminal another computer opened is that computer's from the moment it exists.
       routed?.onTerminalCreated?.(ptyId)
       return { ptyId, folder } satisfies BotTerminalCreated
     }
     // The rest act on one of the bot's terminals only: a thread's, or another bot's, is not found by this bot's name.
     case 'pty.bot.isAlive':
+    case 'pty.bot.outputSince':
     case 'pty.bot.write':
     case 'pty.bot.resize':
     case 'pty.bot.kill': {
@@ -4778,6 +4781,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const mine = found.alive && found.threadId === botTerminalOwner(botId)
       if (method === 'pty.bot.isAlive') return { alive: mine, ptyId }
       if (!mine) throw new DomainRpcError('pty_not_found', 'That terminal has ended.', { ptyId })
+      if (method === 'pty.bot.outputSince') return ctx.mms.ptyManager.getOutputSince(ptyId, asAfterSequence(p.afterSequence))
       if (method === 'pty.bot.write') {
         if (typeof p.data !== 'string') throw new Error('data must be a string')
         if (p.data.length > 256_000) throw new Error('data exceeds max size')
@@ -4785,7 +4789,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return { ok: true }
       }
       if (method === 'pty.bot.resize') {
-        ctx.mms.ptyManager.resize(ptyId, asBoundedInt(p.cols ?? 80, 'cols', { min: 1, max: 512 }), asBoundedInt(p.rows ?? 24, 'rows', { min: 1, max: 256 }))
+        const { cols, rows } = asTerminalSize(p)
+        ctx.mms.ptyManager.resize(ptyId, cols, rows)
         return { ok: true }
       }
       // Stopped by a person here (not by the device that opened it): the audit says so.

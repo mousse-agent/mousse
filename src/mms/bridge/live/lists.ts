@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto'
-import type { ChatSummary } from '../../../shared/chats'
 import type { BotChip, BotSummary } from '../../../shared/bots/personal/chat'
 import type {
   ListsBot,
   ListsChange,
-  ListsChat,
   ListsProject,
   ListsState,
   ListsStatus,
@@ -14,7 +12,7 @@ import type { NodeId } from '../../../shared/net'
 import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
 import type { Thread, ThreadActivityState, TurnState } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { otherComputersSee, threadSharing } from '../../data/localOnlyThreads'
+import { otherComputersSee } from '../../data/localOnlyThreads'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { cachedProjectOrigin, refreshProjectOrigins } from '../../sourceControl/projectOrigin'
 import { withHiddenBots } from '../remote/botReach'
@@ -51,9 +49,6 @@ export type ListsServices = Pick<
   MmsProfileServices,
   'projects' | 'threads' | 'orchestrator' | 'questions' | 'events' | 'threadRuntimes'
 > & {
-  platform: {
-    chats: { snapshot(): { chats: ChatSummary[] }; onChange(listener: () => void): () => void }
-  }
   personalBots?: ListsBotsPort | null
   /** Which devices reach which bot: a device's lists carry only the bots it reaches. */
   botReach?: BotReachPort
@@ -74,34 +69,6 @@ function statusOf(activity: ThreadActivityState | undefined, turn: TurnState | u
   if (turn?.phase !== 'failed') return undefined
   const error = clip(turn.error, ERROR_CHARS)
   return { state: 'failed', ...(error ? { error } : {}) }
-}
-
-function chatOf(chat: ChatSummary): ListsChat {
-  const agents = chat.participants.filter((entry) => entry.kind === 'agent').map((entry) => entry.name)
-  if (chat.presentation === 'network')
-    return { id: chat.id, kind: 'group', name: chat.name, network: true, agents, updatedAt: chat.updatedAt }
-  const preview = clip(chat.lastMessage?.text, PREVIEW_CHARS)
-  const error = clip(chat.run?.error, ERROR_CHARS)
-  return {
-    id: chat.id,
-    kind: chat.kind,
-    name: chat.name,
-    threadId: chat.threadId,
-    ...(chat.projectId ? { projectId: chat.projectId } : {}),
-    agents,
-    updatedAt: chat.updatedAt,
-    ...(preview ? { preview } : {}),
-    ...(chat.run
-      ? {
-          run: {
-            id: chat.run.id,
-            state: chat.run.state,
-            startedAt: chat.run.startedAt,
-            ...(error ? { error } : {})
-          }
-        }
-      : {})
-  }
 }
 
 function botOf(bot: BotSummary, live: { chip?: BotChip; status?: string } | undefined): ListsBot {
@@ -139,11 +106,8 @@ export class ListsSource implements LiveSource {
   /** The threads below each root, listed or not, and the root of each: a root that comes or leaves takes them along. */
   private readonly below = new Map<string, Set<string>>()
   private readonly rootOf = new Map<string, string>()
-  /** The threads chats are held in. */
-  private chatThreads: ReadonlySet<string> = new Set()
   private readonly marks = new TurnMarks()
   private projects: Part<ListsProject[]> = { value: [], json: '' }
-  private chats: Part<ListsChat[]> = { value: [], json: '' }
   private bots: Part<ListsBot[]> = { value: [], json: '' }
   private models?: string
   private devices?: string
@@ -151,7 +115,7 @@ export class ListsSource implements LiveSource {
 
   private readonly changed = new Set<string>()
   private lookAtAll = false
-  private readonly partsChanged = new Set<'projects' | 'chats' | 'bots' | 'revisions'>()
+  private readonly partsChanged = new Set<'projects' | 'bots' | 'revisions'>()
   private settle?: ReturnType<typeof setTimeout>
   /** Threads whose last-update time alone moved, until the next time these go. */
   private readonly touched = new Set<string>()
@@ -169,7 +133,6 @@ export class ListsSource implements LiveSource {
     return {
       projects: this.projects.value,
       threads: [...this.rows.values()].map((row) => (row.namesBot ? this.forReader(row.thread, reader) : row.thread)),
-      chats: this.chats.value,
       bots: this.botsOf(this.bots.value, reader),
       ...(this.models ? { models: this.models } : {}),
       ...(this.devices ? { devices: this.devices } : {})
@@ -212,7 +175,7 @@ export class ListsSource implements LiveSource {
     on(s.questions, 'cleared', thread)
     if (s.secretRequests) on(s.secretRequests, 'changed', thread)
 
-    const part = (name: 'projects' | 'chats' | 'bots' | 'revisions') => (): void => {
+    const part = (name: 'projects' | 'bots' | 'revisions') => (): void => {
       this.partsChanged.add(name)
       this.soon()
     }
@@ -224,7 +187,6 @@ export class ListsSource implements LiveSource {
       part('projects')()
       refreshOrigins()
     })
-    disposers.push(s.platform.chats.onChange(part('chats')))
     // A bot's state, its last message, its live chip and its status.
     if (s.personalBots) for (const event of ['changed', 'message', 'activity']) on(s.personalBots.events, event, part('bots'))
     if (s.botReach)
@@ -240,7 +202,7 @@ export class ListsSource implements LiveSource {
 
     const look = setInterval(() => {
       this.lookAtAll = true
-      for (const name of ['projects', 'chats', 'bots'] as const) this.partsChanged.add(name)
+      for (const name of ['projects', 'bots'] as const) this.partsChanged.add(name)
       this.flush()
       refreshOrigins()
     }, LOOK_MS)
@@ -248,7 +210,7 @@ export class ListsSource implements LiveSource {
     refreshOrigins()
 
     this.lookAtAll = true
-    for (const name of ['projects', 'chats', 'bots', 'revisions'] as const) this.partsChanged.add(name)
+    for (const name of ['projects', 'bots', 'revisions'] as const) this.partsChanged.add(name)
     this.flush()
     return () => {
       this.sink = undefined
@@ -287,7 +249,6 @@ export class ListsSource implements LiveSource {
     this.partsChanged.clear()
     for (const name of parts) {
       if (name === 'projects') this.lookAtProjects()
-      else if (name === 'chats') this.lookAtChats()
       else if (name === 'bots') this.lookAtBots()
       else this.lookAtRevisions()
     }
@@ -310,11 +271,6 @@ export class ListsSource implements LiveSource {
     const prior = this.rows.get(id)
     this.noteRoot(id, thread?.lineage?.rootThreadId)
     const listed = !!thread && this.listed(thread)
-    // A chat is listed with its thread (`lookAtChats`).
-    if (this.chatThreads.has(id) && listed !== !!prior) {
-      this.partsChanged.add('chats')
-      this.soon()
-    }
     if (!listed) {
       if (!prior) return
       this.rows.delete(id)
@@ -483,20 +439,6 @@ export class ListsSource implements LiveSource {
       })
     )
     if (this.takes(this.projects, projects)) this.sink!.change('projects', 'lists.projects', projects)
-  }
-
-  private lookAtChats(): void {
-    let chats: ListsChat[] = []
-    try {
-      // One whose thread is private is left out with it (`listed`); a thread this computer has no record of says nothing.
-      const sharing = threadSharing(this.services.threads)
-      const all = this.services.platform.chats.snapshot().chats
-      this.chatThreads = new Set(all.flatMap((chat) => chat.threadId || []))
-      chats = all.filter((chat) => !chat.threadId || sharing(chat.threadId) !== 'hidden').map(chatOf)
-    } catch {
-      // A profile whose chat store cannot be read still lists its projects and threads.
-    }
-    if (this.takes(this.chats, chats)) this.sink!.change('chats', 'lists.chats', chats)
   }
 
   private lookAtBots(): void {

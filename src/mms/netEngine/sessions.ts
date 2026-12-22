@@ -1,6 +1,6 @@
 import { NetError } from '../../shared/net/errors'
 import { routePriority } from '../../shared/netEngine/verifiedRoutes'
-import type { NodeId, StreamId } from '../../shared/net'
+import type { NodeId } from '../../shared/net'
 import { engineLimits } from './limits'
 import { EngineClient, type EngineClientPort } from './session/client'
 import { EngineHost, type EngineHostPort } from './session/host'

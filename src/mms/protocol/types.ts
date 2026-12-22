@@ -271,7 +271,7 @@ export type ProtocolEnvelope =
  * Remote/HTTP is out of scope.
  */
 export const PROTOCOL_METHODS = [
-  'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export',
+  'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export', 'applets.picture',
   'meetings.start', 'meetings.append', 'meetings.pause', 'meetings.resume', 'meetings.transcribe', 'meetings.interrupt',
   'meetings.finish', 'meetings.get', 'meetings.list', 'meetings.active',
   'meetings.audio.append', 'meetings.audio.read', 'meetings.audio.delete',
@@ -424,13 +424,14 @@ export const PROTOCOL_METHODS = [
   'pty.detach',
   'pty.isAlive',
   'pty.lookup',
-  'pty.scrollback',
   'pty.agentRead',
+  'pty.outputSince',
   'pty.bot.create',
   'pty.bot.write',
   'pty.bot.resize',
   'pty.bot.kill',
   'pty.bot.isAlive',
+  'pty.bot.outputSince',
   'activity.get',
   'activity.snapshot',
   'stats.usage',
@@ -660,7 +661,6 @@ export type ProtocolEventType =
   | 'thread.message-appended'
   | 'net.updated'
   | 'bots.changed'
-  | 'chats.changed'
   | 'bots.message'
   | 'bots.activity'
   | 'bots.reply'
@@ -696,7 +696,6 @@ export type ProtocolEventType =
   | 'agents.updated'
   | 'tasks.updated'
   | 'agent.spawned'
-  | 'terminal.activated'
   | 'questions.pending'
   | 'questions.cleared'
   | 'secrets.requests.changed'
@@ -720,7 +719,6 @@ export type ProtocolEventType =
   | 'providers.usage'
   | 'mcp.changed'
   | 'extensions.changed'
-  | 'ui.focus-intent'
   | 'quickActions.updated'
   | 'ui.open-path'
   | 'ui.notify'

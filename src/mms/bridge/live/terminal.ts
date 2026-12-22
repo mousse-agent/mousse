@@ -19,10 +19,15 @@ export class TerminalSource implements LiveSource {
     const { ptyManager } = this.services
     const found = ptyManager.lookup(ptyId)
     if (found.alive && found.threadId !== owner) throw new NetError('stream_unknown')
+    if (found.alive) {
+      // The length of each chunk the scrollback is made of, while it holds every one: a reader tells what is new to it.
+      const { sequence, chunks } = ptyManager.getOutputSince(ptyId, 0)
+      return { ptyId, alive: true, sequence, scrollback: ptyManager.getScrollback(ptyId), chunks: chunks.map((chunk) => chunk.data.length) }
+    }
     // One that ended says what it printed last while that is kept, and only to who may read its owner.
-    const kept = found.alive || ptyManager.terminalsOf(owner).some((one) => one.ptyId === ptyId)
+    const kept = ptyManager.terminalsOf(owner).some((one) => one.ptyId === ptyId)
     const { sequence = 0, scrollback = '' } = (kept && ptyManager.terminalOutput(ptyId)) || {}
-    return { ptyId, alive: found.alive, sequence, scrollback }
+    return { ptyId, alive: false, sequence, scrollback }
   }
 
   watch(sink: LiveSink): () => void {

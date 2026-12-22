@@ -2,10 +2,8 @@ import { afterEach, expect, it } from 'vitest'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { NetService, type NetRuntime } from '../../src/mms/net/NetService'
-import { REFUSES_STREAMS } from './streamAuthority'
+import { NetService } from '../../src/mms/net/NetService'
 import { systemClock } from '../../src/mms/net/clock'
-import { SpaceProfileService } from '../../src/mms/spaces/SpaceProfileService'
 import type { Clock } from '../../src/mms/net/contracts'
 import type { NetError, NodeId, NetStatus } from '../../src/shared/net'
 import type { NetStartOverCheck } from '../../src/shared/net/local'
@@ -13,8 +11,7 @@ import type { NetStartOverCheck } from '../../src/shared/net/local'
 /**
  * Start over sets this computer's network folder aside so it can join or start other devices. It is
  * allowed when this computer was removed, when no other device holds an unexpired pass in its list,
- * or when its own pass lapsed past renewal; refused while it hosts a Space,
- * or other devices still rely on its list.
+ * or when its own pass lapsed past renewal; refused while other devices still rely on its list.
  */
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -31,21 +28,14 @@ function directory(): string {
   cleanups.push(() => rmSync(path, { recursive: true, force: true }))
   return path
 }
-function service(path: string, withSpaces = false): NetService {
-  const net: NetService = new NetService({ profileDir: path, clock, ...(withSpaces ? { composeRuntime: (rt) => composeSpaces(net, rt) } : {}) })
+function service(path: string): NetService {
+  const net = new NetService({ profileDir: path, clock })
   cleanups.push(() => net.shutdown())
   return net
 }
-/** The real Spaces composition, as the app wires it. */
-const spaceProfiles = new Map<NetService, SpaceProfileService>()
-function composeSpaces(net: NetService, rt: NetRuntime) {
-  const spaces = new SpaceProfileService({ runtime: rt, net })
-  spaceProfiles.set(net, spaces)
-  return spaces.composition(REFUSES_STREAMS)
-}
-async function computer(name: string, options: { spaces?: boolean } = {}) {
+async function computer(name: string) {
   const path = directory(),
-    net = service(path, options.spaces)
+    net = service(path)
   await net.request('net.init', { name, listen: true, port: 0 })
   await net.request('net.protect', { passphrase: 'start over protection' })
   return { path, net }
@@ -76,7 +66,7 @@ it('a computer with no other devices starts over, keeps the old folder and the r
   mkdirSync(join(solo.path, 'bots'))
   writeFileSync(join(solo.path, 'bots', 'device-access.json'), '{"bots":{}}')
 
-  expect(await check(solo.net)).toEqual({ allowed: 'alone', keeper: true, spaces: [] })
+  expect(await check(solo.net)).toEqual({ allowed: 'alone', keeper: true })
   const status = (await solo.net.request('net.startOver', {})) as NetStatus
   expect(status).toMatchObject({ enabled: false })
   expect(status.self).toBeUndefined()
@@ -97,28 +87,12 @@ it('a computer with no other devices starts over, keeps the old folder and the r
 
 it('is refused while other devices hold a pass in the list, naming them, on the keeper and on the member', async () => {
   const { keeper, member } = await pair()
-  expect(await check(keeper.net)).toEqual({ refused: 'live_devices', keeper: true, live: ['Laptop'], spaces: [] })
-  expect(await check(member.net)).toEqual({ refused: 'live_devices', keeper: false, live: ['Studio Mac'], spaces: [] })
+  expect(await check(keeper.net)).toEqual({ refused: 'live_devices', keeper: true, live: ['Laptop'] })
+  expect(await check(member.net)).toEqual({ refused: 'live_devices', keeper: false, live: ['Studio Mac'] })
   const refused = await rejection(keeper.net.request('net.startOver', {}))
   expect(refused).toMatchObject({ code: 'conflict', details: { reason: 'live_devices' } })
   expect(asides(keeper.path)).toEqual([])
   expect(keeper.net.status().self?.isAuthority).toBe(true)
-}, 30_000)
-
-it('is refused on a computer that hosts a Space, naming it; a member names the Spaces to join again', async () => {
-  const host = await computer('Studio Mac', { spaces: true }),
-    guest = await computer('Laptop', { spaces: true })
-  const spaces = spaceProfiles.get(host.net)!,
-    space = spaces.host.create({ name: 'Design review' })
-  const visitor = spaceProfiles.get(guest.net)!
-  await visitor.client.join(visitor.client.prepareJoin(spaces.host.invite(space.space).text))
-  await visitor.client.connect(space.space)
-
-  expect(await check(host.net)).toMatchObject({ refused: 'space_host', hosted: ['Design review'] })
-  const refused = await rejection(host.net.request('net.startOver', {}))
-  expect(refused).toMatchObject({ code: 'conflict', details: { reason: 'space_host' } })
-  expect(asides(host.path)).toEqual([])
-  expect(await check(guest.net)).toEqual({ allowed: 'alone', keeper: true, spaces: ['Design review'] })
 }, 30_000)
 
 it('a join queued after Start over joins as a fresh computer', async () => {

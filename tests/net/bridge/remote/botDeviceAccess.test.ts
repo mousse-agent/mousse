@@ -548,7 +548,6 @@ function listsServices(fixture: BotFixture, botReach: BotReachPort): ListsServic
     threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: () => undefined }),
     questions: new EventEmitter(),
     events: new EventEmitter(),
-    platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },
     personalBots: fixture.bots,
     botReach
   } as unknown as ListsServices

@@ -163,7 +163,7 @@ export interface AgentRuntimeHostBindings {
   approveToolRequest?: AgentRuntimeToolApprovalCallback
   /**
    * A person watches this run and can answer its questions where they are asked (Try Run in the
-   * editor, an agent chat's reply). Absent: the run is unattended (`AgentRuntimePolicy.unattended`),
+   * editor). Absent: the run is unattended (`AgentRuntimePolicy.unattended`),
    * so a host that forgets the mark refuses the uncontained shell rather than waiting on nobody.
    */
   attended?: boolean

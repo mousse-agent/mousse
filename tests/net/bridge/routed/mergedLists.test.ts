@@ -55,8 +55,6 @@ function snapshot(
       ...thread,
       ...(extra.status?.[String(thread.id)] ? { status: extra.status[String(thread.id)] } : {})
     })),
-    chats: [],
-    bots: []
   }
 }
 

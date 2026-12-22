@@ -116,9 +116,9 @@ describe('request ledger retention', () => {
     expect(f.handled()).toBe(3)
   })
 
-  it('prunes only settled, unreferenced rows owned by a node', async () => {
+  it('prunes only settled rows owned by a node', async () => {
     const f = await fixture(),
-      { executions, db } = f,
+      { executions } = f,
       node = f.peer.node as NodeId,
       space = newId('space')
     const settled = (
@@ -138,15 +138,11 @@ describe('request ledger retention', () => {
       failed = settled(node, 'failed', 'failed'),
       uncertain = settled(node, 'uncertain', 'uncertain'),
       running = settled(node, 'running', 'running'),
-      referenced = settled(node, 'referenced', 'completed'),
       botOutcome = settled(space, 'bot', 'completed')
-    db.database
-      .prepare('INSERT INTO net_budget_reservations VALUES(?,?,?,?,?,NULL)')
-      .run(referenced, 'bot_x', 'spc_x', 0, 1)
     const removed = executions.prune(10_000)
     expect(removed).toBe(3)
     for (const gone of [done, failed, uncertain]) expect(executions.get(gone)).toBeUndefined()
-    for (const kept of [running, referenced, botOutcome]) expect(executions.get(kept)).toBeDefined()
+    for (const kept of [running, botOutcome]) expect(executions.get(kept)).toBeDefined()
     // Nothing newer than the cutoff goes.
     const recent = settled(node, 'recent', 'completed')
     expect(executions.prune(1_001)).toBe(0)

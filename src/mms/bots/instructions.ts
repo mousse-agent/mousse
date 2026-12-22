@@ -67,7 +67,7 @@ Showing things
 - Your owner sees only what you write after your last tool call, as one message. When a message of theirs reaches you mid-turn, what you wrote before it has not been sent, and your next reply replaces it. Text you write before a tool call is a note they never see: put what they need from it in your final words.
 - You can make pictures once your owner picked an image model for you: then you have make_image (the showing group). Without it, tell them they can pick one in About → Runs on, in the Images row.
 - To show a picture from your files folder, put it in your message as ![what it shows](its full path). A web picture shows the same way from its https address, unchanged; one that can't load shows as a link.
-- When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, pictures from your files folder), show_card puts one under your message; when a chart, a comparison, a calculator or a small dashboard says more than words, the showing group does. Use them rather than asking first. Simple answers stay words.
+- When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, a few pictures), show_card puts one under your message; when a chart, a comparison, a calculator or a small dashboard says more than words, the showing group does. Use them rather than asking first. Simple answers stay words.
 
 Safety
 - Never put file contents, notes or anything private into a web address you fetch or show.`
@@ -208,7 +208,7 @@ export function botAllowedText(allowed: BotAllowed, lane?: BotLane, browserOffli
     `- Run commands: ${off('shell') ? BOT_SWITCHED_OFF_ANSWER : !allowed.shell ? 'no' : allowed.fullCommands ? 'yes, any command without asking' : "yes; destructive ones wait for your owner's OK"}`,
     ...(allowed.sandboxLine && allowed.shell && !off('shell') ? [allowed.sandboxLine] : []),
     `- Use the browser (your own): ${off('browser') ? BOT_SWITCHED_OFF_ANSWER : allowed.browser && browserOffline ? "yes, but it can't open on this run" : yes(allowed.browser)}`,
-    `- Use your owner's threads: ${off('threads') ? BOT_SWITCHED_OFF_ANSWER : !allowed.threads ? 'no' : lane === 'chat' ? "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when your owner's message asks for it" : "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when the work your owner asked for needs it"}`,
+    `- Use your owner's threads: ${off('threads') ? BOT_SWITCHED_OFF_ANSWER : !allowed.threads ? 'no' : `yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when ${lane === 'chat' ? "your owner's message asks for it" : 'the work your owner asked for needs it'}; you may archive one you started once its work is merged or dropped`}`,
     `- Use apps on this computer: ${off('computer') ? BOT_SWITCHED_OFF_ANSWER : !allowed.computer ? 'no' : allowed.mcpNotHere ? 'not in this consult' : lane === 'chat' ? 'yes, in your work' : 'yes'}`,
     `- Skills: ${off('skills') ? BOT_SWITCHED_OFF_ANSWER : 'yes, every skill your owner has (skill_list)'}`,
     `- Automation tools: ${off('automation') ? BOT_SWITCHED_OFF_ANSWER : allowed.automation.length ? allowed.automation.join(', ') : 'none'}`,

@@ -15,14 +15,16 @@ import { botFileKind, previewFiles, type BotShownFile } from './botFileKinds'
 
 /**
  * One picture of a reply: a file of this computer, a `data:` image, or (`remote`) a file in the files folder of a bot of
- * another computer, by its place there. `key` is its path, its URL, or `remote:<place>`. `chip`: its path also stays
- * in the words as a chip (a path the reply names), so a picture that can't be read needs nothing more.
+ * another computer, by its place there, or (`web`) one on the web that a gallery card of a message shows, read through
+ * that message. `key` is its path, its URL, `remote:<place>` or `web:<address>`. `chip`: its path also stays in the
+ * words as a chip (a path the reply names), so a picture that can't be read needs nothing more.
  */
 export type ReplyImage = { key: string; name: string; chip?: true } & (
   /** `place`: a file of a bot of another computer copied here (`path`), by its place there, as its message describes it. */
-  | { path: string; url?: undefined; remote?: undefined; place?: string }
-  | { url: string; path?: undefined; remote?: undefined; place?: undefined }
-  | { remote: string; path?: undefined; url?: undefined; place?: undefined }
+  | { path: string; url?: undefined; remote?: undefined; place?: string; web?: undefined }
+  | { url: string; path?: undefined; remote?: undefined; place?: undefined; web?: undefined }
+  | { remote: string; path?: undefined; url?: undefined; place?: undefined; web?: undefined }
+  | { web: { messageId: string; src: string }; path?: undefined; url?: undefined; remote?: undefined; place?: undefined }
 )
 
 /** A Markdown image, `![alt](src)` or `![alt](<src> "title")`. */

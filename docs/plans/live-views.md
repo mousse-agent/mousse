@@ -1,6 +1,6 @@
 # Live views
 
-What another device shows of this computer (its thread list, a thread, a terminal, its bots, a bot's chat) is a live view: the state once, then only what changed. It is kept in memory, never signed and never written to disk to be sent. Spaces keep their signed, stored history; nothing here touches it.
+What another device shows of this computer (its thread list, a thread, a terminal, its bots, a bot's chat) is a live view: the state once, then only what changed. It is kept in memory, never signed and never written to disk to be sent.
 
 ## Why
 
@@ -41,7 +41,7 @@ The next batch is built only when the one before left (`drained`), from what is 
 
 ## The views
 
-**Lists** (`kind: 'lists'`). One row per thread with its status and marks, plus one entry each for projects, chats, bots, the model revision and the Devices revision. All devices get the same rows; a phone rolls up subagents' states itself, as it already does. Rows are built from the thread that changed. A set of changed ids is collected for 40 ms, so two threads changing at once are two rows, not the whole list. A change of a row's last-update time alone goes at most every 3 s. Some changes reach no event (another process changed a thread, a Git remote changed, an archived thread passed 30 days): every 15 s a check compares file stamps and ids, and sends only rows that differ. Threads archived more than 30 days ago are never in the view; the Archive page asks for them.
+**Lists** (`kind: 'lists'`). One row per thread with its status and marks, plus one entry each for projects, bots, the model revision and the Devices revision. All devices get the same rows; a phone rolls up subagents' states itself, as it already does. Rows are built from the thread that changed. A set of changed ids is collected for 40 ms, so two threads changing at once are two rows, not the whole list. A change of a row's last-update time alone goes at most every 3 s. Some changes reach no event (another process changed a thread, a Git remote changed, an archived thread passed 30 days): every 15 s a check compares file stamps and ids, and sends only rows that differ. Threads archived more than 30 days ago are never in the view; the Archive page asks for them.
 
 **A thread** (`kind: 'thread'`). The full state is the newest part of the transcript (200 messages, 16 MiB) with the queue, questions and turn, read off the event loop when the thread is not loaded. Changes keep the event types windows use. A message the reader does not have yet goes to the end; one older than the oldest message it holds belongs to the pages it has not asked for and is left out. A change that is no plain edit or addition (an undo, an edit, a branch switch, a message removed, a transcript read again from disk) starts a new `run`, so readers get the full state.
 

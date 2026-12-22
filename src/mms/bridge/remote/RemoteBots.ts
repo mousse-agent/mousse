@@ -738,9 +738,10 @@ export interface RemoteBotFile {
 /**
  * A card as another device sees it: a gallery's pictures by name, each with its place inside the bot's files folder
  * (`path`, read with `bots.chat.file`) and its place among the message's files (`index`, read with
- * `bots.chat.attachment`) when it is one of them, never its path on this computer.
+ * `bots.chat.attachment`) when it is one of them, never its path on this computer; one on the web by its address (`web`,
+ * read with `bots.chat.webPicture`).
  */
-export type RemoteBotCard = Exclude<BotChatCard, { type: 'gallery' }> | { type: 'gallery'; title?: string; files: Array<{ name: string; caption?: string; path?: string; index?: number }> }
+export type RemoteBotCard = Exclude<BotChatCard, { type: 'gallery' }> | { type: 'gallery'; title?: string; files: Array<{ name: string; caption?: string; path?: string; index?: number; web?: string }> }
 
 /** An applet a chat row shows, as another device sees it: its reference, opened by the message (`bots.applets.*`). */
 export interface RemoteBotApplet {
@@ -770,6 +771,7 @@ export function remoteBotMessage(message: BotChatMessage, botId: string, reader?
     type: 'gallery',
     ...(card.title ? { title: card.title } : {}),
     files: card.files.map((file) => {
+      if (file.web) return { name: file.name, ...(file.caption ? { caption: file.caption } : {}), web: file.web }
       const index = attachments?.findIndex((attached) => attached.path === file.path) ?? -1
       return { name: file.name, ...(file.caption ? { caption: file.caption } : {}), ...ref(file.path), ...(index >= 0 ? { index } : {}) }
     })

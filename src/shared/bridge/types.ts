@@ -1,8 +1,6 @@
 import type {
   NodeId,
   RpcId,
-  StreamDescriptor,
-  StreamHead,
   RpcArtifactRef,
   NetErrorCode
 } from '../net'

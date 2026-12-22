@@ -2,25 +2,16 @@ import { join } from 'node:path'
 import { accessPresetOf } from '../../shared/net/accessPresets'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
-import type { BotRuntimeAdapter, Clock, RpcCaller, RpcContext, SyncSession } from '../net/contracts'
+import type { Clock, RpcCaller, RpcContext } from '../net/contracts'
 import { systemClock } from '../net/clock'
 import { dropRetiredLater } from '../net/store/retired'
 import {
   NetError,
   isId,
   newId,
-  type Roster,
-  type PresenceMessage,
-  type BotId,
-  type NodeId,
-  type StreamId
+  type NodeId
 } from '../../shared/net'
 import type { BotLevel } from '../../shared/net/local'
-import { parseProtocolJson, canonicalJson } from '../net/sync/codec'
-import { SpaceProfileService } from '../spaces/SpaceProfileService'
-import { SpaceArchiveService } from '../spaces/archive/SpaceArchiveService'
-import { SpaceCurrentIdentity } from '../spaces/SpaceCurrentIdentity'
-import { BotProfileService, type NativeBotComposition } from '../bots/space/BotProfileService'
 import { BridgeArtifacts } from './artifacts'
 import { remoteComputersPort } from './routed/remoteComputers'
 import { BridgeHub } from './hub'
@@ -36,7 +27,6 @@ import { qualifyId } from '../../shared/threadRef'
 import { LegacyBotBrowsers, LegacyThreadBrowsers, type LegacyBotBrowserSource } from './remote/legacyBotBrowser'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
-import { remoteListMethods } from './remote/RemoteLists'
 import { botDeviceLimitFrom, botOfSendMethod, openRemoteBotFile, remoteBotMethods } from './remote/RemoteBots'
 import { BotStaging, stagedFileLost } from './remote/botStaging'
 import { cleanDeviceName } from '../../shared/bridge/editorAsk'
@@ -72,10 +62,6 @@ import { BOT_FILE_BLOB_READS_PER_CALLER, BOT_FILE_PICTURES_VERSION } from '../..
 
 /** Actual profile services own Bridge; no received DTO supplies a backend or path. */
 export class BridgeProfileService {
-  readonly spaces: SpaceProfileService
-  readonly archives: SpaceArchiveService
-  readonly bots: BotProfileService
-  readonly currentIdentity: SpaceCurrentIdentity
   readonly artifacts: BridgeArtifacts
   /** The other computers Bridge reaches, over v1 (while on) and engine pairings. */
   readonly peers: PeerDirectory
@@ -105,15 +91,8 @@ export class BridgeProfileService {
   private readonly clock: Clock
   private readonly tasks = new Set<Promise<unknown>>()
   private readonly disposers = new Set<() => void | Promise<void>>()
-  private readonly presenceJobs = new Map<
-    string,
-    { message: PresenceMessage; peer: SyncSession['peer']; bytes: number }
-  >()
-  private presenceBytes = 0
-  private readonly domain: NetDomainComposition
   private stopped = false
   private activated = false
-  private disableDrains: Promise<unknown>[] = []
   private closing?: Promise<void>
 
   constructor(
@@ -123,10 +102,6 @@ export class BridgeProfileService {
       net: NetService
       clock?: Clock
       dispatchRuntime?: DispatchRuntime
-      /** Trusted local immutable definitions and billing/containment evidence; never received over IPC or Sync. */
-      nativeAdapters?: ReadonlyMap<string, NativeBotComposition>
-      /** Tests only: scripted bot runtimes. Production never sets this. */
-      trustedQaAdapters?: ReadonlyMap<string, BotRuntimeAdapter>
       /** The profile's peer directory; without one only v1 is reached. */
       peers?: PeerDirectory
     }
@@ -273,96 +248,6 @@ export class BridgeProfileService {
       if (services.botReach === botReach) services.botReach = undefined
     })
     this.clock = options.clock ?? systemClock
-    this.spaces = new SpaceProfileService({
-      runtime: rt,
-      net,
-      clock: this.clock,
-      botAuthorization: {
-        canWrite: (...args) => this.bots?.hostAuthorization.canWrite(...args) ?? false,
-        canRegisterAccepted: (...args) =>
-          this.bots?.hostAuthorization.canRegisterAccepted(...args) ?? false,
-        canRegisterPrivateAccepted: (...args) =>
-          this.bots?.hostAuthorization.canRegisterPrivateAccepted(...args) ?? false
-      },
-      canWriteBotRecord: (descriptor, envelope, peer) =>
-        this.bots?.canWriteBotRecord(descriptor, envelope, peer) ?? false,
-      currentPrivateRoster: (space, user) => {
-        if (!this.currentIdentity) throw new NetError('meta_stale')
-        return this.currentIdentity.currentPrivateRoster(space, user)
-      },
-      verifyBotRecord: (...args) => {
-        if (!this.bots) throw new NetError('forbidden')
-        this.bots.verifyHistory(...args)
-      },
-      canBotWrite: (...args) => this.bots?.canBotWrite(...args) ?? false,
-      validateExecutionReferences: (...args) =>
-        this.bots?.validateExecutionReferences(...args) ?? false,
-      verifyPrivateBotRecord: (...args) => {
-        if (!this.bots) throw new NetError('forbidden')
-        this.bots.verifyHistory(...args)
-      },
-      onPrivateChanged: (...args) => this.bots?.onPrivateChanged(...args),
-      // Authority publication and replica apply hooks both run only for ordinary
-      // committed records. Snapshot validators verify history without admission.
-      onStored: (record, descriptor) =>
-        rt.db.afterCommit(() => {
-          if (this.stopped || !net.v1On()) return
-          for (const task of this.bots?.receiveStored(record, descriptor) ?? [])
-            void this.track(task).catch(() => {})
-        })
-    })
-    this.currentIdentity = new SpaceCurrentIdentity({
-      runtime: rt,
-      store: this.spaces.store,
-      meta: this.spaces.meta,
-      host: this.spaces.host,
-      session: (space) => this.spaces.session(space),
-      retainHistoryRoster: (signed) => this.spaces.evidence.retain(signed)
-    })
-    this.bots = new BotProfileService({
-      isEnabled: () => net.v1On(),
-      profileId: services.profileId,
-      profileHome: services.getProfileHomeDir(),
-      installationHome: services.getHomeDir(),
-      runtime: rt,
-      threads: services.threads,
-      projects: services.projects,
-      nativeAdapters: options.nativeAdapters,
-      trustedQaAdapters: options.trustedQaAdapters,
-      prepareAdmission: (input) => this.currentIdentity.prepareAdmission(input),
-      preparePrivateAudience: (space, participants) =>
-        this.currentIdentity.preparePrivateAudience(space, participants),
-      verifyMentionAuthor: (...args) => this.currentIdentity.verifyMentionAuthor(...args),
-      presenceIdentity: (space) => this.currentIdentity.presenceIdentity(space),
-      presenceDisplayIdentity: (space) => this.currentIdentity.presenceDisplayIdentity(space),
-      presenceClockEstimate: (_space, owner, node) => {
-        // A relay's measured clock is not the signing subject's clock. Reuse
-        // only an authenticated open session to that exact bot-host node.
-        try {
-          const session = net.session(node)
-          if (
-            session.state() !== 'open' ||
-            session.peer.user !== owner ||
-            session.peer.node !== node
-          )
-            return undefined
-          return session.clockEstimate()
-        } catch {
-          return undefined
-        }
-      },
-      spaces: {
-        store: this.spaces.store,
-        meta: this.spaces.meta,
-        private: this.spaces.private,
-        host: this.spaces.host,
-        historyIdentity: this.spaces.client.options.identity,
-        session: (space) => this.spaces.session(space),
-        appendSigned: (entry) => this.spaces.appendSigned(entry),
-        flush: (space) => this.spaces.flush(space)
-      },
-      sendPresence: (message) => net.publishPresence(message)
-    })
     this.remote = new RemoteApi(
       new MmsRemoteBackend(services, undefined, undefined, (node) => rt.policy.get(node).maxPermissionMode, (node) => accessPresetOf(rt.policy.get(node)) === 'full'),
       this.clock
@@ -389,7 +274,7 @@ export class BridgeProfileService {
     const staging = new RoutedStaging({
       db: rt.db,
       blobs: rt.blobs,
-      store: this.spaces.store,
+      store: rt.streams,
       clock: this.clock,
       // The upload belongs to the staging request, so it is read through its request-bound artifact.
       // Values sent a part at a time (`routed.stage.part`).
@@ -453,8 +338,6 @@ export class BridgeProfileService {
       clock: this.clock,
       track: (work) => this.track(work),
       staging,
-      // A device that has been away from this computer for ten minutes has its terminals ended.
-      connected: (node) => this.peers.online(node),
       deviceName: (node) => this.peers.name(node, 'another computer'),
       // The first terminal a device opens: a desktop notification in the windows of this computer (none, for a
       // computer with no window, which has the audit row).
@@ -549,13 +432,6 @@ export class BridgeProfileService {
     this.routes = routes
     this.staging = staging
     this.disposers.add(() => routes.close())
-    for (const method of remoteListMethods({
-      chats: () => services.platform.chats
-    }))
-      rt.rpc.register({
-        ...method,
-        handle: (params, context) => this.track(method.handle(params, context))
-      })
     // Files another device sends a bot ahead of its message: kept apart from the bot's files folder until one takes them,
     // and dropped once the device no longer reaches that bot (its level Off, left out of the bot's Devices, the bot gone,
     // the device blocked here or gone from the account), as a queued message of that device is (`offWithdraw`).
@@ -928,7 +804,7 @@ export class BridgeProfileService {
       db: rt.db,
       identity: rt.identity,
       keys: rt.keys,
-      store: this.spaces.store,
+      store: rt.streams,
       blobs: rt.blobs,
       rpc: rt.rpc,
       clock: this.clock,
@@ -994,21 +870,11 @@ export class BridgeProfileService {
         return this.track(this.dispatch.run(value, context, context.execution))
       }
     })
-    this.archives = new SpaceArchiveService({
-      spaces: this.spaces,
-      bots: this.bots,
-      net,
-      unscopedActive: () =>
-        this.tasks.size + this.currentIdentity.activeCount() + this.hub.activeCount()
-    })
-    this.domain = this.spaces.composition(this.artifacts)
   }
 
   composition(): NetDomainComposition {
-    const session = this.domain.session!
     return {
-      ...this.domain,
-      store: this.spaces.store,
+      authority: this.artifacts,
       releaseHeld: (granted) => {
         // Engine pairings are never on the v1 roster: one that is serving keeps what it holds.
         const keeps = granted && ((node: NodeId) => granted(node) || this.peers.serving(node))
@@ -1024,50 +890,11 @@ export class BridgeProfileService {
         this.views.recheck(false)
       },
       session: {
-        ...session,
-        capabilities: [
-          ...new Set([
-            ...(session.capabilities ?? []),
-            'streams.v1' as const,
-            'blobs.v1' as const,
-            'rpc.v1' as const,
-            'presence.v1' as const
-          ])
-        ],
-        spaceIdentity: this.currentIdentity.source,
-        verifyPresence: (message, peer) => {
-          this.preparePresence(message, peer)
-          return false
-        },
-        retainRosterEvidence: (signed, peer) => {
-          const self = this.options.runtime.identity.self(),
-            roster = parseProtocolJson(Buffer.from(signed.payload, 'base64url')) as Roster
-          if (self && roster.owner === self.user) {
-            this.options.runtime.identity.verifySigned<Roster>(
-              signed,
-              this.options.runtime.identity.pinnedRootKey(self.user)!
-            )
-            this.spaces.evidence.retain(signed)
-          } else session.retainRosterEvidence?.(signed, peer)
-          this.currentIdentity.observeHistoryRoster(signed)
-        },
-        canReceive: (descriptor, peer) => {
-          if (descriptor.kind.startsWith('space.') ? !this.options.net.v1On() : !this.bridgeOn())
-            return false
-          if (descriptor.kind.startsWith('space.')) return session.canReceive!(descriptor, peer)
-          return this.artifacts.canReceive(descriptor, peer)
-        },
-        verifyRecord: (record, descriptor, snapshot) => {
-          if (descriptor.kind.startsWith('space.'))
-            session.verifyRecord?.(record, descriptor, snapshot)
-          else this.artifacts.verifyRecord(record, descriptor)
-        }
+        capabilities: ['streams.v1', 'blobs.v1', 'rpc.v1', 'presence.v1'],
+        canReceive: (descriptor, peer) => this.bridgeOn() && this.artifacts.canReceive(descriptor, peer),
+        verifyRecord: (record, descriptor) => this.artifacts.verifyRecord(record, descriptor)
       },
-      onActivated: () => {
-        this.bots.activate()
-        this.spaces.local.resume()
-        this.activateBridge()
-      },
+      onActivated: () => this.activateBridge(),
       beginDisable: () => this.beginDisable(),
       close: () => this.close(),
       activeCount: () => this.activeCount()
@@ -1229,14 +1056,7 @@ export class BridgeProfileService {
     return () => this.disposers.delete(dispose)
   }
   activeCount(): number {
-    return (
-      this.archives.activeCount() +
-      this.tasks.size +
-      this.hub.activeCount() +
-      this.bots.activeCount() +
-      this.currentIdentity.activeCount() +
-      (this.domain.activeCount?.() ?? 0)
-    )
+    return this.tasks.size + this.hub.activeCount()
   }
   /** Answers the Devices screen of this computer's windows (`bridge.activity`, `bridge.clearDeviceRules`, `bridge.messageSenders`). */
   activityAbout<M extends BridgeActivityMethod>(method: M, value: unknown): unknown {
@@ -1276,17 +1096,10 @@ export class BridgeProfileService {
     this.remote.close()
     this.options.services.speechRelay.close()
     this.hub.close()
-    this.spaces.beginDisable()
-    this.disableDrains = [this.archives.close(), this.bots.close()]
-    for (const work of this.disableDrains) void work.catch(() => {})
-    this.currentIdentity.close()
   }
   close(): Promise<void> {
     if (this.closing) return this.closing
     this.beginDisable()
-    const disableDrains = this.disableDrains.splice(0)
-    const drains = disableDrains.length ? disableDrains : [this.archives.close(), this.bots.close()]
-    for (const work of drains) void work.catch(() => {})
     const disposals = [...this.disposers].map((dispose) => {
       try {
         return Promise.resolve(dispose())
@@ -1300,62 +1113,13 @@ export class BridgeProfileService {
     this.closing = (async () => {
       await Promise.allSettled(disposals)
       await this.hub.drain()
-      await Promise.all(drains)
-      this.currentIdentity.close()
       while (this.tasks.size) await Promise.allSettled([...this.tasks])
       await this.dispatch.drainCleanup()
-      await this.spaces.close()
     })()
     const closing = this.closing
     void closing.catch(() => {
       if (this.closing === closing) this.closing = undefined
     })
     return this.closing
-  }
-
-  private preparePresence(message: PresenceMessage, peer: SyncSession['peer']): void {
-    if (this.stopped || !this.options.net.v1On()) return
-    const descriptor = this.spaces.store.getStream(message.stream)
-    if (descriptor?.kind !== 'space.channel' || !descriptor.space) return
-    const bytes = canonicalJson({ message, peer }).byteLength,
-      key = `${message.stream}/${message.subject}`,
-      old = this.presenceJobs.get(key)
-    if (
-      bytes > 8192 ||
-      this.presenceBytes - (old?.bytes ?? 0) + bytes > 64 * 1024 ||
-      (!old && this.presenceJobs.size >= 32)
-    )
-      return
-    if (old && message.counter <= old.message.counter) return
-    const captured = { message: structuredClone(message), peer: structuredClone(peer), bytes }
-    this.presenceBytes += bytes - (old?.bytes ?? 0)
-    if (old) {
-      Object.assign(old, captured)
-      return
-    }
-    this.presenceJobs.set(key, captured)
-    const work = (async () => {
-      await this.currentIdentity.preparePresence(descriptor.space!, message.subject as BotId)
-      if (this.stopped) return
-      // The receiver rechecks current membership, original subject signature,
-      // actual source placement and counter only once after authority proof.
-      const latest = captured.message,
-        source = captured.peer
-      if (this.bots.receivePresence(latest, source)) {
-        this.currentIdentity.recordVerifiedPresence(latest)
-        if (
-          this.spaces.store.getStream(latest.stream)?.authority ===
-            this.options.runtime.identity.self()?.node &&
-          source.node !== this.options.runtime.identity.self()?.node
-        )
-          await this.options.net.publishPresence(latest, source.node)
-      }
-    })().finally(() => {
-      if (this.presenceJobs.get(key) === captured) {
-        this.presenceJobs.delete(key)
-        this.presenceBytes -= captured.bytes
-      }
-    })
-    void this.track(work).catch(() => {})
   }
 }

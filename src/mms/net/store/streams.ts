@@ -551,33 +551,6 @@ export class SqliteStreamStore implements StreamStore {
         .run(epoch, space)
     })
   }
-  /** Trusted controlled Space activation. Old original records remain in their
-   * generation; stream identity/authority and the new cursors change together. */
-  activateSpaceEpoch(
-    space: SpaceId,
-    epoch: number,
-    authority: StreamDescriptor['authority']
-  ): void {
-    if (!this.db.inTransaction)
-      fail('forbidden', 'Space activation requires the domain transaction.')
-    integer(epoch, 1)
-    const rows = this.db.database
-      .prepare('SELECT id,epoch,descriptor FROM net_streams WHERE space_id=? ORDER BY id LIMIT 129')
-      .all(space)
-    if (!rows.length || rows.length > 128)
-      fail('too_large', 'Space activation exceeds its stream bound.')
-    for (const row of rows)
-      if (epoch <= Number(row.epoch)) fail('conflict', 'Authority epoch must increase.')
-    for (const row of rows) {
-      const descriptor = { ...JSON.parse(row.descriptor as string), authority }
-      this.db.charge(1, Buffer.byteLength(json(descriptor)))
-      this.db.database
-        .prepare(
-          'UPDATE net_streams SET descriptor=?,epoch=?,head=0,cursor=0,retained=0 WHERE id=?'
-        )
-        .run(json(descriptor), epoch, row.id!)
-    }
-  }
   truncate(stream: StreamId, throughSeq: number): void {
     integer(throughSeq)
     const initial = this.row(stream)

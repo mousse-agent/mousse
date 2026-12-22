@@ -15,8 +15,8 @@ import { botMethodAccess } from '../bots/personal/methodTable'
  *   bot's Devices choice in `remoteBotMethods`' one wrapper; no thread switch governs them.
  * - `speech`: dictation and read-aloud for any message, on this computer's speech models. Passes for every device this
  *   computer serves, View and chat included; it never follows bot access.
- * - `work`: starts, sends to, steers, stops or changes threads, their queue, settings, files and Git, projects,
- *   automations and agent chats; and reads that expose the computer's files (Files, Git, review).
+ * - `work`: starts, sends to, steers, stops or changes threads, their queue, settings, files and Git, projects
+ *   and automations; and reads that expose the computer's files (Files, Git, review).
  * - `terminal`: opens, reads or types into a terminal (the device's terminal switch governs it).
  * - `editor`: an editor connection or its folder (the device's editor switch governs it).
  * - `update`: installs an update of Mousse here, which stops every turn and the service. Only a device with Full
@@ -115,11 +115,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'speech.speak': 'speech',
   'speech.warm': 'speech',
 
-  // ---------------------------------------------------------------- Bridge: artifacts, agent chats, hub
+  // ---------------------------------------------------------------- Bridge: artifacts, hub
   // The method an artifact is for is checked again, with its own class, whenever the artifact is opened or read.
   'bridge.artifacts.open': 'view',
-  'chats.send': 'work',
-  'chats.cancel': 'work',
   'bridge.dispatch': 'work',
 
   // ---------------------------------------------------------------- personal bots: `BOT_METHODS`' remote rows
@@ -175,6 +173,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'applets.get': 'view',
     'applets.state.get': 'view',
     'applets.export': 'view',
+    'applets.picture': 'view',
     'workflowRuns.list': 'view',
     'workflowRuns.get': 'view',
     'workflowRuns.trace': 'view',
@@ -238,16 +237,17 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'editor.ask': 'editor',
     'pty.list': 'terminal',
     'pty.lookup': 'terminal',
-    'pty.scrollback': 'terminal',
     'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
+    'pty.outputSince': 'terminal',
     // A thread's browser: watching it is reading the thread; taking it and using it is work on it.
     'browser.view.get': 'view',
     'browser.view.hold': 'work',
     'browser.view.resume': 'work',
     'browser.view.send': 'work',
     'browser.view.tab': 'work',
-    'pty.bot.isAlive': 'terminal'
+    'pty.bot.isAlive': 'terminal',
+    'pty.bot.outputSince': 'terminal'
   }),
 
   // ---------------------------------------------------------------- routed: chat and changes

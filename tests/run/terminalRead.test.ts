@@ -1,15 +1,16 @@
 /**
  * `terminal_read`: an agent reads what the user's terminals in its thread's panel show, through the app-tool registry
  * over the daemon's own tool host (the orchestrator's), with real shells in a real `PtyManager` and the profile's real
- * secret store. Read-only and without the thread's lease: it reads while a terminal holds the thread and while the
- * agent's turn runs, and never writes to a terminal.
+ * secret store. Read-only and without the thread's lease: it reads while the agent's turn runs, and never writes to a
+ * terminal.
  *
- * Inputs: a terminal that failed and exited, one still running (holding the thread's lease), one named by the panel, one
- * of another thread, a thread on another computer, a terminal id that is not the thread's, the thread going away.
+ * Inputs: a terminal that failed and exited, one still running, one named by the panel, one of another
+ * thread, a thread on another computer, a terminal id that is not the thread's, the thread going away.
  */
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as nodePty from 'node-pty'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
 import { ProjectManager } from '../../src/mms/data/ProjectManager'
@@ -37,6 +38,8 @@ describe('an agent reads its thread\'s terminals', () => {
   let home: string
   let fx: DelegationFixture
   let pty: PtyManager
+  /** What the next shell runs. */
+  let script: Script
   let orch: OrchestratorService
   let read: (args: Record<string, unknown>) => Promise<{ isError: boolean; body: Record<string, any>; text: string }>
   let listed: () => string[]
@@ -45,7 +48,7 @@ describe('an agent reads its thread\'s terminals', () => {
     home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-terminal-read-')))
     fx = delegationFixture()
     // The shells are ended by their own pid: the platform's process-tree addon is part of a built app, not of the tests.
-    pty = new PtyManager({ treeSignaler: { signal: (pid, mode) => { try { process.kill(pid, mode === 'kill' ? 'SIGKILL' : 'SIGTERM') } catch { /* gone */ } } } })
+    pty = new PtyManager({ spawnPty: (file, _args, options) => nodePty.spawn(file, shellArgs(script), options), treeSignaler: { signal: (pid, mode) => { try { process.kill(pid, mode === 'kill' ? 'SIGKILL' : 'SIGTERM') } catch { /* gone */ } } } })
     const settings = () => getDefaultSettings()
     orch = new OrchestratorService(fx.engine, new AgentRegistry(), new TaskQueue(), new WorktreeManager(home), pty, { get: settings, getSettings: settings } as never, {} as never)
     orch.setThreadStore(new ThreadDataStore(new ProjectManager(), home))
@@ -75,8 +78,9 @@ describe('an agent reads its thread\'s terminals', () => {
   })
 
   /** A real shell for thread `threadId` running `script`; resolves once it printed `until` (or exited). */
-  const shell = async (threadId: string, script: Script, until: string, options: { label?: string; ownership?: Parameters<PtyManager['create']>[3]['ownership'] } = {}) => {
-    const ptyId = pty.create(`project-shell:${Math.random()}`, home, undefined, { threadId, shellArgs: shellArgs(script), ...options })
+  const shell = async (threadId: string, runs: Script, until: string, options: { label?: string } = {}) => {
+    script = runs
+    const ptyId = pty.create(`project-shell:${Math.random()}`, home, { threadId, ...options })
     const deadline = Date.now() + 10_000
     while (!pty.getScrollback(ptyId).includes(until) && pty.isAlive(ptyId)) {
       if (Date.now() > deadline) throw new Error(`no "${until}" in time`)
@@ -117,14 +121,12 @@ describe('an agent reads its thread\'s terminals', () => {
     expect(text).not.toContain(TOKEN.slice(0, 6))
   })
 
-  it('reads a terminal while it runs and holds the thread\'s lease, and never writes to it', async () => {
-    // The shell holds the thread the way a panel terminal does: its owner is asserted on every write and heartbeat.
-    const ownership = { assert: vi.fn(), heartbeat: vi.fn(), settled: vi.fn(async () => undefined) }
+  it('reads a terminal while it runs, and never writes to it', async () => {
     const write = vi.spyOn(pty, 'write')
     const server = await shell('t1', {
       sh: `printf 'VITE ready\\n  Local: http://localhost:5173/\\n'; sleep 30`,
       ps: `'VITE ready'; '  Local: http://localhost:5173/'; Start-Sleep 30`
-    }, 'Local:', { label: 'Dev server', ownership })
+    }, 'Local:', { label: 'Dev server' })
     const { isError, body } = await read({ terminalId: server })
     expect(isError).toBe(false)
     expect(body.terminals).toEqual([expect.objectContaining({ terminalId: server, title: 'Dev server', status: 'running' })])

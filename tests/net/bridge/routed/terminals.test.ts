@@ -16,7 +16,7 @@ import {
 } from '../../../../src/mms/bridge/routed/terminals'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { cleanup, resources } from '../hub/fixture'
-import { fakeShells, terminalTurnsRecorded } from './terminalFixture'
+import { fakeShells } from './terminalFixture'
 import { repo, routedOwner } from './routedFixture'
 
 afterEach(async () => {
@@ -104,7 +104,6 @@ describe('a terminal another device follows', () => {
     await may(t.id)
     spawned[0]!.pty.say('bye')
     spawned[0]!.pty.exit(0)
-    await terminalTurnsRecorded(o.f.mms.ptyManager)
     await may(t.id)
     await expect(may(other.id)).rejects.toMatchObject({ code: 'stream_unknown' })
     await expect(may(t.id, 'pty-never')).rejects.toMatchObject({ code: 'stream_unknown' })
@@ -144,11 +143,10 @@ describe('input and resizes', () => {
     for (const [method, params] of [
       ['pty.isAlive', {}],
       ['pty.lookup', {}],
-      ['pty.scrollback', {}]
+      ['pty.outputSince', { afterSequence: 0 }]
     ] as const)
       expect(await o.call(method, { threadId: second.t.id, ptyId: ownId, ...params }), method).toMatchObject({ ok: true })
     expect((await o.ok('pty.list', { threadId: second.t.id })).ptys.map((entry: { ptyId: string }) => entry.ptyId)).toEqual([ownId])
-    expect(Object.keys((await o.ok('pty.scrollback', { threadId: second.t.id })).scrollbacks)).toEqual([ownId])
     // The device numbers its own input into it, from 1.
     expect(await type(o, second.t.id, ownId, 1, 'pwd\r')).toMatchObject({ ok: true })
     expect(spawned.at(-1)!.pty.written).toEqual(['pwd\r'])

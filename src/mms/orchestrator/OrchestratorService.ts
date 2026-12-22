@@ -19,6 +19,7 @@ import { admittedSelection, modelChangeNote, previousTurnModel, turnMarker, turn
 import { GOAL_SOURCE, ThreadGoals, type GoalTurn } from './threadGoals'
 import { goalNote, type GoalTurnOutcome } from '../../shared/threadGoal'
 import { AppletStore } from '../applets/AppletStore'
+import type { WebPictures } from '../webPictures/WebPictures'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
 import { checkHandedFiles } from '../handedFiles/attach'
 import type { HandedFile } from '../../shared/handedFiles'
@@ -369,7 +370,7 @@ import { buildSubagentResultReport, buildSubagentResultReportAsync, delegationRe
 import { conversationBoundaryOf, type ConversationBoundary, type ThreadAction } from '../../shared/threadActions'
 import type { WorkspaceExecutionContext } from '../../shared/workspace'
 import { ThreadJournal } from '../data/ThreadJournal'
-import { coverageNotice, SnapshotRefusedError, takeSnapshotAsync } from '../actions/snapshots'
+import { coverageNotice, filesAreAtSnapshot, SnapshotRefusedError, takeSnapshotAsync } from '../actions/snapshots'
 import { git as actionGit, gitAsync as actionGitAsync, requireCleanAsync as requireCleanWorkspaceAsync, tryGitAsync as actionTryGitAsync } from '../actions/git'
 import {
   claimNextNormal,
@@ -409,7 +410,6 @@ import {
   isLeaseHeldByLivePeer,
   LeaseBusyError,
   onExecutionLeaseReleased,
-  readLeaseOwner,
   releaseExecutionLeaseHandle,
   tryAcquireExecutionLease,
   tryReclaimStaleLease,
@@ -1478,6 +1478,9 @@ function restartTurnEnd(cause: RestartCause | undefined, crashed: () => boolean)
 export class OrchestratorService extends EventEmitter {
   private appletStore?: AppletStore
   setAppletStore(store: AppletStore): void { this.appletStore = store }
+  private webPictures?: () => WebPictures
+  /** The profile's pictures from the web, for the previews of applets that show some. */
+  setWebPictures(pictures: () => WebPictures): void { this.webPictures = pictures }
   private readonly lifecycle = new OwnedWorkBarrier()
   private stoppingEffectWorker?: Promise<void>
 
@@ -1919,9 +1922,8 @@ export class OrchestratorService extends EventEmitter {
           session.turnAdmitted = false
           session.abortRequested = false
         }
-        // What queued behind the run runs once, now that the whole run settled; an agent chat that
-        // lent its lease does this after it releases the lease.
-        if (host?.lease?.kind !== 'borrowed') this.resumeThreadQueue(request.threadId)
+        // What queued behind the run runs once, now that the whole run settled.
+        this.resumeThreadQueue(request.threadId)
       })
     }, threadScope(request.threadId))
   }
@@ -1943,9 +1945,9 @@ export class OrchestratorService extends EventEmitter {
   /**
    * The thread's queue runs again after a definition run released the thread: a message that queued
    * behind it (a composer send, a remote or MCP enqueue) is drained once, now that nothing holds the
-   * thread. An agent chat calls this after it releases the lease its replies borrowed.
+   * thread.
    */
-  resumeThreadQueue(threadId: string): void {
+  private resumeThreadQueue(threadId: string): void {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     if (!session || session.deleted || session.turnAdmitted || session.isTurnRunning()) return
     this.effectWorker?.notify()
@@ -1999,9 +2001,8 @@ export class OrchestratorService extends EventEmitter {
    * registration, turn bridge and run marks, without what the host owns (the queue, the thread's
    * messages, workspace resolution, checkpoints, titles and context state).
    *
-   * - Lease: `borrowed` (agent chats) is checked live and never taken, stored or released; `own`
-   *   (Try Run, workflow nodes, bridge dispatch) is taken here or the turn fails `operation_busy`,
-   *   never queued, and released once. Either way a composer send to the thread queues meanwhile.
+   * - Lease: the thread's, taken here or the turn fails `operation_busy`, never queued, and
+   *   released once. A composer send to the thread queues meanwhile.
    * - Writer: the host's (`DefinitionHostBindings.writer`), else the lease's own.
    * - Run record: `definition:<runId>:<attempt>`, with no `turn.start` effect, so the run engine
    *   never retries or recovers it; retries and fallbacks are `definitionRuntime`'s, each a new record.
@@ -2017,19 +2018,8 @@ export class OrchestratorService extends EventEmitter {
     if (session.deleted) throw new Error('Agent execution thread was deleted')
     const threadDir = this.resolveThreadDir(turn.threadId)
     if (!threadDir) throw new Error('Agent execution thread directory is unavailable')
-    const mode = extras.host?.lease ?? { kind: 'own' as const }
-    let owned: ThreadLeaseHandle | null = null
-    let lease: ThreadLeaseHandle
-    if (mode.kind === 'borrowed') {
-      // The host holds the thread's lease for the run: it must be live and this thread's.
-      const live = resolve(mode.handle.threadDir) === resolve(threadDir) && readLeaseOwner(mode.handle.lockPath)?.token === mode.handle.owner.token
-      if (!live) throw harnessAppError({ code: 'operation_busy', message: "The agent's thread is not held for this run." })
-      lease = mode.handle
-    } else {
-      owned = tryAcquireExecutionLease(threadDir, { source: 'definition' })
-      if (!owned) throw harnessAppError({ code: 'operation_busy', message: "The agent's thread is running other work." })
-      lease = owned
-    }
+    const lease = tryAcquireExecutionLease(threadDir, { source: 'definition' })
+    if (!lease) throw harnessAppError({ code: 'operation_busy', message: "The agent's thread is running other work." })
     try {
       // The run's own admission (held across its records) is not another turn's.
       const fenced = extras.stop?.admitted === true
@@ -2044,7 +2034,7 @@ export class OrchestratorService extends EventEmitter {
         }
       }
     } finally {
-      if (owned) releaseExecutionLeaseHandle(owned)
+      releaseExecutionLeaseHandle(lease)
     }
   }
 
@@ -3336,7 +3326,7 @@ export class OrchestratorService extends EventEmitter {
       accepted: (token) => {
         const reply = assembler.replyBeforeSteer()
         bot.accepted(token, reply?.content.trim() ? { messageId: reply.id, text: stripActionBlocks(reply.content) } : undefined)
-        if (spokenBotSteers.delete(token)) this.appToolTurns.advanceSpokenTurn(runId)
+        if (spokenBotSteers.delete(token)) this.appToolTurns.update(runId, { spoken: true })
       },
       handedBack: (token) => {
         spokenBotSteers.delete(token)
@@ -3480,8 +3470,8 @@ export class OrchestratorService extends EventEmitter {
       queue.finishConsumed(item.id, token)
     }
     if (!read) return
-    // A spoken steer makes the rest of the turn a spoken one and counts as a fresh spoken reply for confirmation.
-    if (items.some((item) => item.spoken)) this.appToolTurns.advanceSpokenTurn(runId)
+    // A spoken steer makes the rest of the turn a spoken one.
+    if (items.some((item) => item.spoken)) this.appToolTurns.update(runId, { spoken: true })
     session.queue = this.readQueue(threadId)
     this.emitQueueUpdated(threadId, session.queue)
     // The model has the steered message and has not answered it yet.
@@ -6084,6 +6074,7 @@ export class OrchestratorService extends EventEmitter {
       web: new WebTools(this.providerAuth.credentials),
       devGui: new DevGuiTools(),
       appletPreview: () => appletPreviewService(),
+      webPictures: () => this.webPictures?.(),
       // The git app tools read the project through their own scoped Git read (`git/scopedRead`).
       projectGit: true,
       gitFolderOf: (target) => {
@@ -9483,7 +9474,8 @@ export class OrchestratorService extends EventEmitter {
         const report = this.delegationResultReport(delegation)
         if (report) return formatSubagentResultReport(report)
         return delegation.workspace === 'shared' ? 'It worked in your own folder, shared with you; Mousse merged nothing.' : undefined
-      }
+      },
+      minutesLeft: (monitorId) => this.monitors?.minutesLeft(monitorId)
     }
   }
 
@@ -17251,12 +17243,12 @@ export class OrchestratorService extends EventEmitter {
   /**
    * Where a turn in the thread's own worktree starts, or undefined when it must read the files first. A worktree Mousse
    * made for the thread (or a subagent) belongs to its agent, so the turn starts from the last state Mousse recorded
-   * there (the baseline): the snapshot from provisioning, the end of the last turn, Undo or restore. Nothing in Git
-   * runs for it, and an edit made there between turns counts as this turn's. Every start
+   * there (the baseline): the snapshot from provisioning, the end of the last turn, Undo or restore. Every start
    * after the first, a queued message's and a wake's included, is checked here the same way, from Git's files:
    * - the retained ref still points at the baseline, and both the baseline and HEAD are in the object store;
    * - the folder and both Git directories are still the ones Mousse recorded (`checkoutIdentity.ts`);
-   * - HEAD is where the baseline left it: the same commit, on the same branch or detached as it was.
+   * - HEAD is where the baseline left it: the same commit, on the same branch or detached as it was;
+   * - no file changed since (`filesAreAtSnapshot`): what the person edited before Send is theirs, and Undo leaves it.
    * A thread working in the person's own checkout (the project folder) never starts this way, nor does a record that is
    * not ready, is on another conversation branch, or whose start or end could not be recorded; any mismatch reads the
    * files as before.
@@ -17288,6 +17280,7 @@ export class OrchestratorService extends EventEmitter {
     if (checkout.head.head !== expected.head || branch !== expected.branch) return undefined
     if (!await sameCheckout(threadDir, record.worktreePath, checkout.identity, latest ? undefined : baseline)) return undefined
     if (!await hasLocalWorktreeCommits(checkout.identity.commonDir, baseline, expected.head)) return undefined
+    if (!await filesAreAtSnapshot(record.worktreePath, checkout.identity.gitDir, baseline)) return undefined
     // A Mousse operation waiting for recovery stops the turn before its message is accepted, as the start check would.
     new ChangeReceiptService(threadDir).assertNoPendingOperation()
     return baseline
@@ -17895,8 +17888,7 @@ export class OrchestratorService extends EventEmitter {
     let recordedStartCheck: TurnStartCheck | undefined
     let ownStart: string | undefined
     if (checkpointEnabled && checkpointCwd && !snapshotFolder && (ownStart = await this.ownWorktreeStart(session, conversationBranchId)) !== undefined) {
-      // The thread's own worktree: the turn starts from the last state Mousse recorded there, with no Git before the
-      // provider. Edits made there between turns count as this turn's.
+      // The thread's own worktree, still as Mousse last recorded it: the turn starts from that record.
       turnStartSha = ownStart
       recordedStartCheck = { workspacePath: checkpointCwd, startSha: ownStart }
       turnBoundaryMark(session.threadId, 'ownWorktree')
@@ -19741,7 +19733,7 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * As this process starts, what waits in the queue waits for the lease to be free, as it did in the process that
-   * queued it, while another process holds the lease (a git operation, a terminal, a turn). What a Stop held waits for
+   * queued it, while another process holds the lease (a git operation, a turn). What a Stop held waits for
    * the person instead. In a queue a Stop holds, only what was queued behind the lease (`waitsForLease`) waits: the
    * lease wait's drain puts it first, and its turn lifts the hold. What was added after the Stop otherwise (queued from
    * another window or computer) waits for the person with the rest, as it did before the restart.

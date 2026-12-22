@@ -1,5 +1,5 @@
 /**
- * The lists view (`docs/plans/live-views.md`): a computer's projects, threads, chats and bots as its user's other
+ * The lists view (`docs/plans/live-views.md`): a computer's projects, threads and bots as its user's other
  * devices list them, and how a change is taken into them. The phone app keeps a copy of this file.
  */
 import type { BotChip, BotSummary } from '../bots/personal/chat'
@@ -93,21 +93,6 @@ export type ListsThread = Pick<
     marks?: ListsMarks
   }
 
-export interface ListsChat {
-  id: string
-  kind: 'direct' | 'group'
-  name: string
-  /** The thread that mirrors the chat's messages; absent for Space conversations. */
-  threadId?: string
-  projectId?: string
-  /** A conversation published to a Space; it opens only on the computer. */
-  network?: true
-  agents: string[]
-  updatedAt: string
-  preview?: string
-  run?: { id: string; state: string; startedAt: string; error?: string }
-}
-
 /** One of the owner's personal bots the reader reaches, as the Bots list has it, and the live chip of its working turn. */
 export type ListsBot = BotSummary & {
   activity?: BotChip
@@ -119,7 +104,6 @@ export type ListsBot = BotSummary & {
 export interface ListsState {
   projects: ListsProject[]
   threads: ListsThread[]
-  chats: ListsChat[]
   /** Oldest first; empty when the profile's bots are unavailable or none is shared with the reader. */
   bots: ListsBot[]
   /** Moves when the computer's providers or their models change, so a reader reads its models again then. */
@@ -132,7 +116,6 @@ export interface ListsState {
 export type ListsChange =
   | { type: 'lists.thread'; data: { id: string; thread?: ListsThread } }
   | { type: 'lists.projects'; data: ListsProject[] }
-  | { type: 'lists.chats'; data: ListsChat[] }
   | { type: 'lists.bots'; data: ListsBot[] }
   | { type: 'lists.models'; data: string | null }
   | { type: 'lists.devices'; data: string | null }
@@ -150,9 +133,6 @@ export function applyLists(held: ListsState, changes: readonly LiveChange[]): Li
         break
       case 'lists.projects':
         next.projects = change.data
-        break
-      case 'lists.chats':
-        next.chats = change.data
         break
       case 'lists.bots':
         next.bots = change.data

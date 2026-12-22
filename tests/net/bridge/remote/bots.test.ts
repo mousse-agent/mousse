@@ -580,7 +580,6 @@ function listsServices(bots: unknown): ListsServices {
     threadRuntimes: Object.assign(new EventEmitter(), { knownActivity: () => undefined }),
     questions: new EventEmitter(),
     events: new EventEmitter(),
-    platform: { chats: { snapshot: () => ({ chats: [] }), onChange: () => () => undefined } },
     personalBots: bots
   } as unknown as ListsServices
 }

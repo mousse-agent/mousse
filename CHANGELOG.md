@@ -7,12 +7,22 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Threads, lists and terminals of your other computers now update sooner and catch up by themselves after a lost connection, and Mousse writes far less to your disk while they are connected.
+- A bot's cards and any applet can now show pictures from the web.
+- Agents are now told shortly before a background command runs out of time and can give it more, so a long build or test run is not cut off.
+- Voice chat now closes the first time you ask, without asking if you are sure.
+- Agents and bots can now archive a thread they started once its work is merged or dropped, without you asking.
+- A terminal now opens right away while an agent is working, and you can send messages, save files and commit while one stays open.
+- The terminal now works like the one that comes with your system: full color, copy and paste, links you can open, emoji and 10,000 lines to scroll back to.
+- A terminal you open on another computer now keeps running while you are away from it.
+- Files you edit before you send a message now always stay as you left them when you undo that message.
+- Mousse no longer opens a profile last used with a version older than 0.1.4. It tells you so and leaves the data as it is. Open the profile once with Mousse 0.3.0 first, then with this version.
 - A bot that read something from outside now asks you once before it looks up a password it keeps for you, then carries on.
 - New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Agents and bots that read a page in the browser now also see what is typed in its fields, passwords too. A saved password Mousse types for them stays hidden.
 - Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
 - Your Groups on this computer are no longer lost when networking restarts or is turned off, and signing in to another Mousse ID never shows the last account's Groups.
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
+- The older Spaces chat and the local agent group chats are gone from the Chats tab, with their commands. Groups and your bots stay as they are. Chats you made there stay on disk but no longer show.
 - Voice chat now speaks the replies in a new chat, instead of staying on Thinking.
 - When you write while a bot is still answering, you get one fresh reply that covers everything, not the old answer with more added under it.
 - On Linux and macOS, Stop now ends a Claude Code that does not close by itself, along with the commands it left running.

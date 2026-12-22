@@ -114,6 +114,7 @@ import type {
   Project,
   PtyCreateRequest,
   PtyCreateResult,
+  PtyOutput,
   QueuedMessage,
   QueueEditResult,
   CreateScheduledJobInput,
@@ -369,7 +370,7 @@ const api = {
   platformRequest: {
     request: platformRequest
   },
-  /** Agent chats: requests go through `platformRequest`; this is told when a chat changes (`chats.changed`). */
+  /** Groups: requests go through `platformRequest`; this is told what changed. */
   chats: {
     onGroupsChanged: (cb: (change: { profileId: string; reason: 'send' | 'disconnect' }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
@@ -387,11 +388,6 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)
       ipcRenderer.on('groups:watch', handler)
       return () => ipcRenderer.removeListener('groups:watch', handler)
-    },
-    onChanged: (cb: () => void): (() => void) => {
-      const handler = () => cb()
-      ipcRenderer.on('chats:changed', handler)
-      return () => ipcRenderer.removeListener('chats:changed', handler)
     }
   },
   chatReferences: {
@@ -732,18 +728,19 @@ const api = {
     isAlive: (ptyId: string, threadId?: string): Promise<boolean> => invoke('pty:isAlive', ptyId, threadId),
     /** Stops reading a terminal of another computer whose tab closed here; it keeps running there. */
     detach: (ptyId: string, threadId?: string): Promise<void> => invoke('pty:detach', ptyId, threadId),
-    lookup: (
-      ptyId: string,
-      threadId?: string
-    ): Promise<{ alive: true; ptyId: string; agentId: string } | { alive: false; ptyId: string }> =>
-      invoke('pty:lookup', ptyId, threadId),
+    /** What it printed after chunk `afterSequence` (0: all that is held), for a view that shows it again. */
+    outputSince: (ptyId: string, afterSequence: number, threadId?: string): Promise<PtyOutput> =>
+      invoke('pty:outputSince', ptyId, afterSequence, threadId),
     create: (request: PtyCreateRequest): Promise<PtyCreateResult> =>
       invoke('pty:create', request),
     kill: (ptyId: string, threadId?: string): Promise<void> =>
       invoke('pty:kill', ptyId, threadId),
-    onData: (cb: (payload: { ptyId: string; data: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string; data: string }) =>
-        cb(payload)
+    /**
+     * `sequence` numbers a terminal's chunks from 1. With `replay`, `data` is the recent output up to there, to show in
+     * place of what is on screen: another computer no longer holds all that was missed.
+     */
+    onData: (cb: (payload: { ptyId: string; data: string; sequence: number; replay?: boolean }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload)
       ipcRenderer.on('pty:data', handler)
       return () => ipcRenderer.removeListener('pty:data', handler)
     },
@@ -753,23 +750,20 @@ const api = {
       ipcRenderer.on('pty:exit', handler)
       return () => ipcRenderer.removeListener('pty:exit', handler)
     },
-    onActivated: (cb: (payload: { ptyId: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string }) => cb(payload)
-      ipcRenderer.on('pty:activated', handler)
-      return () => ipcRenderer.removeListener('pty:activated', handler)
-    },
     /**
      * A bot's terminals: a shell in the bot's files folder, on this computer or on another of the owner's computers
      * (`ref.node`). The computer it runs on picks the folder and answers with it. Output and the end come as any
      * terminal's (`onData`, `onExit`).
      */
     bot: {
-      create: (ref: BotTerminalRef, agentId: string): Promise<BotTerminalCreated> => invoke('pty:bot:create', ref, agentId),
+      create: (ref: BotTerminalRef, agentId: string, size: { cols: number; rows: number }): Promise<BotTerminalCreated> =>
+        invoke('pty:bot:create', ref, agentId, size),
+      outputSince: (ref: BotTerminalRef, ptyId: string, afterSequence: number): Promise<PtyOutput> =>
+        invoke('pty:bot:outputSince', ref, ptyId, afterSequence),
       write: (ref: BotTerminalRef, ptyId: string, data: string): Promise<void> => invoke('pty:bot:write', ref, ptyId, data),
       resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number): Promise<void> =>
         invoke('pty:bot:resize', ref, ptyId, cols, rows),
-      kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId),
-      isAlive: (ref: BotTerminalRef, ptyId: string): Promise<boolean> => invoke('pty:bot:isAlive', ref, ptyId)
+      kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId)
     }
   },
   fs: {
@@ -1788,7 +1782,7 @@ const api = {
       ipcRenderer.on('speech:remoteProgress', handler)
       return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
     },
-    /** Fired when a confirmed `voice_chat_end` tool call asks to close voice chat for `conversation`. */
+    /** Fired when a `voice_chat_end` tool call asks to close voice chat for `conversation`. */
     onVoiceEnd: (
       cb: (conversation: import('../shared/microphone').VoiceConversation) => void
     ): (() => void) => {

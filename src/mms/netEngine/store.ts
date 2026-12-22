@@ -1,7 +1,7 @@
 import { computerIdOf } from '../identity/computer'
 import type { StatementSync } from 'node:sqlite'
 import { NetError } from '../../shared/net/errors'
-import { newId, type NodeId, type StreamId } from '../../shared/net'
+import { newId, type NodeId } from '../../shared/net'
 import type { NetDatabase } from '../net/store/database'
 import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'

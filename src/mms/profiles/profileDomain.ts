@@ -184,7 +184,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
     },
     handle: async (ctx, input) => {
       const host = hostOf(ctx)
-      const record = host.manager.restore(input.profileId, input.expectedRevision)
+      const record = host.restore(input.profileId, input.expectedRevision)
       const services = await host.getProfileServices(record.id)
       await services.start()
       host.profilesChanged()

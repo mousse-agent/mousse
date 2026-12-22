@@ -25,7 +25,8 @@ import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
 import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
-import { cardFileName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { cardFileName, galleryPictureName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { webImageAddress } from '../../../shared/replyImages'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
 import { takeToolFiles } from './toolImages'
@@ -188,27 +189,32 @@ function appletsOf(row: Pick<BotMessageRow, 'attachments'>): BotChatApplet[] {
   return (row.attachments ?? []).flatMap((file) => (file.applet ? [file.applet] : []))
 }
 
-/** A message's cards as the app draws them: a gallery's pictures named by their files. */
+/** A message's cards as the app draws them: a gallery's pictures named by their files, or by their address on the web (`web`). */
 function chatCards(cards: readonly BotCard[] | undefined, watcher: (id: string) => BotWatcherCard | undefined): BotChatCard[] {
   return (cards ?? []).flatMap((card): BotChatCard[] => {
     if (card.type === 'watcher_result') {
       const result = watcher(card.watcherId)
       return result ? [result] : []
     }
-    if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => ({ path: file.path, name: cardFileName(file.path), ...(file.caption ? { caption: file.caption } : {}) })) }]
+    if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => {
+      const web = webImageAddress(file.path)
+      return { path: web ? '' : file.path, name: galleryPictureName(file.path), ...(file.caption ? { caption: file.caption } : {}), ...(web ? { web } : {}) }
+    }) }]
     return [card]
   })
 }
 
 /**
  * The pictures a message's galleries show, as its files too (`card`), so another device reads them through
- * `bots.chat.file` and an older app shows them: each once, after the files it has, while there is room.
+ * `bots.chat.file` and an older app shows them: each once, after the files it has, while there is room. One on the web
+ * is no file.
  */
 function galleryFiles(cards: readonly BotCard[], files: ReadonlyArray<{ path: string }>): Array<{ name: string; path: string; card: true }> {
   const added: Array<{ name: string; path: string; card: true }> = []
   for (const card of cards) {
     if (card.type !== 'gallery') continue
     for (const file of card.files) {
+      if (webImageAddress(file.path)) continue
       if (files.length + added.length >= MAX_BOT_CHAT_ATTACHMENTS) return added
       if (files.some((kept) => kept.path === file.path) || added.some((kept) => kept.path === file.path)) continue
       added.push({ name: cardFileName(file.path), path: file.path, card: true })

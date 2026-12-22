@@ -107,10 +107,10 @@ const card = (description?: string) => Type.Union([
     type: Type.Literal('gallery'),
     title: CARD_TITLE,
     files: Type.Array(Type.Object({
-      path: Type.String({ description: 'A PNG, JPEG, GIF or WebP in your files folder: its full path, or one relative to the folder. Never a web address.' }),
+      path: Type.String({ description: 'A PNG, JPEG, GIF or WebP: in your files folder, its full path or one relative to the folder; on the web, its https: address.' }),
       caption: Type.Optional(Type.String({ description: `At most ${MAX_GALLERY_CAPTION_CHARS} characters.` }))
     }), { description: `1 to ${MAX_GALLERY_FILES} pictures.` })
-  }, { description: 'Pictures from your files folder: ones you made, saved or a tool handed you.' })
+  }, { description: 'Pictures: ones from your files folder (you made, saved or were handed by a tool) and ones on the web.' })
 ], description ? { description } : {})
 
 /** What one `question_ask` question takes besides its words: its answers and what happens if the owner doesn't answer. */
@@ -398,7 +398,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_CARD_TOOL,
-    description: `Show a small card with your next message: facts (keys and values), a checklist, progress, or a gallery of pictures from your files folder. Use one when it reads better than prose, such as specs to compare, steps and where each stands, or pictures you made or saved. Don't repeat what the card says in your words. Text only: no HTML, and never a web address for a picture.`,
+    description: `Show a small card with your next message: facts (keys and values), a checklist, progress, or a gallery of pictures, from your files folder or the web. Use one when it reads better than prose, such as specs to compare, steps and where each stands, or pictures you made or found. Don't repeat what the card says in your words. Text only: no HTML.`,
     parameters: Type.Object({ card: card() })
   },
   {

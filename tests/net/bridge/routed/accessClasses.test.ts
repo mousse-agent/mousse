@@ -30,7 +30,7 @@ describe('the access table', () => {
   it('classes every method another device can call here, in every family, and names none that is not there', () => {
     const registered = t.owner.net.runtime().rpc.methods()
     // Each family is there: Net's own, routed rows and transport, the phone API, lists, the hub, bots and speech.
-    for (const name of ['net.info', 'authority.transfer.import', 'routed.orchestrator.send', 'routed.stage.open', 'thread.snapshot', 'chats.send', 'bridge.dispatch', 'bots.create', 'speech.transcribe'])
+    for (const name of ['net.info', 'authority.transfer.import', 'routed.orchestrator.send', 'routed.stage.open', 'thread.snapshot', 'bridge.dispatch', 'bots.create', 'speech.transcribe'])
       expect(registered, name).toContain(name)
     expect(registered.filter((name) => !Object.hasOwn(METHOD_ACCESS, name))).toEqual([])
     expect(Object.keys(METHOD_ACCESS).filter((name) => !registered.includes(name))).toEqual([])

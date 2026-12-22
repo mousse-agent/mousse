@@ -231,12 +231,7 @@ export type KnownEventType = MetaEventType | ContentEventType
 /** Unknown types must survive decoding, so the wire type is any string. */
 export type EventType = KnownEventType | (string & {})
 
-const KNOWN = new Set<string>([...META_EVENT_TYPES, ...CONTENT_EVENT_TYPES])
 const CRITICAL = new Set<string>([...META_EVENT_TYPES, 'participants.changed'])
-
-export function isKnownEventType(type: string): type is KnownEventType {
-  return KNOWN.has(type)
-}
 
 /**
  * Whether a reader must understand this event to stay safe. Decided by the

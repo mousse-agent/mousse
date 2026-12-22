@@ -63,9 +63,7 @@ import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
 import type { ThreadData } from '../shared/types'
-import { backfillSubagentLineage } from './data/subagentLineage'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
-import { ProfileDatabase } from './run/db/ProfileDatabase'
 import { McpCredentials } from './run/mcp/McpCredentials'
 import { MousseMcpServer } from './run/mcp/MousseMcpServer'
 import { EffectWorker } from './run/EffectWorker'
@@ -105,7 +103,7 @@ import { BOT_SUPERVISOR_MISSING, createBotProcessRegistry, type BotProcessRegist
 import { BotScheduleBook, botJobWhenOf } from './scheduled/botJobs'
 import type { BotStore } from './bots/store/BotStore'
 import { botScheduleLabel } from '../shared/scheduleLabel'
-import { RunStore } from './run/RunStore'
+import { openRunStore } from './run/RunStore'
 import { ScheduledJobService, ScheduledWebhookError } from './scheduled/ScheduledJobService'
 import { ScheduledJobStore } from './scheduled/ScheduledJobStore'
 import { ScheduledWebhookServer, scheduledWebhookPort } from './scheduled/ScheduledWebhookServer'
@@ -167,7 +165,6 @@ import { PeerDirectory } from './bridge/peers'
 import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
-import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingService'
 import { GroupService } from './groups/GroupService'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -179,8 +176,6 @@ import { GroupBotRunner } from './groups/bots/GroupBotRunner'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { BotBindings } from './groups/bots/bindings'
 import { engineGroupTurns } from './groups/bots/engineTurns'
-import type { SpaceProfileService } from './spaces/SpaceProfileService'
-import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
 import { ThreadHideService } from './lifecycle/ThreadHideService'
@@ -457,7 +452,6 @@ export class MmsProfileServices {
   /** The names given devices on this computer only (Settings → Devices). */
   readonly deviceNicknames: DeviceNicknames
   private updateRolloutsInstance?: UpdateRollouts
-  readonly chatNetwork: ChatNetworkBindingService
   readonly groups: GroupService
   /** Which Group bots a local bot answers, and who may mention them (`groups.bots.bindings.*`). */
   readonly groupBotBindings: BotBindings
@@ -596,18 +590,6 @@ export class MmsProfileServices {
   /** A bot was marked here (`bots.marks.set`): what is held of another computer's bot now muted or hidden goes. */
   botMarksChanged(): void {
     this.bridgeService?.remoteTellings.marksChanged()
-  }
-  get spaces(): SpaceProfileService {
-    this.net.assertEnabled()
-    return this.domainService().spaces
-  }
-  get bots(): BotProfileService {
-    this.net.assertEnabled()
-    return this.domainService().bots
-  }
-  get archives(): BridgeProfileService['archives'] {
-    this.net.assertEnabled()
-    return this.domainService().archives
   }
 
   readonly worktrees: WorktreeManager
@@ -748,6 +730,8 @@ export class MmsProfileServices {
       /** Whether another profile still has an unmoved provider entry `instanceId` (the profile host's answer for a profile it builds). */
     }
   ) {
+    // First: a profile refused here has nothing else open.
+    const runStore = openRunStore(homeDir)
     this.config = config
     this.ownerHandle = ownerHandle
     this.deferStartupWork = opts?.ownerKind === 'daemon'
@@ -871,7 +855,7 @@ export class MmsProfileServices {
     this.extensions = this.createExtensions(homeDir)
 
     // The run engine and thread store coordinate the transcript and queue for every client.
-    this.runEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: homeDir })) })
+    this.runEngine = new RunEngine({ store: runStore })
     this.orchestrator = new OrchestratorService(
       this.runEngine,
       this.agents,
@@ -914,6 +898,7 @@ export class MmsProfileServices {
         provider.startsWith('antigravity:')
     })
     this.orchestrator.setAppletStore(this.applets)
+    this.orchestrator.setWebPictures(() => this.webPictures)
     this.orchestrator.setAgentBrowser(this.agentBrowser)
     // Registry agents install once per installation; each profile records which versions it uses.
     const agentRegistry = new AcpRegistry({ cachePath: join(shared.installationHome, 'agents', 'registry.json') })
@@ -1049,6 +1034,7 @@ export class MmsProfileServices {
     const opened = openPersonalBots({
       profileHome: homeDir,
       webPictures: () => this.webPictures,
+      applets: () => this.applets,
       backgroundJobs,
       threads: {
         // Every thread the bot engine makes is the bot's: no thread list or search shows it.
@@ -1383,14 +1369,6 @@ export class MmsProfileServices {
       }
       ensurePillBots()
       this.snapshotBotDevices()
-    }
-    // A bot's thread from an earlier build, or of a bot that never runs again, is marked as well.
-    if (opened) {
-      try {
-        this.threads.markBotOwned(opened.store.allThreads().map((thread) => thread.threadId))
-      } catch (error) {
-        console.warn('bot threads could not be marked', error instanceof Error ? error.message : String(error))
-      }
     }
     this.personalBots = opened?.engine ?? null
     this.personalBotStore = opened?.store ?? null
@@ -1885,7 +1863,6 @@ export class MmsProfileServices {
       accepted: () => this.scheduled.wake()
     })
 
-    let netDomainClosed = false
     // This computer's id, made or loaded now: links need it with networking off too (`docs/plans/computer-ids.md`).
     this.computer = new ComputerIdentity({ profileDir: this.homeDir })
     try {
@@ -1902,36 +1879,13 @@ export class MmsProfileServices {
       remoteUpdates: remoteUpdatesFor(this.installationHome),
       onChanged: (status) => this.events.emit({ channel: 'net:updated', data: status }),
       composeRuntime: (runtime) => {
-        // Net closed its earlier runtime without stopping (a removed computer's identity was set
-        // aside): chats over the network work again with the new one.
-        if (netDomainClosed) this.chatNetwork?.resume()
-        netDomainClosed = false
         this.bridgeService = new BridgeProfileService({
           services: this,
           runtime,
           net: this.net,
-          peers: this.peers,
-          nativeAdapters: opts?.nativeBotAdapters?.({ services: this, runtime, net: this.net }),
-          trustedQaAdapters: opts?.trustedQaBotAdapters?.({
-            services: this,
-            runtime,
-            net: this.net
-          })
+          peers: this.peers
         })
-        const composition = this.bridgeService.composition()
-        return {
-          ...composition,
-          beginDisable: () => {
-            this.chatNetwork?.beginShutdown()
-            composition.beginDisable?.()
-          },
-          close: () => {
-            netDomainClosed = true
-            return Promise.all([this.chatNetwork?.close(), composition.close?.()]).then(() => undefined)
-          },
-          activeCount: () =>
-            (composition.activeCount?.() ?? 0) + (this.chatNetwork?.activeCount() ?? 0)
-        }
+        return this.bridgeService.composition()
       }
     })
     this.deviceNicknames = new DeviceNicknames(this.homeDir)
@@ -2027,18 +1981,6 @@ export class MmsProfileServices {
       () => this.ownerAddress.name() ?? 'Owner',
       managedHosted
     )
-    this.chatNetwork = new ChatNetworkBindingService({
-      profileId: this.profileId,
-      profileHome: this.homeDir,
-      chats: this.platform.chats,
-      runtime: () => this.net.runtime(),
-      assertNetwork: () => this.net.assertEnabled(),
-      spaces: () => this.spaces,
-      hub: () => this.bridge.hub,
-      preparePrivateAudience: (...args) =>
-        this.bridge.currentIdentity.preparePrivateAudience(...args)
-    })
-    this.platform.onDispose(() => this.chatNetwork.close())
     this.threadDeletes = new ThreadDeleter({
       store: this.threads.lifecycleStore,
       getThread: (threadId) => this.threads.getThread(threadId),
@@ -2301,7 +2243,6 @@ export class MmsProfileServices {
     // A bot's turns on these threads are not other work: the accepted trash stops them in its drain.
     const botThreads = new Set(this.personalBots?.botThreadsAmong(owned.map((task) => task.taskId)) ?? [])
     for (const task of owned) this.threadRuntimes.assertDeletable(task.taskId, { ignoreTurn: botThreads.has(task.taskId) })
-    this.platform.chats.assertLifecycleIdle(new Set(owned.map((task) => task.taskId)))
     this.platform.workflowRuns.assertLifecycleIdle(new Set(owned.map((task) => task.taskId)))
     let guard: ReturnType<MmsProfileServices['deleteGuard']> | undefined
     const blocks = (scope: WorkScope | null) =>
@@ -2390,7 +2331,6 @@ export class MmsProfileServices {
         ptyManager: this.ptyManager,
         threadRuntimes: this.threadRuntimes,
         executionBusy: (ids) => {
-          try { this.platform.chats.assertLifecycleIdle(new Set(ids)) } catch { return 'A chat is running' }
           try { this.platform.workflowRuns.assertLifecycleIdle(ids) } catch { return 'A workflow is running or waiting' }
           return undefined
         },
@@ -3271,7 +3211,7 @@ export class MmsProfileServices {
       ptyProcesses: this.ptyManager.getActiveCount(),
       // Headless CLI agents are retired; the key stays for protocol stability.
       headlessProcesses: 0,
-      agentRuns: this.platform.getActiveCount() + (this.chatNetwork?.activeCount() ?? 0),
+      agentRuns: this.platform.getActiveCount(),
       mcpWork: this.mcpManager.getActiveCount(),
       netWork: this.net.getActiveCount()
     }
@@ -3342,7 +3282,6 @@ export class MmsProfileServices {
     this.speechRelay.shutdown()
     this.browserHostInstance?.shutdown()
     this.mcpManager.beginShutdown()
-    this.chatNetwork?.beginShutdown()
     this.updateRolloutsInstance?.stop()
     // The turn sees the profile shutdown before its device connection closes.
     this.orchestrator.beginShutdown()
@@ -3595,8 +3534,8 @@ export class MmsProfileServices {
 
   /**
    * Boot repair for subagent threads (thread metadata against the run store's lineage rows): a child
-   * whose creation died before its rows committed is discarded while empty, and older children get
-   * the lineage their metadata lacks. A failure here never blocks start.
+   * whose creation died before its rows committed is discarded while empty. A failure here never
+   * blocks start.
    */
   private repairSubagentLineage(): void {
     try {
@@ -3604,7 +3543,6 @@ export class MmsProfileServices {
       // A side chat is a child too; the run store keeps it as a fork.
       const known = new Set([...rows, ...this.runEngine.delegations.listLineage('fork')].map((row) => row.threadId))
       this.threads.discardOrphanedSubagents((threadId) => known.has(threadId))
-      backfillSubagentLineage(this.threads, rows)
     } catch (error) {
       console.warn('subagent lineage repair failed', { error: error instanceof Error ? error.message : String(error) })
     }

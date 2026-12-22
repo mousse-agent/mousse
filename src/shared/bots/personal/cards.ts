@@ -1,11 +1,12 @@
 /**
  * Small cards on a bot's message (`show_card`, issue #1123): four fixed kinds the app draws from its own components,
  * never HTML, style or script from the bot. Facts (keys and values), a checklist (read-only), progress (a snapshot) and a
- * gallery of pictures from the bot's own files folder. Each card is text and numbers only, and reads as plain text too
+ * gallery of pictures, from the bot's own files folder or from the web. Each card is text and numbers only, and reads as plain text too
  * (`plainCard`) for older apps, notifications, other devices, the journal and Forget. Browser-safe.
  */
 
 import { isBotSandboxCard, plainSandboxCard, MAX_SANDBOX_DETAIL_CHARS, type BotSandboxCard } from './sandbox'
+import { webImageAddress } from '../../replyImages'
 import { isBotOfferOutcome, isOfferId, isRunToken, offerMessageProblem, plainOffer, MAX_OFFER_TO_CHARS, type BotOfferCard, type BotOfferStored } from './offers'
 
 export type { BotOfferCard } from './offers'
@@ -33,7 +34,11 @@ export interface BotProgressCard {
   note?: string
 }
 
-/** Pictures from the bot's files folder: each `path` is a full path inside it, checked when shown and again when read. */
+/**
+ * Pictures: each `path` is a full path inside the bot's files folder, checked when shown and again when read, or the
+ * `https:` address of one on the web (`webImageAddress`'s spelling), which the bot's computer fetches and keeps as it
+ * does a reply's (`bots.chat.webPicture`).
+ */
 export interface BotGalleryCard {
   type: 'gallery'
   title?: string
@@ -79,10 +84,11 @@ export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGal
 
 /**
  * A gallery as the app gets it: each picture with its file's name too. `remote`: a picture of a bot of another
- * computer, by its place in that bot's files folder; `path` is then its copy on this computer, empty until read.
+ * computer, by its place in that bot's files folder; `path` is then its copy on this computer, empty until read. `web`:
+ * a picture on the web, by its address; it has no path.
  */
 export interface BotChatGalleryCard extends Omit<BotGalleryCard, 'files'> {
-  files: Array<{ path: string; name: string; caption?: string; remote?: string }>
+  files: Array<{ path: string; name: string; caption?: string; remote?: string; web?: string }>
 }
 
 /** A card on a chat message, as the app draws it. */
@@ -198,12 +204,12 @@ export function cardOf(value: unknown): BotCard | { problem: string } {
   for (const entry of given.files) {
     const file = record(entry)
     if (!file || unknownKeys(file, ['path', 'caption']).length) return { problem: 'Each picture is { path, caption? }.' }
-    if (typeof file.path !== 'string' || !file.path.trim() || file.path.length > MAX_GALLERY_PATH_CHARS) return { problem: 'Each picture\'s path is a file in your files folder.' }
-    // Never a link to load: only files of this computer, in the bot's own folder.
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(file.path.trim()) && !/^file:\/\//i.test(file.path.trim())) return { problem: 'A gallery shows pictures from your files folder, never web addresses.' }
+    if (typeof file.path !== 'string' || !file.path.trim() || file.path.length > MAX_GALLERY_PATH_CHARS) return { problem: 'Each picture\'s path is a file in your files folder, or its https: address on the web.' }
+    const web = webImageAddress(file.path)
+    if (!web && /^[a-z][a-z0-9+.-]*:\/\//i.test(file.path.trim()) && !/^file:\/\//i.test(file.path.trim())) return { problem: 'A picture on the web needs its https: address.' }
     const caption = line(file.caption, 'a caption', MAX_GALLERY_CAPTION_CHARS, true)
     if (isProblem(caption)) return caption
-    files.push({ path: file.path.trim(), ...(caption ? { caption } : {}) })
+    files.push({ path: web ?? file.path.trim(), ...(caption ? { caption } : {}) })
   }
   return { type: 'gallery', ...titled, files }
 }
@@ -282,6 +288,14 @@ export function cardFileName(path: string): string {
   return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 }
 
+/** A gallery picture's name: its file's, or for one on the web the last part of its address, or its site. */
+export function galleryPictureName(path: string): string {
+  const web = webImageAddress(path)
+  if (!web) return cardFileName(path)
+  const url = new URL(web)
+  return cardFileName(url.pathname) === '/' ? url.hostname : cardFileName(url.pathname)
+}
+
 const CHECK_MARKS: Record<BotChecklistState, string> = { done: '[x]', doing: '[~]', todo: '[ ]', skipped: '[-]' }
 
 /**
@@ -298,7 +312,7 @@ export function plainCard(card: BotCard | BotChatCard): string {
   if (card.type === 'facts') return [...head, ...card.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')
   if (card.type === 'checklist') return [...head, ...card.items.map((item) => `${CHECK_MARKS[item.state]} ${item.text}`)].join('\n')
   if (card.type === 'progress') return `${card.done} of ${card.total} · ${card.label}${card.note ? `\n${card.note}` : ''}`
-  return [...head, ...card.files.map((file) => `${cardFileName(file.path)}${file.caption ? ` (${file.caption})` : ''}`)].join('\n')
+  return [...head, ...card.files.map((file) => `${'name' in file ? file.name : galleryPictureName(file.path)}${file.caption ? ` (${file.caption})` : ''}`)].join('\n')
 }
 
 /** A message's cards as plain text, each a paragraph. */

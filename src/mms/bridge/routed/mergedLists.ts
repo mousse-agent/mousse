@@ -177,8 +177,7 @@ function listsState(value: unknown): ListsState | undefined {
   return {
     threads: rows<ListsThread>(value.threads, MAX_THREAD_ROWS),
     projects: rows<ListsProject>(value.projects, MAX_PROJECT_ROWS),
-    // The chats and bots of other computers are listed elsewhere (`RemoteBotRegistry`).
-    chats: [],
+    // The bots of other computers are listed elsewhere (`RemoteBotRegistry`).
     bots: [],
     models: text(value.models),
     devices: text(value.devices)
