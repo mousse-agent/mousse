@@ -1363,9 +1363,9 @@ export async function filesAreAtSnapshot(worktree: string, gitDir: string, sha: 
     tryGitAsync(worktree, forced, env)
   ])
   if (!tracked.ok || !untracked.ok || untracked.stdout || !added.ok || !known.ok) return false
-  const now = nul(added.stdout).filter(ownPath)
-  const before = new Set(nul(known.stdout).filter(ownPath))
-  return now.length === before.size && now.every((path) => before.has(path))
+  // Sets: a path in a merge conflict is listed once per side.
+  const [now, before] = [added, known].map((listed) => new Set(nul(listed.stdout).filter(ownPath)))
+  return now!.size === before!.size && [...now!].every((path) => before!.has(path))
 }
 
 /** Records the worktree's files as a snapshot (see `takeSnapshotSteps`), without blocking the daemon. */
