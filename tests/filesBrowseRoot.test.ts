@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -60,12 +60,12 @@ describe('a folder the Files panel browses outside the thread', () => {
         ['files.list', { root: browsed, path: '' }],
         ['files.read', { root: browsed, path: 'notes/todo.md' }],
         ['files.readAsset', { root: browsed, path: 'notes/todo.md' }],
-        ['files.writeDirect', { root: browsed, path: 'notes/new.txt', content: 'x' }],
+        ['files.save', { root: browsed, path: 'notes/todo.md', content: 'x', revision: 'v' }],
         ['files.drives', {}]
       ] as const)
         await expect(call(ctx, method, params), `${ctx.connection.clientType} ${method}`).rejects.toMatchObject({ code: 'forbidden' })
     }
-    expect(existsSync(join(browsed, 'notes', 'new.txt'))).toBe(false)
+    expect(readFileSync(join(browsed, 'notes', 'todo.md'), 'utf8')).toBe('buy milk\n')
   })
 })
 

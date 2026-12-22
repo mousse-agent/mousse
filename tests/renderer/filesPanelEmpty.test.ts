@@ -63,16 +63,7 @@ beforeEach(() => {
     },
     workspace: { getStatus: async () => ({}) },
     fs: {
-      readFile: async () => 'hello',
-      // A thread file's bound read, answered by the test's own `readFileDetails` or `readFile`, from the thread's folder.
-      readFileInWorkspace: async (path: string, threadId: string) => {
-        const fs = window.mousse.fs
-        const file = typeof fs.readFileDetails === 'function'
-          ? await fs.readFileDetails(path, undefined, threadId, undefined)
-          : { content: await fs.readFile(path, undefined, threadId, undefined) }
-        return { ...file, workspaceRoot: threadFolders[threadId] ?? '/repo' }
-      },
-      writeFile: async () => undefined, readAsset: async () => null, listDir, listDrives: async () => ({ home: '/home/me', drives: [{ path: '/', label: '/' }] })
+      readFile: async () => text('hello'), saveFile: async (_path: string, content: string) => ({ revision: content }), readAsset: async () => null, listDir, listDrives: async () => ({ home: '/home/me', drives: [{ path: '/', label: '/' }] })
     },
     threads: { select: async () => undefined }
   }
@@ -88,6 +79,8 @@ afterEach(() => {
   for (const key of Object.keys(threadHeads)) delete threadHeads[key]
 })
 
+/** A read of `content` in `folder`; the content is its own revision. */
+const text = (content: string, folder = '/repo') => ({ content, folder, revision: content })
 const flush = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
 const tree = () => host.querySelector<HTMLButtonElement>('.tree-stub')!
 const mountFiles = () => act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
@@ -132,26 +125,13 @@ function startedThread(id: string): Thread {
 }
 
 describe('Files panel without an open file', () => {
-  it('shows the contents of a thread file from a legacy service in a read-only editor', async () => {
-    useAppStore.setState({ activeThreadId: 't1', threads: [startedThread('t1')] })
-    window.mousse.fs.readFileInWorkspace = async () => ({ content: 'legacy file contents' })
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    await act(async () => tree().click())
-    await flush()
-    const editor = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="notes.txt"]')
-    expect(editor?.value).toBe('legacy file contents')
-    expect(editor?.readOnly).toBe(true)
-    expect(host.textContent).toContain('Read-only until the service is updated')
-  })
-
   it('restores a browsed file on a healthy drive even while the checkout lookup is pending or fails', async () => {
     const threadId = 'unavailable-worktree'
     threadFolders[threadId] = 'C:\\checkout'
     useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1', worktreeEnabled: true }] })
     const readFile = vi.fn(async (name: string, _project?: string, _thread?: string | null, folder?: string) => {
       if (folder !== 'D:\\notes' || name !== 'saved.txt') throw new Error('Worktree drive not answering')
-      return 'saved notes on D:'
+      return text('saved notes on D:', folder)
     })
     window.mousse.fs.readFile = readFile
     await mountFiles()
@@ -163,7 +143,7 @@ describe('Files panel without an open file', () => {
     window.mousse.app.getFilesRoot = () => rootLookup
     readFile.mockClear()
     await restoreFileTabs()
-    expect(readFile).toHaveBeenCalledWith('saved.txt', undefined, threadId, 'D:\\notes')
+    expect(readFile).toHaveBeenCalledWith('saved.txt', undefined, threadId, 'D:\\notes', undefined)
     expect(editor()?.value).toBe('saved notes on D:')
     await act(async () => failRoot(new Error('Worktree drive not answering')))
     expect(editor()?.value).toBe('saved notes on D:')
@@ -182,7 +162,7 @@ describe('Files panel without an open file', () => {
     if (legacy) useFileWorkspaceStore.setState({ workspaces: { [scope]: { openPaths: [path], activePath: path } } })
     const readFile = vi.fn(async (name: string, _project?: string, _thread?: string | null, root?: string) => {
       if (root !== folder || name !== 'notes.txt') throw new Error('Path is outside the project root')
-      return 'healthy browsed notes'
+      return text('healthy browsed notes', root)
     })
     window.mousse.fs.readFile = readFile
 
@@ -199,13 +179,13 @@ describe('Files panel without an open file', () => {
 
     readFile.mockClear()
     await act(async () => tree().click())
-    expect(readFile).toHaveBeenCalledWith('notes.txt', undefined, threadId, folder)
+    expect(readFile).toHaveBeenCalledWith('notes.txt', undefined, threadId, folder, undefined)
     expect(editor()?.value).toBe('healthy browsed notes')
     expect(host.querySelectorAll('[aria-label="Close notes.txt"]')).toHaveLength(1)
 
     readFile.mockClear()
     await restoreFileTabs()
-    expect(readFile).toHaveBeenCalledWith('notes.txt', undefined, threadId, folder)
+    expect(readFile).toHaveBeenCalledWith('notes.txt', undefined, threadId, folder, undefined)
   })
 
   it.each(['saved target', 'older path-only snapshot'])('keeps a restored checkout file scoped to the thread (%s)', async (snapshot) => {
@@ -224,12 +204,13 @@ describe('Files panel without an open file', () => {
       if (!file.startsWith(root + '\\')) throw new Error('Path is outside the project root')
       return file
     }
-    const readFile = vi.fn(async (path: string, _project?: string, _thread?: string | null, folder?: string) => disk.get(target(path, folder))!)
-    const writeFile = vi.fn(async (path: string, content: string, _project?: string, _thread?: string | null, folder?: string) => {
-      disk.set(target(path, folder), content)
-    })
+    const readFile = vi.fn(async (path: string, _project?: string, _thread?: string | null, folder?: string) => text(disk.get(target(path, folder))!, folder ?? threadFolders[threadId]!))
     window.mousse.fs.readFile = readFile
-    window.mousse.fs.writeFile = writeFile
+    window.mousse.fs.saveFile = async (path, content, opened, _thread, folder) => {
+      if (!folder && opened.folder !== threadFolders[threadId]) throw new Error('This thread now works in another folder')
+      disk.set(target(path, folder), content)
+      return { revision: content }
+    }
     await mountFiles()
     if (snapshot === 'older path-only snapshot') {
       const scope = fileWorkspaceScope(useAppStore.getState().profileId, threadId, projectId)
@@ -261,7 +242,6 @@ describe('Files panel without an open file', () => {
     await act(async () => headsChanged?.({ threadIds: [threadId] }))
     const reload = vi.fn()
     await act(async () => { expect(await reloadWindow(reload)).toBe('unsaved') })
-    expect(writeFile).not.toHaveBeenCalled()
     expect(disk.get(projectFile)).toBe('same bytes')
     expect(disk.get(worktreeFile)).toBe('same bytes')
     expect(editor()?.value).toBe('my project edit')
@@ -274,16 +254,40 @@ describe('Files panel without an open file', () => {
     expect(disk.get(worktreeFile)).toBe('same bytes')
   })
 
+  it.each(['Use disk', 'Keep mine'])('keeps the edit when a save finds the file changed on disk, and offers both (%s)', async (choice) => {
+    const threadId = 'changed-on-disk'
+    threadFolders[threadId] = '/repo'
+    useAppStore.setState({ activeThreadId: threadId, threads: [startedThread(threadId)] })
+    let disk = 'opened'
+    window.mousse.fs.readFile = async () => text(disk)
+    window.mousse.fs.saveFile = async (_path, content, opened) => {
+      if (opened.revision !== disk) throw { code: 'file_changed', message: 'This file changed on disk.' }
+      disk = content
+      return { revision: content }
+    }
+    await mountFiles()
+    await act(async () => tree().click())
+    await editText('mine')
+    disk = 'the agent’s'
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('unsaved') })
+    expect(disk).toBe('the agent’s')
+    expect(editor()?.value).toBe('mine')
+    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === choice)!.click())
+    await act(async () => { expect(await reloadWindow(vi.fn())).toBe('reloaded') })
+    const kept = choice === 'Keep mine' ? 'mine' : 'the agent’s'
+    expect([disk, editor()?.value]).toEqual([kept, kept])
+  })
+
   it.each([true, false])('opens distinct Windows filenames separately and reuses separator variants (canonical metadata: %s)', async (includeCanonicalPath) => {
     const threadId = 'windows-checkout'
     threadFolders[threadId] = 'C:\\checkout'
     useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
     const disk = new Map([['D:\\notes\\notes.txt', 'lowercase notes'], ['D:\\notes\\Notes.txt', 'uppercase notes']])
-    window.mousse.fs.readFileDetails = async (path, _project, _thread, folder) => {
+    window.mousse.fs.readFile = async (path, _project, _thread, folder) => {
       const canonicalPath = win32.resolve(folder ?? threadFolders[threadId]!, path)
       const content = disk.get(canonicalPath)
       if (content === undefined) throw new Error('File not found')
-      return includeCanonicalPath ? { content, canonicalPath } : { content }
+      return { ...text(content), ...(includeCanonicalPath ? { canonicalPath } : {}) }
     }
 
     await mountFiles()
@@ -305,15 +309,14 @@ describe('Files panel without an open file', () => {
     const threadId = 'case-insensitive-checkout'
     threadFolders[threadId] = checkout
     const canonicalPath = resolve(checkout, 'Notes.txt')
-    const writeFile = vi.fn(async () => undefined)
-    window.mousse.fs.readFile = async () => 'saved notes'
-    window.mousse.fs.writeFile = writeFile
+    const saveFile = vi.fn(async () => ({ revision: 'saved' }))
+    window.mousse.fs.saveFile = saveFile
     useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
-    window.mousse.fs.readFileDetails = async (path, _project, _thread, folder) => {
+    window.mousse.fs.readFile = async (path, _project, _thread, folder) => {
       const requested = resolve(folder ?? checkout, path)
       return requested === canonicalPath || sameFile
-        ? { content: 'saved notes', canonicalPath }
-        : { content: 'separate notes', canonicalPath: requested }
+        ? { ...text('saved notes'), canonicalPath }
+        : { ...text('separate notes'), canonicalPath: requested }
     }
 
     await mountFiles()
@@ -322,7 +325,7 @@ describe('Files panel without an open file', () => {
     await editText('edited notes')
     await openLink(alias)
     expect(editor()?.value).toBe(sameFile ? 'edited notes' : 'separate notes')
-    if (sameFile) expect(writeFile).not.toHaveBeenCalled()
+    if (sameFile) expect(saveFile).not.toHaveBeenCalled()
     expect(host.querySelectorAll('[aria-label="Close Notes.txt"]')).toHaveLength(1)
     expect(host.querySelectorAll('[aria-label="Close notes.txt"]')).toHaveLength(sameFile ? 0 : 1)
   })
@@ -345,13 +348,13 @@ describe('Files panel without an open file', () => {
       threadFolders[threadId] = fixture.path
       useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
       const target = (path: string, folder?: string) => resolve(folder ?? fixture.path, path)
-      window.mousse.fs.readFile = async (path, _project, _thread, folder) => readFileSync(target(path, folder), 'utf8')
-      window.mousse.fs.readFileDetails = async (path, _project, _thread, folder) => {
+      window.mousse.fs.readFile = async (path, _project, _thread, folder) => {
         const file = target(path, folder)
-        return { content: readFileSync(file, 'utf8'), canonicalPath: realpathSync.native(file) }
+        return { ...text(readFileSync(file, 'utf8')), canonicalPath: realpathSync.native(file) }
       }
-      window.mousse.fs.writeFile = async (path, content, _project, _thread, folder) => {
+      window.mousse.fs.saveFile = async (path, content, _opened, _thread, folder) => {
         writeFileSync(target(path, folder), content)
+        return { revision: content }
       }
 
       await mountFiles()
@@ -382,7 +385,7 @@ describe('the folder the Files tree shows', () => {
     const threadId = 'unc-checkout'
     threadFolders[threadId] = '\\\\server\\share\\checkout'
     useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
-    const readFile = vi.fn(async () => 'outside notes')
+    const readFile = vi.fn(async () => text('outside notes'))
     window.mousse.fs.readFile = readFile
 
     await mountFiles()
@@ -398,7 +401,7 @@ describe('the folder the Files tree shows', () => {
     const checkout = '\\\\server\\share\\checkout'
     threadFolders[threadId] = checkout
     useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
-    const readFile = vi.fn<typeof window.mousse.fs.readFile>(async () => 'checkout notes')
+    const readFile = vi.fn<typeof window.mousse.fs.readFile>(async () => text('checkout notes'))
     window.mousse.fs.readFile = readFile
 
     await mountFiles()
@@ -429,12 +432,15 @@ describe('the folder the Files tree shows', () => {
       if (!absolute.startsWith(folder + '/')) throw new Error('Path is outside the project root')
       return absolute
     }
-    window.mousse.fs.readFile = async (path, _project, _thread, root) => disk.get(target(path, root))!
-    window.mousse.fs.readFileDetails = async (path, _project, _thread, root) => {
+    window.mousse.fs.readFile = async (path, _project, _thread, root) => {
       const canonicalPath = target(path, root)
-      return { content: disk.get(canonicalPath)!, canonicalPath }
+      return { ...text(disk.get(canonicalPath)!, root ?? threadFolders[threadId]!), canonicalPath }
     }
-    window.mousse.fs.writeFile = async (path, content, _project, _thread, root) => { disk.set(target(path, root), content) }
+    window.mousse.fs.saveFile = async (path, content, opened, _thread, root) => {
+      if (!root && opened.folder !== threadFolders[threadId]) throw new Error('This thread now works in another folder')
+      disk.set(target(path, root), content)
+      return { revision: content }
+    }
 
     await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
     await flush()
@@ -476,7 +482,7 @@ describe('the folder the Files tree shows', () => {
     useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId: 'p1' }] })
     window.mousse.fs.readFile = vi.fn(async (name: string, _project?: string, _thread?: string | null, folder?: string) => {
       if (folder !== '/home/me/.mousse/brain/c1' || name !== 'writeup.txt') throw new Error(`unexpected read: ${folder}/${name}`)
-      return 'artifact text'
+      return text('artifact text')
     })
     await mountFiles()
     await openLink('~/.mousse/brain/c1/writeup.txt')

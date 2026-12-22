@@ -107,8 +107,8 @@ const snapshotOf = (table: Readonly<Record<string, RoutedRow>>): Snapshot =>
   )
 
 describe('the routed method table', () => {
-  it('keeps the direct save and the Files folder out of the table', () => {
-    for (const method of ['files.writeDirect', 'files.root', 'files.drives']) {
+  it('keeps the Files folder out of the table', () => {
+    for (const method of ['files.root', 'files.drives']) {
       expect(ROUTED_METHODS[method]).toBeUndefined()
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
     }
@@ -232,7 +232,6 @@ describe('the routed method table', () => {
     const staging = Object.entries(ROUTED_METHODS).filter(([, row]) => row.stageable)
     expect(staging.map(([method]) => method).sort()).toEqual([
       'files.save',
-      'files.write',
       'orchestrator.answerQuestions',
       'orchestrator.send',
       'orchestrator.steer',
@@ -330,7 +329,7 @@ describe('the routed method table', () => {
       expect.stringContaining('queue.list changed its keys without a new version')
     ])
     // The columns that make a row safe are on record too: each change needs a deliberate update of the record.
-    const row = ROUTED_METHODS['files.write']
+    const row = ROUTED_METHODS['files.save']
     const edits: Array<[string, Partial<RoutedRow>]> = [
       ['capability', { capability: 'read' }],
       ['target', { target: 'project' }],
@@ -344,9 +343,9 @@ describe('the routed method table', () => {
     ]
     for (const [column, edit] of edits)
       expect(
-        routedVersionProblems({ ...everyRow, 'files.write': { ...row, ...edit } }, recorded),
+        routedVersionProblems({ ...everyRow, 'files.save': { ...row, ...edit } }, recorded),
         column
-      ).toEqual([expect.stringContaining('files.write changed its capability')])
+      ).toEqual([expect.stringContaining('files.save changed its capability')])
     // Raising the version is noticed until the record is updated, and a key that says which version added it is fine.
     const bumped = {
       ...everyRow,

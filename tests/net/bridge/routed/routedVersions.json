@@ -215,8 +215,8 @@
     "security": "23c8269058d1b9db"
   },
   "files.read": {
-    "version": 1,
-    "digest": "1ccca53cbbe58375",
+    "version": 2,
+    "digest": "8bd11b0aae9ab814",
     "security": "23c8269058d1b9db"
   },
   "files.readAsset": {
@@ -225,24 +225,14 @@
     "security": "23c8269058d1b9db"
   },
   "files.save": {
-    "version": 2,
-    "digest": "deeb1b534049ea69",
+    "version": 3,
+    "digest": "fbc61ce1872d513b",
     "security": "4ad9001de2441ed0"
   },
   "files.search": {
     "version": 1,
     "digest": "1b098c3cb6018928",
     "security": "23c8269058d1b9db"
-  },
-  "files.stat": {
-    "version": 1,
-    "digest": "1ccca53cbbe58375",
-    "security": "23c8269058d1b9db"
-  },
-  "files.write": {
-    "version": 2,
-    "digest": "deeb1b534049ea69",
-    "security": "4ad9001de2441ed0"
   },
   "folders.browse": {
     "version": 1,
@@ -269,15 +259,15 @@
     "digest": "a2dd348075261274",
     "security": "23c8269058d1b9db"
   },
-  "git.checkUpstream": {
-    "version": 1,
-    "digest": "be5c180f1cc0b52d",
-    "security": "23c8269058d1b9db"
-  },
   "git.checkout": {
     "version": 1,
     "digest": "f53d0aa6063bfdc2",
     "security": "6f012c3ca58ce7c5"
+  },
+  "git.checkUpstream": {
+    "version": 1,
+    "digest": "be5c180f1cc0b52d",
+    "security": "23c8269058d1b9db"
   },
   "git.commit": {
     "version": 2,

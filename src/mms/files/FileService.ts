@@ -1,12 +1,14 @@
-import { randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { constants, realpath } from 'node:fs'
 import { promisify } from 'node:util'
-import { open, readdir, readFile, writeFile, stat, lstat, rename, unlink, type FileHandle } from 'fs/promises'
-import { basename, dirname, join, posix } from 'path'
-import type { FileAsset, FileEntry, FileStat, FileText } from '../../shared/types'
+import { open, readdir, readFile, stat, lstat, type FileHandle } from 'fs/promises'
+import { posix } from 'path'
+import type { FileAsset, FileEntry, FileText } from '../../shared/types'
 import { MAX_ASSET_BYTES, MAX_VIDEO_ASSET_BYTES } from '../../shared/fileAssets'
+import { ROUTED_STAGE_ITEM_BYTES } from '../../shared/bridge/routed'
 import { countLineEdits } from '../../shared/lineEditStats'
-import { SKIP_DIR_NAMES, lexicalGuard, type GuardedPath, type PathGuard } from './pathGuard'
+import { DomainRpcError } from '../protocol/domainRegistry'
+import { SKIP_DIR_NAMES, lexicalGuard, type PathGuard } from './pathGuard'
 import { OTHER_NAMES, PathContainmentError } from './routedGuard'
 
 const nativeRealpath = promisify(realpath.native)
@@ -20,11 +22,14 @@ async function fileIdentity(path: string, include: boolean): Promise<{ canonical
 const MAX_READ_BYTES = 512 * 1024
 /**
  * Lines changed are counted exactly (line by line) when both versions are this large or smaller. A larger save
- * (up to 25 MiB from another computer) counts only the difference in the number of lines, by scanning bytes, so a
- * save never holds the old file, the new one and a line list of each at once.
+ * (up to 25 MiB from another computer) counts only the difference in the number of lines.
  */
 const EXACT_COUNT_BYTES = 2 * 1024 * 1024
-const SCAN_CHUNK_BYTES = 1024 * 1024
+
+/** What a file held when it was read; a save sends it back (`FileService.saveFile`). */
+function fileRevision(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
 
 function countNewlines(bytes: Uint8Array): number {
   let count = 0
@@ -32,20 +37,9 @@ function countNewlines(bytes: Uint8Array): number {
   return count
 }
 
-/** The lines `content` changes in the open file, counted as `countLineEdits` does, or approximately above `EXACT_COUNT_BYTES`. */
-async function countedLineEdits(handle: FileHandle, size: number, bytes: Buffer, content: string): Promise<number> {
-  if (size <= EXACT_COUNT_BYTES && bytes.length <= EXACT_COUNT_BYTES) {
-    return countLineEdits(size ? await handle.readFile({ encoding: 'utf8' }) : '', content)
-  }
-  let oldNewlines = 0
-  const chunk = Buffer.allocUnsafe(Math.min(SCAN_CHUNK_BYTES, Math.max(size, 1)))
-  for (let at = 0; at < size;) {
-    const { bytesRead } = await handle.read(chunk, 0, chunk.length, at)
-    if (bytesRead === 0) break
-    oldNewlines += countNewlines(chunk.subarray(0, bytesRead))
-    at += bytesRead
-  }
-  return Math.abs(oldNewlines - countNewlines(bytes))
+function countedLineEdits(old: Buffer, bytes: Buffer, content: string): number {
+  if (old.length <= EXACT_COUNT_BYTES && bytes.length <= EXACT_COUNT_BYTES) return countLineEdits(old.toString('utf8'), content)
+  return Math.abs(countNewlines(old) - countNewlines(bytes))
 }
 
 const ASSET_MIME_TYPES: Record<string, string> = {
@@ -98,15 +92,15 @@ export class FileService {
     return (await this.readFileDetails(root, filePath, guard)).content
   }
 
-  async readFileDetails(root: string, filePath: string, guard: PathGuard, includeCanonicalPath = false): Promise<FileText> {
+  async readFileDetails(root: string, filePath: string, guard: PathGuard, includeCanonicalPath = false): Promise<Omit<FileText, 'folder'>> {
     const { absolute } = guard.resolve(root, filePath, 'read')
     const info = await stat(absolute)
     if (!info.isFile()) throw new Error('Not a file')
     if (info.size > MAX_READ_BYTES) {
       throw new Error(`File exceeds ${MAX_READ_BYTES / 1024}KB limit`)
     }
-    const content = await readFile(absolute, 'utf8')
-    return { content, ...await fileIdentity(absolute, includeCanonicalPath) }
+    const bytes = await readFile(absolute)
+    return { content: bytes.toString('utf8'), revision: fileRevision(bytes), ...await fileIdentity(absolute, includeCanonicalPath) }
   }
 
   /** The asset's file, once the root guard, the size limit and the preview types have passed. */
@@ -150,92 +144,44 @@ export class FileService {
     }
   }
 
-  /** `resolved` is the guard's answer for this path when the caller already asked it (a routed save asks once, before it records anything). */
-  async writeFile(root: string, filePath: string, content: string, guard: PathGuard = lexicalGuard, resolved?: GuardedPath): Promise<number> {
-    const guarded = resolved ?? guard.resolve(root, filePath, 'write')
-    if (guard.contained) return this.writeContained(guarded, content)
-    const absPath = guarded.absolute
-    let oldContent = ''
-    try {
-      const info = await stat(absPath)
-      if (info.isFile()) {
-        oldContent = await readFile(absPath, 'utf8')
-      }
-    } catch {
-      // new file
-    }
-    await writeFile(absPath, content, 'utf8')
-    return countLineEdits(oldContent, content)
-  }
-
   /**
-   * A change from another computer. The file is opened first and then checked to be the file the guard
-   * resolved (not a link put there since), with a name of its own, before a byte of it is changed. A new
-   * file is written beside its name and renamed onto it: a rename replaces a link at the name instead of
-   * following it, which creating the file at that name would do on Windows.
+   * Saves an opened file. Nothing is written unless the file still holds what `revision` says the caller read (or already
+   * holds `content`: a save whose answer was lost). For another computer (`guard.contained`) the opened file must also be
+   * the one the guard resolved, not a link put there since, with a name of its own.
    */
-  private async writeContained(guarded: GuardedPath, content: string): Promise<number> {
-    const { absolute } = guarded
-    const changed = (): PathContainmentError =>
+  async saveFile(root: string, filePath: string, content: string, revision: string, guard: PathGuard = lexicalGuard): Promise<{ revision: string; lineEdits: number }> {
+    const { absolute } = guard.resolve(root, filePath, 'write')
+    const swapped = (): PathContainmentError =>
       new PathContainmentError('path_outside_folder', 'That path changed while it was being saved, so nothing was written.')
     let handle: FileHandle
     try {
-      handle = await open(absolute, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0))
+      handle = await open(absolute, constants.O_RDWR | (guard.contained ? constants.O_NOFOLLOW ?? 0 : 0))
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') throw new DomainRpcError('file_changed', 'This file is no longer on disk.')
       // A link at the name is refused by the open itself (`O_NOFOLLOW`) where the system has it.
-      if (code === 'ELOOP') throw changed()
-      if (code !== 'ENOENT') throw error
-      return this.createContained(absolute, content, changed)
+      if (code === 'ELOOP' && guard.contained) throw swapped()
+      throw error
     }
     try {
-      const [opened, named] = await Promise.all([handle.stat({ bigint: true }), lstat(absolute, { bigint: true })])
-      if (!named.isFile() || named.ino !== opened.ino || named.dev !== opened.dev) throw changed()
-      if (opened.nlink > 1n) throw new PathContainmentError('path_protected', OTHER_NAMES)
+      const opened = await handle.stat({ bigint: true })
+      if (guard.contained) {
+        const named = await lstat(absolute, { bigint: true })
+        if (!named.isFile() || named.ino !== opened.ino || named.dev !== opened.dev) throw swapped()
+        if (opened.nlink > 1n) throw new PathContainmentError('path_protected', OTHER_NAMES)
+      }
+      const changed = (): DomainRpcError => new DomainRpcError('file_changed', 'This file changed on disk.')
+      // Larger than any save: not the file that was opened, and not worth reading.
+      if (opened.size > BigInt(ROUTED_STAGE_ITEM_BYTES)) throw changed()
+      const old = await handle.readFile()
       const bytes = Buffer.from(content, 'utf8')
-      // Counted from the old file before it is replaced.
-      const lineEdits = await countedLineEdits(handle, Number(opened.size), bytes, content)
+      if (fileRevision(old) !== revision && !old.equals(bytes)) throw changed()
+      const lineEdits = countedLineEdits(old, bytes, content)
       await handle.truncate(0)
       await writeAll(handle, bytes)
-      return lineEdits
+      return { revision: fileRevision(bytes), lineEdits }
     } finally {
       await handle.close()
-    }
-  }
-
-  private async createContained(absolute: string, content: string, changed: () => PathContainmentError): Promise<number> {
-    // A name that exists by now (a link to nowhere, or a file made since) is not the new file the guard saw.
-    const exists = (): Promise<boolean> => lstat(absolute).then(() => true, (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return false
-      throw error
-    })
-    if (await exists()) throw changed()
-    const beside = join(dirname(absolute), `.${basename(absolute)}.${randomUUID()}.tmp`)
-    const handle = await open(beside, 'wx')
-    const bytes = Buffer.from(content, 'utf8')
-    try {
-      try {
-        await writeAll(handle, bytes)
-      } finally {
-        await handle.close()
-      }
-      if (await exists()) throw changed()
-      await rename(beside, absolute)
-    } catch (error) {
-      await unlink(beside).catch(() => undefined)
-      throw error
-    }
-    return bytes.length <= EXACT_COUNT_BYTES ? countLineEdits('', content) : countNewlines(bytes)
-  }
-
-  async stat(root: string, targetPath: string, guard: PathGuard = lexicalGuard): Promise<FileStat> {
-    const { absolute, relative: name } = guard.resolve(root, targetPath, 'read')
-    const info = await stat(absolute)
-    return {
-      path: name,
-      kind: info.isDirectory() ? 'directory' : 'file',
-      size: info.size,
-      modifiedAt: info.mtime.toISOString()
     }
   }
 }

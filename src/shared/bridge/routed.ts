@@ -463,11 +463,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'git.diffStats': read('folder', [...FOLDER, ...GIT_READ], KEYS, gitReadV2),
   'git.lastCommitMessage': read('folder', [...FOLDER], KEYS),
   'files.list': read('folder', [...FOLDER, 'path'], KEYS),
-  'files.read': read('folder', [...FOLDER, 'path'], KEYS, { required: ['path'] }),
+  // `folder`: the one an open file was read in; the read is refused once the thread works in another.
+  'files.read': read('folder', [...FOLDER, 'path', 'folder'], KEYS, { required: ['path'], version: 2, since: { folder: 2 } }),
   'files.readAsset': read('folder', [...FOLDER, 'path', 'offset', 'length'], KEYS, {
     required: ['path']
   }),
-  'files.stat': read('folder', [...FOLDER, 'path'], KEYS, { required: ['path'] }),
   'files.search': read('folder', [...FOLDER, 'query', 'limit', 'kinds'], KEYS),
   'files.grep': read(
     'folder',
@@ -822,16 +822,13 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['operationId']
   }),
   'operations.recover': write('thread', ['threadId', GEN], KEYS),
-  // A save from another computer is an action the owner can Undo; it names the thread, never a folder.
-  'files.write': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], KEYS, {
-    required: ['path', 'content'],
-    ...staging(['content'])
-  }),
-  // The Files panel's save from another computer, the counterpart of a window's `files.writeDirect` there: the file as
-  // typed, into the folder `files.read` reads the thread's files from. It records no action and waits for no turn.
-  'files.save': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], KEYS, {
-    required: ['path', 'content'],
-    ...staging(['content'])
+  // The save of an opened file: the file as typed, with the folder and revision `files.read` answered, which the owner
+  // checks. It records no action and waits for no turn.
+  'files.save': write('thread', ['threadId', 'path', 'content', 'folder', 'revision', ROUTED_STAGED_KEY], KEYS, {
+    required: ['path', 'content', 'folder', 'revision'],
+    ...staging(['content']),
+    version: 3,
+    since: { [ROUTED_STAGED_KEY]: 2, folder: 3, revision: 3 }
   }),
   'publish.start': write(
     'thread',
@@ -1578,9 +1575,9 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A theme wallpaper is an image kept in the profile of the computer itself; a window of another computer shows the theme without it.'
   },
   {
-    methods: ['files.root', 'files.writeDirect'],
+    methods: ['files.root'],
     reason:
-      'They are the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and the save held inside the thread’s folder (files.save) instead.'
+      'It is the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and save held inside the thread’s folder instead.'
   },
   {
     methods: ['files.drives'],

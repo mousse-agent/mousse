@@ -48,6 +48,8 @@ import './filesPanel.css'
 
 const REVALIDATE_MS = 2_000
 
+const CONFLICT = 'This file changed on disk. Your edits were kept.'
+
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict'
 
 interface OpenFileState {
@@ -59,12 +61,15 @@ interface OpenFileState {
   kind: FileViewKind
   content: string
   savedContent: string
-  workspaceRoot?: string
+  /** Where the text was read and what the file held then (`FileText`): each save sends both back. */
+  folder: string
+  revision: string
   binary: boolean
   loading: boolean
   saveState: SaveState
   error: string | null
-  diskContent?: string
+  /** The file as it is on disk, while it is in conflict with the edits here. */
+  disk?: FileText
   initialLoadFailed?: boolean
   /** The last background refresh failed: `error` says so until a refresh reads the file again. */
   refreshFailed?: boolean
@@ -86,14 +91,6 @@ interface OpenFileDetail {
   projectId?: string
   /** A file a reply of another computer's thread handed the person: read there by its ids, never by `path`. */
   handed?: unknown
-}
-
-/**
- * A file of this computer's thread is saved only into the folder it was read from (`workspaceRoot`). A thread of
- * another computer is not bound here: that computer keeps its reads and saves inside the thread's folder itself.
- */
-function lacksWorkspaceBinding(file: OpenFileState): boolean {
-  return Boolean(file.threadId && !isQualifiedId(file.threadId) && !file.workspaceRoot && !file.target.root)
 }
 
 /** A linked path that is not inside `root` once made relative to it: absolute elsewhere, home-relative, or climbing out of it. */
@@ -125,12 +122,9 @@ function refreshRecovered(file: OpenFileState): Partial<OpenFileState> {
   return file.saveState === 'error' ? { refreshFailed: false } : { refreshFailed: false, error: null }
 }
 
-// A thread's own file is read from the workspace it was opened in, which the service names (`workspaceRoot`): a later
-// read or save names it back and is refused once the thread works in another folder. A browsed folder's file is read there.
-async function readText(target: FileTabTarget, threadId: string | null, expectedRoot?: string, details = false): Promise<FileText & { workspaceRoot?: string }> {
-  if (threadId && !target.root) return window.mousse.fs.readFileInWorkspace(target.path, threadId, expectedRoot)
-  if (details && typeof window.mousse.fs.readFileDetails === 'function') return window.mousse.fs.readFileDetails(target.path, undefined, threadId, target.root)
-  return { content: await window.mousse.fs.readFile(target.path, undefined, threadId, target.root) }
+/** `folder`, for a file that is open: the read is refused once the thread works in another. */
+function readText(target: FileTabTarget, threadId: string | null, folder?: string): Promise<FileText> {
+  return window.mousse.fs.readFile(target.path, undefined, threadId, target.root, folder)
 }
 function readAssetAt(target: FileTabTarget, threadId: string | null, details?: boolean) {
   return details
@@ -166,9 +160,6 @@ function assetBytes(data: Uint8Array | ArrayLike<number>): Uint8Array {
 function assetBlobUrl(data: Uint8Array | ArrayLike<number>, mimeType: string): string {
   const bytes = assetBytes(data)
   return URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType }))
-}
-function writeText(target: FileTabTarget, content: string, threadId: string | null, expectedRoot?: string): Promise<void> {
-  return window.mousse.fs.writeFile(target.path, content, undefined, threadId, target.root, expectedRoot)
 }
 
 /** An explicit browse can name its own folder even while the checkout lookup fails. */
@@ -382,36 +373,30 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     })
   }, [replaceFiles])
 
-  const ensureQueue = useCallback((key: string, target: FileTabTarget, threadId: string | null, ownerProfileId = profileId) => {
+  const ensureQueue = useCallback((key: string, threadId: string | null, ownerProfileId = profileId) => {
     let queue = queues.current.get(key)
     if (queue) return queue
     const isCurrent = () => useAppStore.getState().profileId === ownerProfileId && Boolean(filesRef.current[key])
-    // A pick from the browser can update the tab's target. Each save uses one target for both its check and its write.
-    let saveTarget = target
     queue = new SerializedAutosave({
-      read: () => {
-        if (useAppStore.getState().profileId !== ownerProfileId) throw new Error('File save belongs to an inactive profile')
-        saveTarget = filesRef.current[key]?.target ?? target
-        return readText(saveTarget, threadId, filesRef.current[key]?.workspaceRoot).then((file) => file.content)
+      save: async (content) => {
+        const file = filesRef.current[key]
+        if (!file || useAppStore.getState().profileId !== ownerProfileId) throw new Error('File save belongs to an inactive profile')
+        return (await window.mousse.fs.saveFile(file.target.path, content, { folder: file.folder, revision: file.revision }, threadId, file.target.root)).revision
       },
-      write: (content) => {
-        if (useAppStore.getState().profileId !== ownerProfileId) throw new Error('File save belongs to an inactive profile')
-        return writeText(saveTarget, content, threadId, filesRef.current[key]?.workspaceRoot)
-      },
-      onSaved: (savedContent) => {
+      onSaved: (savedContent, revision) => {
         if (!isCurrent()) return
         saveBlockers.current.delete(key)
-        patchFile(key, (file) => ({ savedContent, saveState: file.content === savedContent ? 'saved' : 'dirty', error: null }))
+        patchFile(key, (file) => ({ savedContent, revision, saveState: file.content === savedContent ? 'saved' : 'dirty', error: null }))
       },
-      onConflict: (diskContent) => {
+      onError: async (error) => {
         if (!isCurrent()) return
         saveBlockers.current.add(key)
-        patchFile(key, { saveState: 'conflict', diskContent, error: 'This file changed on disk. Your edits were kept.' })
-      },
-      onError: (error) => {
+        const file = filesRef.current[key]
+        // The file changed on disk: with its text at hand the person picks one. A file that is gone has none to offer.
+        const disk = (error as { code?: unknown } | null)?.code === 'file_changed' ? await readText(file.target, threadId, file.folder).catch(() => undefined) : undefined
         if (!isCurrent()) return
-        saveBlockers.current.add(key)
-        patchFile(key, { saveState: 'error', error: `Autosave failed: ${message(error)}` })
+        if (disk) patchFile(key, { saveState: 'conflict', disk, error: CONFLICT })
+        else patchFile(key, { saveState: 'error', error: `Not saved: ${message(error)}` })
       }
     })
     queues.current.set(key, queue)
@@ -451,7 +436,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     if (!savedTarget) workspaceStore.rememberTarget(targetScope, path, target)
     const kind = viewKindForPath(path)
     replaceFiles((current) => ({ ...current, [key]: {
-      profileId: ownerProfileId, path, target, threadId, kind, content: '', savedContent: '', binary: false,
+      profileId: ownerProfileId, path, target, threadId, kind, content: '', savedContent: '', folder: '', revision: '', binary: false,
       loading: true, saveState: 'saved', error: null, initialLoadFailed: false
     } }))
     const sequence = (loadSequences.current.get(key) ?? 0) + 1
@@ -521,10 +506,10 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           releaseAssetUrl(assetUrl, false)
         }
       } else {
-        const { content, canonicalPath, workspaceRoot: boundRoot } = await readText(target, threadId, undefined, true)
+        const { content, canonicalPath, folder, revision } = await readText(target, threadId)
         const binary = isBinaryContent(content)
-        const loaded = finish(canonicalPath, { loading: false, binary, workspaceRoot: boundRoot, content: binary ? '' : content, savedContent: binary ? '' : content, initialLoadFailed: false })
-        if (loaded && !binary) ensureQueue(key, target, threadId, ownerProfileId)
+        const loaded = finish(canonicalPath, { loading: false, binary, folder, revision, content: binary ? '' : content, savedContent: binary ? '' : content, initialLoadFailed: false })
+        if (loaded && !binary) ensureQueue(key, threadId, ownerProfileId)
       }
     } catch (error) {
       if (loadSequences.current.get(key) === sequence && useAppStore.getState().profileId === ownerProfileId) {
@@ -568,11 +553,11 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     if (!key) return
     const file = filesRef.current[key]
     if (!file || file.profileId !== useAppStore.getState().profileId || file.saveState === 'conflict' || file.initialLoadFailed || file.binary || file.loading) return
-    const queue = queues.current.get(key) ?? ensureQueue(key, file.target, file.threadId, file.profileId)
+    const queue = queues.current.get(key) ?? ensureQueue(key, file.threadId, file.profileId)
     if (file.content !== file.savedContent) {
       saveBlockers.current.delete(key)
       patchFile(key, { saveState: 'saving', error: null })
-      queue.schedule({ content: file.content, baseline: file.savedContent })
+      queue.schedule(file.content)
     }
     await queue.flush()
   }, [ensureQueue, patchFile])
@@ -667,22 +652,23 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         if (file.binary) continue
         // A file of another computer's thread is read there: only the tab on screen is checked, like a preview.
         if (isQualifiedId(file.threadId) && key !== selectedKeyRef.current) continue
-        const savedAtReadStart = file.savedContent
+        const revisionAtReadStart = file.revision
         revalidating.current.add(key)
-        void readText(file.target, file.threadId, file.workspaceRoot).then(({ content: diskContent }) => {
+        void readText(file.target, file.threadId, file.folder).then((disk) => {
           const current = filesRef.current[key]
           // A save completed after this read began; its result is newer than this poll.
-          if (!current || !isCurrentPoll() || current.savedContent !== savedAtReadStart || queues.current.get(key)?.isBusy()) return
+          if (!current || !isCurrentPoll() || current.revision !== revisionAtReadStart || queues.current.get(key)?.isBusy()) return
           if (current.refreshFailed) patchFile(key, refreshRecovered(current))
-          const result = reconcileExternalContent(current.savedContent, current.content, diskContent)
-          if (result.kind === 'replace') patchFile(key, { content: result.content, savedContent: result.content, error: null, saveState: 'saved' })
-          if (result.kind === 'conflict') {
+          const result = reconcileExternalContent(current.savedContent, current.content, disk.content)
+          if (result === 'replace') patchFile(key, { content: disk.content, savedContent: disk.content, revision: disk.revision, error: null, saveState: 'saved' })
+          if (result === 'conflict') {
             queues.current.get(key)?.cancel()
             saveBlockers.current.add(key)
-            patchFile(key, { diskContent: result.diskContent, saveState: 'conflict', error: 'This file changed on disk. Your edits were kept.', refreshFailed: false })
+            patchFile(key, { disk, saveState: 'conflict', error: CONFLICT, refreshFailed: false })
           }
         }).catch((error) => {
-          if (filesRef.current[key] && isCurrentPoll()) patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
+          // A failed save keeps its own words.
+          if (filesRef.current[key] && isCurrentPoll() && filesRef.current[key].saveState !== 'error') patchFile(key, { error: `Refresh failed: ${message(error)}`, refreshFailed: true })
         }).finally(() => {
           revalidating.current.delete(key)
         })
@@ -869,13 +855,12 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const updateContent = useCallback((value: string) => {
     if (!selectedKey) return
     const current = filesRef.current[selectedKey]
-    if (!current || current.loading || current.initialLoadFailed || lacksWorkspaceBinding(current) || current.profileId !== useAppStore.getState().profileId) return
+    if (!current || current.loading || current.initialLoadFailed || current.profileId !== useAppStore.getState().profileId) return
     const conflicted = current.saveState === 'conflict'
     patchFile(selectedKey, conflicted
       ? { content: value }
       : { content: value, saveState: current.saveState === 'error' ? 'error' : 'dirty' })
-    if (!conflicted) ensureQueue(selectedKey, current.target, current.threadId)
-      .schedule({ content: value, baseline: current.savedContent })
+    if (!conflicted) ensureQueue(selectedKey, current.threadId).schedule(value)
   }, [ensureQueue, patchFile, selectedKey])
 
   /** Closes a file once its edits are saved. Resolves false, leaving it open, while it has unsaved edits or a conflict. */
@@ -1025,7 +1010,6 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   // A saved file says nothing; only a state that needs attention or is in progress shows.
   const saveLabel = useMemo(() => {
     if (!selected || selected.loading) return ''
-    if (!selected.binary && !selected.initialLoadFailed && lacksWorkspaceBinding(selected)) return 'Read-only until the service is updated'
     if (selected.saveState === 'saving') return 'Saving…'
     if (selected.saveState === 'dirty') return 'Autosave pending'
     if (selected.saveState === 'conflict') return 'Conflict'
@@ -1162,17 +1146,16 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           </div>}
           {selected.saveState === 'conflict' && <div className="files-conflict-actions">
             <button className="btn btn-sm" type="button" onClick={() => {
-              if (!selectedKey || selected.diskContent === undefined) return
+              if (!selectedKey || !selected.disk) return
               saveBlockers.current.delete(selectedKey)
               queues.current.get(selectedKey)?.cancel()
-              patchFile(selectedKey, { content: selected.diskContent, savedContent: selected.diskContent, diskContent: undefined, saveState: 'saved', error: null })
+              patchFile(selectedKey, { content: selected.disk.content, savedContent: selected.disk.content, revision: selected.disk.revision, disk: undefined, saveState: 'saved', error: null })
             }}>Use disk</button>
             <button className="btn btn-sm" type="button" onClick={() => {
-              if (!selectedKey || selected.diskContent === undefined) return
-              const disk = selected.diskContent
+              if (!selectedKey || !selected.disk) return
               saveBlockers.current.delete(selectedKey)
-              patchFile(selectedKey, { savedContent: disk, diskContent: undefined, saveState: 'dirty', error: null })
-              ensureQueue(selectedKey, selected.target, selected.threadId).schedule({ content: selected.content, baseline: disk })
+              patchFile(selectedKey, { savedContent: selected.disk.content, revision: selected.disk.revision, disk: undefined, saveState: 'dirty', error: null })
+              ensureQueue(selectedKey, selected.threadId).schedule(selected.content)
             }}>Keep mine</button>
           </div>}
         </div>}
@@ -1185,9 +1168,9 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           : selected && selected.kind === 'image' && selected.assetUrl ? <ImageViewer key={selectedKey ?? selected.path} src={selected.assetUrl} alt={selected.path} />
           : selected && selected.kind === 'video' && selected.assetUrl ? <div className="files-asset-preview files-video-preview"><VideoPlayer url={selected.assetUrl} label={basename(selected.path)} /></div>
           : selected?.binary ? <div className="files-editor-empty">Binary files cannot be edited.</div>
-          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} readAloudKey={selectedPath ? markdownFileSpeechKey(scope, selectedPath) : undefined} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
+          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} readAloudKey={selectedPath ? markdownFileSpeechKey(scope, selectedPath) : undefined} keepModel value={selected.content} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
           : selected && selected.kind === 'html' && selectedPreview ? <iframe className="files-asset-preview files-html-preview" srcDoc={selected.content} sandbox="" title={`HTML preview: ${selected.path}`} />
-          : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ readOnly: lacksWorkspaceBinding(selected), automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off' }} /></div>
+          : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off' }} /></div>
           : !filesRoot && !filesRootLoading && (filesRootUnavailable || (!remote && projectId)) ?<div className="files-editor-empty">The thread’s folder is unavailable.</div>
           : <DelayedLoader label={`Opening ${basename(selectedPath)}`} className="files-editor-loader" />}
         </region.Provider>

@@ -300,14 +300,11 @@ export const GIT_ACCESS = {
   'storage.browserPartitions': 'none',
   'files.list': 'owned',
   'files.read': 'owned',
-  'files.write': 'owned',
   // Brings back a retired worktree before it saves into it, like `files.read`.
   'files.save': 'owned',
-  'files.stat': 'owned',
   'files.root': 'owned',
   'files.drives': 'none',
   'files.readAsset': 'owned',
-  'files.writeDirect': 'owned',
   'files.search': 'owned',
   'files.grep': 'owned',
   // The Git panel's reads only read: they never bring back a retired worktree.

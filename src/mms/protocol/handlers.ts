@@ -186,7 +186,7 @@ import { PublishService } from '../actions/PublishService'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../data/AtomicFs'
 import { ensureBuiltInBot } from '../bots/builtIn'
 import { formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
-import { lexicalGuard, type GuardedPath, type PathGuard, type PathIntent } from '../files/pathGuard'
+import { lexicalGuard, type PathGuard, type PathIntent } from '../files/pathGuard'
 import { PathContainmentError, routedGuardFor } from '../files/routedGuard'
 import { ROUTED_STAGE_ITEM_BYTES } from '../../shared/bridge/routed'
 import { grepWorkspace } from '../files/WorkspaceGrep'
@@ -195,7 +195,7 @@ import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
-import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { FILE_ASSET_PIECE_BYTES } from '../../shared/fileAssets'
 import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
 import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
 import { WebPictureError } from '../net-public/publicImageFetch'
@@ -936,12 +936,6 @@ function projectRootContext(ctx: HandlerContext, params: Record<string, unknown>
   return project.path
 }
 
-function assertFileWorkspace(expectedRoot: string | undefined, actualRoot: string | undefined): void {
-  if (expectedRoot !== undefined && (actualRoot === undefined || !samePath(expectedRoot, actualRoot))) {
-    throw new DomainRpcError('file_workspace_changed', 'The workspace changed after this file was opened. Your edits were kept.')
-  }
-}
-
 /** Only a Mousse window on this computer browses and saves files the way the Files panel does. */
 function isLocalWindow(ctx: HandlerContext): boolean {
   return ctx.connection?.clientType === 'gui'
@@ -1093,8 +1087,23 @@ async function filesRootContext(ctx: HandlerContext, params: Record<string, unkn
   return isLocalWindow(ctx) ? await localFilesRoot(ctx, params) : projectRootContext(ctx, params)
 }
 
+/**
+ * The file a `files.read` or `files.save` call names: the real path of its folder, and its path in there. A `folder` the
+ * caller sends back from the read that opened the file must still be the one the thread works in.
+ */
+async function openedFile(ctx: HandlerContext, params: Record<string, unknown>, browsedRoot: string | undefined): Promise<{ folder: string; path: string }> {
+  const root = browsedRoot ?? await filesRootContext(ctx, params)
+  const folder = await realpathNative(root)
+  const opened = browsedRoot ? undefined : asOptionalString(params.folder, 4096)
+  if (opened !== undefined && !samePath(opened, folder)) {
+    throw new DomainRpcError('file_folder_changed', 'This thread now works in another folder than the one this file was opened from.')
+  }
+  // Held inside the folder as the window spells it (a tab names its file by that path); used at its real path.
+  return { folder, path: requiredContainedPath(ctx, root, params.path) }
+}
+
 /** The calls that take a browsed folder (`root`). */
-const BROWSED_ROOT_METHODS = new Set(['files.list', 'files.read', 'files.readAsset', 'files.writeDirect'])
+const BROWSED_ROOT_METHODS = new Set(['files.list', 'files.read', 'files.readAsset', 'files.save'])
 
 /**
  * The folder the Files panel of this computer's window browses instead of the thread's (`root`), or undefined
@@ -1920,12 +1929,6 @@ function guardFor(ctx: HandlerContext): PathGuard {
 /** A refusal of the guard is a result with its own code; any other error is left as it is. */
 function refusedPath(error: unknown): unknown {
   return error instanceof PathContainmentError ? new DomainRpcError(error.code, error.message) : error
-}
-
-/** An action that failed only because the guard refused its path (found out as it wrote) is that refusal. */
-function refusalOfAction(error: unknown): never {
-  const cause = error instanceof ActionExecutionError ? error.cause : error
-  throw cause instanceof PathContainmentError ? refusedPath(cause) : error
 }
 
 function containedPath(ctx: HandlerContext, root: string, value: unknown, intent: PathIntent = 'read'): string {
@@ -6200,16 +6203,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'files.read': {
       const p = isObject(params) ? params : {}
       return await fileCall(ctx, async () => {
-        const root = browsedRoot ?? await filesRootContext(ctx, p)
-        const expectedRoot = asOptionalString(p.expectedRoot, 4096)
-        const localWindow = isLocalWindow(ctx) && !ctx.connection?.bridgeCaller
-        const bindRoot = localWindow && (p.bindRoot === true || expectedRoot !== undefined)
-        const workspaceRoot = bindRoot ? await realpathNative(root) : undefined
-        assertFileWorkspace(expectedRoot, workspaceRoot)
-        // Held inside the folder as the window spells it (a tab names its file by that path); read from its real path.
-        const path = requiredContainedPath(ctx, root, p.path)
-        const includeCanonicalPath = p.includeCanonicalPath === true && localWindow
-        return { path, ...await ctx.mms.fileService.readFileDetails(workspaceRoot ?? root, path, guardFor(ctx), includeCanonicalPath), ...(workspaceRoot ? { workspaceRoot } : {}) }
+        const opened = await openedFile(ctx, p, browsedRoot)
+        const includeCanonicalPath = isLocalWindow(ctx) && !ctx.connection?.bridgeCaller
+        return { path: opened.path, folder: opened.folder, ...await ctx.mms.fileService.readFileDetails(opened.folder, opened.path, guardFor(ctx), includeCanonicalPath) }
       })
     }
     case 'files.readAsset': {
@@ -6225,129 +6221,32 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return { path, ...piece, offset, data: Buffer.from(data).toString('base64') }
       })
     }
-    case 'files.writeDirect': {
-      // The editor's save on this computer: it writes the file as it is and records no action, so unlike
-      // `files.write` it has no 512 KiB limit and nothing to Undo; a save is limited only by the 4 MiB request frame. Not for other computers.
-      if (!isLocalWindow(ctx)) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer saves files directly')
+    case 'files.save': {
+      // The one save of an opened file, from a window here and from another computer: the file as typed, with no action
+      // recorded and no lock, so a running turn never holds it up. It takes back what `files.read` answered (`folder`
+      // and `revision`) and writes nothing when either is no longer so.
       const p = isObject(params) ? params : {}
-      const expectedProfileId = asOptionalString(p.expectedProfileId, 256)
-      if (expectedProfileId && expectedProfileId !== ctx.mms.profileId) {
-        throw new DomainRpcError('profile_mismatch', 'Profile changed while saving; the file was not written')
-      }
       // An empty file is a valid save, so this is not `asString`.
       if (typeof p.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string')
-      if (saveExceedsRequest(p.content)) throw new DomainRpcError('file_too_large', SAVE_TOO_LARGE_MESSAGE)
+      if (p.content.length > ROUTED_STAGE_ITEM_BYTES) throw new DomainRpcError('file_too_large', 'This file is too large to save. Nothing was written.')
       const content = p.content
+      const revision = asString(p.revision, 'revision', 128)
+      if (!browsedRoot) asString(p.folder, 'folder', 4096)
       return await fileCall(ctx, async () => {
-        const expectedRoot = asOptionalString(p.expectedRoot, 4096)
-        const threadId = asOptionalString(p.threadId, 256)
-        if (!browsedRoot && threadId && expectedRoot === undefined) {
-          if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-          throw new DomainRpcError('workspace_binding_required', 'Reopen this file in a current Mousse window before saving.')
-        }
-        // The file was read from the thread's worktree, so a retired one comes back before it is written.
-        if (!browsedRoot) await materializeRequestedWorkspace(ctx, p)
-        const root = browsedRoot ?? await localFilesRoot(ctx, p)
-        const workspaceRoot = expectedRoot === undefined ? undefined : await realpathNative(root)
-        assertFileWorkspace(expectedRoot, workspaceRoot)
-        // Held inside the folder as the window spells it (a tab names its file by that path); written at its real path.
-        const path = requiredContainedPath(ctx, root, p.path)
+        const { folder, path } = await openedFile(ctx, p, browsedRoot)
         if (browsedRoot) {
           // A folder the person browsed to is any folder of this computer: Git's own files, the Mousse data
           // folders and the folders of the user's sign-ins and keys are never saved into from there.
-          const refusal = browsedSaveRefusal(resolve(root, path), [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()])
+          const refusal = browsedSaveRefusal(resolve(browsedRoot, path), [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()])
           if (refusal) throw new DomainRpcError('path_protected', refusal)
         }
-        const lines = await ctx.mms.fileService.writeFile(workspaceRoot ?? root, path, content)
-        ctx.mms.lineEditStats.record('manual', lines)
-        return { path }
-      })
-    }
-    case 'files.write': {
-      const p = isObject(params) ? params : {}
-      const threadId = asOptionalString(p.threadId, 256)
-      const directory = threadId && ctx.mms.threads.getThread(threadId) ? ctx.mms.threads.getThreadDir(threadId) : undefined
-      if (directory) await settledPreparation(directory)
-      const lease = directory ? await waitAcquireExecutionLease(directory, { source: 'task-file-write' }) : undefined
-      try {
-        await ensureOwnedTaskWorkspace(ctx, p, lease)
-        const root = projectRootContext(ctx, p)
         const guard = guardFor(ctx)
-        const wanted = asString(p.path, 'path', 4096)
-        // Checked once, before the action is recorded, so a refused path leaves no action behind. What the repository says about
-        // hooks and configuration is looked up first, without blocking the daemon.
-        await guard.prepare?.(root, wanted, 'write').catch(() => undefined)
-        let guarded: GuardedPath
-        try {
-          guarded = guard.resolve(root, wanted, 'write')
-        } catch (error) {
-          throw refusedPath(error)
-        }
-        const path = guarded.relative
-        // Another computer sends a large file ahead of the call (a staged value, at most what staging holds); every other caller keeps the 512 KiB limit.
-        const content = asString(p.content, 'content', ctx.connection?.bridgeCaller ? ROUTED_STAGE_ITEM_BYTES : 512 * 1024)
-        if (threadId) {
-          const operation = threadOperationContext(ctx, p)
-          const workspace = new ThreadWorkspaceManager(operation.threadDirectory).load()
-          if (workspace) {
-            if (workspace.lifecycle !== 'ready') throw new DomainRpcError('workspace_not_ready', 'Task workspace requires recovery before saving.')
-            const actions = new ThreadActionService(operation.threadDirectory)
-            const latest = actions.latest(workspace.conversationBranchId)
-            const { result: lineEdits, action } = await actions.runCheckpointedAction({
-              threadId, turnId: randomUUID(), conversationBranchId: workspace.conversationBranchId,
-              workspacePath: root, heldThreadLease: lease, actor: { kind: 'user' }, expectedJournalRevision: operation.currentGeneration,
-              presentationMessageStart: latest?.presentationMessageEnd ?? 0, presentationMessageEnd: latest?.presentationMessageEnd ?? 0,
-              conversationBoundary: latest?.conversationBoundary ?? { headEntryId: null }
-            }, () => ctx.mms.fileService.writeFile(root, path, content, guard, guarded)).catch(refusalOfAction)
-            // Covers daemon-side writers only: desktop saves and agent edits never reach this method
-            // (the search index refreshes on its own 15 s stale rule).
-            getWorkspaceIndexRegistry().invalidate(root)
-            ctx.emitEvent?.('actions.updated', { threadId, action }, threadId)
-            return { path, lineEdits, receiptId: action.receiptId }
-          }
-        }
-        const lineEdits = await ctx.mms.fileService.writeFile(root, path, content, guard, guarded).catch(refusalOfAction)
-        getWorkspaceIndexRegistry().invalidate(root)
-        return { path, lineEdits }
-      } finally {
-        if (lease) releaseExecutionLeaseHandle(lease)
-      }
-    }
-    case 'files.save': {
-      // The Files panel's save from another computer, the counterpart of `files.writeDirect` for a window here: the
-      // file as typed, with no action recorded (the turn's Undo stays as it is) and no execution lease, so a running
-      // turn or an open terminal never holds it up. It saves into the folder the routed `files.read` reads the thread's
-      // files from, held there by the routed guard. Every other caller keeps `files.write`.
-      if (!ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Only another of your computers saves a file with files.save')
-      const p = isObject(params) ? params : {}
-      asString(p.threadId, 'threadId', 256)
-      // An empty file is a valid save, so this is not `asString`. A large file arrives staged, at most what staging holds.
-      if (typeof p.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string')
-      if (p.content.length > ROUTED_STAGE_ITEM_BYTES) throw new DomainRpcError('file_too_large', 'This file is too large to save from another computer. Nothing was written.')
-      const content = p.content
-      return await fileCall(ctx, async () => {
-        const root = await filesRootContext(ctx, p)
-        const guard = guardFor(ctx)
-        const wanted = asString(p.path, 'path', 4096)
         // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
-        await guard.prepare?.(root, wanted, 'write').catch(() => undefined)
-        let guarded: GuardedPath
-        try {
-          guarded = guard.resolve(root, wanted, 'write')
-        } catch (error) {
-          throw refusedPath(error)
-        }
-        const lines = await ctx.mms.fileService.writeFile(root, guarded.relative, content, guard, guarded)
-        ctx.mms.lineEditStats.record('manual', lines)
-        getWorkspaceIndexRegistry().invalidate(root)
-        return { path: guarded.relative }
+        await guard.prepare?.(folder, path, 'write').catch(() => undefined)
+        const saved = await ctx.mms.fileService.saveFile(folder, path, content, revision, guard)
+        ctx.mms.lineEditStats.record('manual', saved.lineEdits)
+        return { path, revision: saved.revision }
       })
-    }
-    case 'files.stat': {
-      const p = isObject(params) ? params : {}
-      await materializeRequestedWorkspace(ctx, p)
-      const root = projectRootContext(ctx, p)
-      return { stat: await ctx.mms.fileService.stat(root, requiredContainedPath(ctx, root, p.path), guardFor(ctx)) }
     }
     case 'files.search': {
       const p = isObject(params) ? params : {}
