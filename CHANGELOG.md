@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- New versions for Mac now come ready to download for Macs with an Apple chip only. On an Intel Mac, you can still build Mousse from its source code.
 - Groups from your other devices no longer show up as "Group a1b2c3" entries that refuse to open on a device that can't join them yet.
 - Your Groups on this computer are no longer lost when networking restarts or is turned off, and signing in to another Mousse ID never shows the last account's Groups.
 - A bot can now remember a password you give it. It looks the password up when it needs it, so it is not sent along with every message.
