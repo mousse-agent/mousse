@@ -32,6 +32,8 @@ let bindings: BotBindings
 let domains: DomainHandlerRegistry
 let bot: string
 let sent: string[]
+/** Apps connect when they are first used. */
+let connected: boolean
 let beforeSend: (() => void) | undefined
 let n = 0
 
@@ -46,11 +48,12 @@ beforeEach(async () => {
   bindings = new BotBindings(join(dir, 'bindings.json'))
   f = botFixture()
   sent = []
+  connected = false
   beforeSend = undefined
   f.host.mcp = new BotMcp({
     catalog: {
-      ensure: async () => undefined,
-      servers: () => [{ installationId: 'srv-mail', serverName: 'Mail', tools: TOOLS, failing: false, starting: false }],
+      ensure: async () => void (connected = true),
+      servers: () => !connected ? [] : [{ installationId: 'srv-mail', serverName: 'Mail', tools: TOOLS, failing: false, starting: false }],
       listing: () => TOOLS.map((t) => ({ name: `Mail__${t.toolName}`, description: '', inputSchema: t.inputSchema!, installationId: 'srv-mail', serverName: 'Mail', toolName: t.toolName, providerName: t.providerName }))
     },
     manager: {
@@ -177,7 +180,7 @@ describe('what a bot may use in a Group', () => {
     await f.bots.service.fileAccessSet(bot, { add: { path: secret, scope: 'wholeComputer', access: 'read' } }, view.setting.revision)
     expect(f.bots.service.fileAccessGet(bot).setting.scope.kind).toBe('wholeComputer')
     expect((await turn.read(join(secret, 'a.txt'))).isError).toBe(true)
-    expect(f.bots.groupToolOptions(bot).map((t) => t.kind)).not.toContain('folders')
+    expect((await f.bots.groupToolOptions(bot)).map((t) => t.kind)).not.toContain('folders')
   })
 
   it('stops at the next call once it is taken back, also for a call still connecting', async () => {
@@ -217,6 +220,7 @@ describe('what a bot may use in a Group', () => {
 
   it("offers only what the bot may use, to its owner's own window", async () => {
     const offered = async () => ((await call('groups.bots.bindings.tools', { mousseBotId: bot })) as { tools: { kind: string }[] }).tools.map((t) => t.kind)
+    connected = false
     expect(await offered()).toEqual(['web', 'app'])
     await expect(call('groups.bots.bindings.tools', { mousseBotId: 'not-mine' })).rejects.toMatchObject({ code: 'access_denied' })
     for (const connection of [{ ...window.connection, clientType: 'bridge' }, { ...window.connection, bridgeCaller: true }])

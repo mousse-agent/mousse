@@ -4650,7 +4650,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** What the owner could let the bot use in a Group: only what the bot may use now. */
-  groupToolOptions(botId: string): GroupBotTool[] {
+  async groupToolOptions(botId: string): Promise<GroupBotTool[]> {
+    // Apps connect when they are first used: without this, one not used since Mousse started would be missing.
+    await this.host.mcp?.warm().catch(() => undefined)
     const revision = this.store.registry(botId)?.revision
     const definition = revision ? this.host.definitions.revision(botId, revision) : undefined
     const grant = this.store.activeGrant(botId)

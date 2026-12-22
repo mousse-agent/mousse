@@ -306,7 +306,7 @@ export function registerGroupBotBindings(
     groups: Pick<GroupService, 'call'>
     localBot: (mousseBotId: string) => boolean
     /** What that bot could be let use in a Group (`BotEngine.groupToolOptions`). */
-    tools?: (mousseBotId: string) => GroupBotTool[]
+    tools?: (mousseBotId: string) => Promise<GroupBotTool[]>
     /** Called before a new binding is saved (`GroupBotBridge.note`); it is not saved when this fails. */
     note?: (binding: GroupBotBindingRecord) => Promise<void>
   }>
@@ -371,7 +371,7 @@ export function registerGroupBotBindings(
     async handle(context, params, binding) {
       const { localBot, tools } = await local(context, binding?.profileId)
       if (!localBot(params.mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
-      return { tools: tools?.(params.mousseBotId) ?? [] }
+      return { tools: (await tools?.(params.mousseBotId)) ?? [] }
     }
   })
   domains.register<GroupCalls['groups.bots.remove'][0]>({
