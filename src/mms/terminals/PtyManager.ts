@@ -117,10 +117,12 @@ export interface InjectedPtyTransport {
   signal?: (force: boolean) => void
 }
 
-/** A program turning terminal modes on or off (`CSI ? 1049 h`). */
-const MODE_CHANGE = /\u001b\[\?([\d;]+)([hl])/gu
-/** The start of an escape sequence at the end of a text. */
-const CUT_SEQUENCE = /\u001b(?:\[[\d;?<=>]*)?$/u
+/** A program turning terminal modes on or off (`CSI ? 1049 h`), or resetting the terminal (`ESC c`). */
+const MODE_CHANGE = /\u001bc|\u001b\[\?([\d;]+)([hl])/gu
+/** The start of a character, or of an escape sequence (a string such as a title or a link included), at the end of a text. */
+const CUT_START = /[\ud800-\udbff]$|\u001b(?:[ -/]*|\[[ -?]*|[\]PX^_][^\u0007\u001b]*\u001b?)$/u
+/** The longest sequence kept whole; an endless one is cut. */
+const MAX_WHOLE_SEQUENCE = 64_000
 
 export class PtyManager extends EventEmitter {
   private sessions = new Map<string, PtySession>()
@@ -217,11 +219,14 @@ export class PtyManager extends EventEmitter {
     instance.onData((data) => {
       let output = (this.scrollbacks.get(ptyId) ?? '') + data
       if (output.length > MAX_PTY_SCROLLBACK_CHARS) {
-        // An escape sequence is dropped whole or not at all: half of one would show as text.
-        const dropped = output.slice(0, output.length - MAX_PTY_SCROLLBACK_CHARS).replace(CUT_SEQUENCE, '')
+        // A character or an escape sequence is dropped whole or not at all: half of one would show as text.
+        const dropped = output.slice(0, output.length - MAX_PTY_SCROLLBACK_CHARS).replace(CUT_START, (start) => start.length > MAX_WHOLE_SEQUENCE ? start : '')
         output = output.slice(dropped.length)
         this.droppedLines.set(ptyId, (this.droppedLines.get(ptyId) ?? 0) + countLineBreaks(dropped))
-        for (const [, numbers, state] of dropped.matchAll(MODE_CHANGE)) for (const mode of numbers.split(';')) session.modes.set(mode, state)
+        for (const [, numbers, state] of dropped.matchAll(MODE_CHANGE)) {
+          if (numbers) for (const mode of numbers.split(';')) session.modes.set(mode, state)
+          else session.modes.clear()
+        }
       }
       this.scrollbacks.set(ptyId, output)
       session.lastOutputAt = Date.now()

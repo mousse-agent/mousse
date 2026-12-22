@@ -56,12 +56,36 @@ describe('output shown again', () => {
     expect(past.scrollback!.length).toBeLessThan(MAX_PTY_SCROLLBACK_CHARS + 100)
   })
 
-  it('never starts in the middle of an escape sequence', () => {
+  it.each([
+    ['a mode', '\u001b[?1049h'],
+    ['a character set', '\u001b(B'],
+    ['a title', '\u001b]0;my title\u0007'],
+    ['a link', '\u001b]8;;https://example.com\u001b\\'],
+    ['an emoji', '\u{1f600}']
+  ])('never starts in the middle of %s', (_what, whole) => {
+    // The limit falls at each place inside it in turn.
+    for (let kept = 1; kept < whole.length; kept++) {
+      const { manager, print } = terminals()
+      const id = manager.create('shell', '/')
+      print(`before${whole}`)
+      print('y'.repeat(MAX_PTY_SCROLLBACK_CHARS - kept))
+      expect(manager.getScrollback(id).startsWith(`${whole}y`)).toBe(true)
+    }
+  })
+
+  it('cuts a sequence that never ends, rather than keep all of it', () => {
     const { manager, print } = terminals()
     const id = manager.create('shell', '/')
-    print('\u001b[?1049h')
-    // The limit falls inside the sequence: all but 3 of its 8 characters would be dropped.
-    print('y'.repeat(MAX_PTY_SCROLLBACK_CHARS - 3))
-    expect(manager.getScrollback(id).startsWith('\u001b[?1049hy')).toBe(true)
+    print('\u001b]0;')
+    for (let i = 0; i < 20; i++) print('y'.repeat(50_000))
+    expect(manager.getScrollback(id).length).toBeLessThan(MAX_PTY_SCROLLBACK_CHARS + 65_000)
+  })
+
+  it('leaves out the modes a full reset ended', () => {
+    const { manager, print } = terminals()
+    const id = manager.create('shell', '/')
+    print('\u001b[?1049h\u001b[?25l\u001bc\u001b[?2004h')
+    print('y'.repeat(MAX_PTY_SCROLLBACK_CHARS))
+    expect(manager.getScrollback(id).startsWith('\u001b[?2004hy')).toBe(true)
   })
 })

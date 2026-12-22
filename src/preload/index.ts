@@ -740,10 +740,12 @@ const api = {
       invoke('pty:create', request),
     kill: (ptyId: string, threadId?: string): Promise<void> =>
       invoke('pty:kill', ptyId, threadId),
-    /** `sequence` numbers a terminal's chunks from 1; a piece of a large one repeats its number. */
-    onData: (cb: (payload: { ptyId: string; data: string; sequence: number }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string; data: string; sequence: number }) =>
-        cb(payload)
+    /**
+     * `sequence` numbers a terminal's chunks from 1. With `replay`, `data` is the recent output up to there, to show in
+     * place of what is on screen: another computer no longer holds all that was missed.
+     */
+    onData: (cb: (payload: { ptyId: string; data: string; sequence: number; replay?: boolean }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload)
       ipcRenderer.on('pty:data', handler)
       return () => ipcRenderer.removeListener('pty:data', handler)
     },

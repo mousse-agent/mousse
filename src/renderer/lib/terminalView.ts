@@ -192,7 +192,7 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       let early: PtyChunk[] | undefined = []
       let ended = false
       let printed = false
-      /** The newest chunk that is shown whole. Another computer may send older ones again; pieces of one share a number. */
+      /** The newest chunk that is shown. Another computer may send older ones again. */
       let shown = 0
       const show = (data: string) => {
         terminal.write(data)
@@ -200,10 +200,15 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
         printed = true
         next.onOutput?.()
       }
+      const replay = (data: string) => {
+        replaying++
+        terminal.write(data, () => { replaying-- })
+      }
       const showChunk = (chunk: PtyChunk) => {
         if (chunk.sequence <= shown) return
-        shown = chunk.sequence - 1
-        show(chunk.data)
+        shown = chunk.sequence
+        if (chunk.replay) replay(`\x1bc${chunk.data}`)
+        else show(chunk.data)
       }
       unroute = routePty(next.ptyId, {
         data: (chunk) => { if (early) early.push(chunk); else showChunk(chunk) },
@@ -213,10 +218,7 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
         if (shell !== next || !early) return
         const data = past?.scrollback ?? past?.chunks.map((chunk) => chunk.data).join('') ?? ''
         if (data && next.size) show(data)
-        else if (data) {
-          replaying++
-          terminal.write(data, () => { replaying-- })
-        }
+        else if (data) replay(data)
         shown = past?.sequence ?? 0
         const waiting = early
         early = undefined
@@ -252,6 +254,7 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
 interface PtyChunk {
   data: string
   sequence: number
+  replay?: boolean
 }
 
 interface PtySink {

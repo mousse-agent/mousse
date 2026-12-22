@@ -219,6 +219,9 @@ async function start(id: string): Promise<void> {
   patch(id, { state: 'starting', ptyId: undefined, failure: undefined, error: undefined })
   const stale = () => attempts.get(id) !== attempt || !useBotTerminals.getState().terminals[id]
   const ref = refOf(terminal)
+  // The panel shows a new tab first, so its shell starts at the size it is shown at.
+  await new Promise((resolve) => setTimeout(resolve))
+  if (stale()) return
   try {
     const size = view.size()
     const created = await window.mousse.pty.bot.create(ref, `${PROJECT_SHELL_AGENT_ID}:bot-${terminal.botId}`, size)

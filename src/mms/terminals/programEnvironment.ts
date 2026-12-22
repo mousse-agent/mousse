@@ -18,6 +18,11 @@ export const CLAUDE_SESSION_MARKERS = [
   'CLAUDE_AGENT_SDK_VERSION'
 ]
 
+/** How a Claude Code session was handed its sign-in: good for that session alone. */
+const SESSION_SIGN_IN = [
+  'CLAUDE_CODE_SESSION_ACCESS_TOKEN', 'CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
+  'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR'
+]
 /** What an AppImage tells the program inside it about itself. */
 const APP_IMAGE = ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']
 /** What describes the program that started Mousse (a shell, its terminal window, npm), not the person's setup. */
@@ -27,7 +32,7 @@ const OTHER_TERMINAL = [
   'TERM', 'COLORTERM', 'COLORFGBG', 'TERMINFO', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION', 'TERM_SESSION_ID', 'LC_TERMINAL', 'LC_TERMINAL_VERSION',
   'VTE_VERSION', 'WINDOWID', 'TMUX', 'TMUX_PANE', 'STY', 'WT_SESSION', 'WT_PROFILE_ID'
 ]
-const DROPPED = new Set([...CLAUDE_SESSION_MARKERS, ...APP_IMAGE, ...STARTER, ...OTHER_TERMINAL])
+const DROPPED = new Set([...CLAUDE_SESSION_MARKERS, ...SESSION_SIGN_IN, ...APP_IMAGE, ...STARTER, ...OTHER_TERMINAL])
 const DROPPED_PREFIX = /^(?:VSCODE_|ELECTRON_|MOUSSE_|npm_|ITERM_|KITTY_|KONSOLE_|WEZTERM_|GHOSTTY_|ALACRITTY_)/iu
 
 /**

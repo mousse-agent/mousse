@@ -115,39 +115,83 @@ describe('output', () => {
     )
     await h.attached()
     h.snapshot({ sequence: 0 })
-    h.record('pty.data', { ptyId, sequence: 3, data: 'c' })
-    // The link was lost and came back: the terminal moved on to 6 meanwhile.
-    h.snapshot({ sequence: 6 })
+    h.record('pty.data', { ptyId, sequence: 1, data: 'c' })
+    // The link was lost and came back: the terminal moved on to 4 meanwhile.
+    h.snapshot({ sequence: 4 })
     // Output that arrives while the missing part is fetched waits behind it.
-    h.record('pty.data', { ptyId, sequence: 7, data: 'g' })
+    h.record('pty.data', { ptyId, sequence: 5, data: 'g' })
     expect(h.calls.at(-1)).toEqual({
       method: 'pty.outputSince',
-      params: { threadId, ptyId, afterSequence: 3 }
+      params: { threadId, ptyId, afterSequence: 1 }
     })
     expect(h.output()).toBe('c')
     release({
-      sequence: 6,
+      sequence: 4,
       gap: false,
       chunks: [
-        { sequence: 4, data: 'd' },
-        { sequence: 5, data: 'e' },
-        { sequence: 6, data: 'f' }
+        { sequence: 2, data: 'd' },
+        { sequence: 3, data: 'e' },
+        { sequence: 4, data: 'f' }
       ]
     })
     await vi.waitFor(() => expect(h.output()).toBe('cdefg'))
   })
 
-  it('clears the terminal and writes what the owner still holds when the gap is more than it kept', async () => {
+  it('hands windows the recent output to show instead when the gap is more than the owner kept', async () => {
     const h = harness(async (method) =>
       method === 'pty.outputSince' ? { sequence: 900, gap: true, scrollback: 'tail', chunks: [] } : {}
     )
     await h.attached()
     h.snapshot({ sequence: 900 })
-    await vi.waitFor(() => expect(h.output()).toBe('\u001bctail'))
+    await vi.waitFor(() => expect(h.output()).toBe('tail'))
+    expect(h.events[0]!.data).toMatchObject({ sequence: 900, replay: true })
     // Nothing at or before 900 is delivered again.
     h.record('pty.data', { ptyId, sequence: 900, data: 'dup' })
     h.record('pty.data', { ptyId, sequence: 901, data: '!' })
-    expect(h.output()).toBe('\u001bctail!')
+    expect(h.output()).toBe('tail!')
+    expect(h.events[1]!.data).not.toHaveProperty('replay')
+  })
+
+  it('reads a large chunk again whole when the link was lost between its pieces', async () => {
+    const h = harness(async () => ({ sequence: 1, gap: false, chunks: [{ sequence: 1, data: 'ab' }] }))
+    await h.attached()
+    h.snapshot({ sequence: 0 })
+    h.record('pty.data', { ptyId, sequence: 1, part: 0, parts: 2, data: 'a' })
+    expect(h.output()).toBe('')
+    h.snapshot({ sequence: 1 })
+    await vi.waitFor(() => expect(h.output()).toBe('ab'))
+    h.record('pty.data', { ptyId, sequence: 2, data: 'c' })
+    expect(h.output()).toBe('abc')
+  })
+
+  it('leaves no hole when what it missed could not be read: it asks again before showing anything newer', async () => {
+    let answers = false
+    const h = harness(async () => {
+      if (!answers) throw new DomainRpcError('rate_limited', 'Slow down.')
+      return { sequence: 5, gap: false, chunks: [2, 3, 4, 5].map((sequence) => ({ sequence, data: String(sequence) })) }
+    }, { retryMs: 5 })
+    await h.attached()
+    h.snapshot({ sequence: 0 })
+    h.record('pty.data', { ptyId, sequence: 1, data: '1' })
+    h.snapshot({ sequence: 3 })
+    h.record('pty.data', { ptyId, sequence: 4, data: '4' })
+    h.record('pty.data', { ptyId, sequence: 5, data: '5' })
+    answers = true
+    await vi.waitFor(() => expect(h.output()).toBe('12345'))
+    expect(h.calls).toHaveLength(2)
+    h.record('pty.data', { ptyId, sequence: 6, data: '6' })
+    expect(h.output()).toBe('123456')
+  })
+
+  it('shows what still came from a terminal that ended while what it missed could not be read', async () => {
+    const h = harness(async () => ({ sequence: 0, gap: false, chunks: [] }), { retryMs: 5 })
+    await h.attached()
+    h.snapshot({ sequence: 2 })
+    h.record('pty.data', { ptyId, sequence: 3, data: 'last ' })
+    h.record('pty.data', { ptyId, sequence: 4, data: 'words' })
+    h.record('pty.exit', { ptyId, exitCode: 0, signal: null })
+    await vi.waitFor(() => expect(h.events.map((event) => event.type)).toEqual(['pty.data', 'pty.data', 'pty.exit']))
+    expect(h.output()).toBe('last words')
   })
 })
 

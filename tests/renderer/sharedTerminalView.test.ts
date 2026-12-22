@@ -26,7 +26,8 @@ const { createTerminalView, liveTerminalViews, ptyRoutes } = await import('../..
 let host: HTMLDivElement
 let root: Root
 const initialStore = useAppStore.getState()
-const dataListeners = new Set<(p: { ptyId: string; data: string; sequence: number }) => void>()
+interface Printed { ptyId: string; data: string; sequence: number; replay?: boolean }
+const dataListeners = new Set<(p: Printed) => void>()
 const exitListeners = new Set<(p: { ptyId: string; agentId: string }) => void>()
 let sequence = 0
 const emit = (ptyId: string, data: string, at = ++sequence) => act(() => { for (const cb of dataListeners) cb({ ptyId, data, sequence: at }) })
@@ -52,7 +53,7 @@ const pty = {
   write: vi.fn(async () => {}),
   resize: vi.fn(async () => {}),
   outputSince: vi.fn(async () => past),
-  onData: (cb: (p: { ptyId: string; data: string; sequence: number }) => void) => { dataListeners.add(cb); return () => dataListeners.delete(cb) },
+  onData: (cb: (p: Printed) => void) => { dataListeners.add(cb); return () => dataListeners.delete(cb) },
   onExit: (cb: (p: { ptyId: string; agentId: string }) => void) => { exitListeners.add(cb); return () => exitListeners.delete(cb) },
   bot
 }
@@ -131,6 +132,15 @@ describe('the shared terminal view', () => {
     expect(undisposed()).toBe(0)
   })
 
+  it('starts a bot\'s shell at the size its tab is shown at', async () => {
+    fitSize.current = { cols: 91, rows: 17 }
+    const id = useBotTerminals.getState().open('bot-1', null)
+    attachBotTerminal(id, host)
+    await flush()
+    expect(bot.create.mock.calls[0]).toEqual([{ botId: 'bot-1' }, `${PROJECT_SHELL_AGENT_ID}:bot-bot-1`, { cols: 91, rows: 17 }])
+    expect(bot.resize).not.toHaveBeenCalled()
+  })
+
   it('keeps a bot terminal and its shell across tab switches and a closed panel, types its command once without Enter, and ends on exit', async () => {
     const id = useBotTerminals.getState().open('bot-1', null, { type: 'npm i -g tool' })
     await flush()
@@ -180,9 +190,8 @@ describe('what a view shows of its shell', () => {
     await emit('p', 'two ', 2)
     await emit('p', 'three ', 3)
     await flush()
-    // Another computer sends a large chunk in pieces of one number, and may send older ones again.
-    await emit('p', 'fo', 4)
-    await emit('p', 'ur', 4)
+    // Another computer may send older ones again.
+    await emit('p', 'four', 4)
     await emit('p', 'three ', 3)
     expect(xterms[0]!.written.join('')).toBe('one two three four')
     made.dispose()
@@ -203,6 +212,24 @@ describe('what a view shows of its shell', () => {
       expect(writeText).toHaveBeenCalledTimes(size ? 1 : 0)
       made.dispose()
     }
+  })
+
+  it('shows another computer\'s recent output in place of what is on screen, and answers and copies nothing for it', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const made = view(), shell = shellFor('p', { cols: 80, rows: 24 })
+    made.wrapper.tabIndex = -1
+    made.wrapper.focus()
+    made.connect(shell)
+    await flush()
+    act(() => { for (const cb of dataListeners) cb({ ptyId: 'p', data: 'recent\u001b[6n\u001b]52;c;aGk=\u0007', sequence: 900, replay: true }) })
+    expect(xterms[0]!.written).toEqual(['\u001bcrecent\u001b[6n\u001b]52;c;aGk=\u0007'])
+    expect(shell.write).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+    // What it prints next is answered again.
+    await emit('p', '\u001b[6n', 901)
+    expect(shell.write.mock.calls).toEqual([['\u001b[1;1R']])
+    made.dispose()
   })
 
   it('tells a shell its size only when it has another', async () => {
