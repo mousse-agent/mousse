@@ -375,8 +375,6 @@
   color: var(--text-secondary);
 }
 
-.inbox-computer-chip { background: transparent; padding: 0; opacity: 0.75; }
-
 .inbox-pr-checks { display: inline-grid; place-items: center; }
 .inbox-pr-chip[data-checks='pass'] .inbox-pr-checks { color: var(--success); }
 .inbox-pr-chip[data-checks='fail'] .inbox-pr-checks { color: var(--danger); }
@@ -475,13 +473,6 @@
   flex-direction: column;
 }
 
-.inbox-thread {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
 .inbox-strip {
   display: flex;
   align-items: center;
@@ -529,13 +520,6 @@
 
 .inbox .inbox-resolve-btn { color: var(--accent); }
 .inbox-resolve-btn:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
-
-.inbox-chat {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
 
 /* ── Manage ── */
 .inbox-manage {
