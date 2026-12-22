@@ -334,3 +334,106 @@ describe('GroupBotBridge: the current binding', () => {
     expect(bot.mention).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('GroupBotBridge: mentions before the first read', () => {
+  const secret = 'd'.repeat(32)
+  type Row = { channelId: string; memberId: string; mentions?: string[]; botId?: string }
+  /**
+   * The client with a Group behind it: the bot's feed starts at its first successful read, as the real client's does.
+   * `secret` is a channel the owner reads and the bot is not in.
+   */
+  function group(capabilities = [...GROUP_BOT_METHODS, 'groups.info', 'groups.channels.info', 'groups.history', 'groups.messages.meta']) {
+    const rows: (Row & { messageId: string; sequence: string; text: string })[] = []
+    let start: number | undefined
+    const g = { botRefused: undefined as string | undefined, historyRefused: undefined as string | undefined, replies: [] as { channelId: string; text: string }[], read: [] as string[] }
+    const call = async (method: string, i: Record<string, string>) => {
+      const feed = rows.filter((r) => !r.botId && r.mentions?.includes(botId) && r.channelId !== secret)
+      switch (method) {
+        case 'groups.info':
+          return { channels: [{ channelId, isGeneral: true }, { channelId: secret, isGeneral: false }] }
+        case 'groups.channels.info':
+          return { channelId: i.channelId, isGeneral: false, botIds: [] }
+        case 'groups.history': {
+          g.read.push(i.channelId)
+          if (g.historyRefused) throw Object.assign(new Error('history'), { code: g.historyRefused })
+          const all = rows.filter((r) => r.channelId === i.channelId)
+          return { channelId: i.channelId, head: String(all.length), messages: all.filter((r) => BigInt(r.sequence) < BigInt(i.before)).slice(-12) }
+        }
+        case 'groups.bots.mentions': {
+          if (g.botRefused) throw Object.assign(new Error('bot pass'), { code: g.botRefused })
+          if (start === undefined) {
+            start = feed.length
+            return { start: String(start), head: String(start), mentions: [] }
+          }
+          const after = Math.max(Number(i.after ?? 0), start)
+          return { start: String(start), head: String(feed.length), mentions: feed.map((r, n) => ({ ...r, cursor: String(n + 1) })).slice(after, after + 12) }
+        }
+        case 'groups.bots.reply':
+          g.replies.push({ channelId: i.channelId, text: i.text })
+          return { messageId: messageId(0), sequence: '99' }
+        default:
+          throw new Error(`unexpected ${method}`)
+      }
+    }
+    const say = (text: string, over: Partial<Row> = {}) => {
+      const row = { channelId, memberId: owner, ...over }
+      rows.push({ ...row, text, messageId: messageId(rows.length + 1), sequence: String(rows.filter((r) => r.channelId === row.channelId).length + 1) })
+    }
+    return Object.assign(g, { say, groups: { call: call as never, capabilities: async () => capabilities } })
+  }
+  const at = { mentions: [botId] }
+
+  it('answers the mentions made while the bot could not be reached, once, and none from before it was added', async () => {
+    const g = group()
+    const bot = turns()
+    const store = memoryBridgeStore()
+    const bridge = new GroupBotBridge(g.groups, bot, store)
+    g.say('before it was added', at)
+    // Just added: Plus does not know the bot yet, so its first read is refused.
+    g.botRefused = 'pass_required'
+    await expect(bridge.poll(binding)).rejects.toThrow('bot pass')
+    g.say('first', at)
+    for (let n = 0; n < 14; n++) g.say(`chatter ${n}`)
+    g.say('not allowed', { ...at, memberId: stranger })
+    g.say('by a bot', { ...at, botId: 'a'.repeat(32) })
+    g.say('second', at)
+    g.say('elsewhere', { ...at, channelId: secret })
+    g.botRefused = undefined
+    // The app restarted meanwhile: what it noted is kept.
+    const restarted = new GroupBotBridge(g.groups, bot, store)
+    await restarted.poll(binding)
+    g.say('third', at)
+    await restarted.poll(binding)
+    await restarted.poll(binding)
+    expect(g.replies).toEqual(['first', 'second', 'third'].map((text) => ({ channelId, text: `answer to ${text}` })))
+    // A channel the bot is not in is never read for it.
+    expect(g.read).not.toContain(secret)
+  })
+
+  it('asks nobody again when the first catch-up is cut short', async () => {
+    const g = group()
+    const store = memoryBridgeStore()
+    g.botRefused = 'unavailable'
+    await expect(new GroupBotBridge(g.groups, turns(), store).poll(binding)).rejects.toThrow()
+    g.botRefused = undefined
+    g.say('first', at)
+    g.say('second', at)
+    const failing = { mention: vi.fn(async () => Promise.reject(new Error('bot paused'))) }
+    await expect(new GroupBotBridge(g.groups, failing, store).poll(binding)).rejects.toThrow('bot paused')
+    await new GroupBotBridge(g.groups, turns(), store).poll(binding)
+    expect(g.replies.map((r) => r.text)).toEqual(['answer to second'])
+  })
+
+  it.each([
+    ['a client without message metadata', undefined, [...GROUP_BOT_METHODS]],
+    ['a history the owner may not read', 'access_denied', undefined]
+  ])('still answers from the feed with %s', async (_name, refused, capabilities) => {
+    const g = group(capabilities as never)
+    g.historyRefused = refused
+    const bridge = new GroupBotBridge(g.groups, turns(), memoryBridgeStore())
+    await bridge.poll(binding)
+    g.say('hello', at)
+    await bridge.poll(binding)
+    expect(g.replies.map((r) => r.text)).toEqual(['answer to hello'])
+  })
+})

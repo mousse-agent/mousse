@@ -1,13 +1,16 @@
 import * as fs from 'node:fs'
 import { dirname, join } from 'node:path'
-import { groupMessageTooLong, isGroupMessageText, type GroupCalls, type GroupMethod } from '../../../shared/groups'
+import { groupMessageTooLong, isGroupMessageText, type BotMention, type GroupCalls, type GroupMethod } from '../../../shared/groups'
 
 /**
  * The bot bridge (issue #3287, D5): a local Mousse bot answers people who mention its Group bot.
  *
  * - Only a person's mention invokes it (Rule 6). The chat Group client lists only people's mentions, never a bot's, so
  *   one bot never invokes another; and only the people the owner allowed (`allowed`) invoke it.
- * - The client records the bot's start on its first read: mentions from before it are never invocations.
+ * - The client records the bot's start on its first read, and never lists mentions from before it. That read can fail
+ *   for a while after the bot is added (Mousse Plus does not know it yet, no connection), so the bridge first notes how
+ *   far each of the bot's channels had come (`since`). Once the feed is read, mentions made in between are found in the
+ *   channels' history. Mentions from before the bot was added are never invocations.
  * - One mention runs at most once: polls of one binding never overlap, each mention is marked handled before the bot
  *   is asked, and mentions are deduped by message ID, so a replay of the feed never runs one again.
  * - A reply goes back under an opId named after the mention. It is kept as pending before it is handed to the client.
@@ -42,6 +45,10 @@ export interface PendingGroupReply {
 export interface GroupBotBridgeState {
   /** The last mention cursor handled. */
   cursor?: string
+  /** Until the feed was read once: the last message of each of the bot's channels when it was added, by channel ID. */
+  since?: Record<string, string>
+  /** The feed was read, and the mentions between `since` and that read were handled. */
+  caughtUp?: true
   /** Message IDs of recent mentions already handled (bounded). */
   handled: string[]
   pending: PendingGroupReply[]
@@ -82,6 +89,14 @@ export interface GroupBotClient {
 const NEEDED = ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status'] as const
 /** Recent handled message IDs, and uncertain opIds, kept beyond the cursor. */
 const KEPT = 256
+/** What finding mentions in the channels' history needs. Without it only the feed is read. */
+const CATCH_UP = ['groups.info', 'groups.channels.info', 'groups.history', 'groups.messages.meta'] as const
+/** History pages (12 messages each) read back per channel for the mentions made before the first read. */
+const CATCH_UP_PAGES = 20
+/** A `before` past every message: the newest page. */
+const NEWEST = '9223372036854775807'
+/** Failures that pass: tried again. After any other, a channel is left out of the catch-up. */
+const TRANSIENT = new Set<unknown>(['unavailable', 'busy', 'uncertain', 'pass_required', 'pass_expired', 'pass_invalid', undefined])
 
 const key = (binding: GroupBotBinding) => `${binding.groupId}-${binding.botId}`
 const empty = (): GroupBotBridgeState => ({ handled: [], pending: [] })
@@ -166,6 +181,9 @@ function fitted(text: string): string | undefined {
 
 class Revoked extends Error {}
 
+/** A mention to answer: from the feed, or (without a cursor) from a channel's history. */
+type Mentioned = Omit<BotMention, 'cursor' | 'truncated'> & { cursor?: string }
+
 export class GroupBotBridge {
   /** The poll running for each binding: polls of one binding never overlap. */
   private readonly running = new Map<string, Promise<unknown>>()
@@ -189,6 +207,49 @@ export class GroupBotBridge {
       if (this.running.get(id) === tail) this.running.delete(id)
     })
     return run
+  }
+
+  /** The newest message of each channel this bot is in: mentions after it are for the bot. */
+  private async heads(binding: GroupBotBinding): Promise<Record<string, string>> {
+    const { groupId, botId } = binding
+    const heads: Record<string, string> = {}
+    const { channels } = await this.groups.call('groups.info', { groupId })
+    for (const { channelId, isGeneral } of channels) {
+      try {
+        // Every bot of the Group is in #general; elsewhere only where it was added. The owner may read more than it.
+        if (!isGeneral && !(await this.groups.call('groups.channels.info', { groupId, channelId })).botIds.includes(botId)) continue
+        heads[channelId] = (await this.groups.call('groups.history', { groupId, channelId, before: NEWEST })).head
+      } catch (error) {
+        if (TRANSIENT.has(codeOf(error))) throw error
+      }
+    }
+    return heads
+  }
+
+  /** People's mentions of the bot after `since`, oldest first in each channel. */
+  private async missed(binding: GroupBotBinding, since: Record<string, string>): Promise<Mentioned[]> {
+    const { groupId, botId } = binding
+    const found: Mentioned[] = []
+    for (const [channelId, head] of Object.entries(since)) {
+      const from = BigInt(head)
+      const rows: Mentioned[] = []
+      try {
+        for (let before = NEWEST, n = 0; n < CATCH_UP_PAGES; n++) {
+          const { messages } = await this.groups.call('groups.history', { groupId, channelId, before, includeMeta: true })
+          rows.unshift(
+            ...messages
+              .filter((m) => BigInt(m.sequence) > from && !m.botId && m.mentions?.includes(botId))
+              .map(({ messageId, memberId, sequence, text }) => ({ channelId, messageId, memberId, sequence, text }))
+          )
+          if (!messages.length || BigInt(messages[0].sequence) <= from + 1n) break
+          before = messages[0].sequence
+        }
+      } catch (error) {
+        if (TRANSIENT.has(codeOf(error))) throw error
+      }
+      found.push(...rows)
+    }
+    return found
   }
 
   private async pollOnce(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
@@ -258,6 +319,13 @@ export class GroupBotBridge {
         else done(reply.opId)
       }
 
+      // Noted before the first read is tried, and kept: that read may only work much later.
+      const first = !state.caughtUp && state.cursor === undefined
+      if (first && !state.since && CATCH_UP.every((op) => offered.includes(op))) {
+        state = { ...state, since: await this.heads(binding) }
+        save()
+      }
+
       let page: GroupCalls['groups.bots.mentions'][1]
       try {
         page = await this.groups.call('groups.bots.mentions', {
@@ -269,12 +337,14 @@ export class GroupBotBridge {
         if (codeOf(error) === 'access_denied') throw new Revoked()
         throw error
       }
-      for (const mention of page.mentions) {
+      // Read after the feed, so a mention is in one of them at least; one in both is handled once, by its message ID.
+      const missed = first && state.since ? await this.missed(binding, state.since) : []
+      for (const mention of [...missed, ...page.mentions]) {
         const seen = state.handled.includes(mention.messageId)
         // Marked handled before the bot is asked: a stop now loses this mention rather than running it twice.
         state = {
           ...state,
-          cursor: mention.cursor,
+          ...(mention.cursor ? { cursor: mention.cursor } : {}),
           handled: seen ? state.handled : [...state.handled, mention.messageId].slice(-KEPT)
         }
         save()
@@ -313,6 +383,11 @@ export class GroupBotBridge {
         state = { ...state, pending: [...state.pending, pending] }
         save()
         await send(pending)
+      }
+      if (first) {
+        const { since: _since, ...rest } = state
+        state = { ...rest, caughtUp: true }
+        save()
       }
       return 'ok'
     } catch (error) {
