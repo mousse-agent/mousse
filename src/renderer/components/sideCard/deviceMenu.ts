@@ -1,6 +1,7 @@
 import type { NodeId } from '../../../shared/net'
 import type { ProjectListFailure } from '../../../shared/bridge/computerProjects'
 import type { DraftProjectPlaces } from '../../lib/addToMachine'
+import { computerProjectsOf, type ComputerListsView } from '../../lib/computerProjects'
 import { isOtherComputer } from '../../lib/computers'
 import { worksOnThreads, type Device } from '../../lib/netDevices'
 import type { ComposerWorkspace } from '../../lib/newThread'
@@ -144,6 +145,29 @@ export function projectsUnread(name: string, failure: ProjectListFailure = 'erro
   if (failure === 'denied') return `${name} isn’t sharing its projects with this computer`
   if (failure === 'update') return `${name} needs an update`
   return `Couldn’t read ${name}’s projects`
+}
+
+/** A computer whose projects a list of every computer's projects cannot show now, and what to say of it. */
+export interface UnreadComputer {
+  node: string
+  text: string
+  loading: boolean
+  /** Reading it again can help. */
+  retry: boolean
+}
+
+/** The other computers whose projects are not known: a project picker names them, so none is missing without a word. */
+export function unreadComputers(devices: readonly Device[], lists: ComputerListsView): UnreadComputer[] {
+  return devices.filter(isOtherComputer).flatMap((device): UnreadComputer[] => {
+    const { node, name } = device
+    const list = computerProjectsOf(lists, node)
+    if (list.kind === 'ready') return []
+    // Why it will not say comes before being offline; an offline computer is not being read, and Retry cannot reach it.
+    if (list.kind === 'failed' && list.failure !== 'error') return [{ node, text: projectsUnread(name, list.failure), loading: false, retry: false }]
+    if (isOfflineRemoteComputer(device)) return [{ node, text: `${name} is offline`, loading: false, retry: false }]
+    if (list.kind === 'failed') return [{ node, text: projectsUnread(name), loading: false, retry: true }]
+    return [{ node, text: readingProjects(name), loading: true, retry: false }]
+  })
 }
 
 /**

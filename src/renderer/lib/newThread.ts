@@ -20,6 +20,11 @@ export interface ComposerWorkspace {
   node?: NodeId
   /** With `node`: the project this draft had on this computer, restored when it is picked again. */
   localProjectId?: string
+  /**
+   * The computer the chat was set to run on (`''`: this one) when a project it does not have was picked, which moved the
+   * chat to one that has it: Add to machine offers it first. Gone once another project or computer is picked.
+   */
+  wantedNode?: string
   /** A private thread (`Thread.localOnly`): it runs on this computer only, so `node` is never set with it. */
   localOnly?: boolean
   /** The new chat archives itself this long after it is created (`Thread.expiresAt`); absent: never. */
@@ -196,7 +201,7 @@ function withExpiryOf(workspace: ComposerWorkspace): Pick<ComposerWorkspace, 'ex
  */
 export function workspaceWithProject(workspace: ComposerWorkspace, projectId: string | undefined, projects: ProjectChoices): ComposerWorkspace {
   // Another project shows its own remembered choices: what was picked for the previous one goes.
-  const { localProjectId: _remembered, baseBranch: _branch, ...rest } = withoutPicks(workspace)
+  const { localProjectId: _remembered, wantedNode: _wanted, baseBranch: _branch, ...rest } = withoutPicks(workspace)
   return { ...rest, projectId, worktreeEnabled: Boolean(projectId && newThreadWorktree(projects, projectId)) }
 }
 
