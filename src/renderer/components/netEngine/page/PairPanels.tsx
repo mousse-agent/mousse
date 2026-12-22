@@ -14,7 +14,6 @@ import { formatAgo } from '../../../lib/formatAgo'
 import { X } from '../../../lib/icons'
 import { isThreadShownOrOpening, openThread } from '../../../lib/openThread'
 import { useAppStore } from '../../../stores/appStore'
-import { AGENT_REACH_CHOICES } from '../../devices/DeviceLimitsDialog'
 import { BotFace } from '../../bots/face/BotFace'
 import { Switch } from '../../settings/SettingsRow'
 import { Select } from '../../ui/Select'
@@ -40,6 +39,13 @@ function Panel({ title, side, extra, onClose, children }: { title: string; side?
 }
 
 const REFRESH_MS = 10_000
+
+/** What a device's agents may change here, in the order shown. */
+const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: string }> = [
+  { value: 'none', label: 'Nothing' },
+  { value: 'launched', label: 'Threads they started' },
+  { value: 'all', label: 'All threads' }
+]
 
 /** What the device did on this computer lately, and what it may run without asking. */
 export function ActivityPanel({ view, onClose }: { view: DeviceView; onClose: () => void }) {

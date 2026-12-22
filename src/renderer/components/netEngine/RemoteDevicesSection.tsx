@@ -8,6 +8,7 @@ import {
   type RemoteDevicesView,
   type RemoteDevicesWrite
 } from '../../../shared/bridge/remoteDevices'
+import type { RunningChoice } from '../../../shared/bridge/workRunning'
 import {
   dismissDevicesWrite,
   retryDevicesWrite,
@@ -30,6 +31,7 @@ import { DeviceIcon } from './page/marks'
 import { PageProvider, type PageApi, type PageCall } from './page/pageApi'
 import { ExactPanel } from './page/PairPanels'
 import { CardHead, Dot, IconButton, Line, TextButton } from './page/parts'
+import { RunningDialog, type RunningAsk } from './page/RunningDialog'
 import { platformWord, shortVersion } from './page/versions'
 import '../../styles/devices.css'
 import './engine.css'
@@ -131,6 +133,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
   const [selected, setSelected] = useState<string>()
   const [panel, setPanel] = useState<PanelId>()
   const [cut, setCut] = useState<Cut>()
+  const [asking, setAsking] = useState<RunningAsk>()
   const list: RemoteDevicesView | undefined = state.kind === 'ready' || state.kind === 'stale' ? state.view : undefined
   const callerRow = list?.devices.find((row) => row.caller)
   const self = callerRow?.name ?? 'This computer'
@@ -147,10 +150,23 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
     action: string,
     ask?: Pick<Cut, 'title' | 'line'>
   ) => {
-    const send = (confirmed: boolean) =>
-      void writeRemoteDevices(node, name, key, method, confirmed ? { ...params, confirmed: true } : params, undefined, () =>
-        setCut({ action, run: () => send(true) })
-      )
+    // Lowering a device's access while its threads run there asks what becomes of them first.
+    const asks = operation.kind === 'policy' || (operation.kind === 'block' && operation.blocked)
+    const send = (confirmed: boolean, running: RunningChoice | undefined = asks ? 'ask' : undefined) =>
+      void writeRemoteDevices(node, name, key, method, { ...params, ...(confirmed ? { confirmed } : {}), ...(running ? { running } : {}) }, {
+        onNeedsConfirm: () => setCut({ action, run: () => send(true, running) }),
+        onWorkRunning: (work) =>
+          setAsking({
+            name: row?.name ?? 'It',
+            work,
+            off: operation.kind === 'block',
+            place: name,
+            onChoose: (choice) => {
+              setAsking(undefined)
+              if (choice) send(confirmed, choice)
+            }
+          })
+      })
     dismissDevicesWrite(node, key)
     if (callerRow && cutsCaller(operation, callerRow.device, callerRow.policy)) setCut({ action, run: () => send(true) })
     else if (ask) setCut({ action, run: () => send(false), ...ask })
@@ -295,6 +311,7 @@ export function RemoteDevicesSection({ node, name, picker, onBack }: { node: str
         )}
       </div>
 
+      {asking && <RunningDialog ask={asking} />}
       {cut && (
         <Modal open title={cut.title ?? `${self} will lose Full control on ${name}`} onClose={() => setCut(undefined)}>
           <p className="settings-muted">{cut.line ?? `Only ${name} itself can give it back.`}</p>

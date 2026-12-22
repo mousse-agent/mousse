@@ -1,5 +1,6 @@
 import type { NodeId } from '../../../shared/net'
 import type { MmsProfileServices } from '../../MmsProfileServices'
+import { runsOfDevice, stopDeviceRun, type DeviceRun } from './deviceRuns'
 import { remoteChainPrefix } from './remoteAgent'
 
 export interface BlockCleanup {
@@ -46,16 +47,16 @@ export async function cleanUpBlockedDevice(
     } catch (error) {
       warn('remove its queued messages', error)
     }
+  }
+  let runs: DeviceRun[] = []
+  try {
+    runs = runsOfDevice(services, node)
+  } catch (error) {
+    warn('find its turns', error)
+  }
+  for (const run of runs) {
     try {
-      const run = services.runEngine.store.getActiveRun(threadId)
-      if (!run) continue
-      const sentBy = services.runEngine.store.db
-        .statement(
-          "SELECT 1 AS found FROM thread_events WHERE thread_id = ? AND run_id = ? AND type = 'run.sent_from' AND json_extract(payload, '$.node') = ? LIMIT 1"
-        )
-        .get(threadId, run.runId, node)
-      if (!sentBy) continue
-      await services.orchestrator.stopThread(threadId, 'remote')
+      await stopDeviceRun(services, run)
       done.turns += 1
     } catch (error) {
       warn('stop its turns', error)

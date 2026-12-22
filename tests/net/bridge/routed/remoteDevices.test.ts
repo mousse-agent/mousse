@@ -4,15 +4,15 @@
  * own Full control there needs `confirmed`; a change made against an older revision is refused with the current row;
  * an agent's call is refused; the read carries nothing but what the page shows.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { accessPreset, type AccessPresetId } from '../../../../src/shared/net/accessPresets'
 import { ROUTED_AGENT_KEY, ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import type { RemoteDevicesReceipt, RemoteDevicesView } from '../../../../src/shared/bridge/remoteDevices'
-import { cleanupAll, linked } from './routerFixture'
+import { cleanupAll, holdTurn, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
 beforeAll(async () => {
-  t = await linked()
+  t = await linked({ startDaemons: true })
 }, 120_000)
 afterAll(cleanupAll)
 
@@ -92,6 +92,28 @@ describe('Settings → Devices of another computer', () => {
     expect(stored()).toMatchObject(accessPreset('full').fields)
     // Read again, the page shows what is stored there now.
     expect((await callerRow()).policy).toMatchObject(accessPreset('full').fields)
+  }, 60_000)
+
+  it('asks before it leaves a thread the device started here beyond its new access, and names none to the other computer', async () => {
+    const thread = t.thread('Private plans')
+    t.owner.orchestrator.setThreadPermissionMode(thread.id, 'full')
+    const turn = holdTurn(t.owner, 'Done.')
+    void t.dispatch('orchestrator.send', { threadId: t.qualified(thread.id), content: 'Go.', mode: 'agent', clientRequestId: 'running-1' }).catch(() => undefined)
+    const runId = await turn.entered
+    const lower = { device: t.callerNode, change: accessPreset('work').fields, confirmed: true }
+    const asked = await t.refused(write('devices.policy', { ...lower, revision: (await callerRow()).revision, running: 'ask' }))
+    expect(asked).toMatchObject({ code: 'work_running', details: { count: 1 } })
+    expect(JSON.stringify(asked)).not.toContain('Private plans')
+    expect(stored()).toMatchObject(accessPreset('full').fields)
+    const off = { device: t.callerNode, blocked: true, confirmed: true, revision: (await callerRow()).revision }
+    expect((await t.refused(write('devices.block', { ...off, running: 'finish' }))).code).toBe('bad_request')
+    expect((await t.refused(write('devices.block', { ...off, running: 'ask' }))).code).toBe('work_running')
+
+    const receipt = await write('devices.policy', { ...lower, revision: (await callerRow()).revision, running: 'finish' })
+    expect(receipt).toMatchObject({ applied: true, device: { policy: { maxPermissionMode: 'accept_edits' } } })
+    expect(t.owner.runEngine.getRun(runId)!.status).toBe('running')
+    turn.release()
+    await vi.waitFor(() => expect(t.owner.runEngine.getRun(runId)!.status).toBe('completed'), { timeout: 15_000 })
   }, 60_000)
 
   it("refuses an agent's call: the rows take no agent mark", () => {

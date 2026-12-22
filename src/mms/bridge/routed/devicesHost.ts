@@ -19,10 +19,12 @@ import {
   type RemoteDevicesReceipt,
   type RemoteDevicesView
 } from '../../../shared/bridge/remoteDevices'
+import { isRunningChoice, type RunningChoice } from '../../../shared/bridge/workRunning'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { NodePolicy, NodePolicyChange, SqliteNodePolicy } from '../../net/store/nodePolicy'
 import type { PeerRow } from '../peers'
+import { setDevicePolicy } from './deviceRuns'
 import { withRealName } from '../deviceNicknames'
 
 /** What the host reads and changes: the same owner functions this computer's own Devices page calls. */
@@ -39,9 +41,10 @@ export interface DevicesHostPorts {
   isComputer(node: NodeId): boolean
   /**
    * `bridge.policy` for one device. `check` runs in the owner operation itself, after any wait for the helper or for
-   * an earlier change, right before the save: throwing refuses the change there.
+   * an earlier change, right before the save: throwing refuses the change there. `running`: what becomes of the turns
+   * the device runs here (`RunningChoice`).
    */
-  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void): Promise<unknown>
+  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, running?: RunningChoice): Promise<unknown>
   /** Removes the device (the whole pairing). `finished: false`: the removal started and is not done yet. */
   remove(device: NodeId): Promise<{ finished: boolean }>
   setWorkOnThreads(on: boolean): void
@@ -184,6 +187,7 @@ export class DevicesHost {
     const operation = parseOperation(method, params)
     const revision = params.revision
     const confirmed = params.confirmed === true
+    const running = runningOf(params, operation)
     // Every rule for this write, read from this computer's records now: run before anything else and again inside the
     // owner operation, at the save.
     const check = (): void => {
@@ -222,7 +226,7 @@ export class DevicesHost {
     // A pairing being removed takes no other change.
     if (row.removing) throw refused('removing', 'That device is being removed. Remove it again to finish.')
     const change: NodePolicyChange = operation.kind === 'block' ? { blocked: operation.blocked } : operation.change
-    await this.ports.setPolicy(device, change, check).catch((error) => { throw asRefusal(error) })
+    await this.ports.setPolicy(device, change, check, running).catch((error) => { throw asRefusal(error) })
     this.ports.changed()
     const stored = (await this.devices(caller)).find((entry) => entry.device === row.device)
     return { applied: true, ...(stored ? { device: stored } : {}), ...cut }
@@ -261,6 +265,14 @@ function parseOperation(method: string, params: Record<string, unknown>): Remote
       return { kind: 'policy', device, change: parseChange(params.change) }
   }
   throw bad(`${method} is not a change of devices.`)
+}
+
+/** What a write says becomes of the device's turns here. A block stops them, so it can't let them finish. */
+function runningOf({ running }: Record<string, unknown>, operation: RemoteDevicesOperation): RunningChoice | undefined {
+  if (running === undefined) return undefined
+  const blocks = operation.kind === 'block' && operation.blocked
+  if (!isRunningChoice(running) || (running === 'finish' && blocks)) throw refused('bad_request', 'running is not valid.')
+  return running
 }
 
 function parseChange(value: unknown): RemoteDevicePolicyChange {
@@ -304,10 +316,7 @@ export function devicesHostPorts(
         return false
       }
     },
-    setPolicy: async (device, change, check) =>
-      services.netEngine.isEngine(device)
-        ? services.netEngine.setPolicy(device, change, check)
-        : services.net.policyChecked(device, { ...change }, check),
+    setPolicy: (device, change, check, running) => setDevicePolicy(services, { node: device, change, running, fromComputer: { check } }),
     remove: async (device) => {
       if (!services.netEngine.isEngine(device)) {
         await services.net.request('bridge.revoke', { node: device })

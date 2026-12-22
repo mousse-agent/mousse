@@ -19452,6 +19452,9 @@ export class OrchestratorService extends EventEmitter {
       const goalLimit = strictestMode(item.permissionMode, this.goals.permissionLimit(session.threadId))
       if (goalLimit) item = { ...item, permissionMode: goalLimit }
     }
+    // A device's message starts within what the device may do here now, also one queued before that was lowered.
+    const senderLimit = item.sentFrom?.node ? this.remoteSenderPolicy?.(item.sentFrom.node).maxPermissionMode : undefined
+    if (senderLimit) item = { ...item, permissionMode: narrowPermissionMode(item.permissionMode, senderLimit) }
     const managedByStartup = opts?.managedByStartup === true
     // The Stop fence at promotion: an entry that starts work on behalf of a parent and was queued before a
     // Stop of its thread is refused (a Stop removes such entries itself; this catches one that outlived it).

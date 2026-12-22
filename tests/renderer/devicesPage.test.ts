@@ -386,6 +386,47 @@ describe('a device whose own side ended the pairing', () => {
   })
 })
 
+describe('a device whose threads run here', () => {
+  const running = (work: { count: number; name?: string }) =>
+    daemon(
+      { devices: [device({ node: 'n1' })] },
+      {
+        'bridge.policy': ({ running }) => {
+          if (running === 'ask') throw Object.assign(new Error('Still running.'), { code: 'work_running', details: work })
+          return {}
+        }
+      }
+    )
+  const sent = (d: ReturnType<typeof daemon>) => d.called('bridge.policy').map((params) => params?.running)
+
+  it('lowering it asks what becomes of them; Cancel changes nothing, and each answer is sent as picked', async () => {
+    const d = running({ count: 1, name: 'Fix the login' })
+    await page()
+    await choose('Access', 'View and chat')
+    expect(text()).toContain('“Fix the login” from Studio is still running with the access it had.')
+    await click(button('Cancel'))
+    expect(sent(d)).toEqual(['ask'])
+    expect(text()).not.toContain('still running')
+    await choose('Access', 'View and chat')
+    await click(button('Let it finish'))
+    await choose('Access', 'View and chat')
+    await click(button('Stop it'))
+    expect(sent(d)).toEqual(['ask', 'ask', 'finish', 'ask', 'stop'])
+    expect(d.called('bridge.policy').at(-1)).toEqual({ node: 'n1', ...given('view'), running: 'stop' })
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('turning it off says that stops them, and has no way to let them finish', async () => {
+    const d = running({ count: 3 })
+    await page()
+    await click(part('Studio can use this computer'))
+    expect(text()).toContain('3 threads from Studio are still running. Turning Studio off stops them.')
+    expect(button('Let them finish')).toBeUndefined()
+    await click(button('Stop them and turn off'))
+    expect(d.called('bridge.policy').at(-1)).toEqual({ node: 'n1', blocked: true, running: 'stop' })
+  })
+})
+
 describe('a request that failed', () => {
   it('says why in the daemon’s words and leaves the page as it was', async () => {
     const d = daemon(

@@ -34,6 +34,7 @@ import { RemoveCard } from './page/RemoveCard'
 import { seenId, useSeenDevices } from './page/seenDevices'
 import { useDeviceUpdates } from './page/useDeviceUpdates'
 import { useDeviceViews } from './page/useDeviceViews'
+import { RunningDialog } from './page/RunningDialog'
 import { usePageRequests } from './page/usePageRequests'
 import { endOnlyShown } from './page/useShownInvite'
 import '../../styles/devices.css'
@@ -81,10 +82,10 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     void refreshComputers()
     void reloadLegacy().catch(() => undefined)
   }, [read, reloadLegacy])
-  const requests = usePageRequests(reload)
+  const { views, held } = useDeviceViews({ status, legacy, nodes, listed, current })
+  const { asking, error, ...requests } = usePageRequests(reload, (node) => views.find((view) => view.node === node)?.name ?? 'This device')
   const { act, busy } = requests
 
-  const { views, held } = useDeviceViews({ status, legacy, nodes, listed, current })
   const asks = useMemo(() => deviceAsks(status), [status])
   const editorAsks = useEditorAskStore((state) => state.asks)
   const answerEditor = useEditorAskStore((state) => state.answer)
@@ -296,9 +297,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
             {line}
           </p>
         )}
-        {requests.error && (
+        {error && (
           <p role="alert" className="chat-error dp-note">
-            {requests.error}
+            {error}
           </p>
         )}
         {!addOnly && <IssueList items={items} busy={busy} onOpen={show} />}
@@ -385,6 +386,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         </Modal>
       )}
       {updates.dialogs}
+      {asking && <RunningDialog ask={asking} />}
       {undoing && (
         <UndoSetupDialog record={undoing.record} name={undoing.name} onClose={() => setUndoing(undefined)} onDone={reload} />
       )}

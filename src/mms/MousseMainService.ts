@@ -21,6 +21,7 @@ import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
 import { registerBridgeMethods } from './bridge/registerMethods'
+import { setDevicePolicy } from './bridge/routed/deviceRuns'
 import { registerExtensionMethods } from './extensions/registerMethods'
 import { registerPanelMethods } from './extensions/registerPanelMethods'
 import { registerSpaceMethods } from './spaces/registerMethods'
@@ -277,7 +278,7 @@ export class MousseMainService extends MmsProfileServices {
       async profileId => (await profile(profileId)).net,
       async profileId => {
         const services = await profile(profileId)
-        return { peers: services.peers, nicknames: services.deviceNicknames, engine: { isEngine: (node) => services.netEngine.isEngine(node), setPolicy: (node, change) => services.netEngine.setPolicy(node, change), updateThere: (params) => services.netEngine.updateThere(params), accessThere: (node) => services.netEngine.accessThere(node) } }
+        return { peers: services.peers, nicknames: services.deviceNicknames, setPolicy: (node, change, running) => setDevicePolicy(services, { node, change, running }), engine: { isEngine: (node) => services.netEngine.isEngine(node), updateThere: (params) => services.netEngine.updateThere(params), accessThere: (node) => services.netEngine.accessThere(node) } }
       }
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)

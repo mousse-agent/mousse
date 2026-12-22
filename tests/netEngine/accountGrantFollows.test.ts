@@ -147,7 +147,7 @@ describe('access under a Plus account grant', () => {
     await expect(caller.dispatch('scheduled.run', { id: `${host}:${job.id}` }))
       .rejects.toMatchObject({ code: 'permission_mode_above_ceiling' })
     const elevated = { maxPermissionMode: 'full' } as const
-    await expect(owner.mms.netEngine.setPolicy(node, elevated, () => {})).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(owner.mms.netEngine.setPolicy(node, elevated, { fromComputer: true })).rejects.toMatchObject({ code: 'forbidden' })
     await owner.dispatch('bridge.policy', { node, ...elevated }, true)
     expect(policy()).toMatchObject({ ...elevated, bots: 'full' })
     allow(owner, caller, 9307, 'c')

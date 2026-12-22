@@ -3395,15 +3395,15 @@ export class NetEngineService implements EngineDirectoryPort {
    * `bridge.policy` for an engine pairing: what it may do here, kept in the same table as v1 devices' and read on every
    * call, so a change applies at once and nothing of the connection is touched. A block alone also ends what this
    * computer runs for the device now. It saves the block alone: while it stands the level is the narrowest
-   * (`levelNow`), and its end gives back every setting as it was. `check`, for a change from another computer, throws
-   * to refuse it.
+   * (`levelNow`), and its end gives back every setting as it was. `check` runs right before the save and throws to
+   * refuse it. `fromComputer`: another computer asked for the change, not this one's own window or command line.
    */
-  async setPolicy(node: NodeId, change: NodePolicyChange, check?: () => void): Promise<{ policy: BridgeNodePolicy }> {
+  async setPolicy(node: NodeId, change: NodePolicyChange, { check, fromComputer }: { check?: () => void; fromComputer?: boolean } = {}): Promise<{ policy: BridgeNodePolicy }> {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     // Only the local Devices window may grant privileges to an automatically linked computer.
-    if (check && row.computerBinding) throw new NetError('forbidden')
+    if (fromComputer && row.computerBinding) throw new NetError('forbidden')
     this.refuseCutOff(node)
     check?.()
     const blocking = change.blocked === true && !started.rt.policy.isBlocked(node)
