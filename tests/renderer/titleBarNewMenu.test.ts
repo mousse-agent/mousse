@@ -59,6 +59,9 @@ const pointer = (target: Element, type: string, init: PointerEventInit = {}) =>
 const key = (target: Element, name: string) =>
   act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })) })
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+// jsdom has no AnimationEvent, so React listens there for the prefixed name.
+const animationEnd = (target: Element, animationName: string) =>
+  act(() => { target.dispatchEvent(Object.assign(new Event('webkitAnimationEnd', { bubbles: true }), { animationName })) })
 /** Keyboard focus, as Tab from the sidebar toggle gives it: focus a click gives does not open the menu. */
 const tabTo = (target: HTMLElement) => act(() => {
   const from = host.querySelector<HTMLButtonElement>('.titlebar-sidebar-toggle')!
@@ -109,10 +112,30 @@ describe('a plain click', () => {
     act(() => { backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
     expect(dialog()).not.toBeNull()
 
-    // A deliberate standalone backdrop click still closes it.
+    // A deliberate standalone backdrop click still closes it: it fades out, taking no input, then goes.
     pointer(backdrop, 'pointerdown')
     act(() => { backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
+    expect(backdrop.isConnected).toBe(true)
+    expect(backdrop.classList.contains('is-closing')).toBe(true)
+    expect(backdrop.hasAttribute('inert')).toBe(true)
+    // The fade in, ending late, is not the fade out.
+    animationEnd(backdrop, 'ui-modal-dim-in')
+    expect(dialog()).not.toBeNull()
+    animationEnd(backdrop, 'ui-modal-dim-out')
     expect(dialog()).toBeNull()
+  })
+
+  it('opens a fresh project picker when clicked again while the last one fades out', () => {
+    act(() => useAppStore.setState({ projects: [project] }))
+    act(() => pencil().click())
+    const overlays = () => [...document.querySelectorAll<HTMLElement>('.new-thread-picker-overlay')]
+    const first = overlays()[0]!
+    key(first.querySelector('[role="combobox"]')!, 'Escape')
+    expect(first.classList.contains('is-closing')).toBe(true)
+    act(() => pencil().click())
+    expect(overlays()).toHaveLength(1)
+    expect(overlays()[0]).not.toBe(first)
+    expect(overlays()[0]!.classList.contains('is-closing')).toBe(false)
   })
 
   it('still starts a thread while the menu is open, and closes it', () => {

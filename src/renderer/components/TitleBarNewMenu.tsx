@@ -279,7 +279,7 @@ export function TitleBarNewMenu() {
         </FloatingPortal>
       )}
       {/* Outside the title bar, whose drag area, user-select and theme rules are not the picker's. */}
-      {pickerOpen && createPortal(<NewThreadPicker open onClose={() => setPickerOpen(false)} />, document.body)}
+      {createPortal(<NewThreadPicker open={pickerOpen} onClose={() => setPickerOpen(false)} />, document.body)}
     </>
   )
 }

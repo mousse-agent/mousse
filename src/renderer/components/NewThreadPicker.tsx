@@ -2,6 +2,7 @@ import { coverMotion } from '../lib/offscreenMotion'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { FolderPlus, Laptop, Monitor, Search, Star, X } from '../lib/icons'
 import { useCommandOverlay } from '../commands/commandRegistry'
+import { useDialogExit, type DialogExit } from '../hooks/useDialogExit'
 import { useAppStore } from '../stores/appStore'
 import { useComputers, UNKNOWN_COMPUTER_NAME } from '../lib/computers'
 import { groupProjects } from '../lib/projectGroups'
@@ -31,12 +32,17 @@ const ARROWS: Record<string, GridDirection> = { ArrowLeft: 'left', ArrowRight: '
  */
 export function NewThreadPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
   useCommandOverlay('palette', open)
-  return open ? <PickerDialog onClose={onClose} /> : null
+  const { mounted, closing, session, onAnimationEnd } = useDialogExit(open)
+  return mounted ? <PickerDialog key={session} closing={closing} onAnimationEnd={onAnimationEnd} onClose={onClose} /> : null
 }
 
-function PickerDialog({ onClose }: { onClose: () => void }) {
+/** `closing`: fading out after the picker closed; it takes no input and its cards stay as they were. */
+function PickerDialog({ closing, onAnimationEnd, onClose }: Pick<DialogExit, 'closing' | 'onAnimationEnd'> & { onClose: () => void }) {
   const projects = useAppStore((state) => state.projects)
-  const threads = useAppStore((state) => state.threads)
+  const liveThreads = useAppStore((state) => state.threads)
+  // The thread a pick starts makes its project the last used: held still, or the cards would move during the fade.
+  const [threads, setThreads] = useState(liveThreads)
+  if (!closing && threads !== liveThreads) setThreads(liveThreads)
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
   const projectColors = useThreadProjectColors()
   const { byNode } = useComputers(projects.some((project) => project.node))
@@ -192,7 +198,9 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
   return (
     <div
       ref={coverMotion}
-      className="ui-modal-overlay thread-search-overlay new-thread-picker-overlay"
+      className={`ui-modal-overlay thread-search-overlay new-thread-picker-overlay${closing ? ' is-closing' : ''}`}
+      inert={closing}
+      onAnimationEnd={onAnimationEnd}
       onPointerDown={(event) => { pressedOutside.current = event.target === event.currentTarget }}
       onMouseDown={(event) => { if (event.target === event.currentTarget) event.preventDefault() }}
       onClick={(event) => {
