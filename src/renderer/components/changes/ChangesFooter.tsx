@@ -43,6 +43,8 @@ interface ChangesFooterProps {
   model: GitActionRowModel
   /** One Git action at a time on this tab. */
   running: GitAction | null
+  /** An agent works in the folder: Commit is off; Suggest, Push and pull requests are not. */
+  agentWorking: boolean
   begin: (action: GitAction) => boolean
   end: () => void
   onReviewUncommitted: () => void
@@ -70,7 +72,7 @@ const NOTICE_MS = 15_000
  * then Push, Create PR and the pull request's chip. Push is never implicit; Ctrl/Cmd+Enter commits only from the
  * message field.
  */
-export function ChangesFooter({ state, path, scope, commits, model, running, begin, end, onReviewUncommitted, onResolveConflicts, onRetry, onIncludeAll, commitSelection, onSelectionStale }: ChangesFooterProps) {
+export function ChangesFooter({ state, path, scope, commits, model, running, agentWorking, begin, end, onReviewUncommitted, onResolveConflicts, onRetry, onIncludeAll, commitSelection, onSelectionStale }: ChangesFooterProps) {
   const footerRef = useRef<HTMLDivElement>(null)
   // Toasts (such as "Reverted · Undo") sit above the footer, not over the message field and Commit.
   useToastObstruction(footerRef)
@@ -100,8 +102,8 @@ export function ChangesFooter({ state, path, scope, commits, model, running, beg
     return () => window.clearTimeout(timer)
   }, [notice])
 
-  const commitLock = gitActionLock(running, 'commit')
-  const suggest = suggestButtonState({ fileCount: model.fileCount, suggesting, committing: phase !== null, blockedReason: commitLock.reason, noModel })
+  const commitLock = gitActionLock(running, 'commit', agentWorking)
+  const suggest = suggestButtonState({ fileCount: model.fileCount, suggesting, committing: phase !== null, blockedReason: gitActionLock(running, 'commit').reason, noModel })
 
   const requestSuggestion = async () => {
     if (suggest.disabled) return
@@ -234,7 +236,7 @@ export function ChangesFooter({ state, path, scope, commits, model, running, beg
             ? [{
               label: 'Amend',
               disabled: blocked || !amendAllowed,
-              title: amendAllowed ? 'Add to the last commit' : commits.length === 0 ? 'No commits yet' : 'The last commit is already pushed',
+              title: commitLock.reason ?? (amendAllowed ? 'Add to the last commit' : commits.length === 0 ? 'No commits yet' : 'The last commit is already pushed'),
               onSelect: () => void commit('commit', true)
             }]
             : []),
@@ -263,7 +265,7 @@ export function ChangesFooter({ state, path, scope, commits, model, running, beg
                   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
                     event.preventDefault()
                     event.stopPropagation()
-                    if (!state.disabled) void commit('commit')
+                    if (!state.disabled && !blocked) void commit('commit')
                   }
                 }}
               />
@@ -292,7 +294,7 @@ export function ChangesFooter({ state, path, scope, commits, model, running, beg
                 {phase ? commitPhaseLabel(phase.phase) : state.label}
               </button>
               {items.length > 0 && (
-                <MenuButton label="More ways to commit" className="changes-primary changes-split-more" items={items} disabled={blocked}>
+                <MenuButton label="More ways to commit" className="changes-primary changes-split-more" items={items} title={commitLock.reason ?? undefined} disabled={blocked}>
                   <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
                 </MenuButton>
               )}

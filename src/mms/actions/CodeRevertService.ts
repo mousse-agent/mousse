@@ -43,7 +43,7 @@ export class CodeRevertService {
     workspacePath: string,
     expectedJournalRevision?: number
   ): Promise<ThreadAction> {
-    return withGitMutationLocks(this.threadDirectory, workspacePath, 'code-revert', async () => {
+    return withGitMutationLocks(this.threadDirectory, workspacePath, { change: 'code-revert' }, async () => {
       new ChangeReceiptService(this.threadDirectory).assertNoPendingOperation()
       this.actions.assertExpectedRevision(expectedJournalRevision)
       await refuseUnsafeChangesAsync(workspacePath, 'Thread workspace', { discard: true })

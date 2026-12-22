@@ -281,6 +281,7 @@ import {
   isTurnStoppable,
   isTurnActivePhase
 } from '../../shared/types'
+import { enterFolder } from '../git/agentFolders'
 import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
@@ -1903,8 +1904,11 @@ export class OrchestratorService extends EventEmitter {
         checkDefinitionTurn: (check) => this.checkDefinitionTurn(check),
         executeDefinitionTurn: (turn) => this.executeDefinitionTurn(turn, { ...(host ? { host } : {}), stop })
       })
-      const signals = [this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])]
-      return new AgentExecutionService({ runtime }).run({ ...request, runId, signal: AbortSignal.any(signals) }).finally(() => {
+      const signal = AbortSignal.any([this.lifecycle.signal, stop.abort.signal, ...(request.signal ? [request.signal] : [])])
+      const folder = request.projectPath?.trim()
+      // A Stop while it waits for its folder is answered by the run itself; anything else ends the start.
+      const entered = folder ? enterFolder(folder, signal).catch((error: unknown) => { if (!signal.aborted) throw error }) : Promise.resolve()
+      return entered.then((leave) => new AgentExecutionService({ runtime }).run({ ...request, runId, signal }).finally(() => leave?.())).finally(() => {
         stops.delete(stop)
         if (!stops.size && this.definitionStops.get(request.threadId) === stops) this.definitionStops.delete(request.threadId)
         if (fenced) {
@@ -17239,10 +17243,17 @@ export class OrchestratorService extends EventEmitter {
     turn.abort.abort()
   }
 
-  /** Gives back the lease a turn of `session` took. Nothing happens once it did: the thread's next turn may hold it by then. */
+  /**
+   * The turn of `session` that took `lease` has settled: its agent leaves the folder, then the thread's lease goes.
+   * Nothing happens once they did: the thread's next turn may hold both by then.
+   */
   private releaseTurnLease(session: ThreadSession | null, lease: ThreadLeaseHandle | null): void {
+    if (session && session.executionLease === lease) {
+      session.leaveFolder?.()
+      session.leaveFolder = undefined
+      session.executionLease = null
+    }
     if (lease) releaseExecutionLeaseHandle(lease)
-    if (session && session.executionLease === lease) session.executionLease = null
   }
 
   private async executeWorkflowChatTurn(
@@ -17732,6 +17743,8 @@ export class OrchestratorService extends EventEmitter {
 
     const engineRunId = opts?.runId
     if (!engineRunId) throw new Error('A provider turn requires an admitted run.')
+    // From here on the folder is the agent's: a Git change that runs there ends first, and no other starts.
+    if (session.projectCwd) session.leaveFolder = await enterFolder(session.projectCwd, setupSignal)
 
     let checkpointEnabled = Boolean(session.workspace?.capability.checkpointable) || snapshotFolder !== undefined
     // The folder the turn's snapshots are taken in: the worktree, or the folder that has none.

@@ -154,6 +154,8 @@ export class ThreadSession {
   primaryCheckout: { path: string } | null = null
   /** Execution lease held while a main-thread turn runs. */
   executionLease: ThreadLeaseHandle | null = null
+  /** Takes the running turn's agent out of its folder (`enterFolder`). */
+  leaveFolder?: () => void
   /**
    * Per-thread agent/task registries (Phase 4 multi-tenant).
    * Selection must never swap these between threads.

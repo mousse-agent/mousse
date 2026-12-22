@@ -75,7 +75,7 @@ export async function renameBranch(path: string, name: string, newName: string, 
     await renameGitBranch(path, name, target, scope)
     return { ok: true }
   } catch (error) {
-    return { ok: false, message: branchFailureMessage(error, target, 'rename') }
+    return { ok: false, message: branchFailureMessage(error, gitErrorCode(error) === 'git_branch_exists' ? target : name, 'rename') }
   }
 }
 

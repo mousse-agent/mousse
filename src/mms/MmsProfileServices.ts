@@ -14,6 +14,7 @@ import { BugReportService } from './bugReports/BugReportService'
 import { WebPictures } from './webPictures/WebPictures'
 import { gitHubRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
+import { onAgentFolders } from './git/agentFolders'
 import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
@@ -1573,6 +1574,8 @@ export class MmsProfileServices {
     this.platform.onDispose(onThreadBranchChanged((threadId) => {
       if (this.threads.getThread(threadId)) this.events.emit({ channel: 'protocol:event', data: { type: 'git.headsChanged', data: { threadIds: [threadId] } } })
     }))
+    // An agent, of any profile, entered or left a folder: windows read the status of the folders they show again.
+    this.platform.onDispose(onAgentFolders(() => this.events.emit({ channel: 'protocol:event', data: { type: 'git.selectionChanged', data: {} } })))
     // Minimum MMS-owned persistence so headless turns survive without the GUI.
     // Load-merges agents/tasks/mousse sessions; never writes messageQueue (queue API only).
     this.orchestrator.setPersistCallback((threadId) => {

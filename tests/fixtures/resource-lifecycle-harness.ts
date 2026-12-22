@@ -39,7 +39,7 @@ export async function lifecycleHarness(options: { prepareProfile?: (profileHome:
     return client
   }
   const rpc = await connect()
-  return { root, home, main, alice, bob, services, bobServices, rpc, connect,
+  return { root, home, main, server, alice, bob, services, bobServices, rpc, connect,
     async close() {
       await fixturePhase('lifecycle', 'close-clients', () => Promise.all(clients.map((client) => client.close())))
       try { await fixturePhase('lifecycle', 'stop-server', () => server.stop()) }

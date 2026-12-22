@@ -170,6 +170,7 @@ describe('threads.delete', () => {
       await f.services.trashThread(oldTrash.id)
       expect(store.require(oldTrash.id).state).toBe('trashed')
       const gone = [...folders, ...[child, halfPurged].map((thread) => store.require(thread.id).location), chatOnlyFolder]
+      await f.server.stop()
       await f.main.stop()
 
       restarted = await MousseMainService.create({ homeDir: f.home, repoRoot: f.root, headless: true })

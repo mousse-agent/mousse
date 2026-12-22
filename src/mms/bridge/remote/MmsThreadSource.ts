@@ -1,5 +1,6 @@
 import { withoutStandingRules } from '../../orchestrator/UserQuestionService'
 import type { PermissionMode } from '../../../shared/permissionMode'
+import { onAgentFolders } from '../../git/agentFolders'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../../run/delegation/subagentEvents'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { mmsJson } from './jsonOutput'
@@ -238,6 +239,8 @@ export class MmsThreadSource implements ThreadSourcePort {
       if (event.type === 'actions.updated' || event.type === 'workspace.updated' || event.type === 'git.selectionChanged')
         deliver(event.type, event.data, true)
     })
+    // An agent of any thread entered or left a folder: the computer reads the status of the one it shows again.
+    disposers.push(onAgentFolders(() => deliver('git.selectionChanged', { threadId }, true)))
     return disposers
   }
 }
