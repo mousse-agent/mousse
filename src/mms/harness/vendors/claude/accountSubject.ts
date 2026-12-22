@@ -314,8 +314,8 @@ export function claudeCacheTtlChoice(env: NodeJS.ProcessEnv, options: AccountSub
   return on(claudeTurnVariable(env, 'ENABLE_PROMPT_CACHING_1H', options)) ? '1h' : undefined
 }
 
-/** Whether `test` holds for any settings file Claude Code reads for a turn in `options.cwd`; an unreadable file holds nothing. */
-function anyClaudeSettings(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string }, test: (settings: Record<string, unknown>) => boolean): boolean {
+/** The settings files Claude Code reads for a turn in `options.cwd`, and how to read one. */
+function claudeSettingsFiles(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string }) {
   const readText = options.readText ?? ((path: string) => readFileSync(path, 'utf8'))
   const home = options.home ?? homedir()
   const configDir = env.CLAUDE_CONFIG_DIR?.trim()
@@ -324,6 +324,12 @@ function anyClaudeSettings(env: NodeJS.ProcessEnv, options: AccountSubjectOption
     ...managedSettingsPaths(options.platform ?? process.platform),
     ...(options.cwd ? [join(options.cwd, '.claude', 'settings.json'), join(options.cwd, '.claude', 'settings.local.json')] : [])
   ]
+  return { paths, readText }
+}
+
+/** Whether `test` holds for any settings file Claude Code reads for a turn in `options.cwd`; an unreadable file holds nothing. */
+function anyClaudeSettings(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string }, test: (settings: Record<string, unknown>) => boolean): boolean {
+  const { paths, readText } = claudeSettingsFiles(env, options)
   return paths.some((path) => {
     try {
       const value: unknown = JSON.parse(readText(path))
@@ -332,6 +338,42 @@ function anyClaudeSettings(env: NodeJS.ProcessEnv, options: AccountSubjectOption
       return false
     }
   })
+}
+
+/** What the user's Claude settings hold that can make Claude Code ask although it bypasses permissions. */
+export interface ClaudeAskSources {
+  /** A `permissions.ask` rule. */
+  rules: boolean
+  /** A `PreToolUse` hook. */
+  hooks: boolean
+}
+
+/**
+ * Whether the settings files Claude Code reads for a turn in `options.cwd` hold an ask rule or a PreToolUse hook. A
+ * file that is there but cannot be read, or is not what Claude Code writes, may hold either, so it counts as both.
+ * A hook that comes with a plugin or a skill is not in these files and is not seen.
+ */
+export function claudeAskSources(env: NodeJS.ProcessEnv, options: AccountSubjectOptions & { cwd?: string } = {}): ClaudeAskSources {
+  const { paths, readText } = claudeSettingsFiles(env, options)
+  const found: ClaudeAskSources = { rules: false, hooks: false }
+  // Anything but an absent or empty list counts: a shape Mousse does not know may still be a rule.
+  const holds = (value: unknown) => value !== undefined && value !== null && !(Array.isArray(value) && !value.length)
+  for (const path of paths) {
+    try {
+      const text = readText(path)
+      if (!text.trim()) continue
+      const settings: unknown = JSON.parse(text)
+      if (!isRecord(settings)) throw new Error('Not a settings object')
+      const { permissions, hooks } = settings
+      if (isRecord(permissions) ? holds(permissions.ask) : holds(permissions)) found.rules = true
+      if (isRecord(hooks) ? holds(hooks.PreToolUse) : holds(hooks)) found.hooks = true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue
+      return { rules: true, hooks: true }
+    }
+  }
+  return found
 }
 
 /** The AWS access key Bedrock calls are signed with, when Mousse can read it; else undefined. */

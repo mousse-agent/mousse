@@ -121,7 +121,7 @@ describe('a bot answers for the threads it started', () => {
   it('refuses what the provider keeps for a person and "always", on a thread it started', async () => {
     const w = world()
     await w.runIn(w.job.id)
-    const reserved = w.ask(w.job.id, tag('command', 'Claude Code asks even in Full access.'))
+    const reserved = w.ask(w.job.id, tag('command', 'One of your own Claude Code rules asks about this, so it asks in Full access too.'))
     expect(w.answer('b1', w.job.id, reserved.requestId, { permission: 'allow' })).toEqual({ ok: false, reason: 'person_only' })
     w.d.questions.dismiss(reserved.requestId)
     const asked = w.ask(w.job.id, tag('command'))

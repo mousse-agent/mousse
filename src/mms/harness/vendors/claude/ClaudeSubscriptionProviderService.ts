@@ -60,7 +60,7 @@ import {
   type StoredCliConfig
 } from '../../cliConfig'
 import { resolveWindowsShim } from '../../resolveWindowsShim'
-import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveEnvironment, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
+import { claudeAccountSubject, claudeAskSources, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveEnvironment, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
 import {
   ClaudeMetricsCollector,
   ClaudeNativeEditCounter,
@@ -78,6 +78,7 @@ import {
   type ClaudeMcpLeftOut, type ClaudeMcpServers, type ClaudeStartupChannel
 } from './mcpRegistration'
 import { claudeActionOf, claudeChildToolDenial, claudePermissionKey } from './childPolicy'
+import { describeFullAccessAsker, fullAccessAsker } from './fullAccessAsk'
 import { CancelInProgress, claudeQueryProcess, DEFAULT_LIVE_TIMINGS, lifecycleOf, LiveSession, mainTurnModelOutput, noteClaudeQuerySpawn, type ClaudeProcess, type LiveRun, type LiveTimings } from './liveSession'
 import { spawnProviderProcess, windowsProviderTree, type WindowsProviderTree } from '../../windowsProviderProcess'
 import { reapProcessTree, type SpawnedRoot } from '../../stopProcesses'
@@ -3567,30 +3568,34 @@ export class ClaudeSubscriptionProviderService {
             }
           }
           if (turn.restricted) return { behavior: 'allow', updatedInput: args }
-          // Only calls Claude Code refuses to auto-approve even in bypass mode arrive here.
+          // The run refuses what needs approval, and nobody would answer a card.
           if (input.approvals === 'never') return { behavior: 'deny', message: APPROVALS_REFUSED_MESSAGE }
           const action = claudeActionOf(toolName)
           // Reading never asks under Ask or Auto-accept edits: Claude Code reaches here only for what
           // it does not allow itself, and a read-only built-in changes nothing.
           if (action === 'read' && turn.permissionMode !== 'full') return { behavior: 'allow', updatedInput: args }
-          // Under Full access a call that reaches here is Claude Code's own refusal to auto-approve
-          // (its safety check), which Mousse cannot skip; the prompt says so. The full command text is
-          // kept up to the cap: the card wraps and scrolls.
+          // Full access asks nothing of its own accord: a call Claude Code's own check stops there runs. It still asks
+          // when the user's own Claude Code rule or hook wants it to, or may. `turn.permissionMode` is the mode the
+          // turn really has, after every limit, so a turn held below Full access never gets here as full.
+          const asker = turn.permissionMode === 'full'
+            ? fullAccessAsker(context, () => claudeAskSources(this.environment(), { cwd: input.cwd }))
+            : undefined
+          if (turn.permissionMode === 'full' && !asker) return { behavior: 'allow', updatedInput: args }
+          // The full command text is kept up to the cap: the card wraps and scrolls.
           const what = action === 'command' ? `run a command (${toolName})` : action === 'edit' ? `edit files (${toolName})` : `use ${toolName}`
-          const own = turn.permissionMode === 'full' ? 'Claude Code asks even in Full access: its own safety check.\n' : ''
+          const own = asker ? describeFullAccessAsker(asker) : ''
           // Claude Code says when an ask must not be remembered (a safety check, a path outside the allowed folders, a
           // rule that forces a person's answer): that holds in every mode, so there is no "always" and no rule for it.
           const unskippable = context.suppressAlwaysAllowRule === true || Boolean(context.blockedPath) || Boolean(context.decisionReason) || context.matchedAskRule !== undefined
           const reason = own
-            ? 'Claude Code asks even in Full access: its own safety check.'
-            : unskippable
+            || (unskippable
               ? `Claude Code asks for this itself and does not allow it to be remembered${context.decisionReason ? `: ${context.decisionReason.slice(0, 300)}` : '.'}`
-              : ''
+              : '')
           const answer = await asking(() => this.questions.requestAnswers(
             [
               {
                 id: 'permission',
-                prompt: `${own}Allow Claude Code to ${what}?\n${JSON.stringify(args).slice(0, 4000)}`,
+                prompt: `${own ? `${own}\n` : ''}Allow Claude Code to ${what}?\n${JSON.stringify(args).slice(0, 4000)}`,
                 options: [
                   { id: 'allow', label: 'Allow once' },
                   { id: 'reject', label: 'Reject' }
