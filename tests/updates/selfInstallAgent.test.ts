@@ -110,7 +110,7 @@ describe('the service as its own installer', () => {
 })
 
 describe('a failed restart, answered after the service comes back', () => {
-  it('answers the request that asked with the reason, while the request would live, and keeps it that computer's', () => {
+  it('answers the request that asked with the reason, while the request would live, and only to that computer to act on', () => {
     const root = mkdtempSync(join(tmpdir(), 'mousse-restore-'))
     try {
       let now = 1_000_000
