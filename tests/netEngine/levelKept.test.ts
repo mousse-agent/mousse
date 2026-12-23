@@ -516,6 +516,24 @@ describe('a level while its pairing is not one', () => {
     expect(policy.list()).toMatchObject([{ node: kept, ...VIEW }])
   })
 
+  it('goes to the row an add over SSH waits with only together with the computer it is', () => {
+    const { db, peers, policy, row } = setup()
+    const first = peers.add(row({ source: 'account', computerBinding: 'a'.repeat(64) })).localId
+    policy.set(first, FULL)
+    peers.prune(first, true)
+    const waiting = peers.add(row({ endpoint: '', grant: '', state: 'ssh_requested', source: 'ssh' })).localId
+    const answered = (endpoint: string) => peers.addedOverSsh(waiting, { endpoint, state: 'ssh_granted' })
+    db.database.exec("CREATE TRIGGER stopped BEFORE UPDATE OF state ON net_engine_peers BEGIN SELECT RAISE(ABORT,'stopped'); END")
+    expect(() => answered(KEY)).toThrow()
+    db.database.exec('DROP TRIGGER stopped')
+    expect(peers.hasAccess(waiting)).toBe(false)
+    // Another computer answers at that address when the add is tried again.
+    expect(answered('77'.repeat(32))).toMatchObject({ state: 'ssh_granted' })
+    expect(policy.saved(waiting)).toMatchObject(WORK)
+    expect(answered(KEY)).toBeUndefined()
+    expect(policy.saved(peers.reserved(computerReservation(KEY))!)).toMatchObject(FULL)
+  })
+
   /** What a build from before levels were kept left of a Mousse ID computer: its settings, and no `had_access`. */
   function leftBehind(level: object) {
     const s = setup()

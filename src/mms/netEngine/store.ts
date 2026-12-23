@@ -750,6 +750,20 @@ export class DeviceRegistry {
   }
 
   /**
+   * The row `localId`, which waited for the answer to an add over SSH, becomes that computer's, with the access its owner
+   * chose for it before and no block of then. One write: a row still waiting has no computer's access, as the next answer
+   * may be another one's. Answers undefined when it no longer waits.
+   */
+  addedOverSsh(localId: NodeId, change: EnginePeerChange & { endpoint: string }): EnginePeerRow | undefined {
+    return this.db.transaction(() => {
+      if (this.get(localId)?.state !== 'ssh_requested') return undefined
+      const earlier = this.earlierAccess(change.endpoint)
+      if (earlier) this.carryAccess(earlier, localId, true)
+      return this.advance(localId, ['ssh_requested'], change)
+    })
+  }
+
+  /**
    * What the device of `localId` (a pairing, or an id kept for it) could do before and cannot now, until its owner reads
    * it or sets the access anew. A later pairing goes on saying this one, not a level in between.
    */
