@@ -24,6 +24,7 @@ import { REPLY_IMAGE_MARKUP_SINCE } from '../../../shared/replyImages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { NetService } from '../../net/NetService'
+import { placeOfComputer } from '../../refs/threadRefs'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { HandlerContext } from '../../protocol/handlers'
 import type { ThreadRouterPort } from '../../protocol/threadRouterPort'
@@ -297,7 +298,7 @@ export class ThreadRouter implements ThreadRouterPort {
       return { result: { ok: true } }
     }
     if (!row) throw notAvailableRemotely(computer, method)
-    const context: QualifyContext = { node, self: this.selfNode() }
+    const context: QualifyContext = { node, self: this.selfNode(), placeOf: (id) => placeOfComputer(this.options.services, id) }
     const owner = this.ownerParams(method, row, split.params, context)
     // The command line routes as it works here: a first message sent unbound, and no answer to a held chain. Only a
     // window's call carries what a window adds.
@@ -357,23 +358,6 @@ export class ThreadRouter implements ThreadRouterPort {
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
     let result = qualifyRoutedResult(method, raw, context)
-    if (method === 'subagents.list' && context.self && isRecord(result)) {
-      const unwrap = (rows: unknown): unknown =>
-        Array.isArray(rows)
-          ? rows.map((row) => {
-              if (!isRecord(row) || !isRecord(row.computer) || row.computer.local === true) return row
-              const ref = typeof row.computer.ref === 'string' ? parseQualifiedId(row.computer.ref) : undefined
-              const sameRef = ref?.node === context.self
-              if (row.computer.node !== context.self && !sameRef) return row
-              return { ...row, computer: { ...row.computer, ...(ref && ref.node === context.self ? { ref: ref.id } : {}), local: true } }
-            })
-          : rows
-      result = {
-        ...result,
-        ...(result.subagents ? { subagents: unwrap(result.subagents) } : {}),
-        ...(result.removed ? { removed: unwrap(result.removed) } : {})
-      }
-    }
     if (isRecord(result)) result = this.withListedThreads(node, this.withLocalLists(ctx, method, result))
     // The automation a change answers with is named the way this computer names it.
     if (method.startsWith('scheduled.') && isRecord(result) && isRecord(result.job) && typeof result.job.id === 'string')

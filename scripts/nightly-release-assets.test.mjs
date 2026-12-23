@@ -500,29 +500,19 @@ describe('nightlyOutcomes', () => {
   const all = Object.fromEntries(NIGHTLY_PLATFORMS.map(({ name }) => [name, 'published']))
   const windows = (outcome) => Object.fromEntries(NIGHTLY_PLATFORMS.filter(({ name }) => name.startsWith('Windows')).map(({ name }) => [name, outcome]))
   const windowsSkipped = Object.fromEntries(jobIds.filter((id) => id.startsWith('publish-windows')).map((id) => [id, 'skipped']))
-  const macOut = (result) => ({ 'checks-mac': result, 'publish-mac-arm64': 'skipped' })
+  const macJob = 'Package macOS arm64 / Package macOS (arm64)'
+  const macOut = (result) => ({ 'package-mac-arm64': result, 'publish-mac-arm64': 'skipped' })
 
   // The job lists follow what GitHub reported for a nightly whose Mac jobs got no machine (22 December 2026).
   const cases = [
     ['everything passed', { needs: needs() }, all],
-    ['our own Mac passed the Mac checks', { needs: needs({ 'checks-mac': 'skipped' }) }, all],
     [
-      'no machine came for the Mac checks',
-      { needs: needs(macOut('cancelled')), jobs: [noMachine('Mac checks / macOS focused checks'), noMachine('Mac checks / Voice engine (macos-15)'), ran('Linux checks / Build', 'success')] },
+      'no machine came for the Mac',
+      { needs: needs(macOut('cancelled')), jobs: [noMachine(macJob), ran('Linux checks / Build', 'success')] },
       { ...all, 'macOS arm64': 'left out' }
     ],
-    [
-      'no machine came for the Mac build',
-      { needs: needs({ 'package-mac-arm64': 'cancelled', 'publish-mac-arm64': 'skipped' }), jobs: [noMachine('Package macOS arm64 / Package macOS (arm64)')] },
-      { ...all, 'macOS arm64': 'left out' }
-    ],
-    ['the Mac checks failed', { needs: needs(macOut('failure')), jobs: [ran('Mac checks / macOS focused checks', 'failure')] }, { ...all, 'macOS arm64': 'failed' }],
-    [
-      'one Mac check failed and the other got no machine',
-      { needs: needs(macOut('failure')), jobs: [ran('Mac checks / macOS focused checks', 'failure'), noMachine('Mac checks / Voice engine (macos-15)')] },
-      { ...all, 'macOS arm64': 'failed' }
-    ],
-    ['a Mac check was stopped while it ran', { needs: needs(macOut('cancelled')), jobs: [ran('Mac checks / macOS focused checks', 'cancelled')] }, { ...all, 'macOS arm64': 'failed' }],
+    ['the Mac build or its checks failed', { needs: needs(macOut('failure')), jobs: [ran(macJob, 'failure')] }, { ...all, 'macOS arm64': 'failed' }],
+    ['the Mac job was stopped while it ran', { needs: needs(macOut('cancelled')), jobs: [ran(macJob, 'cancelled')] }, { ...all, 'macOS arm64': 'failed' }],
     ['the Mac upload failed', { needs: needs({ 'publish-mac-arm64': 'failure' }) }, { ...all, 'macOS arm64': 'failed' }],
     ['the Windows feed is not on the release, though its job passed', { needs: needs(), assets: files('nightly.yml') }, { ...all, 'Windows app x64': 'failed' }],
     ['the Windows checks failed', { needs: needs({ 'checks-windows': 'failure', ...windowsSkipped }), jobs: [ran('Windows checks / Windows focused checks', 'failure')] }, { ...all, ...windows('failed') }],
@@ -535,6 +525,18 @@ describe('nightlyOutcomes', () => {
     ['the release is gone, whatever the jobs say', { needs: needs({ 'checks-linux': 'failure' }), assets: null }, Object.fromEntries(Object.keys(all).map((name) => [name, 'failed']))]
   ]
   for (const [title, input, expected] of cases) it(title, () => assert.deepEqual(outcomes(input), expected))
+
+  // Every Mac a run asks for waits in one short line with everyone else's: two per pull request once held up nightlies for hours.
+  it('asks GitHub for one Mac per nightly, and for none on a pull request or a push', () => {
+    const read = (name) => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
+    const jobsOnMac = (name) => read(name).split(/\n(?=  [\w-]+:\n)/).filter((job) => /macos-\d/.test(job.replaceAll(/#.*/g, '')))
+    assert.equal(jobsOnMac('package').length, 1)
+    assert.ok(jobsOnMac('package')[0].includes('uses: ./.github/actions/mac-checks'))
+    assert.equal(read('nightly').match(/^      mac: true$/gm)?.length, 1)
+    const inCi = jobsOnMac('ci')
+    assert.equal(inCi.length, 1)
+    assert.ok(inCi[0].includes("\n    if: github.event_name == 'workflow_dispatch' && !inputs.platform\n"))
+  })
 
   it('names jobs that nightly.yml has, under the names it gives them, and that its last job waits for', () => {
     const workflow = readFileSync(new URL('../.github/workflows/nightly.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n')

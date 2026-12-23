@@ -3,7 +3,6 @@ import { readProjectThreadDefaults } from '../../../shared/projectThreadDefaults
 import { normalizePermissionMode } from '../../../shared/permissionMode'
 import type { Project, Thread, ThreadActivityState } from '../../../shared/types'
 import type { ListsStatus } from '../../../shared/bridge/liveLists'
-import { parseQualifiedId } from '../../../shared/threadRef'
 import type { ThreadGoal, ThreadGoalState } from '../../../shared/threadGoal'
 import { projectOriginOf } from '../../../shared/projectGroups'
 import { parseThreadHide } from '../../../shared/threadHide'
@@ -133,19 +132,17 @@ export interface RowContext {
   offline: boolean
   /** Whether the computer has stopped sharing its threads with this one; its rows are what it last said. */
   notShared?: boolean
-  /** This computer: a remote subagent's thread that runs here is named by its own id. */
-  self?: string
 }
 
-/** A remote subagent stand-in's computer and thread (`Thread.runsOn`), as this computer names that thread. */
-function runsOnRow(raw: unknown, self: string | undefined): Thread['runsOn'] | undefined {
+/** A remote subagent stand-in's computer and thread (`Thread.runsOn`), already named as this computer names them. */
+function runsOnRow(raw: unknown): Thread['runsOn'] | undefined {
   if (!isRecord(raw) || typeof raw.node !== 'string' || typeof raw.computerName !== 'string') return undefined
-  const ref = typeof raw.ref === 'string' ? raw.ref : undefined
-  const here = ref ? parseQualifiedId(ref) : undefined
   return {
     node: raw.node,
     computerName: raw.computerName,
-    ...(ref ? { ref: here && here.node === self ? here.id : ref } : {})
+    ...(typeof raw.ref === 'string' ? { ref: raw.ref } : {}),
+    ...(raw.local === true ? { local: true as const } : {}),
+    ...(raw.unpaired === true ? { unpaired: true as const } : {})
   }
 }
 
@@ -212,7 +209,7 @@ export function threadRow(
   if (typeof raw.createdByThreadId === 'string') row.createdByThreadId = raw.createdByThreadId
   if (isRecord(raw.native)) row.native = raw.native as unknown as Thread['native']
   if (raw.automationManager === true) row.automationManager = true
-  const runsOn = runsOnRow(raw.runsOn, context.self)
+  const runsOn = runsOnRow(raw.runsOn)
   if (runsOn) row.runsOn = runsOn
   // Its goal: the composer here shows it and its Stop or Continue as on that computer.
   const goal = goalRow(raw.goal)

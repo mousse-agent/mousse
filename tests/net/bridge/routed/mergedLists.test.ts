@@ -84,6 +84,8 @@ function harness(
   /** The computers cut off for their version now. */
   const cut = new Set<NodeId>()
   const alternate = new Set<NodeId>()
+  /** This computer's own name for each computer it is paired with, by that computer's public id. */
+  const pairings = new Map<string, NodeId>()
   const state = {
     threads: [] as Thread[],
     projects: [] as Project[],
@@ -101,7 +103,8 @@ function harness(
     threads: { listAllThreads: () => state.threads, listAllThreadsVersioned: () => ({ threads: state.threads, version: { epoch: 'e', seq: ++state.reads } }) },
     projects: { listProjects: () => state.projects },
     settings: { get: () => ({ notifications: { allRemoteThreads: state.all } }) },
-    threadRuntimes: { getActivitySnapshot: () => state.activity }
+    threadRuntimes: { getActivitySnapshot: () => state.activity },
+    netEngine: { computers: () => ({ pairingOf: (computer: string) => pairings.get(computer) }) }
   }
   const views = scriptedViews((node) => online.has(node))
   const client = {
@@ -156,6 +159,7 @@ function harness(
     online,
     cut,
     alternate,
+    pairings,
     now,
     node,
     self,
@@ -251,6 +255,23 @@ describe('rows that change together', () => {
       ['lists.thread', { id: 't2', thread: { ...row(2), expiresAt: iso(99) } }]
     )
     expect(h.store.copiedThreads(h.node)).toEqual(['t1'])
+  })
+})
+
+describe('a subagent there that runs on a further computer', () => {
+  it('is named by this computer\'s own pairing with that computer, also when they are paired later', async () => {
+    const h = harness()
+    const [theirs, ours, far] = [newId('node'), newId('node'), `cmp_${newId('node').slice(4)}`]
+    const standIn = {
+      id: 'standin', updatedAt: iso(1), lineage: { parentThreadId: 'parent', relationship: 'subagent' },
+      runsOn: { node: theirs, computerName: 'Studio', computer: far, ref: qualifyId(theirs, 'far-1') }
+    }
+    await h.feed(snapshot([{ id: 'parent', updatedAt: iso(1) }, standIn]))
+    const shown = () => h.lists.threads().find((row) => row.id === h.q('standin'))!.runsOn
+    expect(shown()).toEqual({ node: theirs, computerName: 'Studio', unpaired: true })
+    h.pairings.set(far, ours)
+    h.view()!.changes(['lists.thread', { id: 'parent', thread: { ...snapshot([{ id: 'parent', updatedAt: iso(2) }]).threads[0] } }])
+    expect(shown()).toEqual({ node: ours, computerName: 'Studio', ref: qualifyId(ours, 'far-1') })
   })
 })
 

@@ -11,8 +11,8 @@ on:
       full-suite:
         type: boolean
         default: false
-      # The nightly runs these checks once per platform: linux (which covers the shared code), windows or mac.
-      # Empty runs them all, as every other caller and event does.
+      # The nightly runs these checks once per platform: linux (which covers the shared code) or windows.
+      # Empty runs both, as every other caller and event does. The Mac checks run where the Mac app is packaged.
       platform:
         type: string
         default: ''
@@ -149,15 +149,11 @@ jobs:
         run: xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- npm test -- --maxWorkers=2 --shard=${{ matrix.shard }}/5 $RETRY
 
   voice-engine:
-    # Read aloud's voice engine (native/voice-engine) ships in the Linux and macOS packages too;
+    # Read aloud's voice engine (native/voice-engine) ships in the Linux packages too;
     # this builds and tests it there so a broken build shows up before a nightly does.
-    name: Voice engine (${{ matrix.os }})
-    if: inputs.platform != 'windows'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04"]' || inputs.platform == 'mac' && '["macos-15"]' || '["ubuntu-24.04", "macos-15"]') }}
-    runs-on: ${{ matrix.os }}
+    name: Voice engine
+    if: ${{ !inputs.platform || inputs.platform == 'linux' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -184,12 +180,13 @@ jobs:
         working-directory: native/voice-engine
 
   macos:
-    # The checks whose code differs on macOS and has no other macOS run here: listing a bot's folder through its handle,
-    # and the real system clipboard.
-    name: macOS focused checks
-    if: ${{ !inputs.platform || inputs.platform == 'mac' }}
+    # GitHub gives this repository only a few Macs at a time, so pull requests and pushes ask for none. The package job
+    # of a nightly or stable build runs these checks on the Mac it builds on; start this workflow by hand to run them
+    # for a branch that changes macOS code.
+    name: Mac checks
+    if: github.event_name == 'workflow_dispatch' && !inputs.platform
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,12 +195,21 @@ jobs:
         with:
           node-version: '24.20.0'
           cache: npm
-      # Only the test runner and Electron are needed: no native builds.
-      - run: npm ci --ignore-scripts
-      - run: node node_modules/electron/install.js
-      - run: npx vitest run tests/net/bridge/remote/botFolderListing.test.ts
-      # The real clipboard tests, one at a time (tests/test-lanes.json).
-      - run: npx vitest run --project clipboard
+      - run: npm ci
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup default 1.96.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            native/voice-engine/target
+          key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
+          restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
+      - run: node scripts/build-voice-engine.mjs --require
+      - uses: ./.github/actions/mac-checks
 
   windows:
     name: Windows focused checks

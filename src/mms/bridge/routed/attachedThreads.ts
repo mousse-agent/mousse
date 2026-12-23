@@ -10,6 +10,7 @@ import { REMOTE_COPY_MAX_BYTES, type SqliteRemoteLists } from '../../net/store/r
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { newestMessages } from '../../protocol/transcriptPaging'
 import type { ProtocolEventType } from '../../protocol/types'
+import { placeOfComputer } from '../../refs/threadRefs'
 import { computerOffline, isOwnersNo, translateNetError, type ComputerRef } from './computerErrors'
 import type { RoutedClient } from './RoutedClient'
 import { RemoteThreadView, type ViewChange } from './threadView'
@@ -130,7 +131,7 @@ export class AttachedThreads {
   }
 
   private context(node: NodeId): QualifyContext {
-    return { node, self: this.options.self() }
+    return { node, self: this.options.self(), placeOf: (id) => placeOfComputer(this.options.services, id) }
   }
 
   // ------------------------------------------------------------------ leases

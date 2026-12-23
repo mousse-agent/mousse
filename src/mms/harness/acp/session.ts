@@ -679,7 +679,7 @@ export interface AcpChatInput {
    * history in its first prompt, as Codex starts a new thread.
    */
   bot?: true
-  /** Nothing of the turn may stay on disk (`TurnInput.unwritten`). */
+  /** Mousse keeps nothing said in the turn, and it goes on from no other (`TurnInput.unwritten`). Antigravity still saves its own copy. */
   unwritten?: true
   /** The bot's authority (`AdapterHost.bot`): it answers the turn's permission and file requests (`botApprovals.ts`). */
   botAuthority?: Pick<BotAuthority, 'check' | 'sandbox'>
@@ -1783,7 +1783,9 @@ export class AcpSessions {
     const headNow = input.headEntryId ?? null
     const instanceId = input.instanceId ?? this.options.defaultInstanceId
     // A native session belongs to the instance that opened it; another instance starts fresh.
-    const stored = store.saved(input.threadId)
+    // A chat Group's turn reopens none, so nothing another turn there was told comes into it, also where the agent keeps
+    // its own copy (Antigravity). Its ID is noted as ever: deleting the thread finds that copy by it.
+    const stored = input.unwritten ? undefined : store.saved(input.threadId)
     let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId ? stored : undefined
     let active = this.sessions.get(input.threadId)
     let claimedContinuation: AcpContinuation | undefined

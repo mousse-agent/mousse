@@ -172,6 +172,8 @@ export class ThreadSource implements LiveSource {
     on(s.orchestrator, 'run-event', (event) => subagents(() => subagentParentsOfEvent(delegations, event)), any)
     for (const event of ['pending', 'cleared'])
       on(s.questions, event, (payload) => subagents(() => subagentAncestorsOf(delegations, payload.threadId)), any)
+    // What a subagent on another computer does there changed (it started, paused, waits on an answer, its computer went away).
+    on(s.orchestrator, 'subagent-changed', (payload) => subagents(() => subagentAncestorsOf(delegations, payload.threadId)), any)
     on(
       s.threads,
       'updated',

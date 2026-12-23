@@ -1,5 +1,5 @@
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
-import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/routedIds'
+import { qualifyRoutedEvent, qualifyRoutedResult, type QualifyContext } from '../../../shared/bridge/routedIds'
 import type { LiveBatch } from '../../../shared/bridge/live'
 import { applyLists, type ListsMarks, type ListsProject, type ListsState, type ListsThread } from '../../../shared/bridge/liveLists'
 import type { LiveReader } from '../../../shared/bridge/liveReader'
@@ -30,6 +30,7 @@ import {
 } from '../../net/store/remoteLists'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RemoteListsPort } from '../../protocol/remoteListsPort'
+import { placeOfComputer } from '../../refs/threadRefs'
 import { originFingerprint, refreshProjectOrigins, withProjectOrigin } from '../../sourceControl/projectOrigin'
 import { repositoryIdentitiesFor, type RepositoryIdentity } from '../remote/repositoryIdentity'
 import { mayKeep } from './attachedThreads'
@@ -634,6 +635,11 @@ export class MergedLists implements RemoteListsPort {
     return groups
   }
 
+  /** How what `node` sends is named here. */
+  private naming(node: NodeId): QualifyContext {
+    return { node, self: this.options.self(), placeOf: (id) => placeOfComputer(this.options.services, id) }
+  }
+
   /** A batch of the view of `c`. Throws when what it holds cannot be shown, and the whole state is asked for. */
   private take(c: Computer, batch: LiveBatch, live: boolean): void {
     // Nothing is made for a computer that left the list, and nothing while routing is off.
@@ -651,8 +657,7 @@ export class MergedLists implements RemoteListsPort {
    */
   private show(c: Computer, next: ListsState, how: 'copy' | 'caught_up' | 'live'): void {
     const before = c.held
-    const self = this.options.self()
-    const context: RowContext = { node: c.node, self, ...rowFlags(c) }
+    const context: RowContext = { node: c.node, ...rowFlags(c) }
     this.loadPositions(c)
 
     // Projects first: a thread's group depends on which project of this computer its project matches.
@@ -668,10 +673,11 @@ export class MergedLists implements RemoteListsPort {
     }
     if (projectsChanged || revisionsChanged) c.listRevision = ++this.revision
 
-    // The rows that changed: an unchanged one is the same object as before (`applyLists`).
+    // The rows that changed: an unchanged one is the same object as before (`applyLists`). A subagent on a further
+    // computer is always made again: how it is named here changes once this computer is paired with that one.
     const held = new Map(before?.threads.map((thread) => [thread.id, thread]))
     const changed = next.threads
-      .filter((thread) => held.get(thread.id) !== thread)
+      .filter((thread) => held.get(thread.id) !== thread || thread.runsOn)
       .map((thread) => ({ thread, qualified: this.qualify(c, thread) }))
     let groups: ReadonlyMap<string, string> | undefined
     const group = (qualified: Json): string =>
@@ -724,7 +730,7 @@ export class MergedLists implements RemoteListsPort {
       told.add(row.id)
     }
     // Archived, or set to expire: no copy of it is kept, open here or not.
-    const unkept = how === 'copy' ? [] : changed.filter(({ thread }) => !mayKeep(thread as unknown as Json))
+    const unkept = how === 'copy' ? [] : changed.filter(({ thread }) => held.get(thread.id) !== thread && !mayKeep(thread as unknown as Json))
     if (unkept.length)
       this.safely(() => {
         const copied = new Set(this.options.store.copiedThreads(c.node))
@@ -762,7 +768,7 @@ export class MergedLists implements RemoteListsPort {
   }
 
   private qualify(c: Computer, thread: ListsThread): Json {
-    const event = qualifyRoutedEvent('threads.row', { thread }, { node: c.node, self: this.options.self() })
+    const event = qualifyRoutedEvent('threads.row', { thread }, this.naming(c.node))
     return (event as { thread: Json }).thread
   }
 
@@ -797,7 +803,7 @@ export class MergedLists implements RemoteListsPort {
 
   /** The project rows of `c`; true when one changed, came or went. An unchanged row keeps its object. */
   private showProjects(c: Computer, rows: readonly ListsProject[], context: RowContext, live: boolean): boolean {
-    const qualified = qualifyRoutedEvent('projects.updated', { projects: rows }, { node: c.node, self: context.self }) as { projects: Json[] }
+    const qualified = qualifyRoutedEvent('projects.updated', { projects: rows }, this.naming(c.node)) as { projects: Json[] }
     const projects = new Map<string, Project>()
     qualified.projects.forEach((raw, index) => {
       const id = String(raw.id)
@@ -1450,7 +1456,7 @@ export class MergedLists implements RemoteListsPort {
         { roots: identity.roots, remotes: identity.remotes },
         { signal: AbortSignal.timeout(30_000) }
       )
-      const found = qualifyRoutedResult('projects.match', raw, { node: c.node, self: this.options.self() })
+      const found = qualifyRoutedResult('projects.match', raw, this.naming(c.node))
       return {
         remote: isRecord(found) && typeof found.projectId === 'string' ? found.projectId : null,
         weak: isRecord(found) && found.weak === true,
