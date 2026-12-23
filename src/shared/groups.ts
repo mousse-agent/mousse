@@ -628,10 +628,10 @@ export type HostedGroupsState = {
   available: boolean
   linked: boolean
   /**
-   * What is known of the account now. `unknown`: the helper has not read its sign-in yet, or does not say which account
-   * it is. `linked: false` alone does not tell that from being signed out.
+   * Whose Groups this computer holds: a short hash of the account, or `local` for none. The same while the helper is
+   * away. Null while an account's Groups are being cleared, or when it can't be told. Missing from an older service.
    */
-  identity?: 'named' | 'signed_out' | 'unknown'
+  groupsOwner?: string | null
   recoveryScope: string
   displayName: string
 }

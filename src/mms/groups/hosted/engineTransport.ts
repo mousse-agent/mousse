@@ -55,7 +55,6 @@ export function engineSpacesTransport(engine: SpacesEngine): SpacesTransport {
       return probe
     },
     linked: () => engine.plus.linked(),
-    known: () => !!engine.plus.view().plus,
     linkGeneration: () => engine.plus.generation?.() ?? 0,
     onLinkChange: (listener) => engine.plus.onLinkChange?.(listener) ?? (() => undefined),
     account() {
