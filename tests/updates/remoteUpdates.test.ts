@@ -77,3 +77,19 @@ it('drops a request when the app that installs goes away, and an install under w
   expect(updates.begin('app', next)).toEqual({ go: true })
   expect(updates.cancel('a', next).phase).toBe('installing')
 })
+
+it('ends an install whose app never stopped the service, and then takes the next request', () => {
+  const { updates, asker, ready, advance } = hub()
+  const job = ready(asker('a'))
+  updates.install('a', job, 0)
+  advance(REMOTE_UPDATE_LIMITS.countdownMs)
+  expect(updates.begin('app', job)).toEqual({ go: true })
+  // The app is gone, as it is while an installer runs, and this service is still here.
+  updates.detach('app')
+  advance(REMOTE_UPDATE_LIMITS.returnMs)
+  expect(updates.status('a', job).phase).toBe('installing')
+  advance(1)
+  expect(updates.status('a', job)).toMatchObject({ phase: 'failed', error: 'install_failed' })
+  updates.attach('app')
+  expect(updates.prepare(asker('b'), '0.2.0').phase).toBe('preparing')
+})

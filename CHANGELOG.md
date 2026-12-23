@@ -6,7 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Cloning a repository now shows what Git is doing, how far along it is, the size and the speed, on this computer or another one. You can cancel it, a slow clone is no longer cut off after a minute, and if it fails Mousse says why and what to do next.
+- Updating all your computers: a computer you retried no longer shows Downloading forever when Mousse restarts meanwhile, and a computer whose update never started takes the next one again.
+- A question or approval that was answered or closed while Mousse's window had lost its connection no longer stays on screen once the window is connected again.
+- A worktree that cleanup trimmed no longer stays "Trimmed" after a thread works in it again, so it can be trimmed again and a nearly full drive gets that space back.
+- Grok's usage no longer says "Session expired" when Grok only could not be reached, for example while you are offline. It now says "Not reachable".
+- An agent that waits for another thread to be done now also waits while that thread watches a pull request, instead of being woken too early.
+- A turn that was stopped or failed is no longer recorded as finished when saving how it ended fails the first time, for example because the drive is full for a moment.
 - Work a bot does for a webhook now has the same limits as any other webhook run. A thread a bot starts for you no longer gets those limits by mistake, so it can use the browser, change the theme and set schedules.
 - For agents and bots to work with threads or schedules on another of your computers, both computers now need this version.
 - Bots can now read Mousse's settings and change one when you ask, such as a notification, a shortcut, the font or your default model. The chat shows each change, with Undo. What agents and bots are allowed to do stays yours to change.
@@ -15,6 +20,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After Mousse restarts, a thread whose subagents still work shows Waiting again instead of looking finished.
 - A database error while an agent waits on a thread, or archiving a profile while one of its agents starts a thread, no longer stops Mousse and your other profiles.
 - An agent that waits for news about a pull request is now woken when Mousse stops watching it, for example because it can no longer be read. Before, it kept waiting and nothing told it.
+- Cloning a repository now shows what Git is doing, how far along it is, the size and the speed, on this computer or another one. You can cancel it, a slow clone is no longer cut off after a minute, and if it fails Mousse says why and what to do next.
 - Mousse no longer stops when an agent's question runs out of time while the database fails, or when another program holds the automations list at that moment.
 - While an agent works in a folder, the Git buttons that would change it are now off and say why, and Undo and Redo there are refused. Push and Fetch keep working, and Push always sends the branch you asked for. A branch that another worktree has checked out can no longer be renamed under it.
 - Saving a file you have open is now refused, with your text kept, when the thread has moved to another folder or the file changed on disk.
