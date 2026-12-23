@@ -4,8 +4,6 @@ import type { LocalModelStatus } from '../../shared/localModels'
 import {
   LOCAL_TTS_MODELS,
   RECOMMENDED_TTS_MODEL_ID,
-  findLocalTtsModel,
-  providerTtsVoices,
   type LocalTtsModelId,
   type ReadAloudSelection
 } from '../../shared/readAloud'
@@ -26,6 +24,7 @@ import {
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import type { LocalModelApi } from '../speechModels/SpeechModelPicker'
 import { SpeechModelSetting } from '../speechModels/SpeechModelSetting'
+import { voiceAbility } from '../speechModels/voiceAbility'
 import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import {
@@ -82,16 +81,6 @@ function toChoice(selection: ReadAloudSelection | DictationSelection): PhoneSpee
   return selection.source === 'local'
     ? { source: 'local', modelId: selection.modelId }
     : { source: 'provider', providerId: selection.providerId, modelId: selection.modelId }
-}
-
-function voiceOptions(selection: ReadAloudSelection): Array<{ id: string; label: string }> {
-  if (selection.source === 'local') {
-    return (findLocalTtsModel(selection.modelId)?.voices ?? []).map((voice) => ({ id: voice.id, label: voice.label }))
-  }
-  return providerTtsVoices(selection.providerId, selection.modelId).map((voice) => {
-    const name = voice.replace(/-PlayAI$/, '')
-    return { id: voice, label: name.charAt(0).toUpperCase() + name.slice(1) }
-  })
 }
 
 function remoteLoadErrorText(error: unknown, computerName: string): string {
@@ -318,7 +307,7 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
     serveRemoteSpeech: remoteServe
   }
 
-  const voices = readAloudSelection ? voiceOptions(readAloudSelection) : []
+  const voices = (readAloudSelection && voiceAbility(readAloudSelection).speak?.voices) ?? []
   const voice = readAloudSelection ? (voiceFor(remotePreferences, readAloudSelection) ?? snapshot.readAloud.voice) : undefined
   const dictationModelDescription = `Turns speech into text using ${computer.name}.`
 

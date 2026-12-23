@@ -3,6 +3,7 @@ import { isSourceControlProvider, type SourceControlProviderStatus, type SourceC
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
 import { userAction, type UserAction } from '../git/gitPolicy'
+import { changeFolder } from '../git/agentFolders'
 import type { GitHubAccount } from '../git/GitHubAccount'
 import { cloneHere, validBranch, type CloneHereResult } from './cloneHere'
 import { browseFolders, type FolderBrowseResult } from '../files/folderBrowse'
@@ -55,6 +56,12 @@ function forCaller(account: GitHubAccount, context: HandlerContext, status: Sour
   if (caller === 'here' || (starter?.operationId === operation.id && starter.caller === caller)) return status
   const { code: _code, url: _url, ...shown } = operation
   return { ...status, operation: shown }
+}
+
+/** The name a window gave its clone, to follow it (`git.operation` events) and to cancel it. */
+const operationName = (value: unknown): string => {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(value)) throw new DomainRpcError('invalid_params', 'operationId is not an operation')
+  return value
 }
 
 const absolutePath = (value: unknown, what: string): string => {
@@ -125,27 +132,56 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
     method: 'sourceControl.clone', refs: routedRefsOr('sourceControl.clone', KEYS),
     scope: 'profile',
     validate: (params) => {
-      const raw = domainObject(params ?? {}, ['profileId', 'provider', 'repository', 'path', 'branch', 'checkoutLink'])
+      const raw = domainObject(params ?? {}, ['profileId', 'provider', 'repository', 'path', 'branch', 'checkoutLink', 'operationId'])
       const repository = raw.repository
       if (typeof repository !== 'string' || !repository || repository.length > 512) throw new DomainRpcError('invalid_params', 'repository is required')
       const branch = validBranch(raw.branch)
       const checkoutLink = readCheckoutLink(raw.checkoutLink)
       if (raw.checkoutLink !== undefined && !checkoutLink) throw new DomainRpcError('invalid_params', 'Invalid checkout link')
-      return { provider: provider(raw.provider), repository, path: absolutePath(raw.path, 'path'), branch, checkoutLink }
+      return { provider: provider(raw.provider), repository, path: absolutePath(raw.path, 'path'), branch, checkoutLink, operationId: raw.operationId === undefined ? undefined : operationName(raw.operationId) }
     },
     handle: async (context: HandlerContext, params): Promise<CloneHereResult> => {
       const userRequested = requirePerson(context, 'Clone repository')
-      const mms = context.mms
-      const result = await cloneHere(params, {
-        clone: (input, action) => mms.gitService.github.cloneRepository(input, action),
-        openProject: (path) => mms.projects.openProject(path, checkoutLinkWithinPermission(params.checkoutLink, context.connection?.bridgeCaller?.maxPermissionMode)),
-        homes: [mms.getProfileHomeDir(), mms.getHomeDir()],
-        ...(context.connection?.bridgeCaller?.fullControl === true ? { fullControl: true } : {})
-      }, userRequested)
-      // Read the actual checkout before the first reply or lists event. The requested name could have been redirected.
-      await refreshProjectOrigin(result.project, readProjectRemotes(result.project.path))
-      context.emitEvent?.('projects.updated', { projects: mms.projects.listProjects() })
-      return { ...result, project: withProjectOrigin(result.project) }
+      const { mms, connection } = context
+      const caller = connection?.bridgeCaller
+      const send = connection?.emitConnectionEvent
+      const operation = mms.gitService.openOperation(params.path, 'clone', {
+        operationId: params.operationId,
+        owner: connection?.id,
+        // Another computer's call ends with it: cancelled, out of time, or that computer blocked. A window of this
+        // computer that closes leaves its clone running, as Esc does, and the project is there when it opens again.
+        ...(caller ? { lifetime: connection?.lifetime } : {}),
+        // Best effort: a dropped update is followed by the next, and the answer carries the outcome.
+        ...(send && params.operationId ? { onEvent: (event) => { void send('git.operation', { event }).catch(() => undefined) } } : {})
+      })
+      try {
+        const result = await changeFolder(params.path, () => cloneHere(params, {
+          clone: (input, action, follow) => mms.gitService.github.cloneRepository(input, action, follow),
+          openProject: (path) => mms.projects.openProject(path, checkoutLinkWithinPermission(params.checkoutLink, caller?.maxPermissionMode)),
+          homes: [mms.getProfileHomeDir(), mms.getHomeDir()],
+          live: operation.live,
+          ...(caller ? {} : { local: true }),
+          ...(caller?.fullControl === true ? { fullControl: true } : {})
+        }, userRequested))
+        // Read the actual checkout before the first reply or lists event. The requested name could have been redirected.
+        await refreshProjectOrigin(result.project, readProjectRemotes(result.project.path))
+        context.emitEvent?.('projects.updated', { projects: mms.projects.listProjects() })
+        operation.end()
+        return { ...result, project: withProjectOrigin(result.project) }
+      } catch (error) {
+        operation.end((error as { code?: unknown } | undefined)?.code === 'git_cancelled' ? mms.gitService.cancelledError() : error)
+        throw error
+      }
+    }
+  })
+  // Stops a clone that is still running. Only the window that started it can; any other is told it is not running.
+  domains.register({
+    method: 'sourceControl.cancelClone', refs: routedRefsOr('sourceControl.cancelClone', KEYS),
+    scope: 'profile',
+    validate: (params) => ({ operationId: operationName(domainObject(params ?? {}, ['profileId', 'operationId']).operationId) }),
+    handle: async (context: HandlerContext, params): Promise<{ cancelled: boolean }> => {
+      requirePerson(context, 'Cancel a clone')
+      return { cancelled: context.mms.gitService.cancelOperation(params.operationId, context.connection?.id) }
     }
   })
   // A project of this computer, to add to another one: its GitHub repository and branch, which a clone there takes.

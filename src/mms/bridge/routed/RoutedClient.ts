@@ -21,6 +21,7 @@ import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { ROUTED_FILES_KEY, ROUTED_VIDEO_FILES_SINCE, threadFilesHaveVideo } from '../../../shared/bridge/threadFiles'
 import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
+import { CLONE_TIMEOUT_MS } from '../../../shared/sourceControl'
 import { engineLimits } from '../../netEngine/limits'
 import type { LiveSubject } from '../../../shared/bridge/live'
 import { LiveReader, type LiveReaderOptions } from '../../../shared/bridge/liveReader'
@@ -74,9 +75,7 @@ const LONG_METHODS = new Set([
   'actions.redo',
   'actions.revertCode',
   'workspace.restore',
-  'workspace.discardPendingChanges',
-  // A clone downloads the repository.
-  'sourceControl.clone'
+  'workspace.discardPendingChanges'
 ])
 
 export interface RoutedClientDeps {
@@ -148,6 +147,9 @@ const deadlineOf = (method: string): number =>
       ? QUEUE_DEADLINE_MS
     : method === 'runs.wait'
       ? ROUTED_RUN_WAIT_DEADLINE_MS
+    // A clone takes as long as its download; the computer that clones stops one that goes silent.
+    : method === 'sourceControl.clone'
+      ? CLONE_TIMEOUT_MS
     : LONG_METHODS.has(method)
       ? LONG_DEADLINE_MS
       : DEFAULT_DEADLINE_MS

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { RepositoryGit } from './repoPrograms'
+import type { CloneProgress } from '../../shared/cloneProgress'
 import { redactGitText } from '../../shared/gitText'
 import { holdsRepositoryMutation } from '../actions/GitOperationCoordinator'
 import { abortKeepingCopy, AbortStoppedPartWayError, type AbortKind } from '../actions/abortKeepingCopy'
@@ -307,10 +308,12 @@ function selectEntries(entries: readonly RawEntry[], paths: readonly string[]): 
 }
 
 /** What a long action hands its commands: the signal that stops them and where their output and hooks go. */
-interface Live {
+export interface Live {
   /** Absent when the action must not be cut off halfway, or from the moment it must not be. */
   signal?: AbortSignal
   line: (line: GitLine) => void
+  /** Where a clone is. */
+  progress: (progress: CloneProgress) => void
   hook: (event: HookTraceEvent) => void
   /** From now on the action can no longer be cancelled: what follows changes the folder. */
   stopCancelling: () => void
@@ -321,7 +324,7 @@ interface Live {
  * opens it before waiting, so Cancel works from the start, hands it to the GitService method, and ends it.
  */
 export class GitOperationHandle {
-  /** @internal */
+  /** For the work itself: GitService's own actions, and a clone (`cloneHere`). */
   readonly live: Live
   private ended = false
 
@@ -695,6 +698,7 @@ export class GitService {
     const live: Live = {
       signal: cancellable ? controller.signal : undefined,
       line: (line) => stream.line(line),
+      progress: (progress) => stream.progress(progress),
       hook: (hook) => stream.hook(hook),
       stopCancelling: () => {
         // Between the last check for a cancel and this line there is no await, so a cancel is either seen before or refused after.

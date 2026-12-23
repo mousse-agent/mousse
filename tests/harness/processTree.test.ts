@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -163,6 +163,14 @@ describe('process tree kill', () => {
 // and nothing is signalled on a read the child could have outlived.
 describe.skipIf(process.platform === 'win32')('the tree kill with a slow process list', () => {
   const realPs = (): string => execFileSync('/bin/sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).trim()
+  const stateOf = (pid: number): string => spawnSync(realPs(), ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()
+  /** Runs `body` in a process of its own, as Mousse, and returns what it said. */
+  const runMousse = (body: string): string => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { spawn } from 'node:child_process'
+    import { writeSync } from 'node:fs'
+    import { killProcessTree } from ${JSON.stringify(new URL('../../src/mms/harness/processTree.mjs', import.meta.url).href)}
+    const say = (line) => writeSync(1, line + '\\n')
+    ${body}`], { encoding: 'utf8', timeout: 20_000 }).stdout
 
   it('freezes the child before the list is read, then kills it as itself, never after its exit', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-slow-ps-'))
@@ -213,6 +221,73 @@ describe.skipIf(process.platform === 'win32')('the tree kill with a slow process
     expect(signals).toEqual([`SIGSTOP -${pid} while running`, `SIGKILL -${pid} while running`])
     // The kill had finished when its promise settled: no read was still running.
     expect(lines.filter((line) => line === 'end').length).toBe(lines.filter((line) => line === 'start').length)
+  })
+
+  // Mousse exits while the list is still being read (an update restarts it, a crash): nothing runs after that.
+  it.each([
+    ['exits', 'process.exit(0)'],
+    ['crashes', "throw new Error('crash')"]
+  ])('leaves no child stopped when Mousse %s before the kill is through', async (_how, leave) => {
+    const pid = Number(runMousse(`
+      const child = spawn('/bin/sh', ['-c', 'exec sleep 300'], { detached: true, stdio: 'ignore' })
+      await new Promise((resolve) => child.once('spawn', resolve))
+      say(child.pid)
+      void killProcessTree(child.pid, { exited: () => child.exitCode !== null || child.signalCode !== null, table: () => new Promise(() => {}) })
+      ${leave}`))
+    try {
+      expect(pid).toBeGreaterThan(0)
+      // Ended, or a zombie where nothing collects it: never stopped.
+      await vi.waitFor(() => expect(stateOf(pid)).toMatch(/^Z|^$/))
+    } finally {
+      try { process.kill(-pid, 'SIGKILL') } catch { /* gone */ }
+    }
+  })
+
+  it('ends every group and process frozen so far when Mousse exits, a reaped child\'s group only while it is its own', () => {
+    const frozenTree = (reapedMeanwhile: boolean): string[] => runMousse(`
+      let reads = 0
+      let gone = false
+      const table = () => {
+        reads += 1
+        if (reads === 1) return ${JSON.stringify(TABLE)}
+        gone = ${reapedMeanwhile}
+        setImmediate(() => process.exit(0))
+        return new Promise(() => {})
+      }
+      void killProcessTree(200, { self: 100, exited: () => gone, table, starts: () => new Map(), kill: (target, name) => say(name + ' ' + target) })`).trim().split('\n')
+    expect(frozenTree(false)).toEqual([
+      'SIGSTOP -200', 'SIGSTOP -300', 'SIGSTOP 400', 'SIGSTOP -320',
+      'SIGKILL -300', 'SIGKILL -320', 'SIGKILL -200', 'SIGKILL 400'
+    ])
+    expect(frozenTree(true).slice(4)).toEqual(['SIGKILL -300', 'SIGKILL -320', 'SIGCONT -200', 'SIGKILL 400'])
+  })
+
+  it.each([
+    ['frozen alone', false, [{ pid: 200, ppid: 100, pgid: 100 }, { pid: 300, ppid: 200, pgid: 300 }], ['SIGSTOP 200', 'SIGSTOP -300', 'SIGKILL -300', 'SIGKILL 200']],
+    ['reaped before the kill, with its group', true, [{ pid: 210, ppid: 1, pgid: 200 }, { pid: 300, ppid: 210, pgid: 300 }], ['SIGSTOP -200', 'SIGSTOP -300', 'SIGKILL -300', 'SIGKILL -200']]
+  ])('ends a child %s when Mousse exits', (_how, reaped, tree, signals) => {
+    const said = runMousse(`
+      let reads = 0
+      const table = () => {
+        reads += 1
+        if (reads === 1) return ${JSON.stringify([{ pid: 100, ppid: 1, pgid: 100 }, ...tree])}
+        setImmediate(() => process.exit(0))
+        return new Promise(() => {})
+      }
+      const kill = (target, name) => {
+        if (target === -200 && ${!reaped}) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+        if (name) say(name + ' ' + target)
+      }
+      void killProcessTree(200, { self: 100, exited: () => ${reaped}, table, starts: () => new Map(), kill })`)
+    expect(said.trim().split('\n')).toEqual(signals)
+  })
+
+  it('signals nothing at exit once every kill is through', async () => {
+    const before = process.listenerCount('exit')
+    const kills = [200, 300].map((pid) => killProcessTree(pid, { ...recorded, table: async () => TABLE, exited: () => false, kill: () => undefined }))
+    expect(process.listenerCount('exit')).toBe(before + 1)
+    await Promise.all(kills)
+    expect(process.listenerCount('exit')).toBe(before)
   })
 
   // Without a handle the child is known by its start time. `ps` prints it from the boot time and the clock, so a clock change

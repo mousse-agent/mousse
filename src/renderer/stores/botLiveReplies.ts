@@ -93,6 +93,10 @@ export interface BotLiveTool {
   /** The live reply message shown when it started: the tool comes after those words. */
   afterMessageId?: string
 }
+/** The owner's words each bot's chat turns read, by bot, newest last; `n` counts on. Without `text`, the note named none. */
+const reads = new Map<string, Array<{ n: number; text?: string }>>()
+const READS_KEPT = 20
+let readCount = 0
 /** The tool calls of each bot's current chat turn, by bot. */
 const tools = new Map<string, { activationId?: string; rows: BotLiveTool[] }>()
 let frame: number | ReturnType<typeof setTimeout> | null = null
@@ -291,8 +295,10 @@ function noteBotMessageReply(bot: BotSummary, activationId: string, message: Rep
 
 function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
   if (added && message.role === 'user') {
+    reads.set(bot.id, [...(reads.get(bot.id) ?? []), { n: ++readCount, ...(message.content ? { text: message.content } : {}) }].slice(-READS_KEPT))
     drop(bot.id)
     tools.delete(bot.id)
+    notify(bot.id)
     return
   }
   if (isToolRow(message) && chatTurnShown(bot)) {
@@ -426,6 +432,7 @@ export function clearBotLiveReplies(): void {
   cuts.clear()
   for (const botId of tools.keys()) bots.add(botId)
   tools.clear()
+  reads.clear()
   for (const botId of bots) notify(botId)
 }
 
@@ -442,6 +449,17 @@ export function subscribeBotLiveReply(botId: string, listener: () => void): () =
 export function getOwnerBotLiveReply(botId: string): Readonly<LiveReply> | undefined {
   const reply = replies.get(botId)
   return (reply?.fromBot ? undefined : reply) ?? pendingOwnerReplies.get(botId)?.reply
+}
+
+/** How many of the owner's messages the bots have read here: what is read after now has a higher number. */
+export function botReadsSoFar(): number {
+  return readCount
+}
+
+/** Whether a chat turn of `botId` read `words` after read `since` (`botReadsSoFar`). */
+export function botHasRead(botId: string, words: string, since: number): boolean {
+  const plain = (text: string) => text.replace(/\s+/g, ' ').trim()
+  return (reads.get(botId) ?? []).some((read) => read.n > since && (read.text === undefined || plain(read.text).includes(plain(words))))
 }
 
 const NO_TOOLS: readonly BotLiveTool[] = []
