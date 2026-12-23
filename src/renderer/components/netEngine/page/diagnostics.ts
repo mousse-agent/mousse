@@ -103,8 +103,8 @@ export function diagnosis(view: DeviceView): string {
 }
 
 /**
- * Everything this computer knows about the link to one device, as text to hand to an agent or a bug report. Addresses,
- * and the helper's own words, which can name one, are only in it with `addresses`.
+ * Everything this computer knows about the link to one device, as text to hand to an agent. Addresses, and the helper's
+ * own words, which can name one, are only in it with `addresses`.
  */
 export function connectionReport(
   view: DeviceView,
@@ -140,4 +140,17 @@ export function connectionReport(
   if (view.outside) lines.push(`This computer uses it: ${view.outside}`)
   lines.push(`It uses this computer: ${view.inside}`)
   return lines.join('\n')
+}
+
+/**
+ * The report for a bug report, which anyone can read: never an address, and never what the device is called, which is
+ * often a person's name. The names go from the finished text, so no line can bring one back.
+ */
+export function publicReport(view: DeviceView, here: { platform: string; current?: string }, now: number): string {
+  const names = [view.name, view.realName, view.engine?.name, view.engine?.realName, view.row?.name, view.row?.realName]
+    .flatMap((name) => name?.trim() || [])
+    .sort((a, b) => b.length - a.length)
+    .map((name) => name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'))
+  const report = connectionReport(view, here, { addresses: false, now })
+  return names.length ? report.replace(new RegExp(`(?<![\\p{L}\\p{N}])(?:${names.join('|')})(?![\\p{L}\\p{N}])`, 'giu'), 'the other device') : report
 }

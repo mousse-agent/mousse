@@ -8,6 +8,7 @@ import { act, createElement } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NetEngineApproval, NetEngineInvite, NetEngineRemoval } from '../../src/shared/netEngine/local'
+import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import { button, choose, click, daemon, device, flush, LINK, mount, part, soon, text, type, unmount } from './devicesHarness'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
@@ -614,6 +615,45 @@ describe('what the other computer lets this one do', () => {
     fields = accessPreset('full').fields
     await d.change({ devices: [device({ node: 'n1', direction: 'both', accessSaid: 1 })] })
     expect(there()).toContain('Full control')
+  })
+})
+
+describe('Report a bug in Diagnostics, which files a public issue', () => {
+  afterEach(() => useBugReportStore.setState({ open: null }))
+
+  // Each name reaches the report another way: in the line of its own, in what is wrong, and in why a way fails.
+  it.each([
+    ['Maya’s Laptop (work)', { unreachable: 'out' as const, online: false, state: 'offline' as const }],
+    ['Maya-PC', {}]
+  ])('names neither the device nor an address of it, even while the page shows them: %s', async (name, extra) => {
+    const LAN6 = 'tcp://[fd12:3456:789a::42]:47100'
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          name,
+          realName: 'MAYA-HOME-7',
+          direction: 'both',
+          route: 'tunnel',
+          routeAddress: 'wss://maya.example/a/mousse-net/1',
+          addresses: [LAN6, 'wss://maya.example/a/mousse-net/1'],
+          routeChoice: { checks: [{ key: LAN6, failed: true, refused: true }] },
+          directMisses: [{ kind: 'quic', why: 'timeout', at: 1_000, routeAddress: '[2001:db8::7]:9', reason: 'dial [2001:db8::7]:9: no answer' }],
+          ...extra
+        } as never)
+      ]
+    })
+    await page()
+    await click(button('Diagnostics'))
+    await click(part('Include IP addresses'))
+    const shown = text(document.querySelector('.dp-report'))
+    expect(shown).toContain(name)
+    expect(shown).toMatch(/fd12:3456[^]*maya\.example[^]*2001:db8/)
+    await click(button('Report a bug'))
+    const open = useBugReportStore.getState().open
+    const sent = open?.kind === 'error' ? `${open.source.title}\n${open.source.message}` : ''
+    expect(sent).toMatch(/Device: the other device[^]*QUIC: failed \(timeout\)/)
+    expect(sent).not.toMatch(/maya|fd12|2001:db8|\.example/i)
   })
 })
 
