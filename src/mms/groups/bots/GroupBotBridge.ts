@@ -715,9 +715,14 @@ export class GroupBotBridge {
     return (await this.groups.call('groups.info', { groupId })).members.find((member) => member.memberId === memberId)
   }
 
+  /** A channel's messages before that place, with the bot that wrote each: the client names it only when asked to. */
+  private async history(groupId: string, channelId: string, before: string) {
+    return (await this.groups.call('groups.history', { groupId, channelId, before, includeMeta: true })).messages
+  }
+
   /** The message at that place of a channel, if it is still there. */
   private async messageAt(groupId: string, channelId: string, sequence: string) {
-    const { messages } = await this.groups.call('groups.history', { groupId, channelId, before: (BigInt(sequence) + 1n).toString() })
+    const messages = await this.history(groupId, channelId, (BigInt(sequence) + 1n).toString())
     return messages.find((m) => m.sequence === sequence)
   }
 
@@ -731,7 +736,7 @@ export class GroupBotBridge {
     if (at) return BigInt(at) < BigInt(before) ? read(await this.messageAt(groupId, channelId, at)) : undefined
     // It is not known where it was posted: the channel tells, however far back, up to what it was asked about.
     for (let end = before; BigInt(end) > BigInt(since); ) {
-      const { messages } = await this.groups.call('groups.history', { groupId, channelId, before: end })
+      const messages = await this.history(groupId, channelId, end)
       const found = messages.filter((m) => BigInt(m.sequence) > BigInt(since)).map(read).find(Boolean)
       if (found) return found
       if (!messages.length || BigInt(messages[0]!.sequence) >= BigInt(end)) return undefined

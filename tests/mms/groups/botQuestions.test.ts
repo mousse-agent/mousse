@@ -67,6 +67,9 @@ const asked = () => byBot().flatMap((m) => readGroupQuestion(m.text)?.question ?
 const settled = () => byBot().flatMap((m) => readGroupSettlement(m.text) ?? [])
 const turns = () => f.store.listActivations(binding.mousseBotId).filter((a) => a.idempotencyKey.startsWith('botmsg:'))
 
+// As the client does: which bot wrote a message, and whom it mentions, only when asked for.
+const page = (rows: Row[], input: object) => ('includeMeta' in input ? rows : rows.map(({ botId: _bot, mentions: _mentions, ...row }) => row))
+
 let callAs: (method: string, input: Record<string, string>) => Promise<unknown>
 function open() {
   const replies = new Map<string, Row>()
@@ -83,7 +86,7 @@ function open() {
       case 'groups.channels.info':
         return { channelId: input.channelId, isGeneral: input.channelId === general, adminsOnly: false, botIds: [botId], memberIds: input.channelId === general ? [] : inDesign }
       case 'groups.history':
-        return { head: String(log.length), messages: log.filter((m) => m.channelId === input.channelId && Number(m.sequence) < Number(input.before)).slice(-12) }
+        return { head: String(log.length), messages: page(log.filter((m) => m.channelId === input.channelId && Number(m.sequence) < Number(input.before)).slice(-12), input) }
       case 'groups.bots.reply': {
         const sent = replies.get(input.opId) ?? post({ channelId: input.channelId, memberId: ana, botId, text: input.text })
         replies.set(input.opId, sent)

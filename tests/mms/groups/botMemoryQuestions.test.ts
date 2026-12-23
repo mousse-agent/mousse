@@ -62,7 +62,11 @@ const call = async (method: string, input: Record<string, string>) => {
   if (method === 'groups.bots.mentions') return { mentions: log.filter((m) => !m.botId && m.mentions && Number(m.sequence) > Number(input.after ?? 0)).map((m) => ({ ...m, cursor: m.sequence })) }
   if (method === 'groups.info') return { channels: [], bots: [{ botId: groupBot }], members: [ana, ben].map((memberId) => ({ memberId, name: memberId === ben ? 'Ben' : 'Ana' })) }
   if (method === 'groups.channels.info') return { isGeneral: true, adminsOnly: false, botIds: [groupBot], memberIds: [] }
-  if (method === 'groups.history') return { messages: log.filter((m) => Number(m.sequence) < Number(input.before)).slice(-12) }
+  if (method === 'groups.history') {
+    // As the client does: which bot wrote a message only when asked for.
+    const rows = log.filter((m) => Number(m.sequence) < Number(input.before)).slice(-12)
+    return { messages: 'includeMeta' in input ? rows : rows.map(({ botId: _bot, ...row }) => row) }
+  }
   if (method === 'groups.bots.reply.status') return receipts.has(input.opId) ? { state: 'committed' } : { state: 'not_committed' }
   if (method !== 'groups.bots.reply') throw new Error(method)
   const code = posting?.(input.opId)
