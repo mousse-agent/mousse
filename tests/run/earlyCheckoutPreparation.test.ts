@@ -18,6 +18,7 @@ import * as folderMove from '../../src/mms/lifecycle/renameFolder'
 import * as verifiedDelete from '../../src/mms/lifecycle/verifiedDelete'
 import * as workspaceResolver from '../../src/mms/workspace/WorkspaceResolver'
 import { PREPARED_WORKTREE_MAX_AGE_MS, releasePreparedWorkspace, settledPreparation } from '../../src/mms/workspace/workspacePreparation'
+import { filesInTheWay } from '../../src/shared/setupFailure'
 import { crashChild } from '../support/build'
 import * as checkout from '../../src/mms/worktree/worktreeCheckout'
 import { defaultThreadWorktreePath } from '../../src/mms/worktree/worktreeLayout'
@@ -675,5 +676,32 @@ describe('the first turn in a new worktree', () => {
       writeFileSync(proceed, '')
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     }
+  }, 90_000)
+
+  it('names the files in the way each time a message is sent, on the thread only', async () => {
+    const w = world()
+    const thread = w.thread()
+    const stall = stallingCheckout(w)
+    unblock = () => { writeFileSync(stall.proceed, '') }
+    await w.send(thread.id)
+    await stall.running()
+    await w.d.orch.stopThread(thread.id, 'user')
+    await waitFor(() => leaseFree(thread.directory), 'the stopped turn to let go of the thread', 30_000)
+    const cwd = thread.manager.load()!.worktreePath
+    writeFileSync(join(cwd, '.gitignore'), 'mine\n')
+
+    const seen = new Set<string>()
+    for (const clientRequestId of ['again', 'once more']) {
+      const refusal = await w.call('orchestrator.send', { threadId: thread.id, content: 'Read the tracked file', clientRequestId }).then(() => undefined, (error: Error) => error)
+      // Known to the window, which leaves the reason to the thread's own notice. The error itself names no file.
+      expect(refusal).toMatchObject({ code: 'thread_setup_failed', message: expect.not.stringContaining('.gitignore') })
+      const failure = w.d.store.getThread(thread.id)!.setupFailure!
+      expect(failure).toMatchObject({ retryable: true, reason: expect.not.stringContaining('.gitignore') })
+      expect(filesInTheWay(failure.detail)).toEqual({ names: ['.gitignore'], more: 0 })
+      seen.add(failure.at)
+    }
+    expect(seen.size).toBe(2)
+    expect(w.pi.turns).toHaveLength(0)
+    expect(readFileSync(join(cwd, '.gitignore'), 'utf8')).toBe('mine\n')
   }, 90_000)
 })
