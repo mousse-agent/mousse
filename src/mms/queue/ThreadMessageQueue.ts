@@ -601,6 +601,8 @@ export function editQueuedMessage(
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
   if (content !== current.content) delete item.spoken
+  // An agent's words were not sent with Send now.
+  if (patch.origin) delete item.sentNow
   const next = [...items]
   next[index] = item
   return { items: sortQueue(next), item }

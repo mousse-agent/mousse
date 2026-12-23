@@ -198,8 +198,15 @@ describe.each([['a worktree', true], ['the project folder', false]])('a disk tha
     w.back()
     const item = w.d.orch.listQueue(w.thread.id).find((entry) => entry.content === 'sent now')!
     expect(w.d.orch.promoteQueueItem(w.thread.id, item.id)).toEqual({ ok: true })
-    await waitFor(() => w.prompts().length === 2, 'both waiting messages')
-    expect(w.prompts().map((prompt) => /waited|sent now/.exec(prompt)?.[0])).toEqual(['sent now', 'waited'])
+    await waitFor(() => w.prompts().length === 1 && !w.d.orch.isActiveTurnRunning(w.thread.id), 'the message sent now')
+    await new Promise((resolve) => { setTimeout(resolve, 300) })
+    // The first message is still kept, and the rest waits behind it.
+    expect(w.prompts().map((prompt) => /waited|sent now/.exec(prompt)?.[0])).toEqual(['sent now'])
+    expect(w.failure()).toMatchObject({ retryable: true })
+    await w.d.orch.retrySetup(w.thread.id)
+    await waitFor(() => w.prompts().length === 3, 'every message')
+    expect(w.prompts().slice(1).map((prompt) => /first|waited/.exec(prompt)?.[0])).toEqual(['first', 'waited'])
+    expect(w.failure()).toBeUndefined()
   })
 
   it('a Stop ends a Send now: that message waits behind one kept for Retry later', async () => {

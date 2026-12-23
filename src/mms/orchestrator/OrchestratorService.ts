@@ -12592,10 +12592,10 @@ export class OrchestratorService extends EventEmitter {
 
   /** A failure with nothing to retry (a scheduled run's) goes once its setup succeeds; a person's kept message stays. */
   private clearUnretryableSetupFailure(threadId: string): void {
-    const failure = this.threadStore?.getThread(threadId)?.setupFailure
-    if (!failure || failure.retryable) return
+    const threadDir = this.resolveThreadDir(threadId)
+    if (!this.threadStore?.getThread(threadId)?.setupFailure || (threadDir && this.keepsMessageForRetry(threadId, threadDir))) return
     try {
-      this.threadStore!.setThreadSetupFailure(threadId, undefined)
+      this.threadStore.setThreadSetupFailure(threadId, undefined)
     } catch (error) {
       console.warn("a thread's setup failure could not be cleared", { threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -17605,6 +17605,9 @@ export class OrchestratorService extends EventEmitter {
       // does a scheduled occurrence: it is reported as failed, and the job's next run is its retry.
       if (queueItemId && (kept || (opts?.schedule && !staysQueued))) this.completeSessionClaim(session, queueItemId, claimOwnerToken)
     }
+    // A turn nobody sent (a schedule, a wake), or of a message from the queue (Send now), that got set up leaves the
+    // message kept for Retry alone.
+    const leavesKeptMessage = Boolean(queueItemId || opts?.schedule || opts?.source === 'wake')
     /** Setting up the thread's folder failed: says why on the thread, unless a Stop or a shutdown cut it off. */
     const failSetup: (threadDir: string | null | undefined, error: unknown) => never = (threadDir, error) => {
       if (threadDir && !setupSignal.aborted && !this.lifecycle.signal.aborted) recordSetupFailure(threadDir, error)
@@ -17828,8 +17831,7 @@ export class OrchestratorService extends EventEmitter {
       const checkoutDir = this.resolveThreadDir(session.threadId)
       // A checkout whose folder is gone (its drive unplugged) ends the turn here, saying so, before the provider starts.
       await assertProjectFolderPresent(session.primaryCheckout.path).catch((error: unknown) => failSetup(checkoutDir, error))
-      // A turn nobody sent (a schedule, a wake) that got past the check leaves a person's message kept for Retry alone.
-      if (opts?.schedule || opts?.source === 'wake') this.clearUnretryableSetupFailure(session.threadId)
+      if (leavesKeptMessage) this.clearUnretryableSetupFailure(session.threadId)
       else if (checkoutDir) this.clearSetupFailure(session.threadId, checkoutDir)
       let gitBacked = false
       try {
@@ -17868,8 +17870,7 @@ export class OrchestratorService extends EventEmitter {
             failSetup(threadDir, error)
           }
           session.projectCwd = session.workspace.projectPath
-          // A turn nobody sent (a schedule, a wake) that got set up leaves a person's message kept for Retry alone.
-          if (opts?.schedule || opts?.source === 'wake') this.clearUnretryableSetupFailure(session.threadId)
+          if (leavesKeptMessage) this.clearUnretryableSetupFailure(session.threadId)
           else this.clearSetupFailure(session.threadId, threadDir)
         } else {
           session.workspace = null
@@ -19613,9 +19614,9 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether a message kept for Retry holds the thread's queue: what waits was sent after it, would fail the same way
-   * while its folder can't be set up, and would take the kept copy with it once it can. Retry, a new message or Send now
-   * goes first, and its turn's end lets the queue go on.
+   * Whether a message kept for Retry holds the thread's queue: what waits was sent after it, and would fail the same
+   * way while its folder can't be set up. Retry or a new message goes first, and its turn's end lets the queue go on. A
+   * message sent with Send now goes past it, and the rest still waits.
    */
   private retryHoldsQueue(session: ThreadSession, items: QueuedMessage[]): boolean {
     const threadDir = this.resolveThreadDir(session.threadId)
