@@ -96,7 +96,7 @@ function stubBridge(): void {
     orchestrator: section({ isTurnActive: async () => false, sendToThread: (...args: unknown[]) => send(...args) }),
     chatReferences: section({ resolve: async (reference: unknown) => reference }),
     queue: section({
-      list: async () => { if (silent) throw new Error('No answer'); return queued },
+      list: async (id: string) => { if (silent) throw new Error('No answer'); return id === LOCAL.id ? [] : queued },
       remove: (...args: unknown[]) => removeQueued(...args),
       onUpdated: (handler: typeof pushQueue) => { pushQueue = handler; return () => { pushQueue = undefined } }
     }),
@@ -373,6 +373,43 @@ describe("a queued send another computer's thread never answers for", () => {
     await act(async () => { pushQueue?.({ threadId: REMOTE.id, items: [earlier, listed] }) })
     await act(async () => { pushQueue?.({ threadId: REMOTE.id, items: [earlier, listed] }) })
     expect(removeQueued.mock.calls).toEqual([[REMOTE.id, 'q-1']])
+  })
+
+  it('is taken out there too when its send failed and another thread is open by the time that computer answers', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    send.mockResolvedValue(uncertain)
+    silent = true
+    await sendResume()
+    await pass(10_000)
+    await act(async () => { rowButton('Remove').click() })
+    await act(async () => { useAppStore.setState({ activeThreadId: LOCAL.id, threads: [REMOTE, LOCAL], messages: [] } as never) })
+    await pass(60_000)
+    expect(removeQueued).not.toHaveBeenCalled()
+    silent = false
+    queued = [earlier, { ...earlier, id: 'q-1', content: 'resume', order: 1, clientRequestId: sentId() }]
+    removeQueued.mockRejectedValueOnce(Object.assign(new Error('No answer'), { code: 'outcome_uncertain' }))
+    await pass(90_000)
+    // Asked again after the first removal got no answer, and not once more after the second did.
+    expect(removeQueued.mock.calls).toEqual([[REMOTE.id, 'q-1'], [REMOTE.id, 'q-1']])
+  })
+
+  // That computer answers a repeated id with the message it took, removed or not, so the old id would send nothing.
+  it('is a new message when sent again after its first copy was taken out there', async () => {
+    let out!: () => void
+    removeQueued.mockImplementation(() => new Promise<void>((resolve) => { out = resolve }))
+    await sendResume()
+    await pass(10_000)
+    await act(async () => { rowButton('Put the message back').click() })
+    await flush()
+    await act(async () => { pushQueue?.({ threadId: REMOTE.id, items: [earlier, { ...earlier, id: 'q-1', content: 'resume', order: 1, clientRequestId: sentId() }] }) })
+    await press()
+    // It waits for the removal's answer.
+    expect(send).toHaveBeenCalledOnce()
+    await act(async () => { out() })
+    await flush()
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(sentId(1)).not.toBe(sentId(0))
+    expect(removeQueued).toHaveBeenCalledOnce()
   })
 
   it('gives its text back, and the same text sent again is the same send, so it cannot run twice', async () => {
