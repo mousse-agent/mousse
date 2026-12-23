@@ -6,7 +6,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
-import type { EnginePeerStore } from '../../src/mms/netEngine/store'
+import { accountReservation, type EnginePeerStore } from '../../src/mms/netEngine/store'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
 import { computer, fabricOf, sleep } from './linkStateKit'
 
@@ -25,6 +25,7 @@ afterAll(async () => {
 }, 60_000)
 
 const VIEW = accessPreset('view').fields
+const WORK = accessPreset('work').fields
 const FULL = accessPreset('full').fields
 const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
 const automaticOn = (on: Computer) => (on.mms.netEngine as unknown as { automaticComputers(): boolean }).automaticComputers()
@@ -221,6 +222,36 @@ describe('a computer of the Mousse ID that signs out and in again', { timeout: 6
     await expect(opens(attic, desk)).rejects.toBeDefined()
     await desk.dispatch('bridge.policy', { node, blocked: false }, true)
     await bothWork(desk, attic)
+  })
+
+  it.each([
+    ['less than the default', VIEW, VIEW],
+    ['settings of its own', { ...WORK, maxPermissionMode: 'ask', agentReach: 'none' }, { ...WORK, maxPermissionMode: 'ask', agentReach: 'none' }],
+    ['more than the default', FULL, WORK]
+  ] as const)('let in by an Allow with %s, it comes back with no more than that, or the default', async (name, given, back) => {
+    const { desk, attic, account } = await allowedAndUsed(`level-${name.split(' ')[0]}`)
+    await desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), ...given }, true)
+    account.signOut(attic)
+    await eventually(() => expect(rowFor(desk, attic)).toBeUndefined())
+    await fabric.restartEngine(desk)
+    account.answers()
+    account.signIn(attic)
+    await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
+    expect(saved(desk, nodeOf(desk, attic))).toMatchObject(back)
+  })
+
+  it.each([
+    ['blocked as well', { ...VIEW, blocked: true }, VIEW],
+    ['that was picked and not used yet', VIEW, VIEW],
+    ['above the default', FULL, WORK]
+  ] as const)('a level still saved for its Allow holds: %s', async (name, given, back) => {
+    const { desk, attic, account } = await signedOutTheOldWay(`saved-${name.split(' ')[0]}`)
+    const kept = peersOf(desk).pendingAccess(accountReservation(attic.endpoint))
+    desk.mms.net.runtime().policy.set(kept, given)
+    account.signIn(attic)
+    await eventually(() => expect(rowFor(desk, attic)?.computerBinding).toBeDefined())
+    expect(saved(desk, nodeOf(desk, attic))).toMatchObject({ ...back, blocked: 'blocked' in given })
+    expect(peersOf(desk).reserved(accountReservation(attic.endpoint))).toBeUndefined()
   })
 
   it('removed here by its owner, it stays removed, also after a restart', async () => {

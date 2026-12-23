@@ -2069,7 +2069,7 @@ export class EnginePairing {
       }
       return
     }
-    if (binding) this.keepAllowBlock(identity, binding)
+    if (binding) this.keepAllowed(identity, binding)
     const reservedFor = binding ? (peers.reserved(computerReservation(binding)) ? computerReservation(binding) : computerReservation(identity)) :
       receipt ?? (account ? accountReservation(identity) : projection ? `grant:${identity}:${grant}` : undefined)
     // An automatic computer gets none: nobody chose one for it, so it has what its owner chose before, else the default.
@@ -2174,16 +2174,21 @@ export class EnginePairing {
   }
 
   /**
-   * A computer blocked here while an Allow let it in is still blocked when the account links it by itself. Its block was
-   * kept under that Allow, which nothing reads for a computer linked this way.
+   * What its owner saved for a computer under an Allow holds when the account links it by itself: a block, and a level
+   * below the default. Nothing else reads it for a computer linked this way.
    */
-  private keepAllowBlock(identity: string, binding: string): void {
+  private keepAllowed(identity: string, binding: string): void {
     const { peers } = this.port
     const allowed = peers.reserved(accountReservation(identity))
-    if (!allowed || !this.port.accessNow?.(allowed).blocked) return
-    const own = peers.reserved(computerReservation(binding)) ?? peers.pendingAccess(computerReservation(identity))
-    this.port.mergeAccess?.([own, allowed], own)
+    if (!allowed) return
+    this.narrowOwn(allowed, peers.reserved(computerReservation(binding)) ?? peers.pendingAccess(computerReservation(identity)))
     peers.dropAccountReservation(accountReservation(identity))
+  }
+
+  /** The access kept in `own` for a computer the account links by itself gets no more than `allowed`, an Allow's, gives. */
+  private narrowOwn(allowed: NodeId, own: NodeId): void {
+    this.port.mergeAccess?.([own, allowed], own)
+    this.port.peers.capLevel(own)
   }
 
   /**
@@ -2451,6 +2456,10 @@ export class EnginePairing {
       const now = peers.serving(node)
       if (!now || now.forgetting || now.grant !== row.grant) return
     }
+    // A computer an Allow let in may be back by itself: with less than the default, when its owner gave it less. Its
+    // block is kept apart, as the next Allow ends it.
+    if (keepAccess && !row.deviceKind && row.source === 'account' && !row.computerBinding && peers.hasAccess(node) && !this.port.accessNow?.(node).blocked)
+      this.narrowOwn(node, peers.pendingAccess(computerReservation(row.endpoint)))
     peers.prune(node, keepAccess)
     this.port.changed()
   }
