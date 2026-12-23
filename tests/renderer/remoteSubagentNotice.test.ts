@@ -18,9 +18,10 @@ describe('the line above the composer of a subagent on another computer', () => 
 
   it('names the computer that started it, when its thread is of another computer\'s list', () => {
     const modeLimit = { asked: 'full', mode: 'accept_edits' } as const
-    const others = shown({ ...on, modeLimit }, 'n2:t0')
+    const elsewhere = `nod_${'a'.repeat(26)}:t0`
+    const others = shown({ ...on, modeLimit }, elsewhere)
     expect(others).toContain('the most Laptop lets the computer that started it use. You can change that on Laptop, in Settings → Devices.')
-    const here = shown({ ...on, ref: 't1', local: true, modeLimit }, 'n2:t0')
+    const here = shown({ ...on, ref: 't1', local: true, modeLimit }, elsewhere)
     expect(here).toContain('the most this computer lets the computer that started it use. You can change that in Settings → Devices.')
   })
 
