@@ -131,8 +131,7 @@ export function createGroupOutbox(
     })
   }
   function confirm(channel: string, input: GroupSend, { messageId, sequence }: GroupReceipt) {
-    const written = new Map(store.getState().written).set(messageId, input)
-    while (written.size > WRITTEN_LIMIT) written.delete(written.keys().next().value!)
+    const written = note(messageId, input)
     let passed = false
     const messages = list(channel).map((m): Outgoing => {
       if (m.input.clientMessageId === input.clientMessageId) {
@@ -143,6 +142,12 @@ export function createGroupOutbox(
     })
     store.setState({ written, channels: new Map(store.getState().channels).set(channel, messages) })
     port.sent(channel)
+  }
+  /** Who wrote it is known by the server's ID from now on. */
+  function note(messageId: string, input: GroupSend) {
+    const written = new Map(store.getState().written).set(messageId, input)
+    while (written.size > WRITTEN_LIMIT) written.delete(written.keys().next().value!)
+    return written
   }
   async function run(channel: string) {
     if (running.has(channel)) return
@@ -203,6 +208,12 @@ export function createGroupOutbox(
     add(channel: string, input: GroupSend) {
       put(channel, [...list(channel), { input, state: 'queued', since: Date.now(), after: heads.get(channel) }])
       void run(channel)
+    },
+    /** A message this window sent on a path of its own (an answer to a bot's question): no message here is taken for it. */
+    delivered(channel: string, input: GroupSend, { messageId, sequence }: GroupReceipt) {
+      const failed = (m: Outgoing) => m.state === 'failed' && !m.before
+      store.setState({ written: note(messageId, input) })
+      if (list(channel).some(failed)) put(channel, list(channel).map((m) => (failed(m) ? { ...m, before: sequence } : m)))
     },
     /** The person asked to try a failed message again: it goes to the end, as the newest message. */
     retry(channel: string, id: string) {

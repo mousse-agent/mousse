@@ -307,3 +307,28 @@ it('puts a confirmed message where the server put it', async () => {
   await pass(0)
   expect(texts([history(10, 'Before', 'b', 'jo'), history(12, 'After', 'a', 'jo')])).toEqual(['Before', 'Message 1', 'After'])
 })
+
+it('keeps a failed message above an answer sent on a path of its own after it', async () => {
+  deliver = async () => { throw refuse('access_denied') }
+  outbox.add('c', input(1, 'Failed'))
+  await pass(0)
+  expect(states()).toEqual(['failed'])
+  const answer = input(2, '> Which?\n\nBlue')
+  outbox.delivered('c', answer, receipt(answer, 12))
+  expect(texts([history(11, 'Which?', 'q', 'jo'), history(12, answer.text, 'server-id-2')])).toEqual(['Which?', 'Failed', answer.text])
+  // Tried again, it is the newest message.
+  deliver = async (sent) => receipt(sent, 13)
+  outbox.retry('c', 'id-1')
+  await pass(0)
+  expect(texts([history(12, answer.text, 'server-id-2')])).toEqual([answer.text, 'Failed'])
+})
+
+it('does not take such an answer for a message of the same text that is still on its way', async () => {
+  deliver = () => new Promise(() => {})
+  outbox.add('c', input(1, 'Same'))
+  await pass(0)
+  const answer = input(2, 'Same')
+  const history12 = [history(12, 'Same', 'server-id-2')]
+  outbox.delivered('c', answer, receipt(answer, 12))
+  expect(shown(history12).map((r) => [r.key, !!r.outgoing])).toEqual([['id-2', false], ['id-1', true]])
+})

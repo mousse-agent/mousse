@@ -408,9 +408,11 @@ function conversation(
       // Only the latest may still be tried again.
       if (answering.size > 16) answering.delete(answering.keys().next().value!)
       try {
-        const { messageId } = await call('groups.send', { groupId: group.groupId, channelId: channel.channelId, clientMessageId, text, mentions: [botId] })
+        const input = { groupId: group.groupId, channelId: channel.channelId, clientMessageId, text, mentions: [botId] }
+        const receipt = await call('groups.send', input)
         answering.delete(attempt)
-        return messageId
+        outbox.delivered(key(view), input, receipt)
+        return receipt.messageId
       } catch {
         return undefined
       } finally {
