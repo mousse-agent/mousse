@@ -99,7 +99,7 @@ import { EventEmitter } from 'events'
 import { v4 as uuidv4 } from 'uuid'
 import { LAUNCHER_STOP_REASON, TitleTakenRejection, type CommandResult, type RunEngine, type SendDelegation, type StopResult } from '../run/RunEngine'
 import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
-import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource, transferModeOf } from '../run/delegation/sources'
+import { CARRIES_ON_SOURCES, isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource, transferModeOf } from '../run/delegation/sources'
 import { childBusy, childHoldReasons, currentRun, deleteRunResults, readRunResultText } from '../run/delegation/hold'
 import { SettleNotices, type PlannedSettleNotice } from './settleNotices'
 import { decideUsageLimit, usageLimitOf, type UsageLimitDecision } from '../run/pausePolicy'
@@ -305,7 +305,7 @@ import {
 import { describeApprovalRefusal, startedByPerson, type Answerer } from '../run/approvalRights'
 import { describeApproval, formatApprovalDecisions } from '../run/approvalNote'
 import { agentNoteOf, type ApprovalRecord, type ApprovalRule, type ContinuationDue } from '../run/ThreadApprovals'
-import { inboxCauses, rootedInWebhook, runEngineTreeFacts } from '../run/webhookProvenance'
+import { inboxCauses, rootedInWebhook, runEngineTreeFacts, runLineage, startingRows } from '../run/webhookProvenance'
 import { allowsOrchestrationActions, buildModeChangeNotice, chatModeEquals, getChatModeLabel, getLastUserChatMode, normalizeChatMode } from '../../shared/chatMode'
 import { AgentRegistry } from '../agents/AgentRegistry'
 import { TaskQueue } from '../tasks/TaskQueue'
@@ -8539,7 +8539,8 @@ export class OrchestratorService extends EventEmitter {
    * lets the calling computer's agents change. Either way the Stop ends everything below the thread too, so every thread
    * there where a person's work runs must be one `reaches` lets them change. Anything else, such as a person's turn, is
    * left as it is. Leaving it is no failure: the answer says what was stopped. Only a run the engine would stop (running
-   * or paused) is aimed at, so a Stop that stops nothing touches nothing (a goal, a compaction).
+   * or paused) is aimed at, so a Stop that stops nothing touches nothing (a goal, a compaction). A Stop that names no run,
+   * of a subagent's thread whose last turn has ended, ends the background work that turn left, as on one computer.
    */
   async stopForRemoteAgent(
     threadId: string,
@@ -8549,14 +8550,25 @@ export class OrchestratorService extends EventEmitter {
     const remote = options.actor.remote
     if (!remote) throw new Error('stopForRemoteAgent needs an agent on another computer.')
     const engine = this.runEngine
-    const run = runId ? engine.getRun(runId) : engine.getActiveRun(threadId) ?? engine.store.getPausedRun(threadId)
-    if (!run || run.threadId !== threadId || !(run.status === 'paused' || engine.getActiveRun(threadId)?.runId === run.runId)) return { stopped: false, left: 'run_not_active' }
+    const live = runId ? engine.getRun(runId) : engine.getActiveRun(threadId) ?? engine.store.getPausedRun(threadId)
+    const stoppable = live?.threadId === threadId && (live.status === 'paused' || engine.getActiveRun(threadId)?.runId === live.runId)
+    const run = stoppable ? live : runId ? undefined : this.endedRunWithWork(threadId, remote.node)
+    if (!run) return { stopped: false, left: 'run_not_active' }
     const reaches = options.reaches ?? (() => false)
-    const mayStopThread = this.runStartedByAgentOf(run, remote.node) || (options.anyRun === true && reaches(threadId))
-    if (!mayStopThread || !this.reachesBelow(engine, threadId, reaches))
+    const mayStopThread = this.runComesFromAgentOf(run, remote.node) || (options.anyRun === true && reaches(threadId))
+    if (!mayStopThread || !this.reachesBelow(engine, threadId, remote.node, reaches))
       return { stopped: false, runId: run.runId, left: 'not_started_by_this_computer' }
-    const result = await this.stopThread(threadId, 'agent', { runId: run.runId, clientRequestId: options.clientRequestId, actor: options.actor })
-    return { stopped: result.status === 'stopped', runId: run.runId }
+    const result = await this.stopThread(threadId, 'agent', { ...(stoppable ? { runId: run.runId } : {}), clientRequestId: options.clientRequestId, actor: options.actor })
+    return { stopped: stoppable ? result.status === 'stopped' : result.ok, runId: run.runId }
+  }
+
+  /** The last turn of a subagent of an agent on computer `node`, when it ended and left work running in the background. */
+  private endedRunWithWork(threadId: string, node: string): RunRecord | undefined {
+    const started = this.threadStore?.getThread(threadId)?.startedFrom
+    if (started?.node !== node || !started.agent?.subagent) return undefined
+    const work = this.backgroundWork(threadId)
+    if (!work.busy && !work.items.length) return undefined
+    return this.runEngine.listRuns(threadId, { limit: 50 }).find((run) => run.status !== 'queued')
   }
 
   /**
@@ -8564,10 +8576,30 @@ export class OrchestratorService extends EventEmitter {
    * run that is not an agent's, and that a Stop ends: running or paused) is one `reaches` lets the agent change. Work an
    * agent started there is part of what the Stop is for.
    */
-  private reachesBelow(engine: RunEngine, threadId: string, reaches: (threadId: string) => boolean): boolean {
+  private reachesBelow(engine: RunEngine, threadId: string, node: string, reaches: (threadId: string) => boolean): boolean {
     const subtree = engine.subtreeDepths(threadId)
     return engine.store.listNonTerminalRuns().every((run) =>
-      run.threadId === threadId || !subtree.has(run.threadId) || run.status === 'queued' || run.outcome?.sentByAgent === true || reaches(run.threadId))
+      run.threadId === threadId || !subtree.has(run.threadId) || run.status === 'queued' || run.outcome?.sentByAgent === true || reaches(run.threadId) || this.runComesFromAgentOf(run, node))
+  }
+
+  /**
+   * Whether the run is the work of an agent on computer `node`: its message started it, or started what the run comes from
+   * (the turn that gave a subagent its task, or whose subagent's result woke this one), or was the last message in the
+   * thread before a turn that work there started by itself (a monitor's notice, a provider's own continuation).
+   */
+  private runComesFromAgentOf(run: RunRecord, node: string): boolean {
+    const engine = this.runEngine
+    const lineage = runLineage(runEngineTreeFacts(engine), run.runId).flatMap(({ runId }) => engine.getRun(runId) ?? [])
+    if (lineage.some((from) => this.runStartedByAgentOf(from, node))) return true
+    // A late steer that was started to deliver notices is one more notice; one without them is somebody's message,
+    // whatever joined it since.
+    const carriesOn = (turn: RunRecord): boolean =>
+      CARRIES_ON_SOURCES.has(turn.source) || (turn.source === 'steer-late' && startingRows(engine, turn.runId).length > 0)
+    const first = lineage.at(-1) ?? run
+    if (!carriesOn(first)) return false
+    // Any other turn in between, such as a person's goal, is where the work comes from.
+    const sent = engine.listRuns(first.threadId, { limit: 200 }).find((earlier) => earlier.ordinal < first.ordinal && !carriesOn(earlier))
+    return sent !== undefined && this.runStartedByAgentOf(sent, node)
   }
 
   /** Whether an agent's message from computer `node` started the run: the run is an agent's and records that computer. */
