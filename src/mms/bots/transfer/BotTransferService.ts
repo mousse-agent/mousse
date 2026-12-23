@@ -55,7 +55,7 @@ import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
-import { NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
+import { GROUP_WORDS_PREFIX, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
 import { ownerAskOperationOf } from '../ownerAsks'
 
@@ -63,6 +63,9 @@ import { ownerAskOperationOf } from '../ownerAsks'
 function isTransientMemoryStateKey(key: string): boolean {
   return (
     key.startsWith('cursor:') ||
+    // Asked in a chat Group, which this computer answers.
+    key.startsWith('group-question:') ||
+    key.startsWith(GROUP_WORDS_PREFIX) ||
     key.startsWith('pack:') ||
     key.startsWith('draft:') ||
     key.startsWith('reply_copy:') ||

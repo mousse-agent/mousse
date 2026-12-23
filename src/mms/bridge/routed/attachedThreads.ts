@@ -5,6 +5,7 @@ import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/ne
 import { qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { placeOfComputer } from '../../refs/threadRefs'
 import type { BridgeHub } from '../hub'
 import type { ThreadDisplayUpdate } from '../remote/ThreadDisplayProjection'
 import { computerOffline, translateNetError, type ComputerRef } from './computerErrors'
@@ -221,7 +222,7 @@ export class AttachedThreads {
   }
 
   private context(node: NodeId): QualifyContext {
-    return { node, self: this.options.self() }
+    return { node, self: this.options.self(), placeOf: (id) => placeOfComputer(this.options.services, id) }
   }
 
   // ------------------------------------------------------------------ leases

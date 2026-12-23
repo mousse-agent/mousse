@@ -159,6 +159,27 @@ describe('a thread in view', () => {
     picture.mockRestore()
   }, 60_000)
 
+  it('says when what a subagent on another computer does there changed, so its row does not stay on "starting"', async () => {
+    const thread = t.thread('Parent')
+    const id = t.qualified(thread.id)
+    await t.dispatch('threads.focus', { threadId: id })
+    await t.dispatch('thread.snapshot', { threadId: id })
+    // The thread just attached: its list is announced once anyway, and that is not the change below.
+    await vi.waitFor(() => expect(t.events.some((event) => event.type === 'subagents.updated' && event.data.parentThreadId === id)).toBe(true), { timeout: 10_000 })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const from = t.events.length
+    // The stand-in's own runs do not move while its real ones do: only this says that they did.
+    const lineage = vi.spyOn(t.owner.runEngine.delegations, 'getLineage').mockImplementation((child) =>
+      (child === 'standin-1' ? { threadId: child, parentThreadId: thread.id, relationship: 'subagent' } : null) as never)
+    t.owner.orchestrator.emit('subagent-changed', { threadId: 'standin-1' })
+    await vi.waitFor(
+      () => expect(t.events.slice(from)).toContainEqual(expect.objectContaining({ type: 'subagents.updated', data: { parentThreadId: id } })),
+      // Sooner than the list is announced again for every thread in view, a few seconds after it attached.
+      { timeout: 2_500 }
+    )
+    lineage.mockRestore()
+  }, 60_000)
+
   it('gives the same transcript whether the routed read or the stream arrives last', async () => {
     const thread = t.thread('Orders')
     const id = t.qualified(thread.id)

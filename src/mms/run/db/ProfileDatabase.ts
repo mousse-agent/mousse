@@ -119,6 +119,7 @@ export class ProfileDatabase {
   private depth = 0
   private doomed: unknown
   private deferred: Array<() => void> = []
+  private undos: Array<() => void> = []
   private closed = false
   private statements = new Map<string, StatementSync>()
 
@@ -321,8 +322,19 @@ export class ProfileDatabase {
         /* BEGIN may have failed, or SQLite already rolled back. */
       }
       this.deferred = []
+      const undos = this.undos.reverse()
+      this.undos = []
+      this.depth = 0
+      for (const undo of undos) {
+        try {
+          undo()
+        } catch {
+          /* The others are still undone, and the caller hears what failed first. */
+        }
+      }
       throw this.translate(error)
     } finally {
+      this.undos = []
       this.depth = 0
       this.doomed = undefined
     }
@@ -342,6 +354,11 @@ export class ProfileDatabase {
   afterCommit(callback: () => void): void {
     if (this.depth) this.deferred.push(callback)
     else callback()
+  }
+
+  /** Runs `undo` if the outermost transaction does not commit, the last one first: for what goes with it but is kept elsewhere. */
+  onRollback(undo: () => void): void {
+    if (this.depth) this.undos.push(undo)
   }
 
   checkpoint(point: string): void {
