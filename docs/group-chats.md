@@ -156,8 +156,8 @@ until Mousse restarts.
   be read at that moment may hold it, so they are given up; what still waited for them is asked
   again.
   Forgetting removes nothing from the Group. A bot sees the password again while it stands in the
-  channel's recent messages, or in the message that a turn asked again starts from. Delete that
-  message to end it.
+  channel's recent messages, or in the message that a turn asked again starts from.
+  A message leaves a Group only by the Group's retention.
 - A Group turn runs on a thread of its own (`Thread.unwritten`). That thread's file says that a
   message was there, whose and when, never what it said, so search has nothing to find.
 - The program the bot runs on saves no session of a Group turn (`TurnInput.unwritten`):
