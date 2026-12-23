@@ -8,6 +8,7 @@ name: Nightly
 #    prerelease and its tag are deleted. Once they pass, Linux gets its update feed.
 # 3. Windows and macOS files, with their update feeds, are uploaded only once the Linux checks and
 #    that platform's own checks pass. If those fail or get no machine, that platform is left out.
+#    macOS is checked on the one Mac that builds it, so a nightly waits for a single Mac.
 #
 # Version: <next stable>-nightly.<UTC date>.<run number>, such as 0.1.2-nightly.20261022.17.
 #
@@ -38,13 +39,10 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      statuses: read
     outputs:
       build: ${{ steps.decide.outputs.build }}
       version: ${{ steps.decide.outputs.version }}
       previous: ${{ steps.decide.outputs.previous }}
-      # 'true' when the commit has the status "Mac checks (own Mac)": GitHub's Macs are not asked again.
-      own-mac: ${{ steps.decide.outputs.own-mac }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,14 +73,6 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       platform: windows
-
-  checks-mac:
-    name: Mac checks
-    needs: resolve
-    if: needs.resolve.outputs.build == 'true' && needs.resolve.outputs.own-mac != 'true'
-    uses: ./.github/workflows/ci.yml
-    with:
-      platform: mac
 
   # Every package job starts right after resolve. Linux x64 creates the prerelease first (~6 min).
   package-linux-x64:
@@ -397,13 +387,7 @@ jobs:
 
   publish-mac-arm64:
     name: Upload macOS arm64
-    needs: [resolve, publish, checks-linux, checks-mac, package-mac-arm64]
-    # The Mac checks are skipped when our own Mac already passed them, and a skipped job skips the jobs after
-    # it unless their `if` says otherwise.
-    if: >-
-      !cancelled() && needs.publish.result == 'success' && needs.checks-linux.result == 'success' &&
-      needs.package-mac-arm64.result == 'success' &&
-      (needs.checks-mac.result == 'success' || needs.resolve.outputs.own-mac == 'true')
+    needs: [resolve, publish, checks-linux, package-mac-arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -442,7 +426,6 @@ jobs:
       - resolve
       - checks-linux
       - checks-windows
-      - checks-mac
       - publish
       - cleanup-failed-checks
       - package-linux-x64
