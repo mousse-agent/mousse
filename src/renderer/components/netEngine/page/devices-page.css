@@ -792,6 +792,11 @@ html[data-theme='high-contrast'] :is(.dp, .dp-id, .plus-slot) {
   gap: 6px;
 }
 
+/* With no access line above it, it starts where that line's words do. */
+.dp-uses > .dp-asked:first-child {
+  padding-top: 8px;
+}
+
 .dp-asked > .dp-text {
   justify-self: start;
   margin: -4px -6px 0;
