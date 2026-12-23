@@ -687,23 +687,35 @@ export class DeviceRegistry {
     this.db.database
       .prepare('UPDATE net_node_policy SET max_permission_mode=?,terminal=0,editor=0,agent_reach=? WHERE node=?')
       .run(narrowPermissionMode(maxPermissionMode, fields.maxPermissionMode), agentReach === 'all' ? fields.agentReach : agentReach, node)
+    this.db.afterCommit(() => this.policyMoved?.())
   }
 
   /**
    * The Mousse ID account's request of the computer `endpoint` was refused or blocked: what its owner chose for it before
    * is over, whether or not it was let in. The row the account made goes only once the helper has forgotten that computer,
-   * and a pairing made by hand until then takes up what the row has: from here on that is no more than the default.
+   * and one that computer's own sign-out ended stays: a pairing made by hand takes up what either has, which from here on
+   * is no more than the default.
    */
   forgetLevel(endpoint: string): void {
     this.db.transaction(() => {
       this.db.charge(1)
       this.forgetKeptLevel(endpoint)
-      const row = this.byEndpoint(endpoint)
-      if (row?.source !== 'account' || row.deviceKind || !this.hasAccess(row.localId)) return
-      this.capLevel(row.localId)
-      this.update(row.localId, { hadAccess: null })
-      this.db.afterCommit(() => this.policyMoved?.())
+      for (const row of this.all()) {
+        if (row.endpoint !== endpoint || row.source !== 'account' || row.deviceKind || !this.hasAccess(row.localId)) continue
+        this.capLevel(row.localId)
+        this.update(row.localId, { hadAccess: null })
+      }
     })
+  }
+
+  /** What is kept of a computer for the account gets no more than the default. What its owner gave less, and a block, stay. */
+  private capKeptLevel(endpoint: string): void {
+    const key = computerReservation(endpoint)
+    const kept = this.reserved(key)
+    if (!kept || !this.hasAccess(kept)) return
+    this.db.charge(1)
+    this.capLevel(kept)
+    this.db.database.prepare('UPDATE net_engine_pending_access SET had_access=NULL WHERE invitation=?').run(key)
   }
 
   /** A computer was removed: what is kept of it for the account is no level, only its owner's block. */
@@ -1413,8 +1425,10 @@ export class DeviceRegistry {
         this.db.database.prepare('UPDATE net_node_policy SET node=? WHERE node=?').run(pending, localId)
         this.db.afterCommit(() => this.policyMoved?.())
       }
-      // One let in by an Allow keeps none of its own, and what its owner chose there is newer than what was kept before.
-      if (row && (phone || !keepAccess)) this.forgetKeptLevel(row.endpoint)
+      // One let in by an Allow keeps none of its own, and what its owner chose there is newer than what was kept before:
+      // that is over with a refusal, and gives no more than the default after a sign-out, which itself raises nothing.
+      if (row && !keepAccess) this.forgetKeptLevel(row.endpoint)
+      else if (row && phone) this.capKeptLevel(row.endpoint)
       this.dropRows(localId)
       this.db.database
         .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL WHERE local_id=?")

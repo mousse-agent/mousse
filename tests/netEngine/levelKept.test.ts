@@ -350,6 +350,22 @@ describe('a computer that asked to be let in through the Mousse ID, paired by ha
     expect(await byHand(owner, caller, 'it joins this one')).toMatchObject({ ...WORK, blocked: false })
   }, 90_000)
 
+  it('is still lowered and blocked when this computer signed out, and links the computers of its account by itself again', async () => {
+    const { owner, caller } = await two('shut')
+    await give(owner, await letIn(owner, caller, true), { ...VIEW, blocked: true })
+    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
+    await automaticOff(owner)
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+    await letIn(owner, caller, false)
+    fabric.network.revoke(owner.endpoint, rowFor(owner, caller)!.grant)
+    owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
+    owner.fake!.emit({ ev: 'account' })
+    await eventually(() => expect(rowFor(owner, caller)).toBeUndefined())
+    await owner.dispatch('netEngine.account.automaticComputers', { on: true }, true)
+    await eventually(() => expect(owner.mms.netEngine.status().automaticComputers).toBe(true))
+    expect(saved(owner, await letIn(owner, caller, true))).toMatchObject({ ...VIEW, blocked: true })
+  }, 90_000)
+
   it('starts from the default when it was refused before it was ever let in', async () => {
     const { owner, caller } = await two('never')
     await hadFull(owner, caller)
@@ -631,6 +647,37 @@ describe('a level while its pairing is not one', () => {
       peers.forgetLevel(KEY)
       expect(policy.saved(node)).toMatchObject(left)
       expect(peers.get(node)?.hadAccess).toBeUndefined()
+    }
+  })
+
+  it('is no more than the default once the account refused it, also when that computer had signed out itself before', () => {
+    for (const [source, left] of [['account', WORK], [undefined, FULL]] as const) {
+      const { peers, policy, row } = setup()
+      const node = peers.add(row({ ...(source ? { source, computerBinding: 'a'.repeat(64) } : {}) })).localId
+      policy.set(node, FULL)
+      peers.markRemoving([node], { ended: { at: 1, why: 'signed_out_there' } })
+      peers.forgetLevel(KEY)
+      // A pairing made by hand is no part of what the account refused.
+      expect(policy.saved(peers.earlierAccess(KEY)!)).toMatchObject(left)
+    }
+  })
+
+  it.each([
+    ['Full control', FULL, WORK, WORK],
+    ['View and chat', VIEW, VIEW, WORK],
+    ['View and chat, blocked', { ...VIEW, blocked: true }, { ...VIEW, blocked: true }, { ...WORK, blocked: true }]
+  ] as const)('kept from before an Allow is raised by no sign-out, and is over with a refusal: %s', (_name, level, signedOut, refused) => {
+    for (const [keepAccess, left] of [[true, signedOut], [false, refused]] as const) {
+      const { peers, policy, row } = setup()
+      const automatic = { source: 'account', computerBinding: 'a'.repeat(64) } as const
+      const before = peers.add(row(automatic)).localId
+      policy.set(before, level)
+      peers.prune(before, true)
+      const allowed = peers.add(row({ source: 'account' })).localId
+      policy.set(allowed, { ...VIEW, blocked: false })
+      peers.prune(allowed, keepAccess)
+      const key = computerReservation(KEY)
+      expect(policy.saved(peers.add(row(automatic), peers.reserved(key) ? key : undefined).localId)).toMatchObject(left)
     }
   })
 
