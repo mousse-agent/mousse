@@ -11,7 +11,7 @@ import { readProcessEntries, SPAWN_ANCHOR_SLACK_MS } from '../git/stoppedGitTree
 import { renameFolderAsync } from '../lifecycle/renameFolder'
 import { isProcessAlive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { withCheckoutSlot } from './checkoutSlots'
-import { checkoutInputsKey, checkoutLayoutKey, checkoutTrustKey, populateWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from './worktreeCheckout'
+import { checkoutConfig, checkoutInputsKey, checkoutLayoutKey, checkoutTrustKey, populateWorktree, worktreeCheckoutPlan, worktreeGit, type WorktreeCheckoutPlan, type WorktreeGit } from './worktreeCheckout'
 import { assertWorktreeFolderConnected, spareWorktreeBases } from './worktreeLayout'
 
 /**
@@ -74,7 +74,19 @@ export interface SpareRepository {
 }
 
 interface Work { stop: AbortController; writing: boolean; awaited: boolean; done: Promise<void> }
-interface RepositoryState { repository: SpareRepository; prefix: readonly string[]; work?: Work; again?: boolean; timer?: NodeJS.Timeout; watcher?: FSWatcher; refused: number }
+interface RepositoryState {
+  repository: SpareRepository
+  prefix: readonly string[]
+  work?: Work
+  again?: boolean
+  timer?: NodeJS.Timeout
+  watcher?: FSWatcher
+  /** Spares in a row that did not fit a thread's settings, and builds in a row that failed. See {@link givenUp}. */
+  refused: number
+  failed: number
+  /** The settings and trust those were counted with ({@link currentPlan}). */
+  settings?: string
+}
 
 let enabled = false
 const states = new Map<string, RepositoryState>()
@@ -102,6 +114,9 @@ export async function setSpareWorktrees(on: boolean): Promise<void> {
   for (const start of waitingDrops) start()
   await Promise.allSettled([...drops])
 }
+
+/** Two in a row mean the next spare would come to nothing too. Counted again once the settings or the trust change. */
+const givenUp = (state: RepositoryState): boolean => state.refused >= 2 || state.failed >= 2
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split('\n')[0]!
 const exists = (path: string): Promise<boolean> => lstat(path).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return false; throw error })
@@ -215,18 +230,56 @@ async function assertClean(files: string, prefix: readonly string[]): Promise<vo
   if (String(status) || String(extra)) throw new Error('The spare worktree has changed or extra files.')
 }
 
+/**
+ * Whether a changed path, or a folder above it, has two spellings that a drive which ignores case or accent forms takes
+ * for one name. Such a drive keeps the name that was written first, so a checkout can give the other one.
+ */
+function spelledTwice(before: readonly string[], changed: readonly string[]): boolean {
+  const spellings = new Map<string, Set<string>>()
+  const names = (path: string): string[] => [...path.matchAll(/\/|$/g)].map(({ index }) => path.slice(0, index))
+  const add = (name: string): Set<string> => {
+    const key = name.normalize('NFC').toLowerCase()
+    const known = spellings.get(key) ?? new Set()
+    spellings.set(key, known.add(name))
+    return known
+  }
+  for (const path of before) names(path).forEach(add)
+  for (const path of changed) names(path).forEach(add)
+  return changed.some((path) => names(path).some((name) => add(name).size > 1))
+}
+
+/**
+ * Whether a filter other than Git LFS writes one of the paths. What it writes can depend on the commit (a version or
+ * date it fills in), also in files that did not change. One the person did not trust counts too; a checkout refuses to write through it.
+ */
+async function filterRuns(files: string, prefix: readonly string[], paths: readonly string[]): Promise<boolean> {
+  const settings = await checkoutConfig(files, worktreeGit, ['config', '-z', '--get-regexp', '^(filter|lfs\\.extension)\\..*\\.(smudge|process)$'])
+  const others = new Set<string>()
+  for (const [, key, value] of settings.matchAll(/([^\n\0]+)\n([^\0]*)\0/g)) {
+    const [, extension, name] = /^(?:filter|lfs\.(extension))\.(.*)\.[^.]+$/s.exec(key!) ?? []
+    if (!value || !extension && name === 'lfs' && /^git-lfs (?:smudge|filter-process)(?: |$)/.test(value)) continue
+    others.add(extension ? 'lfs' : name!)
+  }
+  if (!others.size) return false
+  const attributes = String(await worktreeGit(files, [...prefix, 'check-attr', '-z', '--stdin', 'filter'], `${paths.join('\0')}\0`)).split('\0')
+  return attributes.some((value, index) => index % 3 === 2 && others.has(value))
+}
+
 /** Brings a spare this process holds from its commit to `commit`, and checks it. Throws when a checkout has to do it. */
 async function bringTo(folder: string, made: Made, commit: string, plan: WorktreeCheckoutPlan, prefix: readonly string[]): Promise<void> {
   const files = join(folder, 'files')
   const head = join(folder, 'git', 'HEAD')
   if ((await readFile(head, 'utf8')).trim() !== made.commit) throw new Error('The spare worktree is not on its own commit.')
   if (made.commit !== commit) {
-    const changed = String(await worktreeGit(files, [...prefix, 'diff-tree', '-r', '--no-renames', '--name-only', '-z', made.commit, commit])).split('\0').filter(Boolean)
-    const folded = changed.map((path) => path.toLowerCase())
+    const [before, changed] = (await Promise.all([
+      worktreeGit(files, [...prefix, 'ls-files', '-z']),
+      worktreeGit(files, [...prefix, 'diff-tree', '-r', '--no-renames', '--name-only', '-z', made.commit, commit])
+    ])).map((paths) => String(paths).split('\0').filter(Boolean)) as [string[], string[]]
     // Files that did not change may need other line endings or filters then, and `read-tree` leaves them as they are.
-    if (folded.some((path) => basename(path) === '.gitattributes')) throw new Error('A .gitattributes file changed since the spare was made.')
-    if (new Set(folded).size !== folded.length) throw new Error('A file was renamed to other upper or lower case letters since the spare was made.')
+    if (changed.some((path) => basename(path).toLowerCase() === '.gitattributes')) throw new Error('A .gitattributes file changed since the spare was made.')
+    if (spelledTwice(before, changed)) throw new Error('A changed file or its folder is also there in other upper or lower case letters.')
     if (changed.length > Math.max(FEW_CHANGES, made.files / 4)) throw new Error('Too many files changed since the spare was made.')
+    if (await filterRuns(files, prefix, [...before, ...changed])) throw new Error('A filter other than Git LFS writes files here.')
     await worktreeGit(files, [...prefix, ...plan.settings, ...MOVABLE_INDEX, 'read-tree', '-m', '-u', made.commit, commit])
     await writeFile(head, `${commit}\n`)
   }
@@ -234,13 +287,15 @@ async function bringTo(folder: string, made: Made, commit: string, plan: Worktre
 }
 
 /** Everything a spare is compared with before it is used or refreshed. */
-async function currentPlan(repository: SpareRepository): Promise<{ commit: string; plan: WorktreeCheckoutPlan; layout: string; trust: string }> {
-  const [commit, plan, trust] = await Promise.all([
+async function currentPlan(repository: SpareRepository): Promise<{ commit: string; plan: WorktreeCheckoutPlan; layout: string; trust: string; settings: string }> {
+  const [commit, plan, trust, inputs] = await Promise.all([
     worktreeGit(repository.checkout, ['rev-parse', '--verify', 'HEAD^{commit}']),
     worktreeCheckoutPlan(repository.top, undefined, { matchPreparation: true }),
-    checkoutTrustKey(repository.commonDir)
+    checkoutTrustKey(repository.commonDir),
+    checkoutInputsKey(repository.checkout, { anyWorktree: true }).catch(errorText)
   ])
-  return { commit: String(commit).trim(), plan, layout: checkoutLayoutKey(plan), trust }
+  const layout = checkoutLayoutKey(plan)
+  return { commit: String(commit).trim(), plan, layout, trust, settings: [layout, trust, inputs].join('\n') }
 }
 
 /** Gives the spare's Git folder the settings `git worktree add` copies from the project's checkout into a new worktree. */
@@ -289,7 +344,7 @@ async function build(state: RepositoryState, work: Work, current: Awaited<Return
     }, work.stop.signal)
     await spareProbe.step?.('build-written', folder)
     await assertClean(files, prefix)
-    if (before !== await inputs() || trust !== await checkoutTrustKey(repository.commonDir)) throw new Error('Git\'s settings changed while the spare was built.')
+    if (before !== await inputs()) throw new Error('Git\'s settings changed while the spare was built.')
     const count = String(await worktreeGit(files, [...prefix, 'ls-files', '-z'])).split('\0').length - 1
     record.made = { commit, files: count, inputs: before, layout, trust, at: Date.now() }
     await atomicWriteJsonAsync(join(folder, RECORD), record)
@@ -341,6 +396,8 @@ async function prepare(state: RepositoryState, work: Work): Promise<void> {
   if (!await isFolder(base)) return
   await clearBase(base, repositoryId)
   const current = await currentPlan(state.repository)
+  if (state.settings !== current.settings) Object.assign(state, { settings: current.settings, refused: 0, failed: 0 })
+  if (givenUp(state)) return
   const ready = join(base, READY)
   if (await exists(ready)) {
     const made = (await readRecord(ready, repositoryId))?.made
@@ -355,7 +412,14 @@ async function prepare(state: RepositoryState, work: Work): Promise<void> {
   }
   work.stop.signal.throwIfAborted()
   work.writing = false
-  await build(state, work, current)
+  try {
+    await build(state, work, current)
+    state.failed = 0
+  } catch (error) {
+    // One that made way for a thread, or for Mousse to stop, did not fail.
+    if (!work.stop.signal.aborted) state.failed++
+    throw error
+  }
 }
 
 /** Prepares the repository's spare after `delay`, once no thread's files are being written. */
@@ -363,8 +427,8 @@ function schedule(state: RepositoryState, delay: number): void {
   clearTimeout(state.timer)
   state.timer = setTimeout(() => {
     state.timer = undefined
-    // A thread that finishes schedules it again. Two spares refused in a row mean the next would be refused too.
-    if (!enabled || threadsWriting || state.refused >= 2) return
+    // A thread that finishes schedules it again.
+    if (!enabled || threadsWriting) return
     if (state.work) { state.again = true; return }
     const work: Work = { stop: new AbortController(), writing: false, awaited: false, done: Promise.resolve() }
     state.work = work
@@ -387,7 +451,7 @@ function follow(state: RepositoryState): void {
   if (state.watcher) return
   try {
     const watcher = trackFileWatcher(watch(state.repository.commonDir, { persistent: false }, (_event, name) => {
-      if (!state.timer && (!name || HEAD_MOVES.test(String(name)))) schedule(state, SPARE_TIMING.afterMoveMs)
+      if (!state.timer && !givenUp(state) && (!name || HEAD_MOVES.test(String(name)))) schedule(state, SPARE_TIMING.afterMoveMs)
     }))
     watcher.on('error', () => { watcher.close(); if (state.watcher === watcher) state.watcher = undefined })
     state.watcher = watcher
@@ -451,8 +515,30 @@ async function moveIndex(from: string, to: string): Promise<void> {
   }
 }
 
-/** Moves a claimed spare's files and index into the worktree. `moving` runs right before the first of them moves. */
-async function useSpare(folder: string, input: WorktreeFilesInput & { spare: NonNullable<WorktreeFilesInput['spare']> }, moving: () => void): Promise<void> {
+/**
+ * Moves the entries of a move that failed back into the spare, so that a checkout starts in an empty worktree. False when
+ * they are in the worktree still.
+ */
+async function moveBack(folder: string, worktreePath: string, names: readonly string[], prefix: readonly string[]): Promise<boolean> {
+  const files = join(folder, 'files')
+  try {
+    for (const name of names) await renameFolderAsync(join(worktreePath, name), join(files, name))
+    // The spare is deleted next, so nothing someone wrote in the worktree meanwhile may be in it.
+    await assertClean(files, prefix)
+    return true
+  } catch {
+    try {
+      for (const name of names) if (!await exists(join(worktreePath, name))) await renameFolderAsync(join(files, name), join(worktreePath, name))
+    } catch {
+      // Without its record nothing deletes the folder.
+      await unlink(join(folder, RECORD))
+    }
+    return false
+  }
+}
+
+/** Moves a claimed spare's files and index into the worktree. `placed` says whether files of the spare are in it. */
+async function useSpare(folder: string, input: WorktreeFilesInput & { spare: NonNullable<WorktreeFilesInput['spare']> }, placed: { files: boolean }): Promise<void> {
   const { worktreePath, commit, plan, spare, signal } = input
   const prefix = input.prefix ?? []
   const run = input.run ?? worktreeGit
@@ -473,14 +559,22 @@ async function useSpare(folder: string, input: WorktreeFilesInput & { spare: Non
   const index = join(spare.adminDir, 'index')
   if ((await readdir(worktreePath)).some((name) => name !== '.git') || await exists(index)) throw new Error('The new worktree already has files.')
   const names = (await readdir(files)).filter((name) => name !== '.git')
-  moving()
-  for (const name of names) {
-    // A rename would replace a file that came meanwhile.
-    if (await exists(join(worktreePath, name))) throw new Error('A file appeared in the new worktree.')
-    await renameFolderAsync(join(files, name), join(worktreePath, name))
-    await spareProbe.step?.('claim-moving', folder)
+  const moved: string[] = []
+  placed.files = true
+  try {
+    for (const name of names) {
+      // A rename would replace a file that came meanwhile.
+      if (await exists(join(worktreePath, name))) throw new Error('A file appeared in the new worktree.')
+      await renameFolderAsync(join(files, name), join(worktreePath, name))
+      moved.push(name)
+      await spareProbe.step?.('claim-moving', folder)
+    }
+    await moveIndex(join(folder, 'git', 'index'), index)
+  } catch (error) {
+    // A stopped thread is finished by the next message, as a stopped checkout is.
+    if (!signal?.aborted && await moveBack(folder, worktreePath, moved, prefix)) placed.files = false
+    throw error
   }
-  await moveIndex(join(folder, 'git', 'index'), index)
   await spareProbe.step?.('claim-moved', folder)
   signal?.throwIfAborted()
   // Writes no file: it takes the moved files' new times into the index, as a checkout leaves it.
@@ -501,12 +595,12 @@ export async function writeWorktreeFiles(input: WorktreeFilesInput): Promise<{ f
   const { spare } = input
   let state: RepositoryState | undefined
   let waitedMs = 0
-  let moved = false
+  const placed = { files: false }
   let unused: (() => void) | undefined
   try {
     if (enabled && spare) {
       const { adminDir: _adminDir, clearStopped: _clearStopped, ...repository } = spare
-      state = states.get(spare.base) ?? { repository, prefix: input.prefix ?? [], refused: 0 }
+      state = states.get(spare.base) ?? { repository, prefix: input.prefix ?? [], refused: 0, failed: 0 }
       state.repository = repository
       states.set(spare.base, state)
       const claimed = await claim(state, input.signal).catch((error: unknown) => {
@@ -520,7 +614,7 @@ export async function writeWorktreeFiles(input: WorktreeFilesInput): Promise<{ f
         const scope = input.signal ? gitCancellationScope(input.signal) : undefined
         unused = () => dropAfterStart(folder, spare.repositoryId, scope?.survivorsGone())
         try {
-          const use = () => useSpare(folder, { ...input, spare }, () => { moved = true })
+          const use = () => useSpare(folder, { ...input, spare }, placed)
           await (scope ? scope.run(use) : use())
           state.refused = 0
           unused = undefined
@@ -537,7 +631,7 @@ export async function writeWorktreeFiles(input: WorktreeFilesInput): Promise<{ f
       ...input,
       beforeCheckout: async () => {
         await input.beforeCheckout()
-        if (moved) await spare!.clearStopped()
+        if (placed.files) await spare!.clearStopped()
       }
     })
     return { from: 'checkout', waitedMs }

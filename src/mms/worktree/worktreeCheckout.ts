@@ -45,7 +45,8 @@ export type WorktreeGit = (cwd: string, args: string[], input?: string, observer
 
 const CHECKOUT_CONFIGURATION = 'checkout\\.|filter\\.|lfs\\.|submodule\\.|extensions\\.|core\\.(autocrlf|eol|safecrlf|symlinks|ignorecase|precomposeunicode|protecthfs|protectntfs|checkroundtripencoding|attributesfile|sparsecheckout|sparsecheckoutcone)$|index\\.sparse$'
 
-async function checkoutConfig(cwd: string, run: WorktreeGit, args: string[]): Promise<string> {
+/** What a Git command that reads settings prints; nothing when none is set. */
+export async function checkoutConfig(cwd: string, run: WorktreeGit, args: string[]): Promise<string> {
   try {
     return String(await run(cwd, args))
   } catch (error) {
