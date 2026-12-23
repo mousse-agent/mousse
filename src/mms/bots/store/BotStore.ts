@@ -2136,7 +2136,7 @@ export class BotStore {
       ended ? 1 : 0, ended ? this.now() : null,
       id, ...from
     ) > 0
-    if (moved && group) this.keepWords(group, resultPlace(id), this.forgetful(group, id, patch.result!))
+    if (moved && group) this.keepWords(group, resultPlace(id), this.forgetful(id, patch.result!))
     // None now: nor the words of an earlier one.
     const without = moved && patch.result !== undefined && !patch.result ? this.ofGroup(id) : undefined
     if (without) this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', without, resultPlace(id))
@@ -2149,7 +2149,7 @@ export class BotStore {
     if (group && this.wordsAt(group, resultPlace(id))) return
     this.db.transaction(() => {
       const set = this.run("UPDATE bot_activations SET result = ? WHERE id = ? AND status IN ('done', 'paused', 'waiting_grant', 'blocked') AND (result IS NULL OR result = '')", group ? '' : text, id) > 0
-      if (set && group) this.keepWords(group, resultPlace(id), this.forgetful(group, id, text))
+      if (set && group) this.keepWords(group, resultPlace(id), this.forgetful(id, text))
     })
   }
 
@@ -2299,7 +2299,7 @@ export class BotStore {
   insertDispatch(row: Pick<BotDispatchRow, 'activationId' | 'n' | 'kind' | 'clientRequestId' | 'threadId' | 'prompt' | 'policyDigest'> & { mainN?: number; send?: BotDispatchRow['send'] }): void {
     const prompt = hasWorkUpdates(row.prompt) ? { ...row.prompt, workTold: row.prompt.workTold ?? 'pending' } : row.prompt
     const group = this.ofGroup(row.activationId)
-    if (group) this.keepWords(group, promptPlace(row.activationId, row.n), this.forgetful(group, row.activationId, prompt.text))
+    if (group) this.keepWords(group, promptPlace(row.activationId, row.n), this.forgetful(row.activationId, prompt.text))
     this.run(
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
       row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(group ? { ...prompt, text: KEPT_ELSEWHERE, ...APART } : prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
@@ -2893,7 +2893,7 @@ export class BotStore {
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
       row.cards?.length ? JSON.stringify(row.cards) : null
     ) > 0
-    if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), this.forgetful(row.botId, row.activationId, row.text))
+    if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), this.forgetful(row.activationId, row.text))
     return inserted
   }
 
@@ -2949,18 +2949,15 @@ export class BotStore {
   }
 
   /**
-   * What owners had bots forget since Mousse started, and the last turn there was then. An answer of such a turn may
+   * What owners had bots forget since Mousse started, and the Group turns the bot had then. An answer of such a turn may
    * still be on its way, in whichever step of its end: it is cut where it is kept (`forgetful`), as no step can miss that.
    * A later turn's words are its own: a password may be a word like "done".
    */
-  private readonly forgotten: { botId: string; cut: (text: string) => string; upTo: number }[] = []
+  private readonly forgotten: { cut: (text: string) => string; turns: ReadonlySet<string> }[] = []
 
   /** Words of Group turn `turn` without what was forgotten since it began. */
-  private forgetful(botId: string, turn: string | null | undefined, text: string, json = false): string {
-    const cuts = this.forgotten.filter((one) => one.botId === botId)
-    if (!cuts.length || !turn) return text
-    const began = Number(this.get('SELECT rowid AS n FROM bot_activations WHERE id = ?', turn)?.n ?? 0)
-    return cuts.reduce((words, { cut, upTo }) => (began > upTo ? words : json ? cutJson(words, cut) : cut(words)), text)
+  private forgetful(turn: string | null | undefined, text: string, json = false): string {
+    return this.forgotten.reduce((words, { cut, turns }) => (!turn || !turns.has(turn) ? words : json ? cutJson(words, cut) : cut(words)), text)
   }
 
   private keepWords(botId: string, place: string, text: string): void {
@@ -3013,7 +3010,7 @@ export class BotStore {
   stateToWrite(activationId: string, key: string, value: unknown): string {
     const plain = JSON.stringify(value)
     const group = this.ofGroup(activationId)
-    return group ? JSON.stringify({ words: this.words.seal(key, this.forgetful(group, activationId, plain, true)) }) : plain
+    return group ? JSON.stringify({ words: this.words.seal(key, this.forgetful(activationId, plain, true)) }) : plain
   }
 
   /** What `stateToWrite` kept. Throws while it can't be read; undefined when a restart lost it. */
@@ -3084,7 +3081,7 @@ export class BotStore {
       const text = place.startsWith(GROUP_WORDS_PREFIX) ? cut(opened.text) : cutJson(opened.text, cut)
       if (text !== opened.text) this.keepWords(botId, place, text)
     }
-    const forgotten = { botId, cut, upTo: Number(this.get('SELECT max(rowid) AS last FROM bot_activations')?.last ?? 0) }
+    const forgotten = { cut, turns: new Set(this.all("SELECT id FROM bot_activations WHERE bot_id = ? AND idempotency_key GLOB 'botmsg:group-*'", botId).map(({ id }) => String(id))) }
     this.forgotten.push(forgotten)
     this.db.onRollback(() => this.forgotten.splice(this.forgotten.indexOf(forgotten), 1))
     const undo = this.onGroupWordsCut?.(botId, cut)

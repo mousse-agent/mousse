@@ -514,6 +514,20 @@ describe('a stop or a vault at a bad moment', () => {
       await finish(f, later.payload, 'completed', { text: SAID })
       expect(turns().said!(asking('2'))).toEqual({ replies: [SAID] })
     })
+
+    it('leaves a later turn its words also when it takes the place of one that was deleted', async () => {
+      await open()
+      const { row, payload } = await begin()
+      await finish(f, payload, 'completed', { text: 'Hello.' })
+      const place = () => f.store.get('SELECT max(rowid) AS n FROM bot_activations')!.n
+      const before = place()
+      forget()
+      f.store.deleteActivation(row.id)
+      const later = await begin('2')
+      expect(place()).toBe(before)
+      await finish(f, later.payload, 'completed', { text: SAID })
+      expect(turns().said!(asking('2'))).toEqual({ replies: [SAID] })
+    })
   })
 
   it('knows that a turn said nothing, also when that could not be saved at first', async () => {
