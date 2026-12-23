@@ -100,8 +100,10 @@ class Account {
       const allowed = this.allowed.has(on.endpoint)
       const automatic = !allowed && automaticOn(on) && !recordOf(on, other)
       const wanted = this.listed(on) && (allowed || automatic)
-      if (byAccount && (!wanted || network.computerBindings.has(String(held)) !== automatic)) network.revoke(on.endpoint, held!)
-      else if (held !== undefined || !wanted) continue
+      if (byAccount && (!wanted || network.computerBindings.has(String(held)) !== automatic)) {
+        network.revoke(on.endpoint, held!)
+        network.accountGrants.delete(String(held))
+      } else if (held !== undefined || !wanted) continue
       if (wanted) {
         const grant = ++grants
         const knew = recordOf(other, on)
@@ -195,6 +197,16 @@ describe('a computer of the Mousse ID that signs out and in again', { timeout: 6
       expect(rowFor(desk, attic)?.computerBinding).toBeDefined()
     }
   )
+
+  it('is linked again though the other one still shows that it signed out', async () => {
+    const { desk, attic, account } = await two('ended')
+    await bothWork(desk, attic)
+    account.signOut(attic)
+    await eventually(() => expect(peersOf(desk).all().find((row) => row.endpoint === attic.endpoint)).toMatchObject({ state: 'ended' }))
+    network.peer(desk.endpoint, attic.endpoint)
+    account.signIn(attic)
+    await bothWork(desk, attic)
+  })
 
   it('blocked here before, it comes back blocked, and is let in once its owner unblocks it', async () => {
     const { desk, attic, account } = await signedOutTheOldWay('blocked', (on, node) =>

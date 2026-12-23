@@ -2271,10 +2271,11 @@ export class EnginePairing {
     const { peers } = this.port
     const current = (): boolean => this.recovered === helper && this.port.helper() === helper && !this.stopped && !this.crashed
     const on = (): boolean => current() && helper.has('account-computers') && this.port.automaticComputers?.() === true
+    const over = (row: EnginePeerRow): boolean => row.state === 'removed' || (row.state === 'ended' && row.ended?.why === 'signed_out_there')
     const unused = (identity: string): boolean =>
       on() && !this.pairingNow() &&
       !peers.all().some((row) => row.endpoint === identity &&
-        (row.state !== 'removed' || row.telling !== undefined || row.forgetting || row.keptOut !== undefined))
+        (!over(row) || row.telling !== undefined || row.forgetting || row.keptOut !== undefined))
     if (!on()) return
     const listed = await helper.request('peers.list')
     const records = (Array.isArray(listed.peers) ? listed.peers : []).map((peer: { identity?: unknown } | null) => peer?.identity)
