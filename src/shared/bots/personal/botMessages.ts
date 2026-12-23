@@ -38,6 +38,10 @@ export const GROUP_TURN_NODE_PREFIX = 'group-'
 export function isGroupTurnKey(key: string): boolean {
   return key.startsWith(BOT_MESSAGE_KEY_PREFIX + GROUP_TURN_NODE_PREFIX)
 }
+/** Whether a chat row (`botMessageRowId`) is a person's mention from a chat Group. */
+export function isGroupMentionRow(rowId: string): boolean {
+  return rowId.startsWith(BOT_MESSAGE_ROW_PREFIX + GROUP_TURN_NODE_PREFIX)
+}
 /** The Group, the person and the Group bot of a mention's turn, from its key; undefined for any other turn. */
 export function groupTurnOf(key: string): { groupId: string; memberId: string; groupBotId: string } | undefined {
   const parts = /^botmsg:group-([0-9a-f]{32}):([0-9a-f]{32}):([0-9a-f]{32})-[0-9a-f]{32}$/.exec(key)

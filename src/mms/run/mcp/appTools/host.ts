@@ -29,6 +29,7 @@ import type { AnsweredBy } from '../../ThreadApprovals'
 import type { AgentActor, AgentNotePayload } from '../../types'
 import type { HeldMessage } from '../../AgentChains'
 import type { AppearanceToolHost } from './appearance'
+import type { SettingsToolHost } from './settings'
 import type { VoiceSettingsToolHost } from './voice'
 import type { DelegationToolsHost } from './delegation'
 import type { LacksReport, LiveRunGate } from './registry'
@@ -738,6 +739,8 @@ export interface AppToolHost extends DelegationToolsHost {
   appearance?(): AppearanceToolHost | undefined
   /** The profile's voice chat settings (`voice_settings_read`, `voice_settings_set`), read at every call; absent: unavailable. */
   voice?(): VoiceSettingsToolHost | undefined
+  /** The profile's settings, for a bot's `settings_read` and `settings_set`; absent: they are never listed. */
+  settings?(): SettingsToolHost | undefined
   /** The request `requestId` in any state, or undefined when nobody asked it. */
   approvalRequest?(requestId: string): ApprovalRequestInfo | undefined
   /**

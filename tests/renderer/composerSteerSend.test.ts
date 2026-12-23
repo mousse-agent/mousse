@@ -386,6 +386,29 @@ describe('a steer on its way into the reply', () => {
     expect(steeredShown()).toEqual(['Use the id'])
   })
 
+  it('shows after the steers sent before it, whether the service lists those yet or the turn has read them', async () => {
+    const { useAppStore: store } = await import('../../src/renderer/stores/appStore')
+    store.setState({ turnStates: { 'thread-a': { phase: 'thinking', turnId: 'run-1' } } as never })
+    orchestrator.steer = vi.fn(() => new Promise<boolean>(() => undefined))
+    await mount()
+    await send('sent first', { ctrlKey: true })
+    await send('sent second', { ctrlKey: true })
+    expect(steeredShown()).toEqual(['sent first', 'sent second'])
+
+    // The service has the first; the second is still on its way.
+    const first = { id: 'q-1', threadId: 'thread-a', content: 'sent first', state: 'steering', intent: 'steer', steerRunId: 'run-1', enqueuedAt: new Date().toISOString(), order: 0 }
+    await act(async () => { for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: [first] }) })
+    expect(steeredShown()).toEqual(['sent first', 'sent second'])
+
+    // The turn reads the first, by a clock ahead of this window's (or simply after the second was typed).
+    const { landMessage } = await import('../../src/renderer/stores/liveTextStore')
+    await act(async () => {
+      landMessage({ id: 'q-1', role: 'user', content: 'sent first', timestamp: new Date(Date.now() + 5000).toISOString(), steered: true }, () => {})
+      for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: [] })
+    })
+    expect(steeredShown()).toEqual(['sent first', 'sent second'])
+  })
+
   it('leaves the reply when the turn could not take it: it is in the queue instead', async () => {
     orchestrator.steer = vi.fn(async () => 'queued')
     await mount()
@@ -773,6 +796,123 @@ describe('follow-ups while switching between starting threads', () => {
       window.mousse.threads.select = vi.fn(async () => undefined)
       return { sendToThread, answer: (response: OrchestratorResponse) => answer(response), refuse: (error: Error) => refuse(error) }
     }
+
+    // The other computer's queue updates travel apart from its answers. One that never comes (a dropped link, a service
+    // that froze) must not leave the row the send was answered with: that computer's own list settles it.
+    describe('when the update that says the message left the queue never comes', () => {
+      const stream = () => useStore(async (store) => store.setTurnState({ threadId: remote, phase: 'streaming', turnId: 'run-r', updatedAt: now }))
+      const useStore = async (change: (store: ReturnType<typeof import('../../src/renderer/stores/appStore').useAppStore.getState>) => void) => {
+        const { useAppStore } = await import('../../src/renderer/stores/appStore')
+        await act(async () => change(useAppStore.getState()))
+      }
+      const held = (patch: Partial<QueuedMessage> = {}): QueuedMessage => ({
+        id: 'r-saved', threadId: remote, content: 'From R', state: 'steering', intent: 'steer', steerRunId: 'run-r', enqueuedAt: now, order: 0, ...patch
+      })
+      const saved = { id: 'r-saved', role: 'user' as const, content: 'From R', timestamp: now, steered: true }
+      const answerWith = async (item: QueuedMessage) => {
+        const w = await openRemote()
+        await send('From R', { ctrlKey: true })
+        const requestId = w.sendToThread.mock.calls[0]![1].requestId
+        return { ...w, reply: () => act(async () => w.answer({ message: '', actions: [], queued: true, steerApplied: true, queueItem: { ...item, clientRequestId: requestId } })) }
+      }
+
+      it('a message the reply already read leaves the queue, and stays gone when the reply ends', async () => {
+        const w = await answerWith(held())
+        await useStore((store) => store.addMessage(saved))
+        await w.reply()
+        await settle()
+        expect(rows()).toHaveLength(0)
+        await stream()
+        await useStore((store) => store.setTurnState({ threadId: remote, phase: 'completed', turnId: 'run-r', updatedAt: now }))
+        await settle()
+        expect(rows()).toHaveLength(0)
+        expect(composerInput().value).toBe('')
+      })
+
+      it('a message still queued when its send is answered leaves the queue when the reply ends', async () => {
+        const w = await answerWith(held())
+        let list = [held()]
+        window.mousse.queue.list = async () => list
+        await stream()
+        await w.reply()
+        await settle()
+        // The reply reads it and ends; only the update that says it left the queue is lost.
+        list = []
+        await useStore((store) => store.addMessage(saved))
+        await useStore((store) => store.setTurnState({ threadId: remote, phase: 'completed', turnId: 'run-r', updatedAt: now }))
+        await settle()
+        expect(rows()).toHaveLength(0)
+        expect(composerInput().value).toBe('')
+      })
+
+      it('a message whose transcript row is late too shows until the thread is read again, then once, there', async () => {
+        const w = await answerWith(held())
+        let read!: () => void
+        window.mousse.threads.select = vi.fn(() => new Promise<void>((resolve) => { read = resolve }))
+        await w.reply()
+        await settle()
+        expect(rows()).toHaveLength(1)
+        await useStore((store) => store.addMessage(saved))
+        await act(async () => read())
+        await settle()
+        expect(rows()).toHaveLength(0)
+        expect(composerInput().value).toBe('')
+      })
+
+      it('a message found neither in the queue nor in the thread is said to be unconfirmed, with its text back in the composer', async () => {
+        const w = await answerWith(held())
+        vi.useFakeTimers()
+        try {
+          await w.reply()
+          await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+        } finally {
+          vi.useRealTimers()
+        }
+        expect(rows()).toHaveLength(0)
+        expect(composerInput().value).toBe('From R')
+        expect(host.textContent).toContain('Couldn’t confirm that your message arrived')
+      })
+
+      it('nothing is dropped or said while the computer cannot be read, and its answer settles it', async () => {
+        const w = await answerWith(held())
+        let online = false
+        window.mousse.queue.list = async () => { if (!online) throw new Error('offline'); return [] }
+        vi.useFakeTimers()
+        try {
+          await w.reply()
+          await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+          expect(rows()).toHaveLength(1)
+          expect(composerInput().value).toBe('')
+          await useStore((store) => store.addMessage(saved))
+          online = true
+          await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+        } finally {
+          vi.useRealTimers()
+        }
+        expect(rows()).toHaveLength(0)
+        expect(composerInput().value).toBe('')
+      })
+
+      it.each(['Remove', 'Steer'] as const)('%s on a row that computer no longer has clears the row, with no refusal left behind', async (action) => {
+        const w = await answerWith(held({ intent: 'normal', state: 'pending', steerRunId: undefined }))
+        // Listed until the click, so nothing settles it before.
+        let there = true
+        window.mousse.queue.list = async () => (there ? [held({ intent: 'normal', state: 'pending' })] : [])
+        await w.reply()
+        await settle()
+        expect(rows()).toHaveLength(1)
+        there = false
+        await useStore((store) => store.addMessage({ ...saved, id: 'r-prompt', queueItemId: 'r-saved', steered: false }))
+        const refuse = async () => { throw Object.assign(new Error('Queued message was not found or is no longer removable.'), { code: 'queue_item_not_found' }) }
+        window.mousse.queue.remove = refuse
+        window.mousse.queue.promoteToSteer = refuse
+        await act(async () => { host.querySelector<HTMLButtonElement>(action === 'Remove' ? '[aria-label="Remove queued message"]' : '.queued-message-send')!.click() })
+        await settle()
+        expect(rows()).toHaveLength(0)
+        expect(host.textContent).not.toContain('was not found')
+        expect(host.textContent).not.toContain('still queued')
+      })
+    })
 
     it('sends a Steer whose reply was lost again with its request id and the run it was for', async () => {
       const w = await openRemote()

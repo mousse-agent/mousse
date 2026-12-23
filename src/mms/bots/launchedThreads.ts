@@ -393,7 +393,7 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const ended = listed.status === 'done' || listed.status === 'failed' || listed.status === 'stopped'
   // Only a run that ended: one stranded in the queue (its start ended without starting it) reads as stopped, but it never
   // ran, and a notice issued for it must not be bound to it (`BotIssuedFor`).
-  const latest = ended ? profile.engine.store.listRuns(threadId, { limit: 1 })[0] : undefined
+  const latest = ended ? profile.engine.store.latestRun(threadId) : undefined
   const run = latest && TERMINAL_RUN_STATUSES.has(latest.status) ? latest : undefined
   // The reply that run ended on, by its id, never a progress message or an earlier turn's reply (`jobResultOf`).
   const result = run ? jobResultOf(profile.recorded?.(threadId, run.runId), profile.messages?.(threadId) ?? [], run.runId) : undefined

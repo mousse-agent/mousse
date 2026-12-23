@@ -20,6 +20,7 @@ import { NetError, stageRefusalText, isBlobId, isId, type BlobId, type NodeCapab
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
+import { plainCards } from '../../../shared/bots/personal/cards'
 import { presenceWithThreads } from '../../../shared/bots/personal/presence'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
@@ -420,6 +421,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(UUID.test(p.clientRequestId as string))
       // The other computers whose person wrote the turn: each a node, at most a few, none twice.
       if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
+      // Said only of a turn held as a webhook's there.
+      if (p.webhookRooted !== undefined) ok(p.webhookRooted === true)
       break
     }
     // A send of a message's files: its id, and each file's size and digest, in order. A file may be a long video: its bytes
@@ -602,6 +605,12 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.chat.react':
       // One emoji, or null to take the reaction off.
       ok(text(p.messageId, 200) && (p.emoji === null || isReaction(p.emoji)))
+      break
+    // Settings on the bot's computer change: a person at a Mousse window only, as for a held chain's answer.
+    case 'bots.settings.undo':
+      ok(text(p.messageId, 200))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', 'Only a person at a Mousse window undoes this.', { details: { reason: 'person_only' } })
       break
     case 'bots.reminders.cancel':
       ok(typeof p.reminderId === 'string' && REMINDER_ID.test(p.reminderId))
@@ -823,7 +832,7 @@ function remotePictures(pictures: BotChatMessage['pictures'], botId: string, mes
 
 const bytes = (value: unknown): number => Buffer.byteLength(canonicalJson(value))
 
-/** One message within a reply: a very long text is cut, with a note that the rest is on the computer. */
+/** One message within a reply: a very long text is cut, with a note that the rest is on the computer. Cards that leave the text no room are said by it instead. */
 function fitted(message: RemoteBotMessage, budget = RESULT_BYTES): RemoteBotMessage {
   if (bytes(message) <= budget) return message
   if (message.action) {
@@ -837,6 +846,12 @@ function fitted(message: RemoteBotMessage, budget = RESULT_BYTES): RemoteBotMess
         : action.result?.toolReportedError ? { result: { toolReportedError: true } } : {}), tooLarge: true
     } }
     if (bytes(message) <= budget) return message
+  }
+  if (message.cards && bytes({ ...message, text: '' }) + 256 > budget) {
+    const { cards, ...words } = message
+    const said = plainCards(cards)
+    const at = words.text.indexOf(said, words.plainFrom)
+    return fitted({ ...words, ...(words.plainFrom === undefined || at < 0 ? {} : { plainFrom: at + said.length }) }, budget)
   }
   const over = bytes(message) - budget
   const keep = Math.max(0, Buffer.byteLength(message.text) - over - 256)
@@ -1835,7 +1850,8 @@ export function remoteBotMethods(options: {
           thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
           message: p.message as string,
           messageId: p.clientRequestId as string,
-          from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) }
+          from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) },
+          ...(p.webhookRooted ? { webhookRooted: true as const } : {})
         })
       } catch (error) {
         refusal(error)
@@ -1984,6 +2000,7 @@ export function remoteBotMethods(options: {
       }
     }),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
+    method('bots.settings.undo', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.undoSettings(botId(p), p.messageId as string).message, botId(p), context.caller.node)) })),
     method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),

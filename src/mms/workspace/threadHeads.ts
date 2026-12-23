@@ -9,7 +9,7 @@ import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
  * The branches the sidebar's thread cards name (`git.heads`), without a Git process in steady state: a project's
  * folder and a thread's own worktree are read from Git's files (`gitHead`), and a worktree that is not on disk (being
  * set up, retired by a storage rule) names the branch Mousse recorded for it. Mousse's own changes to a thread's branch
- * (its worktree is made, its branch is renamed) are pushed as `git.headsChanged` (`noteThreadBranchChanged`).
+ * (its worktree is made, its branch is renamed) are announced as `files.changed` with `folder` (`noteThreadBranchChanged`).
  */
 
 const listeners = new Set<(threadId: string) => void>()
@@ -20,10 +20,10 @@ export function onThreadBranchChanged(listener: (threadId: string) => void): () 
   return () => { listeners.delete(listener) }
 }
 
-/** Mousse made the thread's worktree, or renamed its branch: windows read its card's branch again. Never throws. */
+/** Mousse made the thread's worktree, or renamed its branch: whoever shows it reads it again. Never throws. */
 export function noteThreadBranchChanged(threadId: string): void {
   for (const listener of listeners) {
-    try { listener(threadId) } catch { /* A window reads it again on its next focus. */ }
+    try { listener(threadId) } catch { /* The next listener still hears it. */ }
   }
 }
 

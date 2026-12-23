@@ -31,7 +31,7 @@ const PHASE_TEXT = { installing: 'Installing GitHub CLI…', starting: 'Starting
  * repository is read on the computer that has it. `onAdded` gets the project on the computer it went to (`HERE` for
  * this one); closing changes nothing.
  */
-export function AddToMachineDialog({ project, projects, devices, places, lists, here, notSharing, onAdded, onClose }: {
+export function AddToMachineDialog({ project, projects, devices, places, lists, here, initialNode, notSharing, onAdded, onClose }: {
   /** The project to add, of this computer or (with `node`) of another. */
   project: Pick<Project, 'id' | 'name' | 'node' | 'path' | 'sameAs' | 'similarTo'>
   projects: readonly Project[]
@@ -42,6 +42,8 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
   lists: ComputerListsView
   /** This computer's name, when it does not have the project: it is offered first. */
   here?: string
+  /** The computer picked at first, while the project can be added to it (`HERE` for this one). */
+  initialNode?: string
   notSharing?: ReadonlySet<string>
   onAdded: (node: string, project: Project, source?: Pick<Project, 'id' | 'path' | 'repositoryOrigin'>) => void
   onClose: () => void
@@ -49,7 +51,7 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
   const targets = useMemo(() => addTargets(devices, places, notSharing, here), [devices, places, notSharing, here])
   // The computer picked; until one is, the first that can be picked, so one that comes online while the dialog is
   // open is picked without a click.
-  const [picked, setPicked] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string | null>(initialNode ?? null)
   const node = targets.find((entry) => entry.node === picked && !entry.reason)?.node ?? targets.find((target) => !target.reason)?.node ?? null
   const target = targets.find((entry) => entry.node === node)
   const name = target?.name ?? 'that computer'

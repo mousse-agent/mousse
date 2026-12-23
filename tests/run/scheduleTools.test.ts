@@ -11,6 +11,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import type { AgentScheduleHost, McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import { AGENT_JOB_LIMIT_DEFAULTS } from '../../src/shared/agentJobLimits'
+import { BOT_SETTINGS_TOOLS } from '../../src/shared/bots/personal/manifest'
+import { BOT_SETTINGS } from '../../src/shared/bots/personal/mousseSettings'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { ScheduledJob, Thread } from '../../src/shared/types'
@@ -218,9 +220,11 @@ describe('the schedule tools (SPEC §15.1)', () => {
       // The host's limits are read only, and no registered tool has a field for them.
       expect(schedules.jobLimits).toHaveBeenCalled()
       const names = registry.list().map((tool) => tool.name)
-      // The voice chat tools change only how voice chat speaks and listens; their fields are checked below with the rest.
-      const voice = ['voice_settings_read', 'voice_settings_set']
-      expect(names.filter((name) => /setting|config/i.test(name) && !voice.includes(name))).toEqual([])
+      // The voice chat tools change only how voice chat speaks and listens, a bot's settings tools only what `BOT_SETTINGS`
+      // lists; their fields are checked below with the rest.
+      const others = ['voice_settings_read', 'voice_settings_set', ...BOT_SETTINGS_TOOLS]
+      expect(names.filter((name) => /setting|config/i.test(name) && !others.includes(name))).toEqual([])
+      expect(BOT_SETTINGS.filter((setting) => /job|schedule/i.test(setting.id))).toEqual([])
       const fields = JSON.stringify(registry.list().map((tool) => tool.inputSchema))
       expect(fields).not.toMatch(/agentJob(MaxActive|MinIntervalMinutes|LifetimeDays)/)
     })

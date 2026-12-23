@@ -4,6 +4,7 @@ import type { HeldMessage } from '../../AgentChains'
 import type { SteerStrategy } from '../../CommandPolicy'
 import type { RunEngine } from '../../RunEngine'
 import type { AgentNotePayload, InboxRecord, MonitorEventPayload, ThreadEvent, ThreadWakePayload } from '../../types'
+import { waitUntil } from '../../waitUntil'
 import type { FamilyRelation } from './types'
 
 /**
@@ -122,31 +123,19 @@ export async function noteDelivery(
 
 /** `check` until it decides, re-read on each event of the thread and every 100 ms, for at most `waitMs`. */
 async function waitFor<T>(engine: Pick<RunEngine, 'on' | 'off'>, threadId: string, check: () => T | undefined, waitMs: number, signal: AbortSignal): Promise<T | undefined> {
-  const first = check()
-  if (first !== undefined || waitMs <= 0 || signal.aborted) return first
-  return new Promise<T | undefined>((resolve) => {
-    let done = false
-    const finish = (value: T | undefined): void => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      clearInterval(poll)
-      engine.off('event', onEvent)
-      signal.removeEventListener('abort', onAbort)
-      resolve(value)
-    }
-    const again = (): void => {
-      const value = check()
-      if (value !== undefined) finish(value)
-    }
-    const onEvent = (event: ThreadEvent): void => {
-      if (event.threadId === threadId) again()
-    }
-    const onAbort = (): void => finish(check())
-    const timer = setTimeout(() => finish(check()), waitMs)
-    const poll = setInterval(again, 100)
-    engine.on('event', onEvent)
-    signal.addEventListener('abort', onAbort, { once: true })
+  return waitUntil<T | undefined>({
+    look: check,
+    last: check,
+    subscribe: (again) => {
+      const onEvent = (event: ThreadEvent): void => {
+        if (event.threadId === threadId) again()
+      }
+      engine.on('event', onEvent)
+      return () => engine.off('event', onEvent)
+    },
+    pollMs: 100,
+    timeoutMs: waitMs,
+    signal
   })
 }
 

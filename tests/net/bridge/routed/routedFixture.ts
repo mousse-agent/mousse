@@ -150,6 +150,8 @@ export interface RoutedOwnerOptions {
         isRead?: (stream: StreamId, holder?: string) => boolean
         /** Told of a stream closed to make room; as the Bridge service, it ends the stream for its reader. */
         onEvicted?: (stream: StreamId) => void
+        /** What the reader is sent besides records: notes that something changed, replies as they grow. */
+        onDelta?: (stream: StreamId, data: unknown, key: string) => void
         /** Told of a stream `routed.stream.close` ended; as the Bridge service, it ends the stream for its reader. */
         ended?: (stream: StreamId) => void
       }
@@ -211,9 +213,9 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
       source: {
         snapshot: (key) => (isPrivateKey(key) ? sources.snapshot(key) : shared.snapshot(key)),
         warm: (key) => (isPrivateKey(key) ? sources.warm(key) : shared.warm(key)),
-        onThread: (key, listener, onError) =>
+        onThread: (key, listener, onError, isRead) =>
           isPrivateKey(key)
-            ? sources.onThread(key, listener, onError)
+            ? sources.onThread(key, listener, onError, isRead)
             : shared.onThread(key, listener, onError)
       },
       isTurnActive: (threadId) => f.mms.orchestrator.isTurnActive(threadId),

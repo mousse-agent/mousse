@@ -3,17 +3,19 @@ import { asksFirstFor } from '../../../shared/bots/personal/asksFirst'
 import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
+import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
 import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
 import { maskedCopy } from '../../secrets/secretMasking'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
-import { askText, PASSWORD_ASK_NOTE } from '../../../shared/bots/personal/askText'
+import { askText, READ_OUTSIDE_ASK_NOTE } from '../../../shared/bots/personal/askText'
+import { settingChanges, settingValueText, type SettingChanged, type SettingKind } from '../../../shared/bots/personal/mousseSettings'
 import { launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
-import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
+import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSettingsAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
 import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
@@ -25,7 +27,7 @@ import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
 import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
-import { cardFileName, galleryPictureName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type BotCard, type BotChatCard, type BotSettingsUndo, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { webImageAddress } from '../../../shared/replyImages'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
@@ -35,8 +37,11 @@ import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWo
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
 import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
 
+/** The id of Mousse's line about settings a bot changed (`BotSettingsCard`). */
+export const SETTINGS_LINE_PREFIX = 'bm_settings_'
+
 function isServiceLine(id: string): boolean {
-  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', PAUSED_HINT_PREFIX, WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX].some(prefix => id.startsWith(prefix))
+  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', PAUSED_HINT_PREFIX, WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX, SETTINGS_LINE_PREFIX].some(prefix => id.startsWith(prefix))
 }
 import type { AppletReference } from '../../../shared/applets'
 import { BOT_USAGE_WINDOW_MS, botContextSummary, turnUsageSummary } from '../activation/turnUsage'
@@ -196,6 +201,9 @@ function chatCards(cards: readonly BotCard[] | undefined, watcher: (id: string) 
       const result = watcher(card.watcherId)
       return result ? [result] : []
     }
+    if (card.type === 'settings') {
+      return [{ ...withoutSettingsUndo(card), ...(card.kept ? { undo: true as const } : {}) }]
+    }
     if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => {
       const web = webImageAddress(file.path)
       return { path: web ? '' : file.path, name: galleryPictureName(file.path), ...(file.caption ? { caption: file.caption } : {}), ...(web ? { web } : {}) }
@@ -281,6 +289,10 @@ export class BotChatProjection {
     aloneAsk?(botId: string, activationId: string, request: AloneRequest): { title: string; details: { summary: string; items: string[] } } | undefined
     /** What the password memory entry `id` keeps now is for (`BotMemoryAdmin.passwordFor`). */
     passwordFor?(botId: string, id: string): string | undefined
+    /** An account's or API's name, as Settings shows it. */
+    entryName?(instanceId: string): string | undefined
+    /** A bot's name, by its id. */
+    botName?(botId: string): string | undefined
     journal?: BotJournal
     /** `bots.message`, after the row's transaction committed. */
     emit(event: { botId: string; message: BotChatMessage }): void
@@ -380,7 +392,7 @@ export class BotChatProjection {
     const { row } = this.store.db.transaction(() => {
       const existing = this.store.message(id) ?? (input.clientRequestId ? this.store.messageByRequest(input.clientRequestId) : undefined)
       if (existing) return { row: existing, inserted: false }
-      const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id)
+      const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id) && !this.ofGroup({ id, activationId: input.activationId })
       const typing = shownBot && this.options.typing?.holds(input.botId) === true
       const holding = typing && !this.streamedTurn(input.activationId)
       // A hold that ran out posts what it held before this, so the chat keeps their order.
@@ -442,7 +454,7 @@ export class BotChatProjection {
       // A row the chat never shows (an event's line, `outOfSightRow`) is kept for the bot's memory and its guards only:
       // it tells nobody and reaches no window.
       const shownMessage = this.toMessage(this.store.message(id)!)
-      const tell = input.quiet || outOfSightRow(input.kind, id) ? null : this.options.classify?.(shownMessage, input) ?? null
+      const tell = input.quiet || outOfSightRow(input.kind, id) || this.ofGroup(shownMessage) ? null : this.options.classify?.(shownMessage, input) ?? null
       const holds = holding && !waitsOnOwner(shownMessage)
       if (holds) this.store.run('UPDATE bot_messages SET held = ? WHERE id = ?', tell ?? 'quiet', id)
       else this.store.run('UPDATE bot_messages SET tell = ?, tell_at = ? WHERE id = ?', tell, tell ? at : null, id)
@@ -503,6 +515,11 @@ export class BotChatProjection {
     } catch {
       // A listener never undoes a committed row.
     }
+  }
+
+  /** Whether a row is what a chat Group's turn was asked or said: that Group's alone, never shown in the private chat. */
+  ofGroup(row: { id: string; activationId?: string }): boolean {
+    return isGroupMentionRow(row.id) || isGroupTurnKey((row.activationId && this.store.activation(row.activationId)?.idempotencyKey) || '')
   }
 
   /**
@@ -716,6 +733,7 @@ export class BotChatProjection {
       ...('server' in escalation.permission ? { server: { ...escalation.permission.server, ...(escalation.reason ? { reason: escalation.reason } : {}) } } : {}),
       ...('ask' in escalation.permission && escalation.permission.ask === 'let_alone' ? this.options.aloneAsk?.(escalation.botId, escalation.activationId, escalation.permission) : {}),
       ...(isPasswordAsk(escalation.permission) ? this.passwordCard(escalation, escalation.permission.ref) : {}),
+      ...(isSettingsAsk(escalation.permission) ? this.settingsCard(escalation, escalation.permission.changes) : {}),
       ...this.limitOutcome(escalation),
       ...this.permissionOutcome(escalation)
     }
@@ -728,7 +746,40 @@ export class BotChatProjection {
   private passwordCard(escalation: BotEscalationRow, ref: string): { note?: string; noteShown?: true; allowedOnce?: true } {
     const what = this.options.passwordFor?.(escalation.botId, ref)
     return {
-      ...(what ? { note: `“${oneLine(what, 160).replace(/\.$/, '')}”. ${PASSWORD_ASK_NOTE}`, noteShown: true as const } : {}),
+      ...(what ? { note: `“${oneLine(what, 160).replace(/\.$/, '')}”. ${READ_OUTSIDE_ASK_NOTE}`, noteShown: true as const } : {}),
+      ...(cardStatus(escalation.status) === 'allowed' ? { allowedOnce: true as const } : {})
+    }
+  }
+
+  /** The name of an account or API, or of a bot, by its id. */
+  private readonly nameOf = (of: 'entry' | 'bot', id: string): string | undefined => (of === 'entry' ? this.options.entryName?.(id) : this.options.botName?.(id))
+
+  /**
+   * Mousse's line under a turn that changed settings: each one, what it was and what it is now, with Undo. `kept`: what that
+   * goes by.
+   */
+  settingsChanged(turn: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, changed: readonly SettingChanged[], kept: BotSettingsUndo): void {
+    const words = (kind: SettingKind, value: unknown) => settingValueText(kind, value, process.platform, this.nameOf)
+    const card: BotCard = { type: 'settings', changes: changed.map(({ setting, from, to }) => ({ name: setting.name, from: words(setting.kind, from), to: words(setting.kind, to) })), kept }
+    this.post({ id: `${SETTINGS_LINE_PREFIX}${randomUUID()}`, botId: turn.botId, author: 'bot', kind: 'notice', text: '', cards: [card], quiet: true, lane: turn.lane, activationId: turn.id })
+  }
+
+  /** Whether turn `activationId` changed a setting at `at` or after. */
+  settingsChangedSince(activationId: string, at: string): boolean {
+    return this.store.get('SELECT 1 FROM bot_messages WHERE activation_id = ? AND at >= ? AND substr(id, 1, ?) = ?', activationId, at, SETTINGS_LINE_PREFIX.length, SETTINGS_LINE_PREFIX) !== undefined
+  }
+
+  /** What a `change_settings` card changes: each setting and its new value, in full on a line that opens when long. */
+  private settingsCard(escalation: BotEscalationRow, asked: Record<string, unknown>): Pick<BotAskCard, 'details' | 'allowedOnce'> & { note?: string; noteShown?: true } {
+    const changes = settingChanges(asked, process.platform)
+    if ('problem' in changes) return {}
+    const lines = changes.map(({ setting, value }) => `${setting.name}: ${settingValueText(setting.kind, value, process.platform, this.nameOf)}`)
+    const all = lines.join('. ')
+    const shown = oneLine(all, 160)
+    return {
+      note: `${shown.replace(/\.$/, '')}. ${READ_OUTSIDE_ASK_NOTE}`,
+      noteShown: true,
+      ...(shown === all ? {} : { details: { summary: lines.length === 1 ? 'In full' : `${lines.length} settings`, items: lines } }),
       ...(cardStatus(escalation.status) === 'allowed' ? { allowedOnce: true as const } : {})
     }
   }
@@ -835,6 +886,8 @@ export class BotChatProjection {
     const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
     const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
     const chatTurn = ownerTurn ?? botMessageTurn
+    // A chat Group's answer is that Group's: its thread is never named, so no window or device streams it here.
+    const streams = (row: BotActivationRow) => noticeClass(row) === 'botmsg' && !isGroupTurnKey(row.idempotencyKey)
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
@@ -943,9 +996,9 @@ export class BotChatProjection {
         ...(chatTurn.offline ? { offline: true as const } : {}),
         // Only another bot's message names its thread, so only its reply streams: a wake-up's or a thread's notice's words
         // may be internal or end silent (`[SILENT]`), and the chat shows only what it posts.
-        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && noticeClass(chatTurn) === 'botmsg' ? { threadId: chatTurn.threadId } : {}) } : {})
+        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId && streams(chatTurn) ? { threadId: chatTurn.threadId } : {}) } : {})
       } } : {}),
-      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId && noticeClass(botMessageTurn) === 'botmsg'
+      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId && streams(botMessageTurn)
         ? { botMessageChat: { activationId: botMessageTurn.id, threadId: botMessageTurn.threadId } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),

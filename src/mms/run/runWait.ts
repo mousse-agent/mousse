@@ -3,6 +3,7 @@ import { readRunResultText } from './delegation/hold'
 import { carriesOn, handOffOf } from './restartContinuation'
 import type { RunEngine } from './RunEngine'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus } from './types'
+import { waitUntil } from './waitUntil'
 
 /**
  * `runs.wait` on the computer that runs the thread (issue #1160): `thread_wait` of an agent on another computer. It waits
@@ -161,28 +162,16 @@ export async function waitOnRun(
     return { status: 'timeout', run: runView(run), ...ancestors, ...(run.status === 'queued' ? { pending: 'preparing' as const } : {}), ...(continuedFrom ? { continuedFrom } : {}) }
   }
 
-  const now = look(timeoutMs === 0)
-  if (now) return now
-  return new Promise<RunWaitReply>((resolve) => {
-    let done = false
-    const finish = (final: boolean): void => {
-      if (done) return
-      const reply = look(final)
-      if (!reply) return
-      done = true
-      clearTimeout(timer)
-      clearInterval(poll)
-      unsubscribe()
-      request.signal?.removeEventListener('abort', onAbort)
-      resolve(reply)
-    }
+  return waitUntil<RunWaitReply>({
+    look: () => look(false),
+    // The last look always answers.
+    last: () => look(true)!,
     // A run's status is an event; a question or approval is not, so it is looked for on a short interval.
-    const unsubscribe = engine.store.onEvent((event) => {
-      if (event.threadId === threadId && event.type === 'run.status') finish(false)
-    })
-    const poll = setInterval(() => finish(false), deps.pollMs ?? 500)
-    const timer = setTimeout(() => finish(true), timeoutMs)
-    const onAbort = (): void => finish(true)
-    request.signal?.addEventListener('abort', onAbort, { once: true })
+    subscribe: (again) => engine.store.onEvent((event) => {
+      if (event.threadId === threadId && event.type === 'run.status') again()
+    }),
+    pollMs: deps.pollMs ?? 500,
+    timeoutMs,
+    signal: request.signal
   })
 }
