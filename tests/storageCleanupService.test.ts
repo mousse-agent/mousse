@@ -441,6 +441,24 @@ describe('low disk', () => {
     expect((await f.list.atPath(f.worktree))!.state.kind).toBe('trimmed')
   }, 60_000)
 
+  it('trims a worktree again once a turn worked in it and its packages are back', async () => {
+    const { f } = lowDisk(5)
+    await f.service.checkLowDisk()
+    expect(trimmed(f.worktree)).toBe(true)
+    const id = (await f.list.atPath(f.worktree))!.id
+    expect((await f.service.worktreeRows()).rows.find((row) => row.id === id)).toMatchObject({ group: 'trimmed' })
+
+    // A turn an hour and a half ago, which installed the packages again.
+    await f.list.touch(f.worktree, Date.now() - 90 * 60_000)
+    modules(f.worktree)
+    const row = (await f.service.worktreeRows()).rows.find((entry) => entry.id === id)!
+    expect(row.group).toBe('live')
+    expect(row.actions).toContain('trim')
+
+    await f.service.checkLowDisk()
+    expect(trimmed(f.worktree)).toBe(true)
+  }, 60_000)
+
   it('skips a worktree in use in any profile, one kept ready and one used in the last hour, and then lets the drive be', async () => {
     const { f, worktrees, reads } = lowDisk(1)
     const busy = await another(f, 'busy', Date.now() - 48 * 3_600_000)
