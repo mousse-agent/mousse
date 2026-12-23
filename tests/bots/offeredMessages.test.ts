@@ -15,7 +15,7 @@
  *   private or gone, a blocked computer and the hour's limit are each refused with nothing kept; an offer the copy lacks
  *   is read from the Mac, or refused while the Mac is offline; a second Send while one reads it is busy
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { BotRouter, offeredRowId } from '../../src/mms/bridge/routed/BotRouter'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
@@ -110,7 +110,7 @@ beforeEach(async () => {
       row: (node: NodeId, botId: string) => (listed && node === mac.node && botId === loki ? { name: 'Loki', node, botId } : undefined),
       rows: () => [],
       onChange: () => () => undefined,
-      chats: { open: vi.fn(), messages: () => copy() }
+      chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => copy() }
     } as never,
     localBots: () => pc.f.bots.service,
     online: () => macOnline,

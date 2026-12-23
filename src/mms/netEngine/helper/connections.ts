@@ -214,11 +214,11 @@ class HelperStream implements EngineStream {
 }
 
 /**
- * Streams that stay open as long as they are read: a subscription (a thread, a terminal, the lists) or a tunnel. On
- * their own they could take every place of a connection and leave none for a call, so they never take the last
- * `appCallReserve` places (`SlotPool.hasRoom`).
+ * Streams that stay open as long as they are read: a live view (a thread, a terminal, the lists, a bot's chat), a
+ * browser's picture or a tunnel. On their own they could take every place of a connection and leave none for a call, so
+ * they never take the last `appCallReserve` places (`SlotPool.hasRoom`).
  */
-const LONG_LIVED: ReadonlySet<EngineLabel> = new Set(['mousse.sub', 'mousse.tunnel'])
+const LONG_LIVED: ReadonlySet<EngineLabel> = new Set(['mousse.sub', 'mousse.tunnel', 'mousse.botsub', 'mousse.botview'])
 
 /**
  * A person's answer to an approval or a question, or its dismissal, sent to the computer that asked: places of their
@@ -282,7 +282,10 @@ class ConnectionSlots {
     () => engineLimits().appCallReserve,
     () => engineLimits().appUserActionReserve
   )
-  private readonly bot = new SlotPool(() => engineLimits().botStreamsPerConnection)
+  private readonly bot = new SlotPool(
+    () => engineLimits().botStreamsPerConnection,
+    () => engineLimits().appCallReserve
+  )
   private readonly control = new SlotPool(() => engineLimits().controlStreamsPerConnection)
   private pool(label: EngineLabel): SlotPool {
     return isBotLabel(label) ? this.bot : isControlLabel(label) ? this.control : this.app

@@ -24,7 +24,7 @@ import { botTurnLimit } from '../../src/mms/bridge/remote/botReach'
 import { otherComputersBots } from '../../src/mms/bridge/routed/otherComputersBots'
 import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClient'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
-import type { FeedState } from '../../src/mms/bridge/routed/RemoteBotRegistry'
+import type { LiveState } from '../../src/shared/bridge/liveReader'
 import { computerConnecting, statusRefusal, translateNetError } from '../../src/mms/bridge/routed/computerErrors'
 import type { ComputerStatus } from '../../src/shared/netEngine/computerStatus'
 import type { OtherComputersBotsPort } from '../../src/mms/protocol/otherComputersBotsPort'
@@ -50,7 +50,7 @@ interface Computer {
   hidden: Set<string>
   methods: RpcMethod[]
   /** Where its copy of the other computer's feed stands. */
-  feed: FeedState
+  feed: { state: LiveState; code?: string }
   /** The other computer's methods it is missing, as an older build would be. */
   missing: Set<string>
   /**
@@ -83,7 +83,7 @@ function statusOf(kind: ComputerStatus['kind'], side: 'there' | 'here' = 'there'
 }
 
 function computer(name: string, owner: string): Computer {
-  const c = { node: newId('node') as NodeId, name, owner, unpaired: false, versions: new Map(), level: 'full' as BotLevel, hidden: new Set<string>(), feed: { kind: 'live' } as FeedState, missing: new Set<string>(), third: new Map() } as Computer
+  const c = { node: newId('node') as NodeId, name, owner, unpaired: false, versions: new Map(), level: 'full' as BotLevel, hidden: new Set<string>(), feed: { state: 'live' } as { state: LiveState; code?: string }, missing: new Set<string>(), third: new Map() } as Computer
   // The engine reads a device's limit as Bridge gives it (`deviceLimit`): null once it left the account.
   let turnLimit: (botId: string, node: string) => PermissionMode | null = () => null
   c.f = botFixture({
@@ -132,9 +132,9 @@ async function callBot(from: Computer, to: Computer, name: string, params: Recor
 /** `from`'s view of `to`'s bots and the calls to them, as Bridge composes it there. */
 function join(from: Computer, to: Computer): OtherComputersBotsPort {
   const rows = () =>
-    from.feed.kind === 'refused'
+    from.feed.state === 'refused'
       ? []
-      : to.f.bots.service.list().bots.filter((bot) => !to.hidden.has(bot.id) || from.feed.kind === 'away').map((bot) => ({
+      : to.f.bots.service.list().bots.filter((bot) => !to.hidden.has(bot.id) || from.feed.state === 'offline').map((bot) => ({
         ...bot,
         id: qualifyId(to.node, bot.id),
         botId: bot.id,
@@ -142,10 +142,10 @@ function join(from: Computer, to: Computer): OtherComputersBotsPort {
         computerName: to.name,
         readSeq: 0,
         telling: { attention: [] },
-        ...(from.feed.kind === 'away' ? { offline: true as const } : {})
+        ...(from.feed.state === 'offline' ? { offline: true as const } : {})
       }))
   return otherComputersBots({
-    registry: { rows, reach: () => [{ node: to.node, name: to.name, feed: from.feed, bots: rows().length }] },
+    registry: { rows, reach: () => [{ node: to.node, name: to.name, ...from.feed, bots: rows().length }] },
     // As `RoutedClient.callBot` does, a call too large for one message is refused before it goes.
     callBot: async (_node, method, params) => {
       if (Buffer.byteLength(JSON.stringify(params), 'utf8') > ROUTED_INLINE_MAX_BYTES) throw new DomainRpcError('too_large', 'This is too large to send.')

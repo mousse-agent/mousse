@@ -55,6 +55,8 @@ describe('a remote thread read with few stream places', () => {
     } finally {
       engineLimits().appStreamsPerConnection = before
       engineLimits().busyRetryMs = quiet
+      // What these reads left running (a thread that arrived late reads its agents) ends before the next ones start.
+      await caller.dispatch('thread.snapshot', { threadId })
     }
   }
 

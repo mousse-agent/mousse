@@ -1441,12 +1441,10 @@ export class NetIdentityService implements IdentityService {
   ): boolean {
     if (this.keys.state() !== 'unlocked') return false
     try {
-      return (
-        Buffer.compare(
-          canonicalJson(this.liveNode(roster, node, true, allowLapsed).keys),
-          canonicalJson(this.keys.nodeKeys())
-        ) === 0
-      )
+      // Before every call and every batch of a live view, so the keys are compared as they are, not written out first.
+      const listed = Object.entries(this.liveNode(roster, node, true, allowLapsed).keys)
+      const held = this.keys.nodeKeys() as unknown as Record<string, unknown>
+      return listed.length === Object.keys(held).length && listed.every(([name, key]) => held[name] === key)
     } catch (cause) {
       if (cause instanceof NetError) return false
       throw cause

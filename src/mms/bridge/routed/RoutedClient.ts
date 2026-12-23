@@ -16,14 +16,14 @@ import {
   type RoutedPaged,
   type RoutedReply,
   type RoutedRow,
-  type RoutedStreamKind,
-  type RoutedStreamOpened
 } from '../../../shared/bridge/routed'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { ROUTED_FILES_KEY, ROUTED_VIDEO_FILES_SINCE, threadFilesHaveVideo } from '../../../shared/bridge/threadFiles'
 import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
 import { engineLimits } from '../../netEngine/limits'
+import type { LiveSubject } from '../../../shared/bridge/live'
+import { LiveReader, type LiveReaderOptions } from '../../../shared/bridge/liveReader'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 import type { BridgeClient } from '../peers'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -594,50 +594,45 @@ export class RoutedClient {
     return reply.ok ? reply.result : undefined
   }
 
-  /** Opens (or reopens) a stream only this computer reads, on `node`. */
-  async openStream(
-    node: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; botId?: string; ptyId?: string }
-  ): Promise<RoutedStreamOpened> {
-    const computer = this.deps.computer(node)
-    const session = await this.sessionFor(node, computer)
-    const versions = await this.guard(node, session, computer, () => this.versions(node, session))
-    if (versions?.['stream.open'] === undefined) throw computerOutdated(computer, 'stream.open')
-    // A bot's terminal is read from version 2.
-    if (request.botId !== undefined && versions['stream.open'] < 2) throw computerOutdated(computer, 'stream.open', 'botId')
-    const reply = await this.guard(node, session, computer, () =>
-      session.rpc(routedNetMethod('stream.open'), request, {
-        id: newId('rpc'),
-        deadlineMs: 30_000,
-        signal: this.deps.signal
-      })
-    )
-    if (!isRoutedReply(reply)) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable reply.')
-    if (!reply.ok) throw refusalError(reply.error)
-    return reply.result as RoutedStreamOpened
-  }
+  /** What this computer follows on others live, by the computer. */
+  private readonly readers = new Map<NodeId, Set<LiveReader>>()
 
-  /** Tells the owner this computer no longer reads a stream, so the room it held is free. Best effort. */
-  async closeStream(
-    node: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; botId?: string; ptyId?: string }
-  ): Promise<void> {
-    try {
-      const session = this.deps.session(node)
-      const versions = await this.versions(node, session)
-      if (versions?.['stream.close'] === undefined) return
-      await session.rpc(routedNetMethod('stream.close'), request, {
-        id: newId('rpc'),
-        deadlineMs: 10_000,
-        signal: this.deps.signal
-      })
-    } catch {
-      // The owner lets an unread stream go after ten idle minutes anyway.
-    }
+  /**
+   * Follows `subject` on `node` live until the reader is closed (`docs/plans/live-views.md`): it opens through the same
+   * gate as a call, opens again whenever it may, and its `state` says whether what it gave is what that computer shows.
+   */
+  follow(node: NodeId, subject: LiveSubject, on: Pick<LiveReaderOptions, 'apply' | 'notice' | 'changed'>): LiveReader {
+    const computer = this.deps.computer(node)
+    const held = this.readers.get(node) ?? new Set()
+    this.readers.set(node, held)
+    const reader: LiveReader = new LiveReader({
+      ...on,
+      online: () => this.deps.status?.(node)?.kind !== 'offline',
+      open: async (handlers) => {
+        const session = await this.sessionFor(node, computer)
+        if (!session.view) throw computerOutdated(computer, 'live views')
+        return session.view(subject, handlers)
+      },
+      closed: () => {
+        held.delete(reader)
+        if (!held.size && this.readers.get(node) === held) this.readers.delete(node)
+      }
+    })
+    held.add(reader)
+    reader.start()
+    return reader
   }
 
   /**
-   * The session with `node`, gated on its status, for every call, bot call, version read and stream open. Online, the
+   * `node`'s status changed, or what this computer may do there: what waits for it or was refused goes on at once, and
+   * what it shows is offline while it is.
+   */
+  statusChanged(node: NodeId): void {
+    for (const reader of [...(this.readers.get(node) ?? [])]) reader.statusChanged()
+  }
+
+  /**
+   * The session with `node`, gated on its status, for every call, bot call, version read and live view. Online, the
    * session is used. Connecting, the call waits for the status to change, at most `connectWaitMs`, and is "connecting" if
    * it still is then. Offline, cut off for its version, or no longer letting this computer in, it fails at once with that
    * kind and nothing is sent (`statusRefusal`). A computer without a status (a v1 device) is asked for its session.

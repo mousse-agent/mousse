@@ -1,14 +1,10 @@
-import { spawn, type ChildProcess } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { beforeAll, expect, it } from 'vitest'
 import { connectDaemonClient } from '../../../src/cli/daemonClient'
 import { newId } from '../../../src/shared/net'
-import { ThreadDataStore } from '../../../src/mms/data/ThreadDataStore'
-import { ProjectManager } from '../../../src/mms/data/ProjectManager'
 
-import { stop } from '../helpers/process'
 import { productBuild } from '../../support/build'
 import { runCli, startDaemon, until, type Daemon } from '../../support/daemon'
 import { ownedTemp } from '../../support/tmp'
@@ -20,13 +16,12 @@ beforeAll(async () => {
 }, 120000)
 
 it.skipIf(process.platform === 'win32')(
-  'runs the actual Bridge CLI across two daemon processes with chunked attach, target-local rename and durable result recovery after both restarts',
+  'runs the actual Bridge CLI across two daemon processes with a target-local rename and durable result recovery after both restarts',
   async () => {
     const temp = ownedTemp('bridge-daemons-'),
       root = temp.path,
       homes = [join(root, 'a'), join(root, 'b')],
-      daemons: Daemon[] = [],
-      children: ChildProcess[] = []
+      daemons: Daemon[] = []
     const launch = async (home: string) => {
       const daemon = await startDaemon({
         entry,
@@ -105,67 +100,13 @@ it.skipIf(process.platform === 'win32')(
       try {
         const status = await local.request<{ defaultProfileId: string }>('profiles.status')
         await local.request('profiles.bind', { profile: status.defaultProfileId })
-        // Actual durable source data forces the display codec and local IPC to
-        // deliver a multipart snapshot; no model is invoked for this fixture.
-        const installation = JSON.parse(readFileSync(join(homes[0], 'installation.json'), 'utf8'))
-        const profileDir = join(homes[0], 'profiles', installation.defaultProfileId)
-        // Trusted fixture setup uses the actual store and inventory before the
-        // daemon hydrates this idle thread. Remote ingress never accepts a path.
-        const store = new ThreadDataStore(new ProjectManager(profileDir), profileDir, {
-          profileId: installation.defaultProfileId,
-        })
-        store.saveThreadData(thread, {
-          messages: [
-            {
-              id: 'fixture-message',
-              role: 'assistant',
-              content: 'multipart-fixture-'.repeat(140000),
-              timestamp: new Date().toISOString()
-            }
-          ],
-          agents: [],
-          tasks: []
-        })
-        const actual = await local.request<any>('threads.get', { threadId: thread })
-        expect(actual.thread.id).toBe(thread)
-        const attached = spawn(
-          process.execPath,
-          [entry, '--home', homes[1], '--json', 'bridge', 'attach', target, thread],
-          {
-            stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, MOUSSE_HOME: homes[1], NO_COLOR: '1' }
-          }
-        )
-        children.push(attached)
-        let output = '',
-          errors = ''
-        attached.stdout!.on('data', (bytes) => {
-          output += bytes
-        })
-        attached.stderr!.on('data', (bytes) => {
-          errors += bytes
-        })
-        await until(
-          () => {
-            if (attached.exitCode !== null || attached.signalCode !== null)
-              throw new Error('Attach exited: ' + errors)
-            return output
-          },
-          (value) => value.includes('process thread')
-        )
-        expect(output).toContain('multipart-fixture-')
         await local.request('threads.rename', { threadId: thread, name: 'target-local rename' })
-        await until(
-          () => output,
-          (value) => value.includes('target-local rename')
-        )
-        attached.kill('SIGINT')
-        await until(() => attached.exitCode !== null || attached.signalCode !== null, Boolean)
-        expect(errors).not.toContain('PRIVATE KEY')
-        expect(output).not.toContain('target-protection')
       } finally {
         await local.close()
       }
+      expect((await cli(homes[1], ['bridge', 'get', target, thread])).thread.name).toBe('target-local rename')
+      // A thread is followed as a live view, which this older link does not carry: attach says so and ends.
+      await expect(cli(homes[1], ['bridge', 'attach', target, thread])).rejects.toThrow('computer_outdated')
       const before = mutations()
       expect(before).toHaveLength(1)
       expect(before[0].state).toBe('completed')
@@ -187,7 +128,7 @@ it.skipIf(process.platform === 'win32')(
       ).toBe(true)
       expect(mutations()).toEqual(before)
     } finally {
-      await Promise.all([...daemons.map((daemon) => daemon.kill()), ...children.map(stop)])
+      await Promise.all(daemons.map((daemon) => daemon.kill()))
       await temp.close()
     }
   },
