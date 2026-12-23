@@ -134,9 +134,17 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
 
 /** A key press or a resize that is not answered in this long is not worth waiting for: a terminal's next input would queue behind it. */
 const SEQUENCED_DEADLINE_MS = 15_000
+/**
+ * A change to a queued message, or a question about one, is quick there. Its row waits for the answer, so it is short:
+ * with the wait for a lost link it still ends before the window's own request does, and says which computer it was.
+ */
+const QUEUE_DEADLINE_MS = 15_000
+const QUEUE_METHODS = new Set(['queue.list', 'queue.remove', 'queue.reorder', 'queue.edit', 'queue.promoteToSteer', 'queue.resolveUncertain', 'orchestrator.sendAccepted'])
 const deadlineOf = (method: string): number =>
   ROUTED_METHODS[method]?.sequenced
     ? SEQUENCED_DEADLINE_MS
+    : QUEUE_METHODS.has(method)
+      ? QUEUE_DEADLINE_MS
     : method === 'runs.wait'
       ? ROUTED_RUN_WAIT_DEADLINE_MS
     : LONG_METHODS.has(method)

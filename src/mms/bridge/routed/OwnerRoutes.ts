@@ -613,6 +613,10 @@ export class OwnerRoutes {
     const firstUse =
       row.durable && !row.sequenced && !row.terminal && !method.startsWith('devices.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
     let slot: TerminalClaim | undefined
+    const request = `${node}\n${String(params.clientRequestId)}`
+    // Read before the question is answered: a send that ends meanwhile is asked about once more, never called missing.
+    const taking = method === 'orchestrator.sendAccepted' && this.sending.has(request)
+    if (method === 'orchestrator.send') this.sending.set(request, (this.sending.get(request) ?? 0) + 1)
     try {
       // Nothing has run yet: a call that was cancelled before it started is a refusal, not an unknown outcome.
       if (context.signal.aborted)
@@ -761,6 +765,7 @@ export class OwnerRoutes {
             'This device may no longer have a terminal here, so the one that was starting was stopped.'
           )
       }
+      if (taking && !(result as { accepted: boolean }).accepted) result = { accepted: false, pending: true }
       const reply: RoutedReply = {
         ok: true,
         result: row.durable
@@ -861,6 +866,11 @@ export class OwnerRoutes {
       else if (!row.sequenced) audit.countRead(node, 0)
       return { ok: false, error: refusal }
     } finally {
+      if (method === 'orchestrator.send') {
+        const left = this.sending.get(request)! - 1
+        if (left) this.sending.set(request, left)
+        else this.sending.delete(request)
+      }
       // A terminal that did not start gives its slot back.
       slot?.abandon()
       // A call that did not use its staged values up gives them back, so they can be sent in a call that does.
@@ -887,6 +897,8 @@ export class OwnerRoutes {
   }
 
   private readonly largeSaves = new Set<NodeId>()
+  /** The sends being taken in now, by device and request id: one may wait long for a folder, and still run after it. */
+  private readonly sending = new Map<string, number>()
   /** The clean-ups after devices under way (`cleanUpDevice`). */
   private readonly cleanups = new Set<Promise<void>>()
   private cleanUp(node: NodeId, runs: boolean): void {
