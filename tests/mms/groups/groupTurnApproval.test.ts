@@ -42,13 +42,13 @@ async function group(protects: boolean) {
     botId, posted,
     say: (text: string) => mentions.push({ cursor: String(mentions.length + 1), channelId: hex('c'), messageId: (0xfeed00 + mentions.length).toString(16).padStart(32, '0'), memberId: hex('e'), sequence: String(mentions.length + 1), text }),
     poll: () => bridge.poll(binding).catch((error: unknown) => { if (!(error instanceof TurnRunning)) throw error }),
-    restart: async () => { await f.restart(); bridge = open() },
+    restart: async (crashed = false) => { await f.restart({ crashed }); bridge = open() },
     turns: (...status: Array<'queued' | 'running' | 'waiting_grant'>) => f.store.laneActivations(botId, 'chat', status)
   }
 }
 
 /** The first mention's turn, stopped at its limit. */
-async function atItsLimit(protects = true) {
+async function atItsLimit(protects: boolean) {
   const g = await group(protects)
   g.say('What is the first plan?')
   await g.poll()
@@ -72,7 +72,7 @@ async function atItsLimit(protects = true) {
     await g.poll()
     await g.poll()
     stillWaits()
-    await g.restart()
+    await g.restart(n === 1)
     stillWaits()
   }
   await g.poll()
@@ -92,24 +92,15 @@ async function goOn(g: Awaited<ReturnType<typeof group>>) {
   }
 }
 
-it.each([['allowed', 'First.'], ['refused', undefined]] as const)('waits for its owner, and once that is %s is answered at most once, then the next mention is', async (_what, answer) => {
-  const g = await atItsLimit()
-  await f.bots.respond({ escalationId: g.card().id, ...(answer ? { answer: 'allow_more', amount: 5 } : { answer: 'deny' }) } as never)
+// Without a vault its words are gone after the restart: allowed, the Group's message is asked anew; refused, it never is.
+it.each([['allowed', 'with', true], ['allowed', 'without', false], ['refused', 'with', true], ['refused', 'without', false]] as const)('waits for its owner, and once that is %s, %s a vault, it is answered at most once, and then the next mention', async (answer, _vault, protects) => {
+  const g = await atItsLimit(protects)
+  await f.bots.respond({ escalationId: g.card().id, ...(answer === 'allowed' ? { answer: 'allow_more' as const, amount: 5 } : { answer: 'deny' as const }) })
   await flush()
   await goOn(g)
   await g.restart()
   await goOn(g)
-  expect(g.posted.filter((text) => text === 'First.')).toHaveLength(answer ? 1 : 0)
-  expect(g.posted.filter((text) => text === 'Second.')).toHaveLength(1)
+  expect([...g.posted].sort()).toEqual(answer === 'allowed' ? ['First.', 'Second.'] : ['Second.'])
   expect(g.turns('queued', 'running', 'waiting_grant')).toEqual([])
-})
-
-it('asks anew, once, when its owner allows it after a restart without a vault lost its words', async () => {
-  const g = await atItsLimit(false)
-  await f.bots.respond({ escalationId: g.card().id, answer: 'allow_more', amount: 5 } as never)
-  await flush()
-  await goOn(g)
-  await g.restart()
-  await goOn(g)
-  expect([...g.posted].sort()).toEqual(['First.', 'Second.'])
+  if (answer === 'refused') expect(f.store.activation(g.id)).toMatchObject({ status: 'blocked', endReason: 'budget_denied' })
 })

@@ -8586,8 +8586,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const previousRun = previous?.runId ? runs.getRun(previous.runId) : undefined
     const uncertain = previousRun?.status === 'uncertain'
     const effective = definition && grant ? this.effectiveManifest(row, definition.permissions, grant.manifest) : undefined
-    // Never on without what it was asked: the Group's mention is taken again (`receiveBotMessage`).
-    if (row.wordsUnreadable?.input || previous?.wordsUnreadable) {
+    // Never on without what it was asked: the Group's mention is taken again (`receiveBotMessage`). Not when its owner just
+    // refused it more room: that ends it below, as any such turn, and nothing is asked again.
+    const refused = input.answers?.some((answer) => answer.status === 'denied' && 'budget' in answer.permission)
+    if (!refused && (row.wordsUnreadable?.input || previous?.wordsUnreadable)) {
       // Ended, so that its Group does not wait for a turn that never goes on.
       if (this.store.moveActivation(row.id, [row.status], 'failed', { endReason: GROUP_WORDS_LOST })) this.afterEnd(this.store.activation(row.id) ?? row)
       return 'none'
