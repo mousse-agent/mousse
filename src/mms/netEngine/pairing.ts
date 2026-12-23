@@ -47,6 +47,7 @@ import {
   type EngineWaysOff
 } from './store'
 import { LINK_KIND, pairingLink, readTicket, sendLink, type TicketFacts } from './ticket'
+import { cleanName, isStandIn, shortName, shownName } from '../../shared/netEngine/deviceNames'
 import { parseRoute, routeClass } from '../../shared/netEngine/routes'
 
 /** A route to an address on a tailnet (Tailscale's 100.64.0.0/10), or a loopback route a check maps to one. */
@@ -202,9 +203,6 @@ export const fingerprintOf = (identity: string): string =>
  * show it so a person can compare them (Pair with IP, and a pasted in-person link); the helper derives the same one.
  */
 export const shortDeviceId = (identity: string): string => fingerprintOf(identity).slice('sha256:'.length).slice(0, 16)
-
-/** What a pairing row is called before the other computer said its name. */
-const shortName = (identity: string): string => `Computer ${identity.slice(0, 8)}`
 
 /**
  * Pairing both ways (§5.1) and removal (§5.4) for one run of the engine: the host's invitations and approvals, the
@@ -2348,6 +2346,7 @@ export class EnginePairing {
     const consistentActive = sameActiveStatus(accountStatus, statusAfter)
     const present = consistentActive && members ? new Set(members.map((member) => member.identity)) : undefined
     const phones = new Set(members?.filter((member) => member.kind === 'client').map((member) => member.identity))
+    const labels = new Map(members?.map((member) => [member.identity, typeof member.label === 'string' ? cleanName(member.label) : '']))
     const now = Date.now() / 1000
     // Only the helper can attest a computer binding. The optional device directory is for display.
     const enabled = helper.has('account-computers') && this.port.automaticComputers?.()
@@ -2385,6 +2384,11 @@ export class EnginePairing {
       this.scheduleAccountRetry(helper, retrying)
     } else if (retrying || latestStatus?.state !== 'off' || !stillHasAccountRows) {
       this.clearAccountRetry()
+    }
+    // Rows written under the system text Plus lists read as what the device is, until it says its name.
+    for (const row of this.port.peers.all()) {
+      const name = shownName(row.name, row.deviceKind === 'phone')
+      if (isServingState(row.state) && name !== row.name) this.port.peers.update(row.localId, { name })
     }
     // Nothing is waited for from here to the last grant: the list stays as new as the rows it is laid on.
     for (const grant of grants) {
@@ -2426,7 +2430,8 @@ export class EnginePairing {
       this.owe(
         grant.identity,
         String(grant.grant),
-        typeof grant.name === 'string' && grant.name ? grant.name : shortName(grant.identity),
+        labels.get(grant.identity) ||
+          (typeof grant.name === 'string' && grant.name ? shownName(grant.name, phones.has(grant.identity)) : shortName(grant.identity)),
         typeof grant.receipt === 'string' ? grant.receipt : undefined,
         {
           account: grant.source === 'account',
@@ -2614,14 +2619,15 @@ export class EnginePairing {
   }
 
   /**
-   * The other computer said its name in `hello` (§5.1): a row still under its placeholder name (a Send link
-   * enrolls with no approval, so no name) takes it. A name the row already has stays.
+   * The other device said its name in `hello` (§5.1), as a caller or answering one: a row under a name nobody gave it
+   * takes it (`Computer 04a1b2c3` from a Send link, "Windows PC" from the account). A real name the row has stays, and
+   * a device that says only what it is ("Phone") names nothing.
    */
   named(node: NodeId, said: string): void {
     const row = this.port.peers.serving(node)
-    // Printable text only, trimmed and bounded as a link's name is.
-    const name = said.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
-    if (!row || !name || row.name !== shortName(row.endpoint)) return
+    const name = cleanName(said)
+    if (!row || !name || name === row.name) return
+    if (row.name !== shortName(row.endpoint) && (!isStandIn(row.name) || isStandIn(name))) return
     this.port.peers.update(node, { name })
     this.port.changed()
   }

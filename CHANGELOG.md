@@ -18,6 +18,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your Mousse ID now opens in a window of its own, with how much relay data you used, your devices, your picture and username, which you can now change there, and Sign out.
 - "You can use it" is gone from Devices. The other computer decides what you may do on it, and when it gives you no access an Ask button asks for it.
 - Add a device now ends the links and codes it made by itself when you leave the page, so they no longer pile up.
+- Devices go by their real names. Before, one from your Mousse ID could stay "Windows x64" or "Android arm64".
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
 - In voice chat, speaking while a reply is on its way now stops the old reply and gets you one fresh answer. Nothing you say is lost, and a question or approval on your screen now waits for your click instead of taking what you say as the answer.

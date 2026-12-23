@@ -41,6 +41,8 @@ export interface EngineSessionHooks {
   onServingChanged?(node: NodeId): void
   /** An outbound connection of this pairing came up (its hello pending) or a client of it closed: `outbound(node)` may differ. */
   onOutboundChanged?(node: NodeId): void
+  /** The computer called says its name as it answers `hello`. */
+  onNamed?(node: NodeId, name: string): void
 }
 
 /**
@@ -108,6 +110,7 @@ export class EngineSessions {
     const said = await client.hello(this.options.name())
     if (client.state() !== 'open') throw new NetError('peer_offline')
     this.handoffReady.set(client, said)
+    this.options.hooks.onNamed?.(node, said.name)
     // Preparing the live views is asynchronous. Re-evaluate preference after the
     // previous handoff commits, so a late completion cannot overwrite a better path.
     const pending = this.handoffs.get(node) ?? Promise.resolve()
