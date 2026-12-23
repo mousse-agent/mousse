@@ -442,6 +442,8 @@ describe('what the other computer records of a webhook request that started the 
     const late = await (t.owner.orchestrator as unknown as { ensureQueueItemRun(item: unknown): Promise<string> }).ensureQueueItemRun(kept)
     expect(said(late), 'a note kept with no run').toBe(webhook)
     expect(said((await farSubagent(tool)).farRunId), 'a subagent\'s task').toBe(webhook)
+    // The turn that entered may be another thread's; a note only joins the run it names once that one runs.
+    await vi.waitFor(() => expect(t.owner.runEngine.getActiveRun(far)?.runId).toBe(next.body.runId), { timeout: 20_000 })
     const note = await tool('thread_send', { intent: 'note', threadId: id, runId: next.body.runId, content: 'Faster.' })
     expect(note.isError, note.text).toBeFalsy()
     turn.release()
