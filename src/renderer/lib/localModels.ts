@@ -20,19 +20,23 @@ const lastRefresh = new Map<string, number>()
 /**
  * Reads the model lists of the local entries again (each from its own server only), when the Providers page or the
  * model picker opens. Nothing else reads them: not the app's start, not a render. A server that does not answer
- * keeps the list it had.
+ * keeps the list it had. Resolves once every server asked has answered or given up.
  */
-export function refreshLocalModels(snapshots: readonly InstanceSnapshot[] | undefined, node?: string, now: number = Date.now()): void {
+export function refreshLocalModels(snapshots: readonly InstanceSnapshot[] | undefined, node?: string, now: number = Date.now()): Promise<void> {
+  const reads: Array<Promise<void>> = []
   for (const snapshot of snapshots ?? []) {
     if (!isLocalEntry(snapshot) || !snapshot.enabled.device) continue
     const key = `${node ?? ''}/${snapshot.instanceId}`
     if (now - (lastRefresh.get(key) ?? -Infinity) < REFRESH_GAP_MS) continue
     lastRefresh.set(key, now)
-    void providersApi(node)
-      .instances.refreshModels(snapshot.instanceId)
-      .then((next) => applySnapshot(next, undefined, node))
-      .catch(() => undefined)
+    reads.push(
+      providersApi(node)
+        .instances.refreshModels(snapshot.instanceId)
+        .then((next) => applySnapshot(next, undefined, node))
+        .catch(() => undefined)
+    )
   }
+  return Promise.all(reads).then(() => undefined)
 }
 
 /** Test seam: forget when lists were last read. */

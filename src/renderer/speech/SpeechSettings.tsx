@@ -22,7 +22,7 @@ import {
 } from '../readAloud/ReadAloudModelPicker'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { useProviderSpeechModels } from '../speechModels/SpeechModelPicker'
-import { SpeechModelSetting } from '../speechModels/SpeechModelSetting'
+import { FILTER_AFTER, SpeechModelSetting } from '../speechModels/SpeechModelSetting'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
 import { useAppStore } from '../stores/appStore'
@@ -218,7 +218,8 @@ function ReadAloudSpeechSettings({
   const remoteComputer = remoteNode ? computers.find((entry) => entry.node === remoteNode) : undefined
   const showServiceSelector = computers.length > 0 || remoteNode !== null
 
-  const voices = (selection && voiceAbility(selection).speak?.voices) ?? []
+  const speaks = selection ? voiceAbility(selection).speak : undefined
+  const voices = speaks?.voices ?? []
   const voice = selection ? voiceFor(preferences, selection) : undefined
   const playRemoteSample = (): void => toggle(REMOTE_PREVIEW_KEY, PREVIEW_TEXT, { inThread: false, node: remoteNode ?? null })
   const playSample = (): void => toggle(PREVIEW_KEY, PREVIEW_TEXT, { inThread: false, node: null })
@@ -324,8 +325,7 @@ function ReadAloudSpeechSettings({
           localApi={readAloudLocalApi}
           comparison={READ_ALOUD_COMPARISON}
         />
-        {/* Voice and sample wait for a model that offers voices; speed waits for any model. */}
-        {voices.length > 0 && (
+        {speaks && (
           <SettingsRow
             title="Voice"
             anchor="speech-voice"
@@ -334,19 +334,24 @@ function ReadAloudSpeechSettings({
                 <span className="speech-settings-error" role="alert">
                   {previewError}
                 </span>
-              ) : (
+              ) : voices.length > 0 ? (
                 'Each model keeps its own voice.'
+              ) : (
+                'This model names no voices to choose from.'
               )
             }
-            htmlFor={voiceSelectId}
+            htmlFor={voices.length > 0 ? voiceSelectId : undefined}
             control={
               <>
-                <Select
-                  id={voiceSelectId}
-                  value={voice ?? ''}
-                  onChange={chooseVoice}
-                  options={voices.map((option) => ({ value: option.id, label: option.label }))}
-                />
+                {voices.length > 0 && (
+                  <Select
+                    id={voiceSelectId}
+                    value={voice ?? ''}
+                    onChange={chooseVoice}
+                    filterAfter={FILTER_AFTER}
+                    options={voices.map((option) => ({ value: option.id, label: option.label }))}
+                  />
+                )}
                 <button
                   type="button"
                   className="settings-icon-btn primary"

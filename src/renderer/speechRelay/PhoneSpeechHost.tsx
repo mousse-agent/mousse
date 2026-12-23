@@ -32,7 +32,8 @@ const windowDeps: PhoneSpeechDeps = {
   setReadAloudSelection: (selection) => useReadAloudStore.getState().setSelection(selection),
   preferences: currentSpeechPreferences,
   voiceFor,
-  onlineModels: (kind) => onlineVoiceModels(kind === 'dictation' ? 'listen' : 'speak'),
+  // A device picks among models known to do this; which of the others do is decided on this computer.
+  onlineModels: async (kind) => (await onlineVoiceModels(kind === 'dictation' ? 'listen' : 'speak')).filter((model) => !model.unsaid),
   localModels: (kind) => (kind === 'dictation' ? window.mousse.dictation.localModels() : window.mousse.readAloud.localModels()),
   download: (kind, modelId) =>
     kind === 'dictation'

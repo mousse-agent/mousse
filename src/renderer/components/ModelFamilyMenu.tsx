@@ -245,7 +245,7 @@ function ProfileModelFamilyMenu({
 }: ModelFamilyMenuProps) {
   // The menu mounts when it opens: local servers' lists are read again then (each at most every few seconds).
   // Another computer's offer is read there: this computer's local servers have nothing to do with it.
-  useEffect(() => { if (!offeredBy) refreshLocalModels(useProviderSnapshotsStore.getState().scopes.device?.snapshots) }, [offeredBy])
+  useEffect(() => { if (!offeredBy) void refreshLocalModels(useProviderSnapshotsStore.getState().scopes.device?.snapshots) }, [offeredBy])
   const localFavorites = useModelFavorites()
   const favorites = offeredBy ? OFFERED_ELSEWHERE : localFavorites
   const { hiddenOf } = favorites

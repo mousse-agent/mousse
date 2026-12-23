@@ -2,7 +2,8 @@ import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from '
 import { localModelBytes, type LocalModelManifest, type LocalModelState, type LocalModelStatus } from '../../shared/localModels'
 import type { VoiceAbility } from '../../shared/voiceModels'
 import { Check, Download, Loader2, Trash2, X } from '../lib/icons'
-import { onProviderListingsChanged } from '../lib/providerSnapshots'
+import { refreshLocalModels } from '../lib/localModels'
+import { onProviderListingsChanged, useProviderSnapshotsStore } from '../lib/providerSnapshots'
 import '../styles/read-aloud.css'
 import { errorText } from '../lib/errorText'
 import { onlineVoiceModels } from './onlineVoiceModels'
@@ -29,6 +30,8 @@ export interface SpeechProviderModel {
   providerLabel: string
   modelId: string
   label: string
+  /** Its server does not say what the model does, so it may not work here. */
+  unsaid?: true
 }
 
 /** The fields the picker reads from a feature's selection type. */
@@ -65,6 +68,10 @@ export function useProviderSpeechModels(what: keyof VoiceAbility): SpeechProvide
     }
     load()
     const unsubscribe = onProviderListingsChanged(load)
+    // The person's own servers are asked again, as in the model picker: what they serve may have changed.
+    void refreshLocalModels(useProviderSnapshotsStore.getState().scopes.device?.snapshots).then(() => {
+      if (!disposed) load()
+    })
     return () => {
       disposed = true
       unsubscribe()
@@ -133,7 +140,7 @@ export function SpeechModelPicker<S extends SpeechSelection, M extends LocalMode
   const baseId = useId()
   const [localStates, applyLocalStatus] = useLocalModelStates(localApi)
   const [chosenTab, setChosenTab] = useState<PickerTab | null>(null)
-  const tab: PickerTab = chosenTab ?? value?.source ?? (providerModels && providerModels.length === 0 ? 'local' : 'provider')
+  const tab: PickerTab = chosenTab ?? value?.source ?? (providerModels && !providerModels.some((model) => !model.unsaid) ? 'local' : 'provider')
   const tabId = (id: PickerTab): string => `${baseId}-tab-${id}`
   const panelId = `${baseId}-panel`
 
@@ -234,7 +241,7 @@ function ProviderModelList<S extends SpeechSelection>({
               <input type="radio" name={radioName} checked={sameSelection(value, selection)} onChange={() => onSelect(selection)} />
               <span className="read-aloud-option-text">
                 <strong>{model.label}</strong>
-                <span>{model.providerLabel}</span>
+                <span>{model.unsaid ? `${model.providerLabel} · doesn't say what this model does` : model.providerLabel}</span>
               </span>
             </label>
           </li>

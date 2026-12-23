@@ -1,4 +1,4 @@
-import { onlineVoiceAbility } from '../../../shared/voiceModels'
+import { UNSAID_VOICE_ABILITY, type VoiceModel } from '../../../shared/voiceModels'
 import type { VoiceConnection, VoicePlug } from './voicePlug'
 
 const ERROR_SNIPPET_CHARS = 200
@@ -31,14 +31,20 @@ async function post(connection: VoiceConnection, path: string, what: string, bod
   throw new Error(`${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}`)
 }
 
-/** Voice models behind OpenAI's audio API: `/audio/transcriptions` and `/audio/speech`. */
-export function openAiVoicePlug(providerId: string): VoicePlug {
-  const can: VoicePlug['can'] = (modelId) => onlineVoiceAbility(providerId, modelId)
+/**
+ * Voice models behind OpenAI's audio API: `/audio/transcriptions` and `/audio/speech`. `can` says what a model does;
+ * `listed` names the ones on offer when the provider's voice models are not in its ordinary list.
+ */
+export function openAiVoicePlug(can: VoicePlug['can'], listed?: () => ReadonlyArray<{ id: string; label: string }>): VoicePlug {
   return {
     can,
     list: (provider) =>
-      provider.models
-        .map((model) => ({ providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, can: can(model.id) }))
+      (listed?.() ?? provider.models)
+        .map((model) => {
+          const ability = can(model.id)
+          const entry: VoiceModel = { providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, can: ability }
+          return ability === UNSAID_VOICE_ABILITY ? { ...entry, unsaid: true as const } : entry
+        })
         .filter((model) => model.can.listen || model.can.speak),
     listen: async (connection, { modelId, audio, mimeType }) => {
       const form = new FormData()
@@ -57,7 +63,8 @@ export function openAiVoicePlug(providerId: string): VoicePlug {
       const response = await post(connection, '/audio/speech', 'text-to-speech', body, { 'Content-Type': 'application/json' })
       const audio = new Uint8Array(await response.arrayBuffer())
       if (audio.byteLength === 0) throw new Error(`${connection.label} returned no audio`)
-      return { audio, mimeType: mediaType(response.headers.get('content-type') ?? '') || (format === 'wav' ? 'audio/wav' : 'audio/mpeg') }
+      const said = mediaType(response.headers.get('content-type') ?? '')
+      return { audio, mimeType: said.startsWith('audio/') ? said : format === 'wav' ? 'audio/wav' : 'audio/mpeg' }
     }
   }
 }

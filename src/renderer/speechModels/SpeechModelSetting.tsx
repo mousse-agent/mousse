@@ -53,6 +53,9 @@ function PendingModels() {
   return shown ? <span className="speech-models-pending" role="status" aria-label="Loading models"><Spinner size={14} /></span> : null
 }
 
+/** A provider such as OpenRouter lists dozens of models: typing then narrows the list. */
+export const FILTER_AFTER = 12
+
 const optionKey = (selection: SpeechSelection): string =>
   selection.source === 'local' ? `local:${selection.modelId}` : `provider:${selection.providerId}:${selection.modelId}`
 
@@ -90,9 +93,10 @@ export function SpeechModelSetting<S extends SpeechSelection, M extends LocalMod
   const providerGroups = new Map<string, Array<{ key: string; label: string; selection: S }>>()
   for (const model of providerModels ?? []) {
     const selection = providerSelection(model)
-    const group = providerGroups.get(model.providerLabel) ?? []
+    const heading = model.unsaid ? `${model.providerLabel} doesn't say what these do` : model.providerLabel
+    const group = providerGroups.get(heading) ?? []
     group.push({ key: optionKey(selection), label: model.label, selection })
-    providerGroups.set(model.providerLabel, group)
+    providerGroups.set(heading, group)
   }
   const installed = localModels
     .filter((model) => states[model.id]?.status === 'downloaded')
@@ -130,6 +134,7 @@ export function SpeechModelSetting<S extends SpeechSelection, M extends LocalMod
                 value={valueKey}
                 disabled={empty}
                 placeholder={empty ? <PendingModels /> : 'Choose a model'}
+                filterAfter={FILTER_AFTER}
                 onChange={(key) => {
                   const selection = options.get(key)
                   if (selection) onSelect(selection)

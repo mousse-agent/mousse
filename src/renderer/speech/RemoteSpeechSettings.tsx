@@ -23,7 +23,7 @@ import {
 } from '../readAloud/ReadAloudModelPicker'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import type { LocalModelApi } from '../speechModels/SpeechModelPicker'
-import { SpeechModelSetting } from '../speechModels/SpeechModelSetting'
+import { FILTER_AFTER, SpeechModelSetting } from '../speechModels/SpeechModelSetting'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
 import { ipcErrorMessage } from '../utils/voiceErrors'
@@ -461,6 +461,7 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
                   id={voiceSelectId}
                   value={voice ?? ''}
                   onChange={chooseVoice}
+                  filterAfter={FILTER_AFTER}
                   options={voices.map((option) => ({ value: option.id, label: option.label }))}
                 />
                 <button
