@@ -811,10 +811,14 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
     await t.caller.stop()
     const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true })
     cleanups.push(() => restarted.stop())
-    await restarted.start()
-    await restarted.net.request('net.unlock', { passphrase: 'bridge-router-caller' })
+    // Kept across the restart: read before it starts, as from then on that computer may answer at any moment.
     expect(restarted.threads.getThread(childThreadId)?.archivedAt).toBeTruthy()
     expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ archived: true, state: 'pending' })
+    expect(t.owner.threads.getThread(launched.remoteThreadId)?.archivedAt).toBeFalsy()
+    restarted.netEngine.launcher = t.caller.netEngine.launcher
+    await restarted.start()
+    await restarted.netEngine.startHelper()
+    await t.fabric.connect({ ...t.callerComputer, mms: restarted }, t.node)
     // Its own passes send it, once the link is up again.
     await vi.waitFor(() => expect(Boolean(t.owner.threads.getThread(launched.remoteThreadId)?.archivedAt)).toBe(true), { timeout: 60_000, interval: 500 })
     // Recorded here once that computer's answer arrives, a moment after it archived the thread.

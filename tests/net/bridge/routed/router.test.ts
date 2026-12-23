@@ -40,7 +40,7 @@ describe('what a window sends', () => {
     expect(refusal!.message).toBe(`This happens on ${refusal!.name}, not from here.`)
     // A thread of this computer is not routed to itself.
     expect(
-      await t.refused(t.dispatch('threads.rename', { threadId: `${t.callerNode}:${local.id}`, name: 'x' }))
+      await t.refused(t.dispatch('threads.rename', { threadId: `${t.callerSelf}:${local.id}`, name: 'x' }))
     ).toMatchObject({ code: 'invalid_params' })
   }, 60_000)
 

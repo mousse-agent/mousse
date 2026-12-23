@@ -131,7 +131,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
     const [far] = launchedBy(thread.id)
     expect(far).toBeDefined()
-    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), link: expect.stringContaining(qualifyId(t.node, far!.id)), firstMessage: 'sent', runId: expect.any(String), replayed: false })
+    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), link: `mousse://thread/${t.owner.computer.id()}:${far!.id}`, firstMessage: 'sent', runId: expect.any(String), replayed: false })
     // There: in the project that is the same repository, recorded as started by this agent, and held to the launcher's
     // Auto narrowed to the limit that computer set for this one (Auto-accept edits).
     expect(far).toMatchObject({ name: 'Run the Linux tests', projectId: ownerProject, permissionMode: 'accept_edits', startedFrom: { node: t.callerNode, agent: { thread: thread.id, mode: 'accept_edits' } } })
@@ -348,12 +348,12 @@ describe('thread_create on another computer (issue #1160)', () => {
     }, 120_000)
 
     it('not shared: that computer stopped sharing its threads with this one', async () => {
-      await t.owner.net.request('bridge.workOnThreads', { enabled: false })
+      await t.workOnThreads(false)
       try {
         const shared = await refusal({})
         expect(shared).toMatchObject({ code: 'computer_not_shared' })
       } finally {
-        await t.owner.net.request('bridge.workOnThreads', { enabled: true })
+        await t.workOnThreads(true)
       }
     }, 120_000)
 

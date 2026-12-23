@@ -7,7 +7,6 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { NetError } from '../../../../src/shared/net'
 import type { AutomationInbox, InboxCounts, InboxRun } from '../../../../src/shared/automationInbox'
 import { cleanupAll, linked } from './routerFixture'
 
@@ -157,17 +156,8 @@ describe('the inbox of another computer', () => {
     } finally {
       spy.mockRestore()
     }
-    const real2 = t.caller.net.session.bind(t.caller.net)
-    const offline = vi.spyOn(t.caller.net, 'session').mockImplementation((node) => {
-      if (node === t.node) throw new NetError('peer_offline')
-      return real2(node)
-    })
-    try {
-      const inbox = await list()
-      expect(inbox.unavailable).toEqual([{ node: t.node, name: expect.any(String), reason: 'unreachable' }])
-      expect(inbox.runs.some((entry) => entry.id === mine.id)).toBe(true)
-    } finally {
-      offline.mockRestore()
-    }
+    const inbox = await t.whileAway(list)
+    expect(inbox.unavailable).toEqual([{ node: t.node, name: expect.any(String), reason: 'unreachable' }])
+    expect(inbox.runs.some((entry) => entry.id === mine.id)).toBe(true)
   }, 60_000)
 })
