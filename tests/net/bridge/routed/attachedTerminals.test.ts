@@ -196,6 +196,8 @@ describe('output', () => {
     await h.attached()
     expect(h.all[0]).toMatchObject({ type: 'pty.used', data: { ptyId, threadId: qualifyId(h.node, threadId) } })
     expect(said()).toEqual([true])
+    // Also before the terminal printed anything.
+    expect(await missed('reader', '0')).toEqual([false, '0', true])
     h.shell.print('one')
     h.shell.use('phone')
     h.shell.print('two', 'three')

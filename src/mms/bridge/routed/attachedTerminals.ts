@@ -44,7 +44,7 @@ interface Terminal {
   reader?: LiveReader
   /** The newest output handed to the windows: anything at or before it is not delivered again. */
   last: number
-  /** Whether the terminal is used on this computer, as its owner said last; nothing when it is used nowhere. */
+  /** Whether the terminal is used on this computer, as its owner said last; not set until it was read once. */
   here?: unknown
   exited: boolean
   /** The newest input number taken for this terminal. Every call takes the next, so numbers never repeat and never go back. */
@@ -193,7 +193,7 @@ export class AttachedTerminals {
 
   private take(term: Terminal, batch: LiveBatch, live: boolean): void {
     // What programs asked while this computer was away they ask no more: an answer now would be typed into the shell.
-    const past = !live && term.last > 0
+    const past = !live && 'here' in term
     if ('full' in batch) return this.takeAll(term, batch.full, past)
     if (past) this.push(term, 'pty.used', { here: false })
     let chunks: string[] = []
