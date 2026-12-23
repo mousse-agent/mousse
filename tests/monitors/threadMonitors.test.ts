@@ -328,7 +328,7 @@ describe('after a restart', () => {
   it('tells each thread whose monitor or command the last run left that it ended; not a deleted thread, not a hold, and once', async () => {
     const recordFile = join(dir, 'monitors.json')
     const before = setup({ recordFile })
-    const kept = before.monitors.startMonitor(command('t1'))
+    const kept = before.monitors.startMonitor(command('t1', { setByRun: 'run-1' }))
     const background = before.monitors.startBackground(command('t1', { description: 'build' }))
     before.monitors.startMonitor(command('gone'))
     before.monitors.keepWorking({ threadId: 't1', reason: 'review' })
@@ -345,6 +345,8 @@ describe('after a restart', () => {
       ['t1', kept.id, { reason: 'restart' }, 'needed'],
       ['t1', background.id, { reason: 'restart' }, 'needed']
     ])
+    // The notice still names the run that started it.
+    expect(after.posted.map((entry) => entry.payload.setByRun)).toEqual(['run-1', undefined])
     await after.monitors.settled()
     after.monitors.close()
 

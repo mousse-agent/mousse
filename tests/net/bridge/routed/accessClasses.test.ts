@@ -82,7 +82,7 @@ describe('speech (dictation and read-aloud)', () => {
 })
 
 const forbidden = (reason: string) => ({ code: 'forbidden', details: { reason } })
-const mark = (): RoutedAgentMark => ({ thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' })
+const mark = (): RoutedAgentMark => ({ thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits', webhookRooted: false })
 const BOT = 'bot-0123456789ab'
 
 /** The receiver's bots as Bridge reads them: one bot, and a record of what reached it. No turn runs. */
