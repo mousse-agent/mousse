@@ -143,6 +143,23 @@ describe('GroupBotRunner', () => {
     expect(timers.clear).toHaveBeenCalled()
   })
 
+  it('stops trying again a bot whose key this computer lost, says so once, and still looks now and then', async () => {
+    const poll = vi.fn(async () => 'unheld' as const)
+    let tick: (() => void) | undefined
+    const once = vi.fn()
+    const log = vi.fn()
+    const groups = { capabilities: vi.fn(async () => ['groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status']), unwatch: vi.fn() }
+    const timers = { set: (fn: () => void) => ((tick = fn), 1 as never), clear: vi.fn(), once }
+    const runner = new GroupBotRunner({ bridge: { poll }, bindings: () => [binding], groups: groups as never, timers, log })
+    await runner.start()
+    const started = poll.mock.calls.length
+    tick!()
+    await vi.waitFor(() => expect(poll.mock.calls.length).toBe(started + 1))
+    expect(once).not.toHaveBeenCalled()
+    expect(log).toHaveBeenCalledTimes(1)
+    runner.stop()
+  })
+
   it('polls a binding when its Group reports a new message, and on the slow backstop', async () => {
     const poll = vi.fn(async () => 'ok' as const)
     let deliver: ((event: { reason: string }) => void) | undefined

@@ -307,7 +307,8 @@ export class MousseMainService extends MmsProfileServices {
     registerGroupMethods(
       this.domains,
       async (profileId) => (await profile(profileId)).groups,
-      async (profileId) => (await profile(profileId)).hostedGroups
+      async (profileId) => (await profile(profileId)).hostedGroups,
+      async (profileId, groupId) => (await profile(profileId)).groupBotBindings.leave(groupId)
     )
     registerGroupCapabilities(
       this.domains,

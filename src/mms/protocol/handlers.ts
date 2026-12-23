@@ -4557,8 +4557,16 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Another computer whose terminal switch is on (the routed row's check) sees every terminal of the thread, as a
       // window here does. A window of this computer sees who holds each one that another computer opened, so the owner
       // can tell and stop it.
+      const shown = await ctx.mms.ptyManager.shownIn(threadId)
       const ptys = ctx.mms.ptyManager.list(threadId)
-        .map((entry) => { const holder = held?.holderOf(entry.ptyId); return holder && !routed ? { ...entry, heldBy: { node: holder.node, name: holder.name, openedAt: holder.openedAt } } : entry })
+        .map((entry) => {
+          const holder = routed ? undefined : held?.holderOf(entry.ptyId)
+          return {
+            ...entry,
+            ...shown.get(entry.ptyId),
+            ...(holder ? { heldBy: { node: holder.node, name: holder.name, openedAt: holder.openedAt } } : {})
+          }
+        })
       return { ptys }
     }
     case 'pty.create': {

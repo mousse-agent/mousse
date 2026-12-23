@@ -9,6 +9,7 @@ import { programEnvironment } from './programEnvironment'
 import { WorkerHandle } from './WorkerHandle'
 import { countLineBreaks } from './terminalText'
 import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
+import { readProcessTable } from '../running/snapshot'
 import {
   ProcessLifecycleController,
   createDefaultProcessTreeSignaler,
@@ -55,6 +56,10 @@ export interface PtySession {
   ringChars: number
   /** The terminal modes (alternate screen, bracketed paste, mouse) set in output that is no longer kept: `h` on, `l` off. */
   modes: Map<string, string>
+  /** The title its programs gave it, empty with none. */
+  title: string
+  /** The end of its output, for a title that came in two pieces. */
+  recent: string
   handle: WorkerHandle
   /** The quick action that opened it (`PtyCreateOptions.label`); agents see it as the terminal's title. */
   label?: string
@@ -96,6 +101,19 @@ export interface TerminalInfo {
   lastOutputAt?: number
 }
 
+/** What a list of terminals says of one. */
+export interface TerminalShown {
+  program: string
+  /** It runs more than its shell, where the platform says. */
+  busy?: boolean
+  /** The quick action that opened it. */
+  label?: string
+  /** The title its programs gave it. */
+  title?: string
+  /** The folder it started in. */
+  cwd: string
+}
+
 interface ExitedTerminal {
   info: TerminalInfo
   scrollback: string
@@ -128,6 +146,18 @@ const CUT_SEQUENCE = /(?:\u001b[ -/]*|(?:\u001b\[|\u009b)[ -?]*|(?:\u001b[\]PX^_
 const CUT_CHARACTER = /[\ud800-\udbff]$/u
 /** The longest sequence kept whole; an endless one is cut. */
 const MAX_WHOLE_SEQUENCE = 64_000
+
+/** The longest title of a terminal passed on. */
+const MAX_TITLE = 200
+
+/** A program's name from its path or its own title: `/usr/bin/vim`, `-zsh` (a login shell) or `C:\\...\\pwsh.exe`. */
+const programName = (program: string): string =>
+  (/^(\/|[A-Za-z]:\\)/.test(program) ? program.split(/[\\/]/).pop()! : program).replace(/^-|\.exe$/gi, '') || program
+
+/** A title a program gave the terminal: `ESC ] 0 ; title BEL`. */
+const TITLE = /\u001b\][02];([^\u0007\u001b\u009c]*)[\u0007\u001b\u009c]/g
+/** The end of the output kept to read a title that came in two pieces. */
+const TITLE_PIECE = 4 * MAX_TITLE
 
 /**
  * A shell still open this long after it was hung up, and running nothing, is hung up once more: Bash can miss a hangup
@@ -194,6 +224,8 @@ export class PtyManager extends EventEmitter {
       sequence: 0,
       ringChars: 0,
       modes: new Map(),
+      title: '',
+      recent: '',
       handle,
       ...(options.label ? { label: options.label } : {}),
       shell,
@@ -250,6 +282,9 @@ export class PtyManager extends EventEmitter {
       }
       this.scrollbacks.set(ptyId, output)
       session.lastOutputAt = Date.now()
+      const recent = session.recent + data
+      for (const [, title] of recent.matchAll(TITLE)) session.title = title.trim().slice(0, MAX_TITLE)
+      session.recent = recent.slice(-TITLE_PIECE)
       session.sequence += 1
       const chunk: PtyOutputChunk = { sequence: session.sequence, data }
       const ring = this.outputRings.get(ptyId) ?? []
@@ -418,15 +453,19 @@ export class PtyManager extends EventEmitter {
     if (this.exited.length > MAX_EXITED_TERMINALS) this.exited.splice(0, this.exited.length - MAX_EXITED_TERMINALS)
   }
 
-  private describe(session: PtySession): TerminalInfo {
-    let foreground: string | undefined
+  /** The name of the program in the terminal's foreground; undefined on Windows, where node-pty only knows the terminal's type. */
+  private foregroundOf(session: PtySession): string | undefined {
+    if (process.platform === 'win32') return undefined
     try {
-      // node-pty reads the terminal's foreground process name (Linux and macOS); Windows reports the shell.
       const name = session.pty.process
-      if (typeof name === 'string' && name.trim()) foreground = name.trim().slice(0, 200)
+      return typeof name === 'string' ? name.trim().slice(0, 200) || undefined : undefined
     } catch {
-      // Not readable now.
+      return undefined
     }
+  }
+
+  private describe(session: PtySession): TerminalInfo {
+    const foreground = this.foregroundOf(session)
     return {
       ptyId: session.id,
       threadId: session.threadId,
@@ -482,6 +521,28 @@ export class PtyManager extends EventEmitter {
         threadId: s.threadId,
         sequence: s.sequence
       }))
+  }
+
+  /** What tells terminals from each other in a list (a thread's, or all), by terminal. */
+  async shownIn(threadId?: string): Promise<Map<string, TerminalShown>> {
+    const sessions = [...this.sessions.values()].filter((session) => !threadId || session.threadId === threadId)
+    const told = process.platform !== 'win32'
+    const processes = (told && sessions.length && (await readProcessTable())) || []
+    return new Map(sessions.map((session) => {
+      const shell = programName(session.shell)
+      const foreground = programName(this.foregroundOf(session) ?? shell)
+      // By that name alone, a shell in the shell and `cat log | less` once `cat` is done look like the shell.
+      const { pid } = session.pty
+      const group = processes.find((row) => row.pid === pid)?.tpgid
+      const job = group === pid ? undefined : processes.find((row) => row.pgid === group)
+      return [session.id, {
+        program: foreground === shell && job ? programName(job.command.split(' ')[0]!) : foreground,
+        ...(told ? { busy: foreground !== shell || job !== undefined } : {}),
+        ...(session.label ? { label: session.label } : {}),
+        ...(session.title ? { title: session.title } : {}),
+        cwd: session.cwd
+      }]
+    }))
   }
 
   /** The live terminals with their shell's pid, folder and quick action, for the running list (`RunningRegistry`). */

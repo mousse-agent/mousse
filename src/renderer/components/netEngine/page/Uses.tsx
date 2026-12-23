@@ -7,7 +7,7 @@ import { Select, type SelectOption } from '../../ui/Select'
 import { accessThereWords, levelName, levelsInOrder } from './accessWords'
 import type { DeviceView } from './deviceView'
 import { usePage } from './pageApi'
-import { deliberate, Faces, Fade, Line, TextButton } from './parts'
+import { deliberate, Faces, Line, TextButton } from './parts'
 import { offThere, useAccessThere } from './useAccessThere'
 
 /** What this computer may do on another one, which that one decides: asked for here, given up here, given there. */
@@ -22,7 +22,7 @@ function Bots({ view }: { view: DeviceView }) {
   const bots = useBotsStore(useShallow((state) => state.bots.filter((bot) => bot.lives?.node === view.node)))
   return (
     <Line label="Bots" title={`${view.name} decides which of its bots you can use`}>
-      {bots.length ? <Faces of="there" bots={bots} /> : <b>None</b>}
+      {bots.length ? <Faces bots={bots} /> : <b>None</b>}
     </Line>
   )
 }
@@ -61,7 +61,7 @@ function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
   const words = lowering ? undefined : there.ask.state === 'none' ? hint(name, there, level) : undefined
   return (
     <div className="dp-uses">
-      <Line big={level === 'none'} label={<Fade text={level === 'none' ? 'No access' : 'Access'} />} title={level === 'none' ? undefined : `${name} decides this`}>
+      <Line big={level === 'none'} label={level === 'none' ? 'No access' : 'Access'} title={level === 'none' ? undefined : `${name} decides this`}>
         {there.kind === 'level' && there.ask.state !== 'waiting' && (there.raise.length > 0 || there.lower.length > 0) ? (
           <Select<AccessLevelNow>
             size="small"
@@ -77,7 +77,7 @@ function Level({ view, there }: { view: DeviceView; there: AccessThere }) {
         ) : (
           level !== 'none' && (
             <b className={there.kind === 'level' ? undefined : 'dp-muted'}>
-              <Fade text={level ? levelName(level) : there.kind === 'reading' ? 'Checking…' : 'Not known yet'} />
+              {level ? levelName(level) : there.kind === 'reading' ? 'Checking…' : 'Not known yet'}
             </b>
           )
         )}
@@ -132,7 +132,7 @@ function Asked({ name, ask, away, onEnd }: { name: string; ask: Exclude<AccessAs
   return (
     <div className="dp-asked" role="status">
       <p className="dp-muted">
-        <Fade text={words[ask.state]} />
+        {words[ask.state]}
       </p>
       <TextButton title={ask.state === 'waiting' ? 'Takes the request back' : undefined} disabled={page.busy} onClick={onEnd}>
         {ask.state === 'waiting' ? 'Cancel' : 'OK'}
@@ -161,7 +161,7 @@ function LegacyUses({ view }: { view: DeviceView }) {
         <>
           <Line label="Access" title={`${name} decides this`}>
             <b>
-              <Fade text={words} />
+              {words}
             </b>
           </Line>
           <Bots view={view} />

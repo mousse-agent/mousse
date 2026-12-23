@@ -5,7 +5,7 @@ import type { DeviceView } from './deviceView'
 import { DetailsBox, type VersionAction } from './DetailsBox'
 import { MousseMark } from './marks'
 import { usePage } from './pageApi'
-import { Fade, IconButton, Popup, Side, SideName, TextButton } from './parts'
+import { IconButton, Popup, Side, SideName, TextButton } from './parts'
 import { RemoveBox } from './RemoveCard'
 import { Uses } from './Uses'
 
@@ -29,19 +29,19 @@ function Manage({ view, box, onBox, children }: { view: DeviceView; box?: ThereB
   const { name, phone, fromAccount, removable } = view
   const verb = fromAccount ? 'Unlink' : 'Remove'
   return (
-    <div className="dp-manage" data-box={box}>
-      <IconButton label={`Name, version and ID of ${name}`} opens open={box === 'details'} move="there-details" onClick={() => onBox(box === 'details' ? undefined : 'details')}>
+    <>
+      <IconButton label={`Name, version and ID of ${name}`} opens open={box === 'details'} onClick={() => onBox(box === 'details' ? undefined : 'details')}>
         <Info size={14} />
         {phone && <span>Details</span>}
       </IconButton>
       {removable && (
-        <IconButton label={`${verb} ${name}…`} opens open={box === 'remove'} danger move="there-remove" onClick={() => onBox(box === 'remove' ? undefined : 'remove')}>
+        <IconButton label={`${verb} ${name}…`} opens open={box === 'remove'} danger onClick={() => onBox(box === 'remove' ? undefined : 'remove')}>
           {fromAccount ? <Unlink size={14} /> : <Trash2 size={14} />}
           {phone && <span>{verb}</span>}
         </IconButton>
       )}
       {children}
-    </div>
+    </>
   )
 }
 
@@ -85,27 +85,38 @@ export function ThereCard({
       )}
     </>
   ) : phone && words.length ? (
-    words.map((word) => <Fade key={word} text={word} title={view.versionDetail} />)
+    words.map((word) => (
+      <span key={word} title={view.versionDetail}>
+        {word}
+      </span>
+    ))
   ) : (
-    <Fade text={words.join(' · ') || (phone ? 'Phone' : unmet ? 'Not connected yet' : 'Computer')} title={view.versionDetail} />
+    <span title={view.versionDetail}>{words.join(' · ') || (phone ? 'Phone' : unmet ? 'Not connected yet' : 'Computer')}</span>
   )
   const close = () => onBox(undefined)
   return (
-    <Side id="there" label={phone ? name : `What you can do on ${name}`} shape={shapeOf(view)} node={view.node}>
-      <SideName id="there" name={name} mark={view.fromAccount && <FromAccount />} sub={sub} />
+    <Side
+      id="there"
+      label={phone ? name : `What you can do on ${name}`}
+      shape={shapeOf(view)}
+      node={view.node}
+      manage={
+        <Manage view={view} box={box} onBox={onBox}>
+          {box === 'details' && (
+            <Popup label={`About ${name}`} end onClose={close}>
+              <DetailsBox view={view} version={version} versionNote={versionNote} onRename={onRename} onUndoSetup={onUndoSetup} />
+            </Popup>
+          )}
+          {box === 'remove' && (
+            <Popup label={`${view.fromAccount ? 'Unlink' : 'Remove'} ${name}`} end onClose={close}>
+              <RemoveBox view={view} onClose={close} />
+            </Popup>
+          )}
+        </Manage>
+      }
+    >
+      <SideName name={name} mark={view.fromAccount && <FromAccount />} sub={sub} />
       {!phone && !unmet && <Uses view={view} />}
-      <Manage view={view} box={box} onBox={onBox}>
-        {box === 'details' && (
-          <Popup label={`About ${name}`} end onClose={close}>
-            <DetailsBox key={view.node} view={view} version={version} versionNote={versionNote} onRename={onRename} onUndoSetup={onUndoSetup} />
-          </Popup>
-        )}
-        {box === 'remove' && (
-          <Popup label={`${view.fromAccount ? 'Unlink' : 'Remove'} ${name}`} end onClose={close}>
-            <RemoveBox key={view.node} view={view} onClose={close} />
-          </Popup>
-        )}
-      </Manage>
     </Side>
   )
 }
@@ -113,7 +124,7 @@ export function ThereCard({
 /** The right side of a device that isn't let in yet: only what it said about itself. */
 export const AskingDevice = ({ ask }: { ask: DeviceAsk }) => (
   <Side id="there" label={ask.name} shape={ask.phone ? 'phone' : undefined}>
-    <SideName id="there" name={ask.name} mark={ask.kind === 'account' && <FromAccount />} sub={<Fade text={ask.platform ?? 'Not let in yet'} />} />
+    <SideName name={ask.name} mark={ask.kind === 'account' && <FromAccount />} sub={ask.platform ?? 'Not let in yet'} />
     <div className="dp-said">
       {ask.shortId && (
         <p title="It shows the same one, so you can tell it’s yours.">

@@ -37,7 +37,8 @@ import type { GroupSendGuard } from '../GroupService'
  *   message ID: it is marked uncertain and never sent again.
  * - A bot that is no longer in the Group stops the binding for good: no further turns, and its pending replies are
  *   dropped. `access_denied` alone is no proof of that: Mousse Plus also answers it while the owner is signed out or
- *   their plan lapsed. So the Group's own list of bots decides, and anything else is tried again.
+ *   their plan lapsed. So the Group's own list of bots decides, and anything else is tried again. That list is read
+ *   again at each start for a bot noted as gone, as earlier versions noted that at any `access_denied`.
  * - Who may mention the bot, and which channels it is in, are read again for each mention, and before its answer is
  *   posted. The answer waits its turn, and maybe for a new pass, after that: they are read once more right before each
  *   write. Once written, it can't be taken back.
@@ -179,7 +180,7 @@ export interface GroupBotBridgeState {
   pending: PendingGroupReply[]
   /** opIds of replies that may or may not have been posted; never sent again (bounded). */
   uncertain?: string[]
-  /** The bot was removed or lost access: nothing more is done for this binding. */
+  /** The Group no longer lists the bot: nothing is done for this binding unless it lists it again. */
   revoked?: true
 }
 
@@ -601,6 +602,9 @@ class Denied extends Error {
 /** A mention to answer: from the feed, or (without a cursor) from a channel's history. */
 type Mentioned = Omit<BotMention, 'cursor' | 'truncated'> & { cursor?: string }
 
+/** `revoked`: its Group no longer lists the bot. `unheld`: this computer has no key of it. */
+type PollResult = 'ok' | 'unsupported' | 'revoked' | 'unheld'
+
 export class GroupBotBridge {
   /** The poll running for each binding: polls of one binding never overlap. */
   private readonly running = new Map<string, Promise<unknown>>()
@@ -669,7 +673,7 @@ export class GroupBotBridge {
   }
 
   /** Read one bound bot's new mentions and answer them. */
-  poll(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
+  poll(binding: GroupBotBinding): Promise<PollResult> {
     const id = key(binding)
     const before = this.running.get(id) ?? Promise.resolve()
     const run = before.catch(() => undefined).then(() => this.pollOnce(binding))
@@ -858,17 +862,33 @@ export class GroupBotBridge {
     return found
   }
 
-  private async pollOnce(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
+  /**
+   * Whether this computer has no key of that bot, so it can never answer for it: its Group was deleted or left here, or
+   * its account signed out. The client tells that from its own records, without the server, so no passing refusal looks
+   * like it. Throws when the client can't tell now.
+   */
+  private async unheld({ groupId, botId }: GroupBotBinding): Promise<boolean> {
+    try {
+      return !(await this.groups.call('groups.bots.list', { groupId })).bots.some((bot) => bot.botId === botId)
+    } catch (error) {
+      if (codeOf(error) === 'access_denied') return true
+      throw error
+    }
+  }
+
+  private async pollOnce(binding: GroupBotBinding): Promise<PollResult> {
     try {
       return await this.pollState(binding)
+    } catch (error) {
+      if (codeOf(error) === 'access_denied' && (await this.unheld(binding).catch(() => false))) return 'unheld'
+      throw error
     } finally {
       this.working.delete(key(binding))
     }
   }
 
-  private async pollState(binding: GroupBotBinding): Promise<'ok' | 'unsupported' | 'revoked'> {
+  private async pollState(binding: GroupBotBinding): Promise<PollResult> {
     let state = this.store.load(binding)
-    if (state.revoked) return 'revoked'
     /**
      * What was forgotten since this poll began. Each save takes it out of the whole state again, as words held elsewhere
      * during a wait come back into it; and nothing is sent but what the state has (`send`).
@@ -902,6 +922,19 @@ export class GroupBotBridge {
     })
     const offered = await this.groups.capabilities()
     if (!NEEDED.every((op) => offered.includes(op))) return 'unsupported'
+    if (state.revoked) {
+      // Earlier versions noted this at any `access_denied`. Only the Group's own list tells: one that can't be read is tried again.
+      // Its key here comes first: not known is no reason to take the mark off, and without a key the server is not asked.
+      if (!offered.includes('groups.bots.list')) return 'revoked'
+      if (await this.unheld(binding)) return 'unheld'
+      const { bots } = await this.groups.call('groups.info', { groupId: binding.groupId })
+      // An inactive one was switched off, or its computer was removed.
+      if (!bots.some((bot) => bot.botId === binding.botId && !bot.inactive)) return 'revoked'
+      // What it was in the middle of ended with the mark: only what comes from the feed is answered.
+      const { revoked: _revoked, asking: _asking, answered: _answered, ...rest } = state
+      state = rest
+      save()
+    }
     const revoke = () => {
       state = { ...state, pending: [], revoked: true }
       save()
@@ -1418,7 +1451,9 @@ export class GroupBotBridge {
         // The page may be minutes old, as each turn takes its time. A failure here leaves the mention for the next read.
         const checks = offered.includes('groups.channels.info')
         const wanted = (this.current ? this.current(binding) : binding)?.allowed.includes(mention.memberId)
-        const reads = seen || !checks || !wanted || (await this.inChannel(binding, mention.channelId))
+        // Whoever was taken out of the channel or the Group since could not read the answer, and gets none.
+        const both = checks && offered.includes('groups.info')
+        const reads = seen || !checks || !wanted || ((await this.inChannel(binding, mention.channelId)) && (!both || !!(await this.reader(binding.groupId, mention.channelId, mention.memberId))))
         if (replaced()) return 'ok'
         // Marked handled before the bot is asked, and kept as `asking` until it was: a stop now neither loses it nor runs it twice.
         const { channelId, messageId, memberId, sequence } = mention

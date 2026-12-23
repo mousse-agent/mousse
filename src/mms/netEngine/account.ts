@@ -179,7 +179,8 @@ function clientsOf(reply: Json): Array<{ id: string; platform: string; blocked?:
 export class EngineAccount {
   private helper?: EngineHelper
   private state?: string
-  private phones: NetEngineAccountPhone[] = []
+  /** The account's phones, as last read. Each is named when it is shown: it may say its name after the read. */
+  private phones: Array<Omit<NetEngineAccountPhone, 'name'>> = []
   /** Every client app seen in this daemon's life, with when it joined if it joined while the daemon ran. */
   private known = new Map<string, number | undefined>()
   /** Whether an active read has set the baseline of phones already there. */
@@ -268,7 +269,7 @@ export class EngineAccount {
     return {
       account: {
         state: this.state,
-        phones: this.phones,
+        phones: this.phones.map((phone) => ({ ...phone, name: this.phoneName(phone.id, phone.platform) })),
         ...(computers.length ? { computers } : {}),
         ...(this.acceptShared !== undefined ? { acceptShared: this.acceptShared } : {}),
         ...(this.notices.length ? { notices: this.notices } : {})
@@ -679,7 +680,6 @@ export class EngineAccount {
       const waiting = this.waiting.find((item) => item.identity === client.id)?.request
       return {
         id: client.id,
-        name: this.phoneName(client.id, client.platform),
         platform: client.platform,
         ...(joinedAt !== undefined ? { joinedAt } : {}),
         ...(deviceId ? { deviceId } : {}),

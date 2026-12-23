@@ -144,7 +144,7 @@ export function AccountPage({ status, plus, busy, call, onSignOut }: PlusApi & {
       <Row title="Password, sessions and history">
         <OnWebsite onClick={() => openPlusDashboard(plus, '/account')}>Open</OnWebsite>
       </Row>
-      <div className={`plus-row plus-ask${sure ? ' on' : ''}`} data-move="plus-sign-out">
+      <div className={`plus-row plus-ask${sure ? ' on' : ''}`}>
         <span className="plus-row-text">
           <b>{sure ? 'Sign out?' : 'Sign out'}</b>
           <small>
@@ -164,7 +164,6 @@ export function AccountPage({ status, plus, busy, call, onSignOut }: PlusApi & {
           <button
             type="button"
             className={`settings-btn${sure ? ' danger-fill' : ''}`}
-            data-move="plus-sign-out-button"
             disabled={busy}
             onClick={sure ? deliberate(onSignOut) : () => setSure(true)}
           >

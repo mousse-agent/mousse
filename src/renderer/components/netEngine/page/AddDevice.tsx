@@ -22,7 +22,7 @@ import { usePage } from './pageApi'
 import type { DeviceView } from './deviceView'
 import { Duo } from './PairView'
 import { inWayName, WAY_NAME } from './pairWays'
-import { CardHead, Dot, Fade, IconButton, Side, TextButton } from './parts'
+import { CardHead, Dot, IconButton, Side, TextButton } from './parts'
 import { readTyped } from './typedAddress'
 import { useDirectJoin } from './useDirectJoin'
 import { copiedInvite, useAddPageOpen, useShownInvite } from './useShownInvite'
@@ -226,13 +226,13 @@ export function AddDevice({
             {busyThere ? (
               <span className="dp-status-text">
                 <Dot tone={join.error ? 'warn' : 'off'} />
-                <Fade text={join.running?.line ?? (join.error ? 'Not connected' : there.step !== 'form' || typed ? 'Found how to connect' : 'Keep typing…')} />
+                <span>{join.running?.line ?? (join.error ? 'Not connected' : there.step !== 'form' || typed ? 'Found how to connect' : 'Keep typing…')}</span>
               </span>
             ) : (
               way && (
                 <span className="dp-status-text">
                   <Dot tone="ask" waiting />
-                  <Fade text={`Waiting for your ${kind}`} />
+                  <span>{`Waiting for your ${kind}`}</span>
                 </span>
               )
             )}
@@ -386,7 +386,7 @@ const WayLine = ({ way, name, ownRelay }: { way?: DeviceWay; name: string; ownRe
           {way && <WayIcon way={way} ownRelay={ownRelay} size={17} />}
         </span>
         <span className="dp-lane-text">
-          <Fade text={name} />
+          <span>{name}</span>
         </span>
       </span>
       <i className="dp-lane-line end" />

@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The computers of your Mousse ID now connect to each other by themselves, with nothing to accept. A new one can do nothing on the others until you allow it there.
 - In Devices you now ask another computer for the access you want. Someone there says yes or no, and you see the answer. You can lower your own access yourself, and only the other computer can raise it again.
 - A request for access stays open while the other computer is away or restarts, and you can take it back. "You can use it" and the switch for automatic computers are gone.
+- Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
 - When another computer allows this one to use it after you asked, this one can now reach it by itself on the same network. Before, it went offline as soon as that computer stopped using this one.
 - Asking to use another computer no longer gets lost now and then, and after Allow the computer connects right away. Before, it could stay offline.
 - Your other computers show as connected again after Mousse restarts. Before, one that connected at just that moment could stay offline.
@@ -16,6 +17,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When you type a folder path in New project, the box now lists the folders there, also on another computer. Tab or a click goes into one, and it tells you when a folder does not exist.
 - Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
 - A computer you pair again by address and code connects right away. Before, it could show offline for a minute or more.
+- Tagging a bot in a Group works also when Mousse was slow to start. Before, the tag could go out as plain words that no bot saw.
+- A bot that an earlier version had silenced in a Group answers again when you tag it. Before, it stayed silent until you removed it and added it again.
 - Phones and computers on other networks connect directly again, instead of always through the relay.
 - Computers paired by invitation over your own relay now connect directly by themselves.
 - When Claude compacts a thread while it works, the thread now shows it, and a message you steer in waits for it. Before, each such message made Claude start the compaction over, and the chat only showed "Thinking".
