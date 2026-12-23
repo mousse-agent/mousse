@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
-import { NetError } from '../../../../src/shared/net'
 import { writeTriggerPayload } from '../../../../src/mms/scheduled/webhookFiles'
 import { cleanupAll, linked } from './routerFixture'
 
@@ -27,20 +26,6 @@ const folder = (): string => {
 }
 
 const manual = (name: string, extra: Record<string, unknown> = {}) => ({ name, prompt: `Do ${name}`, schedule: { kind: 'manual' }, ...extra })
-
-/** The owner as if its link went: every session with it is gone. */
-async function whileOffline<T>(work: () => Promise<T>): Promise<T> {
-  const real = t.caller.net.session.bind(t.caller.net)
-  const spy = vi.spyOn(t.caller.net, 'session').mockImplementation((node) => {
-    if (node === t.node) throw new NetError('peer_offline')
-    return real(node)
-  })
-  try {
-    return await work()
-  } finally {
-    spy.mockRestore()
-  }
-}
 
 describe('one owning computer per automation', () => {
   it('adds an automation on the computer that owns it, and only there', async () => {
@@ -136,7 +121,7 @@ describe('one owning computer per automation', () => {
   it('fails with "<computer> is offline" while the owner is away, and keeps nothing here', async () => {
     const before = t.caller.scheduled.listJobs().length
     const owned = t.owner.scheduled.listJobs().length
-    const refused = await whileOffline(() => t.refused(t.dispatch('scheduled.create', { node: t.node, input: manual('While away') })))
+    const refused = await t.whileAway(() => t.refused(t.dispatch('scheduled.create', { node: t.node, input: manual('While away') })))
     expect(refused.code).toBe('computer_offline')
     expect(refused.message).toMatch(/ is offline\.$/)
     expect(t.caller.scheduled.listJobs()).toHaveLength(before)
@@ -145,14 +130,16 @@ describe('one owning computer per automation', () => {
 
   it('never falls back to this computer when networking is off', async () => {
     const before = t.caller.scheduled.listJobs().length
-    t.networking(false)
+    await t.networking(false)
     try {
       const refused = await t.refused(t.dispatch('scheduled.create', { node: t.node, input: manual('No fallback') }))
       expect(refused.code).toBe('computer_offline')
-      const { job } = await (async () => { t.networking(true); try { return await t.dispatch('scheduled.create', { node: t.node, input: manual('Back') }) } finally { t.networking(false) } })()
+      await t.networking(true)
+      const { job } = await t.dispatch('scheduled.create', { node: t.node, input: manual('Back') })
+      await t.networking(false)
       expect((await t.refused(t.dispatch('scheduled.update', { id: job.id, patch: { name: 'Here?' } }))).code).toBe('computer_offline')
     } finally {
-      t.networking(true)
+      await t.networking(true)
     }
     expect(t.caller.scheduled.listJobs()).toHaveLength(before)
   }, 60_000)
@@ -252,24 +239,24 @@ describe('the merged list', () => {
   it('keeps an offline computer’s rows from its last copy, waiting with the reason offline', async () => {
     const weekly = t.owner.scheduled.createJob({ name: 'Weekly while away', prompt: 'x', schedule: { kind: 'cron', expr: '0 3 * * 1' } })
     await t.dispatch('automations.list', {})
-    const index = await whileOffline(() => t.dispatch('automations.list', {}))
+    const index = await t.whileAway(() => t.dispatch('automations.list', {}))
     const row = index.items.find((item: { id: string }) => item.id === t.qualified(weekly.id))
     expect(row).toMatchObject({ computer: { node: t.node, offline: true, seenAt: expect.any(String) }, active: { state: 'waiting', reason: 'offline' } })
     expect(index.computers[0]).toMatchObject({ offline: true })
     // The copy is on disk: a restart of this computer still lists it while the other is away.
     const remote = t.caller.remoteAutomations as unknown as { cache?: unknown }
     remote.cache = undefined
-    const again = await whileOffline(() => t.dispatch('automations.list', {}))
+    const again = await t.whileAway(() => t.dispatch('automations.list', {}))
     expect(again.items.some((item: { id: string }) => item.id === t.qualified(weekly.id))).toBe(true)
   }, 60_000)
 
   it('keeps nothing of another computer while networking is off', async () => {
-    t.networking(false)
+    await t.networking(false)
     try {
       const index = await t.dispatch('automations.list', {})
       expect(index.items.some((item: { computer: { local: boolean } }) => !item.computer.local)).toBe(false)
     } finally {
-      t.networking(true)
+      await t.networking(true)
     }
   }, 60_000)
 })

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NetError, newId, type NodeId, type RpcId } from '../../../../src/shared/net'
-import { RoutedClient, type RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
+import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../../../src/mms/protocol/types'
 import { atomicWriteJsonSync } from '../../../../src/mms/data/AtomicFs'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
@@ -42,16 +42,13 @@ function clientWith(overrides: (session: SyncSessionLike) => SyncSessionLike): R
   }
   const wrapped = new WeakMap<object, SyncSessionLike>()
   return new RoutedClient({
+    ...t.clientDeps(),
     session: (node: NodeId) => {
-      const real = t.caller.net.session(node) as unknown as SyncSessionLike
+      const real = t.caller.netEngine.client(node) as unknown as SyncSessionLike
       let proxy = wrapped.get(real)
       if (!proxy) wrapped.set(real, (proxy = wrap(real)))
       return proxy as never
-    },
-    computer: (node) => t.router.computer(node),
-    signal: new AbortController().signal,
-    // A wait for the computer listens to the router's own directory, as the router's client does.
-    changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
+    }
   })
 }
 const withClient = async <T>(client: RoutedClient, run: () => Promise<T>): Promise<T> => {
@@ -331,28 +328,20 @@ describe('refusals', () => {
 })
 
 describe('what a computer refused, in words', () => {
-  it('says why: the ownerâ€™s switch, a block, and the grant', async () => {
+  it('says why: the ownerâ€™s switch and a block', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
-    await t.owner.net.request('bridge.workOnThreads', { enabled: false })
+    await t.workOnThreads(false)
     const off = await t.refused(t.dispatch('threads.get', { threadId: id }))
     expect(off).toMatchObject({ code: 'computer_forbidden', details: { reason: 'setting_off' } })
     expect(off.message).toMatch(/^Works on threads is off on /)
-    await t.owner.net.request('bridge.workOnThreads', { enabled: true })
+    await t.workOnThreads(true)
 
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: true })
+    await t.policy({ blocked: true })
     const blocked = await t.refused(t.dispatch('threads.get', { threadId: id }))
     expect(blocked).toMatchObject({ code: 'computer_forbidden', details: { reason: 'blocked' } })
     expect(blocked.message).toMatch(/refused this device\.$/)
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: false })
-    await expect(t.dispatch('threads.get', { threadId: id })).resolves.toBeDefined()
-
-    // Disconnected on the owner, the caller keeps its session with it (the keeper) and its calls are refused.
-    await t.owner.net.request('bridge.disconnect', { node: t.callerNode })
-    const disconnected = await t.refused(t.dispatch('threads.get', { threadId: id }))
-    expect(disconnected).toMatchObject({ code: 'computer_forbidden', details: { reason: 'not_connected' } })
-    expect(disconnected.message).toMatch(/hasn't connected this computer\.$/)
-    await t.owner.net.request('bridge.connect', { node: t.callerNode })
+    await t.policy({ blocked: false })
     await expect(t.dispatch('threads.get', { threadId: id })).resolves.toBeDefined()
   }, 60_000)
 
@@ -555,7 +544,7 @@ describe('the Auto permission mode', () => {
     const id = t.qualified(thread.id)
     const stored = () => t.owner.threads.getThread(thread.id)!.permissionMode
     // The owner lets this device use Auto at most.
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'auto' })
+    await t.policy({ maxPermissionMode: 'auto' })
     try {
       await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'auto' })
       expect(stored()).toBe('auto')
@@ -577,7 +566,7 @@ describe('the Auto permission mode', () => {
         expect(stored()).toBe('ask')
       })
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'accept_edits' })
+      await t.policy({ maxPermissionMode: 'accept_edits' })
     }
   }, 60_000)
 })
@@ -720,7 +709,7 @@ describe('a call that takes too long', () => {
     expect(limits).toEqual([15_000])
   }, 60_000)
 
-  it('keeps a file access refusal on a legacy pairing, including after a timeout', async () => {
+  it('keeps a file access refusal, including after a timeout', async () => {
     const bots = t.owner.personalBots!
     const start = vi.spyOn(bots, 'enqueueChat').mockResolvedValueOnce(undefined as never)
     const { bot } = await bots.service.create({
@@ -728,15 +717,15 @@ describe('a call that takes too long', () => {
     })
     start.mockRestore()
     t.owner.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [t.callerNode] })
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'full' })
+    await t.policy({ maxPermissionMode: 'full' })
     const method = 'bots.fileAccess.set'
     const params = { botId: bot.id, window: 'person', change: { remove: 'wholeComputer' }, expectedRevision: 1 }
-    const session = t.caller.net.session(t.node)
+    const session = t.session()
     const id = newId('rpc')
     const refusal = { code: 'conflict', details: { reason: 'stale' } }
     try {
       await expect(session.rpc(method, params, { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
-      await expect(session.rpcResult(id, { deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      await expect(session.rpcResult(id, { deadlineMs: 15_000, method })).rejects.toMatchObject(refusal)
 
       const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
         // The owner settled the refusal, but the caller's first wait for the reply ran out.
@@ -748,7 +737,7 @@ describe('a call that takes too long', () => {
       expect(send).toHaveBeenCalledTimes(1)
       expect(bots.service.fileAccessGet(bot.id).setting.revision).toBe(0)
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'accept_edits' })
+      await t.policy({ maxPermissionMode: 'accept_edits' })
     }
   }, 60_000)
 
@@ -756,10 +745,10 @@ describe('a call that takes too long', () => {
   // its kept result, a late reply and through the router; anything else thrown there stays an unknown outcome.
   it('keeps a bot create refused for its model a certain refusal, also when asked again, and leaves any other failure unknown', async () => {
     const bots = t.owner.personalBots!
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'full' })
+    await t.policy({ maxPermissionMode: 'full' })
     const gone = { instanceId: 'gone', model: 'gone' }
     const params = (clientRequestId: string) => ({ look: { colour: 'teal', accessory: 'cap' }, description: 'Fixture', clientRequestId, slots: { talk: gone, work: gone } })
-    const session = t.caller.net.session(t.node)
+    const session = t.session()
     const refusal = { code: 'conflict', details: { reason: 'model_unavailable' } }
     const made = () => bots.service.list().bots.length
     const before = made()
@@ -767,7 +756,7 @@ describe('a call that takes too long', () => {
       // The first answer, then the same request's kept result.
       const id = newId('rpc')
       await expect(session.rpc('bots.create', params('refused-first'), { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
-      await expect(session.rpcResult(id, { deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      await expect(session.rpcResult(id, { deadlineMs: 15_000, method: 'bots.create' })).rejects.toMatchObject(refusal)
       // A reply that came after the caller's wait ran out: the result asked for is the kept refusal.
       const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
         await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
@@ -784,13 +773,13 @@ describe('a call that takes too long', () => {
       try {
         const other = newId('rpc')
         await expect(session.rpc('bots.create', params('failed-later'), { id: other, idem: other, deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
-        await expect(session.rpcResult(other, { deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
+        await expect(session.rpcResult(other, { deadlineMs: 15_000, method: 'bots.create' })).rejects.toMatchObject({ code: 'outcome_uncertain' })
         expect(failing).toHaveBeenCalledTimes(1)
       } finally {
         failing.mockRestore()
       }
     } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'accept_edits' })
+      await t.policy({ maxPermissionMode: 'accept_edits' })
     }
   }, 60_000)
 
@@ -873,7 +862,7 @@ describe('a reply that is lost', () => {
         if (method === 'routed.queue.enqueue' && !dropped) {
           // The owner did the work; the link goes before the reply is read.
           dropped = true
-          ;(real as unknown as { close(code: string): void }).close('peer_offline')
+          t.dropLink()
           throw new NetError('peer_offline')
         }
         return answer
@@ -895,11 +884,11 @@ describe('a large image sent with a message', () => {
     const thread = t.thread()
     const older = clientWith((real) => ({
       rpc: async (method: string, params: unknown, options: unknown) => {
-        if (method.startsWith('routed.stage') || method === 'routed.orchestrator.send') throw new Error('Unexpected upload or send')
+        if (method.startsWith('routed.stage') || method === 'routed.send.open' || method === 'routed.orchestrator.send') throw new Error('Unexpected upload or send')
         const answer = await real.rpc(method, params, options)
         if (method !== 'net.info') return answer
         const info = answer as { routed: Record<string, number> }
-        const { 'stage.open': _open, 'stage.part': _parts, ...routed } = info.routed
+        const { 'stage.open': _open, 'stage.part': _parts, 'send.open': _send, ...routed } = info.routed
         return { ...info, routed }
       }
     }))

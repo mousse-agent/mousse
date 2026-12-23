@@ -12,7 +12,7 @@
  * continues it.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { RoutedClient, type RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
+import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { testHarness } from '../../../../src/mms/run/testkit/harness'
 import type { NodeId } from '../../../../src/shared/net'
@@ -28,7 +28,7 @@ let hold = Promise.withResolvers<void>()
 beforeAll(async () => {
   t = await linked({ startDaemons: true })
   // The owner lets this device run turns in Ask at most.
-  await t.owner.net.request('bridge.policy', { node: t.callerNode, maxPermissionMode: 'ask' })
+  await t.policy({ maxPermissionMode: 'ask' })
   t.owner.orchestrator.setHarness(testHarness({
     adapters: [piAdapter(async (input) => {
       if (input.prompt === 'hold') await hold.promise
@@ -89,8 +89,9 @@ describe('a goal set from another computer', () => {
     const thread = fullThread('Older computer')
     // A client whose owner advertises every row but `threads.goal`, as a computer from before it does.
     const older = new RoutedClient({
+      ...t.clientDeps(),
       session: (node: NodeId) => {
-        const real = t.caller.net.session(node)
+        const real = t.caller.netEngine.client(node)
         return new Proxy(real, {
           get: (target, key, receiver) => {
             if (key !== 'rpc') {
@@ -107,10 +108,6 @@ describe('a goal set from another computer', () => {
           }
         }) as never
       },
-      computer: (node) => t.router.computer(node),
-      signal: new AbortController().signal,
-      // A wait for the computer listens to the router's own directory, as the router's client does.
-      changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed
     })
     const router = t.router as unknown as { client: RoutedClient }
     const current = router.client
