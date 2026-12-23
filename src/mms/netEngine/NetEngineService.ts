@@ -3020,6 +3020,13 @@ export class NetEngineService implements EngineDirectoryPort {
       endServing: (node) => this.endInbound(node),
       stopServing: (node) => this.stopServing(node),
       told: (node, ended) => access.told(node, ended),
+      askToUse: (node) => {
+        try {
+          access.ask(node)
+        } catch {
+          // Asked a moment ago, or not now: its page says so.
+        }
+      },
       // The access the owner picked in Allow, saved under the id its row takes before its grant exists.
       applyAccess: (node, access: AccessPresetFields) => {
         rt.policy.set(node, access)
@@ -3092,10 +3099,8 @@ export class NetEngineService implements EngineDirectoryPort {
       reset: (identity) => {
         peers.dropAccountReservation(accountReservation(identity))
         const row = peers.byEndpoint(identity)
-        if (row && (row.source === 'account' || row.accountGrant === ACCOUNT_PHONE)) {
-          this.teardown(row.localId)
-          peers.prune(row.localId)
-        }
+        if (row && (row.source === 'account' || row.accountGrant === ACCOUNT_PHONE))
+          void pairing.dropAccountRow(row).catch(() => undefined)
       },
       paired: (identity) => {
         const row = peers.byEndpoint(identity)
@@ -3129,20 +3134,25 @@ export class NetEngineService implements EngineDirectoryPort {
       dial: async (node) => {
         const row = peers.serving(node)
         const helper = this.helper
-        if (!row || row.computerBinding || !helper) return
-        // The helper knows it only as a device let in here: from now on this computer looks for it too.
-        await helper.request('peer.add', { identity: row.endpoint, name: row.name, routes: [] })
+        if (!row || row.forgetting || !helper) throw new NetError('peer_offline', 'Not connected right now.')
+        // The helper knows it only as a device let in here: from now on this computer looks for it too. It looks for a
+        // computer the account links by itself without being told, and a record of one would end that link.
+        if (!row.computerBinding) {
+          await helper.request('peer.add', { identity: row.endpoint, name: row.name, routes: [] })
+          if (row.addresses?.length) await this.setAddresses(row, row.addresses)
+        }
         if (!sessions.online(node)) await helper.dial(row.endpoint, row.localId)
       },
       served: async (node) => {
         const row = peers.serving(node)
-        return !!row && !!this.helper && (await this.helper.served(row.endpoint, row.localId))
+        return !!row && (sessions.online(node) || (!!this.helper && (await this.helper.served(row.endpoint, row.localId))))
       },
       release: (node) => {
         const row = peers.serving(node)
         if (row) this.helper?.dropCallBack(row.endpoint)
         sessions.closeClients(node, 'peer_forgotten')
       },
+      leave: (node) => pairing.leave(node),
       changedThere: (node) => {
         this.accessSaid.set(node, (this.accessSaid.get(node) ?? 0) + 1)
         // Its answer says where it can be reached now.
@@ -3550,11 +3560,13 @@ export class NetEngineService implements EngineDirectoryPort {
           // A joiner's connection waits until `join` answered and `joined` is written (§5.1 step 4).
           if (!row || row.state === 'consented' || (grant !== undefined && grant !== row.grant)) return undefined
           // A computer only let in is not used from here: no client of it rides its connections.
+          const unused = !!row.deviceKind || (row.ways === 'in' && !started.access.calling(row.localId))
           return {
             node: row.localId,
             grant: row.grant,
             endpoint: row.endpoint,
-            ...(row.deviceKind || row.ways === 'in' ? { uses: false } : {})
+            ...(unused ? { uses: false } : {}),
+            ...(unused && row.computerBinding && row.state === 'connected' ? { idle: true } : {})
           }
         }
       },

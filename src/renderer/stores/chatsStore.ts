@@ -73,11 +73,12 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     const choice = beginChoice()
     if (botId !== get().activeBotId && !await confirmNavigation()) return
     if (choice !== selection) return
-    useGroupsStore.getState().leave()
     useAppStore.getState().setSidebarMode('chats')
     // Marked unread lasts until the chat is opened here.
     if (useBotsStore.getState().marks[botId]?.unread) void useBotsStore.getState().setMark(botId, 'unread', false)
     const show = () => {
+      // Only now: a Group left while the bot's messages load would show the screen of no chat, which offers a new bot.
+      useGroupsStore.getState().leave()
       if (botId !== get().activeBotId) useBotsStore.setState({ aboutOpen: false, error: null })
       set({ activeBotId: botId, openingBotId: null, botThread: null })
     }

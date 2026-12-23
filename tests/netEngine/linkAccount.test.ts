@@ -13,7 +13,7 @@ import { NetDatabase } from '../../src/mms/net/store/database'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
 import { eventually as waitFor, type Computer } from './checks/harness'
-import { computer, device, fabricOf, stored } from './linkStateKit'
+import { computer, device, fabricOf, sleep, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -124,6 +124,47 @@ describe('a hand-made pairing the account lists too', () => {
     expect(owner.mms.net.runtime().policy.get(callerOnOwner)).toMatchObject({ terminal: true, maxPermissionMode: 'full' })
     await fabric.connect(caller, ownerOnCaller)
     expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner])
+  }, 60_000)
+})
+
+describe('a Mousse ID computer that lets this one in and does not use it', () => {
+  const fabric = fabricOf()
+  afterAll(() => fabric.close(), 60_000)
+
+  /** The caller holds the owner as a computer of the account, both ways; the owner stops using the caller. */
+  async function unused(name: string) {
+    const owner = await computer(fabric, `${name}-owner`),
+      caller = await computer(fabric, `${name}-caller`)
+    const pair = await fabric.pair(owner, caller)
+    peersOf(caller).update(pair.ownerOnCaller, { source: 'account' })
+    await owner.dispatch('netEngine.remove', { node: pair.callerOnOwner, direction: 'out' }, true)
+    await eventually(() => expect(device(caller, pair.ownerOnCaller)?.inUnused).toBe(true))
+    return { owner, caller, ...pair }
+  }
+
+  it('is connected and marked as not using this one, until it uses it again', async () => {
+    const { owner, caller, callerOnOwner, ownerOnCaller } = await unused('unused')
+    await sleep(600)
+    expect(device(caller, ownerOnCaller)).toMatchObject({ fromAccount: true, state: 'connected' })
+    expect(device(caller, ownerOnCaller)?.unreachable).toBeUndefined()
+    // Its access here is the account's to end, not a message's.
+    expect(stored(caller, ownerOnCaller)?.grant).not.toBe('')
+    peersOf(owner).update(callerOnOwner, { ways: null, stoppedUsing: null })
+    await fabric.restartEngine(owner)
+    await fabric.connect(caller, ownerOnCaller)
+    await eventually(() => expect(device(caller, ownerOnCaller)?.inUnused).toBeUndefined())
+  }, 60_000)
+
+  it('uses this one once its owner pairs the two by hand, though the account let it in', async () => {
+    const { owner, caller, callerOnOwner } = await unused('by-hand')
+    peersOf(owner).update(callerOnOwner, { source: 'account' })
+    expect(device(owner, callerOnOwner)).toMatchObject({ fromAccount: true, direction: 'in' })
+    const { ownerOnCaller: callerNow } = await fabric.pair(caller, owner)
+    await eventually(() => {
+      expect(devices(owner)).toEqual([expect.objectContaining({ node: callerNow, state: 'connected' })])
+      expect(devices(owner)[0]?.direction).toBeUndefined()
+      expect(devices(caller)[0]?.inUnused).toBeUndefined()
+    })
   }, 60_000)
 })
 

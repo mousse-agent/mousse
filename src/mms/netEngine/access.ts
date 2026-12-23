@@ -6,7 +6,7 @@ import type { NetEngineAccessAsk, NetEngineOtherWay } from '../../shared/netEngi
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
-import type { PairingStep } from './pairing'
+import { isAwaitingAllow, isRefusal, type PairingStep } from './pairing'
 import type { EngineSessions } from './sessions'
 import type { EngineMessage } from './session/frame'
 import {
@@ -38,6 +38,8 @@ export interface EngineAccessPort {
   served(node: NodeId): Promise<boolean>
   /** Ends this computer's calls to `node` that a `served` left open. */
   release(node: NodeId): void
+  /** This computer called `node` for a request that ended without it being let in: what it kept to call it goes. */
+  leave(node: NodeId): Promise<void>
   /** The other computer stopped letting this one in: this computer stops using it (`EnginePairing.endedThere`). */
   endedThere(node: NodeId): void
   /**
@@ -83,7 +85,9 @@ const isLive = (link: AccessLink | undefined): link is AccessLink =>
 /** A request this computer sent ("Use <name> from here…"). */
 interface Ask {
   id: string
-  state: 'waiting' | 'declined' | 'expired'
+  state: 'waiting' | 'declined' | 'expired' | 'away'
+  /** Nothing was open to ask over, so this computer calls it until it is let in (`call`). */
+  calls?: true
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -130,6 +134,9 @@ const only = (header: EngineMessage['header'], keys: readonly string[]): boolean
  *   using the other: that takes an Allow to its own request, or a call over the connection that was served there, and
  *   never happens in a direction its owner removed until that owner asks again. A message may only narrow: "not
  *   granted" ends this computer's use of the other, "not used" is noted on the row, and a removal ends the pairing.
+ * - A computer of the owner's Mousse ID that this one only lets in takes the same request. The account already said it is
+ *   the owner's, so it can also be called with nothing open (`call`): its own account check lets this computer in or asks
+ *   its owner. It is used only because this owner asked for that, never because it says that it may be.
  * - `access.changed`: what the receiver may do at the sender, or where it can reach it, may have changed, so it asks
  *   again, for what it was refused too. Said after each change, and whenever an exchange opens: the change itself may
  *   have cut the one before (a grant's edit ends the calls open under it), with what was being said on it.
@@ -421,7 +428,7 @@ export class EngineAccess {
   /** It asks to use this computer: the Allow prompt, for this connection's peer only. */
   private requested(node: NodeId, id: string): void {
     const row = this.port.peers.serving(node)
-    if (!row || row.deviceKind || row.state !== 'connected' || row.source || row.revoking || !this.able()) return
+    if (!row || row.deviceKind || row.state !== 'connected' || row.source === 'ssh' || row.revoking || !this.able()) return
     // It may use this computer already: it is told so, and nothing is asked.
     if (row.ways !== 'out') {
       const link = this.link(node)
@@ -498,15 +505,17 @@ export class EngineAccess {
 
   /**
    * What it says holds there now. It only ever narrows what this computer does: "not granted" ends this computer's use
-   * of it, "not used" is noted, its access here kept, and a removal ends the pairing. The Mousse ID account manages
-   * both directions with its computers: of those, only a removal is taken. A phone has no direction to say anything
-   * of but that it forgot this computer; one the account lets in as well stays that account's phone.
+   * of it, "not used" is noted, its access here kept, and a removal ends the pairing. What the Mousse ID account lets in
+   * here is the account's to end, whatever that computer says: only an automatic link goes, on a removal. One the
+   * account links both ways is not stopped by "not granted" either. A phone has no direction to say anything of but that
+   * it forgot this computer; one the account lets in as well stays that account's phone.
    */
   private stated(node: NodeId, state: AccessState, channel?: Channel): void {
     const row = this.port.peers.serving(node)
     const ended = sameState(state, ENDED)
-    if (!row || (row.source === 'account' && !(ended && row.computerBinding))) return
-    if (row.deviceKind && (!ended || row.accountGrant !== undefined)) return
+    if (!row) return
+    const account = row.source === 'account'
+    if (row.deviceKind && (!ended || account || row.accountGrant !== undefined)) return
     if (!this.takes(row, state)) {
       // A removal is of a pairing that was made, never of the one being made now.
       if (ended) return
@@ -517,7 +526,7 @@ export class EngineAccess {
     const direction = directionOf(row)
     const { peers } = this.port
     // It removed the pairing, or lets this computer in no more where it was only used: nothing of it is left.
-    if (ended || (!state.granted && direction === 'out')) return this.port.removedThere(node, this.answerRead(channel))
+    if (account ? ended && row.computerBinding : ended || (!state.granted && direction === 'out')) return this.port.removedThere(node, this.answerRead(channel))
     const unused = direction !== 'out' && this.grants(row) && !state.uses
     // The pairing is there after all. Whether it accepts this computer's calls is for a connection to say.
     const back = direction === 'in' && !!row.notAccepted
@@ -526,7 +535,7 @@ export class EngineAccess {
       this.port.changed()
     }
     if (!state.granted) {
-      if (direction === undefined && this.grants(row)) this.port.endedThere(node)
+      if (direction === undefined && this.grants(row) && !row.computerBinding) this.port.endedThere(node)
       return
     }
     this.grantedThere(node)
@@ -574,7 +583,8 @@ export class EngineAccess {
 
   /**
    * Whether this computer may start using `node`: it is only let in, and this computer's owner did not remove that
-   * it uses it (until that owner asks again).
+   * it uses it (until that owner asks again). One the Mousse ID account let in is used only once this owner asked to, and
+   * again by itself after that computer let this one in no more for a while.
    */
   private mayGain(node: NodeId, asked = this.asks.has(node)): boolean {
     const row = this.port.peers.serving(node)
@@ -583,10 +593,10 @@ export class EngineAccess {
       !row.deviceKind &&
       row.ways === 'in' &&
       row.state === 'connected' &&
-      !row.source &&
+      row.source !== 'ssh' &&
       !row.revoking &&
       !row.forgetting &&
-      (!row.stoppedUsing || asked)
+      (asked || (row.source === 'account' ? row.outEnded === 'there' : !row.stoppedUsing))
     )
   }
 
@@ -594,6 +604,8 @@ export class EngineAccess {
   private gained(node: NodeId, asked?: boolean): void {
     if (!this.mayGain(node, asked)) return
     this.port.peers.advance(node, ['connected'], { ways: null, stoppedUsing: null, outEnded: null, notAccepted: null })
+    // Turned off and on again a moment later, it asks nobody anything: it is let in.
+    this.lastAsk.delete(node)
     this.port.changed()
     void this.port.dial(node).catch(() => undefined)
   }
@@ -602,18 +614,19 @@ export class EngineAccess {
 
   /** What a pairing's row offers for its missing direction, if anything. */
   other(row: EnginePeerRow): NetEngineOtherWay | undefined {
-    if (this.stopped || row.deviceKind || row.source || row.revoking || row.forgetting || row.state !== 'connected' || !row.ways)
+    if (this.stopped || row.deviceKind || row.source === 'ssh' || row.revoking || row.forgetting || row.state !== 'connected' || !row.ways)
       return undefined
     if (!this.able()) return undefined
     const node = row.localId
     const blocked = 'Not connected right now.'
     if (row.ways === 'in') {
-      // An app that never said it can answer is not asked: the item is absent.
-      if (this.port.callerSays(node, ACCESS_FEATURE) !== true) return undefined
+      // An app that never said it can answer is not asked: the item is absent. One of the Mousse ID can be called.
+      const account = row.source === 'account'
+      if (!account && this.port.callerSays(node, ACCESS_FEATURE) !== true) return undefined
       const asked = this.asks.get(node)?.state
       return {
         offer: 'ask',
-        ...(isLive(this.hosts.get(node)) ? {} : { blocked }),
+        ...(account || isLive(this.hosts.get(node)) ? {} : { blocked }),
         ...(asked ? { asked } : {})
       }
     }
@@ -650,11 +663,12 @@ export class EngineAccess {
         details: { reason: 'too_soon' }
       })
     const id = randomUUID()
-    if (!this.send(node, { t: 'access.request', id }))
+    const sent = this.send(node, { t: 'access.request', id })
+    if (!sent && row.source !== 'account')
       throw new NetError('peer_offline', 'Not connected right now.')
     this.lastAsk.set(node, now)
     // While it is kept, an Allow or a call it serves may add a direction this owner removed (`mayGain`).
-    const ask: Ask = { id, state: 'waiting' }
+    const ask: Ask = { id, state: 'waiting', ...(sent ? {} : { calls: true }) }
     ask.timer = setTimeout(() => {
       if (this.asks.get(node) !== ask || ask.state !== 'waiting') return
       ask.state = 'expired'
@@ -664,6 +678,43 @@ export class EngineAccess {
     ask.timer.unref?.()
     this.asks.set(node, ask)
     this.port.changed()
+    if (!sent) void this.call(node, ask).catch(() => undefined)
+  }
+
+  /** Whether this computer calls `node` for its owner's request: what it says over that connection may answer it. */
+  calling(node: NodeId): boolean {
+    const ask = this.asks.get(node)
+    return !!ask?.calls && ask.state === 'waiting'
+  }
+
+  /**
+   * Asks a computer of the Mousse ID that has nothing open to this one, by calling it as the account's computers call
+   * each other. Its helper lets this one in under the account, or refuses and asks its owner, once however often it is
+   * called; then the call after that owner's Allow is let in. What it says once connected adds the direction (`stated`).
+   */
+  private async call(node: NodeId, ask: Ask): Promise<void> {
+    const waiting = (): boolean => !this.stopped && this.asks.get(node) === ask && ask.state === 'waiting'
+    let answered = false
+    let failed = 0
+    while (waiting()) {
+      try {
+        await this.port.dial(node)
+        answered = true
+      } catch (error) {
+        answered ||= isAwaitingAllow(error) || isRefusal(error)
+        // One call can fail while the network finds that computer, or while its Mousse starts.
+        if (waiting() && !answered && ++failed === 2) {
+          clearTimeout(ask.timer)
+          ask.state = 'away'
+          this.port.changed()
+        }
+      }
+      if (waiting())
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, engineLimits().pairingRetryMs).unref?.()
+        })
+    }
+    if (!this.stopped && !this.calling(node)) await this.port.leave(node)
   }
 
   /** Cancel on the Waiting row, or clearing what the row says after an answer: the request ends here and there. */

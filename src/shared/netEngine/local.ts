@@ -496,8 +496,8 @@ export interface NetEngineOtherWay {
   offer: 'ask' | 'let'
   /** Why it can't be done just now; the menu item is disabled with this. */
   blocked?: string
-  /** This computer asked: waiting for its owner, declined (Not now), or no answer in time. */
-  asked?: 'waiting' | 'declined' | 'expired'
+  /** This computer asked: waiting for its owner, declined (Not now), no answer in time, or it could not be reached. */
+  asked?: 'waiting' | 'declined' | 'expired' | 'away'
 }
 
 /** Another computer asks to use this one (`netEngine.access.answer {node, request, yes, access?}`). */
