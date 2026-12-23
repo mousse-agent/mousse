@@ -17071,12 +17071,15 @@ export class OrchestratorService extends EventEmitter {
       this.effectWorker?.notify()
       // However the turn ended, the queue goes on: what may run is the queue's own rule (`listTurnMessages`). Here and no
       // earlier: while admission is held the drain would see a running turn and skip. A message this turn put back is not
-      // tried again at once when it is still the next one, or one that cannot start would be tried without end.
-      let drain = !requeued || session.drainAfterSettle
+      // tried again at once when it is still the next one, or one that cannot start would be tried without end. A message
+      // kept for Retry (its folder could not be set up) holds the rest: each would fail the same way. The next turn that
+      // ends, Retry's or a new message's, lets them go on.
+      const waitsForRetry = Boolean(opts?.runId && this.setupOutcomes.get(opts.runId)?.failure?.retryable)
+      let drain = !waitsForRetry && (!requeued || session.drainAfterSettle)
       session.drainAfterSettle = false
       try {
         // Its claim may be given back only after this.
-        const back = opts?.queueItemId
+        const back = waitsForRetry ? undefined : opts?.queueItemId
         if (back) drain ||= listTurnMessages(session.queue.map((item) => item.id === back && item.state === 'claimed' ? { ...item, state: 'pending' as const } : item))[0]?.id !== back
         if (drain) this.scheduleQueueDrain(session)
       } catch (error) {
