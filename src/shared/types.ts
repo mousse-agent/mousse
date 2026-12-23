@@ -1895,6 +1895,12 @@ export interface Thread {
    */
   incognito?: true
   /**
+   * Set on the thread a personal bot answers chat Groups on: what is said there is in memory only. Its saved rows say
+   * that a message was, never what it was (`withoutWords`), and its runtime keeps no session. Written with the first
+   * `meta.json`.
+   */
+  unwritten?: true
+  /**
    * Set on a personal bot's home, run and context threads: the bot's chat in the Agents tab is how the
    * owner sees them, so no client lists or searches them as threads.
    */
