@@ -320,7 +320,7 @@ describe('a hand-made pairing whose computers sign in and out', () => {
     asks(owner.endpoint, 'Linux x64')
     asks('77'.repeat(32), 'Android')
     const asked = () => caller.mms.netEngine.status().approvals.map((approval) => approval.name)
-    await eventually(() => expect(asked()).toEqual(['Android']))
+    await eventually(() => expect(asked()).toEqual(['Android phone']))
     // Which of the two uses which stays as they were paired.
     expect(device(caller, ownerOnCaller)).toMatchObject({ direction: 'out' })
   }, 60_000)

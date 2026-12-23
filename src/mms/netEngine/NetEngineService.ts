@@ -19,6 +19,7 @@ import { newId, type NodeCapability, type NodeId } from '../../shared/net'
 import type { BridgeAccessThere, BridgeNodePolicy, BridgeReach } from '../../shared/net/local'
 import { methodAccess } from '../../shared/net/accessClasses'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
+import { isStandIn, shortName } from '../../shared/netEngine/deviceNames'
 import { THREAD_VIEW_STREAM_METHOD } from '../../shared/bridge/routed'
 import {
   GRANT_WAYS,
@@ -2884,6 +2885,7 @@ export class NetEngineService implements EngineDirectoryPort {
         proof
       },
       hooks: {
+        onNamed: (node, name) => pairing.named(node, name),
         // The bridge hears of the computer coming and going from its status (`tellBridge`), not from here.
         onClientReady: (node) => {
           void this.askPeerInfo(node)
@@ -3070,6 +3072,11 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       // What the account's other computers and phones call this one (`account.label`, account trust §16).
       label: () => this.selfName(),
+      // The last name the device's row had, though it was removed since: a phone that asks again is known by it.
+      saidName: (identity) => {
+        const id = identity.toLowerCase()
+        return peers.all().filter((row) => row.endpoint.toLowerCase() === id && !isStandIn(row.name) && row.name !== shortName(row.endpoint)).at(-1)?.name
+      },
       computerLabels: (labels) => {
         let updated = false
         for (const { identity, label } of labels) {
