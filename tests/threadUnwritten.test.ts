@@ -127,7 +127,12 @@ describe('an execution thread whose meta.json is damaged', () => {
     const { id } = store.ensureExecutionThread('other', 'Other', undefined, undefined, opts)
     if (archived) store.setThreadArchived(id, true)
     const metaPath = await break_(id)
-    expect(() => store.ensureExecutionThread('other', 'Other', undefined, undefined, opts)).toThrow(message)
+    let refused: { message: string; code?: string } | undefined
+    try { store.ensureExecutionThread('other', 'Other', undefined, undefined, opts) } catch (error) { refused = error as Error }
+    expect(refused!.message).toContain(message)
+    // Only an archived one may be brought back, which writes its details anew; the damaged file is kept beside it.
+    expect(refused!.code).toBe(archived ? 'execution_thread_archived' : undefined)
+    expect(files(home).filter((path) => path.endsWith('.damaged'))).toHaveLength(archived ? 1 : 0)
     expect(readFileSync(metaPath, 'utf8')).toBe('{"id":')
   })
 

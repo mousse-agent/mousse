@@ -4,7 +4,7 @@
  * session of such a turn is `unwrittenSessions.test.ts`'s. Every file of the profile is searched for the words, byte by
  * byte, also after a restart. A private notice on the same bot is found, which shows that the search finds what is there.
  */
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -288,3 +288,21 @@ it('answers new mentions once the file is made again, and leaves a turn that wai
   await saved()
   expect([onDisk('canary-stuck'), onDisk('canary-after')]).toEqual([[], []])
 }, 60_000)
+
+// Archived with its bot, and its file can't be read or is another thread's: only a thread known as archived is brought back.
+it.each([['can’t be read now', (path: string) => { rmSync(path); mkdirSync(path) }, (path: string) => rmSync(path, { recursive: true })], ['is another thread’s', (path: string) => writeFileSync(path, JSON.stringify({ id: 'other', name: 'Other' })), () => {}]] as const)('leaves the details of an archived thread as they are when the file %s', (_how, damage, clear) => {
+  const thread = store.noticesThread('inv')
+  const metaPath = join(main.threads.getThreadDir(thread), 'meta.json')
+  main.threads.setThreadArchived(thread, true)
+  const good = readFileSync(metaPath)
+  damage(metaPath)
+  const found = statSync(metaPath).isDirectory() ? undefined : readFileSync(metaPath, 'utf8')
+  const open_ = () => bots.ensureNotices('inv', 'Inv', main.threads.lifecycleStore.get(thread)!.parentTaskId)
+  expect(open_).toThrow()
+  expect(statSync(metaPath).isDirectory() ? undefined : readFileSync(metaPath, 'utf8')).toBe(found)
+  clear(metaPath)
+  writeFileSync(metaPath, good)
+  // Read again, it comes back as asked.
+  expect(open_()).toBe(thread)
+  expect(main.threads.getThread(thread)!.archivedAt).toBeUndefined()
+})

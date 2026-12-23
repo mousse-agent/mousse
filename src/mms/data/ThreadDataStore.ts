@@ -434,6 +434,9 @@ function threadMetaOf<T extends { settingsRevision?: number }>(text: string): T 
   return typeof meta.settingsRevision === 'number' ? meta : { ...meta, settingsRevision: 0 }
 }
 
+/** Why `ensureExecutionThread` refuses a thread that is as asked for, but archived. */
+export const EXECUTION_THREAD_ARCHIVED = 'execution_thread_archived'
+
 export class ThreadDataStore extends EventEmitter {
   /**
    * The order of the first row of the user's other computers in a group (a project, or none), when there are
@@ -1421,7 +1424,8 @@ export class ThreadDataStore extends EventEmitter {
     return withThreadLifecyclePath(threadDir, 'write', () => withFileLock(join(threadDir, '.execution-init.lock'), () => {
       const metaPath = join(threadDir, 'meta.json')
       let meta = existsSync(metaPath) ? this.executionMeta(metaPath, initial) : initial
-      if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt) throw new Error('Execution thread identity or state changed')
+      if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt)
+        throw Object.assign(new Error('Execution thread identity or state changed'), meta.id === id && meta.projectId === projectId ? { code: EXECUTION_THREAD_ARCHIVED } : {})
       // Never a thread that keeps what is said on it, for one that must not.
       if (opts?.unwritten === true && meta.unwritten !== true) throw new Error('This thread keeps what is said on it')
       if (opts?.unwritten === true) this.unwrittenDirs.set(threadDir, true)
@@ -1477,10 +1481,12 @@ export class ThreadDataStore extends EventEmitter {
       const listed = this.standaloneIndexEntries().find((thread) => thread.id === initial.id)
       const unwritten = known || (listed ? listed.unwritten === true : initial.unwritten === true)
       meta = { ...(listed ?? initial), ...(unwritten ? { unwritten: true as const } : {}) }
-      // Archived, or not known as a Group's thread though one is asked for: refused as it was, with the file as it is.
-      if (meta.archivedAt || (initial.unwritten === true && !unwritten)) return meta
+      // Not known as a Group's thread though one is asked for: refused as it was, with the file as it is.
+      if (initial.unwritten === true && !unwritten) return meta
       // No copy of a Group's: nothing may be readable there.
       if (!unwritten) copyFileSync(metaPath, `${metaPath}.damaged`)
+      // Refused too, and written by who brings it back.
+      if (meta.archivedAt) return meta
       console.warn('[threads] damaged thread details were made again', { threadId: initial.id })
     }
     this.writeJsonAtomic(metaPath, meta)
