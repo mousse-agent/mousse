@@ -51,7 +51,9 @@ describe('the queue once a turn has ended', () => {
 
   const start = () => {
     adapter = piAdapter(async (input) => {
-      if (!input.prompt.startsWith('The Mousse daemon restarted')) ran.push(input.prompt)
+      // A message a restart kept from starting runs with a note in front of it.
+      if (/^The Mousse daemon restarted before this turn started/.test(input.prompt)) ran.push(input.prompt.split('\n\n').at(-1)!)
+      else if (!input.prompt.startsWith('The Mousse daemon restarted')) ran.push(input.prompt)
       if (input.prompt === TURN || input.prompt === 'before') await untilFinished(input.signal)
       return `reply to ${input.prompt}`
     })
@@ -352,25 +354,58 @@ describe('the queue once a turn has ended', () => {
     await drained(['new', 'typed'])
   })
 
-  it('a message sent after a Stop and stopped too while its turn is set up is held, also when Mousse shuts down first', async () => {
-    await stopped('a turn from a window', ['typed'], 'the window')
-    // The drive's answer comes only once the shutdown has begun: until then the message stays claimed.
-    let answer = () => {}
-    vi.spyOn(orch, 'waitForThreadFolders').mockImplementation(async () => {
-      await new Promise<void>((resolve) => { answer = resolve })
-      return 'aborted'
-    })
-    expect(await phone('queue.enqueue', { content: 'new' })).toMatchObject({ ok: true })
-    await waitFor(() => !idle(), 'the turn to be set up')
-    await orch.stopThread(threadId, 'user')
-    const down = orch.shutdown(5_000)
-    answer()
-    await down
+  const SENT: Record<string, () => Promise<unknown>> = {
+    'from a window': () => orch.send('new', false, { threadId }),
+    'from a phone': () => phone('orchestrator.send', { content: 'new' }),
+    'from an agent': () => orch.send('new', false, { threadId, agent: { from: { threadId: 'elsewhere', title: 'Other' } } as never }),
+    'from a schedule': () => orch.send('new', false, { threadId, schedule: { jobId: 'job', occurrenceKey: 'now' } }),
+    'added by a phone': () => phone('queue.enqueue', { content: 'new' })
+  }
+  describe.each(Object.keys(SENT))('a message %s after a Stop, with its turn still being set up', (how) => {
+    // The drive answers only when the test says so, whatever is stopped meanwhile.
+    const settingUp = async () => {
+      await stopped('a turn from a window', ['typed'], 'the window')
+      let answer = () => {}
+      const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementation(async () => {
+        await new Promise<void>((resolve) => { answer = resolve })
+        return 'aborted'
+      })
+      const sent = SENT[how]!().catch(() => undefined)
+      await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+      return async (shutdown: boolean) => {
+        const down = shutdown ? orch.shutdown(5_000) : undefined
+        answer()
+        await Promise.all([down, sent])
+        await waitFor(idle, 'the turn to end')
+      }
+    }
+    const nothingOfIt = async () => {
+      await quiet()
+      expect(ran).toEqual([])
+      expect(waiting()).toEqual([['typed', true]])
+    }
 
-    await restart()
-    await quiet()
-    expect(ran).toEqual([])
-    expect(waiting()).toEqual([['typed', true], ['new', true]])
+    it('ends with a second Stop', async () => {
+      const end = await settingUp()
+      await orch.stopThread(threadId, 'user')
+      await end(false)
+      await nothingOfIt()
+    })
+
+    it('ends with a second Stop also when Mousse shuts down right after it', async () => {
+      const end = await settingUp()
+      await orch.stopThread(threadId, 'user')
+      await end(true)
+      await restart()
+      await nothingOfIt()
+    })
+
+    it('runs after a restart when only the shutdown cut it off', async () => {
+      const end = await settingUp()
+      await end(true)
+      await restart()
+      await drained(['new', 'typed'])
+    })
   })
 
   it('messages sent or added after a Stop run in that order after a restart, then what the Stop held', async () => {

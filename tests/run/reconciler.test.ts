@@ -160,6 +160,17 @@ describe('Reconciler', () => {
     expect(reconciler.runOnce().queuedStarts).toEqual([])
   })
 
+  it('rule 5: a queued run a Stop came after ends instead of starting again', async () => {
+    const { store, engine, outbox, reconciler } = setup()
+    const sent = await engine.dispatch({ kind: 'send', threadId: 't', clientRequestId: 'send-1', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    outbox.enqueue({ threadId: 't', runId: sent.runId, kind: 'turn.start', payload: { runId: sent.runId, threadId: 't', input: 'hello', reuseLastUser: false } })
+    engine.stopSubtree({ threadId: 't', reason: 'user' })
+    outbox.cancelProcessBound('daemon_restart')
+    expect(reconciler.runOnce()).toMatchObject({ queuedStarts: [], strandedCancelled: [sent.runId] })
+    expect(store.getRun(sent.runId)).toMatchObject({ status: 'cancelled', outcome: { error: 'cancelled_before_start' } })
+  })
+
   it('rule 5: a stranded queued run without a stored send is cancelled', async () => {
     const { store, engine, outbox, reconciler } = setup()
     const sent = await engine.dispatch({ kind: 'send', threadId: 't', clientRequestId: 'send-1', source: 'gui' })

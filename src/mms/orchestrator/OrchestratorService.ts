@@ -16956,7 +16956,7 @@ export class OrchestratorService extends EventEmitter {
       return turnResponse
     } catch (error) {
       // A Stop ended the turn's setup (its waits for the repository or the worktree): nothing of the turn runs.
-      if (session.setupStop?.signal.aborted && !session.activeTurn && !this.lifecycle.signal.aborted) {
+      if (session.setupStop?.signal.aborted && !session.activeTurn) {
         turnResponse = this.endTurnBeforeStart(session, opts?.runId, opts?.queueItemId, opts?.claimOwnerToken)
         return turnResponse
       }
@@ -17370,11 +17370,11 @@ export class OrchestratorService extends EventEmitter {
     // A turn that cannot start now runs later, in its place: a claimed item goes back where it was
     // (never a replacement at the tail); anything else is queued with its run.
     const requeueUnstarted = (): OrchestratorResponse => {
-      // A phone disconnected or stopped before shutdown. Its unaccepted input must not become new work.
-      if (opts?.source === 'remote' && !queueItemId && (setupStop.signal.aborted ||
-          (opts.externalSignal?.aborted && !this.isShutdownAbort(opts.externalSignal.reason)))) {
-        return this.endTurnBeforeStart(session, opts.runId, queueItemId, claimOwnerToken)
-      }
+      // A Stop, or the phone that sent it going away, came before the shutdown: the turn ends as it does without one.
+      // A Stop that came before the setup leaves a queued message held; one that has no place in the queue ends too.
+      const phoneLeft = opts?.source === 'remote' && opts.externalSignal?.aborted && !this.isShutdownAbort(opts.externalSignal.reason)
+      if (setupStop.signal.aborted || (!queueItemId && (session.abortRequested || phoneLeft)))
+        return this.endTurnBeforeStart(session, opts?.runId, queueItemId, claimOwnerToken)
       // An edited prompt never waits in the queue, where nothing would check its branch: it is refused instead.
       if (expectedBranchOf(input)) throw new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
       // Nor does a bound send, which would run later on whatever the thread has then: its run ends unstarted.

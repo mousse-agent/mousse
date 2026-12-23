@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
-import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
+import { Reconciler } from '../../src/mms/run/Reconciler'
+import { holdTurnStarts, PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -109,6 +110,39 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     expect(prompts(adapter)).toEqual(['A', 'B'])
   })
 
+  // It was sent straight from the window: no queue row, and the worker has not taken its start yet.
+  it.each(['a crash', 'a shutdown', 'a shutdown while it is set up'])('a message stopped before its turn began does not run after %s', async (how) => {
+    const w = setup([])
+    const letGo = holdTurnStarts(w.d.engine, w.thread.id)
+    void w.send('first').catch(() => undefined)
+    const run = (d: Phase6Daemon) => d.engine.listRuns(w.thread.id)[0]
+    await waitFor(() => run(w.d) !== undefined, 'the message to be saved')
+    await w.d.orch.stopThread(w.thread.id, 'user')
+    let answer = () => {}
+    if (how === 'a shutdown while it is set up') {
+      const drive = vi.spyOn(w.d.orch, 'waitForThreadFolders').mockImplementation(async () => {
+        await new Promise<void>((resolve) => { answer = resolve })
+        return 'aborted'
+      })
+      letGo()
+      w.d.worker.notify()
+      await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    }
+    if (how !== 'a crash') {
+      const down = w.d.shutdown()
+      answer()
+      await down
+    }
+
+    const { d, adapter } = await restart(w.dir, w.d)
+    new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools }).runOnce()
+    d.orch.recoverAndDrainPendingQueues()
+    d.worker.notify()
+    await settle()
+    expect(prompts(adapter)).toEqual([])
+    expect(run(d)).toMatchObject({ status: 'cancelled' })
+  })
+
   /** Marks `id` in the saved queue as queued by the owner's bot b1. */
   const queuedByBot = (w: ReturnType<typeof setup>, id: string) => w.d.engine.queue.mutate(w.thread.id, (items) => items.map((item) => item.id === id
     ? { ...item, origin: { kind: 'agent' as const, threadId: 'bot-chat', runId: 'bot-run', bot: { id: 'b1', name: 'alpha' } } }
@@ -158,9 +192,8 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
     await w.d.orch.stopThread(w.thread.id, 'user')
 
-    // The process is gone before the turn gives its message back.
-    vi.spyOn(w.d.engine.queue, 'requeue').mockReturnValue(false)
-    vi.spyOn(w.d.engine.queue, 'withdraw').mockReturnValue(false)
+    // The process is gone before the turn ends.
+    vi.spyOn(w.d.orch as unknown as { endTurnBeforeStart: () => unknown }, 'endTurnBeforeStart').mockReturnValue({ message: '', actions: [], queued: true })
     const restarted = restart(w.dir, w.d)
     answer()
     const { d, adapter } = await restarted
