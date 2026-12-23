@@ -3746,14 +3746,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           if (picked) rememberPick(ctx, threadId, { worktreeEnabled: true })
           return chosen
         }
-        await settledPreparation(directory, replaced)
-        if (!latest()) return ctx.mms.threads.getThread(threadId)!
         // Its first message is waiting for that worktree: another choice now would take it away and run the message in the
         // project's folder.
-        const messageWaits = (): boolean => !enabled && ctx.mms.threads.getThread(threadId)?.worktreeEnabled !== false && ctx.mms.orchestrator.hasLocalTurn(threadId)
+        const refuseWhileMessageWaits = (): void => {
+          if (!enabled && ctx.mms.threads.getThread(threadId)?.worktreeEnabled !== false && ctx.mms.orchestrator.hasLocalTurn(threadId)) throw worktreeLocked()
+        }
+        refuseWhileMessageWaits()
+        await settledPreparation(directory, replaced)
+        if (!latest()) return ctx.mms.threads.getThread(threadId)!
+        refuseWhileMessageWaits()
         // Refused at once, without waiting for the thread's lease: the window then makes a new thread for the send.
         const shown = ctx.mms.threads.getThread(threadId)
-        if (messageWaits()) throw worktreeLocked()
         if (shown && shown.worktreeEnabled !== enabled && checkoutLocked(ctx, threadId, directory, new ThreadWorkspaceManager(directory).load())) {
           if (!latest()) return shown
           throw worktreeLocked()
@@ -3776,7 +3779,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           }
           if (enabled && workspace?.prepared) await manager.forgetGonePreparation(lease)
           if (!latest()) return ctx.mms.threads.getThread(threadId)!
-          if (messageWaits()) throw worktreeLocked()
+          refuseWhileMessageWaits()
           const updated = ctx.mms.threads.setThreadWorktreeEnabled(threadId, enabled)
           if (picked) rememberPick(ctx, threadId, { worktreeEnabled: enabled })
           if (!enabled && workspace?.prepared) {

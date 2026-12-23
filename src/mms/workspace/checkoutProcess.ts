@@ -99,7 +99,7 @@ export async function clearUnindexedCheckoutFiles(worktreePath: string, adminDir
     }
     return real
   }
-  const written: Array<{ path: string; oid: string }> = []
+  const written: Array<{ path: string; oid: string; empty: boolean }> = []
   for (const entry of (await git(['ls-tree', '-r', '-z', '--full-tree', 'HEAD'])).split('\0')) {
     const match = /^(\d+) blob (\w+)\t([^\n]+)$/.exec(entry)
     if (!match) continue
@@ -111,12 +111,13 @@ export async function clearUnindexedCheckoutFiles(worktreePath: string, adminDir
     if (mode === '120000') {
       const target = file?.isSymbolicLink() ? await readlink(full, 'buffer') : file?.isFile() ? await readFile(full) : undefined
       if (target && blobId(target, oid) === oid) await unlink(full)
-    } else if (file?.isFile()) written.push({ path, oid })
+    } else if (file?.isFile()) written.push({ path, oid, empty: file.size === 0 })
   }
   if (!written.length) return
   const oids = (await git(['hash-object', '--stdin-paths'], written.map((file) => file.path).join('\n') + '\n')).split(/\r?\n/)
   for (const [i, file] of written.entries()) {
-    if (oids[i] === file.oid) await unlink(join(worktreePath, file.path))
+    // Git creates a file before it writes it: a Stop in between leaves it empty, and it holds nothing to keep.
+    if (file.empty || oids[i] === file.oid) await unlink(join(worktreePath, file.path))
   }
 }
 

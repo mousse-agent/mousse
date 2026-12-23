@@ -595,8 +595,8 @@ describe('the first turn in a new worktree', () => {
     expect(await beforeCheckout(w.toggle(draft.id, true, true))).not.toBe('waits')
     for (const content of ['one', 'two']) await w.call('orchestrator.send', { threadId: draft.id, content, clientRequestId: content, await: 'ack' })
     const folder = w.toggle(draft.id, false, true).then(() => 'switched', (error: { code?: string }) => error.code)
+    expect(await beforeCheckout(folder)).toBe('worktree_locked')
     held.finish()
-    expect(await folder).toBe('worktree_locked')
     await waitFor(() => w.pi.turns.length === 2, 'both messages to reach the provider', 50_000)
     expect(w.pi.turns.map((turn) => [turn.prompt.includes('one') && !turn.prompt.includes('two'), turn.cwd])).toEqual([[true, prepared.worktreePath], [false, prepared.worktreePath]])
     expect(w.pi.turns[1]?.prompt).toContain('two')
@@ -714,6 +714,20 @@ describe('the first turn in a new worktree', () => {
     await expect(resume()).rejects.toThrow(/b-dangling[\s\S]*c-folder/)
     expect(readlinkSync(join(cwd, 'b-dangling'))).toBe('mine')
     expect(existsSync(join(outside, 'file.txt'))).toBe(true)
+  }, 60_000)
+
+  it.skipIf(process.platform === 'win32')('finishes a stopped checkout whose last file Git had only created, and keeps one with other text', async () => {
+    const { w, cwd, manager, resume } = await stoppedWithLinks()
+    const last = join(cwd, 'c-folder', 'file.txt')
+    writeFileSync(last, 'mine\n')
+    await expect(resume()).rejects.toThrow(/c-folder/)
+    expect(readFileSync(last, 'utf8')).toBe('mine\n')
+    // Git creates a file before it writes it, so one that a Stop ended in between is empty.
+    writeFileSync(last, '')
+    expect(await resume()).toBe(true)
+    expect(manager.load()?.lifecycle).toBe('ready')
+    expect(readFileSync(last, 'utf8')).toBe('same\n')
+    expect(w.git(cwd, 'status', '--porcelain')).toBe('')
   }, 60_000)
 
   it('preserves the disk slot after a crash until the surviving Git writer finishes', async () => {
