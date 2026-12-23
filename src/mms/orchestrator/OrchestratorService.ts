@@ -144,6 +144,7 @@ import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/thre
 import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
+import type { SettingsToolHost } from '../run/mcp/appTools/settings'
 import type { VoiceSettingsToolHost } from '../run/mcp/appTools/voice'
 import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
 import { RelayCatalog, relayTurnContext } from '../run/mcp/relay/catalog'
@@ -1585,6 +1586,9 @@ export class OrchestratorService extends EventEmitter {
   /** The profile's voice chat settings, for the agents' `voice_settings_read` and `voice_settings_set`. */
   private voiceTools?: VoiceSettingsToolHost
   setVoiceTools(tools: VoiceSettingsToolHost | undefined): void { this.voiceTools = tools }
+  /** The profile's settings, for a bot's `settings_read` and `settings_set`. */
+  private settingsTools?: SettingsToolHost
+  setSettingsTools(tools: SettingsToolHost | undefined): void { this.settingsTools = tools }
   /**
    * Secrets agents asked for in threads (#595): the tools' host, and each thread's masker. Every message of a thread
    * that may use a secret is masked before it is sent to a window, saved, handed off or forked, so a value an agent's
@@ -6229,7 +6233,8 @@ export class OrchestratorService extends EventEmitter {
       ownerReplyTarget: (callerThreadId, ownerReply) => this.ownerReplyTarget(callerThreadId, ownerReply),
       automations: () => this.automationTools,
       appearance: () => this.appearanceTools,
-      voice: () => this.voiceTools
+      voice: () => this.voiceTools,
+      settings: () => this.settingsTools
     }
   }
 
