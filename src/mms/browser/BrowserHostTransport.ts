@@ -112,6 +112,8 @@ const MAX_DESKTOP_LEASES = 16
 const WATCHED_MS = 15_000
 /** Ended surfaces a host session remembers, so a takeover still in flight when its surface ended never lands. */
 const MAX_ENDED_LEASES = 256
+/** How soon a control notice the connection had no room for is told again. */
+const CONTROL_RETRY_MS = 20
 
 function asPositiveMs(value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback
@@ -397,7 +399,10 @@ export class BrowserHostTransport {
   private publishControl(id: string, control: TabControl): void {
     const session = this.active
     if (!session || session.connection.lifetime.aborted) return
-    void session.connection.emit({ kind: 'control', hostSessionId: session.hostSessionId, ...this.describeControl(id, control) }).catch(() => {})
+    void session.connection.emit({ kind: 'control', hostSessionId: session.hostSessionId, ...this.describeControl(id, control) }).catch((error: unknown) => {
+      // The connection takes only a few messages at once, and many tabs may change together: this one is told again, as it is then.
+      if (error instanceof DomainRpcError && error.code === 'resource_limit') setTimeout(() => this.publishControl(id, control), CONTROL_RETRY_MS).unref()
+    })
   }
 
   /**
