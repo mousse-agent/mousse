@@ -77,7 +77,7 @@ export class SecretRequests extends EventEmitter {
   }
 
   /** Puts a card in the thread and waits for the person. */
-  request(threadId: string, input: SecretRequestInput, options: { signal?: AbortSignal; timeoutMs?: number; detach?: boolean } = {}): Promise<SecretRequestOutcome> {
+  request(threadId: string, input: SecretRequestInput, options: { signal?: AbortSignal; timeoutMs?: number; detach?: boolean; setByRun?: string } = {}): Promise<SecretRequestOutcome> {
     const label = input.label.trim().slice(0, 120)
     const reason = input.reason.trim().slice(0, 600)
     const link = safeSecretLink(input.link)
@@ -105,7 +105,7 @@ export class SecretRequests extends EventEmitter {
         if (timer) clearTimeout(timer)
         options.signal?.removeEventListener('abort', onAbort)
         this.emit('changed', { threadId })
-        if (entry.detached) this.postLate(threadId, requestId, label, outcome)
+        if (entry.detached) this.postLate(threadId, requestId, label, outcome, options.setByRun)
         else resolve(outcome)
       }
       const detach = (): void => {
@@ -132,7 +132,7 @@ export class SecretRequests extends EventEmitter {
   }
 
   /** A detached request was answered, reused or declined: the thread's inbox hears it once, by name, never the value. */
-  private postLate(threadId: string, requestId: string, label: string, outcome: SecretRequestOutcome): void {
+  private postLate(threadId: string, requestId: string, label: string, outcome: SecretRequestOutcome, setByRun?: string): void {
     if (outcome.kind !== 'stored' && outcome.kind !== 'saved_reused' && outcome.kind !== 'declined') return
     const text = outcome.kind === 'declined'
       ? `The user declined your secret request for ${label}. Nothing was stored. Carry on without it, and do not ask for it again unless the user asks you to.`
@@ -143,7 +143,8 @@ export class SecretRequests extends EventEmitter {
       label: outcome.kind === 'declined' ? `Secret declined · ${label}` : `Secret given · ${label}`,
       brief: `Asked for ${label}`,
       text,
-      attention: 'needed'
+      attention: 'needed',
+      ...(setByRun ? { setByRun } : {})
     }
     try {
       this.options.post?.(threadId, payload, `secret-request:${requestId}`)

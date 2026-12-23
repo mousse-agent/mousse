@@ -102,6 +102,6 @@ export interface OtherComputerThreadMessage {
   messageId: string
   /** The other computers whose person wrote the turn that tagged the bot: that computer checks each (`from`). */
   from?: readonly string[]
-  /** The thread's turn is on a webhook request's chain, or its computer can't tell; absent: it is on none. */
-  webhookRooted?: true | 'unknown'
+  /** The thread's turn is on a webhook request's chain, or its computer can't follow it back; absent: it is on none. */
+  webhookRooted?: true
 }
