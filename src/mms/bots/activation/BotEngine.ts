@@ -446,8 +446,8 @@ export interface BotEngineHost {
   browser?: {
     closeBot(botId: string): Promise<void>
     forgetBot(botId: string): Promise<void>
-    resumeAsk?(tabId: string, askId: string): { ok: true } | { ok: false; reason: 'held_by_person' | 'stale' }
-    cancelAsk?(tabId: string, askId: string): void
+    /** Ends a parked ask of the tab: `done` when the owner says it is finished. False when it was over already. */
+    endAsk?(tabId: string, askId: string, done: boolean): boolean
     /** The owner wrote to the bot: the tabs they used in its browser on their own are free for it again. */
     ownerWrote?(botId: string): void
     tab?(botId: string): import('../../../shared/bots/personal/chat').BotBrowserTabSummary | undefined
@@ -14288,11 +14288,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row || row.botId !== botId || !entry || entry.card.askId !== askId || entry.card.status !== 'open') {
       throw new BotEngineError('conflict', 'That browser tab is no longer waiting for you.')
     }
-    const released = this.host.browser?.resumeAsk?.(entry.card.tabId, askId) ?? { ok: true as const }
-    if (!released.ok) {
-      if (released.reason === 'held_by_person') {
-        throw new BotEngineError('conflict', 'Hand the tab back first, then press Resume.')
-      }
+    if (this.host.browser?.endAsk?.(entry.card.tabId, askId, true) === false) {
       this.endBrowserAsk(workId, askId, 'closed')
       throw new BotEngineError('conflict', 'That browser tab is no longer waiting for you.')
     }
@@ -14300,7 +14296,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return { resumed: true }
   }
 
-  /** Called by `AgentBrowser` when a parked browser ask ended outside `resumeBrowserAsk` / `cancelParkedAsk`. */
+  /** Called by `AgentBrowser` when a parked browser ask ended outside `endParkedAsk`. */
   browserAskEnded(tabId: string, askId: string, outcome: 'resumed' | 'closed' | 'cancelled'): void {
     for (const [workId, entry] of this.browserAsks) {
       if (entry.card.tabId !== tabId || entry.card.askId !== askId || entry.card.status !== 'open') continue
@@ -14344,7 +14340,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       entry.card = { ...entry.card, status }
       const row = this.store.activation(workId)
       if (row) this.saveBrowserAsk(row.botId, entry.messageId, entry.card)
-      this.host.browser?.cancelAsk?.(entry.card.tabId, entry.card.askId)
+      this.host.browser?.endAsk?.(entry.card.tabId, entry.card.askId, false)
       this.chat.republish(entry.messageId)
     }
     this.browserAsks.delete(workId)

@@ -8,7 +8,7 @@ import { forEachYielding } from '../startup/startupTiming'
 import { inTurnBoundary, turnBoundaryMark, turnBoundaryOutput, turnBoundaryReplyDone, turnBoundaryStarted } from '../diagnostics/turnBoundary'
 import { closeRepositoryFacts, forgetRepositoryFacts, openRepositoryFacts, withRepositoryFactsScope } from '../git/repositoryFacts'
 import { describeQuestionAnswers } from './questionAnswers'
-import { isQuestionAnswerRow, type OpenQuestionCloseReason } from '../run/OpenQuestions'
+import { isQuestionAnswerRow, type OpenQuestionCloseReason, type OpenQuestionRecord } from '../run/OpenQuestions'
 import { latestReplyPreview } from '../../shared/threadPreview'
 import type { SecretToolHost } from '../run/mcp/appTools/secrets'
 import { readTerminals } from '../run/mcp/appTools/terminals'
@@ -2488,7 +2488,11 @@ export class OrchestratorService extends EventEmitter {
   /** What the thread runs in the background changed: the app is told (`thread.backgroundWork`). */
   backgroundWorkChanged(threadId: string): void {
     this.emit('background-work', { threadId })
-    // What the thread runs holds its tasks (`threadBackgroundWork`): one that ended may let them publish.
+    this.settleHeldTasks(threadId)
+  }
+
+  /** What the thread runs or waits on holds its tasks (`threadBackgroundWork`): one that ended may let them publish. */
+  private settleHeldTasks(threadId: string): void {
     try {
       this.runEngine.store.settleHold(threadId)
     } catch (error) {
@@ -3109,7 +3113,7 @@ export class OrchestratorService extends EventEmitter {
       this.refreshSessionQueueFromDisk(session)
       return session.isTurnRunning() || session.turnAdmitted || listPendingQueue(session.queue).some((item) => item.intent === 'normal')
     },
-    waitingForPerson: (threadId) => this.questions.listPendingForThread(threadId).length > 0 || this.runEngine.approvals.listPending(threadId).length > 0,
+    waitingForPerson: (threadId) => this.questions.waitsForPerson(threadId) || this.runEngine.approvals.listPending(threadId).length > 0,
     now: () => new Date().toISOString()
   })
   /** Whether goals cut off by the previous daemon were marked stopped (once, before any queue drains). */
@@ -4034,9 +4038,9 @@ export class OrchestratorService extends EventEmitter {
     this.attachInFlightCanceller()
     // Input (4) of the hold predicate: synchronous, in memory, never throws (it is read inside transactions).
     engine.store.setProviderBackgroundWork((threadId) => this.providerBackground.has(threadId))
-    // Input (6): what the thread's agent left running (monitors, background commands, holds); each end tells it, and that
-    // turn's answer is the task's result.
-    engine.store.setThreadBackgroundWork((threadId) => this.monitors?.has(threadId) === true)
+    // Input (6): what the thread's agent left running (monitors, background commands, holds) or waits on a person for in
+    // its browser; each end tells it, and that turn's answer is the task's result.
+    engine.store.setThreadBackgroundWork((threadId) => this.monitors?.has(threadId) === true || this.questions.browserAsks(threadId).length > 0)
     // Input (5): steers a live turn has not read yet become a follow-up turn only after its terminal write.
     engine.store.setUnreadSteers((threadId) => this.hasUnreadSteers(threadId))
     this.questionRouterOff = this.routeSubagentQuestions(engine)
@@ -4167,15 +4171,19 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * A Stop, an archive or a delete closes the questions the thread's agent asked without waiting: nothing would act on
-   * their answers. The thread says which were closed, so the card's going away is explained.
+   * A Stop, an archive or a delete closes the questions the thread's agent asked without waiting (`only`: a tab that is
+   * gone closes the request made there): nothing would act on their answers. The thread says which were closed, so the
+   * card's going away is explained.
    */
-  private closeOpenQuestions(threadId: string, reason: OpenQuestionCloseReason): void {
+  closeOpenQuestions(threadId: string, reason: OpenQuestionCloseReason, only?: readonly OpenQuestionRecord[]): void {
     try {
-      const closed = this.questions.closeOpenForThread(threadId, reason)
+      const closed = this.questions.closeOpen(only ?? threadId, reason)
       if (closed.length === 0 || reason === 'thread_deleted') return
       const what = closed.length === 1 ? `The open question "${closed[0]!.questions[0]?.prompt.replace(/\s+/g, ' ').slice(0, 120) ?? ''}" was` : `${closed.length} open questions were`
-      this.noteProviderNotice(threadId, `${what} closed because the thread was ${reason === 'archived' ? 'archived' : 'stopped'}.`)
+      const why = reason === 'tab_closed' ? 'its browser tab closed'
+        : reason === 'restarted' ? 'Mousse restarted. Send a message to go on'
+          : `the thread was ${reason}`
+      this.noteProviderNotice(threadId, `${what} closed because ${why}.`)
     } catch (error) {
       console.warn('open questions could not be closed', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -4765,7 +4773,9 @@ export class OrchestratorService extends EventEmitter {
    * Returns the function that removes the listeners.
    */
   private routeSubagentQuestions(engine: RunEngine): () => void {
-    const onPending = (event: { requestId: string; threadId: string }): void => {
+    const onPending = (event: PendingUserQuestions & { threadId: string }): void => {
+      // A step in the subagent's browser: only a person can do it, so its parent has nothing to answer.
+      if (event.questions[0]?.browser) return
       try {
         const lineage = engine.delegations.getLineage(event.threadId)
         if (!lineage || lineage.relationship !== 'subagent' || this.titleOf(lineage.parentThreadId) === undefined) return
@@ -4794,6 +4804,7 @@ export class OrchestratorService extends EventEmitter {
       } catch (error) {
         console.warn('a cleared question\'s notice could not be acknowledged', { threadId: event.threadId, error: error instanceof Error ? error.message : String(error) })
       }
+      this.settleHeldTasks(event.threadId)
       this.drainAfterAnswer(event.threadId)
     }
     this.questions.on('pending', onPending)
@@ -5779,7 +5790,12 @@ export class OrchestratorService extends EventEmitter {
       signal.addEventListener('abort', stopped, { once: true })
       this.unwatchEffectWorker = () => signal.removeEventListener('abort', stopped)
       // Answers committed before the previous process died continue their threads once turns can run.
-      setImmediate(() => { if (this.effectWorker === worker) this.resumeUndeliveredApprovals() })
+      setImmediate(() => {
+        if (this.effectWorker !== worker) return
+        this.resumeUndeliveredApprovals()
+        // The tabs of steps asked for before a restart are lost to the browser here, whoever kept them open.
+        for (const ask of this.questions.browserAsks()) this.closeOpenQuestions(ask.threadId, 'restarted', [ask])
+      })
     }
   }
 
@@ -11807,7 +11823,7 @@ export class OrchestratorService extends EventEmitter {
       inbox: engine.inbox,
       store: engine.store,
       thread: (threadId) => this.threadStore?.getThread(threadId),
-      hasPendingQuestion: (threadId) => this.questions.listPendingForThread(threadId).length > 0,
+      hasPendingQuestion: (threadId) => this.questions.waitsForPerson(threadId),
       remote: (threadId) => this.remoteSubagentOverlay(threadId),
       hasWake: (threadId) => this.hasThreadWake(threadId)
     }, parentThreadId)

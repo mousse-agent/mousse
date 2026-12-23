@@ -1145,8 +1145,8 @@ describe('agent browser tools', () => {
     const described = transport.describeControl('tab-1', transport.controls.get('tab-1')!)
     expect(described).toMatchObject({ tabId: 'tab-1', holder: 'asked', asks: 'Solve the captcha' })
 
-    const resumedControl = transport.resumeAsk('parent', 'tab-1', described.epoch)
-    expect(resumedControl.holder).toBe('agent')
+    transport.controls.get('tab-1')!.resume(described.epoch)
+    expect(transport.controls.get('tab-1')!.current.kind).toBe('agent')
     const outcome = await waiting
     expect(outcome.isError).toBeUndefined()
     expect(JSON.parse(outcome.text)).toMatchObject({ tabId: 'tab-1', status: 'resumed' })
@@ -1178,7 +1178,7 @@ describe('agent browser tools', () => {
       host: transport,
       parkHumanAsk: (ask) => {
         parked.push({ tabId: ask.tabId, askId: ask.askId, reason: ask.reason, runId: ask.runId })
-        return true
+        return ask.askId
       },
       onParkedAskEnded: (event) => ended.push(event)
     })
@@ -1208,17 +1208,17 @@ describe('agent browser tools', () => {
     expect(transport.controls.get('tab-2')?.current.kind).toBe('idle')
     expect(ended).toEqual([])
 
-    // Person takes over tab-1: Resume refuses auto-handback; handing back without Resume keeps the ask open.
+    // Handing the tab back without a Resume keeps the ask open.
     const person = new AbortController()
     const control1 = transport.controls.get('tab-1')!
     control1.takeOver(person.signal, control1.current.epoch)
-    expect(browser.resumeParkedAsk('tab-1', askId)).toEqual({ ok: false, reason: 'held_by_person' })
     control1.handBack(person.signal, control1.current.epoch)
     expect(transport.controls.get('tab-1')?.current).toMatchObject({ kind: 'asked', askId })
 
-    // Resume succeeds exactly once and moves tab-1 to idle so the resumed run must observe fresh.
-    expect(browser.resumeParkedAsk('tab-1', askId)).toEqual({ ok: true })
-    expect(browser.resumeParkedAsk('tab-1', askId)).toEqual({ ok: false, reason: 'stale' })
+    // Done succeeds exactly once, also while a person holds tab-1, and leaves it idle so the resumed run must observe fresh.
+    control1.takeOver(person.signal, control1.current.epoch)
+    expect(browser.endParkedAsk('tab-1', askId, true)).toBe(true)
+    expect(browser.endParkedAsk('tab-1', askId, true)).toBe(false)
     expect(transport.controls.get('tab-1')?.current.kind).toBe('idle')
     const run2 = { threadId: 'parent', runId: 'run-2' }
     await expect(browser.act(run2, 'tab-1', { kind: 'click', x: 10, y: 10 }, new AbortController().signal)).rejects.toMatchObject({ code: 'observe_first' })
@@ -1247,13 +1247,13 @@ describe('agent browser tools', () => {
     expect(ended.filter((e) => e.askId === remoteAskId)).toEqual([{ tabId: 'tab-2', askId: remoteAskId, outcome: 'resumed' }])
     expect(control2.current.kind).toBe('idle')
 
-    // cancelParkedAsk while a person holds the tab clears the ask without taking the tab away.
+    // Ending an ask that was not done while a person holds the tab clears the ask without taking the tab away.
     const run3 = { threadId: 'parent', runId: 'run-3' }
     const resCancel = await browser.requestHuman(run3, 'tab-2', 'Approve step', new AbortController().signal)
     const cancelAskId = (resCancel as { askId: string }).askId
     const holder = new AbortController()
     control2.takeOver(holder.signal, control2.current.epoch)
-    browser.cancelParkedAsk('tab-2', cancelAskId)
+    browser.endParkedAsk('tab-2', cancelAskId, false)
     expect(control2.current.kind).toBe('human')
     expect(control2.openAsk).toBeUndefined()
   })

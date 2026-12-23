@@ -4,7 +4,7 @@ import { useAppStore } from '../stores/appStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
 import { nativeTabLabel, nativeTabName, type NativeBrowserTab } from '../../shared/nativeBrowser'
-import { openNativeTab, threadHasBrowser } from '../stores/nativeBrowserStore'
+import { openNativeTab, selectNativeTab, threadHasBrowser } from '../stores/nativeBrowserStore'
 import { showToast } from '../components/ui/Toast'
 
 export interface SurfaceChoice {
@@ -196,6 +196,17 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     if (another || visible.length === 0) store.addProjectTerminalTab(threadId, options.local ? { local: true } : undefined)
   }
   store.openSurfaceKind(kind)
+}
+
+/** Shows the active thread's browser beside the chat on `tabId`; a thread of another computer shows that computer's. */
+export function showBrowserTab(tabId: string): void {
+  const store = useAppStore.getState()
+  const thread = store.threads.find((entry) => entry.id === store.activeThreadId)
+  if (!thread) return
+  if (thread.node) return store.openSurfaceKind('browser')
+  void selectNativeTab(thread.id, tabId).catch(() => {})
+  store.setMainView('browser')
+  store.setMainAreaOpen(true)
 }
 
 /**

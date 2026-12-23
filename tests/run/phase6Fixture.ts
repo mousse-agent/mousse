@@ -48,7 +48,7 @@ export interface SeenTurn {
   cwd: string | null
 }
 
-export type Script = (input: TurnInput) => Promise<string> | string
+export type Script = (input: TurnInput, host: AdapterHost) => Promise<string> | string
 
 /** A provider stand-in: replies come from `script`; the capability manifest is the real adapter's. */
 export class ScriptedAdapter implements ProviderAdapter {
@@ -85,7 +85,7 @@ export class ScriptedAdapter implements ProviderAdapter {
       this.failNext = null
       throw failure
     }
-    const text = await this.script(input)
+    const text = await this.script(input, host)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
     host.context.headEntryIdAfterTurn(text)
     return {
