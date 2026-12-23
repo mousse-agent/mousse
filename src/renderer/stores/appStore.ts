@@ -728,7 +728,8 @@ export interface AppState {
   failLoadedTranscript: (threadId: string, reason?: string, kind?: ComputerFailureKind) => void
   setMessages: (messages: ChatMessage[]) => void
   applyThreadMessages: (snapshot: ThreadMessagesSnapshot, profileId: string | null) => void
-  addMessage: (message: ChatMessage) => void
+  /** Adds to the shown transcript, or to the one kept for `threadId` when that thread is not shown (`undefined`: the shown one). */
+  addMessage: (message: ChatMessage, threadId?: string | null) => void
   /**
    * Takes message `id` out of thread `threadId`'s transcript, shown or kept for a later visit (`null`: the chat
    * with no thread). For a copy painted at send whose send did not go ahead.
@@ -1107,6 +1108,7 @@ export function registerComposerDraftFlush(flush: () => void): () => void {
 function saveWorkspaceBeforeLeaving(): void {
   for (const flush of [...composerDraftFlushes]) flush()
   flushPersonalWorkspaceSave()
+  saveWarmDrafts()
 }
 
 function flushPersonalWorkspaceSave(): void {
@@ -1125,6 +1127,38 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
   // what is still waiting (`flushPersonalWorkspaceSave`).
   draftSaveState = state
   if (draftSaveTimer === null) draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, DRAFT_PERSIST_THROTTLE_MS)
+}
+
+// What was typed since the warm view showed, by thread, until it is saved. This window is not bound to a profile yet, so
+// only these drafts are written, into the workspace saved for the profile the view shows (`savePersonalWorkspace` writes
+// all of it once the profile is bound).
+let warmDrafts: { profileId: string; typed: Record<string, string> } | null = null
+let warmDraftTimer: ReturnType<typeof setTimeout> | null = null
+
+function noteWarmDrafts(state: AppState, previous: AppState): void {
+  // The update that shows the view loads the saved drafts; what differs after it was typed here.
+  if (!state.warmView || state.warmView !== previous.warmView || state.composerDrafts === previous.composerDrafts) return
+  warmDrafts ??= { profileId: state.warmView.profileId, typed: {} }
+  for (const key of new Set([...Object.keys(previous.composerDrafts), ...Object.keys(state.composerDrafts)])) {
+    if (state.composerDrafts[key] !== previous.composerDrafts[key]) warmDrafts.typed[key] = state.composerDrafts[key] ?? ''
+  }
+  if (warmDraftTimer === null) warmDraftTimer = setTimeout(saveWarmDrafts, DRAFT_PERSIST_THROTTLE_MS)
+}
+
+function saveWarmDrafts(): void {
+  if (warmDraftTimer !== null) {
+    clearTimeout(warmDraftTimer)
+    warmDraftTimer = null
+  }
+  const typed = warmDrafts
+  warmDrafts = null
+  if (!typed || typeof window === 'undefined') return
+  try {
+    const key = `mousse-profile-${typed.profileId}-workspace`
+    const saved = JSON.parse(window.localStorage.getItem(key) ?? '{}') as { composerDrafts?: Record<string, string> }
+    const composerDrafts = Object.fromEntries(Object.entries({ ...saved.composerDrafts, ...typed.typed }).filter(([, text]) => text))
+    window.localStorage.setItem(key, JSON.stringify({ ...saved, composerDrafts }))
+  } catch { /* quota/private mode */ }
 }
 
 /** The drafts as saved: each thread's own, then the messages of it still waiting to be sent again after a reconnect. */
@@ -1666,12 +1700,19 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       if (messages === s.messages && !s.transcriptPending) return s
       return { messages, transcriptPending: false }
     }),
-  addMessage: (message) =>
+  addMessage: (message, threadId) => {
+    if (threadId && threadId !== get().activeThreadId) {
+      // One message is not a transcript to open from: a thread whose copy is gone shows it once it is read again.
+      const kept = messageCache.get(threadId)
+      if (kept) rememberMessages(threadId, upsertMessage(kept, message))
+      return
+    }
     set((s) => {
       const messages = upsertMessage(s.messages, message)
       if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
       return { messages }
-    }),
+    })
+  },
   dropMessage: (threadId, id) => {
     const kept = threadId ? messageCache.get(threadId) : undefined
     if (threadId && kept?.some((message) => message.id === id)) {
@@ -2063,6 +2104,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     // lists and transcript replace it as they arrive.
     const keepsWarmView = !profileActivated && state.warmView?.profileId === profileId
     if (profileActivated) savePersonalWorkspace(state)
+    else saveWarmDrafts()
     profileActivated = true
     messageCache.clear()
     messageCacheOrder.splice(0)
@@ -2186,7 +2228,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
 // blocks the main thread with a synchronous JSON.stringify + localStorage.setItem.
 // Clearing a draft (e.g. on send), profile switches, other workspace edits, and window close/hide flush immediately.
 useAppStore.subscribe((state, previous) => {
-  if (!profileActivated) return
+  if (!profileActivated) {
+    noteWarmDrafts(state, previous)
+    return
+  }
   if (state.profileId !== previous.profileId) {
     savePersonalWorkspace(state)
     return

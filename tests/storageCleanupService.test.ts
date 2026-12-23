@@ -16,7 +16,7 @@ import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
 import { sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
-import { acquireExecutionLease, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner, releaseExecutionLeaseHandle, tryAcquireExecutionLease, waitAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
+import { acquireExecutionLease, isExecutionLeaseHeld, releaseExecutionLeaseHandle, tryAcquireExecutionLease, waitAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { committedGitTemplate } from './support/gitBase'
@@ -439,6 +439,24 @@ describe('low disk', () => {
     // Trimmed only: nothing was saved or removed.
     expect(worktrees.every((worktree) => existsSync(join(worktree, 'a.txt')))).toBe(true)
     expect((await f.list.atPath(f.worktree))!.state.kind).toBe('trimmed')
+  }, 60_000)
+
+  it('trims a worktree again once a turn worked in it and its packages are back', async () => {
+    const { f } = lowDisk(5)
+    await f.service.checkLowDisk()
+    expect(trimmed(f.worktree)).toBe(true)
+    const id = (await f.list.atPath(f.worktree))!.id
+    expect((await f.service.worktreeRows()).rows.find((row) => row.id === id)).toMatchObject({ group: 'trimmed' })
+
+    // A turn an hour and a half ago, which installed the packages again.
+    await f.list.touch(f.worktree, Date.now() - 90 * 60_000)
+    modules(f.worktree)
+    const row = (await f.service.worktreeRows()).rows.find((entry) => entry.id === id)!
+    expect(row.group).toBe('live')
+    expect(row.actions).toContain('trim')
+
+    await f.service.checkLowDisk()
+    expect(trimmed(f.worktree)).toBe(true)
   }, 60_000)
 
   it('skips a worktree in use in any profile, one kept ready and one used in the last hour, and then lets the drive be', async () => {

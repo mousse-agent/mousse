@@ -1,6 +1,6 @@
 import { NetError } from '../../shared/net/errors'
 import { routePriority } from '../../shared/netEngine/verifiedRoutes'
-import type { NodeId, StreamId } from '../../shared/net'
+import type { NodeId } from '../../shared/net'
 import { engineLimits } from './limits'
 import { sayRemoved } from './farewell'
 import { EngineClient, type EngineClientPort } from './session/client'
@@ -12,6 +12,18 @@ export function pathPriority(route?: EngineRoute): number {
   if (route?.kind === 'relay' || route?.class === 'relay_bulk') return routePriority('relay')
   return routePriority(route?.class ?? (route?.kind === 'quic' ? 'quic' : undefined))
 }
+
+/** A relay connection's bulk companion: the caller's helper dials it for large streams, and its app never hears of it. */
+const isCompanion = (connection: EngineConnection): boolean => connection.route?.class === 'relay_bulk'
+
+/** Whether `companion` is a bulk companion made by the endpoint, and under the grant, `main` was made by and under. */
+const belongsTo = (companion: EngineConnection, main: EngineConnection): boolean =>
+  isCompanion(companion) &&
+  !isCompanion(main) &&
+  companion.endpoint !== undefined &&
+  companion.endpoint === main.endpoint &&
+  companion.grant === main.grant &&
+  companion.peer === main.peer
 
 export interface EngineSessionHooks {
   /** Each pairing owns its access exchange even when several share one transport. */
@@ -66,8 +78,13 @@ export class EngineSessions {
       // A connection whose hello failed (or never came) serves nothing more: it no longer counts as one the other
       // computer can reach this one on. Its transport stays the helper's; every stream on it is refused.
       const host: EngineHost = new EngineHost(connection, this.options.host, {
-        closed: () => {
+        opened: () => {
+          if (isCompanion(connection)) return
+          for (const other of [...this.hosts]) if (belongsTo(other.connection, connection)) other.follow()
+        },
+        closed: (reason) => {
           if (!this.hosts.delete(host)) return
+          console.warn(`[net] ${connection.peer}: its ${connection.route?.class ?? 'unnamed'} connection serves nothing more (${reason})`)
           this.refusedHosts.add(host)
           this.options.hooks.onServingChanged?.(connection.peer)
         }
@@ -78,6 +95,8 @@ export class EngineSessions {
         this.refusedHosts.delete(host)
         this.options.hooks.onServingChanged?.(connection.peer)
       })
+      if ([...this.hosts].some((other) => other.ready() && other.connection.isOpen() && belongsTo(connection, other.connection)))
+        host.follow()
       this.options.hooks.onServingChanged?.(connection.peer)
       return
     }
@@ -89,7 +108,7 @@ export class EngineSessions {
     const said = await client.hello(this.options.name())
     if (client.state() !== 'open') throw new NetError('peer_offline')
     this.handoffReady.set(client, said)
-    // Preparing subscription heads is asynchronous. Re-evaluate preference after the
+    // Preparing the live views is asynchronous. Re-evaluate preference after the
     // previous handoff commits, so a late completion cannot overwrite a better path.
     const pending = this.handoffs.get(node) ?? Promise.resolve()
     const handoff = pending.catch(() => undefined).then(() => this.select(client))
@@ -108,7 +127,7 @@ export class EngineSessions {
 
   private readonly handoffs = new Map<NodeId, Promise<void>>()
   /** path.reopened retires a physical transport, including every pairing using it.
-   * A client enters this map only after its subscriptions have moved and calls drained. */
+   * A client enters this map only after its views have moved and calls drained. */
   private readonly pendingPaths = new Map<NodeId, EngineConnection>()
   private readonly drainedPaths = new WeakSet<EngineConnection>()
 
@@ -169,7 +188,7 @@ export class EngineSessions {
       try {
         await this.switchPath(node, current, client)
       } catch (error) {
-        // The old client can close while preparing subscriptions. Its close listener
+        // The old client can close while preparing its views. Its close listener
         // may already have promoted this authenticated candidate. Keep it alive.
         if (this.ready.get(node) === client && client.state() === 'open') return
         this.clients.get(node)?.delete(client)
@@ -186,7 +205,7 @@ export class EngineSessions {
   /**
    * The path switch (§3.6) onto a newer outbound connection of a pairing (a renewed path, or one a dial opened
    * while another was up; the helper keeps either waiting until the app says it moved): the client in use moves
-   * there once every live subscription has its head on it, and the newer connection's own client is set aside, so
+   * there once every live view opened on it, and the newer connection's own client is set aside, so
    * whoever holds the client in use keeps it. The old connection stays until the calls running on it are done
    * (or the drain bound passed); then the helper is told the new one is in use and closes the old one with
    * `PATH_REPLACED`. If the newer connection fails before the move, it is dropped and the old one stays.
@@ -315,54 +334,22 @@ export class EngineSessions {
     return false
   }
 
-  /** A record was stored on `stream`: each subscription caught up on it sends it. */
-  notify(stream: StreamId): void {
-    for (const host of this.hosts) host.notify(stream)
-  }
-  publishDelta(stream: StreamId, data: unknown, key?: string): void {
-    for (const host of this.hosts) host.publishDelta(stream, data, key)
-  }
   accessChanged(node?: NodeId): void {
     for (const host of this.hosts)
       if (node === undefined || host.connection.peer === node) host.accessChanged()
   }
 
-  fail(stream: StreamId, code: import('../../shared/net').NetErrorCode): void {
-    for (const host of this.hosts) host.fail(stream, code)
-  }
-  isSubscribed(stream: StreamId, node?: NodeId): boolean {
-    for (const host of this.hosts)
-      if ((node === undefined || host.connection.peer === node) && host.serves(stream)) return true
-    return false
-  }
-  /** True while a subscription (of `node`, when given) to the stream has not ended, caught up or not. */
-  isRead(stream: StreamId, node?: NodeId): boolean {
-    for (const host of this.hosts)
-      if ((node === undefined || host.connection.peer === node) && host.reads(stream)) return true
-    return false
-  }
-  /** Ends what a pairing's own connections served (its subscriptions here), as a block or a lost right does. */
-  endServing(node: NodeId, filter?: (stream: StreamId) => boolean): void {
-    for (const host of this.hosts) if (host.connection.peer === node) host.endSubscriptions(filter)
-  }
-
   /** Closes every connection of a pairing (revocation or removal). */
   teardown(node: NodeId, reason: string): void {
     for (const host of [...this.hosts, ...this.refusedHosts])
-      if (host.connection.peer === node) {
-        host.endSubscriptions()
-        host.connection.close(reason)
-      }
+      if (host.connection.peer === node) host.connection.close(reason)
     for (const client of [...(this.clients.get(node) ?? [])]) client.close(reason)
   }
 
   /** Closes only what this computer serves to a pairing (one direction removed): its own clients stay. */
   closeHosts(node: NodeId, reason: string): void {
     for (const host of [...this.hosts, ...this.refusedHosts])
-      if (host.connection.peer === node) {
-        host.endSubscriptions()
-        host.connection.close(reason)
-      }
+      if (host.connection.peer === node) host.connection.close(reason)
   }
 
   /** Closes only this computer's clients of a pairing (it no longer uses that computer). */

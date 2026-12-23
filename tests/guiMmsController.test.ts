@@ -232,8 +232,6 @@ describe('GuiMmsController lifecycle', () => {
       launchdServer = new MmsProtocolServer({ mms: launchdMms, ownerToken: launchdToken, version: 'test' })
       const ep = await launchdServer.start()
       launchdMms.getOwnerLease()?.setEndpoint(ep)
-      const { publishOwnRuntimeRecord } = await import('../src/cli/mmsRuntime')
-      publishOwnRuntimeRecord(launchdHome, { ownerToken: launchdToken, version: 'test', ownerKind: 'daemon' })
       return { ok: true }
     })
     const gui = new GuiMmsController({

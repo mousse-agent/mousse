@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
-import { newId, type NodeId } from '../../src/shared/net'
+import type { NodeId } from '../../src/shared/net'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { SqliteNodePolicy } from '../../src/mms/net/store/nodePolicy'
 import { EnginePairing } from '../../src/mms/netEngine/pairing'
@@ -12,6 +12,7 @@ import type { AccountPort } from '../../src/mms/netEngine/account'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
+import { readView } from './watchedView'
 
 let made = 0
 
@@ -134,13 +135,14 @@ describe('access under a Plus account grant', () => {
     const client = caller.mms.netEngine.client(host)
     // Account access cannot be turned into a permanent outgoing peer by sending pairback.
     await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
-    const opens = (botId: string) => client.rpc('bridge.bot.open', { botId }, { id: newId('rpc'), deadlineMs: 10_000 })
+    const opens = (botId: string) => readView(client, { kind: 'bot', botId })
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     const made = async (name: string, access: BotDeviceAccess) => (await owner.mms.personalBots!.service.create({
       look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: `auto-${name}`, access
     })).bot.id
     await expect(opens(await made('Private', { mode: 'this_computer' }))).rejects.toMatchObject({ code: 'stream_unknown' })
-    await expect(opens(await made('Shared', { mode: 'every_device' }))).resolves.toMatchObject({ kind: 'bot' })
+    const shared = await made('Shared', { mode: 'every_device' })
+    await expect(opens(shared)).resolves.toMatchObject({ bot: { id: shared } })
     const job = owner.mms.scheduled.createJob({
       name: 'Full access', prompt: 'test', schedule: { kind: 'manual' }, permissionMode: 'full', permissionCeiling: 'full'
     })

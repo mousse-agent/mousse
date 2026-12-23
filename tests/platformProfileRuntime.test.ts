@@ -35,7 +35,7 @@ describe('production profile runtime composition', () => {
     roots.push(root)
     const home = join(root, 'home')
     mkdirSync(home, { recursive: true })
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false })
+    const main = await MousseMainService.create({ homeDir: home, repoRoot: root })
     const host = main.getInstallationHost()!
     const defaultId = host.getDefaultProfileId()
     const bob = host.manager.create({ displayName: 'Bob', slug: 'bob' })
@@ -116,7 +116,7 @@ it.each(['old delete','failed write'] as const)('automation keys clear leftover 
   const {resolveSecretBinding}=await import('../src/mms/secrets/secretBinding')
   const {OldMetaReader}=await import('./secrets/oldMetaReader')
   const root=mkdtempSync(join(tmpdir(),'mousse-leftover-key-')); roots.push(root)
-  const main=await MousseMainService.create({homeDir:root,repoRoot:root,headless:true,requireOwnership:false})
+  const main=await MousseMainService.create({homeDir:root,repoRoot:root,headless:true})
   try {
     const vault=main.secretVault, home=main.getProfileHomeDir()
     const binding=resolveSecretBinding({service:'github'})

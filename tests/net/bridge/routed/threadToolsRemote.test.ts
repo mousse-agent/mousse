@@ -432,7 +432,8 @@ describe('what the other computer records of a webhook request that started the 
     const fromBot = await pip.tool('thread_send', { threadId: forBot.id, content: 'Hi.' })
     bot.mockRestore()
     expect(said(fromBot.body.runId), 'a bot\'s message').toBe(webhook)
-    await turn.entered
+    // A run takes a note only once its turn has started, and another thread's may start first.
+    await turn.holds(next.body.runId)
     const queued = await tool('thread_send', { threadId: id, content: 'And then this.' })
     expect(queued.body.delivery, JSON.stringify(queued.body)).toBe('queued')
     expect(said(queued.body.runId), 'a message that waits').toBe(webhook)
@@ -808,7 +809,7 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
 
     const home = homeOf.get(t.caller)!
     await t.caller.stop()
-    const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true, requireOwnership: false })
+    const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true })
     cleanups.push(() => restarted.stop())
     await restarted.start()
     await restarted.net.request('net.unlock', { passphrase: 'bridge-router-caller' })

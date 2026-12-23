@@ -2,14 +2,14 @@
  * Thread runtimes over the protocol: multi-tenant isolation, PTY replay, questions and daemon restart.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
-import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
+import { holdsExecutionLease, releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 
 describe('ThreadRuntime over the protocol', () => {
   let home: string
@@ -57,7 +57,6 @@ describe('ThreadRuntime over the protocol', () => {
   it('a terminal on a chat with no project opens while a turn runs and leaves the turn its lease', async () => {
     const thread = mms.threads.createThread('NoProjectTurn')
     const directory = mms.threads.getThreadDir(thread.id)
-    const lease = join(directory, 'execution.lease')
     // A running turn holds the thread's writer lease.
     const turn = tryAcquireExecutionLease(directory, { source: 'orchestrator' })!
     expect(turn).toBeTruthy()
@@ -76,7 +75,7 @@ describe('ThreadRuntime over the protocol', () => {
       expect(chunks.map((chunk) => chunk.data).join('')).toContain('echo:typed')
     }, { timeout: 10_000 })
     // The lease is still the turn's.
-    expect(JSON.parse(readFileSync(lease, 'utf8')).token).toBe(turn.owner.token)
+    expect(holdsExecutionLease(directory, turn)).toBe(true)
     releaseExecutionLeaseHandle(turn)
 
     // With the turn over and the terminal still open, the next turn takes the lease at once.

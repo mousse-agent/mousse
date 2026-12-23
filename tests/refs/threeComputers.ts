@@ -70,8 +70,6 @@ export async function hello(caller: Computer, owner: Computer, ownerRow = owner.
     proof: helloProofPort({ identity: owner.identity, peers: owner.peers, endpoint: () => owner.endpoint })
   } as never)
   const client = new EngineClient(link.outbound, {
-    store: {} as never,
-    verify: () => undefined,
     proof: helloProofPort({ identity: caller.identity, peers: caller.peers, endpoint: () => caller.endpoint })
   })
   try {

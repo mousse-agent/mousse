@@ -22,7 +22,8 @@ import { modelLabel, reasoningChange } from "../../../../shared/modelChoice";
 import type { TurnEnd } from "../../../../shared/types";
 import { providerRetryText, type ProviderRetryState } from "../../../../shared/providerRetry";
 
-import { agentOriginOfMessage, UserMessage } from "./user-message";
+import { agentOriginOfMessage } from "../../adapters/agentOrigin";
+import { UserMessage } from "./user-message";
 import { CopyButton } from "./copy-button";
 import { AfterTurnsLayoutProvider, type AfterTurnsLayout } from "./after-turns";
 import { FoldLayoutProvider } from "./message-fold";
@@ -468,9 +469,14 @@ function StartingTurnRow({ startedAt, prompt = null, working = true, CustomUserM
       {prompt && (
         <div className="group/user-message relative" data-prompt-id={prompt.id}>
           <CustomUserMessage message={prompt} className={userMessageClassName} enableImagePreview={enableImagePreview} />
-          {/* Where a saved prompt's toolbar goes: the turn keeps its height when that prompt takes this one's place. */}
-          <div aria-hidden className="h-[28px]" />
-          <SendingClock />
+          {/* Where a saved prompt's toolbar goes: the turn keeps its height when that prompt takes this one's place. An
+              agent's row has its toolbar on its own line. */}
+          {agentOriginOfMessage(prompt) === undefined && (
+            <>
+              <div aria-hidden className="h-[28px]" />
+              <SendingClock />
+            </>
+          )}
         </div>
       )}
       {working && (
@@ -1285,6 +1291,11 @@ export type PromptMarkerLayout = {
 };
 
 
+/** Where a tick's message is on the page: its row, or the closed group of agent messages it is folded behind. */
+function shownPrompt(element: Element | null): Element | null {
+  return element?.closest("details.wake-notice-group:not([open])") ?? element;
+}
+
 /** Width of the tick column (`.chat-prompt-ticks`), its distance from the pane's left edge, and the least gap it keeps to the transcript text. */
 const PROMPT_RAIL_WIDTH = 40;
 const PROMPT_RAIL_EDGE = 12;
@@ -1454,7 +1465,7 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
       const containerRect = container.getBoundingClientRect();
       // Rect-based so nested `relative` wrappers / transforms can't skew it.
       const measured = (id: string) => {
-        const target = content.querySelector(`[data-prompt-id="${escapeId(id)}"]`);
+        const target = shownPrompt(content.querySelector(`[data-prompt-id="${escapeId(id)}"]`));
         // A turn skipped while a divider is dragged (`skipTurnsOutOfSight`) keeps its last offset: reading it here would
         // lay it out. The drag's end resizes the content, which places every tick again.
         if (target?.checkVisibility?.({ contentVisibilityAuto: true }) === false) return undefined;
@@ -1611,7 +1622,7 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
         typeof CSS !== "undefined" && typeof CSS.escape === "function"
           ? CSS.escape(id)
           : id;
-      const el = content.querySelector(`[data-prompt-id="${escapeId}"]`);
+      const el = shownPrompt(content.querySelector(`[data-prompt-id="${escapeId}"]`));
       const y = el instanceof HTMLElement
         ? el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
         : layout?.offsetOf(id) ?? markerPositionsRef.current.find((marker) => marker.id === id)?.offset;
@@ -1636,7 +1647,7 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
         void Promise.resolve(layout.scrollTo(steer.turnId)).then((settled) => {
           // `false`: another jump took over before the row landed.
           if (settled === false) return;
-          const landed = content.querySelector(`[data-prompt-id="${escapeId}"]`);
+          const landed = shownPrompt(content.querySelector(`[data-prompt-id="${escapeId}"]`));
           if (!(landed instanceof HTMLElement)) return;
           markProgrammatic();
           container.scrollTop = Math.max(0, landed.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 16);
@@ -3471,7 +3482,7 @@ const TurnRow = memo(function TurnRow({
           const editPrompt = fromAgent ? undefined : turnActionsForEdit?.editPrompt;
           return (
             <div
-              className={cn("group/user-message relative", joined && "joined-message")}
+              className={cn("group/user-message relative", joined && "joined-message", fromAgent && "agent-message-item")}
               data-prompt-id={turn.userMsg.id}
             >
               {turn.userMsg.id.startsWith("optimistic:") && editingPromptId !== turn.userMsg.id && <SendingClock />}

@@ -28,7 +28,7 @@ function profile(): MmsProfileServices {
   cleanup.push(() => auth.stop())
   const services = new MmsProfileServices(
     MousseConfigStore.loadProfile(home),
-    { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
+    { homeDir: home, repoRoot: home, headless: true },
     null,
     home,
     { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId: randomUUID() }
@@ -77,7 +77,7 @@ describe('a wake on a thread whose run ends while its turn still holds the threa
 
 /**
  * A wake on a thread being done (`on: 'settled'`, the tools' default), through the real profile: it fires when nothing of
- * the thread is busy by the rule a subagent's result waits on (`childBusy`) and no wake-up of its own is to come, looked
+ * the thread is busy by the rule a subagent's result waits on (`childBusy`), no wake-up of its own is to come and its agent watches no pull request, looked
  * at when the thread's run ends, its background work changes, or it is archived.
  */
 describe('a wake on a thread being done', () => {
@@ -106,5 +106,20 @@ describe('a wake on a thread being done', () => {
     await settle()
     expect(fired()).toEqual([])
     expect(services.threadWakes.list(watcher.id).map((wake) => wake.wakeId)).toEqual([set.wakeId])
+  }, 60_000)
+
+  it('a thread that watches a pull request is not done until the watch ends', async () => {
+    const { services, worker, first, set, fired } = await setUp()
+    vi.spyOn(services.pullRequestWatch, 'tick').mockResolvedValue()
+    services.threads.updateThreadMeta(worker.id, { pullRequest: { host: 'github.com', nameWithOwner: 'acme/app', number: 7, url: 'https://github.com/acme/app/pull/7', headRefName: 'parser', baseRefName: 'main', headRepository: 'acme/app', isCrossRepository: false, linkedAt: new Date().toISOString() } })
+    services.pullRequestWatch.setMode(worker.id, 'wake')
+    services.runEngine.markTerminal(first, 'completed')
+    await settle()
+    // The worker goes on by itself when its pull request changes, and its own row says it waits.
+    expect(services.orchestrator.hasThreadWake(worker.id)).toBe(true)
+    expect(fired()).toEqual([])
+    services.pullRequestWatch.setMode(worker.id, 'off')
+    await settle()
+    expect(fired()).toEqual([[set.wakeId, 'Following up · "Port the parser" done']])
   }, 60_000)
 })

@@ -5,7 +5,7 @@ import { beginFixturePhase, fixturePhase } from './phaseTiming'
 
 /**
  * Launch the bundled CLI as a real daemon process and run CLI commands against it.
- * Readiness means the daemon's own runtime and owner records name the child's pid,
+ * Readiness means the home's owner record names the child's pid and where it listens,
  * the same evidence the production CLI uses before it talks to a daemon.
  */
 
@@ -29,8 +29,6 @@ export interface DaemonOptions {
   nodeArgs?: string[]
   /** CLI arguments after `--home <home>`; defaults to `service run`. */
   args?: string[]
-  /** Readiness evidence: the owner record implies the runtime record and is the default. */
-  readiness?: 'owner' | 'runtime'
   /** Milliseconds to wait for readiness. */
   timeout?: number
   /** Bytes of combined stdout and stderr to keep for failure messages. */
@@ -48,7 +46,7 @@ export interface Daemon {
   readonly home: string
   /** Tail of the daemon's combined stdout and stderr. */
   readonly output: string
-  /** The owner record observed at readiness, when readiness waited for it. */
+  /** The owner record observed at readiness. */
   readonly owner: OwnerRecord | null
   /** Resolves once the process has exited for any reason. */
   readonly exited: Promise<void>
@@ -88,7 +86,7 @@ function readJson(path: string): any {
 const finished = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null
 
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
-  const { entry, home, label = 'Daemon', logBytes = 8000, timeout = 40_000, readiness = 'owner' } = options
+  const { entry, home, label = 'Daemon', logBytes = 8000, timeout = 40_000 } = options
   const finishReadiness = beginFixturePhase('daemon', 'spawn-to-readiness')
   const child = spawn(process.execPath, [...(options.nodeArgs ?? []), entry, '--home', home, ...(options.args ?? ['service', 'run'])], {
     cwd: options.cwd ?? process.cwd(),
@@ -149,11 +147,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     await until(
       () => {
         if (finished(child)) throw new Error(`${label} exited before readiness: ${output}`)
-        const runtime = readJson(join(home, 'mms.runtime.json'))
-        if (runtime?.pid !== child.pid) return false
-        if (readiness === 'runtime') return true
         const record = readJson(join(home, 'mms.owner.json'))
-        if (record?.pid !== child.pid) return false
+        if (record?.pid !== child.pid || !record.endpoint) return false
         owner = record
         return true
       },

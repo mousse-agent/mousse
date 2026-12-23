@@ -18,7 +18,7 @@ A nightly publishes each platform on its own, Linux first, and never waits for o
 |---|---|---|
 | Linux | **Linux checks**: workflow tools, typecheck and lint, build, full suite, voice engine | **Publish nightly** creates the prerelease with the x64 files as soon as they are built (about 6 minutes). Once the Linux checks pass, the x64 update feed (`nightly-linux.yml`) and the arm64 files with theirs (`nightly-linux-arm64.yml`) follow |
 | Windows | **Windows checks**: the Windows-relevant tests | Files, then `nightly.yml`, once the Linux and the Windows checks pass |
-| macOS | **Mac checks**: the macOS tests and the macOS voice engine | Files, then `nightly-mac.yml`, once the Linux and the Mac checks pass |
+| macOS | The macOS tests and the macOS voice engine, on the Mac that builds the app (`package.yml`) | Files, then `nightly-mac.yml`, once the Linux checks and the Mac's own pass |
 
 - **The Linux checks cover the code every platform shares.** If they fail or are cancelled, that run's prerelease and git tag are deleted and the run fails. Windows and macOS files are uploaded only after them, so there is nothing else to take back.
 - **Failed Windows or Mac checks, or a failed build, leave out only that platform** and fail the run. The others stay published.
@@ -29,11 +29,9 @@ A nightly publishes each platform on its own, Linux first, and never waits for o
 
 GitHub emails the person who last changed the workflow about a failed run.
 
-### Mac checks on our own Mac
+### One Mac per nightly
 
-GitHub's Macs can be hard to get, so one of our own Macs can run the Mac checks for a commit instead. When it passed them, it posts the commit status `Mac checks (own Mac)` with the state `success`. A nightly that finds this status on its commit when it starts counts the Mac checks as passed and does not ask GitHub for those two Macs. Without it, or with any other state, GitHub runs them. A status posted after the nightly started is not read.
-
-Our own Mac does not run the real clipboard tests (`npx vitest run --project clipboard`), so a nightly that used it has not tested the clipboard on macOS. The signed app is always built on a GitHub Mac, where the signing secrets are, so macOS can still be left out when no Mac comes for the build.
+GitHub gives this repository only a few Macs at a time, so a nightly asks for one: it builds, signs and packages the app, then runs the Mac checks (`.github/actions/mac-checks`). Pull requests and pushes ask for none. To run the Mac checks for a branch that changes macOS code, start **CI** by hand on that branch (Actions → CI → Run workflow); that also runs the full suite.
 
 ### When a nightly runs
 
@@ -208,7 +206,7 @@ What does need its own version is anything **another build can see**: older or n
 
 | Contract | Covers |
 |---|---|
-| `daemonProtocol`, `daemonOwnerLease` | Clients talking to the daemon, and the daemon's lease file |
+| `daemonProtocol`, `daemonOwnerLease` | Clients talking to the daemon, and the daemon's record in the home folder |
 | `netProtocol`, `netEnvelope` | Mousse Net between installations |
 | `runDatabase` | The Run Engine database schema |
 | `mousseConf`, `installation`, `profile` | Saved configuration and profile layout |

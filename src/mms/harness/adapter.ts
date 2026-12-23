@@ -162,6 +162,12 @@ export interface TurnInput {
    */
   session?: 'thread' | 'ephemeral'
   /**
+   * Nothing of the turn may stay on disk (a bot's turn in a chat Group): the runtime runs it in a session it does not
+   * save, and resumes none. The turn brings all it needs. Antigravity has no such session: it saves its own copy, which
+   * the owner accepted (docs/group-chats.md).
+   */
+  unwritten?: true
+  /**
    * The turn's own instructions (an agent definition's system prompt): they replace the runtime's
    * default instructions or are appended to them. Only an `exact` runtime is given them.
    */
@@ -405,8 +411,9 @@ export interface TurnResult {
    */
   drain?: { mousseCalls?: number; toolCalls?: number; toolsSettled?: boolean }
   /**
-   * The turn ended where the person cut it (Send now's interrupt aborted the steer's own request), so a turn with no
-   * text has no reply to show: the thread gets no "Done." placeholder.
+   * The turn ended where the person cut it (Send now's interrupt aborted the steer's own request), or was opened for a
+   * finished background task the runtime then never answered, so a turn with no text has no reply to show: the thread
+   * gets no "Done." placeholder.
    */
   noReply?: boolean
   /**

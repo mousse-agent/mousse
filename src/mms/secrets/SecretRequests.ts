@@ -72,7 +72,7 @@ export class SecretRequests extends EventEmitter {
 
   constructor(private readonly vault: SecretVault, private readonly now: () => number = Date.now, private readonly options: SecretRequestsOptions = {}) {
     super()
-    // Every open thread stream of a paired device listens for its thread's requests (`MmsThreadSource`): many at once.
+    // Every open thread view of another device listens for its thread's requests (`src/mms/bridge/live/thread.ts`): many at once.
     this.setMaxListeners(0)
   }
 

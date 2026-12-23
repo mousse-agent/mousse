@@ -243,6 +243,7 @@ export class CodexAdapter implements ProviderAdapter {
       cwd,
       model: input.model,
       prompt: input.prompt,
+      ...(input.unwritten ? { unwritten: true as const } : {}),
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,

@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
 import { accessPresetOf } from '../../../shared/net/accessPresets'
 import { isRestoreReview } from '../../../shared/promptHistory'
-import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { otherComputersSee } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
 import { NetError, isBlobId, isId, type BlobId, type NodeId } from '../../../shared/net'
 import { busyError, logBusy } from '../../../shared/net/busy'
 import type { NodeCapability } from '../../../shared/net'
+import type { LiveSubject } from '../../../shared/bridge/live'
 import {
   ROUTED_AGENT_BOT_KEY,
   ROUTED_DISPLAY_ONLY_KEYS,
@@ -32,7 +32,6 @@ import {
   ROUTED_STAGED_MAX_PER_CALL,
   ROUTED_STAGE_ITEM_BYTES,
   ROUTED_STAGE_PART_BYTES,
-  ROUTED_STREAM_KINDS,
   ROUTED_TRANSPORT_METHODS,
   isSendId,
   isStageId,
@@ -42,8 +41,6 @@ import {
   type RoutedReply,
   type RoutedRefusal,
   type RoutedRow,
-  type RoutedStreamKind,
-  type RoutedStreamOpened
 } from '../../../shared/bridge/routed'
 import { WORKFLOW_RUN_CAPABILITY } from '../../../shared/workflowRunPlatform'
 import { isProjectShellAgentId } from '../../../shared/types'
@@ -55,7 +52,6 @@ import {
   normalizeAppError,
   serializeAppError
 } from '../../../shared/errors'
-import type { ProtocolConnectionEventType } from '../../protocol/types'
 import { GIT_OPERATIONS_CAPABILITY } from '../../protocol/types'
 import { DomainRpcError, type DomainConnectionContext } from '../../protocol/domainRegistry'
 import { dispatchMethod, type HandlerContext } from '../../protocol/handlers'
@@ -91,31 +87,6 @@ const SENT_FILES_METHODS: ReadonlySet<string> = new Set(['orchestrator.send', 'q
 /** Ids are text of this length at most, as in the protocol handlers. */
 const ID_MAX = 256
 
-/** The private streams a computer can open on this one. Implemented by the Bridge profile service. */
-export interface RoutedStreamsPort {
-  /**
-   * Opens (or reopens) the stream `caller` reads and nobody else may. A thread stream may first read its transcript off
-   * the event loop; `stillAllowed` then runs again before the stream opens, and throws when the caller no longer may.
-   */
-  open(
-    caller: NodeId,
-    request: RoutedStreamRequest,
-    stillAllowed?: () => void
-  ): RoutedStreamOpened | Promise<RoutedStreamOpened>
-  /** Stops serving the stream `caller` opened, which it no longer reads. Its records stay; it can open it again. */
-  close(caller: NodeId, request: RoutedStreamRequest): void
-  /** Where the stream `caller` holds open for `threadId` is now, if it holds one. */
-  head(caller: NodeId, threadId: string): { stream: string; epoch: number; seq: number } | undefined
-}
-
-/** A stream a computer asks for: a thread's, or a terminal of a thread (`threadId`) or of a bot (`botId`). */
-export interface RoutedStreamRequest {
-  kind: RoutedStreamKind
-  threadId?: string
-  botId?: string
-  ptyId?: string
-}
-
 export interface OwnerRoutesOptions {
   services: MmsProfileServices
   /**
@@ -128,24 +99,11 @@ export interface OwnerRoutesOptions {
   audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has'>
   /** Keeps a call owned by the profile, so it drains when the profile closes. */
   track<T>(work: Promise<T>): Promise<T>
-  /**
-   * Delivers a connection event (a Git action's progress) to the window of the calling computer that
-   * started it. Absent until the caller's private channel exists; then a routed Git action runs
-   * without progress, and the call's own reply still carries the outcome.
-   */
-  connectionEvent?: (
-    caller: { node: NodeId },
-    type: ProtocolConnectionEventType,
-    data: unknown,
-    signal?: AbortSignal
-  ) => Promise<void>
   clock?: Pick<Clock, 'now'>
   /** Where a read too large for one reply waits to be fetched in pages. */
   pages?: ReplyPages
   /** Large values sent ahead of a call. Without it a call cannot stage, and upload methods are unavailable. */
   staging?: RoutedStaging
-  /** Private streams. Without them `routed.stream.open` is not offered. */
-  streams?: RoutedStreamsPort
   /** The name this computer knows a device by. */
   deviceName?: (node: NodeId) => string
   /**
@@ -447,13 +405,13 @@ export class OwnerRoutes {
         // that was already open must not outlive the permission that opened it.
         if (event.before.terminal && !event.after.terminal)
           this.terminals.end('terminal_off', event.node)
+        // A result held for it may say what it may no longer read (a terminal's output): it asks again, checked anew.
+        this.pages.dropCaller(event.node)
         // One that only views threads from here on starts nothing it left waiting.
         if (event.before.work && !event.after.work && !event.after.blocked) this.cleanUp(event.node, false)
         if (!event.after.blocked || event.before.blocked) return
         this.terminals.end('blocked', event.node)
-        // A device that is blocked has nothing held for it: the results waiting to be fetched and the
-        // values it staged go with it.
-        this.pages.dropCaller(event.node)
+        // A device that is blocked has nothing held for it: the values it staged go with it.
         this.options.staging?.dropCaller(event.node)
         // What the device queued, made a rule of and started is taken away too.
         this.cleanUp(event.node, true)
@@ -516,42 +474,6 @@ export class OwnerRoutes {
         )
       }
     })
-    if (this.options.streams) {
-      const validateStream = (name: 'stream.open' | 'stream.close') => (params: unknown) => {
-        const value = exactKeys(name, ROUTED_TRANSPORT_METHODS[name].keys, params)
-        if (!(ROUTED_STREAM_KINDS as readonly unknown[]).includes(value.kind))
-          throw new NetError('bad_request', 'That is not a kind of stream.')
-        for (const key of ['threadId', 'ptyId'])
-          if (value[key] !== undefined && !text(value[key]))
-            throw new NetError('bad_request', `${key} is not valid.`)
-        if (value.botId !== undefined && !isBotId(value.botId)) throw new NetError('bad_request', 'botId is not valid.')
-        return value
-      }
-      rpc.register({
-        ...common,
-        method: routedNetMethod('stream.open'),
-        capability: ROUTED_TRANSPORT_METHODS['stream.open'].capability,
-        mutating: false,
-        ephemeral: true,
-        validate: validateStream('stream.open'),
-        handle: (params, context) => track(this.openStream(params as never, context))
-      })
-      rpc.register({
-        ...common,
-        method: routedNetMethod('stream.close'),
-        capability: ROUTED_TRANSPORT_METHODS['stream.close'].capability,
-        mutating: false,
-        ephemeral: true,
-        validate: validateStream('stream.close'),
-        handle: (params, context) =>
-          track(
-            Promise.resolve().then(() => {
-              this.options.streams!.close(context.caller.node, params as never)
-              return { ok: true, result: { closed: true } } satisfies RoutedReply
-            })
-          )
-      })
-    }
     if (this.options.staging)
       rpc.register({
         ...common,
@@ -608,60 +530,6 @@ export class OwnerRoutes {
           )
         }
       })
-  }
-
-  private async openStream(
-    request: RoutedStreamRequest,
-    context: RpcContext
-  ): Promise<RoutedReply> {
-    const { services, audit, policy, streams } = this.options
-    const node = context.caller.node
-    try {
-      const need = (key: 'threadId' | 'botId' | 'ptyId', wanted: boolean): void => {
-        if ((request[key] !== undefined) !== wanted)
-          throw new NetError(
-            'bad_request',
-            `A ${request.kind} stream ${wanted ? 'needs' : 'takes no'} ${key}.`
-          )
-      }
-      // A terminal is a thread's or a bot's, never both.
-      const bot = request.kind === 'terminal' && request.botId !== undefined
-      need('threadId', request.kind === 'thread' || (request.kind === 'terminal' && !bot))
-      need('botId', bot)
-      need('ptyId', request.kind === 'terminal')
-      const shared = (): void => {
-        if (request.threadId && !this.sharedThread(request.threadId))
-          throw new DomainRpcError('thread_not_found', 'Thread not found', {
-            threadId: request.threadId
-          })
-      }
-      shared()
-      // Checked again once a thread's transcript has been read, before the stream opens: the call was not given up
-      // (its session closed), the caller may still make it (its delegation may have expired meanwhile, or the
-      // device was blocked), and the thread is still one this computer shares.
-      const stillAllowed = (): void => {
-        if (context.signal.aborted) throw new NetError('cancelled')
-        this.options.rpc.authorizedMethod(routedNetMethod('stream.open'), context.caller)
-        shared()
-      }
-      if (request.kind === 'terminal') {
-        // The device's terminal switch decides whether it may see terminal output, here and on every record.
-        if (!policy.get(node).terminal)
-          throw new NetError('forbidden', undefined, { details: { reason: 'terminal_off' } })
-        // A bot's terminal is read by its bot (`botTerminalOwner`), as a thread's is by its thread.
-        const owner = bot ? botTerminalOwner(request.botId!) : request.threadId!
-        if (!(await this.belongs('pty', request.ptyId!, owner)) || (bot && !this.openedBy(node, request.ptyId!)))
-          throw notFoundFor('pty', request.ptyId!, owner)
-      }
-      const opened = await streams!.open(node, request, stillAllowed)
-      audit.countRead(node, 0)
-      return { ok: true, result: opened }
-    } catch (error) {
-      const refusal = refusalOf(error)
-      if (!refusal) throw error
-      audit.countRead(node, 0)
-      return { ok: false, error: refusal }
-    }
   }
 
   methodFor(method: string, row: RoutedRow): RpcMethod {
@@ -727,12 +595,6 @@ export class OwnerRoutes {
     let sentFiles: SentThreadFile[] | undefined
     let sentPaths: Map<string, string> | undefined
     let sentIds: string[] = []
-    // Where the stream of this computer is before the snapshot is read, so no record is marked as already
-    // applied that the snapshot does not hold.
-    const head =
-      method === 'thread.snapshot' && typeof params.threadId === 'string'
-        ? this.options.streams?.head(node, params.threadId)
-        : undefined
     const named = params[row.threadIds?.[0] ?? 'threadId']
     const thread = typeof named === 'string' ? named : undefined
     let project = typeof params.projectId === 'string' ? params.projectId : undefined
@@ -751,6 +613,10 @@ export class OwnerRoutes {
     const firstUse =
       row.durable && !row.sequenced && !row.terminal && !method.startsWith('devices.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
     let slot: TerminalClaim | undefined
+    const request = `${node}\n${String(params.clientRequestId)}`
+    // Read before the question is answered: a send that ends meanwhile is asked about once more, never called missing.
+    const taking = method === 'orchestrator.sendAccepted' && this.sending.has(request)
+    if (method === 'orchestrator.send') this.sending.set(request, (this.sending.get(request) ?? 0) + 1)
     try {
       // Nothing has run yet: a call that was cancelled before it started is a refusal, not an unknown outcome.
       if (context.signal.aborted)
@@ -866,7 +732,7 @@ export class OwnerRoutes {
             result: { ok: true, duplicate: true, lastSeq: verdict.lastSeq }
           } satisfies RoutedReply
         const sent = typeof params.data === 'string' ? Buffer.byteLength(params.data) : 0
-        result = await verdict.apply(sent, () => this.dispatch(method, row, params, context, head))
+        result = await verdict.apply(sent, () => this.dispatch(method, row, params, context))
       } else if (method === 'devices.read') result = await this.devices.read(node)
       // Settings → Devices of this computer: the host decides, from this computer's own row for the caller.
       else if (method.startsWith('devices.')) result = await this.devices.write(node, method, params)
@@ -875,7 +741,7 @@ export class OwnerRoutes {
         result = this.options.providerEvents?.read(node, params.after, params.ack) ?? { cursor: 0, events: [] }
       // A thread's browser: its hold and input are the device's, bound to it, never to a window here.
       else if (method.startsWith('browser.view.')) result = await this.threadBrowser(method, params, context.caller, context.signal)
-      else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, head, slot)
+      else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, slot)
       if (method.startsWith('providers.')) {
         this.options.providerEvents?.called(node, method, result)
         // Launch arguments and variable values often hold keys: a computer that may not use a terminal here reads only
@@ -899,6 +765,7 @@ export class OwnerRoutes {
             'This device may no longer have a terminal here, so the one that was starting was stopped.'
           )
       }
+      if (taking && !(result as { accepted: boolean }).accepted) result = { accepted: false, pending: true }
       const reply: RoutedReply = {
         ok: true,
         result: row.durable
@@ -999,6 +866,11 @@ export class OwnerRoutes {
       else if (!row.sequenced) audit.countRead(node, 0)
       return { ok: false, error: refusal }
     } finally {
+      if (method === 'orchestrator.send') {
+        const left = this.sending.get(request)! - 1
+        if (left) this.sending.set(request, left)
+        else this.sending.delete(request)
+      }
       // A terminal that did not start gives its slot back.
       slot?.abandon()
       // A call that did not use its staged values up gives them back, so they can be sent in a call that does.
@@ -1025,6 +897,8 @@ export class OwnerRoutes {
   }
 
   private readonly largeSaves = new Set<NodeId>()
+  /** The sends being taken in now, by device and request id: one may wait long for a folder, and still run after it. */
+  private readonly sending = new Map<string, number>()
   /** The clean-ups after devices under way (`cleanUpDevice`). */
   private readonly cleanups = new Set<Promise<void>>()
   private cleanUp(node: NodeId, runs: boolean): void {
@@ -1105,13 +979,11 @@ export class OwnerRoutes {
    * What a routed caller gets of a result that a window would get whole, where whole is too much: a
    * snapshot of a long thread carries the newest messages that fit 16 MiB (and says where the older
    * ones begin), images keep their data only for the newest, and queued images are fetched one at a
-   * time (`thread.messageImage`). A caller that holds a private stream for the thread is told where
-   * the stream is, so it applies nothing older than that.
+   * time (`thread.messageImage`).
    */
   private shape(
     method: string,
-    result: unknown,
-    head: { stream: string; epoch: number; seq: number } | undefined
+    result: unknown
   ): unknown {
     if (method !== 'thread.snapshot' || !isPlainObject(result)) return result
     type WithImages = { images?: unknown }
@@ -1135,8 +1007,7 @@ export class OwnerRoutes {
       // A snapshot that was already a page (a long thread kept in thread.db) adds what it left out.
       ...(kept.earlier
         ? { earlier: { before: kept.earlier.before, count: kept.earlier.count + (snapshot.earlier?.count ?? 0) } }
-        : {}),
-      ...(head ? { streamHead: head } : {})
+        : {})
     }
   }
 
@@ -1147,7 +1018,7 @@ export class OwnerRoutes {
   private sharedThread(threadId: string): boolean {
     const { threads } = this.options.services
     const thread = threads.getThread(threadId)
-    return Boolean(thread) && !thread!.botOwned && !isLocalOnlyThread(thread!, threads.listAllThreads()) && otherComputersSee(threads)(threadId, thread)
+    return Boolean(thread) && otherComputersSee(threads)(threadId, thread)
   }
 
   /** Whether another of the user's computers may reach `threadId` here (`sharedThread`). */
@@ -1164,6 +1035,26 @@ export class OwnerRoutes {
   admitThreadView(caller: RpcContext['caller'], threadId: string): void {
     this.options.rpc.authorizedMethod(routedNetMethod('browser.view.get'), caller)
     if (!text(threadId) || !this.sharedThread(threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
+  }
+
+  /**
+   * Throws unless `caller` may follow `subject` here now (a live view of the lists, a thread or a terminal), as the call
+   * that reads the same would be checked. A thread this computer does not share is refused as gone.
+   */
+  admitLiveView(caller: RpcContext['caller'], subject: LiveSubject): void {
+    this.options.rpc.authorizedMethod(routedNetMethod(subject.kind === 'terminal' ? 'pty.outputSince' : 'thread.snapshot'), caller)
+    if (subject.threadId !== undefined && !this.sharedThread(subject.threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
+  }
+
+  /**
+   * Throws unless the terminal `subject` names is its thread's, or its bot's and opened by `node`. One of a thread that
+   * ended is still there while its output is kept, for a device that was away when it did.
+   */
+  async admitTerminalView(node: NodeId, subject: LiveSubject): Promise<void> {
+    const owner = subject.botId ? botTerminalOwner(subject.botId) : subject.threadId!
+    const ended = (): boolean => this.options.services.ptyManager.terminalsOf(owner).some((one) => one.ptyId === subject.ptyId)
+    if (!((await this.belongs('pty', subject.ptyId!, owner)) || ended()) || (subject.botId && !this.openedBy(node, subject.ptyId!)))
+      throw new NetError('stream_unknown', 'This terminal is gone.')
   }
 
   /** Throws unless `caller` may still take and use a thread's browser here, as its `browser.view.hold` would be checked. */
@@ -1382,7 +1273,6 @@ export class OwnerRoutes {
     row: RoutedRow,
     params: Record<string, unknown>,
     context: RpcContext,
-    head?: { stream: string; epoch: number; seq: number },
     slot?: TerminalClaim
   ): Promise<unknown> {
     const { services } = this.options
@@ -1419,8 +1309,7 @@ export class OwnerRoutes {
     return mmsJson(
       this.shape(
         method,
-        await dispatchMethod(this.handlerContext(context, slot), method, forwarded),
-        head
+        await dispatchMethod(this.handlerContext(context, slot), method, forwarded)
       )
     )
   }
@@ -1431,7 +1320,7 @@ export class OwnerRoutes {
    * the capability a `/workflow` command needs, and carries the computer's limit for turns and rules.
    */
   private handlerContext(context: RpcContext, slot?: TerminalClaim): HandlerContext {
-    const { services, policy, connectionEvent } = this.options
+    const { services, policy } = this.options
     const node = context.caller.node
     const connection: DomainConnectionContext = {
       // One id per computer: the Git action it starts can be cancelled by it, and by no other.
@@ -1449,15 +1338,10 @@ export class OwnerRoutes {
         // A terminal is the device's from the moment its shell exists, so a block that lands while it starts catches it.
         ...(slot ? { onTerminalCreated: (ptyId: string) => slot.created(ptyId) } : {})
       },
-      ...(connectionEvent
-        ? {
-            emitConnectionEvent: (
-              type: ProtocolConnectionEventType,
-              data: unknown,
-              signal?: AbortSignal
-            ) => connectionEvent({ node }, type, data, signal)
-          }
-        : {})
+      // What a Git action says while it runs goes back on the call that started it, to that computer alone.
+      emitConnectionEvent: async (type, data) => {
+        if (type === 'git.operation') await context.progress(data)
+      }
     }
     return {
       mms: services,

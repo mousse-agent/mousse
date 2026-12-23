@@ -41,7 +41,6 @@ async function fixture(cloudflare = false, preflight?: (address: string) => Prom
     homeDir: join(root, 'target'),
     repoRoot: repo,
     headless: true,
-    requireOwnership: false
   })
   cleanup.push(() => target.stop())
   await target.start()
@@ -49,7 +48,6 @@ async function fixture(cloudflare = false, preflight?: (address: string) => Prom
     homeDir: join(root, 'caller'),
     repoRoot: repo,
     headless: true,
-    requireOwnership: false
   })
   cleanup.push(() => caller.stop())
   await target.net.request('net.init', cloudflare ? {} : { listen: true })

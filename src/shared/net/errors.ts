@@ -184,6 +184,7 @@ export function isNetErrorCode(value: unknown): value is NetErrorCode {
  * Allow everything) needs Full access there, which this device does not have: the owner allows it on that computer.
  * `answer_on_computer`: a bot's ask that only that computer can answer (an automation let alone with a tool; a computer
  * from before a memory export could be saved from another device refuses that ask so too).
+ * `not_greeted`: the connection the call came on never finished its hello there, so nothing is served on it.
  */
 export const FORBIDDEN_REASONS = [
   'capability',
@@ -196,7 +197,8 @@ export const FORBIDDEN_REASONS = [
   'bots_off',
   'bots_full_needed',
   'full_access_needed',
-  'answer_on_computer'
+  'answer_on_computer',
+  'not_greeted'
 ] as const
 export type ForbiddenReason = (typeof FORBIDDEN_REASONS)[number]
 export const isForbiddenReason = (value: unknown): value is ForbiddenReason =>

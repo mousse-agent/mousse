@@ -54,7 +54,7 @@ export function attentionReason(provider: ProviderUsage): AttentionReason {
     default: break
   }
   const message = provider.message ?? ''
-  if (/^Not reachable/.test(message)) return { text: 'Not reachable', reconnect: false, rank: 1 }
+  if (/^(Not reachable|Could not reach)/.test(message)) return { text: 'Not reachable', reconnect: false, rank: 1 }
   if (/refresh/i.test(message) && /login|sign/i.test(message)) return { text: 'Login refresh failed', reconnect: true, rank: 0 }
   return { text: 'Usage unavailable', reconnect: false, rank: 1 }
 }

@@ -46,6 +46,7 @@ function mockBridge(options: { botId?: string | null; toastSeconds?: number } = 
   const turn = channel<TurnState>()
   const questions = channel<PendingUserQuestions>()
   const cleared = channel<{ requestId: string; threadId?: string }>()
+  const changed = channel<{ threadId?: string }>()
   const calls: string[] = []
   let threadCount = 0
   const pill = {
@@ -83,7 +84,9 @@ function mockBridge(options: { botId?: string | null; toastSeconds?: number } = 
     onThreadMessageUpdated: updated.on,
     onTurnState: turn.on,
     onQuestionsPending: questions.on,
-    onQuestionsCleared: cleared.on
+    onQuestionsCleared: cleared.on,
+    onOpenQuestionsChanged: changed.on,
+    pendingQuestions: vi.fn(async (): Promise<PendingUserQuestions[]> => [])
   }
   ;(window as { mousse?: unknown }).mousse = {
     platform: 'win32',
@@ -120,6 +123,8 @@ function mockBridge(options: { botId?: string | null; toastSeconds?: number } = 
     snapshot: (threadId: string, list: ChatMessage[]) => messages.emit({ threadId, messages: list, replace: true }),
     ask: (pending: PendingUserQuestions) => questions.emit(pending),
     clear: (requestId: string, threadId: string) => cleared.emit({ requestId, threadId }),
+    /** The pill caught up with the service after it missed events. */
+    caughtUp: () => changed.emit({}),
     pushSettings: (pill: MousseSettings['pill']) => act(async () => {
       settings = { ...settings, pill }
       settingsListeners.forEach((cb) => cb(settings))
@@ -263,6 +268,21 @@ describe('questions and approvals', () => {
     expect(bridge.orchestrator.answerQuestionsDetailed).toHaveBeenCalledWith('r1', { q1: 'allow-once' }, 't1')
     expect(toast()!.textContent).not.toContain('Run npm test')
     expect(bead().getAttribute('aria-label')).not.toContain('waiting for you')
+  })
+
+  it('takes away an approval that was closed while the pill missed events, and keeps one that still waits', async () => {
+    await mount()
+    await openQuickChat()
+    await send('Run the tests')
+    await bridge.turn('t1', 'awaiting_input')
+    await bridge.ask(approval)
+    bridge.orchestrator.pendingQuestions.mockResolvedValueOnce([approval])
+    await bridge.caughtUp()
+    expect(toast()!.textContent).toContain('Run npm test in the project?')
+
+    await bridge.caughtUp()
+    expect(bridge.orchestrator.pendingQuestions).toHaveBeenCalledWith('t1')
+    expect(toast()?.textContent ?? '').not.toContain('Run npm test')
   })
 })
 

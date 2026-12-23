@@ -156,7 +156,7 @@ describe('EffectWorker turn limit', () => {
       threadId: 'queued',
       runId: queuedRun.runId,
       kind: 'turn.start',
-      payload: { threadId: 'queued', runId: queuedRun.runId, source: 'gui', queueItemId, claimOwnerToken: 'token', suppressAutoQueueDrain: true }
+      payload: { threadId: 'queued', runId: queuedRun.runId, source: 'gui', queueItemId, claimOwnerToken: 'token' }
     })
     await waitFor(() => started.includes('queued'), "the person's queued message")
     await new Promise((resolve) => setTimeout(resolve, 50))

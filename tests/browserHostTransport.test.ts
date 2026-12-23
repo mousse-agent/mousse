@@ -105,7 +105,6 @@ describe('local MMS <-> Electron main browser host transport', () => {
       homeDir: home,
       repoRoot: root,
       headless: true,
-      requireOwnership: false
     })
     ownerToken = 'fixture-browser-host-token'
     server = new MmsProtocolServer({ mms, ownerToken, version: 'test' })

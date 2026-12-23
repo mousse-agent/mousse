@@ -47,14 +47,15 @@ async function main() {
     }
     const newestPart = await execute('qa.openNewestPart("newest", 120, 40)')
     const newestPartOpening = await execute('qa.openNewestPart("newest-opening", 120, 40, true)')
-    const subagent = await execute('qa.openSubagent()')
+    const longPrompt = await execute('qa.openLongPrompt("long-prompt", false)')
+    const subagent = await execute('qa.openLongPrompt("subagent", true)')
     const panelOpenClose = await execute('qa.resizeDuringReply("panel", [900, 440], 900)')
     const panelOpenCloseQueued = await execute('qa.resizeDuringReply("panel-queued", [900, 440], 900, true)')
     const shortEarlier = await execute('qa.openShortFirstPageWithEarlier()')
     const subagentPanelResize = await execute('qa.resizeDuringReply("subagent-panel-resize", [650, 230, 180], 810)')
     if (process.env.MOUSSE_THREAD_OPEN_BLANK_CAPTURE) writeFileSync(process.env.MOUSSE_THREAD_OPEN_BLANK_CAPTURE, (await window.webContents.capturePage()).toPNG())
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opens, reopened, newestPart, newestPartOpening, subagent, shortEarlier, panelOpenClose, panelOpenCloseQueued, subagentPanelResize, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opens, reopened, newestPart, newestPartOpening, longPrompt, subagent, shortEarlier, panelOpenClose, panelOpenCloseQueued, subagentPanelResize, pageErrors: await execute('qa.errors()'), rendererErrors }))
   } finally {
     window.destroy()
     server.close()
