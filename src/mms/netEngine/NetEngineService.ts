@@ -133,7 +133,7 @@ import {
 } from './relays'
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { automatic, loopbackClass, ownerRoutes, readJoinHints } from './routes'
+import { automatic, loopbackClass, ownerRoutes, pairbackRoutes, readJoinHints } from './routes'
 import { ACCOUNT_PHONE, DeviceRegistry, accountReservation, directionOf, isServingState, notLetInByHand, type EnginePeerRow } from './store'
 import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
@@ -1572,7 +1572,10 @@ export class NetEngineService implements EngineDirectoryPort {
     const off = this.deviceWays.off(row)
     const ways = await this.waysAvailable().catch(() => undefined)
     return ways && {
-      addresses: ways.filter(({ way, state }) => state === 'ready' && reaches(way) && !off.includes(way)).flatMap(({ routes }) => routes),
+      addresses: [
+        ...ways.filter(({ way, state }) => state === 'ready' && reaches(way) && !off.includes(way)).flatMap(({ routes }) => routes),
+        ...(off.includes('lan') ? [] : pairbackRoutes(this.helper?.info ?? {}, []))
+      ],
       off
     }
   }
@@ -2221,9 +2224,10 @@ export class NetEngineService implements EngineDirectoryPort {
   /**
    * A row took a grant: the ways kept for the device go on it, and the role `owner` a shared Allow gave it goes.
    */
-  private granted(node: NodeId): void {
-    this.deviceWays.granted(node)
+  private granted(node: NodeId): Promise<void> {
+    const opened = this.deviceWays.granted(node)
     if (this.helper) void this.dropOwnerRoles(this.helper)
+    return opened
   }
 
   /** Every grant with a row here loses the role `owner`; one whose row is still to be written keeps it until then. */
@@ -3059,7 +3063,7 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       mergeAccess,
       accessNow: (node) => rt.policy.get(node),
-      granted: (node) => this.granted(node),
+      granted: (node) => void this.granted(node),
       changed: () => this.changed(),
       crashAt: (step) => !!this.pairingCrash?.(step),
       sshRequest: (receipt) => this.sshHost?.requests.get(receipt)?.state,
@@ -3152,6 +3156,8 @@ export class NetEngineService implements EngineDirectoryPort {
           if (row.addresses?.length) await this.setAddresses(row, row.addresses)
         }
         if (!sessions.online(node)) await helper.dial(row.endpoint, row.localId)
+        // While its connection is up it says where this computer can call it by itself.
+        void this.accessThere(node).catch(() => undefined)
       },
       served: async (node) => {
         const row = peers.serving(node)

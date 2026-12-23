@@ -568,19 +568,28 @@ export class EngineHelper {
    * The helper's `hello` with this computer's name and profile; answers what it said of itself. Protocol 1.2 (pairing
    * flow §1): the helper refuses a lower one, and lists in `features` only what depends on how it runs. The app says it
    * takes streams of grants whose role is not `owner` (`grant-roles`): a helper hands those only to an app that said
-   * so (§8.4).
+   * so (§8.4). The helper connects as soon as it starts, also before it answers. Its events wait for the answer:
+   * greeting the computer at the other end needs this one's identity, and a greeting without it is refused for as long
+   * as that connection lasts.
    */
   async hello(): Promise<Record<string, unknown>> {
     const profile = this.options.profile?.()
-    const answer = await this.channel.request('hello', {
-      proto: [1, 2],
-      features: ['grant-roles'],
-      name: this.options.name(),
-      ...(profile ? { profile } : {})
-    })
-    this.info = answer
-    this.setPaused(typeof answer.paused === 'string' ? answer.paused : undefined)
-    return answer
+    const release = this.channel.holdEvents()
+    return this.channel.request(
+      'hello',
+      {
+        proto: [1, 2],
+        features: ['grant-roles'],
+        name: this.options.name(),
+        ...(profile ? { profile } : {})
+      },
+      undefined,
+      (answer) => {
+        this.info = answer
+        this.setPaused(typeof answer.paused === 'string' ? answer.paused : undefined)
+        release()
+      }
+    )
   }
 
   /**
@@ -763,7 +772,8 @@ export class EngineHelper {
       () => {
         connection.close('refused')
         settled?.(false)
-        if (direction === 'outbound' && !settled)
+        // Also after a single try (`served`): this computer may have started to use the other one while it ran.
+        if (direction === 'outbound')
           this.scheduleAttachRetry(conn, String(event.identity), true, retryFailures)
       }
     )

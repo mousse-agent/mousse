@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When another computer allows this one to use it after you asked, this one can now reach it by itself on the same network. Before, it went offline as soon as that computer stopped using this one.
+- Asking to use another computer no longer gets lost now and then, and after Allow the computer connects right away. Before, it could stay offline.
+- Your other computers show as connected again after Mousse restarts. Before, one that connected at just that moment could stay offline.
 - A computer of your own Mousse ID connects again by itself after it signs out and in. Before, another of your computers could keep waiting for an Allow and show it as offline.
 - When you type a folder path in New project, the box now lists the folders there, also on another computer. Tab or a click goes into one, and it tells you when a folder does not exist.
 - Typing the address and code of a computer that already uses this one no longer stops it from using this one. Before, the two were left connected in one direction only.
@@ -499,6 +502,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On a Mac with Apple's own Git, messages and Git actions now start a little sooner.
 - Settings, Devices no longer warns about Local Network access while a device is connected over your network, and no longer blames a firewall when your other computer is only set not to use this one. It says so instead.
 - For a device that connects to this computer, Add a way no longer claims that it isn't on a relay.
+- When two of your computers update at about the same time, neither shows the other as Failed any more. It follows the update already running there and shows how it ended. A computer that did fail now says why in the same window.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
