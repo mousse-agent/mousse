@@ -8,11 +8,13 @@ import { act, createElement } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NetEngineApproval, NetEngineInvite, NetEngineRemoval } from '../../src/shared/netEngine/local'
+import { buildBugReportDraft } from '../../src/shared/bugReports'
 import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import { button, choose, click, daemon, device, flush, LINK, mount, part, soon, text, type, unmount } from './devicesHarness'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { AccountAllowHost } = await import('../../src/renderer/components/netEngine/AccountAllowHost')
+const { BugReportDialogHost } = await import('../../src/renderer/components/bugReports/BugReportDialog')
 
 afterEach(unmount)
 
@@ -642,16 +644,18 @@ describe('Report a bug in Diagnostics, which files a public issue', () => {
           ...extra
         } as never)
       ]
-    })
-    await page()
+    }, { 'bugReports.draft': ({ source }) => ({ draft: buildBugReportDraft({ ...source, kind: 'error' }), diagnostics: { logs: [] } }) })
+    // The app behind Settings is inert, and so is all that it shows itself.
+    await mount(createElement('div', null, createElement('div', { inert: true }, createElement(BugReportDialogHost)), createElement(EngineDevicesSection)))
     await click(button('Diagnostics'))
     await click(part('Include IP addresses'))
     const shown = text(document.querySelector('.dp-report'))
     expect(shown).toContain(name)
     expect(shown).toMatch(/fd12:3456[^]*maya\.example[^]*2001:db8/)
     await click(button('Report a bug'))
-    const open = useBugReportStore.getState().open
-    const sent = open?.kind === 'error' ? `${open.source.title}\n${open.source.message}` : ''
+    const dialog = document.querySelector('.bug-report-overlay')
+    expect(dialog?.closest('[inert]')).toBeNull()
+    const sent = [...dialog!.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input:not([type=checkbox]), textarea')].map((field) => field.value).join('\n')
     expect(sent).toMatch(/Device: the other device[^]*QUIC: failed \(timeout\)/)
     expect(sent).not.toMatch(/maya|fd12|2001:db8|\.example/i)
   })
