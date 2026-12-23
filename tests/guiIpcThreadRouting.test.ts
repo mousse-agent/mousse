@@ -212,7 +212,7 @@ describe('a terminal on another computer', () => {
       { method: 'pty.resize', params: { ptyId: 'pty-1', cols: 100, rows: 30, use: true, threadId: REMOTE } },
       { method: 'pty.kill', params: { ptyId: 'pty-1', threadId: REMOTE } },
       { method: 'pty.write', params: { ptyId: 'pty-2', data: 'x' } },
-      { method: 'pty.resize', params: { ptyId: 'pty-2', cols: 80, rows: 24, use: false } },
+      { method: 'pty.resize', params: { ptyId: 'pty-2', cols: 80, rows: 24 } },
       { method: 'pty.kill', params: { ptyId: 'pty-2' } }
     ])
   })
