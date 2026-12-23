@@ -414,6 +414,12 @@ describe('what the other computer records of a webhook request that started the 
     const { far, id } = await launch()
     const next = await tool('thread_send', { threadId: id, content: 'Go on.' })
     expect(said(next.body.runId), 'a message to an idle thread').toBe(webhook)
+    // The same from one of the owner's bots, whose messages carry a mark of their own.
+    const forBot = await launch()
+    const bot = vi.spyOn(t.caller.orchestrator as unknown as Loose, 'botSenderOf').mockReturnValue({ botId: 'bot-1', name: 'Alpha', activationId: 'activation-1' } as never)
+    const fromBot = await tool('thread_send', { threadId: forBot.id, content: 'Hi.' })
+    bot.mockRestore()
+    expect(t.owner.runEngine.getRun(fromBot.body.runId)!.outcome?.webhookRooted, 'a bot\'s message').toBe(webhook)
     await turn.entered
     const queued = await tool('thread_send', { threadId: id, content: 'And then this.' })
     expect(queued.body.delivery, JSON.stringify(queued.body)).toBe('queued')
@@ -425,6 +431,8 @@ describe('what the other computer records of a webhook request that started the 
     expect(said(late), 'a note its turn never read').toBe(webhook)
     expect(said((await farSubagent(tool)).farRunId), 'a subagent\'s task').toBe(webhook)
     turn.release()
+    const ended = (runId: string) => vi.waitFor(() => expect(t.owner.runEngine.getRun(runId)!.status).toBe('completed'), { timeout: 20_000 })
+    await Promise.all([next.body.runId, queued.body.runId, fromBot.body.runId].map(ended))
   }, 120_000)
 })
 
