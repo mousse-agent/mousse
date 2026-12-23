@@ -3119,8 +3119,8 @@ export class OrchestratorService extends EventEmitter {
   private readonly providerBackground = new Set<string>()
   /** The provider's background tasks by thread, as it names them (`setProviderBackgroundTasks`); absent when it names none. */
   private readonly providerBackgroundTasks = new Map<string, ProviderBackgroundTask[]>()
-  /** By thread, the run each of those tasks started in (`runsBehindContinuation`); a task may report more than once. */
-  private readonly providerTaskRuns = new Map<string, Map<string, string>>()
+  /** By thread, the runs each of those tasks comes from (`runsBehindContinuation`), kept once it is no longer listed: it may still report. */
+  private readonly providerTaskRuns = new Map<string, Map<string, string[]>>()
   /** The runtime workflows this daemon follows (`agentWorkflowRuns.ts`): each puts what it read on its call's row. */
   private readonly agentWorkflows = new AgentWorkflowRuns({ apply: (threadId, callId, progress) => this.showAgentWorkflow(threadId, callId, progress) })
   /** How long a Mousse tool call waits for a continuation's run (tests shorten it). */
@@ -4242,9 +4242,16 @@ export class OrchestratorService extends EventEmitter {
    * list: whether the thread waits on them is `setProviderBackgroundWork`'s.
    */
   setProviderBackgroundTasks(threadId: string, tasks: ProviderBackgroundTask[]): void {
-    const runs = this.providerTaskRuns.get(threadId) ?? new Map<string, string>()
-    const run = tasks.some((task) => !runs.has(task.id)) ? this.lastRunOf(threadId) : undefined
-    for (const task of tasks) if (run && !runs.has(task.id)) this.providerTaskRuns.set(threadId, runs.set(task.id, run))
+    const listed = this.providerBackgroundTasks.get(threadId) ?? []
+    const started = tasks.filter((task) => !listed.some((known) => known.id === task.id))
+    if (started.length) {
+      // With no turn running, one of the tasks at work started it.
+      const active = this.runEngine.getActiveRun(threadId)?.runId
+      const from = active ? [active] : this.runsBehindContinuation(threadId, [])
+      const runs = this.providerTaskRuns.get(threadId) ?? new Map<string, string[]>()
+      for (const task of started) runs.set(task.id, from)
+      this.providerTaskRuns.set(threadId, runs)
+    }
     if (tasks.length) this.providerBackgroundTasks.set(threadId, tasks.map((task) => ({ ...task, description: task.description.replace(/\s+/g, ' ').trim().slice(0, 200) })))
     else if (!this.providerBackgroundTasks.delete(threadId)) return
     this.recordProviderBackground(threadId)
@@ -4401,17 +4408,16 @@ export class OrchestratorService extends EventEmitter {
     })
   }
 
-  /** The run `threadId` is in, or its latest. */
-  private lastRunOf(threadId: string): string | undefined {
-    return (this.runEngine.getActiveRun(threadId) ?? this.runEngine.listRuns(threadId, { limit: 1 })[0])?.runId
-  }
-
-  /** The runs that started the tasks `taskIds` a provider's own turn reports on; the thread's latest for one it never listed. */
+  /**
+   * The runs a provider's own turn goes on from: those of the tasks `taskIds` it reports on, then of the ones still
+   * listed, which may report into it. The thread's latest stands in for a task that was never listed.
+   */
   private runsBehindContinuation(threadId: string, taskIds: readonly string[]): string[] {
     const runs = this.providerTaskRuns.get(threadId)
-    const latest = this.lastRunOf(threadId)
-    const behind = (taskIds.length ? taskIds.map((id) => runs?.get(id) ?? latest) : [latest]).filter((run) => run !== undefined)
-    return [...new Set(behind)]
+    const listed = this.providerBackgroundTasks.get(threadId)?.map((task) => task.id) ?? []
+    const latest = this.runEngine.listRuns(threadId, { limit: 1 }).map((run) => run.runId)
+    const behind = new Set([...taskIds, ...listed].flatMap((id) => runs?.get(id) ?? latest))
+    return behind.size ? [...behind] : latest
   }
 
   /**

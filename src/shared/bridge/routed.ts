@@ -168,7 +168,7 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
  * It is never droppable: a caller whose owner's row predates it is refused (`RoutedClient.unsupportedKey`), so an
  * agent's message is never delivered as a person's. The field names avoid `…Id`, so the id rewriting leaves them alone.
  *
- * Any change to the key's shape or meaning raises the version of all seven rows.
+ * Any change to the key's shape or meaning raises the version of every row that takes it.
  */
 export const ROUTED_AGENT_KEY = 'agent'
 
@@ -177,17 +177,17 @@ export const ROUTED_AGENT_THREAD_MODEL_SINCE = 4
 
 /**
  * The schedule tools of an agent on another computer, on that computer's jobs (`schedule_*`): the rows that take `agent`
- * and the version of each that added it. That computer runs its own schedule tools for the agent, with the rules they
- * have for an agent there. `scheduled.list` is an agent's only (a window lists automations with `automations.list`), so
- * it takes the mark from its first version. Apart from `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is.
+ * and the version of each that takes it as it is now. That computer runs its own schedule tools for the agent, with the rules they
+ * have for an agent there. `scheduled.list` is an agent's only (a window lists automations with `automations.list`).
+ * Apart from `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is.
  */
 export const ROUTED_AGENT_SCHEDULE_METHODS: Readonly<Record<string, number>> = Object.freeze({
-  'scheduled.list': 1,
-  'scheduled.create': 2,
-  'scheduled.update': 2,
-  'scheduled.run': 2,
-  'scheduled.pause': 2,
-  'scheduled.delete': 2
+  'scheduled.list': 2,
+  'scheduled.create': 3,
+  'scheduled.update': 3,
+  'scheduled.run': 3,
+  'scheduled.pause': 3,
+  'scheduled.delete': 3
 })
 
 /**
@@ -232,14 +232,17 @@ export const ROUTED_DEADLINE_SINCE = 8
  * remote subagent's calls are marked at all (`takesAgentMark`), and a computer from before this one still takes every
  * other marked call. A caller checks this version before an agent's archive and never sends one to an older owner.
  */
-export const ROUTED_AGENT_ARCHIVE_SINCE = 2
+export const ROUTED_AGENT_ARCHIVE_SINCE = 4
 
 /**
  * The version of `thread.fork` that takes `agent`: `thread_fork` of a thread there by an agent on another computer, which
  * that computer records as started by that agent and holds to its "agents may work here" setting. Apart from
  * `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is; a caller never sends an agent's fork to an older owner.
  */
-export const ROUTED_AGENT_FORK_SINCE = 3
+export const ROUTED_AGENT_FORK_SINCE = 5
+
+/** A row whose newest version, `version`, is the one that takes `agent` as it is now. */
+const takingMark = (version: number): RowExtra => ({ version, since: { [ROUTED_AGENT_KEY]: version } })
 
 /** What the `agent` key carries. */
 export interface RoutedAgentMark {
@@ -618,7 +621,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['orchestrator.steer'], spoken: ROUTED_STEER_SPOKEN_SINCE }
     }
   ),
-  [ROUTED_HELD_SEND_METHOD]: read('thread', ['threadId', 'clientRequestId', ROUTED_AGENT_KEY], KEYS, { required: ['clientRequestId', ROUTED_AGENT_KEY] }),
+  // Version 2: `agent` as `orchestrator.send` version 15.
+  [ROUTED_HELD_SEND_METHOD]: read('thread', ['threadId', 'clientRequestId', ROUTED_AGENT_KEY], KEYS, { required: ['clientRequestId', ROUTED_AGENT_KEY], ...takingMark(2) }),
   'orchestrator.abort': chat('thread', ['threadId', 'clearQueue', 'runId', 'clientRequestId', ROUTED_AGENT_KEY], KEYS, {
     owned: { runId: 'run' },
     version: ROUTED_AGENT_METHODS['orchestrator.abort'],
@@ -768,7 +772,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 2: `agent`, an agent's archive (`ROUTED_AGENT_ARCHIVE_SINCE`): a remote subagent's thread when its stand-in is
   // archived, and `thread_archive` of a thread there. An owner from before it is never sent one (the caller checks).
   // Version 3: `force` opts into stopping work as part of archiving. A busy thread otherwise refuses Archive.
-  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
+  // Version 4: `agent` as `orchestrator.send` version 15.
+  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: ROUTED_AGENT_ARCHIVE_SINCE, since: { [ROUTED_AGENT_KEY]: ROUTED_AGENT_ARCHIVE_SINCE, force: 3 } }),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId'], THREAD_AND_PROJECT),
   // Version 3: no `discard` any more. Every delete keeps the thread's worktrees as saved work (the worktree list), so
@@ -787,10 +792,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // is refused there as needing an update (`RoutedClient.unsupportedKey`), never sent without the key.
   // Version 3: `agent`, an agent's fork (`ROUTED_AGENT_FORK_SINCE`): the fork is that agent's there. Never a side chat.
   // Version 4: `seedFrom` removed; forks pick their checkpoint or head automatically.
+  // Version 5: `agent` as `orchestrator.send` version 15.
   'thread.fork': write(
     'thread',
     ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'sideChat', ROUTED_AGENT_KEY], { keys: 'routed', result: { threads: ['thread.id', 'fork.id'] } },
-    { threadIds: ['sourceThreadId'], version: 4, since: { sideChat: 2, [ROUTED_AGENT_KEY]: 3 } }
+    { threadIds: ['sourceThreadId'], version: ROUTED_AGENT_FORK_SINCE, since: { sideChat: 2, [ROUTED_AGENT_KEY]: ROUTED_AGENT_FORK_SINCE } }
   ),
   'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], { keys: 'routed', result: { threads: ['thread.id'] } }, {
     threadIds: ['forkThreadId']
@@ -1132,13 +1138,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 2 of create, update, run, pause and delete: `agent`, an agent's schedule tool (`ROUTED_AGENT_SCHEDULE_METHODS`).
   // A marked create takes the tool's arguments as `input`, and a marked update as `patch`. An owner from before it is
   // never sent one (`RoutedClient.unsupportedKey`): an agent's change is never made as a person's.
-  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: [ROUTED_AGENT_KEY] }),
-  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: ['input'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id', 'patch'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  // Version 3 of those, and 2 of the list: `agent` as `orchestrator.send` version 15.
+  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: [ROUTED_AGENT_KEY], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.list']) }),
+  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: ['input'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.create']) }),
+  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id', 'patch'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.update']) }),
+  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.run']) }),
+  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.pause']) }),
   'scheduled.resume': write('computer', ['id'], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'] }),
-  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], ...takingMark(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.delete']) }),
   // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
   // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
   'automations.keep': write('computer', ['jobId'], { ...JOB_BY_JOB_ID, result: { jobs: ['job.id'] } }, { via: 'domain', required: ['jobId'] }),

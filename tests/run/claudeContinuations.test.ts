@@ -294,16 +294,24 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       const { source, outcome } = turn()!
       return { source, carriesOn: outcome?.noticeRuns, chain: outcome?.agentChain, webhookRooted: outcome?.webhookRooted }
     }
-    expect(await reported('build-2')).toEqual({ source: 'provider-continuation', carriesOn: [hooked!.runId], chain: `chain:${hooked!.runId}`, webhookRooted: true })
-    // A provider that names no task once it ended, before it starts its turn.
-    s.d.orch.setProviderBackgroundTasks(s.childThread, [])
     const first = s.builder.childRunId as string
+    const list = (...ids: string[]) => s.d.orch.setProviderBackgroundTasks(s.childThread, ids.map((id) => ({ id, kind: 'command' as const, description: id })))
+    // `build-1`, the first run's, is still at work and may report into the same turn.
+    expect(await reported('build-2')).toEqual({ source: 'provider-continuation', carriesOn: [hooked!.runId, first], chain: `chain:${hooked!.runId}`, webhookRooted: true })
+    // A provider that names no task once it ended, before it starts its turn.
+    list()
     expect(await reported('build-1')).toEqual({ source: 'provider-continuation', carriesOn: [first], chain: chainIdOf(s.d.engine.store, first), webhookRooted: false })
     // One it never named is the thread's latest run's.
     const latest = runs()[0]!.runId
     expect(await reported('build-3')).toMatchObject({ carriesOn: [latest], webhookRooted: false })
-    // A task may report more than once.
+    // A task may report more than once. Listed again, it is the work of the run that lists it now, and so is what it starts.
     expect(await reported('build-2')).toMatchObject({ carriesOn: [hooked!.runId], webhookRooted: true })
+    const again = runs()[0]!.runId
+    list('build-1')
+    await s.d.orch.send('Typed again', false, { threadId: s.childThread, clientRequestId: 'typed-again', source: 'gui' })
+    list('build-1', 'build-4')
+    list('build-4')
+    expect(await reported('build-4')).toMatchObject({ carriesOn: [again], webhookRooted: true })
   }, 30_000)
 
   it('a tool call of a second continuation queued behind the first waits for its own run, not the first one', async () => {
