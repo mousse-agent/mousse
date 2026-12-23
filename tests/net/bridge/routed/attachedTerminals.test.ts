@@ -45,10 +45,12 @@ class Shell extends EventEmitter {
   keptChunkLengths = () => this.chunks.map((chunk) => chunk.data.length)
   /** The screen in use, `reader` for this computer's. */
   used?: string
-  usedOn = (_ptyId: string, screen: string) => isUsed(this.used, screen)
-  use(used?: string): void {
+  size = { cols: 80, rows: 24 }
+  usedOn = (_ptyId: string, screen: string) => ({ here: isUsed(this.used, screen), size: this.size })
+  use(used?: string, cols = this.size.cols): void {
     this.used = used
-    this.emit('used', { ptyId, used })
+    this.size = { cols, rows: 24 }
+    this.emit('used', { ptyId, used, size: this.size })
   }
   print(...chunks: string[]): void {
     for (const data of chunks) {
@@ -180,13 +182,14 @@ describe('output', () => {
     expect(h.types()).not.toContain('pty.exit')
   })
 
-  it('says in its place in the output whether the terminal is used on this computer, and answers nothing that was asked while it was away', async () => {
+  it('says in its place in the output whether the terminal is used on this computer and its size, and answers nothing that was asked while it was away', async () => {
     const h = harness(undefined, { limits: { maxChanges: 5 } })
-    const said = () => h.all.splice(0).map(({ type, data }) => type === 'pty.used' ? data.here : data.data)
+    const said = () => h.all.splice(0).map(({ type, data }) => type === 'pty.used' ? [data.here, (data.size as { cols: number }).cols] : data.data)
     const missed = async (used: string | undefined, ...chunks: string[]) => {
       h.there.drop()
-      h.shell.use(used)
+      h.shell.use(used, 80)
       h.shell.print(...chunks)
+      h.shell.use(used, 70)
       await h.there.connect()
       await vi.waitFor(() => expect(h.all.at(-1)!.data).toHaveProperty('here'))
       await h.live()
@@ -195,20 +198,20 @@ describe('output', () => {
     h.shell.use('reader')
     await h.attached()
     expect(h.all[0]).toMatchObject({ type: 'pty.used', data: { ptyId, threadId: qualifyId(h.node, threadId) } })
-    expect(said()).toEqual([true])
+    expect(said()).toEqual([[true, 80]])
     // Also before the terminal printed anything.
-    expect(await missed('reader', '0')).toEqual([false, '0', true])
+    expect(await missed('reader', '0')).toEqual([[false, 80], [false, 80], '0', [false, 70], [true, 70]])
     h.shell.print('one')
-    h.shell.use('phone')
+    h.shell.use('phone', 45)
     h.shell.print('two', 'three')
-    h.shell.use('reader')
+    h.shell.use('reader', 70)
     await vi.waitFor(() => expect(h.all).toHaveLength(4))
-    expect(said()).toEqual(['one', false, 'twothree', true])
+    expect(said()).toEqual(['one', [false, 45], 'twothree', [true, 70]])
     // Away for a short time it gets the changes, for a long one the whole terminal.
-    for (const chunks of [['1', '2', '3'], ['1', '2', '3', '4', '5', '6']]) {
-      expect(await missed('reader', ...chunks)).toEqual([false, chunks.join(''), true])
-      expect(await missed('phone', ...chunks)).toEqual([false, chunks.join(''), false])
-      expect(await missed(undefined, ...chunks)).toEqual([false, chunks.join(''), undefined])
+    for (const used of ['reader', 'phone', undefined]) {
+      const here = used && used === 'reader'
+      expect(await missed(used, '1', '2')).toEqual([[false, 70], [false, 80], '12', [false, 70], [here, 70]])
+      expect(await missed(used, '1', '2', '3', '4', '5', '6')).toEqual([[false, 70], '123456', [here, 70]])
     }
     // Found while the phone uses it.
     const found = harness()

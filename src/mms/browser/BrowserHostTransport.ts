@@ -378,23 +378,6 @@ export class BrowserHostTransport {
     return control && ask ? { epoch: control.current.epoch, asks: ask.reason } : undefined
   }
 
-  /**
-   * Resumes a tab waiting on a person (`asked` -> `agent`) at `epoch`. Refused when the tab does not belong to
-   * `threadId`, is not in `asked`, or its epoch changed.
-   */
-  resumeAsk(threadId: string, tabId: string, epoch: number): BrowserHostTabControl {
-    if (!isValidBrowserTabId(tabId)) throw new DomainRpcError('invalid_params', 'Invalid browser tab')
-    this.authorizeLocalThread(threadId)
-    const control = this.controls.get(tabId)
-    if (!control) throw new DomainRpcError('conflict', 'The tab changed. Observe it again.')
-    try {
-      control.resume(epoch)
-    } catch (error) {
-      throw new DomainRpcError('conflict', error instanceof Error ? error.message : 'The tab changed', { control: this.describeControl(tabId, control) })
-    }
-    return this.describeControl(tabId, control)
-  }
-
   /** Tells the host each control change, so its desktop surfaces block local input while someone else holds the tab. */
   private publishControl(id: string, control: TabControl): void {
     const session = this.active

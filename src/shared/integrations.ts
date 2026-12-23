@@ -286,7 +286,7 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'browser_tabs', label: 'browser_tabs', description: 'List the thread\'s tabs and who holds each, pick the current one or close one.', group: 'browser' },
   { id: 'browser_observe', label: 'browser_observe', description: 'Read visible text of a tab and capture a fresh picture when supported.', group: 'browser' },
   { id: 'browser_act', label: 'browser_act', description: 'Click, scroll, type or press a key in a tab, at the latest picture\'s pixels.', group: 'browser' },
-  { id: 'browser_request_human', label: 'browser_request_human', description: 'Ask a person to handle a step in a tab (such as a captcha or 2FA) and wait until they hand it back.', group: 'browser' },
+  { id: 'browser_request_human', label: 'browser_request_human', description: 'Ask a person to handle a step in a tab (such as a captcha or 2FA) and go on when they say it is done.', group: 'browser' },
   { id: 'mousse_gui_screenshot', label: 'mousse_gui_screenshot', description: 'Dev only: capture the live Electron window.', group: 'devgui' },
   { id: 'mousse_gui_console', label: 'mousse_gui_console', description: 'Dev only: read the renderer console buffer.', group: 'devgui' },
   { id: 'mousse_gui_reload', label: 'mousse_gui_reload', description: 'Dev only: reload the renderer (Ctrl+R).', group: 'devgui' },

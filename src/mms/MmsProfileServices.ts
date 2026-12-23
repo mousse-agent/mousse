@@ -237,6 +237,7 @@ import { resolveThreadProjectPath } from './data/resolveActiveProjectPath'
 import { SpeechRelay } from './speech/SpeechRelay'
 import { BrowserHostTransport } from './browser/BrowserHostTransport'
 import { AgentBrowser } from './browser/AgentBrowser'
+import { threadBrowserAsks } from './browser/threadBrowserAsks'
 import { systemClock } from './net/clock'
 import { CLAUDE_USAGE_ID, usageStore } from './usage/UsageStore'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
@@ -503,6 +504,13 @@ export class MmsProfileServices {
   /** Shared native browser for a live bot's own threads; independent threads stay isolated. */
   get agentBrowser(): AgentBrowser {
     if (!this.agentBrowserInstance) {
+      const asks = threadBrowserAsks({
+        questions: this.questions,
+        browser: () => this.agentBrowserInstance,
+        hostAttached: () => this.browserHost.attached,
+        answer: (record) => this.orchestrator.answerBrowserStep(record),
+        close: (threadId, reason, only) => this.orchestrator.closeOpenQuestions(threadId, reason, only)
+      })
       this.agentBrowserInstance = new AgentBrowser({
         host: this.browserHost,
         // A bot's saved sign-in passwords, typed only in its own browser and only on their own site.
@@ -522,8 +530,13 @@ export class MmsProfileServices {
             // A thread without a run store still sees the closed tab via AgentBrowser.
           }
         },
-        parkHumanAsk: (ask) => this.personalBots?.parkBrowserAsk(ask) ?? false,
-        onParkedAskEnded: ({ tabId, askId, outcome }) => this.personalBots?.browserAskEnded(tabId, askId, outcome)
+        // A bot's work has a card of its own in its chat, and a turn of its chat waits in the call.
+        parkHumanAsk: (ask) => this.personalBots?.parkBrowserAsk(ask) ? ask.askId
+          : this.personalBots?.liveBotOfThread(ask.threadId) ? undefined : asks.park(ask),
+        onParkedAskEnded: (event) => {
+          this.personalBots?.browserAskEnded(event.tabId, event.askId, event.outcome)
+          asks.ended(event)
+        }
       })
       this.agentBrowserInstance.onTargetChanged((threadId, tabId) => {
         const localOnly = this.threads.getThread(threadId)?.localOnly === true
@@ -1093,7 +1106,7 @@ export class MmsProfileServices {
         const local = launchedThreadsIn({
           threads: this.threads,
           engine: this.runEngine,
-          asks: (id) => this.questions.listPendingForThread(id).length > 0,
+          asks: (id) => this.questions.waitsForPerson(id),
           projectName
         }, creators, { doneSince, ...(botId !== undefined ? { botId } : {}) })
         // A thread on another computer carries what every computer knows that computer by (its helper identity), so a
@@ -1108,7 +1121,7 @@ export class MmsProfileServices {
       jobThread: (threadId) => jobThreadIn({
         threads: this.threads,
         engine: this.runEngine,
-        asks: (id) => this.questions.listPendingForThread(id).length > 0,
+        asks: (id) => this.questions.waitsForPerson(id),
         trashed: (id) => {
           const record = this.threads.lifecycleStore.get(id)
           return Boolean(record && record.state !== 'active')
@@ -1258,8 +1271,7 @@ export class MmsProfileServices {
       browser: {
         closeBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: false }),
         forgetBot: (botId) => this.browserHost.forgetSession({ kind: 'bot', botId }, { erase: true }),
-        resumeAsk: (tabId, askId) => this.agentBrowser.resumeParkedAsk(tabId, askId),
-        cancelAsk: (tabId, askId) => this.agentBrowser.cancelParkedAsk(tabId, askId),
+        endAsk: (tabId, askId, done) => this.agentBrowser.endParkedAsk(tabId, askId, done),
         ownerWrote: (botId) => this.agentBrowser.personWrote((threadId) => this.personalBots?.liveBotOfThread(threadId) === botId),
         tab: (botId) => {
           const host = this.browserHostInstance

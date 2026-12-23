@@ -241,7 +241,7 @@ export function browserTools(host: AppToolHost): MousseTool[] {
     },
     {
       name: 'browser_request_human',
-      description: 'Asks a person to do something in a browser tab. The tab shows your request and stays open for them until they hand it back, then this call returns. Observe the tab again after it resumes.',
+      description: 'Asks a person to do something in a browser tab. They see your request on a card and on the tab, which is kept for them. It usually answers at once with status waiting_for_human: end your turn, and their answer brings you back. Otherwise it returns once they hand the tab back. Observe the tab again before acting.',
       inputSchema: REQUEST_HUMAN_SCHEMA,
       access: 'actsAsCaller',
       class: 'mutation',
@@ -251,7 +251,7 @@ export function browserTools(host: AppToolHost): MousseTool[] {
         if (typeof reason !== 'string') throw new AgentBrowserError('invalid', 'reason must be a short text request.')
         const done = await browser().requestHuman(caller(ctx), tabIdOf(args.tabId), reason, ctx.signal)
         const next = done.status === 'waiting_for_human'
-          ? 'End your turn now. This work resumes once the person presses Resume, and you must call browser_observe before acting.'
+          ? 'End your turn now. This work resumes once the person says it is done, and you must call browser_observe before acting.'
           : 'The person handed the tab back. Observe it before acting.'
         return { text: JSON.stringify({ ...done, next }) }
       })
