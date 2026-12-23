@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
+import { clearGitPolicyLog, gitPolicyLog, withGitAccess } from '../src/mms/git/gitPolicy'
 import { trustRepositoryPrograms } from '../src/mms/git/repoPrograms'
 import { measureTree } from '../src/mms/lifecycle/diskMeasure'
 import { MousseMainService } from '../src/mms/MousseMainService'
+import { GIT_ACCESS } from '../src/mms/protocol/gitAccess'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { changeSpareUses, checkoutBytes, readSpareUses, SPARE_LIMITS, spareDrive } from '../src/mms/worktree/spareLimits'
@@ -293,8 +295,10 @@ describe('a spare no thread would take', () => {
       const projects = [repo, shared].map(({ path }) => mms.projects.openProject(path))
       other.projects.openProject(shared.path)
       await repo.withSpare(); await shared.withSpare()
-      for (const { id } of projects) mms.projects.removeProject(id)
+      clearGitPolicyLog()
+      for (const { id } of projects) withGitAccess('projects.remove', GIT_ACCESS['projects.remove'], () => mms.projects.removeProject(id))
       await waitUntil(() => !existsSync(repo.place()), 'the spare to go')
+      expect(gitPolicyLog()).toEqual([])
       await tidySpares(home)
       expect(shared.ready()).toBe(true)
     } finally { await mms.stop() }

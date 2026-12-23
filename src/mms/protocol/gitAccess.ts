@@ -42,7 +42,7 @@ export const GIT_ACCESS = {
   'refs.openThread': 'none',
   'projects.open': 'read',
   'projects.identity': 'read',
-  'projects.remove': 'none',
+  'projects.remove': 'read',
   'projects.setSettings': 'none',
   'projects.quickActions': 'none',
   'quickActions.list': 'none',
