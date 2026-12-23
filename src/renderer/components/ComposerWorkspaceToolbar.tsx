@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ExpiryIcon, ExpiryMenu } from './ExpiryMenu'
 import { expiryDurationLabel, expiryShortLabel } from '../../shared/threadExpiry'
-import { Check, ChevronDown, Folder, FolderPlus, GitBranch, Incognito, Laptop, Plus, RefreshCw, Search, Server } from '../lib/icons'
+import { Check, ChevronDown, ChevronRight, Folder, FolderPlus, GitBranch, Incognito, Laptop, Plus, RefreshCw, Search, Server } from '../lib/icons'
 import type { NodeId } from '../../shared/net'
 import type { GitScope, Project } from '../../shared/types'
 import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
@@ -739,6 +739,7 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
                   <span>{option.name}</span>
                   {option.projects === 'failed' && <RefreshCw size={14} className="composer-workspace-menu-note" aria-hidden="true" />}
                   {option.note && <span className="composer-workspace-menu-note composer-workspace-menu-hint">{option.note}</span>}
+                  {elsewhere && <ChevronRight size={14} aria-hidden="true" />}
                   {option.active && (!option.note || option.fix) && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>
               )

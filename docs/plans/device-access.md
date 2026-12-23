@@ -10,6 +10,7 @@ Status: built. It replaces the "automatic computers" switch, the "You can use it
 4. **Each way is on its own.** What A may do on B says nothing about what B may do on A.
 5. **What the Mousse ID links is ended by the Mousse ID** (signing out, or Remove on the account), not by one computer. "No access" is how an owner keeps such a computer out.
 6. **Every case has a name.** The page shows what `deviceAccess` says and never works a case out from several fields.
+7. **The yes is enough.** The computer that was let in uses the other one from then on: it lists its threads and offers it in Run on, with no second step there. A computer that wants to stop picks "No access" on the other's card (rule 3). There is no "I don't use it" kept beside the access, because that is how access could be on and do nothing. This holds for computers of one Mousse ID and for computers paired by hand.
 
 ## 2. The states
 
@@ -24,7 +25,7 @@ What this computer may do there (`there`):
 | `offline` | It can't be asked now. `last`: what it was | The last level, muted |
 | `reading` | Connected, and it has not said yet. `last` as above | "Checking…" |
 | `off` | "Let my other devices work here" is off there | Where to turn it on |
-| `level` | It said so over the connection that is up | `lower`: levels to go down to. `raise`: levels to ask for |
+| `level` | It said so over the connection that is up. `noWork`: a custom level that starts no work there | `lower`: levels to go down to. `raise`: levels to ask for |
 
 What this computer asked for (`there.ask`), beside every one of them:
 
@@ -35,7 +36,9 @@ What this computer asked for (`there.ask`), beside every one of them:
 | `declined` | OK, or a new request |
 | `expired` | OK, or a new request |
 
-What the other device may do here (`here`): its `level`, the level `kept` while it is off, and whether it can be changed `now` or what is in the way (`offline`, `link`, `one_way`).
+What the other device may do here (`here`): its `level`, the level `kept` while it is off, and whether it can be changed `now` or what is in the way (`offline`, `link`, `one_way`). `unused`: it is let in and connected, and for two minutes has said that it doesn't use this computer. Only an older Mousse does that, so the card says it needs an update.
+
+Run on lists every computer this one knows. One it can't start work on shows why (`cannotRun` in `src/renderer/lib/cannotRun.ts`, from the same states), and picking it opens its card.
 
 ## 3. Asking
 
@@ -49,10 +52,20 @@ The asked side shows at most one prompt for each computer, and a new one at most
 
 A request lives as long as Mousse runs on the computer that asked. After a restart of either, the two agree again when their exchange opens: the asked side drops the prompt of an earlier run.
 
-## 4. Lowering one's own access
+## 4. Starting to use a computer
+
+A pairing that is only the other computer's way in here becomes a whole one, with nobody asked:
+
+- One Mousse ID: at each account list, and when a saved pairing with the account's proof is read (`useAccountComputer`, `pairing.ts`).
+- Paired by hand: when the other computer says over `mousse.hello` that it lets this one in (`startUsing`, `access.ts`).
+- Added over SSH: never. The computer that was added holds no way to call back.
+
+So a pairing an earlier version left one-sided, or in which someone had stopped using the other, comes right when Mousse starts. It raises no level: each call is still held to what the other computer allows.
+
+## 5. Lowering one's own access
 
 `bridge.access.lower` runs on the computer whose level changes, in turn with its owner's own changes. It is held to less than the present level in every setting right before the save, so two changes that cross can't add up to more.
 
-## 5. What was heard
+## 6. What was heard
 
 `HeardAccess` (`accessHeard.ts`) keeps each computer's last answer. It counts (`fresh`) only while the connection it was heard over is up and the other computer has not said since that something changed. A read that fails is tried again, later each time, for as long as the two are connected.

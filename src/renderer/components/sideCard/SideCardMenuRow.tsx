@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Check } from '../../lib/icons'
+import { Check, ChevronRight } from '../../lib/icons'
 import { menuRowLabel } from './deviceMenu'
 
 interface SideCardMenuRowProps {
@@ -22,13 +22,13 @@ interface SideCardMenuRowProps {
  * can reach it and hear why; activating it does nothing, or opens where that is put right (`onFix`).
  */
 export function SideCardMenuRow({ icon, label, active, disabled = false, reason, note, workspaceChoice, onSelect, onFix }: SideCardMenuRowProps) {
-  const explained = disabled || Boolean(note)
+  const explained = disabled || Boolean(note), elsewhere = Boolean(onFix) && !active
   return (
     <button
       type="button"
-      role={onFix && !active ? 'menuitem' : 'menuitemradio'}
+      role={elsewhere ? 'menuitem' : 'menuitemradio'}
       tabIndex={-1}
-      aria-checked={onFix && !active ? undefined : active}
+      aria-checked={elsewhere ? undefined : active}
       aria-disabled={(disabled && !onFix) || undefined}
       aria-label={explained ? menuRowLabel(label, reason) : undefined}
       title={explained ? reason : undefined}
@@ -39,6 +39,7 @@ export function SideCardMenuRow({ icon, label, active, disabled = false, reason,
       {icon}
       <span className="side-card-device-item-label">{label}</span>
       {note && <span className="side-card-device-item-note" aria-hidden="true">{note}</span>}
+      {elsewhere && <ChevronRight size={13} aria-hidden="true" />}
       {active && <Check size={13} className="side-card-device-check" aria-hidden="true" />}
     </button>
   )
