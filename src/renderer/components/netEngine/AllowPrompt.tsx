@@ -3,7 +3,8 @@ import {
   ACCESS_PRESETS,
   accessPreset,
   accessPresetOf,
-  type AccessPresetFields
+  type AccessPresetFields,
+  type AccessPresetId
 } from '../../../shared/net/accessPresets'
 import { groupedId, type NetEngineApproval } from '../../../shared/netEngine/local'
 import { Switch } from '../settings/SettingsRow'
@@ -109,9 +110,6 @@ export function LevelPicker({
   )
 }
 
-/** A preset's fields, to start a level from. */
-export const defaultLevel = (): AccessPresetFields => ({ ...accessPreset('work').fields })
-
 /**
  * "Let <name> use this computer?" on the computer that showed the code: what it may do here, then Not now or Allow.
  * The level is saved before the device is let in.
@@ -136,7 +134,7 @@ export function AllowPrompt({
   line?: string
   /** Shows the device's short id under the question (Pair with IP, where both computers show it to compare). */
   showDevice?: boolean
-  /** What it could do here before: picked at first, in place of Work on threads. */
+  /** Picked at first: what it could do here before, or asks for; else Work on threads. */
   first?: AccessPresetFields
   /** The level shown, when the caller keeps it (one per request, so switching devices keeps each one's pick). */
   fields?: AccessPresetFields
@@ -148,7 +146,7 @@ export function AllowPrompt({
   /** Under the level, above the answers (a phone on the Plus account: "Also allow on"). */
   children?: ReactNode
 }) {
-  const [own, setOwn] = useState<AccessPresetFields>(() => first ?? defaultLevel())
+  const [own, setOwn] = useState<AccessPresetFields>(() => first ?? { ...accessPreset('work').fields })
   const fields = held ?? own
   const setFields = onFields ?? setOwn
   const name = approval.name || 'This device'

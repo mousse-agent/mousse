@@ -65,23 +65,6 @@ export function linkState(device: LinkFacts, noWay = false): LinkState {
   return { kind: 'offline' }
 }
 
-/** Whether this computer can use the device, and if not, why. */
-export type OutSide = 'on' | 'asking' | 'stopped' | 'refused' | 'never'
-
-export function outSide(device: Pick<NetEngineDevice, 'direction' | 'outEnded' | 'other' | 'deviceKind'>): OutSide {
-  if (device.direction !== 'in') return 'on'
-  if (device.other?.asked === 'waiting') return 'asking'
-  if (device.outEnded === 'here') return 'stopped'
-  if (device.outEnded === 'there' || device.other?.asked === 'declined') return 'refused'
-  return 'never'
-}
-
-/** Whether the device can use this computer: on, turned off here (its settings are kept), or never let in. */
-export type InSide = 'on' | 'blocked' | 'never'
-
-export const inSide = (device: Pick<NetEngineDevice, 'direction'>, blocked: boolean): InSide =>
-  device.direction === 'out' ? 'never' : blocked ? 'blocked' : 'on'
-
 /** How much a state stands for the device when two rows of it exist: the lowest is the one shown. */
 const RANK: Readonly<Record<LinkKind, number>> = Object.freeze({
   connected: 0,

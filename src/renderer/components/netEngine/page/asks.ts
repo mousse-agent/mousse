@@ -1,6 +1,7 @@
 import { askNode } from '../inviteAsks'
 import type { AccessPresetFields, AccessPresetId } from '../../../../shared/net/accessPresets'
 import { accessPreset } from '../../../../shared/net/accessPresets'
+import type { AccessLevelNow } from '../../../../shared/netEngine/deviceAccess'
 import { isStandIn } from '../../../../shared/netEngine/deviceNames'
 import { groupedId, isInviteApproval, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { accountPhonesShown, platformLabel } from '../accountPhones'
@@ -14,7 +15,7 @@ export type AskAnswer = AccessPresetId | 'keep'
 
 /**
  * A device that wants to use this computer and waits for a yes here: it used a code or link of this computer
- * (`invite`), it signed in with the owner's Mousse ID (`account`), or this computer already uses it (`access`).
+ * (`invite`), it signed in with the owner's Mousse ID (`account`), or it is paired and asks for a level (`access`).
  */
 export interface DeviceAsk {
   kind: 'invite' | 'account' | 'access'
@@ -29,7 +30,10 @@ export interface DeviceAsk {
   invitation?: string
   /** A phone of the Mousse ID: what a no blocks, and Undo lets ask again. */
   identity?: string
-  /** What it may do here already, or could when it was last paired. */
+  /** `access`: the level it asks for, and what it may do here now. */
+  wants?: AccessPresetId
+  has?: AccessLevelNow
+  /** What it could do here when it was last paired. */
   access?: AccessPresetFields
   /** It has its yes and is being let in; `away`: it went away before that, and is let in once it is back. */
   letting?: 'now' | 'away'
@@ -85,14 +89,22 @@ export function deviceAsks(status: NetEngineStatus | undefined): DeviceAsk[] {
         ...systemOf(phone)
       })
   for (const ask of status.accessAsks ?? [])
-    asks.push({ kind: 'access', node: ask.node, request: ask.request, name: ask.name, phone: false, ...(ask.access ? { access: ask.access } : {}) })
+    asks.push({
+      kind: 'access',
+      node: ask.node,
+      request: ask.request,
+      name: ask.name,
+      phone: false,
+      wants: ask.level,
+      has: status.devices.find((device) => device.node === ask.node)?.access.here.level ?? 'none'
+    })
   return asks
 }
 
 export const DEFAULT_ANSWER: AccessPresetId = 'work'
 
-/** What Allow gives unless this owner picks something else: a device that was here before keeps what it had. */
-export const firstAnswer = (ask: DeviceAsk): AskAnswer => (ask.access ? 'keep' : DEFAULT_ANSWER)
+/** What Allow gives unless this owner picks something else: what it asks for, or what it had when it was here before. */
+export const firstAnswer = (ask: DeviceAsk): AskAnswer => ask.wants ?? (ask.access ? 'keep' : DEFAULT_ANSWER)
 
 export const answerFields = (answer: AccessPresetId): AccessPresetFields => ({ ...accessPreset(answer).fields })
 

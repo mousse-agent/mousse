@@ -75,19 +75,21 @@ export const NO_COMPUTERS: ComputersState = {
 export const useComputersStore = create<ComputersState>(() => NO_COMPUTERS)
 
 /**
- * Whether a device is one of the user's other computers, the one rule every picker of computers uses (Run on, the side
- * card's menu, Add to machine and its Clone into): not this one, not revoked, not a phone, not a device whose kind was
- * never recorded, and not a computer paired one way that this one never uses (status `not_used`; Settings → Devices
- * still shows it). A device from a daemon that predates `kind` counts as a computer.
+ * Whether a device is one of the user's other computers: not this one, not revoked, not a phone, and not a device whose
+ * kind was never recorded. A device from a daemon that predates `kind` counts as a computer. Run on lists each of them,
+ * with why nothing can run there where that is so (`cannotRun`).
+ */
+export function isKnownComputer(device: Pick<Device, 'self' | 'revoked' | 'kind'>): boolean {
+  return !device.self && !device.revoked && device.kind !== 'phone' && device.kind !== 'unknown'
+}
+
+/**
+ * Whether a device is one of the user's other computers that this one uses, the rule of every picker of what is on them
+ * (Add to machine and its Clone into, a bot's terminal, project settings): one that only uses this computer (status
+ * `not_used`) has nothing to pick from here.
  */
 export function isOtherComputer(device: Pick<Device, 'self' | 'revoked' | 'kind' | 'computerStatus'>): boolean {
-  return (
-    !device.self &&
-    !device.revoked &&
-    device.kind !== 'phone' &&
-    device.kind !== 'unknown' &&
-    device.computerStatus?.kind !== 'not_used'
-  )
+  return isKnownComputer(device) && device.computerStatus?.kind !== 'not_used'
 }
 
 /**
@@ -270,7 +272,10 @@ export function refreshComputers(): Promise<void> {
       // v1's computers need a local node and an unlocked keystore.
       const listed =
         (status.enabled && status.self && status.keystore === 'unlocked') || engineOn
-      const nodes = listed ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes : []
+      const nodes = (listed ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes : []).map((row) => {
+        const there = engine?.devices?.find((device) => device.node === row.node)?.access?.there
+        return there ? { ...row, there } : row
+      })
       // A profile switch during the read: the answer is for the other profile.
       if (useAppStore.getState().profileId !== profile) return
       const statuses = statusesAfterRead(nodes, useComputersStore.getState().statuses)

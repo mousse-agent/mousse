@@ -6,6 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The computers of your Mousse ID now connect to each other by themselves, with nothing to accept. A new one can do nothing on the others until you allow it there. The ones you have now keep the access they had.
+- In Devices you now ask another computer for the access you want. Someone there says yes or no, and you see the answer. You can lower your own access yourself, and only the other computer can raise it again.
+- Allowing another computer to use this one is now enough. It can run threads here right away, with nothing to turn on there. Two computers where this was missing fix it by themselves.
+- Run on now also shows the computers you can't use yet, with the reason. Click one to open its card and ask for access.
+- A request for access stays open while the other computer is away or restarts, and you can take it back. "You can use it" and the switch for automatic computers are gone.
 - A terminal you also open on your phone gets its full width back on this computer when the phone leaves it, or when you click, scroll or type in it here. Before, it stayed as narrow as the phone until you resized the pane.
 - Starting vim in a terminal that shows on your phone and your computer at once no longer types a stray letter into it.
 - A message you send stops showing the small clock as soon as Mousse has it. Before, the clock stayed until the thread's folder was ready, which could take seconds.
@@ -33,7 +38,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Queueing a message with a picture from your phone uses much less mobile data: the picture is no longer sent back to the phone each time.
 - Your Mousse ID now opens in a window of its own, with how much relay data you used, your devices, your picture and username, which you can now change there, and Sign out.
 - Devices still says when a computer from your Mousse ID was last seen after Mousse restarts. Before, that was lost if the computer was away.
-- "You can use it" is gone from Devices. The other computer decides what you may do on it, and when it gives you no access an Ask button asks for it.
 - Add a device now ends the links and codes it made by itself when you leave the page, so they no longer pile up.
 - Devices go by their real names. Before, one from your Mousse ID could stay "Windows x64" or "Android arm64".
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.

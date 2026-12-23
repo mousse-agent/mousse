@@ -5,7 +5,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/shared/net/errors'
 import { eventually, type Computer } from './checks/harness'
-import { computer, crashOnce, device, fabricOf, sleep, stored } from './linkStateKit'
+import { computer, crashOnce, device, fabricOf, sleep, stopsLettingIn, stored } from './linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
@@ -76,37 +76,34 @@ describe('Remove and Stop finish whatever happens', () => {
       })
     }, 60_000)
 
-  it('stops using a device at once, and forgets it at the next start when it stopped before that', async () => {
+  it('stops using a device that lets it in no more at once, and forgets it at the next start when it stopped before that', async () => {
     const owner = await computer(fabric, 'stop-owner'),
       caller = await computer(fabric, 'stop-caller')
-    const { callerOnOwner } = await fabric.pair(owner, caller)
-    const hit = crashOnce(owner, 'forgetting')
-    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'out' }, true).catch(() => undefined)
-    expect(hit()).toBe(true)
-    expect(device(owner, callerOnOwner)).toMatchObject({ direction: 'in', outEnded: 'here' })
-    expect(fabric.network.peersOf(owner.endpoint)).toContain(caller.endpoint)
-    await fabric.restartEngine(owner)
-    await eventually(() => expect(fabric.network.peersOf(owner.endpoint)).not.toContain(caller.endpoint))
-    expect(device(owner, callerOnOwner)).toMatchObject({ direction: 'in', outEnded: 'here' })
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
+    const hit = crashOnce(caller, 'forgetting')
+    await stopsLettingIn(owner, callerOnOwner)
+    await eventually(() => expect(hit()).toBe(true))
+    expect(device(caller, ownerOnCaller)?.direction).toBe('in')
+    expect(fabric.network.peersOf(caller.endpoint)).toContain(owner.endpoint)
+    await fabric.restartEngine(caller)
+    await eventually(() => expect(fabric.network.peersOf(caller.endpoint)).not.toContain(owner.endpoint))
+    expect(device(caller, ownerOnCaller)?.direction).toBe('in')
   }, 60_000)
 
-  it('retries each stopped direction on its own when the helper fails', async () => {
+  it('retries an end of one direction on each computer when its helper fails', async () => {
     const owner = await computer(fabric, 'ends-owner'),
       caller = await computer(fabric, 'ends-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
-    owner.fake!.refuse('peer.forget', 'store_failed')
-    await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'out' }, true).catch(() => undefined)
-    expect(device(owner, callerOnOwner)).toMatchObject({ direction: 'in', outEnded: 'here' })
-    await eventually(() => expect(fabric.network.peersOf(owner.endpoint)).not.toContain(caller.endpoint))
-    caller.fake!.refuse('peer.forget', 'store_failed')
-    // The other computer's own access: revoking it fails once, and it is refused from the start all the same.
-    const third = await computer(fabric, 'ends-third')
-    const pair = await fabric.pair(owner, third)
+    // Revoking its access fails once, and it is refused from the start all the same.
     owner.fake!.refuse('grant.revoke_local', 'journal_failed')
-    await owner.dispatch('netEngine.remove', { node: pair.callerOnOwner, direction: 'in' }, true).catch(() => undefined)
-    expect(device(owner, pair.callerOnOwner)?.direction).toBe('out')
-    await eventually(() => expect(fabric.network.holds(owner.endpoint, third.endpoint)).toBe(false))
-    expect(ownerOnCaller).toBeDefined()
+    caller.fake!.refuse('peer.forget', 'store_failed')
+    await stopsLettingIn(owner, callerOnOwner)
+    expect(device(owner, callerOnOwner)?.direction).toBe('out')
+    await eventually(() => {
+      expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(false)
+      expect(device(caller, ownerOnCaller)?.direction).toBe('in')
+      expect(fabric.network.peersOf(caller.endpoint)).not.toContain(owner.endpoint)
+    })
   }, 60_000)
 
   it('takes every row of the device', async () => {

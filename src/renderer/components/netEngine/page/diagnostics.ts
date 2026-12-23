@@ -1,7 +1,23 @@
+import type { DeviceAccess } from '../../../../shared/netEngine/deviceAccess'
 import type { NetEngineDirectMiss } from '../../../../shared/netEngine/local'
 import { lastSeenLabel } from '../../../lib/netDevices'
+import { levelName } from './accessWords'
 import type { DeviceView } from './deviceView'
 import type { PairWay } from './pairWays'
+
+/** Both ways of a device's access, each case as the page knows it (`deviceAccess`). */
+function accessLines({ there, here }: DeviceAccess): string[] {
+  const said = (level: Parameters<typeof levelName>[0] | undefined) => (level ? levelName(level) : 'not known')
+  return [
+    ...(there
+      ? [
+          `This computer on it: ${there.kind === 'level' ? said(there.level) : there.kind === 'reading' || there.kind === 'offline' ? `${there.kind}, last ${said(there.last)}` : there.kind === 'off' ? 'no computer works there' : there.why}` +
+            (there.ask.state === 'none' ? '' : `, asked for ${levelName(there.ask.level)}: ${there.ask.state}`)
+        ]
+      : []),
+    `It on this computer: ${said(here.level)}${here.kept ? ` (kept: ${said(here.kept)})` : ''}`
+  ]
+}
 
 /** Something wrong with a link that can work all the same: a chip above the ways, and what it says when it opens. */
 export interface Problem {
@@ -137,8 +153,8 @@ export function connectionReport(
         at(miss.routeAddress) +
         (addresses && miss.reason ? `: ${miss.reason}` : '')
     )
-  if (view.outside) lines.push(`This computer uses it: ${view.outside}`)
-  lines.push(`It uses this computer: ${view.inside}`)
+  if (view.engine) lines.push(...accessLines(view.engine.access))
+  else lines.push(`It uses this computer: ${view.inside}`)
   return lines.join('\n')
 }
 

@@ -6,8 +6,11 @@ export interface RunningAsk {
   /** The device that started them. */
   name: string
   work: RunningWork
-  /** What the change does: `lower` its access; turn it `off`, which stops them, so they can't finish first; `remove` it. */
-  change: 'lower' | 'off' | 'remove'
+  /**
+   * What the change does: `lower` its access; turn it `off`, or
+   * `give_up` this computer's own there, which stops them, so they can't finish first; `remove` it.
+   */
+  change: 'lower' | 'off' | 'give_up' | 'remove'
   /** The computer they run on, when it isn't this one. */
   place?: string
   /** What the person picked; nothing for Cancel, and nothing has changed then. */
@@ -23,9 +26,10 @@ export function RunningDialog({ ask: { name, work, change, place, onChoose } }: 
   const says = {
     lower: `${runs} with the access it had. Stop ${it}, or let ${it} finish like that?`,
     off: `${runs}. Turning ${name} off stops ${it}.`,
+    give_up: `${runs}. Giving up its access stops ${it}.`,
     remove: `${runs}. Stop ${it}, or remove ${name} and let ${it} finish?`
   }
-  const stop = { lower: `Stop ${it}`, off: `Stop ${it} and turn off`, remove: `Stop ${it} and remove` }
+  const stop = { lower: `Stop ${it}`, off: `Stop ${it} and turn off`, give_up: `Stop ${it} and give up`, remove: `Stop ${it} and remove` }
   const button = 'settings-btn devices-dialog-btn'
   return (
     <Modal
@@ -37,7 +41,7 @@ export function RunningDialog({ ask: { name, work, change, place, onChoose } }: 
           <button type="button" className={button} onClick={() => onChoose()}>
             Cancel
           </button>
-          {change !== 'off' && (
+          {change !== 'off' && change !== 'give_up' && (
             <button
               type="button"
               className={button}

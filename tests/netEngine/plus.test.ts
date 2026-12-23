@@ -186,6 +186,7 @@ describe('the netEngine.* handlers for Plus and removals', () => {
         return { identity: 'x1', name: 'Phone' }
       },
       removeDevice: async () => undefined,
+      pairing: () => ({ refuseManaged: () => undefined }),
       status: () => ({ ...plus.view() })
     }
     registerNetEngineMethods(registry as unknown as DomainHandlerRegistry, () => engine as never)

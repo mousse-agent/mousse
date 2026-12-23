@@ -102,11 +102,11 @@ export function editorConnectionHelp({ failure, computer, platform, message, com
         actions: [{ kind: 'ask', label: `Ask ${computer}` }]
       }
     case 'blocked':
-      return { message: `Blocked by ${computer}`, tip: `Unblock this computer in Settings, Devices on ${computer}.`, actions: [retry] }
+      return { message: `No access to ${computer} yet`, tip: 'Ask for it in Settings, Devices.', actions: [{ kind: 'devices', label: 'Devices' }] }
     case 'setting_off':
       return {
         message: `${computer} is not sharing`,
-        tip: `On ${computer}, turn on "Let my other devices work here" in Settings, Devices.`,
+        tip: `On ${computer}, turn on "Let my other devices work here" in Settings, This computer.`,
         actions: [retry]
       }
     case 'capability':
