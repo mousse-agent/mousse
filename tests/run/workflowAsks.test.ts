@@ -24,6 +24,10 @@ const OPEN: WorkflowNode = { id: 'open-invoices', type: 'browser-session', versi
 const APPROVE: WorkflowNode = { id: 'send', type: 'approval', version: 1, config: { action: 'Send the invoices' } }
 const ask = (answerSchema?: BoundedJsonSchema): WorkflowNode => ({ id: 'which', type: 'ask-user', version: 1, config: { prompt: 'Which month?', ...(answerSchema ? { answerSchema } : {}) } })
 
+type Edge = [from: string, port: string, to: string]
+/** A step the scripted browser never holds up (`held.step`). */
+const quick = (id: string): WorkflowNode => ({ ...OPEN, id, config: { url: 'https://quick.example/' } })
+
 describe('a workflow step that waits for a person', () => {
   let home: string | undefined
   const previousHome = process.env.MOUSSE_HOME
@@ -54,7 +58,7 @@ describe('a workflow step that waits for a person', () => {
     const flows = new MmsWorkflowCoordinator({
       profileId: PROFILE, profileRoot: home!, projects: d.projects, threads: d.store, registry,
       installationPolicy: async () => ({ allowedTools: ['workflow.node', 'workflow.approval', 'workflow.browser'], allowedCapabilities: ['browser.session', 'human.input', 'human.approval'], allowedEffects: ['pure', 'read', 'write', 'external', 'unknown'], approvalEffects: ['write', 'external', 'unknown'] }),
-      adapters: { browser: { kind: 'browser', invoke: async (request) => { opened.push(request.nodeType); await held.step; return { outcome: 'succeeded', output: { tabId: 'tab-1' } } as never } } },
+      adapters: { browser: { kind: 'browser', invoke: async (request) => { opened.push(request.nodeType); if (!String(request.config.url).includes('quick')) await held.step; return { outcome: 'succeeded', output: { tabId: 'tab-1' } } as never } } },
       onAsks: (runId, asks) => d.questions.showHeldAsks(runId, asks),
       onError: (_run, error) => errors.push(error)
     })
@@ -70,8 +74,8 @@ describe('a workflow step that waits for a person', () => {
     const project = w.d.projects.openProject(join(home, 'project'))
     const thread = w.d.store.createThread('Billing', project.id)
     w.d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    /** A workflow of `steps`, one after another; `parallel` puts them in one step, and `fork` starts the last with the first. */
-    const publish = (steps: WorkflowNode[], name: string, options: { parallel?: boolean; fork?: boolean } = {}) => {
+    /** A workflow of `steps`, one after another; `parallel` puts them in one step, and `edges` joins them otherwise. */
+    const publish = (steps: WorkflowNode[], name: string, options: { parallel?: boolean; edges?: Edge[] } = {}) => {
       const graph = options.parallel
         ? [{ id: 'both', type: 'parallel', version: 1, config: { branches: steps.map((step) => ({ id: step.id, subgraph: { entryNodeId: step.id, nodes: [step, { id: `${step.id}-end`, type: 'end', version: 1, config: {} }], edges: [{ from: step.id, port: 'success', to: `${step.id}-end` }] } })) } }]
         : steps
@@ -79,15 +83,15 @@ describe('a workflow step that waits for a person', () => {
       const saved = w.registry.saveDraft({ bundle: { assets: [], manifest: {
         schemaVersion: 1, id: randomUUID(), name, slug: `invoices-${randomUUID().slice(0, 8)}`, inputSchema: { type: 'object' }, outputSchema: {}, entryNodeId: 'start',
         permissions: { capabilities: ['human.input', 'human.approval', 'browser.session'] },
-        nodes: [{ id: 'start', type: 'start', version: 1, config: {} }, ...graph as WorkflowNode[], { id: 'end', type: 'end', version: 1, config: {}, inputs: { result: { ref: 'node', nodeId: last.id, pointer: '' } } }],
-        edges: [...['start', ...graph.map((step) => step.id)].flatMap((from, index) => {
+        nodes: [{ id: 'start', type: 'start', version: 1, config: {} }, ...graph as WorkflowNode[], { id: 'end', type: 'end', version: 1, config: {}, inputs: { result: options.edges ? { ref: 'input', pointer: '' } : { ref: 'node', nodeId: last.id, pointer: '' } } }],
+        edges: options.edges?.map(([from, port, to]) => ({ from, port, to })) ?? ['start', ...graph.map((step) => step.id)].flatMap((from, index) => {
           const to = graph[index]?.id ?? 'end', type = graph[index - 1]?.type
           return (index === 0 ? ['next'] : type === 'approval' ? ['approved', 'denied'] : ['success']).map((port) => ({ from, port, to }))
-        }), ...(options.fork ? [{ from: 'start', port: 'next', to: last.id }] : [])]
+        })
       } } })
       return w.registry.publish({ definitionId: saved.definitionId, expectedDraftSemanticHash: saved.semanticHash, expectedHeadRevisionId: null })
     }
-    const run = async (steps: WorkflowNode[], options: { threadId?: string | null; parallel?: boolean; fork?: boolean } = {}) => {
+    const run = async (steps: WorkflowNode[], options: { threadId?: string | null; parallel?: boolean; edges?: Edge[] } = {}) => {
       const published = publish(steps, 'Monthly invoices', options)
       const threadId = options.threadId === null ? undefined : options.threadId ?? thread.id
       const { manifest } = await w.flows.start({ profileId: PROFILE, definitionId: published.definitionId, requestId: randomUUID(), input: {}, ...(threadId ? { threadId, projectId: project.id } : {}) }, { source: 'schedule', connectionId: 'c' })
@@ -235,7 +239,7 @@ describe('a workflow step that waits for a person', () => {
     const w = world()
     let finish!: () => void
     w.held.step = new Promise((resolve) => { finish = resolve })
-    const { runId } = await w.run([OPEN, { ...OPEN, id: 'open-two' }], { fork: true })
+    const { runId } = await w.run([OPEN, { ...OPEN, id: 'open-two' }], { edges: [['start', 'next', 'open-invoices'], ['start', 'next', 'open-two'], ['open-invoices', 'success', 'open-two'], ['open-two', 'success', 'end']] })
     await waitFor(() => w.cards().length === 2, 'both cards')
     const [first, second] = w.cards()
     await w.answer(first!.requestId, 'allow')
@@ -251,6 +255,44 @@ describe('a workflow step that waits for a person', () => {
     await w.ends(runId, 'succeeded')
     expect(w.opened).toHaveLength(2)
     expect(w.errors).toEqual([])
+  })
+
+  it('a question that follows shows once, though a step beside it was allowed while the run was held', async () => {
+    const w = world()
+    let finish!: () => void
+    w.held.step = new Promise((resolve) => { finish = resolve })
+    await w.run([OPEN, quick('open-two'), ask()], { edges: [['start', 'next', 'open-invoices'], ['start', 'next', 'open-two'], ['open-invoices', 'success', 'which'], ['open-two', 'success', 'which'], ['which', 'success', 'end']] })
+    await waitFor(() => w.cards().length === 2, 'both cards')
+    const [first, second] = w.cards()
+    await w.answer(first!.requestId, 'allow')
+    await waitFor(() => w.opened.length === 1, 'the first step')
+    await w.answer(second!.requestId, 'allow')
+    const asked: string[] = []
+    w.d.questions.on('pending', ({ questions }) => asked.push(questions[0]!.prompt))
+    finish()
+    await waitFor(() => w.opened.length === 2 && w.cards().length === 1, 'the question')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(asked).toEqual(['Workflow “Monthly invoices” asks (step which): Which month?'])
+    expect(w.cards()).toHaveLength(1)
+    expect(w.errors).toEqual([])
+  })
+
+  it('an allowed step runs at once, though a step beside it waits for a time', async () => {
+    const w = world()
+    const { runId } = await w.run([{ id: 'later', type: 'delay', version: 1, config: { durationMs: 3_600_000 } }, OPEN], { edges: [['start', 'next', 'later'], ['start', 'next', 'open-invoices'], ['later', 'success', 'end'], ['open-invoices', 'success', 'end']] })
+    await w.answer((await w.card()).requestId, 'allow')
+    await w.ends(runId, 'succeeded')
+    expect(w.opened).toHaveLength(1)
+  })
+
+  it('a run that ends takes back what its other steps still ask', async () => {
+    const w = world()
+    const { runId } = await w.run([OPEN, APPROVE], { edges: [['start', 'next', 'open-invoices'], ['start', 'next', 'send'], ['open-invoices', 'success', 'end'], ['send', 'approved', 'end'], ['send', 'denied', 'end']] })
+    await waitFor(() => w.cards().length === 2, 'both cards')
+    await w.answer(w.cards()[0]!.requestId, 'allow')
+    await w.ends(runId, 'succeeded')
+    expect(w.cards()).toEqual([])
+    expect(w.flows.approvals.listOpen(PROFILE, runId)).toEqual([])
   })
 
   it('the branches of a parallel step each ask, and go on once each is decided', async () => {
@@ -275,6 +317,25 @@ describe('a workflow step that waits for a person', () => {
     await w.answer(asks.requestId, 'allow')
     await w.ends(runId, 'succeeded')
     expect(w.cards()).toEqual([])
+    expect(w.errors).toEqual([])
+  })
+
+  it('a workflow another one runs goes on after each Allow, though a step of the other holds that one', async () => {
+    const w = world()
+    let finish!: () => void
+    w.held.step = new Promise((resolve) => { finish = resolve })
+    const child = w.publish([quick('one'), quick('two')], 'Send invoices')
+    const { runId } = await w.run([{ id: 'child', type: 'subworkflow', version: 1, config: { workflow: { id: child.definitionId, revision: child.head!.revisionId } } }, OPEN], { edges: [['start', 'next', 'child'], ['start', 'next', 'open-invoices'], ['child', 'success', 'end'], ['open-invoices', 'success', 'end']] })
+    await waitFor(() => w.cards().length === 2, 'both cards')
+    for (const { requestId } of w.cards()) await w.answer(requestId, 'allow')
+    for (const step of ['one', 'two']) {
+      await waitFor(() => w.cards().some((card) => card.questions[0]!.prompt.includes(`(step ${step})`)), `the card of ${step}`)
+      await w.answer(w.cards()[0]!.requestId, 'allow')
+    }
+    const childRun = (await w.flows.runtime.list({ profileId: PROFILE })).find((run) => run.parentRunId === runId)!
+    await w.ends(childRun.runId, 'succeeded')
+    finish()
+    await w.ends(runId, 'succeeded')
     expect(w.errors).toEqual([])
   })
 

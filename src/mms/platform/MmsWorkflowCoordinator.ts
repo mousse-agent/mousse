@@ -499,9 +499,14 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
     }
     // Decided while another step of the run held it (or as the service stopped): the run goes on from the decision now.
     if (state.startsWith('waiting-') && snapshot.pendingWaits?.some((wait) => wait.approvalId && !wait.childRunId && this.approvals.get(wait.approvalId, this.profileId)?.consumedAt)) {
-      this.track(this.runtime.resume(runId, { profileId: this.profileId, deferExecution: true }).then(() => undefined, (error) => this.options.onError?.(runId, error)))
+      this.track(this.runtime.resume(runId, { profileId: this.profileId, deferExecution: true }).then(() => undefined, (error) => this.takeFailed(runId, error)))
     }
     this.armWake(snapshot, notBefore)
+  }
+
+  /** A decision made while another step holds the run waits for that step (`scheduleWake`): not an error. */
+  private takeFailed(runId: string, error: unknown): void {
+    if (!(error instanceof Error && error.message.includes('is leased by pid'))) this.options.onError?.(runId, error)
   }
 
   private showAsks(snapshot: WorkflowRunSnapshot): void {
@@ -519,9 +524,9 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
     if (this.disposed) return { ok: false, reason: 'unknown' }
     const owner = { profileId: this.profileId, deferExecution: true }
     const answer = String(answers?.[ask.question.id] ?? '')
-    // A request the run could not take shows again. A decision made while another step held the run waits for that step.
+    // A request the run could not take shows again.
     const act = (work: Promise<unknown>): void => this.track(work.then(() => undefined, async (error) => {
-      if (!(error instanceof Error && error.message.includes('is leased by pid'))) this.options.onError?.(runId, error)
+      this.takeFailed(runId, error)
       this.scheduleWake(await this.runtime.get(runId, owner))
     }).catch((error) => this.options.onError?.(runId, error)))
     if (ask.approvalId) {

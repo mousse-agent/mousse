@@ -333,7 +333,12 @@ export class WorkflowRunService implements WorkflowRuntimePort {
 
   private scheduleDrive(runId: string): void {
     const existing = this.activeDrivers.get(runId)
-    if (existing) return
+    if (existing) {
+      // It may be past its last step, telling a parent run: a run set going meanwhile is driven once it is through.
+      const again = () => { if (!this.shuttingDown && this.store.readManifest(runId).state === 'running') this.scheduleDrive(runId) }
+      void existing.then(again, again).catch(() => undefined)
+      return
+    }
     const promise = (async () => {
       const lease = await this.acquireAfterCancellation(runId)
       let snapshot: WorkflowRunSnapshot
@@ -448,9 +453,10 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       const compiled = this.loadCompiled(runId)
       const input = JSON.parse(readFileSync(join(this.store.runDir(runId), 'input.json'), 'utf8'))
       const policy = JSON.parse(readFileSync(join(this.store.runDir(runId), 'policy.json'), 'utf8')) as ExecutionPolicySnapshot
-      const hasReadyWork = this.allInstances(checkpoint).some((instance) => instance.status === 'ready' && (!instance.retryAt || Date.parse(instance.retryAt) <= this.nowFn().getTime()))
-      const wakeAt = this.nextWakeAt(checkpoint)
-      if (manifest.state === 'waiting-condition' && wakeAt && Date.parse(wakeAt) > this.nowFn().getTime() && !hasReadyWork) {
+      const waits = checkpoint.waits ?? {}
+      const hasReadyWork = this.allInstances(checkpoint).some((instance) => instance.status === 'ready' && !waits[instance.instanceKey] && (!instance.retryAt || Date.parse(instance.retryAt) <= this.nowFn().getTime()))
+      // Nothing it waits for is over: it rests as it is, so whoever shows its requests keeps them.
+      if (manifest.state.startsWith('waiting-') && !hasReadyWork && (this.nextWakeAt(checkpoint) || Object.keys(waits).length) && !Object.values(waits).some((wait) => this.waitOver(wait))) {
         return this.snapshot(runId)
       }
       this.store.setState(manifest, 'running', this.iso())
@@ -499,9 +505,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       const lease = await this.acquireAfterCancellation(runId)
       try {
         const manifest = this.store.readManifest(runId)
-        for (const open of this.approvals.listOpen(this.profileId, runId)) {
-          this.approvals.revoke(open.approvalId, this.profileId, this.iso())
-        }
+        this.revokeApprovals(runId)
         this.end(manifest, lease.token, 'failed', 'approval denied')
         this.cancellation.restore(this.profileId, manifest.cancellationId)
         this.cancellation.abort(this.profileId, manifest.cancellationId, 'approval denied')
@@ -596,9 +600,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
       const manifest = this.store.readManifest(runId)
       // The run may have finished while this cancel waited for the lease.
       if (isFinishedRunState(manifest.state)) return this.snapshot(runId)
-      for (const open of this.approvals.listOpen(this.profileId, runId)) {
-        this.approvals.revoke(open.approvalId, this.profileId, this.iso())
-      }
+      this.revokeApprovals(runId)
       this.end(manifest, lease.token, 'cancelled', reason)
       snapshot = this.snapshot(runId)
     } finally {
@@ -677,7 +679,6 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     this.store.setState(manifest, 'running', this.iso())
     this.append(manifest, { token } as RunLease, 'run-started', {})
     this.store.writeManifest(manifest, token)
-    this.requeueWaiting(checkpoint)
     const ctx = this.executionContext(manifest)
     if (manifest.parentCancellationId) {
       this.cancellation.restore(this.profileId, manifest.parentCancellationId)
@@ -687,6 +688,8 @@ export class WorkflowRunService implements WorkflowRuntimePort {
 
     while (manifest.state === 'running' && !signal.aborted) {
       if (!this.budget(manifest, started, elapsedAtStart, policy, compiled.limits.timeoutMs)) break
+      // Before each batch: a step allowed while the last one ran goes on now, before the run stops to ask for more.
+      this.requeueWaiting(checkpoint)
       const nowMs = this.nowFn().getTime()
       const ready = checkpoint.ready.filter((key) => {
         const candidate = checkpoint.instances[key]
@@ -882,6 +885,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         this.pauseRequested.has(runId) || this.shuttingDown ? 'paused' : 'cancelled'
       )
     }
+    if (isFinishedRunState(manifest.state)) this.revokeApprovals(runId)
     this.store.writeManifest(manifest, token)
     this.store.writeCheckpoint(runId, checkpoint, token)
     this.emit(runId)
@@ -2365,6 +2369,18 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     return compileFromRunBundle(this.store.runDir(runId))
   }
 
+  /** Whether what a step waits for has come: a decision, its time, or the end of the run it started. */
+  private waitOver(wait: WorkflowPendingWait): boolean {
+    if (wait.childRunId) {
+      if (wait.childState === 'unknown-effect') return true
+      try {
+        if (['succeeded', 'failed', 'cancelled', 'unknown-effect'].includes(this.store.readManifest(wait.childRunId).state)) return true
+      } catch { /* Its record is gone: only its own request or time can end the wait. */ }
+    }
+    if (wait.state === 'waiting-approval') return Boolean(wait.approvalId && this.approvals.get(wait.approvalId, this.profileId)?.decision)
+    return wait.state === 'waiting-condition' && wait.wakeAt !== undefined && Date.parse(wait.wakeAt) <= this.nowFn().getTime()
+  }
+
   private requeueWaiting(checkpoint: RunCheckpoint): void {
     const waits = checkpoint.waits ?? {}
     for (const wait of Object.values(waits)) {
@@ -2373,18 +2389,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         delete waits[wait.instanceKey]
         continue
       }
-      const approval = wait.approvalId ? this.approvals.get(wait.approvalId, this.profileId) : undefined
-      const due = wait.wakeAt !== undefined && Date.parse(wait.wakeAt) <= this.nowFn().getTime()
-      let child: WorkflowRunManifest | undefined
-      if (wait.childRunId) {
-        try { child = this.store.readManifest(wait.childRunId) } catch { child = undefined }
-      }
-      const childSettled = child && ['succeeded', 'failed', 'cancelled', 'unknown-effect'].includes(child.state)
-      const resolved = childSettled || wait.state === 'waiting-approval'
-        ? approval?.decision === 'approved' || approval?.decision === 'denied'
-        : wait.state === 'waiting-condition' ? due : false
-      const linkedResolved = Boolean(childSettled) || (wait.childState === 'unknown-effect' && Boolean(wait.childRunId))
-      if (resolved || linkedResolved) {
+      if (this.waitOver(wait)) {
         delete waits[wait.instanceKey]
         if (wait.state === 'waiting-condition') location.instance.waitSatisfied = true
         location.instance.status = 'ready'
@@ -2769,6 +2774,11 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     this.store.setState(manifest, state, this.iso(), reason)
     this.store.writeManifest(manifest, token)
     this.emit(manifest.runId)
+  }
+
+  /** A run that ended asks for nothing more. */
+  private revokeApprovals(runId: string): void {
+    for (const open of this.approvals.listOpen(this.profileId, runId)) this.approvals.revoke(open.approvalId, this.profileId, this.iso())
   }
 
   private emit(runId: string): void {
