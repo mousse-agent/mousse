@@ -1,6 +1,6 @@
-import type { GrantWay, NetEngineDevice, NetEngineDirectMiss, NetEngineStatus } from '../../../shared/netEngine/local'
+import type { GrantWay, NetEngineDevice, NetEngineStatus } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
-import { classifyIp, parseRoute, relayDestination, relayName, routeClass, routeText, QUIC_ROUTE, storedRoutes } from '../../../shared/netEngine/routes'
+import { classifyIp, parseRoute, relayDestination, relayName, routeClass, routeText } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
 
 /** A route's class as Settings names it, in plain words. */
@@ -28,8 +28,8 @@ export const SHARED_ACCOUNT_DETAIL =
  */
 export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out'): string {
   const name = device.name
-  const added = device.addresses?.map((address) => parseRoute(address)).find(Boolean)
-  const cls = device.route ?? (added ? routeClass(added) : device.source === 'ssh' || device.ssh ? 'ssh' : 'lan')
+  const added = device.routes?.find(({ from }) => from === 'owner')
+  const cls = device.route ?? (added && added.way !== 'relay' ? added.way : device.source === 'ssh' || device.ssh ? 'ssh' : 'lan')
   if (cls === 'tailnet') return 'Keep Tailscale on and online on both computers, then try again.'
   if (cls === 'ssh') return `Check you can sign in to ${name} over SSH, then try again.`
   if (cls !== 'lan')
@@ -44,15 +44,23 @@ export function unreachableDetail(device: NetEngineDevice, way: 'in' | 'out'): s
 /** The row of a device cut off for its version (pair-with-IP design §5). */
 export const NEEDS_UPDATE_LINE = 'Needs update'
 
-/** Which computer to update, in one line: the device (`there`) or this computer (`here`). */
-export const needsUpdateHint = (name: string, who: 'there' | 'here'): string =>
-  who === 'here' ? `Update Mousse here to use ${name}.` : `Update Mousse on ${name} to use it from here.`
+type UpdateWho = NonNullable<NetEngineDevice['needsUpdate']>['who']
+
+/** Which computer to update, in one line: the device (`there`), this computer (`here`), or whichever is behind. */
+export const needsUpdateHint = (name: string, who: UpdateWho): string =>
+  who === 'here'
+    ? `Update Mousse here to use ${name}.`
+    : who === 'there'
+      ? `Update Mousse on ${name} to use it from here.`
+      : `Update Mousse here and on ${name} to use it.`
 
 /** The one notice the first time a device is found cut off. */
-export const needsUpdateNotice = (name: string, who: 'there' | 'here'): string =>
+export const needsUpdateNotice = (name: string, who: UpdateWho): string =>
   who === 'here'
     ? `Update Mousse here to use ${name}. It stays disabled until then.`
-    : `${name} needs a Mousse update. It stays disabled here until it's updated.`
+    : who === 'there'
+      ? `${name} needs a Mousse update. It stays disabled here until it's updated.`
+      : `Update Mousse here and on ${name}. It stays disabled until both fit together.`
 
 /** One direction of a pairing: `out`, this computer uses it; `in`, it uses this computer. */
 export type EngineSide = 'out' | 'in'
@@ -67,45 +75,8 @@ export function engineSides(device: NetEngineDevice): EngineSide[] {
   return ['out', 'in']
 }
 
-/**
- * A route's identity: its canonical form (scheme, host, port and, for a tunnel, its path), never the shortened label
- * a row shows, which two tunnels on one host and port share.
- */
-const routeIdentity = (address: string): string => parseRoute(address)?.canonical ?? address.trim()
-
-/** A relay's identity: its destination, `relay://<lower-case host>:<port>`. */
-const relayIdentity = (destination: string): string => relayDestination(destination) ?? destination.trim()
-
-/**
- * The row of the exact address `address`, by identity: an address row, the device's SSH row when it is the address
- * the helper dials that route by (or the route as typed), else none.
- */
-function rowOfAddress(routes: DeviceRoute[], device: NetEngineDevice, address: string): DeviceRoute | undefined {
-  const identity = routeIdentity(address)
-  // The SSH row, or the listed address that is the same route (it stands for the SSH row then).
-  const typed = device.ssh ? routeIdentity(`ssh://${device.ssh}`) : undefined
-  const ssh =
-    routes.find((route) => route.key === 'ssh') ??
-    (typed ? routes.find((route) => route.cls === 'ssh' && routeIdentity(route.key) === typed) : undefined)
-  if (
-    ssh &&
-    ((device.sshRoute && routeIdentity(device.sshRoute) === identity) ||
-      typed === identity)
-  )
-    return ssh
-  return routes.find((route) => route.cls !== 'relay' && route.key !== 'local' && route.key !== 'ssh' && routeIdentity(route.key) === identity)
-}
-
-/** The row a direct result is about: the one of the exact address that came up, else none. */
-function pinnedRoute(routes: DeviceRoute[], device: NetEngineDevice, miss: NetEngineDirectMiss): DeviceRoute | undefined {
-  const address = miss.routeAddress
-  if (miss.kind !== 'direct' || !address) return undefined
-  return (
-    rowOfAddress(routes, device, address) ??
-    // A same-network address it found itself is the automatic row; a slower one never is (that one takes over).
-    (miss.routeClass === 'lan' ? routes.find((route) => route.key === 'local') : undefined)
-  )
-}
+/** A route by its canonical form (scheme, host, port and, for a tunnel, its path), so one address is one route. */
+const routeIdentity = (address: string): string => relayDestination(address) ?? parseRoute(address)?.canonical ?? address.trim()
 
 /**
  * The way a device's live connection runs, by the name the way picker gives it, for "Connects over <way>, already
@@ -150,76 +121,55 @@ export function classOf(route: string): RouteClass | undefined {
 
 /** One route a device has: an address, its SSH sign-in, a relay, or the same network it is looked for on. */
 export interface DeviceRoute {
-  /** What `netEngine.route.choose` and the helper's checks call it. */
+  /** What `netEngine.route.choose` calls it. */
   key: string
   /** `quic`: the direct path the two punch through a relayed session. */
   cls: RouteClass | 'relay' | 'quic'
-  /** `available`: a check of it answered; `failed`: a try of it is known to have failed; `not confirmed`: neither. */
-  state: 'in use' | 'available' | 'not confirmed' | 'failed'
+  /** `available`: it answered; `failed`: its last try didn't work; `idle`: nothing says either. */
+  state: 'in use' | 'available' | 'checking' | 'idle' | 'failed'
+  /** The owner typed it here. */
+  typed?: true
+  /** Why its last try failed (the helper's code; never shown as it is). */
+  failed?: string
 }
 
+/** The same network, where the helper looks for the device without an address. */
+export const LAN_KEY = 'lan'
+
 /**
- * Every route this computer has to a device, cheapest first. What a route is doing comes from the helper: the
- * connection in use, its checks (`routeChoice`), and the direct tries it made from a relay (`directMisses`). Nothing
- * is called available from discovery alone.
+ * Every route this computer dials a device on, cheapest first, as its helper keeps them. The route in use is matched
+ * by identity only: a relay's destination, or the exact address the helper names. One that matches nothing listed (the
+ * device dialled this computer) stands for itself.
  */
 export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
-  const routes: DeviceRoute[] = []
-  const addresses = [...new Set([...storedRoutes(device.addresses ?? []), ...(device.approvedAddresses ?? [])])]
-  // A same-network address it has already is the same route as looking for it there: one entry, not two.
-  if (device.direction !== 'in' && !addresses.some((address) => classOf(address) === 'lan'))
-    routes.push({ key: 'local', cls: 'lan', state: 'not confirmed' })
-  for (const address of addresses)
-    routes.push(
-      address === QUIC_ROUTE
-        ? { key: 'quic', cls: 'quic', state: 'not confirmed' }
-        : { key: address, cls: classOf(address) ?? 'public', state: 'not confirmed' }
-    )
-  // One SSH route: an SSH address already listed as the same route is that one.
-  const sshListed =
-    !!device.ssh && routes.some((route) => route.cls === 'ssh' && routeIdentity(route.key) === routeIdentity(`ssh://${device.ssh}`))
-  if ((device.ssh || device.source === 'ssh') && !sshListed) routes.push({ key: 'ssh', cls: 'ssh', state: 'not confirmed' })
-  for (const destination of device.relay?.allowed ?? []) routes.push({ key: destination, cls: 'relay', state: 'not confirmed' })
-
-  // The route in use is matched by identity only: a relay's exact destination, the exact address the helper names.
-  // One that matches nothing listed (the other computer's own dial, an older helper) stands for itself.
+  const routes: DeviceRoute[] = (device.routes ?? [])
+    .filter(({ status }) => status === 'active')
+    .map((route) => ({
+      key: route.key,
+      cls: route.way,
+      state: route.failed ? 'failed' : route.ms !== undefined ? 'available' : route.checking ? 'checking' : 'idle',
+      ...(route.from === 'owner' ? { typed: true as const } : {}),
+      ...(route.failed ? { failed: route.failed } : {})
+    }))
+  // The same network is looked at whether or not an address on it is known.
+  if (device.direction !== 'in' && !routes.some(({ cls }) => cls === 'lan')) routes.push({ key: LAN_KEY, cls: 'lan', state: 'idle' })
   if (device.route && (device.online || device.dialledThere)) {
     const used = device.dialledThere ? undefined : routeInUse(routes, device)
-    if (used) used.state = 'in use'
-    else routes.unshift({ key: `in-use-${device.route}`, cls: device.route, state: 'in use' })
-  }
-
-  // On a relay this computer dialled: the direct tries that did not take over. A search where no one address is named
-  // says nothing about any of them, and busy is not an answer either way.
-  if (device.route === 'relay' && device.online && !device.dialledThere)
-    for (const miss of device.directMisses ?? []) {
-      if (miss.why === 'busy' || miss.why === 'no_candidates') continue
-      const route = miss.kind === 'quic' ? routes.find(({ cls }) => cls === 'quic') : pinnedRoute(routes, device, miss)
-      if (route && route.state !== 'in use') route.state = 'failed'
-    }
-
-  for (const check of device.routeChoice?.checks ?? []) {
-    const route = routes.find(({ key }) => key === check.key)
-    if (check.standby || !route || route.state === 'in use') continue
-    if (device.dialledThere && device.route === 'lan' && route.key === 'local') continue
-    route.state = check.failed ? 'failed' : check.ms === undefined ? 'not confirmed' : 'available'
+    if (used) {
+      used.state = 'in use'
+      delete used.failed
+    } else routes.unshift({ key: `in-use-${device.route}`, cls: device.route, state: 'in use' })
   }
   return routes.sort((a, b) => ROUTE_COST[a.cls] - ROUTE_COST[b.cls])
 }
 
 /** The listed route this computer's own dial runs over. */
 function routeInUse(routes: DeviceRoute[], device: NetEngineDevice): DeviceRoute | undefined {
-  if (device.route === 'relay') {
-    const destination = device.viaDestination
-    if (!destination) return undefined
-    return routes.find((route) => route.cls === 'relay' && relayIdentity(route.key) === relayIdentity(destination))
-  }
-  const local = () => (device.route === 'lan' ? routes.find((route) => route.key === 'local') : undefined)
-  if (device.routeAddress) return rowOfAddress(routes, device, device.routeAddress) ?? local()
-  // No address named (an older helper): only the one route of its kind there can be.
-  if (device.route === 'ssh' && !routes.some((route) => route.cls === 'ssh' && route.key !== 'ssh'))
-    return routes.find((route) => route.key === 'ssh')
-  return local()
+  const same = routes.filter(({ cls }) => cls === device.route)
+  const named = device.route === 'relay' ? device.viaDestination : device.routeAddress
+  const exact = named ? same.find(({ key }) => routeIdentity(key) === routeIdentity(named)) : undefined
+  // One SSH sign-in, one Direct QUIC path, or the same network with no address known: the only one there is.
+  return exact ?? (device.route === 'ssh' || device.route === 'quic' ? same[0] : same.find(({ key }) => key === LAN_KEY))
 }
 
 /** Each kind's cost in the route selector's ranked list (mousse-net `route_select`), in tenths. */

@@ -498,7 +498,7 @@ export class DeviceRegistry {
       const paired = (isPairedState(row.state) || row.state === 'key_replaced') && !seen.has(row.endpoint)
       if (paired) seen.add(row.endpoint)
       database.prepare("UPDATE net_engine_peers SET state='removing',source=NULL,computer_binding=NULL,ended=? WHERE local_id=?")
-        .run(paired ? JSON.stringify({ at: Date.now(), why: 'updated', ...(row.source === 'account' ? { dismissed: true } : {}) } satisfies EngineEnded) : null, row.localId)
+        .run(paired ? JSON.stringify({ at: Date.now(), why: 'updated', ...(row.source === 'account' || row.computerBinding ? { dismissed: true } : {}) } satisfies EngineEnded) : null, row.localId)
       if (paired) this.endRow(row.localId)
       else this.prune(row.localId)
     }

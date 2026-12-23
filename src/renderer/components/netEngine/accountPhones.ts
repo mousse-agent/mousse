@@ -4,7 +4,7 @@ import { plusLinked, type NetEngineAccount, type NetEngineAccountApproval, type 
 export const NEW_PHONE_MS = 24 * 60 * 60 * 1000
 
 /** States in which the account's phones have access here (the helper's `account.status`). */
-const SHOWN_STATES = new Set(['active', 'key_changed', 'error'])
+const SHOWN_STATES = new Set(['active', 'kept', 'key_changed', 'error'])
 
 /** The account's phones when the group shows: networking on, Plus linked, and account access on in the helper. */
 export function accountPhonesShown(status: NetEngineStatus | undefined): NetEngineAccount | undefined {

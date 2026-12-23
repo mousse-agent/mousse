@@ -2,7 +2,7 @@ import type { EditorAskView } from '../../../../shared/bridge/editorAsk'
 import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, type NetEngineEnded, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { hostLabel } from '../plusRows'
 import { SHARED_ACCOUNT_DETAIL, SHARED_ACCOUNT_LINE } from '../engineRows'
-import { accessName } from './accessWords'
+import { accessName, nameList } from './accessWords'
 import { DEFAULT_ANSWER, type DeviceAsk } from './asks'
 import { deviceIssues, ISSUE_ORDER, oldCopies, type DeviceIssue } from './deviceIssues'
 import type { DeviceView } from './deviceView'
@@ -132,13 +132,18 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
 
 function fixTitle(view: DeviceView): string {
   const state = view.state
-  if (state?.kind === 'update') return state.who === 'here' ? `This Mousse is too old for ${view.name}` : `${view.name} is too old to connect`
+  if (state?.kind === 'update')
+    return state.who === 'here'
+      ? `This Mousse is too old for ${view.name}`
+      : state.who === 'there'
+        ? `${view.name} is too old to connect`
+        : `Mousse here and on ${view.name} don’t fit together`
   if (state?.kind === 'pair_again') return state.why === 'removed_there' ? `${view.name} removed this computer` : `${view.name} needs pairing again`
   return `Pairing with ${view.name} didn’t finish`
 }
 
 /** Why a device left the list by itself. */
-function endedWords(name: string, why: NetEngineEnded['why']): { title: string; text: string } {
+function endedWords(name: string, why: Exclude<NetEngineEnded['why'], 'updated'>): { title: string; text: string } {
   switch (why) {
     case 'removed_there':
       return { title: `${name} removed this computer`, text: 'Pair again if you still use it. Its settings are kept.' }
@@ -171,6 +176,19 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
       buttons: [{ label: 'OK', run: () => void page.act('netEngine.keyNotice.dismiss', {}) }]
     })
   }
+  // The first start on the new networking: one sentence for all of them, and what to do. Pairing one again takes it off.
+  const updated = (status.ended ?? []).filter(({ why }) => why === 'updated')
+  if (updated.length)
+    items.push({
+      id: 'updated',
+      order: 1,
+      title: `${updated.length > 3 ? `Your ${updated.length} devices` : nameList(updated.map(({ name }) => name))} ${updated.length > 1 ? 'need' : 'needs'} pairing once more`,
+      text: `This update asks for it once${status.account?.signInAgain ? ', and for one sign-in to Mousse ID' : ''}. Their settings are kept.`,
+      buttons: [
+        ...(views.length ? [{ label: 'Pair', quiet: true, run: page.pair }] : []),
+        { label: 'OK', run: () => void page.act('netEngine.ended.dismiss', { node: updated[0]!.node }) }
+      ]
+    })
   // Settings → This computer says the same under Same Wi-Fi or network.
   if (status.lanAccess?.state === 'blocked')
     items.push({
@@ -201,7 +219,7 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
     if (!shown.has(conflict.refused))
       items.push({ id: `conflict-${conflict.refused}`, order: 1, title: `Two computers say they are ${conflict.name}`, buttons: [] })
   for (const { node, name, why } of status.ended ?? [])
-    items.push({
+    if (why !== 'updated') items.push({
       id: `ended-${node}`,
       order: 2,
       ...endedWords(name, why),

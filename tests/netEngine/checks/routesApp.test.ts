@@ -36,6 +36,7 @@ import {
   expectedRoute,
   Fabric,
   guardEgress,
+  offeredBy,
   rowFor,
   step,
   inviteWay,
@@ -127,9 +128,10 @@ describe.skipIf(CHECK_ROUTE === 'ssh')('phase1b.routes-app', () => {
       let node = ''
       await eventually(() => {
         const row = rowFor(owner, joiner)
-        if (atOnce) expect(row?.addresses).toEqual(expect.arrayContaining(own))
-        else expect(row?.offered).toEqual(own)
         node = row!.localId
+        const device = owner.mms.netEngine.status().devices.find((item) => item.node === node)
+        if (atOnce) expect(device?.routes?.filter(({ status }) => status === 'active').map(({ key }) => key)).toEqual(expect.arrayContaining(own))
+        else expect(offeredBy(device)).toEqual(own)
       }, 30_000)
       return node
     })
@@ -146,7 +148,7 @@ describe.skipIf(CHECK_ROUTE === 'ssh')('phase1b.routes-app', () => {
     await step('unreachable', () => connectedBothWays(owner, joiner))
     await step('route_mismatch', () => {
       const ownerRow = owner.mms.netEngine.status().devices.find((row) => row.node === onOwner)
-      expect(ownerRow?.offered).toBeUndefined()
+      expect(offeredBy(ownerRow)).toEqual([])
       expect(ownerRow?.route).toBe(expected.class)
       const joinerRow = joiner.mms.netEngine
         .status()

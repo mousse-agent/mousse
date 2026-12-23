@@ -40,3 +40,7 @@ export const accessChange = (choice: AccessPresetId): AccessPresetFields => ({ .
 /** The fields `change` sets, as they are now: what Undo sends back. */
 export const before = <K extends keyof BridgeNodePolicy>(policy: BridgeNodePolicy, change: Partial<Pick<BridgeNodePolicy, K>>) =>
   Object.fromEntries(Object.keys(change).map((key) => [key, policy[key as K]]))
+
+/** "Desk", "Desk and Laptop", "Desk, Laptop and Mini". */
+export const nameList = (names: readonly string[]): string =>
+  names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`

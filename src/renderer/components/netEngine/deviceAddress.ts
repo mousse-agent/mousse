@@ -7,8 +7,8 @@ import { parseRoute } from '../../../shared/netEngine/routes'
  */
 export function withPort(text: string, device: NetEngineDevice): string {
   if (/^[a-z]+:\/\//i.test(text) || /:\d+$/.test(text) || text.includes(']:')) return text
-  const known = [...(device.addresses ?? []), ...(device.offered ?? [])]
-    .map((route) => parseRoute(route))
+  const known = (device.routes ?? [])
+    .map((route) => parseRoute(route.key))
     .find((route) => route?.kind === 'tcp')
   if (!known) return text
   return text.includes(':') ? `[${text}]:${known.port}` : `${text}:${known.port}`

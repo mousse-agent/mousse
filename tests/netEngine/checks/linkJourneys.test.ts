@@ -13,8 +13,7 @@ import { computer, fabricOf, sleep } from '../linkStateKit'
 
 vi.hoisted(() => {
   Object.assign(process.env, {
-    MOUSSE_NET_ENGINE_ROW_STUCK_MS: '2000',
-    MOUSSE_NET_ENGINE_TELL_REMOVED_MS: '500'
+    MOUSSE_NET_ENGINE_ROW_STUCK_MS: '2000'
   })
 })
 
@@ -22,27 +21,28 @@ const eventually = (check: () => void | Promise<void>) => waitFor(check, 20_000)
 const endpoints = (list: unknown): string[] =>
   (Array.isArray(list) ? list : []).map((item: { identity: string }) => item.identity)
 
-/** Everything `on` keeps of `other`: what its window lists, and what its helper lets in and knows to dial. */
+/** Everything `on` keeps of `other`: what its window lists, and what its helper knows of it, lets in and dials. */
 async function sees(on: Computer, other: Computer) {
   const { devices, ended } = on.mms.netEngine.status()
   const helper = on.mms.netEngine.currentHelper()!
   const [grants, peers] = await Promise.all([helper.request('grants.list'), helper.request('peers.list')])
+  const known = (peers.peers as Array<{ identity: string; paired: boolean }>).filter(({ identity }) => identity === other.endpoint)
   return {
     listed: devices.map((row) => `${linkState(row).kind} ${row.direction ?? 'both'}`),
     ended: (ended ?? []).map((row) => [row.name, row.why]),
     letsIn: endpoints(grants.grants).filter((identity) => identity === other.endpoint).length,
-    dials: endpoints(peers.peers).filter((identity) => identity === other.endpoint).length
+    known: known.length,
+    dials: known.filter(({ paired }) => paired).length
   }
 }
-const NOTHING = { listed: [], ended: [], letsIn: 0, dials: 0 }
-const BOTH_WAYS = { listed: ['connected both'], ended: [], letsIn: 1, dials: 1 }
+const NOTHING = { listed: [], ended: [], letsIn: 0, known: 0, dials: 0 }
+const BOTH_WAYS = { listed: ['connected both'], ended: [], letsIn: 1, known: 1, dials: 1 }
 
 /** Which side turns the way off (who lets in, or who dials), and how it comes back. */
 const WAY_NAMES = ['way-in-on', 'way-in-paired', 'way-out-on', 'way-out-paired']
 
 describe('journeys of two computers', () => {
   const fabric = fabricOf()
-  fabric.network.features!.push('grant-ways')
   fabric.network.strict = true
   if (REAL_HELPER) for (const name of WAY_NAMES) fabric.mapClass(name, 'tailnet')
   afterAll(() => fabric.close(), 120_000)
@@ -159,40 +159,28 @@ describe('journeys of two computers', () => {
     await work(a, b)
   }, 90_000)
 
-  it.each(['a scanned code', 'a Send link'])(
-    'pairs again with a removal heard while the new join waits (%s)',
-    async (how) => {
-      const link = how === 'a Send link'
-      const { a, b, bOnA, aOnB } = await paired(link ? 'late-l' : 'late-s')
-      fabric.decide = (row) => (row.from === a.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
-      await remove(a, bOnA)
-      const invite = await a.dispatch('netEngine.invite', { way: inviteWay(), ...(link ? { kind: 'link' } : {}) }, true)
-      const joining = b.dispatch('netEngine.join', { ticket: invite.uri, ...(link ? { arrival: 'link', back: true } : {}) }, true) as Promise<unknown>
-      joining.catch(() => undefined)
-      await eventually(() =>
-        link
-          ? expect(b.mms.netEngine.status().joins?.[0]?.needsCode).toBe(true)
-          : expect(a.mms.netEngine.status().approvals).toHaveLength(1)
-      )
-      b.mms.netEngine.access().receive(aOnB, { t: 'access.state', granted: false, uses: false })
-      expect(b.mms.netEngine.status().devices).toEqual([])
-      // Long enough for what is left of the old pairing to be cleaned up, tries again included.
-      await sleep(600)
-      fabric.decide = undefined
-      const stop = approveAll(a)
-      try {
-        if (link) {
-          const { code } = a.mms.netEngine.pairing().inviteShare(invite.invitation)
-          await b.dispatch('netEngine.join.code', { invitation: invite.invitation, code }, true)
-        }
-        await joining
-      } finally {
-        stop()
-      }
-      await bothWork(a, b)
-    },
-    90_000
-  )
+  it('pairs again with the removal heard while the new join waits for its code', async () => {
+    const { a, b, bOnA } = await paired('late')
+    await fabric.away(b)
+    await remove(a, bOnA)
+    const invite = await a.dispatch('netEngine.invite', { way: inviteWay(), kind: 'link' }, true)
+    // `b` comes back and joins at once: it hears that the old pairing ended while the new one is under way.
+    await fabric.back(b)
+    const joining = b.dispatch('netEngine.join', { ticket: invite.uri, arrival: 'link', back: true }, true) as Promise<unknown>
+    joining.catch(() => undefined)
+    await eventually(() => expect(b.mms.netEngine.status().joins?.[0]?.needsCode).toBe(true))
+    await sleep(1_500)
+    expect(b.mms.netEngine.status().devices).toHaveLength(1)
+    const stop = approveAll(a)
+    try {
+      const { code } = a.mms.netEngine.pairing().inviteShare(invite.invitation)
+      await b.dispatch('netEngine.join.code', { invitation: invite.invitation, code }, true)
+      await joining
+    } finally {
+      stop()
+    }
+    await bothWork(a, b)
+  }, 90_000)
 
   it.each(['in', 'out'] as const)(
     'ends one direction (%s), restarts both, and the other one still works',
@@ -206,8 +194,8 @@ describe('journeys of two computers', () => {
         const node = user.mms.netEngine.status().devices[0]!.node as NodeId
         await fabric.connect(user, node)
         const gives = direction === 'in' ? { listed: ['connected out'], letsIn: 0 } : { listed: ['connected both'], letsIn: 1 }
-        expect(await sees(user, host)).toEqual({ ...gives, ended: [], dials: 1 })
-        expect(await sees(host, user)).toEqual({ listed: ['connected in'], ended: [], letsIn: 1, dials: 0 })
+        expect(await sees(user, host)).toEqual({ ...gives, ended: [], known: 1, dials: 1 })
+        expect(await sees(host, user)).toEqual({ listed: ['connected in'], ended: [], letsIn: 1, known: 1, dials: 0 })
         expect(user.mms.netEngine.status().devices[0]?.inUnused).toBe(direction === 'in' ? undefined : true)
       }
       await eventually(settled)
@@ -247,8 +235,8 @@ describe('journeys of two computers', () => {
     // The helper connects again by itself; the fake one only when asked.
     if (!REAL_HELPER) await fabric.connect(b, b.mms.netEngine.status().devices[0]!.node as NodeId)
     await eventually(async () => {
-      expect(await sees(b, a)).toEqual({ listed: ['connected out'], ended: [], letsIn: 0, dials: 1 })
-      expect(await sees(a, b)).toEqual({ listed: ['connected in'], ended: [], letsIn: 1, dials: 0 })
+      expect(await sees(b, a)).toEqual({ listed: ['connected out'], ended: [], letsIn: 0, known: 1, dials: 1 })
+      expect(await sees(a, b)).toEqual({ listed: ['connected in'], ended: [], letsIn: 1, known: 1, dials: 0 })
     })
     const node = b.mms.netEngine.status().devices[0]!.node as NodeId
     await works(b, node)

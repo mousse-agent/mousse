@@ -2312,7 +2312,7 @@ export class EnginePairing {
       this.helper().request('peer.add', {
         identity: row.endpoint,
         name: row.name,
-        routes: [...routes, ...split.offered.filter(tailnetRoute)],
+        routes,
         offered: split.offered.filter((route) => !tailnetRoute(route))
       })
     try {
@@ -2325,6 +2325,8 @@ export class EnginePairing {
           throw error
         await add(usable)
       }
+      const tailnet = split.offered.filter(tailnetRoute)
+      if (tailnet.length) await this.helper().request('peer.routes.device', { identity: row.endpoint, routes: tailnet })
     } catch (error) {
       if (helperCode(error) === 'bad_route')
         throw new NetError('bad_request', 'Those addresses are not on a private network.', {

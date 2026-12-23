@@ -42,6 +42,7 @@ import { fingerprintOf } from '../../../src/mms/netEngine/pairing'
 import type { EnginePeerRow, EnginePeerStore } from '../../../src/mms/netEngine/store'
 import type { NodeId } from '../../../src/shared/net'
 import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
+import type { NetEngineDevice } from '../../../src/shared/netEngine/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
 import { FakeNetwork, type FakeHelper } from '../fakeHelper'
@@ -529,11 +530,8 @@ export class Fabric {
           routedParams(mms, method, params)
         )
     })
-    // A relay run: one of the run's relays becomes this computer's own, and it allows its pairings' relays.
-    if (CHECK_ROUTE === 'relay') {
-      await this.addRelay(computer)
-      this.cleanups.push(allowRelays(computer))
-    }
+    // A relay run: one of the run's relays becomes this computer's own.
+    if (CHECK_ROUTE === 'relay') await this.addRelay(computer)
     // A routes run: each owner taps Use on what its pairings offer, as its window would (unless a check says no).
     if (CHECK_ROUTE && this.autoUse) this.cleanups.push(useOffered(computer))
     this.all.push(computer)
@@ -547,11 +545,10 @@ export class Fabric {
           [computer, other],
           [other, computer]
         ] as const)
-          await from.engine.request('peer.addresses.set', {
+          await from.engine.request('peer.add', {
             identity: to.endpoint,
-            routes: [
-              { route_id: this.sshRouteOf.get(to.endpoint), selector: 'a'.repeat(26), shell: 'sh' }
-            ]
+            name: to.name,
+            ssh: { route_id: this.sshRouteOf.get(to.endpoint), selector: 'a'.repeat(26), shell: 'sh' }
           })
       this.computers.push(computer)
     }
@@ -651,7 +648,7 @@ export class Fabric {
     // The helper running now: an invitation may have restarted it (the `route-leak` control turns LAN on).
     computer.engine = computer.mms.netEngine.currentHelper() ?? computer.engine
     // Over whichever route the cell runs.
-    const answer = await computer.engine.request('grant.add', { identity: endpoint, name, ways: ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] })
+    const answer = await computer.engine.request('grant.add', { identity: endpoint, name })
     const row = fixtureRow(computer, { endpoint, name, grant: String(answer.grant) })
     computer.engine.claim(endpoint)
     return row.localId
@@ -667,9 +664,8 @@ export class Fabric {
     name: string,
     routes: string[]
   ): Promise<NodeId> {
-    await computer.engine.request('peer.add', { identity: endpoint, name, routes: [] })
-    await computer.engine.request('peer.addresses.set', { identity: endpoint, routes })
-    return fixtureRow(computer, { endpoint, name, grant: '', addresses: routes }).localId
+    await computer.engine.request('peer.add', { identity: endpoint, name, routes })
+    return fixtureRow(computer, { endpoint, name, grant: '' }).localId
   }
 
   /**
@@ -1219,32 +1215,6 @@ export function guardEgress(): void {
   } as typeof Socket.prototype.connect
 }
 
-/**
- * Taps Allow on every "<host> can also be reached through … Allow?" on `computer`, as its window would,
- * until stopped (Phase 3 §B.11).
- */
-export function allowRelays(computer: Pick<Computer, 'mms' | 'dispatch'>): () => void {
-  const asked = new Set<string>()
-  const timer = setInterval(() => {
-    let devices: Array<{ node: string; relay?: { offered?: string[] } }> = []
-    try {
-      devices = computer.mms.netEngine.status().devices
-    } catch {
-      return
-    }
-    for (const device of devices)
-      for (const destination of device.relay?.offered ?? []) {
-        const key = `${device.node} ${destination}`
-        if (asked.has(key)) continue
-        asked.add(key)
-        void computer
-          .dispatch('netEngine.relay.allow', { node: device.node, destination }, true)
-          .catch(() => asked.delete(key))
-      }
-  }, 25)
-  return () => clearInterval(timer)
-}
-
 /** A port nothing listens on now. */
 async function freePort(): Promise<number> {
   const server = createNetServer()
@@ -1254,19 +1224,23 @@ async function freePort(): Promise<number> {
   return port
 }
 
+/** The routes a device offered that wait for the owner's Use. */
+export const offeredBy = (device: Pick<NetEngineDevice, 'routes'> | undefined): string[] =>
+  (device?.routes ?? []).filter(({ status }) => status === 'offered').map(({ key }) => key)
+
 /** Taps Use on every "Addresses <B> offered" on `owner`, as its window would, until stopped. */
 export function useOffered(owner: Pick<Computer, 'mms' | 'dispatch'>): () => void {
   const used = new Set<string>()
   const timer = setInterval(() => {
-    let devices: Array<{ node: string; offered?: string[] }> = []
+    let devices: Array<{ node: string; offered: string[] }> = []
     try {
-      devices = owner.mms.netEngine.status().devices
+      devices = owner.mms.netEngine.status().devices.map((row) => ({ node: row.node, offered: offeredBy(row) }))
     } catch {
       return
     }
     for (const device of devices) {
-      const key = `${device.node} ${device.offered?.join(' ')}`
-      if (!device.offered?.length || used.has(key)) continue
+      const key = `${device.node} ${device.offered.join(' ')}`
+      if (!device.offered.length || used.has(key)) continue
       used.add(key)
       void owner
         .dispatch('netEngine.address.use', { node: device.node }, true)
@@ -1279,7 +1253,7 @@ export function useOffered(owner: Pick<Computer, 'mms' | 'dispatch'>): () => voi
 /** A fixture's Connected row on `computer`, saved straight into its engine's store. */
 function fixtureRow(
   computer: Computer,
-  row: Pick<EnginePeerRow, 'endpoint' | 'name' | 'grant'> & { addresses?: string[] }
+  row: Pick<EnginePeerRow, 'endpoint' | 'name' | 'grant'>
 ): EnginePeerRow {
   const engine = computer.mms.netEngine as unknown as {
     started?: { peers: EnginePeerStore }

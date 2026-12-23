@@ -31,7 +31,6 @@ import {
 } from './harness'
 
 vi.hoisted(() => {
-  process.env.MOUSSE_NET_ENGINE_TELL_REMOVED_MS = '500'
 })
 
 const HOST = 'b.test'
@@ -262,28 +261,22 @@ describe('phase1b.ssh-add-app', () => {
     )
   }, 180_000)
 
-  it('keeps an existing 1a row and answers a lost existing reply again', async () => {
+  it('keeps the row of a computer paired by hand and then removed there, and answers a lost reply again', async () => {
     const a = await make(`a${++made}`)
     const { ownerOnCaller } = await fabric.pair(b, a)
-    // A drops its side and B does not hear of it: B's row for A stays, with A's grant.
-    fabric.decide = (row) => (row.from === a.endpoint && row.header.t === 'access.state' ? 'drop' : undefined)
-    await a.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
     const kept = rowFor(b, a)!
+    // A drops B, which hears of it and keeps what its owner chose for A.
+    await a.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
     const { resolved } = await begin(a)
     loseOnce()
     expect(await connect(a, resolved.routeId, { selector: bSelector() })).toBe(false)
-    // An add that is not finished may have paired the two again: B is not told of the removal before it.
-    fabric.decide = undefined
-    await new Promise((resolve) => setTimeout(resolve, 1_500))
     await step('existing_reply_lost', async () => {
       const row = await repeat(a)
       expect(row.state).toBe('ssh_granted')
     })
-    await step('1a_row_lost', () => {
-      const now = rowFor(b, a)!
-      expect(now.localId).toBe(kept.localId)
-      expect(now.source).toBeUndefined()
-      expect(now.grant).toBe(kept.grant)
+    await step('1a_row_lost', async () => {
+      expect(rowFor(b, a)?.localId).toBe(kept.localId)
+      expect(await grantsAt(b.endpoint, a.endpoint)).toHaveLength(1)
     })
   }, 180_000)
 

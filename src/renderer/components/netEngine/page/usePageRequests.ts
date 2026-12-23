@@ -86,7 +86,8 @@ export function usePageRequests(
         await window.mousse.platformRequest.request(method, params)
         return undefined
       } catch (cause) {
-        return errorText(cause)
+        const details = (cause as { details?: { canSave?: unknown } } | undefined)?.details
+        return { text: errorText(cause), ...(details?.canSave === true ? { canSave: true as const } : {}) }
       } finally {
         reload()
       }

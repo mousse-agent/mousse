@@ -260,7 +260,7 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
       }
       // A granted device whose editor is off: a row the owner holds, with its grant.
       const editorOff = await key('editor-off.key')
-      const granted = await owner.engine.request('grant.add', { identity: editorOff, name: 'probe', ways: ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] })
+      const granted = await owner.engine.request('grant.add', { identity: editorOff, name: 'probe' })
       ;(owner.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers.add({
         endpoint: editorOff,
         fingerprint: `sha256:${editorOff}`,
@@ -271,7 +271,7 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
       })
       // A device whose grant was removed.
       const removed = await key('removed.key')
-      const gone = await owner.engine.request('grant.add', { identity: removed, name: 'removed', ways: ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] })
+      const gone = await owner.engine.request('grant.add', { identity: removed, name: 'removed' })
       await owner.engine.request('grant.remove', { grant: gone.grant })
       // A Send link's invitation: every join-only case takes one, the garbage-code case only that kind.
       const invite = await owner.dispatch('netEngine.invite', { kind: 'link', way: inviteWay() }, true)

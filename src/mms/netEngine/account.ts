@@ -29,6 +29,12 @@ export const SHARED_ALLOW_FEATURE: EngineFeature = 'account-shared-allow'
 /** How many notices about phones wait for a window at most (the oldest go first). */
 const NOTICES_KEPT = 20
 
+/**
+ * How `account.status` says that what it kept of the Mousse ID can't be read (an earlier version wrote it, or it is
+ * damaged): it asks for a new sign-in, and has no code for it.
+ */
+const LINK_LOST = 'account state lost'
+
 /** The request id of an account phone's approval (`account-<identity>-<endpoint>`). */
 export const ACCOUNT_REQUEST_PREFIX = 'account-'
 
@@ -198,6 +204,8 @@ export class EngineAccount {
   private state?: string
   /** Since when no newer list came, ms since 1970, while the helper keeps the last one through an outage. */
   private keptSince?: number
+  /** Only a new sign-in brings its devices back. */
+  private signInAgain = false
   private phones: NetEngineAccountPhone[] = []
   /** Every client app seen in this daemon's life, with when it joined if it joined while the daemon ran. */
   private known = new Map<string, number | undefined>()
@@ -288,6 +296,7 @@ export class EngineAccount {
       account: {
         state: this.state,
         ...(this.keptSince !== undefined ? { keptSince: this.keptSince } : {}),
+        ...(this.signInAgain ? { signInAgain: true as const } : {}),
         phones: this.phones,
         ...(computers.length ? { computers } : {}),
         ...(this.acceptShared !== undefined ? { acceptShared: this.acceptShared } : {}),
@@ -642,6 +651,7 @@ export class EngineAccount {
     // No list is in force: who was on the last one stays shown, and says nothing new.
     const listed = state !== 'error'
     this.keptSince = state === 'kept' && typeof status.issuedAt === 'number' ? status.issuedAt * 1000 : undefined
+    this.signInAgain = state === 'key_changed' || (state === 'error' && text(status.why).startsWith(LINK_LOST))
     if (listed) this.computers = computersOf(devices)
     const labelled = this.computers.flatMap((computer) => {
       const label = computer.label ? accountLabel(computer.label) : ''

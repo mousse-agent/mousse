@@ -1,7 +1,7 @@
 import { DEVICE_WAYS, LOCAL_NETWORK_DENIED_SUMMARY, plusLinked, type DeviceWay, type NetEngineDevice, type NetEngineStatus, type NetEngineWay } from '../../../../shared/netEngine/local'
 import { routeText } from '../../../../shared/netEngine/routes'
 import { tunnelUrl } from '../ways'
-import { classOf, deviceRoutes, waysHere, type DeviceRoute } from '../engineRows'
+import { deviceRoutes, LAN_KEY, waysHere, type DeviceRoute } from '../engineRows'
 
 /**
  * How one way between this computer and a device is doing. `live`: the connection runs over it now; `ready`: it
@@ -49,44 +49,50 @@ const BEST: Readonly<Record<PairWayState, number>> = Object.freeze({ live: 0, re
 const isUp = (device: NetEngineDevice): boolean =>
   device.online || device.state === 'connected' || (device.state === 'connecting' && !!device.route)
 
-type RouteCheck = NonNullable<NetEngineDevice['routeChoice']>['checks'][number]
+/** A route the device itself or the pairing named: when it can't be reached from here, nobody set up anything wrong. */
+const isGiven = (route: DeviceRoute): boolean => !route.typed && route.cls !== 'relay' && route.cls !== 'ssh'
 
-function outboundState(route: DeviceRoute, check: RouteCheck | undefined, up: boolean): PairWayState {
-  if (route.state === 'in use') return 'live'
-  // While nothing is connected every way "fails": that is the device being away, not a broken way.
-  if (!up || check?.notFound) return 'idle'
-  if (route.state === 'failed') return 'failed'
-  if (route.state === 'available') return 'ready'
-  return check && !check.standby ? 'checking' : 'idle'
-}
+/** Why a route that was tried didn't work, in a few words. */
+const FAILED_WHY: Readonly<Record<string, string>> = Object.freeze({
+  pin_mismatch: 'Another device answered there'
+})
 
 function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean, lanBlocked: boolean): PairWay | undefined {
   const quic = route.cls === 'quic'
   // Direct QUIC is a relay connection's straight path: it belongs to the relay, and says nothing while unused.
   if (quic && route.state !== 'in use') return undefined
   const way: DeviceWay = route.cls === 'quic' ? 'relay' : route.cls
-  const check = device.routeChoice?.checks.find((item) => item.key === route.key)
   const live = route.state === 'in use'
-  const parked = way === 'ssh' && !live && device.sshParked
-  const tried = parked ? 'failed' : outboundState(route, check, up)
-  // An address the device gave by itself may be out of reach from here: nobody set it up, so nothing is broken.
-  const away = tried === 'failed' && !!device.reach?.addresses.includes(route.key)
-  const state = away ? 'idle' : tried
-  const why = parked
-    ? SSH_WHY[parked]
-    : way === 'lan' && lanBlocked && !live
-    ? LOCAL_NETWORK_DENIED_SUMMARY
-    : state === 'failed'
-      ? check?.refused
-        ? `${device.name} doesn’t allow it`
-        : 'Couldn’t connect'
-      : away
-        ? 'Can’t be reached from here now'
-        : check?.notFound && !live
-        ? 'Not on this network now'
-        : undefined
+  const parked = way === 'ssh' && !live ? device.sshParked : undefined
+  const refused = route.failed === 'route_not_allowed'
+  // Another device at the address the owner typed stays wrong, whatever is connected.
+  const wrong = !!route.failed && !!FAILED_WHY[route.failed]
+  // While nothing is connected every way "fails": that is the device being away, not a broken way.
+  const failed = !!parked || (route.state === 'failed' && (wrong || up) && (refused || !isGiven(route)))
+  const away = route.state === 'failed' && up && !failed
+  // It is looked for on this network and isn't found, while another way works.
+  const absent = up && route.key === LAN_KEY && !live
+  const state: PairWayState = live ? 'live' : failed ? 'failed' : !up || away || absent ? 'idle' : route.state === 'available' ? 'ready' : route.state === 'checking' ? 'checking' : 'idle'
+  const why = live
+    ? undefined
+    : parked
+      ? SSH_WHY[parked]
+      : way === 'lan' && lanBlocked
+        ? LOCAL_NETWORK_DENIED_SUMMARY
+        : failed
+          ? refused
+            ? `${device.name} doesn’t allow it`
+            : (FAILED_WHY[route.failed!] ?? 'Couldn’t connect')
+          : away
+            ? 'Can’t be reached from here now'
+            : absent
+              ? 'Not on this network now'
+              : undefined
   const address = outboundAddress(route, way, device)
-  const own = !!address && (way === 'tailnet' || way === 'public' || way === 'tunnel') && route.key.includes('://') && !device.reach?.addresses.includes(route.key)
+  const own = !!address && !!route.typed && (way === 'tailnet' || way === 'public' || way === 'tunnel')
+  // The same network is chosen as a whole, whatever address it has today.
+  const key = way === 'lan' && !route.typed ? LAN_KEY : route.key
+  const chosen = device.routeChoice?.preferred
   return {
     way,
     name: WAY_NAME[way],
@@ -94,8 +100,8 @@ function outboundWay(route: DeviceRoute, device: NetEngineDevice, up: boolean, l
     ...(why ? { why } : {}),
     ...(address ? { address } : {}),
     ...(own ? { own: route.key } : {}),
-    ...(check ? { key: route.key } : {}),
-    ...(check && device.routeChoice?.preferred === route.key ? { chosen: true as const } : {}),
+    ...(device.routeChoice && !absent && !route.key.startsWith('in-use-') ? { key } : {}),
+    ...(chosen !== undefined && (chosen === route.key || chosen === key) ? { chosen: true as const } : {}),
     ...(quic ? { straight: true as const } : {})
   }
 }
@@ -104,8 +110,8 @@ function outboundAddress(route: DeviceRoute, way: DeviceWay, device: NetEngineDe
   if (way === 'relay') return undefined
   // A tunnel's as its owner typed it, path and all, so a copy of it works on another computer.
   if (route.key.startsWith('wss://')) return tunnelUrl(route.key)
-  if (route.key.includes('://')) return routeText(route.key)
   if (way === 'ssh') return device.ssh
+  if (route.key.includes('://')) return routeText(route.key)
   return route.state === 'in use' && device.routeAddress ? routeText(device.routeAddress) : undefined
 }
 
@@ -117,7 +123,7 @@ const SSH_WHY: Readonly<Record<string, string>> = Object.freeze({
 
 /** Whose relay the device is reached through, as its line names it. */
 function relayWho(device: NetEngineDevice, status: NetEngineStatus | undefined): Pick<PairWay, 'name' | 'ownRelay'> {
-  const kinds = Object.values(device.relay?.kinds ?? {})
+  const kinds = (device.routes ?? []).flatMap(({ relayKind }) => relayKind ?? [])
   const kind =
     device.viaKind ??
     (kinds.includes('mousse') || (!kinds.length && plusLinked(status?.plus))
@@ -183,7 +189,7 @@ export function pairWays(device: NetEngineDevice, status: NetEngineStatus | unde
     best.set('relay', { ...relay, ...who, ...(why ? { state: 'failed' as const, why } : {}) })
   }
   // Off on either side is off for both.
-  const off = new Set([...(device.waysOff ?? []), ...(device.reach?.off ?? [])])
+  const off = new Set([...(device.waysOff ?? []), ...(device.offThere ?? [])])
   return DEVICE_WAYS.flatMap((way) => {
     const found = best.get(way)
     if (!found || off.has(way)) return []
@@ -215,8 +221,6 @@ export interface WayToAdd {
   note: string
   how: 'on' | 'offered' | 'form' | 'here' | 'none'
   ownRelay?: true
-  /** The relay it named, for `netEngine.relay.allow`. */
-  relay?: string
 }
 
 const FORM_NOTE: Partial<Record<DeviceWay, string>> = {
@@ -232,7 +236,7 @@ const FORM_NOTE: Partial<Record<DeviceWay, string>> = {
 export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | undefined): WayToAdd[] {
   const has = new Set(pairWays(device, status).map((way) => way.way))
   const off = new Set(device.waysOff ?? [])
-  const offered = new Set((device.offered ?? []).map(classOf))
+  const offered = new Set((device.routes ?? []).flatMap(({ status, way }) => (status === 'offered' ? [way] : [])))
   const here = waysHere(status)
   const phone = device.deviceKind === 'phone'
   const dials = device.direction !== 'in'
@@ -244,14 +248,8 @@ export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | und
       { way, name: WAY_NAME[way], how, note, ...extra }
     ]
     if (off.has(way)) return item('on', 'Turn back on')
-    if (device.reach?.off.includes(way)) return item('none', `Turned off on ${device.name}`)
+    if (device.offThere?.includes(way)) return item('none', `Turned off on ${device.name}`)
     if (way === 'relay') {
-      // Never asked about: a relay it named is there to add, and says whose it is.
-      const [relay] = device.relay?.offered ?? []
-      if (relay) {
-        const mousse = device.relay?.kinds?.[relay] === 'mousse'
-        return item('offered', 'Ready to add', { relay, ...(mousse ? {} : { ownRelay: true as const, name: `${device.name}’s relay` }) })
-      }
       if (signedIn || ownRelay)
         return item('none', `${device.name} isn’t on a relay`, ownRelay && !signedIn ? { ownRelay: true, name: 'Your own relay' } : {})
       return item('here', 'Add your relay first', { ownRelay: true, name: 'Your own relay' })
@@ -263,8 +261,6 @@ export function waysToAdd(device: NetEngineDevice, status: NetEngineStatus | und
         ? item('here', way === 'lan' || way === 'tailnet' ? 'Off on this computer' : 'Not set up on this computer')
         : []
     if (offered.has(way)) return item('offered', 'Ready to add')
-    // It listens on Tailscale only while that is on there, so typing its address would not help.
-    if (device.reach && way === 'tailnet') return item('none', `Off on ${device.name}`)
     if (way === 'lan') return item('here', 'Off on this computer')
     return item('form', FORM_NOTE[way]!)
   })

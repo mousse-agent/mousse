@@ -8,6 +8,12 @@ export interface PageCall {
   params: Record<string, unknown>
 }
 
+/** Why a form's request didn't work, in words. `canSave`: the address can be saved all the same. */
+export interface PageFailure {
+  text: string
+  canSave?: true
+}
+
 /** What the page's parts share: its requests, and moving around it. */
 export interface PageApi {
   status?: NetEngineStatus
@@ -19,8 +25,8 @@ export interface PageApi {
   act: (method: PlatformRequestMethod, params: Record<string, unknown>) => Promise<unknown>
   /** The same, then says what changed, with Undo where going back is one request too. */
   change: (message: string, call: PageCall, undo?: PageCall) => Promise<boolean>
-  /** Runs a request for a form that shows its own error: the error's words, or undefined once it worked. */
-  attempt: (call: PageCall) => Promise<string | undefined>
+  /** Runs a request for a form that shows its own error: what went wrong, or undefined once it worked. */
+  attempt: (call: PageCall) => Promise<PageFailure | undefined>
   /** Opens Add a device. */
   pair: () => void
   remove: (node: string) => void

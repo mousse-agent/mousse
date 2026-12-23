@@ -2,11 +2,9 @@ import { useEffect, useState } from 'react'
 import type { NetEngineRemovalHost } from '../../../../shared/netEngine/local'
 import { ExternalLink } from '../../../lib/icons'
 import { openPlusDevices } from '../usePlusAccount'
+import { nameList } from './accessWords'
 import type { DeviceView } from './deviceView'
 import { usePage } from './pageApi'
-
-const list = (names: readonly string[]): string =>
-  names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 
 /**
  * The page's one Remove: "I don't want this device any more". It ends the link here and on the device; where other
@@ -73,7 +71,7 @@ export function RemoveCard({ view, onClose }: { view: DeviceView; onClose: () =>
       {hosts.length > 0 && (
         <label className="dp-tick">
           <input type="checkbox" checked={also} onChange={(event) => setAlso(event.target.checked)} />
-          Also from {list(hosts.map((host) => host.name || host.host.slice(0, 8)))}
+          Also from {nameList(hosts.map((host) => host.name || host.host.slice(0, 8)))}
         </label>
       )}
       <div className="dp-actions end">

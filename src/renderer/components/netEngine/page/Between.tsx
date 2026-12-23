@@ -5,7 +5,7 @@ import { withPort } from '../deviceAddress'
 import { SshAddSteps } from '../SshAddSteps'
 import type { DeviceView } from './deviceView'
 import { WayIcon } from './marks'
-import { usePage } from './pageApi'
+import { usePage, type PageFailure } from './pageApi'
 import { Dot, TextButton } from './parts'
 import { usableWays, waysToAdd, type PairWay, type WayToAdd } from './pairWays'
 
@@ -208,21 +208,25 @@ function AddressForm({
   const page = usePage()
   const [address, setAddress] = useState(now?.text ?? '')
   const [saving, setSaving] = useState(false)
-  const [why, setWhy] = useState<string>()
+  const [failed, setFailed] = useState<PageFailure>()
   const form = FORM[way]!
   const text = address.trim()
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
+  /** Mousse tries the address first; `offline` keeps one nothing answered at, for when the device is on again. */
+  const save = async (offline?: true) => {
     if (!text) return
     setSaving(true)
-    const params = { node: view.node, address: withPort(text, view.engine!), ...(now ? { replaces: now.route } : {}) }
-    const failed = await page.attempt({ method: 'netEngine.address.add', params })
+    const params = { node: view.node, address: withPort(text, view.engine!), ...(now ? { replaces: now.route } : {}), ...(offline ? { offline } : {}) }
+    const failure = await page.attempt({ method: 'netEngine.address.add', params })
     setSaving(false)
-    if (failed === undefined) onDone()
-    else setWhy(failed)
+    if (failure) setFailed(failure)
+    else onDone()
+  }
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    void save()
   }
   return (
-    <form className="dp-box" onSubmit={(event) => void submit(event)}>
+    <form className="dp-box" onSubmit={submit}>
       <label>
         <span className="dp-muted">{form.ask}</span>
         <input
@@ -233,20 +237,28 @@ function AddressForm({
           value={address}
           placeholder={form.placeholder}
           disabled={saving}
-          onChange={(event) => setAddress(event.target.value)}
+          onChange={(event) => {
+            setAddress(event.target.value)
+            setFailed(undefined)
+          }}
         />
       </label>
-      {why && (
+      {failed && (
         <p role="alert" className="dp-warn">
-          {why}
+          {failed.text}
         </p>
       )}
       <div className="dp-actions">
         <button type="button" className="settings-btn" disabled={saving} onClick={onBack}>
           Back
         </button>
+        {failed?.canSave && (
+          <button type="button" className="settings-btn" disabled={saving} title="It’s used once it answers there" onClick={() => void save(true)}>
+            Save anyway
+          </button>
+        )}
         <button type="submit" className="settings-btn ui-btn-primary" disabled={saving || !text || text === now?.text}>
-          {saving ? 'Saving…' : now ? 'Save' : 'Add'}
+          {saving ? 'Trying it…' : now ? 'Save' : 'Add'}
         </button>
       </div>
     </form>
@@ -281,7 +293,6 @@ function AddWay({ view }: { view: DeviceView }) {
           { method: 'netEngine.way.set', params: { node: view.node, way: item.way, on: true } },
           { method: 'netEngine.way.set', params: { node: view.node, way: item.way, on: false } }
         )
-      if (item.relay) return void page.act('netEngine.relay.allow', { node: view.node, destination: item.relay })
       void page.act('netEngine.address.use', { node: view.node })
     }
     return (

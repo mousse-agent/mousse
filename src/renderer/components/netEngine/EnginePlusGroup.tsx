@@ -9,7 +9,7 @@ import { Switch } from '../settings/SettingsRow'
 import { clearOfflineSignInError, openPlusDashboard, openPlusPage, signInTurningNetworkingOn, useOfflineSignIn } from './usePlusAccount'
 import { HiddenEmail } from '../ui/HiddenEmail'
 import { PlusAvatar, retryPlusPictures } from '../profiles/PlusAvatar'
-import { linkResultText, mousseRelayLine, planLine, plusNotices, plusStateWord } from './plusRows'
+import { accountKeptLine, linkResultText, mousseRelayLine, planLine, plusNotices, plusStateWord } from './plusRows'
 import { PlusPicturePicker } from './PlusPicturePicker'
 import { MousseMark } from './page/marks'
 import { IconButton, PanelRow } from './page/parts'
@@ -107,6 +107,10 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     setCode('')
     const started = await call<{ userCode: string; verifyUrl: string; browserUrl?: string }>('netEngine.plus.signIn')
     if (started?.browserUrl || started?.verifyUrl) openPage(started)
+  }
+  /** What is left of the old sign-in goes first: a new one can't start beside it. */
+  const signInAgain = async () => {
+    if ((await call('netEngine.plus.signOut')) !== undefined) await signIn()
   }
   const submitCode = async (event: FormEvent) => {
     event.preventDefault()
@@ -211,7 +215,28 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     )
   }
 
+  // Signed in, and what this computer kept of it can't be used any more: its devices wait for one new sign-in.
+  if (status.account?.signInAgain)
+    return (
+      <IdCard
+        text={<span className="dp-warn">Sign in once more, and its devices come back</span>}
+        actions={
+          <button
+            type="button"
+            className="settings-btn ui-btn-primary"
+            disabled={busy}
+            onClick={() => void signInAgain()}
+          >
+            Sign in
+          </button>
+        }
+      >
+        {errorLine}
+      </IdCard>
+    )
+
   const relay = mousseRelayLine(plus)
+  const keptFor = accountKeptLine(status.account, now)
   const byId = status.devices.filter((device) => device.fromAccount || device.automaticComputer).length
   const toggle = (id: 'settings' | 'sign_out') => {
     setPicking(false)
@@ -341,6 +366,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
           )}
         </div>
       )}
+      {keptFor && <p className="dp-id-note dp-muted">{keptFor}</p>}
       {plusNotices(plus).map((notice) => (
         <p key={notice.line} className="dp-id-note dp-warn" role="status" title={notice.detail}>
           <AlertTriangle size={12} aria-hidden="true" /> {notice.line}

@@ -1,4 +1,4 @@
-import type { NetEnginePlus } from '../../../shared/netEngine/local'
+import type { NetEngineAccount, NetEnginePlus } from '../../../shared/netEngine/local'
 import { formatBytes } from '../../../shared/storage'
 
 /** A host as the user knows it: its name here, else the start of its id. */
@@ -71,6 +71,16 @@ export function plusStateWord(plus: NetEnginePlus): { text: string; ok: boolean;
     default:
       return undefined
   }
+}
+
+/** How long the list of the account's devices may go without a new one before the page says so. */
+const KEPT_QUIET_MS = 30 * 24 * 60 * 60 * 1000
+
+/** That the account's devices stand as they were a month ago or more, because Mousse couldn't be reached since. */
+export function accountKeptLine(account: NetEngineAccount | undefined, now: number): string | undefined {
+  const since = account?.keptSince
+  if (since === undefined || now - since < KEPT_QUIET_MS) return undefined
+  return `Its devices are as of ${shortDate(since / 1000)}. Mousse can’t be reached since.`
 }
 
 /** At this share of an allowance used, its line turns amber. */

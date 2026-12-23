@@ -63,7 +63,7 @@ export function pairLine(
       return {
         tone: 'warn',
         text: state.missing === 'in' ? `${name} can’t reach this computer` : `This computer can’t reach ${name}`,
-        detail: unreachableDetail(device, state.missing),
+        detail: (state.missing === 'out' && device.outWhy) || unreachableDetail(device, state.missing),
         again: true
       }
     case 'clock':
@@ -77,7 +77,7 @@ export function pairLine(
       return {
         tone: 'off',
         text: seen ? `Offline, ${seen}` : 'Offline',
-        detail: `Mousse is closed on ${name}, or it’s on another network.`,
+        detail: device.outWhy ?? `Mousse is closed on ${name}, or it’s on another network.`,
         ...(device.direction === 'in' ? {} : { again: true as const })
       }
     }
@@ -95,6 +95,13 @@ export function pairFix(device: NetEngineDevice, state: LinkState, step?: string
           action: 'check',
           button: 'Check again'
         }
+      : state.who === 'either'
+        ? {
+            title: 'The two Mousse versions don’t fit',
+            text: `Update Mousse here and on ${name}.`,
+            action: 'check',
+            button: 'Check again'
+          }
       : {
           title: step ?? 'Its Mousse is too old',
           text: `Update Mousse on ${name}. It can’t be done from here.`,

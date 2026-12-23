@@ -99,11 +99,10 @@ async function pin(joiner: Computer, host: Computer): Promise<void> {
 }
 
 /**
- * What a one-way SSH add leaves (A uses B): `host` grants `user` over `ways` (an SSH add's own is `ssh`), and `user`
- * pins `host`. Answers the grant.
+ * What a one-way SSH add leaves (A uses B): `host` grants `user`, and `user` pins `host`. Answers the grant.
  */
-async function oneWay(host: Computer, user: Computer, ways: string[] = ['ssh']): Promise<string> {
-  const answer = await host.engine.request('grant.add', { identity: user.endpoint, name: user.name, ways })
+async function oneWay(host: Computer, user: Computer): Promise<string> {
+  const answer = await host.engine.request('grant.add', { identity: user.endpoint, name: user.name })
   await pin(user, host)
   return String(answer.grant)
 }
@@ -209,13 +208,15 @@ describe('phase1b.link-app', () => {
             ?.approved
         ).toEqual([TAILNET])
       )
-    // A real helper keeps what the join was approved for (`approvals.list`, source `ticket`).
+    // A real helper keeps what the join was approved for among the device's routes, from the ticket.
     else
       await step('approval_lost', async () => {
-        const answer = await joiner.engine.request('approvals.list', { identity: host.endpoint })
-        const stored = answer.approvals as Array<{ destination: string; source: string }>
+        const answer = await joiner.engine.request('peers.list')
+        const peer = (answer.peers as Array<{ identity: string; routes: Array<{ destination: string; source: string }> }>).find(
+          ({ identity }) => identity === host.endpoint
+        )
         expect(
-          stored.filter((one) => one.source === 'ticket').map((one) => one.destination)
+          peer?.routes.filter((one) => one.source === 'ticket').map((one) => one.destination)
         ).toEqual(expect.arrayContaining(approved))
       })
     await step('one_way_stuck', () => connectedBothWays(host, joiner))
@@ -630,7 +631,7 @@ describe('phase1b.link-app', () => {
       // A uses B (B grants A; A pins B); both rows came from the SSH add, and B lets A in on the same network too.
       const a = await fabric.computer('ssh-a'),
         b = await fabric.computer('ssh-b')
-      const grant = await oneWay(b, a, ['lan', 'ssh'])
+      const grant = await oneWay(b, a)
       sshRow(a, b, '')
       sshRow(b, a, grant)
       // B sends a link; A opens a damaged copy of it, and meets B's live grant ("already paired").

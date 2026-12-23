@@ -874,6 +874,8 @@ export interface NetEngineAccount {
   state: string
   /** With `kept`: when the list in force was made, ms since 1970. */
   keptSince?: number
+  /** Its devices come back only once this computer signs in to the Mousse ID again. */
+  signInAgain?: true
   phones: NetEngineAccountPhone[]
   /**
    * The account's other computers, for "Also allow on" on a phone's card (account trust §16). Only while the helper
