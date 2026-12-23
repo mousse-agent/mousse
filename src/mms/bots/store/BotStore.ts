@@ -1938,6 +1938,11 @@ export class BotStore {
     return str(this.get("SELECT thread_id FROM bot_threads WHERE bot_id = ? AND role = 'home' AND key = ?", botId, GROUPS_THREAD_KEY)?.thread_id) ?? undefined
   }
 
+  /** The threads of every bot's chat Group turns. */
+  groupsThreads(): string[] {
+    return this.all("SELECT thread_id FROM bot_threads WHERE role = 'home' AND key = ?", GROUPS_THREAD_KEY).map((row) => String(row.thread_id))
+  }
+
   threadBot(threadId: string): string | undefined {
     return str(this.get('SELECT bot_id FROM bot_threads WHERE thread_id = ?', threadId)?.bot_id) ?? undefined
   }
