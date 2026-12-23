@@ -4557,7 +4557,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // window here does. A window of this computer sees who holds each one that another computer opened, so the owner
       // can tell and stop it.
       const ptys = ctx.mms.ptyManager.list(threadId)
-        .map((entry) => { const holder = held?.holderOf(entry.ptyId); return holder && !routed ? { ...entry, heldBy: { node: holder.node, name: holder.name, openedAt: holder.openedAt } } : entry })
+        .map((entry) => {
+          const holder = routed ? undefined : held?.holderOf(entry.ptyId)
+          return {
+            ...entry,
+            ...ctx.mms.ptyManager.shownAs(entry.ptyId),
+            ...(holder ? { heldBy: { node: holder.node, name: holder.name, openedAt: holder.openedAt } } : {})
+          }
+        })
       return { ptys }
     }
     case 'pty.create': {

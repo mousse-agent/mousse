@@ -129,6 +129,20 @@ const CUT_CHARACTER = /[\ud800-\udbff]$/u
 /** The longest sequence kept whole; an endless one is cut. */
 const MAX_WHOLE_SEQUENCE = 64_000
 
+/** The longest title of a terminal passed on. */
+const MAX_TITLE = 200
+
+/** A program's name from its path or its own title: `/usr/bin/vim`, `-zsh` (a login shell) or `C:\\...\\pwsh.exe`. */
+const programName = (program: string): string =>
+  (/^(\/|[A-Za-z]:\\)/.test(program) ? program.split(/[\\/]/).pop()! : program).replace(/^-|\.exe$/gi, '') || program
+
+/** The last title a program gave the terminal (`ESC ] 0 ; title BEL`) in its output. */
+function titleIn(output: string): string | undefined {
+  const start = Math.max(output.lastIndexOf('\u001b]0;'), output.lastIndexOf('\u001b]2;'))
+  if (start < 0) return undefined
+  return /^([^\u0007\u001b\u009c]*)[\u0007\u001b\u009c]/.exec(output.slice(start + 4, start + 4 + 4 * MAX_TITLE))?.[1].trim().slice(0, MAX_TITLE) || undefined
+}
+
 /**
  * A shell still open this long after it was hung up, and running nothing, is hung up once more: Bash can miss a hangup
  * that arrives while it draws its prompt, and then waits for a key. A second one would cut short a shell that is still
@@ -418,15 +432,19 @@ export class PtyManager extends EventEmitter {
     if (this.exited.length > MAX_EXITED_TERMINALS) this.exited.splice(0, this.exited.length - MAX_EXITED_TERMINALS)
   }
 
-  private describe(session: PtySession): TerminalInfo {
-    let foreground: string | undefined
+  /** The name of the program in the terminal's foreground; undefined on Windows, where node-pty only knows the terminal's type. */
+  private foregroundOf(session: PtySession): string | undefined {
+    if (process.platform === 'win32') return undefined
     try {
-      // node-pty reads the terminal's foreground process name (Linux and macOS); Windows reports the shell.
       const name = session.pty.process
-      if (typeof name === 'string' && name.trim()) foreground = name.trim().slice(0, 200)
+      return typeof name === 'string' ? name.trim().slice(0, 200) || undefined : undefined
     } catch {
-      // Not readable now.
+      return undefined
     }
+  }
+
+  private describe(session: PtySession): TerminalInfo {
+    const foreground = this.foregroundOf(session)
     return {
       ptyId: session.id,
       threadId: session.threadId,
@@ -482,6 +500,26 @@ export class PtyManager extends EventEmitter {
         threadId: s.threadId,
         sequence: s.sequence
       }))
+  }
+
+  /**
+   * What tells a terminal from the others in a list: the program it runs, whether that is more than its shell (where
+   * the platform says), the quick action that opened it, the title its programs gave it and the folder it started in.
+   */
+  shownAs(ptyId: string): { program: string; busy?: boolean; label?: string; title?: string; cwd: string } | undefined {
+    const session = this.sessions.get(ptyId)
+    if (!session) return undefined
+    const shell = programName(session.shell)
+    const foreground = this.foregroundOf(session)
+    const program = foreground === undefined ? shell : programName(foreground)
+    const title = titleIn(this.scrollbacks.get(ptyId) ?? '')
+    return {
+      program,
+      ...(foreground === undefined ? {} : { busy: program !== shell }),
+      ...(session.label ? { label: session.label } : {}),
+      ...(title ? { title } : {}),
+      cwd: session.cwd
+    }
   }
 
   /** The live terminals with their shell's pid, folder and quick action, for the running list (`RunningRegistry`). */
