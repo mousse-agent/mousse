@@ -1,18 +1,18 @@
 import type * as Ort from 'onnxruntime-web'
 import { espeakSafeText, hasSpokenContent } from '../../shared/espeakText'
 import { phonemizeKeepingPunctuation, type PhonemizeText } from './espeakPhonemes'
-import { CLIP_GAP_SECONDS, trimSilence } from './localPlayback'
+import { trimSilence } from './playback'
 import { parseNpz, type NpyArray } from './npz'
-import { endsSentence } from './speechText'
-import { spokenEnglish } from './spokenEnglish'
+import { splitSentences } from './speechText'
+
+const CLIP_GAP_SECONDS = 0.2
 
 /**
  * KittenTTS 0.8 inference, following KittenML/KittenTTS (`kittentts/onnx_model.py`, tag 0.8.1):
  * the text is split into sentences, each is phonemized with espeak (`en-us`, stress marks,
  * punctuation kept), mapped to token ids by symbol position, and run through the ONNX graph with
- * a style row picked by the sentence's length. Numbers and symbols are first written as words
- * (`spokenEnglish`), as upstream's `clean_text` option does, because espeak mis-reads a number
- * once its punctuation is split off (`3.5`, `1,200`).
+ * a style row picked by the sentence's length. Text normalization happens once upstream in
+ * `speechText.ts`.
  */
 
 export const KITTEN_SAMPLE_RATE = 24000
@@ -58,7 +58,7 @@ export function parseKittenConfig(json: string): KittenConfig {
 
 function withPunctuation(text: string): string {
   const trimmed = text.trim()
-  return trimmed && !'.!?,;:'.includes(trimmed[trimmed.length - 1]) ? `${trimmed},` : trimmed
+  return trimmed && !'.!?,;:'.includes(trimmed.replace(/"$/, '').at(-1) ?? '') ? `${trimmed},` : trimmed
 }
 
 /**
@@ -68,27 +68,16 @@ function withPunctuation(text: string): string {
  * of the text, and not after an abbreviation such as "Dr." or "e.g." (`endsSentence`).
  */
 export function kittenChunks(text: string): string[] {
-  const parts: string[] = []
-  let start = 0
-  for (const match of text.matchAll(/[.!?]+(?=\s|$)/g)) {
-    if (!endsSentence(text, match.index, match[0])) continue
-    parts.push(text.slice(start, match.index))
-    start = match.index + match[0].length
-  }
-  parts.push(text.slice(start))
   const chunks: string[] = []
-  for (const part of parts) {
-    const sentence = part.trim()
-    if (!sentence) continue
+  for (const sentence of splitSentences(text)) {
     if (sentence.length <= MAX_CHUNK_CHARS) {
       chunks.push(withPunctuation(sentence))
       continue
     }
     let current = ''
     for (const word of sentence.split(/\s+/)) {
-      if (current.length + word.length + 1 <= MAX_CHUNK_CHARS) {
-        current = current ? `${current} ${word}` : word
-      } else {
+      if (current.length + word.length + 1 <= MAX_CHUNK_CHARS) current = current ? `${current} ${word}` : word
+      else {
         if (current) chunks.push(withPunctuation(current))
         current = word
       }
@@ -175,7 +164,7 @@ export async function createKittenSynthesizer(
       // make 0.7 s pauses inside a segment; sentences are trimmed and joined with a short gap.
       const gap = new Float32Array(Math.round(CLIP_GAP_SECONDS * KITTEN_SAMPLE_RATE))
       const parts: Float32Array[] = []
-      for (const chunk of kittenChunks(spokenEnglish(text))) {
+      for (const chunk of kittenChunks(text)) {
         // A chunk of only other scripts or emoji has nothing left to say.
         if (!hasSpokenContent(espeakSafeText(chunk))) continue
         if (parts.length > 0) parts.push(gap)

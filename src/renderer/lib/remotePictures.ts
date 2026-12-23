@@ -191,6 +191,27 @@ export function usePicture(key: string, reader: () => Promise<FileAsset>, near =
   return state
 }
 
+/**
+ * The addresses of several pictures by their keys, each read as `usePicture` reads one. One not shown (yet) is left out.
+ * The same map until one of them changes.
+ */
+export function usePictures(readers: ReadonlyMap<string, () => Promise<FileAsset>>, near = true): ReadonlyMap<string, string> {
+  const shown = () => new Map([...readers.keys()].flatMap((key) => { const url = pictureUrl(key); return url ? [[key, url] as const] : [] }))
+  const [urls, setUrls] = useState<ReadonlyMap<string, string>>(shown)
+  useEffect(() => {
+    const update = () => setUrls((was) => {
+      const now = shown()
+      return now.size === was.size && [...now].every(([key, url]) => was.get(key) === url) ? was : now
+    })
+    listeners.add(update)
+    update()
+    if (near) for (const [key, reader] of readers) loadPicture(key, reader)
+    return () => { listeners.delete(update) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readers, near])
+  return urls
+}
+
 /** The originals read for the preview (`originalUrl`), the newest few kept. */
 const originals = new Map<string, Promise<string | undefined>>()
 const ORIGINALS_KEPT = 8

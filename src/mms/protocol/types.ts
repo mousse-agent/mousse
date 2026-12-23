@@ -6,7 +6,6 @@ import { IMAGE_MAX_DATA_CHARS, MESSAGE_IMAGES_MAX_DATA_CHARS, MESSAGE_MAX_IMAGES
  * No Electron imports.
  */
 
-import type { BrowserWorkerRequest, BrowserWorkerResponse } from '../../shared/browser/types'
 import type { Thread, ThreadListVersion } from '../../shared/types'
 import { EXTENSION_PANEL_EVENT_MAX_BYTES, EXTENSION_PANEL_SNAPSHOT_MAX_BYTES } from '../../shared/extensions/types'
 
@@ -30,12 +29,8 @@ export const MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES = 128 * 1024 * 1024
  * that would take more closes its connection, so what arrives in chunks stays bounded however many clients send.
  */
 export const MMS_PROTOCOL_MAX_INBOUND_IN_FLIGHT_BYTES = 2 * MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES
-/**
- * 2: the old provider methods (`providers.listConfigured`, `setApiKey`, `login*`, ...) and the
- * `providers.changed` / `providers.login-event` events are gone; clients use `providers.instances.*`,
- * `providers.catalog.addOptions` and `providers.snapshots`.
- */
-export const MMS_PROTOCOL_VERSION = 2
+/** Version 3 uses the single archive method and omits retired daemon RPCs and rollout flags. */
+export const MMS_PROTOCOL_VERSION = 3
 export const MMS_PROTOCOL_MAX_FRAME_BYTES = 4 * 1024 * 1024 // 4 MiB
 export const MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS = 60_000
 /** Interactive provider login waits for browser consent or pasted credentials. */
@@ -78,27 +73,11 @@ export const MMS_PROTOCOL_MAX_IMAGES = MESSAGE_MAX_IMAGES
 export const MMS_PROTOCOL_MAX_IMAGE_DATA_CHARS = IMAGE_MAX_DATA_CHARS
 /** Base64 characters in all of one message's images. */
 export const MMS_PROTOCOL_MAX_MESSAGE_IMAGE_DATA_CHARS = MESSAGE_IMAGES_MAX_DATA_CHARS
-/** Outstanding reverse commands on one authenticated connection. */
-export const MMS_PROTOCOL_MAX_CONNECTION_COMMANDS = 8
-/** Outstanding reverse commands across the daemon. */
-export const MMS_PROTOCOL_MAX_GLOBAL_COMMANDS = 32
-/** Outstanding viewer reads of in-app tabs (`commandLane`) on one connection: a lane of their own, apart from the above. */
-export const MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS = 8
-/** Outstanding viewer reads across the daemon. */
-export const MMS_PROTOCOL_MAX_GLOBAL_VIEWER_COMMANDS = 32
-/**
- * Serialized inner request/result bound. Must stay under the 4 MiB frame and
- * 2 MiB outbound backlog.
- */
-export const MMS_PROTOCOL_MAX_COMMAND_PAYLOAD_BYTES = 1024 * 1024
-/** Bounded duplicate-command cache per connection (non-destructive). */
-export const MMS_PROTOCOL_MAX_COMMAND_SEEN_IDS = 256
-export const MMS_PROTOCOL_COMMAND_DEFAULT_TIMEOUT_MS = 60_000
 
 /**
  * `bridge` is a person on another of the user's computers. The daemon assigns it to a routed call
  * (`OwnerRoutes`); a client can never say it in a hello, and it is never `gui`, so everything that
- * is only for a window on this computer (files panel, direct saves, browser host) refuses it.
+ * is only for a window on this computer (files panel, direct saves) refuses it.
  */
 export type ProtocolClientType = 'cli' | 'gui' | 'bridge' | 'test' | 'unknown'
 
@@ -110,9 +89,6 @@ export type EnvelopeKind =
   | 'res'
   | 'event'
   | 'error'
-  | 'server_req'
-  | 'client_res'
-  | 'server_cancel'
   | 'connection_event'
 
 export interface ProtocolHello {
@@ -172,32 +148,28 @@ export interface ProtocolEvent {
 export type DaemonProtocolEvent = ProtocolEvent & { type: ProtocolEventType }
 
 /**
- * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
- * the pictures of a bot's browser, or of a thread's browser without a window, this socket watches, and extension panel
- * traffic for the one window holding a panel's attachment lease (`extension.panelCommand` opens, focuses or closes a
- * panel; `extension.panelEvent` carries a live event from the extension's MCP server to the attached panel).
+ * What a connection event can carry: MCP sign-in, the live output of the Git action this socket started,
+ * and extension panel traffic for the one window holding a panel's attachment lease (`extension.panelCommand` opens,
+ * focuses or closes a panel; `extension.panelEvent` carries a live event from the extension's MCP server to the attached panel).
  */
 export type ProtocolConnectionEventType =
-  | 'bridge.hub.thread'
   | 'mcp.auth-url'
   | 'git.operation'
-  | 'bots.browser.frame'
-  | 'browser.view.frame'
   | 'speech.remote.progress'
   | 'extension.panelCommand'
   | 'extension.panelEvent'
   | 'groups.watch'
+  | 'browser.host.message'
 export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = [
-  'bridge.hub.thread',
   'mcp.auth-url',
   'git.operation',
-  'bots.browser.frame',
-  'browser.view.frame',
   'speech.remote.progress',
   'extension.panelCommand',
   'extension.panelEvent',
   // A change to a Group this window watches (`GroupWatchEvent`).
-  'groups.watch'
+  'groups.watch',
+  // Local MMS -> Electron main browser host request/cancel lane (never replayed).
+  'browser.host.message'
 ]
 
 /**
@@ -215,9 +187,6 @@ export const GIT_OPERATIONS_CAPABILITY = 'git.operations.v1'
  * window's as one it cannot make ("update Mousse").
  */
 export const FIRST_SEND_BINDING_CAPABILITY = 'threads.firstSendBinding.v1'
-
-/** A local editor can bind reads and saves to the resolved thread workspace. */
-export const FILE_WORKSPACE_BINDING_CAPABILITY = 'files.workspaceBinding.v1'
 
 /**
  * Granted to every session by a service that makes and deletes incognito chats (`threads.create` with `incognito`,
@@ -259,18 +228,12 @@ export interface ProtocolConnectionEvent {
 }
 export const MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES = 64 * 1024
 /**
- * A watched browser's picture event (a bot's, or a thread's): a JPEG of up to 2,560 px in base64, with its metadata. The
- * browser worker keeps each picture under 900,000 base64 characters (`MAX_PICTURE_CHARS`), so the event stays under this.
- */
-export const MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES = 1024 * 1024
-/**
  * An extension panel event: its payload (`EXTENSION_PANEL_EVENT_MAX_BYTES`) and an optional snapshot
  * (`EXTENSION_PANEL_SNAPSHOT_MAX_BYTES`), with room for the envelope.
  */
 export const MMS_PROTOCOL_MAX_EXTENSION_PANEL_EVENT_BYTES = EXTENSION_PANEL_EVENT_MAX_BYTES + EXTENSION_PANEL_SNAPSHOT_MAX_BYTES + 16 * 1024
 /** The largest connection event of a type. */
 export function maxConnectionEventBytes(type: ProtocolConnectionEventType): number {
-  if (type === 'bots.browser.frame' || type === 'browser.view.frame') return MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES
   if (type === 'extension.panelEvent' || type === 'extension.panelCommand') return MMS_PROTOCOL_MAX_EXTENSION_PANEL_EVENT_BYTES
   return MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES
 }
@@ -279,44 +242,6 @@ export interface ProtocolTransportError {
   kind: 'error'
   code: string
   message: string
-}
-
-/**
- * Daemon → targeted GUI reverse command. Never sequenced, subscribed, or
- * replayed. The only allowlisted method is `browser.attached.dispatch`.
- */
-export interface ProtocolServerCommandRequest {
-  kind: 'server_req'
-  id: string
-  method: 'browser.attached.dispatch'
-  registrationId: string
-  registrationEpoch: number
-  profileId: string
-  profileEpoch: number
-  request: BrowserWorkerRequest
-}
-
-/**
- * GUI → daemon settlement for one reverse command. Correlation must match the
- * originating socket, command id, registration, and inner request id.
- */
-export interface ProtocolClientCommandResponse {
-  kind: 'client_res'
-  id: string
-  registrationId: string
-  registrationEpoch: number
-  requestId: string
-  ok: boolean
-  result?: BrowserWorkerResponse
-  error?: ProtocolErrorBody
-}
-
-/** Best-effort cancel. Not proof the remote handler or page effect stopped. */
-export interface ProtocolServerCommandCancel {
-  kind: 'server_cancel'
-  id: string
-  registrationId: string
-  registrationEpoch: number
 }
 
 export interface ProtocolEnvelopeChunk {
@@ -336,9 +261,6 @@ export type ProtocolEnvelope =
   | ProtocolResponse
   | ProtocolEvent
   | ProtocolTransportError
-  | ProtocolServerCommandRequest
-  | ProtocolClientCommandResponse
-  | ProtocolServerCommandCancel
   | ProtocolConnectionEvent
 
 /**
@@ -346,7 +268,7 @@ export type ProtocolEnvelope =
  * Remote/HTTP is out of scope.
  */
 export const PROTOCOL_METHODS = [
-  'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export',
+  'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export', 'applets.picture',
   'meetings.start', 'meetings.append', 'meetings.pause', 'meetings.resume', 'meetings.transcribe', 'meetings.interrupt',
   'meetings.finish', 'meetings.get', 'meetings.list', 'meetings.active',
   'meetings.audio.append', 'meetings.audio.read', 'meetings.audio.delete',
@@ -380,14 +302,19 @@ export const PROTOCOL_METHODS = [
   'threads.rename',
   'threads.pin',
   'threads.setHidden',
+  'threads.setMute',
+  'threads.setHide',
   'threads.archive',
-  'threads.settle',
   'threads.dismissArchiveKept',
   'threads.focus',
   'bots.focus',
   'bots.remote.list',
   'bots.remote.file',
   'bots.remote.files',
+  'threads.remote.browserView',
+  'threads.remote.browserControl',
+  'bots.remote.browserView',
+  'bots.remote.browserControl',
   'bots.remote.webPicture',
   'bots.transfer',
   'bots.remote.applet',
@@ -420,13 +347,11 @@ export const PROTOCOL_METHODS = [
   'thread.attachedFile',
   'thread.handedFile',
   'thread.handedFileStates',
-  'thread.changesSince',
   'orchestrator.send',
   'orchestrator.sendAccepted',
   'computers.threadFiles',
   'orchestrator.abort',
   'orchestrator.steer',
-  'orchestrator.steerNow',
   'orchestrator.retry',
   'orchestrator.retrySetup',
   'orchestrator.trustSetupFolder',
@@ -439,7 +364,6 @@ export const PROTOCOL_METHODS = [
   'runs.effects',
   'runs.credentials',
   'runs.transfers',
-  'runs.handoffs',
   'runs.resumeNow',
   'runs.cancelPause',
   'threads.goal',
@@ -451,6 +375,9 @@ export const PROTOCOL_METHODS = [
   'orchestrator.pendingQuestions',
   'subagents.list',
   'subagents.stopAll',
+  'subagents.fork',
+  'subagents.attachTakeaway',
+  'subagents.cancelTakeaway',
   'threads.backgroundWork',
   'threads.stopBackground',
   'queue.list',
@@ -459,8 +386,9 @@ export const PROTOCOL_METHODS = [
   'queue.reorder',
   'queue.remove',
   'queue.promoteToSteer',
+  'queue.interrupt',
+  'queue.resolveUncertain',
   'agents.list',
-  'agents.spawn',
   'agents.stop',
   'workspace.getStatus',
   'workspace.restore',
@@ -482,7 +410,6 @@ export const PROTOCOL_METHODS = [
   'operations.recover',
   'publish.start',
   'publish.status',
-  'threads.inventory',
   'tasks.list',
   'tasks.create',
   'tasks.update',
@@ -494,7 +421,6 @@ export const PROTOCOL_METHODS = [
   'pty.detach',
   'pty.isAlive',
   'pty.lookup',
-  'pty.scrollback',
   'pty.agentRead',
   'pty.outputSince',
   'pty.bot.create',
@@ -613,27 +539,27 @@ export const PROTOCOL_METHODS = [
   'operations.recover',
   'publish.status',
   'publish.start',
-  'threads.inventory',
   'storage.policy',
   'storage.configure',
-  'storage.reviewDismiss',
   'storage.worktreeFolder',
   'storage.setWorktreeFolder',
   'storage.cleanup.run',
-  'storage.cleanup.plan',
-  'storage.cleanup.lastReport',
+  'storage.worktrees',
+  'storage.worktrees.restore',
+  'storage.worktrees.trim',
+  'storage.worktrees.keepReady',
+  'storage.worktrees.forget',
+  'storage.worktrees.remove',
   'storage.usage',
-  'storage.exportThreadJson',
+  'storage.browserPartitions',
   'files.list',
   'files.read',
-  'files.write',
   'files.save',
-  'files.stat',
   'files.root',
   'files.drives',
   'files.readAsset',
-  'files.writeDirect',
   'files.search',
+  'files.follow',
   'files.grep',
   'git.status',
   'git.heads',
@@ -698,7 +624,6 @@ export const PROTOCOL_METHODS = [
 export type ProtocolMethod = (typeof PROTOCOL_METHODS)[number]
 
 export const PROTOCOL_CAPABILITIES = [
-  FILE_WORKSPACE_BINDING_CAPABILITY,
   INCOGNITO_THREADS_CAPABILITY,
   KEEP_AWAKE_CAPABILITY,
   BOT_TELLING_CAPABILITY,
@@ -730,7 +655,6 @@ export type ProtocolEventType =
   | 'thread.message-appended'
   | 'net.updated'
   | 'bots.changed'
-  | 'chats.changed'
   | 'bots.message'
   | 'bots.activity'
   | 'bots.reply'
@@ -741,12 +665,10 @@ export type ProtocolEventType =
   | 'run.interrupted-on-boot'
   | 'projects.updated'
   | 'threads.updated'
-  | 'threads.deleteReturned'
   | 'threads.row'
   | 'threads.touched'
   | 'pullRequests.updated'
-  | 'git.selectionChanged'
-  | 'git.headsChanged'
+  | 'files.changed'
   | 'thread.title-generation-failed'
   | 'subagents.updated'
   | 'thread.backgroundWork'
@@ -761,28 +683,29 @@ export type ProtocolEventType =
   | 'turn.aborted'
   | 'turn.paused'
   | 'turn.steered'
-  | 'steer.now'
   | 'connection.failed'
   | 'activity'
   | 'activity.snapshot'
   | 'agents.updated'
   | 'tasks.updated'
   | 'agent.spawned'
-  | 'terminal.activated'
   | 'questions.pending'
   | 'questions.cleared'
   | 'secrets.requests.changed'
   | 'secrets.shares.changed'
   | 'computerUse.setupRequest.changed'
+  | 'computerUse.driver.changed'
   | 'secrets.changed'
   | 'pty.data'
   | 'pty.exit'
+  | 'pty.used'
   | 'pty.created'
   | 'scheduled.updated'
   | 'scheduled.status'
   | 'scheduled.runEnded'
   | 'stats.lineEdits.updated'
   | 'meetings.activeChanged'
+  | 'voice.end'
   | 'settings.changed'
   | 'providers.install-event'
   | 'providers.snapshots'
@@ -790,8 +713,6 @@ export type ProtocolEventType =
   | 'providers.usage'
   | 'mcp.changed'
   | 'extensions.changed'
-  | 'ui.focus-intent'
-  | 'ui.quick-action-created'
   | 'quickActions.updated'
   | 'ui.open-path'
   | 'ui.notify'

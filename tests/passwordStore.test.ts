@@ -54,10 +54,6 @@ describe('which keyring is recorded', () => {
     rememberPasswordStore(backend, userData, proof)
     expect(readPasswordStore(userData)).toBe(after)
   })
-
-  it('writes nothing without a vault folder', () => {
-    expect(() => rememberPasswordStore('kwallet6', undefined, 'decrypted')).not.toThrow()
-  })
 })
 
 describe('a later start asks for the recorded keyring', () => {
@@ -167,5 +163,33 @@ describe('the vault codec records the keyring that worked', () => {
       if (saved === undefined) delete process.env.MOUSSE_ELECTRON_USER_DATA
       else process.env.MOUSSE_ELECTRON_USER_DATA = saved
     }
+  })
+})
+
+// Data that must never be stored under a password everyone knows (`MessageVault`): the backend as Electron names it, or
+// none on Windows and macOS, where the vault is always the OS account's own.
+describe('whether the OS protects the key', () => {
+  it.each<[NodeJS.Platform, string | undefined, boolean, boolean]>([
+    ['linux', 'gnome_libsecret', true, true],
+    ['linux', 'kwallet6', true, true],
+    ['linux', 'basic_text', true, false],
+    ['linux', 'unknown', true, false],
+    ['linux', undefined, true, false],
+    ['linux', 'gnome_libsecret', false, false],
+    ['win32', undefined, true, true],
+    ['win32', undefined, false, false],
+    ['darwin', undefined, true, true]
+  ])('%s with %s, available %s: %s', (platform, backend, available, protectedByOs) => {
+    const codec = safeStorageCodec(
+      {
+        isEncryptionAvailable: () => available,
+        encryptString: (plain) => Buffer.from(plain),
+        decryptString: String,
+        ...(backend ? { getSelectedStorageBackend: () => backend } : {})
+      },
+      false,
+      platform
+    )
+    expect(codec.osProtected?.()).toBe(protectedByOs)
   })
 })

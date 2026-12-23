@@ -6,52 +6,12 @@ export function getMousseHomeDir(): string {
   return process.env.MOUSSE_HOME ?? join(homedir(), '.mousse')
 }
 
-export function getMousseConfPath(): string {
-  return join(getMousseHomeDir(), 'mousse.conf')
-}
-
-export function getScheduledJobsRuntimePath(): string {
-  return join(getScheduledDir(), 'jobs-runtime.json')
-}
-
-export function getCursorSdkStoreDir(): string {
-  return join(getMousseHomeDir(), 'cursor-sdk')
-}
-
-export function getProjectsIndexPath(): string {
-  return join(getMousseHomeDir(), 'projects.json')
-}
-
-export function getThreadsIndexPath(): string {
-  return join(getMousseHomeDir(), 'threads-index.json')
-}
-
-export function getActiveThreadPath(): string {
-  return join(getMousseHomeDir(), 'active-thread.json')
-}
-
 export function getScheduledDir(): string {
   return join(getMousseHomeDir(), 'scheduled')
 }
 
-export function getScheduledJobsPath(): string {
-  return join(getScheduledDir(), 'jobs.json')
-}
-
-export function getScheduledJobsLockPath(): string {
-  return join(getScheduledDir(), '.jobs.lock')
-}
-
 export function getScheduledTickLockPath(): string {
   return join(getScheduledDir(), '.tick.lock')
-}
-
-export function getScheduledTickerHeartbeatPath(): string {
-  return join(getScheduledDir(), 'ticker_heartbeat')
-}
-
-export function getScheduledTickerSuccessPath(): string {
-  return join(getScheduledDir(), 'ticker_last_success')
 }
 
 export function getMcpOAuthDir(): string {
@@ -67,26 +27,6 @@ export function getCursorGlobalStorageDir(): string {
     return join(homedir(), 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage')
   }
   return join(homedir(), '.config', 'Cursor', 'User', 'globalStorage')
-}
-
-export function getStandaloneDataDir(): string {
-  return join(getMousseHomeDir(), '.data')
-}
-
-export function getProjectMousseDir(projectPath: string): string {
-  return join(projectPath, '.mousse')
-}
-
-export function getProjectDataDir(projectPath: string): string {
-  return join(getProjectMousseDir(projectPath), '.data')
-}
-
-export function getStandaloneThreadDir(threadId: string): string {
-  return join(getStandaloneDataDir(), threadId)
-}
-
-export function getProjectThreadDir(projectPath: string, threadId: string): string {
-  return join(getProjectDataDir(projectPath), threadId)
 }
 
 export function getCursorGlobalMcpConfigPath(): string {

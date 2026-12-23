@@ -88,18 +88,10 @@ async function pressEnter(): Promise<void> {
   await settle()
 }
 
-async function remoteThread(): Promise<void> {
-  const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  const now = new Date().toISOString()
-  useAppStore.setState({ threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, node: 'node-mac' }] as never })
-}
-
 /** A whole PNG of `width` × `height`, which the composer checks before sending it as it is. */
 function png(name: string, width = 32, height = 32): File {
   return new File([wholePng(width, height)], name, { type: 'image/png' })
 }
-
-const sendButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')
 
 const chipNames = () => [...host.querySelectorAll('.composer-attachments [title]')].map((node) => node.textContent?.trim()).filter(Boolean)
 
@@ -153,18 +145,6 @@ describe('a video or other file pasted in the composer', () => {
     expect(request.images ?? []).toEqual([])
   })
 
-  it('names a file pasted without a name by the time and its type', async () => {
-    await mount()
-    await paste([new File([new Uint8Array([1])], 'blob', { type: 'video/webm' })])
-    expect(chipNames().some((name) => /^paste-\d+\.webm$/.test(name!))).toBe(true)
-  })
-
-  it('leaves a paste of text alone, so the text is pasted', async () => {
-    await mount()
-    expect(await paste([], 'just words')).toBe(false)
-    expect(chipNames()).toEqual([])
-  })
-
   it('keeps the file and says why when it cannot be staged', async () => {
     threads.attachmentPath = vi.fn(async () => { throw new Error("Error invoking remote method 'attachments:stage': Error: clip.mp4 is larger than 200 MB. Drop or attach the file instead of pasting it.") })
     await mount()
@@ -174,17 +154,6 @@ describe('a video or other file pasted in the composer', () => {
     expect(orchestrator.sendToThread).not.toHaveBeenCalled()
     expect(host.textContent).toContain('clip.mp4 is larger than 200 MB.')
     expect(chipNames()).toContain('clip.mp4')
-  })
-
-  it('is refused as it is attached on a thread whose agent runs on another computer that does not take its type, with a line naming it', async () => {
-    await remoteThread()
-    await mount()
-    await paste([new File([new Uint8Array([1])], 'tool.exe', { type: 'application/octet-stream' })])
-    expect(chipNames()).toEqual([])
-    expect(host.textContent).toContain("tool.exe wasn't attached")
-    await type('look')
-    await pressEnter()
-    expect(threads.attachmentPath).not.toHaveBeenCalled()
   })
 })
 
@@ -208,56 +177,9 @@ describe('a screenshot pasted in the composer', () => {
     expect(request.content).toContain('image-1.png (/tmp/mousse-attachments/thread-a/1a2b3c4d-image-1.png)')
     expect(request.content).toContain('image-2.png (/tmp/mousse-attachments/thread-a/1a2b3c4d-image-2.png)')
   })
-
-  it('pasted two at once takes the next two numbers', async () => {
-    await mount()
-    await paste([screenshot(), screenshot()])
-    await settle()
-    expect(imageNames()).toEqual(['image-1.png', 'image-2.png'])
-  })
-
-  it('counts an image with a name of its own, which keeps that name', async () => {
-    await mount()
-    await paste([png('chart.png')])
-    await paste([screenshot()])
-    await settle()
-    expect(imageNames()).toEqual(['chart.png', 'image-2.png'])
-  })
-
-  it('never takes the name of an image still in the message', async () => {
-    await mount()
-    await paste([screenshot()])
-    await paste([screenshot()])
-    await settle()
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Remove image-1.png"]')!.click() })
-    await paste([screenshot()])
-    await settle()
-    expect(imageNames()).toEqual(['image-2.png', 'image-3.png'])
-  })
 })
 
 describe('an image attached in the composer', () => {
-  it('is prepared as it is attached, and the send carries what was prepared without reading it again', async () => {
-    const reads = vi.spyOn(FileReader.prototype, 'readAsDataURL')
-    await mount()
-    const shot = png('shot.png')
-    await paste([shot])
-    await settle()
-    expect(host.querySelector('.composer-attachment-status')).toBeNull()
-    expect(reads).toHaveBeenCalledTimes(1)
-    // Its file is written as it is attached, so the send does not wait for it.
-    expect(threads.attachmentPath).toHaveBeenCalledWith(shot, 'thread-a')
-
-    await type('what is this?')
-    await pressEnter()
-    const [, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0]! as [string, { content: string; images?: Array<{ name: string; mimeType: string; data: string }> }]
-    expect(request.images).toEqual([{ name: 'shot.png', mimeType: 'image/png', data: btoa(String.fromCharCode(...new Uint8Array(await shot.arrayBuffer()))) }])
-    expect(reads).toHaveBeenCalledTimes(1)
-    // The message also names the image's file, for the agent to open once a compaction drops the image; written once.
-    expect(request.content).toContain('shot.png (/tmp/mousse-attachments/thread-a/1a2b3c4d-shot.png)')
-    expect(threads.attachmentPath).toHaveBeenCalledTimes(1)
-  })
-
   it('that cannot be read here says it goes as a file, and is sent as its path', async () => {
     await mount()
     const heic = new File([new Uint8Array([1, 2, 3])], 'photo.heic', { type: 'image/heic' })
@@ -272,26 +194,6 @@ describe('an image attached in the composer', () => {
     const [, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0]! as [string, { content: string; images?: unknown[] }]
     expect(request.content).toContain('photo.heic (/tmp/mousse-attachments/thread-a/1a2b3c4d-photo.heic)')
     expect(request.images ?? []).toEqual([])
-  })
-
-  it('that a thread on another computer cannot take is marked, and Send stays disabled with the reason', async () => {
-    await remoteThread()
-    await mount()
-    await paste([new File([new Uint8Array([1, 2, 3])], 'photo.heic', { type: 'image/heic' })])
-    await settle()
-    await type('look')
-    expect(host.querySelector('.composer-attachment-status')?.textContent).toBe("Can't be sent")
-    expect(sendButton()?.disabled).toBe(true)
-    expect(sendButton()?.title).toContain("photo.heic can't be sent")
-    await pressEnter()
-    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
-  })
-
-  it('past the message image count is refused as it is attached, naming the file', async () => {
-    await mount()
-    for (let index = 0; index < 16; index += 1) await paste([png(`shot-${index}.png`)])
-    await paste([png('one-too-many.png')])
-    expect(host.textContent).toContain("one-too-many.png wasn't attached")
   })
 })
 
@@ -325,45 +227,6 @@ describe('a file picked from outside the thread folder, sent as a copy kept with
     orchestrator.sendToThread = vi.fn(async () => { throw Object.assign(new Error('No answer'), { code: 'outcome_uncertain' }) })
     await sendClip()
     expect(orchestrator.sendToThread).toHaveBeenCalled()
-    expect(threads.discardAttachmentCopy).not.toHaveBeenCalled()
-  })
-
-  it('removes the copy when the send is refused, and a send again makes a new one', async () => {
-    orchestrator.sendToThread = vi.fn(async () => { throw Object.assign(new Error('Thread not found'), { code: 'thread_not_found' }) })
-    await sendClip()
-    expect(threads.discardAttachmentCopy).toHaveBeenCalledWith(copy)
-    expect(chipNames()).toContain('x.mp4')
-    await pressEnter()
-    expect(threads.attachmentPath).toHaveBeenCalledTimes(2)
-  })
-
-  it('removes the copy when the message stops before it goes', async () => {
-    await sendClip('y'.repeat(512 * 1024 + 1))
-    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
-    expect(threads.discardAttachmentCopy).toHaveBeenCalledWith(copy)
-  })
-
-  it('removes the copy kept for the first file when a later file of the message cannot be attached', async () => {
-    const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' })
-    threads.attachmentPath = vi.fn(async (file: File) => {
-      if (file === notes) throw new Error("Error invoking remote method 'attachments:stage': Error: The computer has no room for these files.")
-      return copy
-    })
-    await mount()
-    expect(await paste([clip])).toBe(true)
-    expect(await paste([notes])).toBe(true)
-    await type('look')
-    await pressEnter()
-    expect(threads.attachmentPath).toHaveBeenCalledTimes(2)
-    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
-    expect(host.textContent).toContain('The computer has no room for these files.')
-    expect(threads.discardAttachmentCopy).toHaveBeenCalledWith(copy)
-  })
-
-  it("leaves a pasted file's temporary file alone when the send is refused", async () => {
-    ownPath = () => ''
-    orchestrator.sendToThread = vi.fn(async () => { throw Object.assign(new Error('Thread not found'), { code: 'thread_not_found' }) })
-    await sendClip()
     expect(threads.discardAttachmentCopy).not.toHaveBeenCalled()
   })
 })

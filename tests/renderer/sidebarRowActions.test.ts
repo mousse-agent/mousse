@@ -33,7 +33,7 @@ const { ToastHost, TOAST_MS, dismissToast } = await import('../../src/renderer/c
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
 const { archiveTime } = await import('../../src/renderer/lib/archiveBlockers')
-const { takePendingSettingsProject, takePendingSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
+const { takePendingSettingsProject, takePendingSettingsRequest } = await import('../../src/renderer/lib/settingsNavigation')
 const { regenerateOpenThreadTitle } = await import('../../src/renderer/lib/titleRegeneration')
 
 const at = '2026-11-05T10:00:00.000Z'
@@ -324,7 +324,7 @@ describe('the row menu', () => {
     click(more)
     expect(menuLabels()).toEqual(fromRightClick)
     // A thread in use is archived first: no Delete.
-    expect(menuLabels()).toEqual(['Pin', 'Archive', 'Regenerate title', 'Rename', 'Copy reference', 'Archive after'])
+    expect(menuLabels()).toEqual(['Pin', 'Archive', 'Mute', 'Hide', 'Regenerate title', 'Rename', 'Copy reference', 'Archive after'])
     expect(more.getAttribute('aria-expanded')).toBe('true')
     expect(document.activeElement).toBe(menuItem('Pin'))
   })
@@ -337,7 +337,7 @@ describe('the row menu', () => {
     expect(document.activeElement).toBe(menuItem('Pin'))
     key(document.activeElement!, { key: 'ArrowDown' })
     key(document.activeElement!, { key: 'ArrowDown' })
-    expect(document.activeElement).toBe(menuItem('Regenerate title'))
+    expect(document.activeElement).toBe(menuItem('Mute'))
     key(document.activeElement!, { key: 'End' })
     expect(document.activeElement).toBe(menuItem('Archive after'))
     key(document.activeElement!, { key: 'Home' })
@@ -598,7 +598,7 @@ describe('Project settings → Checkouts', () => {
     click(menuItem('Project settings'))
     expect(menu()).toBeNull()
     expect(useAppStore.getState().settingsOpen).toBe(true)
-    expect(takePendingSettingsSection()).toBe('projects')
+    expect(takePendingSettingsRequest()?.section).toBe('projects')
     expect(takePendingSettingsProject()).toBe('p1')
   })
 
@@ -609,7 +609,7 @@ describe('Project settings → Checkouts', () => {
     act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
     click(menuItem('Project settings'))
-    expect(takePendingSettingsSection()).toBe('projects')
+    expect(takePendingSettingsRequest()?.section).toBe('projects')
     expect(takePendingSettingsProject()).toBe(there.id)
   })
 })

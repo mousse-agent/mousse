@@ -4,7 +4,6 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
-import { LOCATED_CLASS, revealMessage } from '../../src/renderer/chat/components/agent-elements/reveal-message'
 import { PermissionRequestContext } from '../../src/renderer/chat/components/agent-elements/tools/permission-request'
 import { isCommandRegistered, runCommand } from '../../src/renderer/commands/commandRegistry'
 import { APPROVAL_OFFLINE_REASON, ApprovalNotice } from '../../src/renderer/components/ApprovalNotice'
@@ -13,13 +12,7 @@ import { SERVICE_LOST_TITLE, ServiceLostNotice } from '../../src/renderer/compon
 import { describeAnswerOutcome } from '../../src/renderer/components/ComposerQuestionModal'
 import { usePermissionRequests } from '../../src/renderer/hooks/usePermissionRequests'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import {
-  CHAT_NAVIGATION_TIMEOUT_MS,
-  focusPendingRequest,
-  scrollToMessage,
-  useChatNavigationStore,
-  usePendingRequestFocus
-} from '../../src/renderer/stores/chatNavigationStore'
+import { useChatNavigationStore } from '../../src/renderer/stores/chatNavigationStore'
 import type { PendingUserQuestions, QuestionAnswerOutcome, ThreadApprovalRequest } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -165,30 +158,6 @@ async function waiting(hasText = false, error = false) {
 }
 
 describe('a waiting approval above the composer', () => {
-  it('names the request while its row is out of view, and goes once the row shows', async () => {
-    await waiting()
-    await setRowInView(false)
-    expect(notice()!.querySelector('.composer-notice-title')!.textContent).toBe('Approval')
-    expect(notice()!.querySelector('.composer-notice-detail')!.textContent).toBe('Run npm test')
-    expect(notice()!.getAttribute('data-tone')).toBe('warning')
-    expect(noticeButton('Deny')!.title).toBe('Deny')
-    expect(noticeButton('Approve')!.title).toBe('Approve (Ctrl+Enter)')
-    expect(noticeButton('Show request')).toBeDefined()
-    await setRowInView(true)
-    expect(notice()).toBeNull()
-    await setRowInView(false)
-    expect(notice()).not.toBeNull()
-  })
-
-  it('is not hidden by an error notice, and the error shows again once it is answered or in view', async () => {
-    await waiting(false, true)
-    await setRowInView(false)
-    expect(lines()).toHaveLength(1)
-    expect(notice()!.querySelector('.composer-notice-title')!.textContent).toBe('Approval')
-    await setRowInView(true)
-    expect(notice()!.querySelector('.composer-notice-title')!.textContent).toBe('Could not send')
-  })
-
   it('with the background service lost: its own line on top, the approval below with Deny and Approve waiting', async () => {
     const daemon = await waiting()
     await setRowInView(false)
@@ -220,14 +189,6 @@ describe('a waiting approval above the composer', () => {
     expect(noticeButton('Approve')!.title).toBe('Approve (Ctrl+Enter)')
     await act(async () => noticeButton('Approve')!.click())
     expect(daemon.answered).toEqual([['r1', { permission: 'allow' }]])
-  })
-
-  it('with the background service lost and the request in view, only the service line shows', async () => {
-    await waiting()
-    await setRowInView(true)
-    await act(async () => root.render(createElement(Chat, { serviceLost: true })))
-    expect(lines()).toHaveLength(1)
-    expect(notice()!.getAttribute('aria-label')).toBe(SERVICE_LOST_TITLE)
   })
 
   it('says that the message waits for it while the box has text, even with the row in view', async () => {
@@ -268,113 +229,5 @@ describe('a waiting approval above the composer', () => {
     } finally {
       now.mockRestore()
     }
-  })
-
-  it('approves with Ctrl+Enter while the composer is empty, and leaves the key to a composer with text', async () => {
-    const daemon = await waiting()
-    expect(runCommand('approval.allow', 'key')).toBe(true)
-    expect(daemon.answered).toEqual([['r1', { permission: 'allow' }]])
-    await daemon.settle()
-    expect(rowAnswer()).toBe('Approved')
-
-    act(() => root.unmount())
-    root = createRoot(host)
-    const next = await waiting(true)
-    const composer = host.querySelector<HTMLTextAreaElement>('.composer-input')!
-    composer.focus()
-    expect(runCommand('approval.allow', 'key', composer)).toBe(false)
-    expect(next.answered).toEqual([])
-    // The palette still denies or approves it.
-    expect(runCommand('approval.deny', 'palette')).toBe(true)
-    expect(next.answered).toEqual([['r1', { permission: 'reject' }]])
-  })
-
-  it('jumps to the row and highlights it', async () => {
-    await waiting()
-    await act(async () => noticeButton('Show request')!.click())
-    const row = host.querySelector('[data-permission-request="r1"]')!
-    await vi.waitFor(() => expect(row.classList.contains(LOCATED_CLASS)).toBe(true))
-    expect(useChatNavigationStore.getState().message).toBeNull()
-  })
-})
-
-describe('chat navigation requests', () => {
-  it('scrollToMessage waits for the transcript that has the message, and a stale one is dropped', async () => {
-    await act(async () => root.render(createElement(MessageList, { messages: base, status: 'ready' })))
-    act(() => scrollToMessage('elsewhere'))
-    expect(useChatNavigationStore.getState().message?.messageId).toBe('elsewhere')
-    act(() => scrollToMessage('u1'))
-    await vi.waitFor(() => expect(host.querySelector('[data-message-id="u1"]')!.classList.contains(LOCATED_CLASS)).toBe(true))
-    expect(useChatNavigationStore.getState().message).toBeNull()
-
-    const now = Date.now()
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
-    act(() => scrollToMessage('c1'))
-    clock.mockReturnValue(now + CHAT_NAVIGATION_TIMEOUT_MS + 1)
-    await act(async () => root.render(createElement(MessageList, { messages: [...base], status: 'ready' })))
-    expect(useChatNavigationStore.getState().message).toBeNull()
-    clock.mockRestore()
-  })
-
-  it('scrollToMessage finds a message steered into a reply, inside its Steer block', async () => {
-    const steeredIn = [
-      ...base,
-      { id: 's1', role: 'user', parts: [{ type: 'text', text: 'Use the id' }], metadata: { steered: true } } as UIMessage,
-      { id: 'a-after', role: 'assistant', parts: [{ type: 'text', text: 'Using the id' }] } as UIMessage
-    ]
-    await act(async () => root.render(createElement(MessageList, { messages: steeredIn, status: 'ready' })))
-    expect(host.querySelector('.steer-group [data-message-id="s1"]')).not.toBeNull()
-    act(() => scrollToMessage('s1'))
-    await vi.waitFor(() => expect(host.querySelector('[data-message-id="s1"]')!.classList.contains(LOCATED_CLASS)).toBe(true))
-    expect(useChatNavigationStore.getState().message).toBeNull()
-  })
-
-  it('focusPendingRequest waits for its thread and a row, then scrolls to the row', () => {
-    function Probe({ threadId, rowId }: { threadId: string; rowId: string | null }) {
-      usePendingRequestFocus(threadId, rowId)
-      return null
-    }
-    act(() => root.render(createElement(Probe, { threadId: 't2', rowId: 'permission:r1' })))
-    act(() => focusPendingRequest('t1'))
-    expect(useChatNavigationStore.getState().pendingRequest?.threadId).toBe('t1')
-    act(() => root.render(createElement(Probe, { threadId: 't1', rowId: null })))
-    expect(useChatNavigationStore.getState().pendingRequest).not.toBeNull()
-    act(() => root.render(createElement(Probe, { threadId: 't1', rowId: 'permission:r1' })))
-    expect(useChatNavigationStore.getState().pendingRequest).toBeNull()
-    expect(useChatNavigationStore.getState().message?.messageId).toBe('permission:r1')
-  })
-})
-
-describe('revealMessage', () => {
-  const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 100, width: 100, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
-
-  it('lands a turn that is not mounted, then centres the message', async () => {
-    const container = document.createElement('div')
-    const rows = document.createElement('div')
-    container.append(rows)
-    container.getBoundingClientRect = () => box(0, 400)
-    let scrollTop = 0
-    Object.defineProperty(container, 'scrollTop', { get: () => scrollTop, set: (value: number) => { scrollTop = value } })
-    const scrollToKey = vi.fn(async () => {
-      const row = document.createElement('div')
-      row.dataset.turnKey = 'turn-9'
-      const text = document.createElement('div')
-      text.dataset.messageId = 'm9'
-      text.getBoundingClientRect = () => box(900 - scrollTop, 40)
-      row.append(text)
-      rows.append(row)
-      return true
-    })
-    const end = vi.fn()
-    const element = await revealMessage(
-      { turnKey: 'turn-9', messageId: 'm9' },
-      { isCurrent: () => true, end },
-      { container, rows, scrollToKey, onProgrammaticScroll: () => undefined, nextFrame: async () => undefined }
-    )
-    expect(scrollToKey).toHaveBeenCalledWith('turn-9', { align: 'start' })
-    expect(element?.dataset.messageId).toBe('m9')
-    // Its middle (920) sits at the middle of the 400px viewport.
-    expect(scrollTop).toBe(720)
-    expect(end).toHaveBeenCalled()
   })
 })

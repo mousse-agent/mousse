@@ -9,10 +9,8 @@ import { NetError } from '../../shared/net/errors'
 import type {
   Base64Url,
   BlobId,
-  BotAudiencePolicy,
   BotDelegation,
   BotId,
-  BotProfile,
   Cursor,
   Envelope,
   EventId,
@@ -25,17 +23,13 @@ import type {
   NodeId,
   NodePublicKeys,
   PermissionBinding,
-  Roster,
   RosterState,
   Route,
   RoutesRecord,
   RpcId,
   Signed,
   SnapshotReason,
-  SpaceDescriptor,
   SpaceId,
-  SpaceRole,
-  SpaceStreamDiscoveryProof,
   StoredRecord,
   StreamDescriptor,
   StreamHead,
@@ -178,33 +172,6 @@ export interface IdentityService {
   onRosterChanged(listener: (user: UserId) => void): () => void
 }
 
-/** Sealing for `space.private` streams. Keys are per stream and per key epoch. */
-export interface PrivateStreamKeys {
-  /** Create a new content key epoch wrapped to the given nodes. */
-  rotate(
-    stream: StreamId,
-    recipients: Array<{ node: NodeId; agree: Base64Url }>,
-    context: { controller: UserId; participants: Array<UserId | BotId>; visibilityEpoch: number }
-  ): Envelope<'participants.changed'>['body']
-  /**
-   * Called only after the signed participant control passed projection checks.
-   * Verify wrap AAD/recipient agreement key and nonce namespaces before adopting.
-   * No-op if not addressed to us. Rewrap must preserve participant/visibility state.
-   */
-  accept(stream: StreamId, body: NonNullable<Envelope<'participants.changed'>['body']>): void
-  /** Re-wrap an existing epoch for another node of the same participant. */
-  rewrap(
-    stream: StreamId,
-    keyEpoch: number,
-    recipient: { node: NodeId; agree: Base64Url }
-  ): NonNullable<Envelope<'participants.changed'>['body']>['wrapped'][number]
-  seal(stream: StreamId, plaintext: Uint8Array, aad: Uint8Array): NonNullable<Envelope['sealed']>
-  /** Throws `forbidden` when this node holds no key for that epoch. */
-  open(stream: StreamId, sealed: NonNullable<Envelope['sealed']>, aad: Uint8Array): Uint8Array
-  sealBlob(stream: StreamId, plaintext: Uint8Array): { keyEpoch: number; bytes: Uint8Array }
-  openBlob(stream: StreamId, keyEpoch: number, bytes: Uint8Array): Uint8Array
-}
-
 // ---------------------------------------------------------------- storage
 
 export interface AppendInput {
@@ -241,14 +208,6 @@ export interface SnapshotStage {
   abort(): void
 }
 
-/**
- * One step of dropping records: at most `rows` of them, and records only until they reach `bytes` (at least one),
- * since freeing a record costs in proportion to its size.
- */
-export interface DropStep {
-  rows: number
-  bytes: number
-}
 export interface StreamStore {
   /** Local staging budget including the concrete meta validator's projection writes. */
   snapshotBatchLimit?(stream: StreamId): number
@@ -277,44 +236,8 @@ export interface StreamStore {
   read(stream: StreamId, after: StreamHead, through: number, budgetBytes: number): ReplayPage
   /** Why a subscriber at `after` cannot be served by replay, if so. */
   snapshotReason(stream: StreamId, after: StreamHead): SnapshotReason | undefined
-  /**
-   * Stream full meta history (all original epochs) or non-executable content projection. `from` starts a content
-   * stream's reader at that record (the start of the newest display snapshot), when the pinned generation still
-   * holds that very record there; otherwise it reads from the start.
-   */
-  openSnapshot(
-    stream: StreamId,
-    options?: { from?: { epoch: number; seq: number; id: EventId } }
-  ): SnapshotReader
-  /**
-   * The newest record of the current epoch whose envelope type is `type`, at or before `throughSeq` (the head when
-   * absent). Its cost is what lies after that record.
-   */
-  lastOfType?(stream: StreamId, type: string, throughSeq?: number): StoredRecord | undefined
-  /**
-   * A copy of another computer's thread display stream: drops records before `keep` (the first record of a state
-   * the caller has checked, such as a complete display snapshot) in one transaction of at most `step.rows` records
-   * and about `step.bytes` of them, with the tombstones before it. Nothing is dropped unless the active generation,
-   * at the current epoch, still holds `keep`, and no snapshot of the stream is being staged. Returns how many rows
-   * went; 0 when nothing is left to drop or nothing may go now.
-   */
-  dropBefore?(
-    stream: StreamId,
-    keep: { epoch: number; seq: number; id: EventId },
-    step: DropStep
-  ): number
-  /**
-   * Drops thread display records that nothing reads (an archived generation a newer snapshot replaced, earlier
-   * epochs of a thread that restarted) in one transaction of at most `step`, and the archived generations left
-   * empty. Returns how many rows went; 0 when nothing is left.
-   */
-  retireUnread?(step: DropStep): number
-  /**
-   * Empties a copy of another computer's thread display stream in one transaction, for it to be read afresh: a new
-   * empty active generation from position 0, and every earlier one archived (its records go later, by
-   * `retireUnread` or the caller). A copy dropped part-way is then never read as whole.
-   */
-  resetCopy?(stream: StreamId): void
+  /** Stream full meta history (all original epochs) or non-executable content projection. */
+  openSnapshot(stream: StreamId): SnapshotReader
   /** Begin invisible bounded staging for a fixed target; incomplete work is discarded on crash. */
   beginSnapshot(stream: StreamId, target: StreamHead): SnapshotStage
   /** Bounded convenience wrapper only (<=500 rows/1 MiB); larger inputs throw too_large. */
@@ -328,10 +251,9 @@ export interface StreamStore {
   beginEpoch(space: SpaceId, epoch: number): void
   /**
    * Drop records up to `throughSeq`. Never allowed on `space.meta`. The ids of dropped records
-   * stay as tombstones that reject a replay with different bytes; `forgetIds` is only for a
-   * stream the caller alone authors, where no peer can append and the tombstones guard nothing.
+   * stay as tombstones that reject a replay with different bytes.
    */
-  truncate(stream: StreamId, throughSeq: number, options?: { forgetIds?: boolean }): void
+  truncate(stream: StreamId, throughSeq: number): void
   getById(stream: StreamId, id: EventId): StoredRecord | undefined
 }
 
@@ -398,6 +320,17 @@ export interface ExecutionKey {
   target: BotId | string
   /** Triggering event id, or the RPC idempotency key. */
   trigger: string
+}
+
+export interface BotExecutionBinding extends PermissionBinding {
+  profileId: string
+  space: SpaceId
+  bot: BotId
+  backingThreadId: string
+  workspaceId: string
+  definitionRevision: string
+  profileDigest: Base64Url
+  participantHash?: Base64Url
 }
 
 export interface ExecutionRecord extends ExecutionKey {
@@ -469,102 +402,12 @@ export interface ExecutionLedger {
   ): ExecutionRecord[]
   /**
    * Deletes up to `limit` settled (`completed`, `failed`, `expired`, `uncertain`, `cancelled`) node-scoped request rows last
-   * updated before `olderThan`, keeping rows a budget reservation references. `beforeDelete` runs
-   * in the same transaction with the ids about to go. Returns the number deleted.
+   * updated before `olderThan`. `beforeDelete` runs in the same transaction with the ids about to go. Returns the number deleted.
    */
   prune(olderThan: number, limit?: number, beforeDelete?: (ids: ExecutionId[]) => void): number
   /** Dedup state for a bot placement move. */
   exportFor(target: BotId): ExecutionRecord[]
   importFor(target: BotId, rows: ReturnType<ExecutionLedger['exportFor']>): void
-}
-
-/** Quiesced bot transfer; accounting never resets on placement or restart. */
-export interface BotBudgetTransfer {
-  bot: BotId
-  /** UTC day index, floor(milliseconds / 86400000). */
-  daily: Array<{ space: SpaceId; day: number; budgetUnits: number; spentUnits: number }>
-  reservations: Array<{
-    execution: ExecutionId
-    space: SpaceId
-    day: number
-    ceilingUnits: number
-    settledUnits?: number
-    calls: Array<{ id: string; maximumUnits: number; spentUnits?: number }>
-  }>
-}
-
-export interface BudgetLedger {
-  setDailyBudget(bot: BotId, space: SpaceId, units: number): void
-  /** Atomically reserve `units` for an execution; throws `budget_exhausted`. */
-  reserve(bot: BotId, space: SpaceId, execution: ExecutionId, units: number, now: number): void
-  /** Replace the reservation with actual spend. Idempotent per execution. */
-  settle(execution: ExecutionId, spentUnits: number): void
-  remaining(bot: BotId, space: SpaceId, now: number): number
-  /** Reserve a provider call's verified worst-case charge before starting it. */
-  authorizeCall(execution: ExecutionId, callId: string, maximumUnits: number): void
-  /** Idempotent reconciliation. Unknown usage remains reserved, never released. */
-  settleCall(execution: ExecutionId, callId: string, spentUnits: number): void
-  exportFor(bot: BotId): BotBudgetTransfer
-  /** Idempotent exact-state merge; conflicting/missing coverage fails closed. */
-  importFor(bot: BotId, state: BotBudgetTransfer): void
-}
-
-// ---------------------------------------------------------------- space meta
-
-export interface MetaState {
-  space: SpaceId
-  owner: UserId
-  descriptor: SpaceDescriptor
-  frozen: boolean
-  settings: Envelope<'space.created'>['body'] extends infer B
-    ? B extends { settings: infer S }
-      ? S
-      : never
-    : never
-  members: Map<UserId, { rootKey: Base64Url; role: SpaceRole; displayName: string }>
-  bots: Map<
-    BotId,
-    {
-      owner: UserId
-      delegation: BotDelegation
-      profile: BotProfile
-      policy: BotAudiencePolicy
-      displayName: string
-    }
-  >
-  channels: Map<StreamId, { name: string; archived: boolean }>
-  /** Position this state reflects. */
-  applied: StreamHead
-  /** Unknown critical event: execution/writes stop; hosts also stop reads/fan-out. */
-  upgradeRequired: boolean
-}
-
-export type MetaDecision = { ok: true } | { ok: false; code: NetErrorCode; reason: string }
-
-/** Deterministic replay of `space.meta`. The same events give the same state everywhere. */
-export interface MetaProjection {
-  state(space: SpaceId): MetaState | undefined
-  /**
-   * live requires current unrevoked author identity; history checks original
-   * signed credentials and pre-event roles without retroactive invalidation.
-   * Runtime profile qualification is executor-local, never a projection input.
-   */
-  check(
-    space: SpaceId,
-    envelope: Envelope,
-    author: VerifiedAuthor,
-    purpose: 'live' | 'history'
-  ): MetaDecision
-  /** Apply the next stored meta record. Invalid events are ignored and reported. */
-  apply(space: SpaceId, record: StoredRecord): { applied: boolean; violation?: string }
-  canRead(space: SpaceId, stream: StreamDescriptor, user: UserId): boolean
-  canWrite(
-    space: SpaceId,
-    stream: StreamDescriptor,
-    envelope: Envelope,
-    author: VerifiedAuthor
-  ): MetaDecision
-  canSteer(space: SpaceId, bot: BotId, user: UserId): boolean
 }
 
 // ---------------------------------------------------------------- link
@@ -836,20 +679,6 @@ export interface SyncSession {
     sig: Uint8Array
   ): Promise<{ epoch: number; seq: number; recvTs: number }>
   metaHead(stream: StreamId): Promise<StreamHead>
-  /** Optional proof capability. Exact committed parent/history checks belong to the Space consumer. */
-  discoverSpaceStream?(
-    space: SpaceId,
-    stream: StreamId,
-    metaHead: StreamHead,
-    options?: { signal?: AbortSignal }
-  ): Promise<SpaceStreamDiscoveryProof>
-  /** Current Space-scoped evidence; never promotes ordinary history/global identity. */
-  spaceIdentity?(
-    space: SpaceId,
-    user: UserId,
-    metaHead: StreamHead,
-    options?: { signal?: AbortSignal }
-  ): Promise<Signed>
   putBlob(stream: StreamId, blob: BlobId, bytes: Uint8Array, sealed: boolean): Promise<void>
   getBlob(stream: StreamId, blob: BlobId, options?: { signal?: AbortSignal }): Promise<Uint8Array>
   /** Caller journals id+idem+payload before send; bindings survive both peer restarts. */
@@ -870,14 +699,6 @@ export interface SyncSession {
   /** Idempotent, authenticated for the original caller; cancellation is not rollback. */
   rpcCancel(id: RpcId): Promise<void>
   sendEphemeral(message: Extract<WireMessage, { t: 'presence' | 'ephemeral' }>): void
-  /**
-   * Sends a display delta only if this session live-serves the stream and negotiated presence.v1.
-   * While a delta is being written, a newer one with the same key replaces the unsent older one;
-   * deltas without a key share one slot.
-   */
-  publishDelta(stream: StreamId, data: unknown, key?: string): void
-  /** Drops unsent deltas for the stream whose key matches; call before publishing the durable record. */
-  discardDeltas(stream: StreamId, matches: (key: string) => boolean): void
   onEphemeral(
     listener: (message: Extract<WireMessage, { t: 'presence' | 'ephemeral' }>) => void
   ): () => void
@@ -925,7 +746,6 @@ export interface EngineCaller {
   source: 'engine'
   node: NodeId
   user: UserId
-  role: 'owner'
   grant: string
   endpoint: string
 }
@@ -941,6 +761,8 @@ export function v1Caller(caller: RpcCaller): V1Peer {
 }
 
 export interface RpcContext {
+  /** Identity and lifetime of the authenticated connection, shared by its calls. Never supplied by the peer. */
+  connection?: AbortSignal
   id: RpcId
   /** Executor-minted stable ledger identity, present only after durable admission. */
   execution?: ExecutionId
@@ -962,9 +784,8 @@ export interface RpcContext {
 export interface RpcMethod {
   method: string
   /**
-   * Current profile feature policy; omitted only for shared Net operations. `routed` is the
-   * thread API for the user's other computers: it follows the Bridge feature flag, and like
-   * `bridge` it is refused to a device the owner blocked.
+   * Method family for access policy. `routed` is the thread API for the user's other computers.
+   * Both `routed` and `bridge` calls are refused to devices the owner blocked.
    */
   family?: 'bridge' | 'routed' | 'spaces'
   capability: NodeCapability
@@ -994,9 +815,18 @@ export interface RpcMethod {
   /**
    * The handler never stops for a cancel (it does not read `signal`), so a result it returns is its whole outcome: it is
    * recorded as done even when the caller left while it ran, and a retry under the same key gets it. Without this, a
-   * handler that returns after a cancel is recorded as uncertain, since it may have stopped half way.
+   * handler that returns after a cancel is recorded as uncertain, since it may have stopped half way. A predicate
+   * can recognize receipts from handlers that allow cancellation before saving their input.
    */
-  finishesOnCancel?: boolean
+  finishesOnCancel?: boolean | ((result: unknown) => boolean)
+  /**
+   * An earlier call under the same key ended with no known outcome (this computer stopped while it ran, or its handler
+   * failed half way), and none runs now. `recover` finds what that call did, by the request's own id in the params (a
+   * chat message saved under its `clientRequestId`), and answers with it; undefined means it never happened, and the
+   * handler runs again under the same execution id. A durable result settles that execution. Without it, every
+   * retry under that key is told the outcome is unknown, for good.
+   */
+  recover?(params: unknown, context: RpcContext): Promise<unknown>
   /**
    * The result is the receipt of a change, made by this very call, that ended the caller's own access to the method
    * (a confirmed "lose Full control" in Settings → Devices of another computer): the call that made it, authorized when
@@ -1031,7 +861,7 @@ export interface RpcMethod {
    * Checked before a saved result is handed back by request id (`rpc.result.get`), where the call's parameters are no
    * longer at hand: a caller that lost its access since the call ran gets nothing. Throwing refuses the result.
    */
-  authorizeResult?(execution: ExecutionId, caller: RpcContext['caller']): void
+  authorizeResult?(execution: ExecutionId, caller: RpcContext['caller'], result?: unknown): void
   handle(params: unknown, context: RpcContext): Promise<unknown>
 }
 
@@ -1045,113 +875,4 @@ export interface RpcDispatcher {
     idem: string | undefined,
     context: RpcContext
   ): Promise<unknown>
-}
-
-// ---------------------------------------------------------------- bots
-
-export interface BotRunRequest {
-  execution: ExecutionId
-  bot: BotId
-  space: SpaceId
-  profile: BotProfile
-  /** Compartment whose history this run may read and extend. */
-  compartment: string
-  prompt: string
-  /** Project root for `reader`; absent for `chat`. */
-  projectRoot?: string
-  spendCeilingUnits: number
-  outputStream: StreamId
-  backingThreadId: string
-  workspaceId: string
-  definitionRevision: string
-  profileDigest: Base64Url
-  visibilityEpoch?: number
-  participantHash?: Base64Url
-  spend: BotSpendPort
-  approvals: BotApprovalPort
-  signal: AbortSignal
-}
-
-/** Integer micro-USD. Unknown model pricing/usage is refused or kept reserved. */
-export interface BotSpendPort {
-  authorizeCall(maximumUnits: number): Promise<{ id: string }>
-  settleCall(id: string, spentUnits: number): Promise<void>
-  remainingUnits(): number
-}
-
-/** An approval never widens the runtime profile or changes its output binding. */
-export interface BotApprovalPort {
-  requestAction(input: {
-    tool: string
-    argumentDigest: Base64Url
-    actionHash: Base64Url
-  }): Promise<
-    | { decision: 'approved'; approval: EventId; expiresAt: number }
-    | { decision: 'denied'; request: EventId }
-  >
-  /** Atomically single-use; called directly before the bound effect. */
-  consume(approval: EventId, actionHash: Base64Url): Promise<void>
-}
-
-/** Stable audience binding; each mention has its own output/thread binding below. */
-export interface CompartmentBinding {
-  profileId: string
-  space: SpaceId
-  bot: BotId
-  privateStream?: StreamId
-  visibilityEpoch?: number
-  participantHash?: Base64Url
-}
-
-export interface BotExecutionBinding extends PermissionBinding {
-  profileId: string
-  space: SpaceId
-  bot: BotId
-  backingThreadId: string
-  workspaceId: string
-  definitionRevision: string
-  profileDigest: Base64Url
-  participantHash?: Base64Url
-}
-
-export interface BotRunEvents {
-  onProgress(text: string): void
-  onToolSummary(tool: string, summary: string): void
-  onWaitingApproval(summary: string): void
-}
-
-export interface BotRunResult {
-  text: string
-  spentUnits: number
-}
-
-/**
- * Adapter over the existing agent runtime. `supports` must be honest: a profile
- * is offered only when this adapter can enforce it. See docs/net/bot-runtime.md.
- */
-export interface BotRuntimeAdapter {
-  readonly id: string
-  supports(profile: BotProfile): boolean
-  run(request: BotRunRequest, events: BotRunEvents): Promise<BotRunResult>
-}
-
-/** Per-bot conversation state, separated by audience. See docs/net/compartments.md. */
-export interface CompartmentStore {
-  /** Public compartment of a bot in a space. */
-  publicId(bot: BotId, space: SpaceId): string
-  /** Private compartment for one participant set (visibility epoch) of a private stream. */
-  privateId(bot: BotId, stream: StreamId, visibilityEpoch: number): string
-  /** Persisted with execution admission; rejects a conflicting existing binding. */
-  bind(compartment: string, binding: CompartmentBinding): void
-  binding(compartment: string): CompartmentBinding | undefined
-  /** Unknown/unbound compartments fail closed. */
-  appendTurn(
-    compartment: string,
-    turn: { role: 'user' | 'assistant'; author?: UserId | BotId; text: string; ts: number }
-  ): void
-  history(
-    compartment: string,
-    limit: number
-  ): Array<{ role: 'user' | 'assistant'; author?: UserId | BotId; text: string; ts: number }>
-  drop(compartment: string): void
 }

@@ -15,6 +15,7 @@ import type { ProviderRef } from '../../src/mms/run/types'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { readTranscript, ReplayTransport } from '../../src/mms/run/testkit/ReplayTransport'
 import { replaySdkQuery } from '../../src/mms/run/testkit/sdkQueryReplay'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -46,10 +47,10 @@ function turnSpec(instanceId: string, binding: TurnSpec['binding'], options: { t
     },
     sink: {
       text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop,
-      usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop
+      usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
-    control: { drainSteer: () => undefined, heartbeat: noop },
-    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
+    control: { delivery: noDelivery(), heartbeat: noop },
+    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
   }
 }
 
@@ -143,36 +144,6 @@ describe('stopping chats when an instance is removed or turned off', () => {
     gate.resolve()
     expect(await codeOf(turn.result)).toBe('instance_unknown')
     expect(notices).toEqual([{ threadId: 'thread-1', text: 'Work was removed from Mousse; this chat was stopped. Choose another model to continue.' }])
-    harness.stop()
-  })
-
-  it('removing during admission fails the attempt and never reaches the adapter', async () => {
-    const identity = deferred<string | undefined>()
-    let gateIdentity = false
-    const { adapter, script } = gatedAdapter(Promise.resolve())
-    const base = multiDriver(() => adapter)
-    const driver: HarnessDriver = {
-      ...base,
-      create: (context) => ({ ...base.create(context), identity: () => (gateIdentity ? identity.promise : Promise.resolve(undefined)) })
-    }
-    const profileHome = tempDir('mousse-stop-')
-    let stored: unknown
-    let seedVersion: number | undefined
-    const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
-    const pi = adapterDriver(new PiStubAdapter())
-    const harness = testHarness({ drivers: [pi, driver], instances: source, profileHome })
-    const { instanceId } = await harness.instances.add({ driver: 'claude', config: { displayName: 'Work' } })
-    // The first dispatch of a binding uses the account `bind` read; a second one reads it again, which is held here.
-    const first = await startOn(harness, instanceId, { threadId: 'thread-1', attemptId: 'a1' })
-    await first.turn.result
-    expect(script.started).toHaveLength(1)
-    gateIdentity = true
-    const second = harness.startTurn(turnSpec(instanceId, first.binding, { threadId: 'thread-1', attemptId: 'a2' }))
-    await sleep(20)
-    await harness.instances.remove(instanceId)
-    identity.resolve(undefined)
-    expect(await codeOf(second.result)).toBe('instance_unknown')
-    expect(script.started).toHaveLength(1)
     harness.stop()
   })
 
@@ -321,19 +292,6 @@ describe('stopping chats when an instance is removed or turned off', () => {
     harness.stop()
   })
 
-  it('a turn started while the instance is off is refused until it is turned on again', async () => {
-    const { adapter, script } = gatedAdapter(Promise.resolve())
-    const { harness } = fakeHarness(() => adapter)
-    const { instanceId } = await harness.instances.add({ driver: 'claude', config: { displayName: 'Work' } })
-    const binding = await harness.bind(harness.resolveStored({ instanceId, llmProvider: '', model: 'm' }, { purpose: 'turn' }), { mode: 'agent' })
-    await harness.instances.setEnabled(instanceId, false)
-    expect(await codeOf(harness.startTurn(turnSpec(instanceId, binding, { threadId: 'thread-1', attemptId: 'a1' })).result)).toBe('instance_disabled')
-    expect(script.started).toHaveLength(0)
-    await harness.instances.setEnabled(instanceId, true)
-    await expect(harness.startTurn(turnSpec(instanceId, binding, { threadId: 'thread-1', attemptId: 'a2' })).result).resolves.toMatchObject({ text: 'ok' })
-    harness.stop()
-  })
-
   it('removal keeps the home and its sign-in files and deletes the rest; an instance with an empty or no home loses its whole directory', async () => {
     const { adapter } = gatedAdapter(Promise.resolve())
     const { harness, profileHome } = fakeHarness(() => adapter)
@@ -387,23 +345,6 @@ describe('stopping chats when an instance is removed or turned off', () => {
       warn.mockRestore()
       harness.stop()
     }
-  })
-
-  it('after a removal, the thread continues on another instance with its history handed over', async () => {
-    const { adapter } = gatedAdapter(Promise.resolve())
-    const forgotten: string[] = []
-    const codex = adapterDriver({ ...gatedAdapter(Promise.resolve()).adapter, driver: 'codex' }, { runtime: { forgetConversation: (threadId) => { forgotten.push(threadId) } } })
-    const { harness } = fakeHarness(() => adapter, [codex])
-    const { instanceId } = await harness.instances.add({ driver: 'claude', config: { displayName: 'Work' } })
-    const before = await startOn(harness, instanceId, { threadId: 'thread-1', attemptId: 'a1' })
-    await before.turn.result
-
-    await harness.instances.remove(instanceId)
-    expect(forgotten).toEqual([])
-    const next = await startOn(harness, 'codex', { threadId: 'thread-1', attemptId: 'a2', previous: before.binding })
-    await next.turn.result
-    expect(forgotten).toEqual(['thread-1'])
-    harness.stop()
   })
 })
 

@@ -7,6 +7,7 @@ import { botFaceState, useBotsStore } from '../../stores/botsStore'
 import { launchedLook } from './botChatShape'
 import { BotActivitySticker } from './BotPresence'
 import { BotFace } from './face/BotFace'
+import { summaryPresence } from '../../../shared/bots/personal/presence'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -22,14 +23,13 @@ export function BotThreadHeader({ botId, threadId }: { botId: string; threadId: 
   const launched = bot.threads?.find((entry) => entry.threadId === threadId)
   const title = listed?.trim() || launched?.title || 'Untitled thread'
   const meta = [launched?.project, launched ? launchedLook(launched.status).label : undefined].filter(Boolean).join(' · ')
-  const typing = Boolean(bot.chat) && !bot.chat?.offline
   return <header data-mousse="chat-header" className="chat-conversation-header bot-thread-header" style={{ '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties}>
     <button type="button" className="icon-btn bot-thread-back" aria-label={`Back to ${bot.name}'s chat`} title={`Back to ${bot.name}`} onClick={closeBotThread}>
       <ChevronLeft size={16} aria-hidden />
     </button>
     <span className="bot-header-about">
       <BotFace look={bot.look} state={botFaceState(bot, happy)} size={32} view="head" />
-      <BotActivitySticker bot={bot} typing={typing} offline={Boolean(bot.chat?.offline)} />
+      <BotActivitySticker presence={summaryPresence(bot)} />
     </span>
     <div className="bot-header-who">
       <h1 className="bot-thread-crumbs">

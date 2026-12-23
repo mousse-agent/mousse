@@ -1,8 +1,8 @@
 import { ROUTED_AGENT_KEY } from '../../shared/bridge/routed'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
+import { outgoingTo, type RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteLaunchRecord, RemoteLaunchRecords } from '../run/delegation/remoteLaunches'
-import { hiddenOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } from './remoteThreadStart'
+import { REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId } from './remoteThreadStart'
 
 /**
  * Threads agents here launch on another of the user's computers (`thread_create` with `computer`, issue #1160). Each
@@ -41,7 +41,7 @@ export type RemoteLaunchOutcome =
   /** Nothing is confirmed there yet; later passes (or a retry with the same key) find out. */
   | { ok: 'pending'; code: string; message: string; record: RemoteLaunchRecord }
   /** Refused for good; nothing runs there. */
-  | { ok: false; code: string; message: string; record: RemoteLaunchRecord }
+  | { ok: false; code: string; message: string; details?: unknown; record: RemoteLaunchRecord }
 
 const CALL_TIMEOUT_MS = 20_000
 const codeOf = (error: unknown): string => (error instanceof DomainRpcError ? error.code : 'remote_error')
@@ -163,17 +163,15 @@ export class RemoteThreadLaunches {
       const port = this.deps.port()
       if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
       const mark = { [ROUTED_AGENT_KEY]: record.mark }
-      const self = port.self?.()
-      const hidden = await hiddenOnTheWire(port, record.node, record.hidden, remoteThreadId !== null,
-        () => this.deps.records.update(key, { hidden: null }))
       const started = await runRemoteThreadStart({
         key,
         name: record.title,
         projectId: record.remoteProjectId,
         worktree: record.worktree,
-        ...(hidden !== null ? { hidden } : {}),
+        ...(record.hidden !== null ? { hidden: record.hidden } : {}),
         instanceId: record.instanceId,
         model: record.model,
+        effort: record.effort,
         permissionMode: record.permissionMode,
         ...(record.inheritDefault ? { inheritDefault: true } : {}),
         createdMode: record.remoteMode,
@@ -183,7 +181,7 @@ export class RemoteThreadLaunches {
         ...(sending && record.firstMessage ? { message: { ...record.firstMessage, clientRequestId: key, ...(record.senderBot ? { bot: record.senderBot } : {}) } } : {})
       }, {
         computerName: name,
-        context: { node: record.node, ...(self ? { self } : {}) },
+        context: outgoingTo(port, record.node),
         call: (method, params, idem) => {
           if (this.deps.mayAdvance?.(record) === false)
             throw new DomainRpcError('owner_work_paused', 'The owner’s current access does not allow this launch.')
@@ -227,7 +225,7 @@ export class RemoteThreadLaunches {
         const updated = this.deps.records.update(key, { lastError: message })!
         return remoteThreadId ? { ok: true, record: updated } : { ok: 'pending', code, message, record: updated }
       }
-      return this.abandon(record, remoteThreadId, message, code)
+      return { ...(await this.abandon(record, remoteThreadId, message, code)), ...(error instanceof DomainRpcError && error.details ? { details: error.details } : {}) }
     }
   }
 

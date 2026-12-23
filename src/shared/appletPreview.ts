@@ -1,6 +1,7 @@
 import type { AppletAppearance } from './appletAppearance'
 import type { AppletSource } from './appletDocument'
 import { APPLET_MAX_HEIGHT, appletFrameHeight } from './appletRuntime'
+import { webImageAddress } from './replyImages'
 
 /**
  * `preview_applet`: an agent renders an applet it has not published yet in the real applet host, off screen, and gets
@@ -43,7 +44,10 @@ export interface AppletPreviewRequest {
   frames: AppletPreviewFrameName[]
   /** One of `frames`: return a PNG of the page in that frame too. */
   screenshot?: AppletPreviewFrameName
+  /** The pictures from the web the source shows that the daemon read: each address and the file that holds its bytes. */
+  pictures?: AppletPreviewPicture[]
 }
+export interface AppletPreviewPicture { address: string; path: string; mimeType: string }
 
 /** One element of the page outline or a finding, as the collector reads it. */
 export interface AppletPreviewFlag {
@@ -51,6 +55,8 @@ export interface AppletPreviewFlag {
   /** The element, named `tag#id`, `tag.class` or `tag:nth(n)`. */
   at: string
   detail: string
+  /** The address of a picture that drew nothing. */
+  src?: string
 }
 
 /** What the collector reads from a page once it has settled. */
@@ -121,7 +127,7 @@ export const APPLET_PREVIEW_COLLECTOR = String.raw`(() => {
   const size = (r) => Math.round(r.width) + '×' + Math.round(r.height);
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const flags = [];
-  const flag = (code, at, detail) => { if (flags.length < 40) flags.push({ code, at, detail }); };
+  const flag = (code, at, detail, more) => { if (flags.length < 40) flags.push({ code, at, detail, ...more }); };
   const MEANINGFUL = 'canvas,svg,img,video,table,input,button,select,textarea,output,progress,meter,h1,h2,h3,h4,label,p,li,td,th';
   const clipsX = (el) => { for (let node = el.parentElement; node && node !== root; node = node.parentElement) if (getComputedStyle(node).overflowX !== 'visible') return true; return false; };
   let visited = 0, truncated = false, widest = null;
@@ -132,7 +138,7 @@ export const APPLET_PREVIEW_COLLECTOR = String.raw`(() => {
     const style = getComputedStyle(el), r = rect(el);
     for (const attribute of el.attributes) if (/^on/i.test(attribute.name)) { flag('inline-handler', name(el), attribute.name + ' never runs: the applet allows no inline handlers; use addEventListener'); break; }
     if (el.getAttribute('data-mousse-icon-name') === 'missing') { const host = el.closest('[data-mousse-icon]'); flag('icon-unknown', name(host || el), 'no icon named ' + JSON.stringify(host ? host.getAttribute('data-mousse-icon') : '?')); }
-    if (el.tagName === 'IMG' && el.complete && !el.naturalWidth) flag('image-failed', name(el), 'drew nothing; only data: images load');
+    if (el.tagName === 'IMG' && el.complete && !el.naturalWidth) flag('image-failed', name(el), 'drew nothing; an image loads from a data: address, or from the web when its whole https: address is written in the applet', { src: el.currentSrc || el.src });
     if (el.tagName === 'CANVAS' && el.width === 300 && el.height === 150 && r.width > 0 && (Math.abs(r.width - 300) > 30 || Math.abs(r.height - 150) > 30)) flag('canvas-size', name(el), 'bitmap is the default 300×150 but shows at ' + size(r) + ', so it is stretched');
     if (style.visibility !== 'hidden' && (r.width < 1 || r.height < 1) && el.matches(MEANINGFUL) && !(el.tagName === 'INPUT' && el.type === 'hidden') && (el.tagName !== 'P' && el.tagName !== 'LI' && el.tagName !== 'TD' && el.tagName !== 'TH' || clean(el.textContent))) flag('zero-size', name(el), 'shown at ' + size(r));
     if (r.width > 2 && r.height > 2 && (r.right + sx <= 0 || r.bottom + sy <= 0)) flag('offscreen', name(el), 'at ' + Math.round(r.left + sx) + ',' + Math.round(r.top + sy) + ', above or left of the page where nobody can scroll to it');
@@ -235,10 +241,11 @@ export const APPLET_PREVIEW_REPORT_LIMIT = 3000
 
 /**
  * The report an agent reads: a header, a line per frame, the findings (`!`), and the outline of the first frame that
- * drew. A finding seen in every frame is written once with `@all`; one only some frames have names them. Every line,
- * and the whole report, is bounded, whatever the page holds.
+ * drew. A finding seen in every frame is written once with `@all`; one only some frames have names them. A picture from
+ * the web that could not be read (`missing`) is one finding with why, not one per place it shows. Every line, and the
+ * whole report, is bounded, whatever the page holds.
  */
-export function formatAppletPreview(result: AppletPreviewHostResult, context: { title?: string; theme: string }): string {
+export function formatAppletPreview(result: AppletPreviewHostResult, context: { title?: string; theme: string; missing?: ReadonlyMap<string, string> }): string {
   const line = (text: string) => (text.length > REPORT_LINE ? `${text.slice(0, REPORT_LINE - 1)}…` : text)
   const lines: string[] = []
   lines.push(line(`preview${context.title ? ` ${JSON.stringify(context.title)}` : ''} · theme ${context.theme} · ${(result.ms / 1000).toFixed(1)} s`))
@@ -254,13 +261,15 @@ export function formatAppletPreview(result: AppletPreviewHostResult, context: { 
       lines.push(`${frame.name} ${frame.width}: ${heights.length ? `height ${heights.at(-1)}${heights.length > 1 ? ` (${shown.join('→')})` : ''}` : 'no height reported'}`)
     }
     for (const flag of appletPreviewFlags(frame)) {
+      if (flag.src && context.missing?.has(webImageAddress(flag.src) ?? '')) continue
       const entry = findings.get(key(flag))
       if (entry) {
         if (!entry.frames.includes(frame.name)) entry.frames.push(frame.name)
       } else findings.set(key(flag), { flag, frames: [frame.name] })
     }
   }
-  const all = [...findings.values()]
+  const missing = [...(context.missing ?? [])].map(([address, why]) => ({ flag: { code: 'image-failed', at: 'page', detail: `${why} ${address}` }, frames: result.frames.map((frame) => frame.name) }))
+  const all = [...missing, ...findings.values()]
   const faults = all.filter((entry) => !NOTES.has(entry.flag.code))
   lines.push(faults.length ? `flags: ${faults.length}` : 'flags: none')
   for (const { flag, frames } of all.slice(0, REPORT_FINDINGS)) {

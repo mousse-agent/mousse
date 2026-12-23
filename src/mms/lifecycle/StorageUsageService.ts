@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto'
-import { chosenFolderPlace, folderConnected, knownWorktreeFolders, worktreeContainers, WORKTREE_TRASH_FOLDER } from '../worktree/worktreeLayout'
+import { folderConnected, knownWorktreeFolders, worktreeContainers, WORKTREE_TRASH_FOLDER } from '../worktree/worktreeLayout'
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
-import { STORAGE_USAGE_KINDS, type StorageUsageEntry, type StorageUsageKind, type StorageUsageSnapshot } from '../../shared/storage'
+import { STORAGE_USAGE_KINDS, STORAGE_USAGE_PARTS, type StorageUsageEntry, type StorageUsageKind, type StorageUsagePart, type StorageUsageSnapshot } from '../../shared/storage'
 import { isSubagentThread } from '../../shared/threadLineage'
 import type { Project, Thread } from '../../shared/types'
-import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { atomicWriteFileSync } from '../data/AtomicFs'
+import { INDEX_FILE } from '../data/threadDb/threadIndex'
+import type { WorktreeList } from '../worktree/WorktreeList'
 import { measureTree, skipKey, type Measurement } from './diskMeasure'
 import { assertLifecyclePath, type ResourceLifecycleStore } from './ResourceLifecycleStore'
-import { readThreadRecord, threadRecordPath } from '../data/threadRecords'
 
 const SCAN_BUDGET_MS = 20_000
 const SCAN_ENTRY_BUDGET = 1_000_000
@@ -22,16 +23,29 @@ export const USAGE_SNAPSHOT_MAX_BYTES = 56 * 1024
 const NAME_LIMITS = [200, 80, 32, 12, 0]
 const CACHE_FILE = 'storage-usage.json'
 const RECORD_MAX_BYTES = 4 * 1024 * 1024
-const INDEX_MAX_FILES = 20_000
-const INDEX_RECORD_MAX_BYTES = 64 * 1024
-const BINDING_MAX_FILES = 5_000
 const MAX_DATE_MS = 8.64e15
+/**
+ * The folders of a browser partition that hold its cache, which "Clear browser cache" empties: the HTTP cache, compiled
+ * scripts, GPU shaders and pages' service worker caches. Everything else in a partition is its site data and sign-ins.
+ */
+const BROWSER_CACHE_FOLDERS: ReadonlyArray<readonly string[]> = [['Cache'], ['Code Cache'], ['GPUCache'], ['DawnWebGPUCache'], ['DawnGraphiteCache'], ['Service Worker', 'CacheStorage']]
+/** The cache file's layout; a version that reads another starts a new pass rather than show figures measured otherwise. */
+const CACHE_SCHEMA = 2
 
 export interface StorageUsageDeps {
   store: ResourceLifecycleStore
   threads: { listAllThreads(): Thread[] }
   projects: { listProjects(): Project[] }
   installationHome: string
+  /** The installation's worktree list (`WorktreeList`): every worktree Mousse made, with its owner and state. */
+  worktreeList?: Pick<WorktreeList, 'list'>
+  /**
+   * Electron's user-data folder, whose `Partitions` folder holds the native browser's sessions (`browserPartition`);
+   * without it, browser data is not measured.
+   */
+  electronUserData?: string
+  /** The profile's browser sessions (`profileBrowserPartitions`): only these are measured, never another profile's. */
+  browserPartitions?: () => readonly string[]
   /** True while a cleanup run is changing the disk; timed scans wait for it. */
   busy?: () => boolean
   now?: () => number
@@ -48,13 +62,13 @@ export interface StorageUsageDeps {
   autoContinue?: boolean
 }
 
-/** One folder measured on its own, with what it is attributed to. */
+/** One or more folders (or files) measured together, with what they are attributed to. */
 interface UsageRoot {
   id: string
-  /** Canonical: no link on the way down from Mousse's data. */
-  path: string
-  key: string
+  /** Each canonical (no link on the way down from Mousse's data), with its `skipKey`. */
+  paths: Array<{ path: string; key: string }>
   kind: StorageUsageKind
+  part?: StorageUsagePart
   threadId?: string
   projectId?: string
   /** Folders inside this one that something else measures. */
@@ -64,6 +78,7 @@ interface UsageRoot {
 interface RootResult {
   id: string
   kind: StorageUsageKind
+  part?: StorageUsagePart
   threadId?: string
   projectId?: string
   bytes: number
@@ -93,11 +108,6 @@ interface Containment {
 }
 
 const ORDER: Record<StorageUsageKind, number> = { threads: 0, worktrees: 1, browser: 2, logs: 3, other: 4 }
-
-function within(root: string, path: string): boolean {
-  const rel = relative(skipKey(root), skipKey(path))
-  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
-}
 
 const object = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const text = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined
@@ -146,7 +156,7 @@ export function clipName(name: string, max: number): string {
   return Array.from(wellFormed).slice(0, max).join('')
 }
 
-const entryKey = (entry: Pick<StorageUsageEntry, 'kind' | 'projectId' | 'threadId'>): string => `${entry.kind}\0${entry.projectId ?? ''}\0${entry.threadId ?? ''}`
+const entryKey = (entry: Pick<StorageUsageEntry, 'kind' | 'part' | 'projectId' | 'threadId'>): string => `${entry.kind}\0${entry.part ?? ''}\0${entry.projectId ?? ''}\0${entry.threadId ?? ''}`
 
 function merge(entries: Iterable<StorageUsageEntry>): StorageUsageEntry[] {
   const merged = new Map<string, StorageUsageEntry>()
@@ -372,6 +382,7 @@ export class StorageUsageService {
       const projectId = thread?.projectId && projects.has(thread.projectId) ? thread.projectId : undefined
       return {
         kind: result.kind,
+        ...(result.part ? { part: result.part } : {}),
         ...(thread ? { threadId: thread.id } : {}),
         ...(projectId ? { projectId } : {}),
         bytes: result.bytes,
@@ -447,14 +458,24 @@ export class StorageUsageService {
             delete: (key: string) => { const index = added.indexOf(key); if (index >= 0) added.splice(index, 1); return generation.seen.delete(key) }
           }
           const began = this.now()
-          // Still the folder that was found: no link has appeared on the way to it since.
-          const placed = await this.contain(root.path, containment)
-          const gone: Measurement = { bytes: 0, files: 0, entries: 0, estimated: false, partial: false, unreadable: 1 }
-          const measured: Measurement = placed.path && skipKey(placed.path) === root.key
-            ? await this.measureRoot(root.path, { mode: 'usage', budgetMs: timeLeft, maxEntries: entriesLeft, signal, seen, skip: this.skipFor(generation, root) })
-            : gone
+          const measured: Measurement = { bytes: 0, files: 0, entries: 0, estimated: false, partial: false, unreadable: 0 }
+          let cost = 0
+          for (const one of root.paths) {
+            // Still the folder that was found: no link has appeared on the way to it since. One gone counts as unread.
+            const placed = await this.contain(one.path, containment)
+            cost += placed.cost
+            if (!placed.path || skipKey(placed.path) !== one.key) { measured.unreadable += 1; continue }
+            const part = await this.measureRoot(one.path, { mode: 'usage', budgetMs: timeLeft - (this.now() - began), maxEntries: entriesLeft - measured.entries, signal, seen, skip: this.skipFor(generation, root, one.key) })
+            measured.bytes += part.bytes
+            measured.files += part.files
+            measured.entries += part.entries
+            measured.estimated ||= part.estimated
+            measured.partial ||= part.partial
+            measured.unreadable += part.unreadable
+            if (part.stopped) { measured.stopped = part.stopped; break }
+          }
           timeLeft -= this.now() - began
-          entriesLeft -= measured.entries + placed.cost
+          entriesLeft -= measured.entries + cost
           if (measured.stopped === 'aborted' || (measured.stopped && !first)) {
             for (const key of added) generation.seen.delete(key)
             break
@@ -462,6 +483,7 @@ export class StorageUsageService {
           this.results.set(root.id, {
             id: root.id,
             kind: root.kind,
+            ...(root.part ? { part: root.part } : {}),
             ...(root.threadId ? { threadId: root.threadId } : {}),
             ...(root.projectId ? { projectId: root.projectId } : {}),
             bytes: measured.bytes,
@@ -485,9 +507,10 @@ export class StorageUsageService {
     }
   }
 
-  private skipFor(generation: Generation, root: UsageRoot): Set<string> {
+  /** What a walk of `key`, one of `root`'s paths, leaves out: what the root says, and every other root's path inside it. */
+  private skipFor(generation: Generation, root: UsageRoot, key: string): Set<string> {
     const skip = new Set<string>(root.extraSkip)
-    const prefix = root.key.endsWith(sep) ? root.key : root.key + sep
+    const prefix = key.endsWith(sep) ? key : key + sep
     for (let index = lowerBound(generation.sorted, prefix); index < generation.sorted.length && generation.sorted[index].startsWith(prefix); index++) skip.add(generation.sorted[index])
     return skip
   }
@@ -500,7 +523,7 @@ export class StorageUsageService {
     this.generation = {
       number: this.generationNumber,
       roots,
-      sorted: roots.map((root) => root.key).sort(),
+      sorted: roots.flatMap((root) => root.paths.map((one) => one.key)).sort(),
       cursor: 0,
       seen: new Set(),
       complete: roots.length === 0,
@@ -514,7 +537,9 @@ export class StorageUsageService {
 
   private async containment(): Promise<Containment> {
     const bases: Containment['bases'] = []
-    for (const lex of [this.deps.installationHome, this.deps.store.profileHome]) {
+    // Electron's folder of browser sessions counts too: only the partitions in it are measured.
+    const partitions = this.deps.electronUserData ? [join(this.deps.electronUserData, 'Partitions')] : []
+    for (const lex of [this.deps.installationHome, this.deps.store.profileHome, ...partitions]) {
       try { bases.push({ lex, real: await realpath(lex) }) } catch { /* Absent: nothing is inside it. */ }
     }
     // The worktree folders the person chose that are there: their worktrees count where they are (`worktreeLayout`).
@@ -621,101 +646,98 @@ export class StorageUsageService {
       return { threadId: thread.id, ...(thread.projectId && projectIds.has(thread.projectId) ? { projectId: thread.projectId } : {}) }
     }
 
-    const homes = (lex: string): string[] => [lex, ...containment.bases.filter((base) => base.lex === lex).map((base) => base.real)]
     const roots: UsageRoot[] = []
     const claimed = new Set<string>()
-    const push = async (kind: StorageUsageKind, path: string | undefined, attribution: { threadId?: string; projectId?: string } = {}, extra: { extraSkip?: string[]; worktree?: boolean } = {}): Promise<void> => {
-      if (!path || !isAbsolute(path)) return
-      if (extra.worktree && !isWorktreePlace(path, homes(installationHome), homes(profileHome))) return
-      const placed = await this.contain(path, containment)
-      owed += placed.cost
-      if (!placed.path) return
-      const key = skipKey(placed.path)
-      if (claimed.has(key)) return
-      claimed.add(key)
-      roots.push({ id: rootId(key), path: placed.path, key, kind, ...attribution, ...(extra.extraSkip ? { extraSkip: extra.extraSkip } : {}) })
+    /**
+     * One root of the paths that are inside Mousse's data with no link on the way (one that is not there names nothing),
+     * each claimed once: a path an earlier root has is left to it.
+     */
+    const push = async (kind: StorageUsageKind, paths: ReadonlyArray<string | undefined>, attribution: { threadId?: string; projectId?: string } = {}, extra: { id?: string; part?: StorageUsagePart; extraSkip?: string[] } = {}): Promise<void> => {
+      const placed: UsageRoot['paths'] = []
+      for (const path of paths) {
+        if (!path || !isAbsolute(path)) continue
+        const contained = await this.contain(path, containment)
+        owed += contained.cost
+        if (!contained.path) continue
+        const key = skipKey(contained.path)
+        if (claimed.has(key)) continue
+        claimed.add(key)
+        placed.push({ path: contained.path, key })
+      }
+      if (!placed.length) return
+      roots.push({ id: extra.id ?? rootId(placed[0]!.key), paths: placed, kind, ...(extra.part ? { part: extra.part } : {}), ...attribution, ...(extra.extraSkip?.length ? { extraSkip: extra.extraSkip } : {}) })
     }
 
-    // Each thread's own folder; trashed and unknown threads are not attributed.
-    for (const record of records) {
-      await push('threads', record.location, owner(record.taskId))
-      yield step()
-    }
-    // Worktrees named by a thread's records, then by workflow bindings. A named path counts only in a place worktrees live.
+    // Each thread's own folder, with its subagents' folders, as one root per thread; trashed and unknown threads are not
+    // attributed, and are measured one folder each.
+    const byThread = new Map<string, { attribution: { threadId?: string; projectId?: string }; paths: string[] }>()
     for (const record of records) {
       const attribution = owner(record.taskId)
-      const paths = [text(object(await readJson(join(record.location, 'workspace.json')))?.worktreePath)]
-      owed += 2
-      for (const name of ['agents.json', 'mousse-agent-sessions.json']) {
-        const recordPath = threadRecordPath(record.location, name)
-        const rows = recordPath.includes('thread.db#') ? await readThreadRecord(recordPath).catch(() => undefined) : await readJson(recordPath)
-        owed += 2
-        if (Array.isArray(rows)) for (const row of rows.slice(0, 500)) paths.push(text(object(row)?.worktreePath))
-      }
-      for (const path of paths) await push('worktrees', path, attribution, { worktree: true })
-      yield step()
-    }
-    const bindings = join(profileHome, 'workflow-agent-bindings', 'workspaces')
-    let bindingNames: string[] = []
-    try { bindingNames = (await readdir(bindings)).filter((entry) => entry.endsWith('.json')).slice(0, BINDING_MAX_FILES) } catch { /* No workflow bindings. */ }
-    owed += 1
-    for (const name of bindingNames) {
-      const binding = object(await readJson(join(bindings, name), INDEX_RECORD_MAX_BYTES))
-      owed += 2
-      await push('worktrees', text(binding?.worktreePath), owner(text(binding?.threadId)), { worktree: true })
-      yield step()
-    }
-    // Browser data: sessions and saved artifacts, attributed through the artifact index.
-    const browser = join(profileHome, 'browser')
-    const indexRoot = join(browser, 'artifact-index')
-    const artifactOwner = new Map<string, string>()
-    const sessionOwner = new Map<string, string>()
-    let indexNames: string[] = []
-    try { indexNames = (await readdir(indexRoot)).filter((entry) => entry.endsWith('.json')).slice(0, INDEX_MAX_FILES) } catch { /* No browser index. */ }
-    owed += 1
-    for (const name of indexNames) {
-      const record = object(await readJson(join(indexRoot, name), INDEX_RECORD_MAX_BYTES))
-      owed += 2
-      const scope = object(record?.scope)
-      const threadId = text(scope?.threadId)
-      if (threadId) {
-        const artifactId = text(object(record?.ref)?.id)
-        const sessionId = text(scope?.sessionId)
-        if (artifactId && /^[A-Za-z0-9-]{8,64}$/.test(artifactId)) artifactOwner.set(artifactId, threadId)
-        if (sessionId && /^[A-Za-z0-9:_-]{1,160}$/.test(sessionId)) sessionOwner.set(sessionId, threadId)
+      if (!attribution.threadId) await push('threads', [record.location])
+      else {
+        const group = byThread.get(attribution.threadId)
+        if (group) group.paths.push(record.location)
+        else byThread.set(attribution.threadId, { attribution, paths: [record.location] })
       }
       yield step()
     }
-    for (const [artifactId, threadId] of artifactOwner) {
-      await push('browser', join(profileHome, 'artifacts', artifactId), owner(threadId))
+    for (const [threadId, group] of byThread) {
+      await push('threads', group.paths, group.attribution, { id: rootId(`thread\0${threadId}`) })
       yield step()
     }
-    const sessions = await this.safeDirectories(join(browser, 'worker-artifacts', store.profileId), containment)
-    owed += sessions.cost + 1
-    yield step()
-    for (const session of sessions.paths) {
-      await push('browser', session, owner(sessionOwner.get(basename(session))))
+    // Worktrees: this profile's on the worktree list, each attributed to the thread that owns it (a subagent's and a
+    // workflow agent's to their thread). A deleted thread's and a dispatch job's are not attributed. Another profile's
+    // are left out here and below.
+    const others: string[] = []
+    for (const record of await this.deps.worktreeList?.list().catch(() => []) ?? []) {
+      const folder = record.state.kind === 'live' || record.state.kind === 'trimmed' ? record.path : record.state.kind === 'sweeping' ? record.state.aside : undefined
+      if (!folder) continue
+      if (record.owner.profileId !== store.profileId) {
+        const contained = await this.contain(folder, containment)
+        owed += contained.cost
+        if (contained.path) others.push(skipKey(contained.path))
+        continue
+      }
+      await push('worktrees', [folder], record.owner.kind === 'dispatch' || record.owner.kind === 'deleted-thread' ? {} : owner(record.owner.threadId))
       yield step()
     }
-    await push('browser', join(browser, 'user-data'))
-    for (const folder of [join(installationHome, 'logs'), join(profileHome, 'logs')]) await push('logs', folder)
+    // Browser data: each of the profile's native browser partitions (`browserPartition`), its cache apart from its site
+    // data and sign-ins.
+    if (this.deps.electronUserData && this.deps.browserPartitions) {
+      const mine = new Set(this.deps.browserPartitions())
+      const listed = await this.safeDirectories(join(this.deps.electronUserData, 'Partitions'), containment)
+      const partitions = { ...listed, paths: listed.paths.filter((folder) => mine.has(`persist:${basename(folder)}`)) }
+      owed += partitions.cost + 1
+      await push('browser', partitions.paths.flatMap((folder) => BROWSER_CACHE_FOLDERS.map((parts) => join(folder, ...parts))), {}, { id: rootId('browser\0cache'), part: 'cache' })
+      await push('browser', partitions.paths, {}, { id: rootId('browser\0site-data'), part: 'site-data' })
+      yield step()
+    }
+    for (const folder of [join(installationHome, 'logs'), join(profileHome, 'logs')]) await push('logs', [folder])
     yield step()
-    // Worktree folders nothing names: whatever is left in them, unattributed.
+    // Folders in the worktree folders that the list does not name (an agent's own checkout, a folder made by hand):
+    // whatever is left in them, unattributed.
     const repositories = await this.safeDirectories(join(installationHome, 'repositories'), containment)
     owed += repositories.cost + 1
     yield step()
     for (const repository of repositories.paths) {
-      await push('worktrees', join(repository, 'worktrees'))
+      await push('worktrees', [join(repository, 'worktrees')], {}, { extraSkip: others })
       yield step()
     }
-    await push('worktrees', join(installationHome, 'wf'))
+    await push('worktrees', [join(installationHome, 'wf')], {}, { extraSkip: others })
     // And Mousse's folders in each worktree folder the person chose that is there: each repository's, and the trash.
-    for (const container of await worktreeContainers(installationHome)) if (container.chosen && container.kind === 'folder') await push('worktrees', container.path)
-    for (const folder of knownWorktreeFolders()) await push('other', join(folder, WORKTREE_TRASH_FOLDER))
+    for (const container of await worktreeContainers(installationHome)) if (container.chosen && container.kind === 'folder') await push('worktrees', [container.path], {}, { extraSkip: others })
+    for (const folder of knownWorktreeFolders()) await push('other', [join(folder, WORKTREE_TRASH_FOLDER)])
+    // Other's parts: the agent tools' own data (their folders and the providers' homes), the files bots saved, the run
+    // history and the search index.
+    await push('other', [join(profileHome, 'harness'), join(profileHome, 'providers'), join(installationHome, 'providers')], {}, { id: rootId('other\0tools'), part: 'tools' })
+    await push('other', [join(profileHome, 'bots', 'files')], {}, { part: 'bot-files' })
+    await push('other', [join(profileHome, 'run')], {}, { part: 'run-database' })
+    await push('other', [INDEX_FILE, `${INDEX_FILE}-wal`, `${INDEX_FILE}-shm`].map((name) => join(profileHome, name)), {}, { id: rootId('other\0search-index'), part: 'search-index' })
+    yield step()
     // The rest, so the total matches the disk: this profile's folder, then the installation's own files
     // (other profiles are left out; they are not this profile's data).
-    await push('other', profileHome)
-    if (skipKey(installationHome) !== skipKey(profileHome)) await push('other', installationHome, {}, { extraSkip: [skipKey(join(installationHome, 'profiles'))] })
+    await push('other', [profileHome])
+    if (skipKey(installationHome) !== skipKey(profileHome)) await push('other', [installationHome], {}, { extraSkip: [skipKey(join(installationHome, 'profiles'))] })
     yield step()
 
     return roots
@@ -780,13 +802,14 @@ export class StorageUsageService {
       if (!existsSync(this.cachePath)) return
       assertLifecyclePath(this.deps.store.root, this.cachePath)
       const value = object(JSON.parse(readFileSync(this.cachePath, 'utf8')))
-      if (!value || value.schemaVersion !== 1 || !Array.isArray(value.results) || !Number.isSafeInteger(value.generation) || (value.generation as number) < 0) return
+      if (!value || value.schemaVersion !== CACHE_SCHEMA || !Array.isArray(value.results) || !Number.isSafeInteger(value.generation) || (value.generation as number) < 0) return
       const loaded: RootResult[] = []
       for (const row of value.results) {
         const result = object(row)
         const valid = result
           && typeof result.id === 'string' && /^[0-9a-f]{16}$/.test(result.id)
           && typeof result.kind === 'string' && STORAGE_USAGE_KINDS.includes(result.kind as StorageUsageKind)
+          && (result.part === undefined || typeof result.part === 'string' && STORAGE_USAGE_PARTS.includes(result.part as StorageUsagePart))
           && Number.isSafeInteger(result.bytes) && (result.bytes as number) >= 0
           && Number.isSafeInteger(result.files) && (result.files as number) >= 0
           && Number.isFinite(result.measuredAt) && Math.abs(result.measuredAt as number) <= MAX_DATE_MS
@@ -796,6 +819,7 @@ export class StorageUsageService {
         loaded.push({
           id: result.id as string,
           kind: result.kind as StorageUsageKind,
+          ...(result.part ? { part: result.part as StorageUsagePart } : {}),
           ...(text(result.threadId) ? { threadId: text(result.threadId) } : {}),
           ...(text(result.projectId) ? { projectId: text(result.projectId) } : {}),
           bytes: result.bytes as number,
@@ -815,44 +839,21 @@ export class StorageUsageService {
   }
 
   /**
-   * Figures only: no path is stored. `complete` and the generation number let a restart carry on with
-   * an unfinished pass (roots measured in it are kept, the rest are measured); the hard links counted
-   * before the restart are not remembered, so a file shared between a root measured before and one
-   * measured after it can be counted twice until the next pass.
+   * Figures only: no path is stored, one row per root (a thread's folders with its subagents' are one), written without
+   * indentation. `complete` and the generation number let a restart carry on with an unfinished pass (roots measured in
+   * it are kept, the rest are measured); the hard links counted before the restart are not remembered, so a file shared
+   * between a root measured before and one measured after it can be counted twice until the next pass.
    */
   private persist(): void {
     try {
       assertLifecyclePath(this.deps.store.root, this.cachePath)
-      atomicWriteJsonSync(this.cachePath, {
-        schemaVersion: 1,
+      atomicWriteFileSync(this.cachePath, JSON.stringify({
+        schemaVersion: CACHE_SCHEMA,
         generation: this.generation?.number ?? this.generationNumber,
         complete: this.generation?.complete ?? this.loadedComplete,
         durationMs: this.durationMs,
         results: [...this.results.values()]
-      })
+      }))
     } catch { /* The cache is an optimization. */ }
   }
-}
-
-/**
- * Where a worktree path named by a record may be: strictly below the managed worktree folders, never the
- * data folders themselves or anything else in them.
- */
-function isWorktreePlace(path: string, installationHomes: readonly string[], profileHomes: readonly string[]): boolean {
-  const below = (homes: readonly string[]): string[] | undefined => {
-    for (const home of homes) {
-      const rel = relative(home, path)
-      if (rel !== '' && !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)) return rel.split(sep).map((part) => part.toLowerCase())
-    }
-    return undefined
-  }
-  // A worktree folder the person chose: a folder in one of its repository folders (`worktreeLayout`).
-  if ((chosenFolderPlace(path)?.rest.length ?? 0) >= 1) return true
-  const installation = below(installationHomes)
-  if (installation) {
-    if (installation[0] === 'repositories' && installation[2] === 'worktrees' && (installation[3] === 'threads' || installation[3] === 'agents') && installation.length >= 5) return true
-    if (installation[0] === 'wf' && installation.length >= 2) return true
-  }
-  const profile = below(profileHomes)
-  return !!profile && profile[0] === 'workflow-agent-bindings' && profile[1] === 'workspaces' && profile.length >= 3
 }

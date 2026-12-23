@@ -95,14 +95,13 @@ function LineageRow({ subagent, now, inheritedProvider, onOpen, onReveal, onStop
         className={`lineage-row${running ? ' is-working' : ''}`}
         title={name}
         {...refMenu.bind}
-        // A remote subagent opens on its computer, where its turns run and its questions are answered.
-        onClick={() => (subagent.native ? onReveal?.(subagent.childThreadId) : onOpen(subagent.computer?.ref ?? subagent.childThreadId))}
+        onClick={() => (subagent.native ? onReveal?.(subagent.childThreadId) : onOpen(subagent.childThreadId))}
       >
-        <SubagentAvatar providerId={subagentIconId(subagent.provider, inheritedProvider)} tone={subagentBadgeTone(subagent)} />
+        <SubagentAvatar providerId={subagentIconId(subagent, inheritedProvider)} tone={subagentBadgeTone(subagent)} />
         <span className="lineage-text">
           <span className="lineage-name">{name}</span>
           {model && <span className="lineage-model">{model}</span>}
-          {subagent.computer && (
+          {subagent.computer && !subagent.computer.local && (
             <ComputerBadgeView
               name={subagent.computer.name}
               // Offline is how the computer is now, not how the subagent ended: it may still be working there.

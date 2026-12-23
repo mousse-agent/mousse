@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { rememberPasswordStore } from './passwordStore'
+import { passwordStoreOf, rememberPasswordStore } from './passwordStore'
 
 /**
  * Optional at-rest encryption for secret files (credentials).
@@ -49,6 +49,11 @@ export interface SecretCodec {
   readonly ownKeychainItem?: boolean
   /** True when payloads written now will be encrypted. */
   canEncrypt(): boolean
+  /**
+   * True only while an OS vault of this account holds the key. `canEncrypt` can also be true on Linux without a
+   * keyring, where Chromium uses a fixed password (`basic_text`). For data that must not be stored otherwise.
+   */
+  osProtected?(): boolean
   encrypt(plain: string): Buffer | null
   decrypt(stored: Buffer): string | null
 }
@@ -74,12 +79,22 @@ class SafeStorageCodec implements SecretCodec {
   constructor(
     private readonly safeStorage: SafeStorageLike,
     readonly ownKeychainItem = false,
-    private readonly worked: (proof: KeyringProof) => void = () => {}
+    private readonly worked: (proof: KeyringProof) => void = () => {},
+    private readonly platform: NodeJS.Platform = process.platform
   ) {}
 
   canEncrypt(): boolean {
     try {
       return this.safeStorage.isEncryptionAvailable()
+    } catch {
+      return false
+    }
+  }
+
+  osProtected(): boolean {
+    try {
+      const backend = this.safeStorage.getSelectedStorageBackend?.()
+      return this.canEncrypt() && (backend === undefined ? this.platform !== 'linux' : passwordStoreOf(backend) !== undefined)
     } catch {
       return false
     }
@@ -143,7 +158,8 @@ export function safeStorageCodec(
   return new SafeStorageCodec(
     safeStorage,
     ownKeychainItem,
-    platform === 'linux' ? (proof) => noteKeyringWorked(safeStorage, proof) : undefined
+    platform === 'linux' ? (proof) => noteKeyringWorked(safeStorage, proof) : undefined,
+    platform
   )
 }
 

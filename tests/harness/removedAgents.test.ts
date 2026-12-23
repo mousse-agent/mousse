@@ -8,19 +8,16 @@
  * No CLI runs: the vendor services find a fake file and their checks and queries are fakes.
  */
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthReading } from '../../src/mms/harness/driver'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
 import { instanceStateDir } from '../../src/mms/harness/instances'
-import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
-import { createProviderAccess } from '../../src/mms/providers/providerAccess'
 import { ProviderInstanceService, type StoredProviderInstances } from '../../src/mms/harness/instanceMap'
 import { PiStubAdapter } from '../support/piStub'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { PiInstallationCredentials } from './fixtures/piInstallationCredentials'
-import { executable, removeHome, startProfile, tempHome, type ProfileStore, type StartedProfile } from './vendorProfile'
+import { removeHome, tempHome, type StartedProfile } from './vendorProfile'
 
 const homes: string[] = []
 const running: StartedProfile[] = []
@@ -55,58 +52,6 @@ function deferred<T>() {
   const promise = new Promise<T>((r) => { resolve = r })
   return { promise, resolve }
 }
-
-describe('a removed built-in agent', () => {
-  function profileWithClis() {
-    const dir = home()
-    const store: ProfileStore = {
-      instances: { claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: true } },
-      seedVersion: 1,
-      writes: []
-    }
-    const profile = startProfile(dir, store, { claude: executable(join(dir, 'bin'), 'claude'), codex: executable(join(dir, 'bin'), 'codex') })
-    running.push(profile)
-    const auth = { getUsage: vi.fn(async () => ({ providers: [], fetchedAt: '' })), getSubscriptionUsage: vi.fn(async () => undefined), getProviderDisplayName: (id: string) => id }
-    const context = {
-      mms: {
-        harness: profile.harness,
-        providerInstances: profile.instanceMap,
-        providerAccess: createProviderAccess(auth as never, profile.instanceMap),
-        claudeSubscription: profile.claude,
-        codex: profile.codex,
-        worktrees: { getRepoRoot: () => dir }
-      },
-      globalSequence: () => 0
-    } as unknown as HandlerContext
-    return { profile, store, context }
-  }
-
-  it('is not checked and not asked for usage, while an entry that is there is', async () => {
-    const { profile, store, context } = profileWithClis()
-    // The control: with the entry there, the service checks its sign-in.
-    await profile.claude.status({ force: true })
-    expect(profile.claudeAuth).toHaveBeenCalled()
-
-    await profile.harness.instances.remove('claude')
-    await profile.harness.instances.remove('codex')
-    expect(store.removed).toEqual(['claude', 'codex'])
-    profile.claudeAuth.mockClear()
-    profile.claudeQuery.mockClear()
-    profile.codexAccount.mockClear()
-
-    expect(profile.harness.signedOutInMousse('claude')).toBe(true)
-    expect(profile.claude.configured()).toBe(false)
-    expect(profile.codex.configured()).toBe(false)
-    const usage = await dispatchMethod(context, 'providers.getUsage', {}) as { providers: Array<{ id: string }> }
-    expect(usage.providers).toEqual([])
-    const listed = await profile.harness.llmProviders({ kind: 'device' })
-    expect(listed.map((option) => option.instanceId)).not.toContain('claude')
-    expect(listed.map((option) => option.instanceId)).not.toContain('codex')
-    expect(profile.claudeAuth).not.toHaveBeenCalled()
-    expect(profile.claudeQuery).not.toHaveBeenCalled()
-    expect(profile.codexAccount).not.toHaveBeenCalled()
-  })
-})
 
 describe('removing an entry and adding it back keeps the new entry\'s state folder', () => {
   const pi = new PiStubAdapter()

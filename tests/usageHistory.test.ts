@@ -3,11 +3,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
-import { build } from 'esbuild'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { getUsageHistoryWorkerBuildOptions } from '../scripts/build-cli.mjs'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { priceFor } from '../src/mms/usageHistory/pricing'
 import { UsageHistoryScanner } from '../src/mms/usageHistory/UsageHistoryScanner'
-import { UsageHistoryReader } from '../src/mms/usageHistory/usageHistoryReader'
 import type { UsageHistoryResponse } from '../src/shared/usageHistory'
 
 // Log lines in each agent's own format, written by hand from real logs (Claude Code 2.x, Codex 0.6x, Grok, Pi, Antigravity).
@@ -92,50 +90,6 @@ describe('usage history from the agents\' own logs', () => {
     expect(history.sessions).toBe(4)
     expect(history.buckets).toHaveLength(24)
     expect(claude.series.reduce((a, b) => a + b, 0)).toBe(5250)
-  })
-
-  it('splits the cost by kind of token; a logged cost for a model with no list price stays unsplit', async () => {
-    const history = await scanner().history({ range: '7d', timeZone: 'UTC' })
-    const split = history.costByKind.input + history.costByKind.cacheRead + history.costByKind.cacheWrite + history.costByKind.output
-    expect(history.costUnsplitUsd).toBeCloseTo(0.5, 4)
-    expect(split + history.costUnsplitUsd).toBeCloseTo(history.costUsd, 3)
-    expect(history.costByKind.output).toBeGreaterThan(0)
-  })
-
-  it('splits the cost by speed where the log says it, and adds up each folder and the priciest sessions', async () => {
-    // A fast-mode Claude call and a Codex thread on the priority tier, both in /work/app.
-    write(join(home, '.claude', 'projects', 'app', 'b.jsonl'), [JSON.stringify({
-      type: 'assistant', sessionId: 's2', cwd: '/work/app', timestamp: at(1),
-      message: { id: 'msg_f', model: 'claude-opus-5-5', usage: { input_tokens: 1000, output_tokens: 1000, speed: 'fast' } }
-    })])
-    const [meta, context, ...counts] = codexLines(5)
-    write(join(home, '.codex', 'sessions', '2026', '11', 'r.jsonl'), [
-      JSON.stringify({ type: 'session_meta', payload: { id: 'cx1', cwd: '/work/app' } }), context!,
-      JSON.stringify({ type: 'event_msg', payload: { type: 'thread_settings_applied', thread_settings: { service_tier: 'priority' } } }), ...counts
-    ])
-    expect(meta).toContain('session_meta')
-    const history = await scanner().history({ range: '7d', timeZone: 'UTC' })
-    const fast = (agent: string) => history.agents.find((entry) => entry.id === agent)!.costUsd
-    // Fast calls are priced at list prices; the a.jsonl call, Grok and Pi don't say their speed.
-    expect(history.costBySpeed.fast).toBeCloseTo(history.topSessions.find((row) => row.session === 's2')!.costUsd + fast('codex'), 3)
-    expect(history.costBySpeed.standard).toBe(0)
-    expect(history.costBySpeed.fast + history.costBySpeed.unknown).toBeCloseTo(history.costUsd, 3)
-
-    const app = history.projects.find((row) => row.name === '/work/app')!
-    expect(app.sessions).toBe(2)
-    expect(app.tokens).toBe(2000 + 1500)
-    expect(history.projects.reduce((sum, row) => sum + row.tokens, 0)).toBe(history.agents.reduce((sum, row) => sum + tokensOf(history, row.id), 0))
-
-    expect(history.topSessions.map((row) => row.costUsd)).toEqual([...history.topSessions.map((row) => row.costUsd)].sort((a, b) => b - a))
-    expect(history.topSessions.find((row) => row.session === 's2')).toMatchObject({ agent: 'claude-code', project: '/work/app', model: 'claude-opus-5-5', tokens: 2000 })
-  })
-
-  it('narrows to one provider and still lists every provider with usage', async () => {
-    const history = await scanner().history({ range: '7d', timeZone: 'UTC', agent: 'codex' })
-    expect(history.agents.map((agent) => agent.id)).toEqual(['codex'])
-    expect(history.models.every((model) => model.agent === 'codex')).toBe(true)
-    expect(history.totals).toEqual({ input: 200, cacheRead: 1000, cacheWrite: 0, output: 300 })
-    expect([...history.agentIds].sort()).toEqual(['claude-code', 'codex', 'grok', 'pi'])
   })
 
   it('counts standalone Codex requests once across repeated notifications and copied sessions', async () => {
@@ -270,6 +224,7 @@ describe('usage history from the agents\' own logs', () => {
       JSON.stringify({ step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', status: 'DONE', created_at: at(3), input_tokens: 50, cache_read_tokens: 500, output_tokens: 20 }),
       // Duplicate step_index with fewer output tokens is ignored; zero-token and malformed lines are skipped.
       antigravityLine(1, 4, { model: 'gemini-4-neon-high', input_tokens: 400, cache_read_tokens: 1000, output_tokens: 40 }),
+      antigravityLine(4, 4, { model: 'gemini-helium-high', input_tokens: 100, cache_read_tokens: 400, output_tokens: 25 }),
       antigravityLine(3, 3, { model: 'gemini-4-neon-high', input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 }),
       '{bad json'
     ])
@@ -280,7 +235,9 @@ describe('usage history from the agents\' own logs', () => {
     const profileAppDir = join(home, '.mousse', 'profiles', 'prf_1', 'providers', 'antigravity', 'gemini-home', 'antigravity-acp')
     const acpTranscript = join(profileAppDir, 'brain', 'agy-acp-1', '.system_generated', 'logs', 'transcript.jsonl')
     write(acpTranscript, [
-      antigravityLine(1, 2, { model: 'claude-opus-5-5', input_tokens: 2000, cache_read_tokens: 10000, output_tokens: 500 })
+      antigravityLine(1, 2, { model: 'claude-opus-5-5', input_tokens: 2000, cache_read_tokens: 10000, output_tokens: 500 }),
+      antigravityLine(2, 2, { model: 'claude-opus-5-6', input_tokens: 1000, cache_read_tokens: 3000, output_tokens: 100 }),
+      antigravityLine(3, 2, { model: 'claude-sonnet-5-6', input_tokens: 2000, cache_read_tokens: 5000, output_tokens: 200 })
     ])
     const workspace = join(home, 'work', 'mousse')
     writeAntigravitySummaries(profileAppDir, [['agy-acp-1', [workspace, join(home, 'other')]]])
@@ -290,19 +247,25 @@ describe('usage history from the agents\' own logs', () => {
     const agy = history.agents.find((agent) => agent.id === 'antigravity')!
     expect(agy.label).toBe('Antigravity')
     expect(agy.sessions).toBe(2)
-    expect(agy.tokens).toEqual({ input: 2450, cacheRead: 11500, cacheWrite: 0, output: 600 })
-    expect(agy.unpricedTokens).toBe(2050)
+    expect(agy.tokens).toEqual({ input: 5550, cacheRead: 19900, cacheWrite: 0, output: 925 })
+    expect(agy.unpricedTokens).toBe(0)
     expect(agy.costUsd).toBeGreaterThan(0)
-    expect(history.models.find((m) => m.model === 'gemini-4-neon-high')).toMatchObject({ agent: 'antigravity', tokens: 2050, priced: false, costUsd: 0 })
-    expect(history.models.find((m) => m.model === 'claude-opus-5-5')).toMatchObject({ agent: 'antigravity', tokens: 12500, priced: true })
-    expect(history.projects.find((p) => p.name === workspace)).toMatchObject({ tokens: 12500, sessions: 1 })
-    expect(history.topSessions[0]).toMatchObject({ agent: 'antigravity', session: 'agy-acp-1', project: workspace, tokens: 12500 })
+    expect(history.models.find((m) => m.model === 'gemini-4-neon-high')).toMatchObject({ agent: 'antigravity', tokens: 2050, priced: true, costUsd: 0.0031 })
+    expect(history.models.find((m) => m.model === 'gemini-helium-high')).toMatchObject({ agent: 'antigravity', tokens: 525, priced: true, costUsd: 0.0004 })
+    expect(history.models.find((m) => m.model === 'claude-opus-5-5')).toMatchObject({ agent: 'antigravity', tokens: 12500, priced: true, costUsd: 0.02 })
+    expect(history.models.find((m) => m.model === 'claude-opus-5-6')).toMatchObject({ agent: 'antigravity', tokens: 4100, priced: true, costUsd: 0.0066 })
+    expect(history.models.find((m) => m.model === 'claude-sonnet-5-6')).toMatchObject({ agent: 'antigravity', tokens: 7200, priced: true, costUsd: 0.0065 })
+    // Google routes the retired Argon id to Carbon, at Carbon's rates.
+    expect(priceFor('gemini-4-argon-high')).toEqual(priceFor('gemini-4-carbon-high'))
+    expect(history.projects.find((p) => p.name === workspace)).toMatchObject({ tokens: 23800, sessions: 1 })
+    expect(history.topSessions[0]).toMatchObject({ agent: 'antigravity', session: 'agy-acp-1', project: workspace, tokens: 23800 })
+    expect(history.localProjectSessions).toContainEqual({ agent: 'antigravity', session: 'agy-acp-1', cwd: workspace, tokens: 23800, costUsd: 0.0331 })
     expect(history.agentIds).toContain('antigravity')
 
     // Appending a new step increments the cached Antigravity transcript without rereading the unchanged one.
-    appendFileSync(cliTranscript, `${antigravityLine(4, 1, { model: 'gemini-4-neon-high', input_tokens: 100, cache_read_tokens: 0, output_tokens: 50 })}\n`)
+    appendFileSync(cliTranscript, `${antigravityLine(5, 1, { model: 'gemini-4-neon-high', input_tokens: 100, cache_read_tokens: 0, output_tokens: 50 })}\n`)
     const second = await scan.history({ range: '24h', timeZone: 'UTC', agent: 'antigravity' })
-    expect(tokensOf(second, 'antigravity')).toBe(2450 + 11500 + 600 + 150)
+    expect(tokensOf(second, 'antigravity')).toBe(5550 + 19900 + 925 + 150)
     expect(sourceOf(second, 'antigravity').readFiles).toBe(1)
   })
 
@@ -314,54 +277,4 @@ describe('usage history from the agents\' own logs', () => {
     const history = await scanner().history({ range: '24h', timeZone: 'UTC', agent: 'antigravity' })
     expect(history.topSessions.map((row) => row.session)).toContain('agy-second')
   })
-
-  it('ranks unpriced Antigravity sessions by token count when their list cost is zero', async () => {
-    const cliDir = join(home, '.gemini', 'antigravity-cli')
-    write(join(cliDir, 'brain', 'agy-small', '.system_generated', 'logs', 'transcript.jsonl'), [
-      antigravityLine(1, 3, { model: 'gemini-4-neon-high', input_tokens: 100, cache_read_tokens: 0, output_tokens: 20 })
-    ])
-    write(join(cliDir, 'brain', 'agy-big', '.system_generated', 'logs', 'transcript.jsonl'), [
-      antigravityLine(1, 2, { model: 'gemini-4-neon-high', input_tokens: 5000, cache_read_tokens: 20000, output_tokens: 1000 })
-    ])
-    const history = await scanner().history({ range: '24h', timeZone: 'UTC', agent: 'antigravity' })
-    expect(history.topSessions.map((row) => row.session)).toEqual(['agy-big', 'agy-small'])
-  })
-
-  it('drops what it kept from another home folder once that folder is no longer read', async () => {
-    await scanner().history({ range: '24h', timeZone: 'UTC' })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    const other = mkdtempSync(join(tmpdir(), 'usage-history-other-'))
-    try {
-      process.env.MOUSSE_USAGE_LOG_HOME = other
-      const history = await scanner().history({ range: '24h', timeZone: 'UTC' })
-      expect(history.agents).toEqual([])
-    } finally {
-      rmSync(other, { recursive: true, force: true })
-    }
-  })
-})
-
-describe('the usage history worker', () => {
-  let workerDir: string
-  beforeAll(async () => {
-    workerDir = mkdtempSync(join(tmpdir(), 'usage-history-worker-'))
-    const options = getUsageHistoryWorkerBuildOptions(join(__dirname, '..'), 'out/cli')
-    await build({ ...options, outfile: join(workerDir, 'usageHistoryWorker.js'), logLevel: 'silent' })
-  }, 60_000)
-  afterAll(() => rmSync(workerDir, { recursive: true, force: true }))
-
-  it('answers on its own thread with the same history as a read in this process', async () => {
-    appendFileSync(codexLog(), `${codexRequest(4, 'worker-request', 30)}\n`)
-    const reader = new UsageHistoryReader(cachePath, join(workerDir, 'usageHistoryWorker.js'))
-    const [fromWorker, inProcess] = await Promise.all([
-      reader.history({ range: '7d', timeZone: 'UTC' }),
-      new UsageHistoryScanner(join(home, 'other-cache.json')).history({ range: '7d', timeZone: 'UTC' })
-    ])
-    expect(fromWorker.agents.find((agent) => agent.id === 'codex')?.tokens.output).toBe(330)
-    expect(fromWorker.totals).toEqual(inProcess.totals)
-    expect(fromWorker.agents.map((agent) => agent.id)).toEqual(inProcess.agents.map((agent) => agent.id))
-    // A second request reuses the running worker and its cache.
-    const again = await reader.history({ range: '24h', timeZone: 'UTC' })
-    expect(again.sources.every((source) => source.readFiles === 0)).toBe(true)
-  }, 60_000)
 })

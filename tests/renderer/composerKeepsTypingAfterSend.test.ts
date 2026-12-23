@@ -74,7 +74,7 @@ beforeEach(async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   // A thread that already had a turn, idle now.
   useAppStore.setState({
-    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, threadActivity: {},
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, threadActivity: {}, pendingPromptSends: {},
     turnStates: { 'thread-a': { phase: 'completed', turnId: 'run-1' } } as never,
     activeThreadId: 'thread-a',
     threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never,
@@ -93,22 +93,23 @@ afterEach(() => {
 })
 
 /** Sends "Look at this" with a pasted image, and types on while its file is still being written. */
-async function sendAndTypeOn(): Promise<void> {
+async function sendAndTypeOn(clicks = 1): Promise<void> {
   stubBridge()
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
   await act(async () => root.render(createElement(OrchestratorChat)))
   await settle()
   await pasteImage()
   await type('Look at this')
-  await act(async () => { composer().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+  const send = host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!
+  for (let click = 0; click < clicks; click++) await act(async () => { send.click() })
   await settle()
-  // Not cleared yet: the words typed after Enter land behind the sent text.
+  // The words typed after Send land behind the text being prepared.
   await type('Look at this and the logs')
   await act(async () => { staged() })
   await settle(20)
 }
 
-describe('text typed after Enter while the send is still being prepared', () => {
+describe('the composer while a send is being prepared', () => {
   it('stays in the composer as the next message when the send clears it', async () => {
     orchestrator.sendToThread = vi.fn(() => new Promise(() => undefined))
     await sendAndTypeOn()
@@ -122,6 +123,13 @@ describe('text typed after Enter while the send is still being prepared', () => 
     orchestrator.sendToThread = vi.fn(async () => { throw new Error('The thread was deleted') })
     await sendAndTypeOn()
     expect(composer().value).toBe('Look at this and the logs')
+  })
+
+  it('sends the attachment once when Send is clicked repeatedly while the file is staged', async () => {
+    orchestrator.sendToThread = vi.fn(() => new Promise(() => undefined))
+    await sendAndTypeOn(12)
+    expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
+    expect(composer().value).toBe(' and the logs')
   })
 
   it('keeps text still held in the composer when a send is refused within the flush window', async () => {

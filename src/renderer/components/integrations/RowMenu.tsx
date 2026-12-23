@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { MoreHorizontal } from '../../lib/icons'
-import { FloatingPortal, useFloatingPosition } from '../../lib/floatingLayer'
+import { FloatingPortal, useFloatingPosition, type FloatingPlacement } from '../../lib/floatingLayer'
 import './rowMenu.css'
 
 export interface RowMenuItem {
@@ -23,20 +23,22 @@ export interface RowMenuItem {
 /**
  * Overflow menu for a row's secondary actions. Choosing an item puts focus back on the button first, so a dialog the
  * item opens returns focus there when it closes. `buttonClassName` replaces the settings icon button's look, and
- * `trigger` replaces the "more" icon with visible content (a text button such as "Add device").
+ * `trigger` replaces the "more" icon with visible content (a text button such as "Add device"). `placement` is where the
+ * menu opens: under the button's end by default, under its start for a trigger at a list's left edge.
  */
-export function RowMenu({ label, items, disabled, buttonClassName = 'settings-icon-btn', iconSize = 14, trigger }: {
+export function RowMenu({ label, items, disabled, buttonClassName = 'settings-icon-btn', iconSize = 14, trigger, placement = 'below-end' }: {
   label: string
   items: RowMenuItem[]
   disabled?: boolean
   buttonClassName?: string
   iconSize?: number
   trigger?: ReactNode
+  placement?: FloatingPlacement
 }) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
-  const style = useFloatingPosition({ open, anchorRef: buttonRef, contentRef: panelRef, placement: 'below-end', gap: 4 })
+  const style = useFloatingPosition({ open, anchorRef: buttonRef, contentRef: panelRef, placement, gap: 4 })
 
   useEffect(() => {
     if (!open) return

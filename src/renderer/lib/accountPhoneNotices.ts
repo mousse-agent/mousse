@@ -16,11 +16,12 @@ export function forgetAccountPhoneNotices(): void {
 /** The notice's second line, under the phone's name: short enough to fit, and never a prompt (design §8.3). */
 export const ACCOUNT_PHONE_NOTICE = 'New on your Mousse ID account'
 
-/** The same notice for a phone that waits for Allow here (its card asks), as every phone does unless auto-allowed. */
+/** The same notice for a phone that waits for Allow here (its card asks), when it asks to connect. */
 export const ACCOUNT_PHONE_WAITING = 'Waiting for your Allow'
 
 /** What a notice about a phone says under its name (account trust §16). */
 export function accountNoticeText(notice: NetEngineAccountNotice): string {
+  if (notice.kind === 'shared_sent') return 'Allowed here. Mousse Plus received the approval for the selected computers.'
   if (notice.kind === 'shared_failed') return 'Allowed here. Your other computers will still ask.'
   return `Allowed by ${notice.by ?? 'another of your computers'}`
 }
@@ -49,7 +50,7 @@ export function tellAccountPhones(status: NetEngineStatus | undefined): void {
           key: `account-phone-${phone.id}`,
           title: phone.name,
           message: phone.waiting ? ACCOUNT_PHONE_WAITING : ACCOUNT_PHONE_NOTICE,
-          action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-account-phones') }
+          action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-list') }
         })
       })
       // A claim that did not go through (not connected, say) is asked again on a later status.
@@ -69,7 +70,7 @@ export function tellAccountPhones(status: NetEngineStatus | undefined): void {
           key: `account-notice-${notice.id}`,
           title: notice.name,
           message: accountNoticeText(notice),
-          action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-account-phones') }
+          action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-list') }
         })
       })
       .catch(() => asked.delete(key))

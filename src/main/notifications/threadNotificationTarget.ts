@@ -2,7 +2,7 @@ import type { Thread } from '../../shared/types'
 import { hiddenFromOwner, isSideChatThread, nearestVisibleAncestor } from '../../shared/threadLineage'
 import type { ThreadNotificationKind } from './threadNotification'
 
-type NotificationThread = Pick<Thread, 'id' | 'name' | 'lineage' | 'projectId' | 'hidden' | 'startedByBot' | 'node' | 'startedFrom'>
+type NotificationThread = Pick<Thread, 'id' | 'name' | 'lineage' | 'projectId' | 'hidden' | 'muted' | 'startedByBot' | 'node' | 'startedFrom'>
 
 /** What a notification is about once subagents are folded under their parents. */
 export interface ThreadNotificationTarget {
@@ -57,6 +57,7 @@ function notificationRow(row: NotificationThread): NotificationThread {
     lineage: row.lineage,
     projectId: row.projectId,
     ...(row.hidden ? { hidden: true as const } : {}),
+    ...(row.muted ? { muted: true as const } : {}),
     ...(row.startedByBot ? { startedByBot: row.startedByBot } : {}),
     ...(row.node ? { node: row.node } : {}),
     ...(row.startedFrom?.agent?.subagent ? { startedFrom: row.startedFrom } : {})
@@ -116,10 +117,12 @@ export class NotificationThreadIndex {
    */
   resolve(profileId: string, threadId: string, kind: ThreadNotificationKind, notifyBotThreads = false): NamedThreadNotificationTarget | null {
     const threads = this.byProfile.get(profileId) ?? new Map<string, NotificationThread>()
+    if (threads.get(threadId)?.muted) return null
     if (!notifyBotThreads && hiddenFromOwner(threadId, (id) => threads.get(id))) return null
     const target = resolveThreadNotification(threadId, kind, threads)
     if (!target) return null
     const thread = threads.get(target.threadId)
+    if (thread?.muted) return null
     const threadName = thread?.name?.trim() || undefined
     const projectName = thread?.projectId ? this.projectNames.get(profileId)?.get(thread.projectId)?.trim() || undefined : undefined
     return { ...target, ...(threadName ? { threadName } : {}), ...(projectName ? { projectName } : {}) }

@@ -4,6 +4,7 @@ import qrcode from 'qrcode-generator'
 import type { ParsedArgs } from '../parseArgs'
 import { flagString } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
+import { bindDaemonProfile } from '../profileBinding'
 import { failureJson, formatTable, writeOutput } from '../output'
 import { netCliFailure } from './net'
 import { runNetEngineCommand } from './netEngineSsh'
@@ -11,7 +12,10 @@ import { engineLimits } from '../../mms/netEngine/limits'
 import { readTicket } from '../../mms/netEngine/ticket'
 import {
   groupedId,
+  isNetEngineWay,
+  NET_ENGINE_WAYS,
   type NetEngineDevice,
+  type NetEngineWay,
   type NetEngineJoinCheck,
   type NetEngineJoinPreview,
   type NetEngineReach,
@@ -23,7 +27,8 @@ import { NET_ENGINE_HELP } from '../help'
 export type NetEngineCliRequest =
   | { kind: 'status' }
   | { kind: 'devices' }
-  | { kind: 'invite' }
+  /** `way`: the way the device comes in by to pair. */
+  | { kind: 'invite'; way: NetEngineWay }
   /** `both`: the other computer may use this one too (Connect's "Also let"); unset pairs one way. */
   | { kind: 'join'; ticket: string; yes: boolean; both: boolean }
   | { kind: 'remove'; device: string }
@@ -102,7 +107,10 @@ export function prepareNetEngineCommand(args: ParsedArgs): NetEngineCliRequest {
       none()
       // A link with a six-digit code is no longer made: the code belongs only to Pair with IP.
       if (args.flags.has('link')) invalid('net-engine invite no longer makes a link with a code. Run it without --link.')
-      return { kind: 'invite' }
+      // It names where the device finds this computer now. Once paired it may use every way that is on.
+      const way = args.flags.get('way')
+      if (!isNetEngineWay(way)) invalid(`net-engine invite needs --way, one of ${NET_ENGINE_WAYS.join(', ')}.`)
+      return { kind: 'invite', way }
     }
     case 'join': {
       if (!first || rest.length) invalid('net-engine join takes one link.')
@@ -222,7 +230,7 @@ export const NET_ENGINE_CLI_METHODS = {
   joinCode: 'netEngine.join.code',
   remove: 'netEngine.remove',
   addressAdd: 'netEngine.address.add',
-  addressRemove: 'netEngine.address.remove',
+  routeRemove: 'netEngine.route.remove',
   routes: 'netEngine.routes.config',
   routesTest: 'netEngine.routes.test',
   sshResolve: 'netEngine.ssh.resolve',
@@ -244,7 +252,7 @@ function deviceLine(device: NetEngineDevice): string[] {
   const state = device.notAccepted
     ? `${device.name} removed this computer's access`
     : device.unreachable === 'in'
-      ? "Can't reach this computer"
+      ? "Isn't using this computer now"
       : device.unreachable === 'out'
         ? "This computer can't reach it"
         : (STATE_TEXT[device.state] ?? device.state)
@@ -346,7 +354,7 @@ export async function executeNetEngineCommand(
     case 'routes':
       return routes(request, client, io)
     case 'invite':
-      return invite(client, io)
+      return invite(client, io, request.way)
     case 'join':
       return join(request, client, io)
     case 'ssh-add':
@@ -367,7 +375,7 @@ async function addresses(
   const had = device.addresses ?? []
   for (const address of had)
     if (!request.routes.includes(address))
-      await client.request(NET_ENGINE_CLI_METHODS.addressRemove, { node: device.node, address })
+      await client.request(NET_ENGINE_CLI_METHODS.routeRemove, { node: device.node, destination: address })
   let value: NetEngineStatus | undefined
   for (const address of request.routes)
     if (!had.includes(address))
@@ -455,11 +463,11 @@ async function routes(
  * a device in, and ends when one joins, it is refused, it expires or Ctrl+C. Links with a six-digit code (kind 2) are
  * no longer made; `join` still opens one made before.
  */
-async function invite(client: NetEngineCliClient, io: NetEngineCliIO): Promise<number> {
+async function invite(client: NetEngineCliClient, io: NetEngineCliIO, way: NetEngineWay): Promise<number> {
   const before = new Set((await status(client)).devices.map((device) => device.node))
   const created = await client.request<{ invitation: string; uri: string; expiresAt?: number }>(
     NET_ENGINE_CLI_METHODS.invite,
-    {}
+    { way }
   )
   io.emit(
     {
@@ -467,7 +475,7 @@ async function invite(client: NetEngineCliClient, io: NetEngineCliIO): Promise<n
       uri: created.uri,
       ...(created.expiresAt !== undefined ? { expiresAt: created.expiresAt } : {})
     },
-    [terminalQr(created.uri), 'Scan this with Use another computer on the other computer.'].join('\n')
+    [terminalQr(created.uri), 'Scan this on the other computer: Settings > Devices > Add a device.'].join('\n')
   )
   const answered = new Set<string>()
   let allowed = false
@@ -531,7 +539,7 @@ async function join(
       arrival: 'link'
     })
     if (!check.hostDevice) {
-      io.say("Networking here can't pair from a pasted link. Update it, or scan the QR code with Use another computer in Mousse.")
+      io.say("Networking here can't pair from a pasted link. Update it, or scan the QR code in Mousse: Settings > Devices > Add a device.")
       return 1
     }
     const said = check.name ?? preview.name ?? facts.name
@@ -543,7 +551,8 @@ async function join(
     }
     confirmed = check.hostDevice
   }
-  const destination = (entry: NetEngineJoinPreview['destinations'][number]): string => `${entry.label} (${entry.cls})`
+  const destination = (entry: NetEngineJoinPreview['destinations'][number]): string =>
+    entry.cls === 'relay' ? entry.label : `${entry.label} (${entry.cls})`
   const other = preview.name ?? facts.name ?? 'the computer in this link'
   io.say(
     [
@@ -637,7 +646,7 @@ async function sshAdd(
       wait
     )
     io.say(
-      `${host}'s SSH key is ${key.keyType} SHA256:${key.sha256}${key.inUserKnownHosts ? ' (the same key your ~/.ssh/known_hosts has)' : ''}`
+      `${host}'s SSH key is ${key.keyType} ${key.sha256}${key.inUserKnownHosts ? ' (the same key your ~/.ssh/known_hosts has)' : ''}`
     )
     if (!io.tty) invalid('ssh add needs a terminal to confirm the key the first time (no_tty).')
     const answer = await io.ask('Trust this key? [y/N] ')
@@ -764,10 +773,7 @@ export async function runNetEngine(args: ParsedArgs): Promise<void> {
   try {
     const request = prepareNetEngineCommand(args)
     client = await connectDaemonClient({ homeDir: args.globals.homeDir || undefined })
-    const profile =
-      (request.kind === 'ssh-add' ? request.localProfile : args.globals.profile) ??
-      (await client.request<{ defaultProfileId: string }>('profiles.status')).defaultProfileId
-    await client.request('profiles.bind', { profile })
+    await bindDaemonProfile(client, request.kind === 'ssh-add' ? request.localProfile : args.globals.profile)
     process.exitCode = await executeNetEngineCommand(request, client.client, terminalIO(args, client, request.kind === 'invite'))
   } catch (error) {
     const failure =

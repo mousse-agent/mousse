@@ -1,5 +1,5 @@
-import { localModelBytes, localModelFileUrl, type LocalModelFile, type LocalModelManifest, type LocalModelState, type LocalModelStatus } from './localModels'
-import type { LlmProviderOption } from './settings'
+import { localModelFileUrl, type LocalModelFile, type LocalModelManifest, type LocalModelStatus } from './localModels'
+import { PROVIDER_TTS_MAX_CHARS, onlineVoiceAbility } from './voiceModels'
 
 /**
  * Read aloud: speaks a chat message with a text-to-speech model. The model is either a TTS model
@@ -28,8 +28,6 @@ export type LocalTtsModelId =
   | 'supertonic-3'
   | 'phonon-31m-en'
   | PocketTtsModelId
-
-export type LocalTtsModelFile = LocalModelFile
 
 /** A voice of a local model. `id` is the model's own voice name, e.g. `af_heart`. */
 export interface LocalTtsVoice {
@@ -550,10 +548,6 @@ export function findLocalTtsModel(modelId: string): LocalTtsModel | undefined {
 
 export const localTtsFileUrl: (model: LocalTtsModel, path: string) => string = localModelFileUrl
 
-export const localTtsModelBytes: (model: LocalTtsModel) => number = localModelBytes
-
-export type LocalTtsModelState = LocalModelState
-
 export type LocalTtsModelStatus = LocalModelStatus<LocalTtsModelId>
 
 /**
@@ -566,74 +560,28 @@ export type NativeSpeechResult = { samples: Float32Array; sampleRate: number } |
 // Provider models
 // ---------------------------------------------------------------------------------------------
 
-const OPENAI_TTS_VOICES = ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer']
-const PLAYAI_VOICES = ['Fritz', 'Arista', 'Atlas', 'Basil', 'Briggs', 'Calum', 'Celeste', 'Cheyenne', 'Chip', 'Cillian', 'Deedee', 'Gail', 'Indigo', 'Mamaw', 'Mason', 'Mikail', 'Mitch', 'Quinn', 'Thunder']
-
-/**
- * Providers whose OpenAI-compatible API serves `POST {baseUrl}/audio/speech`, with the voices of
- * each model id prefix (first match wins). The first voice is the default.
- */
-const PROVIDER_TTS_VOICES: Record<string, ReadonlyArray<readonly [prefix: string, voices: readonly string[]]>> = {
-  openai: [
-    ['gpt-4o-mini-tts', [...OPENAI_TTS_VOICES, 'ballad', 'verse', 'marin', 'cedar']],
-    ['', OPENAI_TTS_VOICES]
-  ],
-  groq: [
-    ['playai-tts-arabic', ['Ahmad-PlayAI', 'Amira-PlayAI', 'Khalid-PlayAI', 'Nasser-PlayAI']],
-    ['playai-tts', PLAYAI_VOICES.map((name) => `${name}-PlayAI`)],
-    ['canopylabs/orpheus-v1-english', ['troy', 'autumn', 'diana', 'hannah', 'austin', 'daniel']],
-    ['canopylabs/orpheus', ['troy']]
-  ]
+/** Max characters per request for this provider model. */
+export function providerTtsMaxChars(providerId: string, modelId: string): number {
+  return onlineVoiceAbility(providerId, modelId).speak?.maxChars ?? PROVIDER_TTS_MAX_CHARS
 }
 
-/** True when a provider catalog id names a text-to-speech model (`tts-1`, `gpt-4o-mini-tts`, ...). */
-export function isTtsModelId(modelId: string): boolean {
-  return /(^|[/_.-])tts($|[/_.-]|\d)/i.test(modelId) || /(^|\/)orpheus/i.test(modelId)
-}
+/** Inline angle-bracket vocal expression tags supported by Supertonic 3. */
+export const SUPERTONIC_EXPRESSION_TAGS = [
+  'laugh', 'breath', 'surprise', 'sigh', 'scream', 'throatclear', 'sad', 'angry', 'cough', 'yawn'
+] as const
 
-/** The voices Mousse can ask for with this model; empty when the provider model is not supported. */
-export function providerTtsVoices(providerId: string, modelId: string): readonly string[] {
-  return PROVIDER_TTS_VOICES[providerId]?.find(([prefix]) => modelId.startsWith(prefix))?.[1] ?? []
-}
-
-/** The default voice of a provider model, or undefined when the model is not supported. */
-export function providerTtsVoice(providerId: string, modelId: string): string | undefined {
-  return providerTtsVoices(providerId, modelId)[0]
-}
-
-/** `voice` when the model has it, otherwise the model's default voice. */
-export function resolveProviderTtsVoice(providerId: string, modelId: string, voice: string | undefined): string | undefined {
-  const voices = providerTtsVoices(providerId, modelId)
-  return voice && voices.includes(voice) ? voice : voices[0]
-}
-
-export interface ProviderTtsModel {
-  providerId: string
-  providerLabel: string
-  modelId: string
-  label: string
-}
-
-/** TTS models found in the configured providers' model lists that Mousse can synthesize with. */
-export function ttsModelsFromProviders(providers: readonly LlmProviderOption[]): ProviderTtsModel[] {
-  const out: ProviderTtsModel[] = []
-  for (const provider of providers) {
-    for (const model of provider.models) {
-      if (!isTtsModelId(model.id) || !providerTtsVoice(provider.id, model.id)) continue
-      out.push({ providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label })
-    }
-  }
-  return out
-}
-
-/** OpenAI's `/audio/speech` input limit; longer text is sent in several requests. */
-export const PROVIDER_TTS_MAX_CHARS = 4096
+/** Bracketed vocal directions documented for Groq's `canopylabs/orpheus-v1-english` only. */
+export const GROQ_ORPHEUS_ENGLISH_DIRECTIONS = [
+  'cheerful', 'whisper', 'sad', 'angry', 'excited', 'fearful', 'surprised', 'laugh', 'chuckle', 'sigh',
+  'gasp', 'cough', 'sniffle', 'groan', 'yawn', 'dramatic', 'serious', 'calm', 'warm', 'friendly',
+  'professionally', 'authoritatively', 'formally', 'confidently', 'casual'
+] as const
 
 export interface ProviderSpeechRequest {
   providerId: string
   modelId: string
   text: string
-  /** One of `providerTtsVoices`; the model's default voice when missing or unknown. */
+  /** One of the model's voices; its default voice when missing or unknown. */
   voice?: string
 }
 

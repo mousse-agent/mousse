@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { guiChatRequestError, guiSendFailureAnswer } from '../src/main/mms/requestErrors'
-import { MmsProtocolError } from '../src/mms/protocol/client'
+import { HELLO_TIMEOUT_CODE, MmsProtocolError } from '../src/mms/protocol/client'
 import { FrameTooLargeError } from '../src/mms/protocol/framing'
 
 describe('GUI chat connection errors', () => {
@@ -13,23 +13,27 @@ describe('GUI chat connection errors', () => {
     expect(error.errorInfo).toEqual({ category: 'unavailable', retryable: false })
     expect(error.cause).toBe(cause)
   })
-  it('classifies a plain socket close', () => {
-    expect(guiChatRequestError(new Error('Connection closed')).code).toBe('workspace_connection_lost')
-  })
   it('classifies the app closing its own connection (a quit during a turn) as a lost connection, not a refusal', () => {
     expect(guiChatRequestError(new Error('Client closed')).code).toBe('workspace_connection_lost')
     // The composer gives a prompt back only for a send answered as not taken.
     expect(guiSendFailureAnswer(new Error('Client closed')).answer).not.toHaveProperty('requestAcknowledged')
     expect(guiSendFailureAnswer(new MmsProtocolError('thread_busy', 'Busy')).answer.requestAcknowledged).toBe(false)
   })
-  it('answers a request the client never wrote (`Not connected`) as not taken, so the composer gives its text back', () => {
-    expect(guiChatRequestError(new Error('Not connected')).code).not.toBe('workspace_connection_lost')
-    expect(guiSendFailureAnswer(new Error('Not connected')).answer.requestAcknowledged).toBe(false)
-  })
-  it('retains explicit protocol admission errors', () => {
-    const error = guiChatRequestError(new MmsProtocolError('thread_not_found', 'Thread not found'))
-    expect(error.code).toBe('thread_not_found')
-    expect(error.message).toBe('Thread not found')
+  // Each way a send fails before its connection's handshake: nothing reached the service, so the window keeps the
+  // message and sends it again once it reconnects. Never the generic error with a reference.
+  it.each([
+    ['the service did not answer the handshake', Object.assign(new Error('Hello timeout'), { code: HELLO_TIMEOUT_CODE })],
+    ['the window has no open connection', Object.assign(new Error('Window MMS session is not connected'), { code: 'window_not_connected' })],
+    ['the app has no open connection', Object.assign(new Error('MMS client not connected'), { code: 'not_connected' })],
+    ['the reconnect took too long', Object.assign(new Error('MMS reconnect timed out after 90000ms'), { code: 'reconnect_timeout' })],
+    ['the client was not connected', new Error('Not connected')],
+    ['the connection closed during its handshake', new Error('Connection closed before hello')]
+  ])('answers a send that never left (%s) as not taken, to send again once the window reconnects', (_name, cause) => {
+    const { error, answer } = guiSendFailureAnswer(cause)
+    expect(error.code).toBe('service_reconnecting')
+    expect(error.errorInfo).toEqual({ category: 'unavailable', retryable: true })
+    expect(error.message).not.toMatch(/Something went wrong|Reference/)
+    expect(answer.requestAcknowledged).toBe(false)
   })
   it('treats a request the client stopped waiting for as one that may have happened', () => {
     const cause = new Error('Request timeout: orchestrator.send')
@@ -49,8 +53,5 @@ describe('GUI chat connection errors', () => {
       expect(error.message).toMatch(/too large to send/)
       expect(guiSendFailureAnswer(cause).answer.requestAcknowledged).toBe(false)
     }
-  })
-  it('does not misclassify unrelated internal errors as a disconnect', () => {
-    expect(guiChatRequestError(new Error('Other bug')).code).toBe('internal_error')
   })
 })

@@ -1,16 +1,14 @@
 import type {
-  EngineFeature,
   NetEngineJoinCheck,
   NetEngineJoinProbe,
   NetEngineReach,
-  NetEngineStatus,
   NetEngineWay,
   NetEngineWayReadiness
 } from '../../../shared/netEngine/local'
 
 /** Each way by its real name, as Reach this computer names it. */
 export const WAY_LABEL: Readonly<Record<NetEngineWay, string>> = Object.freeze({
-  lan: 'Same Wi-Fi',
+  lan: 'Same network',
   tailnet: 'Tailscale',
   public: 'Port forward',
   tunnel: 'Cloudflare Tunnel',
@@ -46,7 +44,7 @@ export function wayReason(way: NetEngineWay, reason: string | undefined): string
     case 'paused':
       return 'Networking is paused'
     default:
-      return reason ? reason.replace(/_/g, ' ') : 'Not ready'
+      return 'Not ready'
   }
 }
 
@@ -69,9 +67,13 @@ export function wayFix(
   return undefined
 }
 
-/** The helper lists every feature named. */
-export const hasFeatures = (status: NetEngineStatus | undefined, ...features: EngineFeature[]): boolean =>
-  features.every((feature) => status?.features?.includes(feature))
+/** A stored tunnel route as its owner typed it: `wss://x:443/mousse-net/1` reads `https://x`. */
+export function tunnelUrl(route: string): string {
+  const match = /^wss:\/\/([^/]+?)(?::443)?(\/.*)?$/.exec(route)
+  if (!match) return route
+  const path = (match[2] ?? '').replace(/\/mousse-net\/1$/, '')
+  return `https://${match[1]}${path}`
+}
 
 /** The ways a link's routes use, nearest first. */
 export function linkWays(check: NetEngineJoinCheck): NetEngineWay[] {
@@ -80,7 +82,7 @@ export function linkWays(check: NetEngineJoinCheck): NetEngineWay[] {
   return WAY_ORDER.filter((way) => ways.has(way))
 }
 
-/** "Same Wi-Fi or Tailscale". */
+/** "Same network or Tailscale". */
 export const waysText = (ways: readonly NetEngineWay[]): string =>
   ways.map((way) => WAY_LABEL[way]).join(' or ')
 
@@ -99,7 +101,7 @@ export function cannotUse(
     if (missing?.way === 'tailnet')
       return { why: 'This computer isn’t on Tailscale.', todo: 'Turn Tailscale on here, then check again.' }
     if (missing?.way === 'lan')
-      return { why: 'This computer isn’t on a network.', todo: 'Join the same Wi-Fi, then check again.' }
+      return { why: 'This computer isn’t on a network.', todo: 'Join the same network, then check again.' }
     return {
       why: `${name}’s code has no way this computer can use.`,
       todo: `Make a new code on ${name} with another way.`

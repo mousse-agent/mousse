@@ -5,6 +5,7 @@
  * of a running turn while the grant and its digest stay as they were.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -24,7 +25,8 @@ import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import { ExtensionIntegrationBridge, isExtensionEnabledFor } from '../../src/mms/extensions/ExtensionIntegrationBridge'
-import { botTurnSkills, lineageBotSkills, OrchestratorService, skillExtensionOf } from '../../src/mms/orchestrator/OrchestratorService'
+import { botTurnSkills, lineageBotSkills, skillExtensionOf } from '../../src/mms/orchestrator/OrchestratorService'
+import { testOrchestrator } from '../run/testOrchestrator'
 import type { BotManifest } from '../../src/shared/bots/personal/definition'
 import {
   addedPermissions,
@@ -507,8 +509,8 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
     bridge.setBotExtensionChecker(connected)
     const root = mkdtempSync(join(tmpdir(), 'mousse-ext-policy-'))
     roots.push(root)
-    const orchestrator = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { getSettings: () => getDefaultSettings() } as never, { getConnectedProviders: () => [] } as never)
-    orchestrator.setThreadStore({ getThread: (id: string) => threads.get(id), setNameGuard: () => {}, setQueueJournal: () => {} } as never)
+    const { orchestrator } = testOrchestrator(new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { get: () => getDefaultSettings() } as never, { getConnectedProviders: () => [] } as never)
+    orchestrator.setThreadStore({ getThread: (id: string) => threads.get(id), setNameGuard: () => {}, setMessageQueue: () => {} } as never)
     orchestrator.setBotExtensionChecker(connected)
     orchestrator.setThreadExtensionChecker((extensionId, subject) => bridge.isEnabledForNow(extensionId, subject))
     return { bridge, orchestrator }
@@ -547,7 +549,7 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
       value.integrations.mcp.enabledServers = ['inst-echo', EXT_SERVER]
     })
     const configs = [testServerConfig(), testServerConfig({ id: EXT_SERVER, installationId: EXT_SERVER, name: 'render' })]
-    const manager = new McpManager({ discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) } as never, settings as never, async () => {}, { clientFactory: injectedFactory() })
+    const manager = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) }, settings as never, async () => {}, { clientFactory: injectedFactory() })
     const actors: unknown[] = []
     const base = userMcpProxy(manager)
     const proxy = { ...base, call: (...args: Parameters<typeof base.call>) => { actors.push(args[4]); return base.call(...args) } }
@@ -610,7 +612,7 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
         }
       }
     }
-    const manager = new McpManager({ discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) } as never, settings as never, async () => {}, { clientFactory })
+    const manager = new McpManager({ context: testProfileContext(), discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) }, settings as never, async () => {}, { clientFactory })
     const turns = new AppToolTurns()
     const registry = new ToolRegistry({
       activeRunId: (threadId: string) => (threadId === 'own' ? 'r-own' : undefined),

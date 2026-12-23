@@ -12,12 +12,12 @@ const identity = (name: string) => Buffer.from(`endpoint-${name}`).toString('hex
 const URL = 'https://plus.test'
 const LINKED = {
   configured: true,
-  linked: true,
+  state: 'connected',
   url: URL,
   account: { plan: 'active', period_ends_at: 1_800_000_000 },
   usage: { bulk: { allowance: 100, available: 40 } }
 }
-const SIGNED_OUT = { configured: true, linked: false, url: URL, link_result: 'unlinked' }
+const SIGNED_OUT = { configured: true, state: 'unlinked', url: URL, link_result: 'unlinked' }
 
 describe('Plus through the engine (Phase 4)', () => {
   const fabric = new Fabric()
@@ -58,7 +58,7 @@ describe('Plus through the engine (Phase 4)', () => {
   const asked = (op: string) => a.fake!.requests.filter((request) => request.op === op)
 
   it('reads Plus and the removals once the helper said hello, asking again while it is starting', async () => {
-    await eventually(() => expect(status().plus).toMatchObject({ linked: true, plan: 'active' }), 15_000)
+    await eventually(() => expect(status().plus).toMatchObject({ state: 'connected', plan: 'active' }), 15_000)
     expect(asked('plus.status')).toHaveLength(3)
     const ops = a.fake!.requests.map((request) => request.op)
     expect(ops.indexOf('hello')).toBeLessThan(ops.indexOf('plus.status'))
@@ -66,21 +66,21 @@ describe('Plus through the engine (Phase 4)', () => {
   }, 60_000)
 
   it('shows an outage and its end, as the helper says them', async () => {
-    a.fake!.emit({ ev: 'plus.reach', reachable: false, since: 1_700_000_000 })
-    await eventually(() => expect(status().plus?.unreachableSince).toBe(1_700_000_000))
-    a.fake!.emit({ ev: 'plus.reach', reachable: true })
-    await eventually(() => expect(status().plus?.unreachableSince).toBeUndefined())
+    a.fake!.emit({ ev: 'plus.state', ...LINKED, state: 'offline', since: 1_700_000_000 })
+    await eventually(() => expect(status().plus).toMatchObject({ state: 'offline', since: 1_700_000_000 }))
+    a.fake!.emit({ ev: 'plus.state', ...LINKED, state: 'connected', since: null })
+    await eventually(() => expect(status().plus?.state).toBe('connected'))
   })
 
   it('signs out, and reads the state again when a sign-in ends', async () => {
     plus.answers['plus.status'] = SIGNED_OUT
     await a.dispatch('netEngine.plus.signOut', {}, true)
     expect(asked('plus.unlink')).toHaveLength(1)
-    expect(status().plus).toMatchObject({ linked: false, linkResult: 'unlinked' })
+    expect(status().plus).toMatchObject({ state: 'unlinked', linkResult: 'unlinked' })
 
     plus.answers['plus.status'] = LINKED
     a.fake!.emit({ ev: 'plus.link', state: 'approved' })
-    await eventually(() => expect(status().plus?.linked).toBe(true))
+    await eventually(() => expect(status().plus?.state).toBe('connected'))
   })
 
   it('pastes a sign-in code over the app channel, and keeps what failed on this computer', async () => {
@@ -94,19 +94,25 @@ describe('Plus through the engine (Phase 4)', () => {
     })
   })
 
-  it('removes a paired device on all my hosts by its row: its id and name go to the helper', async () => {
+  it('Remove takes a device off the owner’s other computers by its id and name, then off this one', async () => {
     const name = status().devices.find((row) => row.node === bOnA)!.name
     expect(await a.dispatch('netEngine.removeEverywhere.plan', { node: bOnA }, true)).toEqual({
       hosts: [{ host: 'h1', name: 'Studio', grant: 4 }]
     })
     expect(asked('removal.plan').at(-1)).toMatchObject({ identity: b.endpoint })
-    const after = await a.dispatch('netEngine.removeEverywhere', { node: bOnA, hosts: [{ host: 'h1', grant: 4 }] }, true)
+    const hosts = [{ host: 'h1', grant: 4 }]
+    // Where the others can't be told, nothing is removed and the person hears why.
+    plus.failures = { 'removal.confirm': 1 }
+    await expect(a.dispatch('netEngine.remove', { node: bOnA, hosts }, true)).rejects.toThrow()
+    expect(status().devices.map((row) => row.node)).toContain(bOnA)
+    const after = await a.dispatch('netEngine.remove', { node: bOnA, hosts }, true)
     expect(asked('removal.confirm').at(-1)).toMatchObject({
       identity: b.endpoint,
       name,
       hosts: [{ host: 'h1', grant: 4 }]
     })
     expect(after.removals).toContainEqual(expect.objectContaining({ id: 'r9', state: 'waiting' }))
+    expect(status().devices).toEqual([])
     // No such device: nothing reaches the helper.
     const plans = asked('removal.plan').length
     await expect(a.dispatch('netEngine.removeEverywhere.plan', { node: 'no-such-node' }, true)).rejects.toThrow(

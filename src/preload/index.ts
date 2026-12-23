@@ -36,10 +36,15 @@ import type {
   ExtensionMediaRequest,
   ExtensionMediaResponse,
   ExtensionMutationResponse,
+  ExtensionPanelCloseRequest,
+  ExtensionPanelCloseResponse,
   ExtensionPanelCommand,
   ExtensionPanelEvent,
+  ExtensionPanelListRequest,
+  ExtensionPanelListResponse,
+  ExtensionPanelOpenRequest,
+  ExtensionPanelOpenResponse,
   ExtensionPanelOwnerKind,
-  ExtensionPanelSessionSnapshot,
   ExtensionRegistryAddRequest,
   ExtensionRegistryRemoveRequest,
   ExtensionRollbackRequest,
@@ -53,15 +58,13 @@ import type {
 } from '../shared/extensions/types'
 import type { MousseExtensionSessionInfo } from '../shared/extensions/sdk'
 import type { ComputerFailureKind, LocalOnlyRefusal } from '../shared/bridge/computerErrors'
-import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
+import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, SubagentsUpdatedEvent, SubagentTakeawayCancelRequest, SubagentTakeawayCancelResult, SubagentTakeawayRequest, SubagentTakeawayResult } from '../shared/subagents'
 import type { AgentWorkflowAgentLog } from '../shared/agentWorkflow'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
 import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
   Agent,
   ThreadFreshness,
-  BrowserBounds,
-  BrowserState,
   ChatMessage,
   ThreadMessagesSnapshot,
   OrchestratorContextUsageInput,
@@ -74,6 +77,8 @@ import type {
   FileMediaSource,
   FileText,
   FileGrepResponse,
+  FilesChangedEvent,
+  FollowedFolder,
   FileSearchResponse,
   GitBranchInfo,
   GitBranchOptions,
@@ -107,7 +112,6 @@ import type {
   GitPushOptions,
   GitScope,
   GitStatusSnapshot,
-  GitHeadsChangedEvent,
   GitHeadsRequest,
   GitHeadsResult,
   MainView,
@@ -116,6 +120,7 @@ import type {
   Project,
   PtyCreateRequest,
   PtyCreateResult,
+  PtyOutput,
   QueuedMessage,
   QueueEditResult,
   CreateScheduledJobInput,
@@ -198,18 +203,14 @@ import type {
 } from '../shared/harness/types'
 import type { BotReplyEvent, BotsPersonalV2EventData } from '../shared/bots/personal/methods'
 import type { BotTalkUsageEvent } from '../shared/bots/personal/talkUsage'
-import type { BotBrowserFrameEvent } from '../shared/bots/personal/browser'
-import type { ThreadBrowserFrameEvent } from '../shared/browser/threadView'
 import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from '../shared/platform'
 import type { ChatReference } from '../shared/chatReferences'
-import type { InAppBrowserApi, InAppBrowserCursor, InAppBrowserState, InAppBrowserTabCommand } from '../shared/browser/inApp'
 import type { ReviewFileParams, ReviewFileResult, ReviewFilesParams, ReviewFilesResult } from '../shared/review'
+import type { NativeBrowserApi, NativeBrowserEvent, NativeBrowserState } from '../shared/nativeBrowser'
 import type { TurnFileParams, TurnFileRead, TurnFileReply } from '../shared/turnFiles'
 import type {
   GitHubApi,
   GitHubAvailability,
-  GitHubCloneRepositoryInput,
-  GitHubCloneRepositoryResult,
   GitHubCreateRepositoryInput,
   GitHubCreateRepositoryResult
 } from '../shared/github'
@@ -316,9 +317,9 @@ export interface ExtensionsApi {
   /** Native picker for sideloading: a `.mousse-ext` file, or an unpacked folder (developer mode). Null when cancelled. */
   pickLocalPackage(request?: { folder?: boolean }): Promise<string | null>
   panel: {
-    listSessions(request?: { extensionId?: string; scopeKind?: string; scopeId?: string }): Promise<ExtensionPanelSessionSnapshot[]>
-    open(request: { extensionId: string; panelId: string; ownerKind: ExtensionPanelOwnerKind; ownerId: string; payload?: unknown }): Promise<unknown>
-    close(request: { extensionId: string; panelId: string; sessionKey: string }): Promise<unknown>
+    listSessions(request?: ExtensionPanelListRequest): Promise<ExtensionPanelListResponse>
+    open(request: ExtensionPanelOpenRequest): Promise<ExtensionPanelOpenResponse>
+    close(request: ExtensionPanelCloseRequest): Promise<ExtensionPanelCloseResponse>
     /** Leases and mounts a guest; `appearance` is the applet appearance the page already builds. */
     attach(request: { extensionId: string; panelId: string; ownerKind: ExtensionPanelOwnerKind; ownerId: string; visible?: boolean; appearance: unknown }): Promise<ExtensionPanelAttachResult>
     detach(request: { mountId: string }): Promise<void>
@@ -357,6 +358,10 @@ const api = {
     status: (): Promise<import('../shared/netEngine/lanFirewall').LanFirewallStatus> => invoke('lanFirewall:status'),
     openSettings: (): Promise<boolean> => invoke('lanFirewall:openSettings')
   },
+  lanAccess: {
+    openLocalNetworkSettings: (): Promise<boolean> => invoke('lanAccess:openLocalNetworkSettings'),
+    restartService: (): Promise<{ ok: boolean }> => invoke('lanAccess:restartService')
+  },
   startupAppearance: readStartupAppearanceArgument(process.argv),
   /** This computer's home folder, for showing paths as `~/…`. */
   homeFolder: readHomeFolderArgument(process.argv),
@@ -369,23 +374,24 @@ const api = {
   platformRequest: {
     request: platformRequest
   },
-  /** Agent chats: requests go through `platformRequest`; this is told when a chat changes (`chats.changed`). */
+  /** Groups: requests go through `platformRequest`; this is told what changed. */
   chats: {
     onGroupsChanged: (cb: (change: { profileId: string; reason: 'send' | 'disconnect' }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
     },
+    /** Kept Group messages were deleted: this window drops them too. */
+    onGroupsForgotten: (cb: (what: import('../shared/groups').GroupForgotten & { profileId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, what: Parameters<typeof cb>[0]) => cb(what)
+      ipcRenderer.on('groups:forgotten', handler)
+      return () => ipcRenderer.removeListener('groups:forgotten', handler)
+    },
     /** A change to a Group this window watches (`groups.watch`), sent on this window's own connection. */
     onGroupWatch: (cb: (event: import('../shared/groups').GroupWatchEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)
       ipcRenderer.on('groups:watch', handler)
       return () => ipcRenderer.removeListener('groups:watch', handler)
-    },
-    onChanged: (cb: () => void): (() => void) => {
-      const handler = () => cb()
-      ipcRenderer.on('chats:changed', handler)
-      return () => ipcRenderer.removeListener('chats:changed', handler)
     }
   },
   chatReferences: {
@@ -438,7 +444,8 @@ const api = {
     onPanelCommand: callback => listen('extensions:panel-command', callback),
     onPanelEvent: callback => listen('extensions:panel-event', callback),
     onPanelRuntime: callback => listen('extensions:panel-runtime', callback)
-  } satisfies ExtensionsApi,
+    // `satisfies` alone would hand the page every answer as `any`.
+  } satisfies ExtensionsApi as ExtensionsApi,
   orchestrator: {
     /** Compatibility: send to the active thread (stacks on the queue when busy). */
     send: (request: OrchestratorSendInput): Promise<OrchestratorResponse> =>
@@ -537,33 +544,6 @@ const api = {
       ipcRenderer.on('orchestrator:questionsCleared', handler)
       return () => ipcRenderer.removeListener('orchestrator:questionsCleared', handler)
     },
-    onTurnSteered: (
-      cb: (payload: { threadId?: string; text: string }) => void
-    ): (() => void) => {
-      const handler = (
-        _: Electron.IpcRendererEvent,
-        payload: { threadId?: string; text: string }
-      ) => cb(payload)
-      ipcRenderer.on('orchestrator:turn-steered', handler)
-      return () => ipcRenderer.removeListener('orchestrator:turn-steered', handler)
-    },
-    /** A Send now request's outcome (`steerNow`): the held steer went in, or the click matched nothing. */
-    onSteerNow: (
-      cb: (payload: { threadId?: string; requestId: string; outcome: 'applied' | 'stale' }) => void
-    ): (() => void) => {
-      const handler = (
-        _: Electron.IpcRendererEvent,
-        payload: { threadId?: string; requestId: string; outcome: 'applied' | 'stale' }
-      ) => cb(payload)
-      ipcRenderer.on('orchestrator:steer-now', handler)
-      return () => ipcRenderer.removeListener('orchestrator:steer-now', handler)
-    },
-    /**
-     * Send now on a held steer (`TurnState.heldSteer`): stops the tool it waits for and sends it at once. `ok` false:
-     * the run is no longer the thread's active one.
-     */
-    steerNow: (request: { threadId: string; runId: string; holdGeneration: number; itemIds: string[]; clientRequestId: string }): Promise<{ ok: boolean; reason?: string }> =>
-      invoke('orchestrator:steerNow', request),
     /** `threadId` names the thread that asked; a thread on another computer needs it. */
     answerQuestions: (requestId: string, answers: UserQuestionAnswers, threadId?: string): Promise<boolean> =>
       invoke('orchestrator:answerQuestions', requestId, answers, threadId),
@@ -647,6 +627,15 @@ const api = {
     /** `notice: 'compaction_finished'`: the compaction it would skip had finished; the message goes first with the compacted context. */
     promoteToSteer: (threadId: string, itemId: string): Promise<{ ok: boolean; notice?: 'compaction_finished' }> =>
       invoke('queue:promoteToSteer', threadId, itemId),
+    /**
+     * Send now on the live turn's waiting steers (`TurnState.steerWait`), for the wait `waitRev` it was shown
+     * for. `ok` false: the wait changed (`stale`), cannot be interrupted, or the run is no longer live.
+     */
+    interrupt: (request: { threadId: string; runId: string; waitRev: number }): Promise<{ ok: boolean; reason?: string }> =>
+      invoke('queue:interrupt', request),
+    /** A person's answer to a queued message that may have been delivered: send it again, or dismiss it. */
+    resolveUncertain: (threadId: string, itemId: string, action: 'resend' | 'dismiss', clientRequestId: string): Promise<{ outcome: 'resent' | 'dismissed' }> =>
+      invoke('queue:resolveUncertain', threadId, itemId, action, clientRequestId),
     onUpdated: (
       cb: (payload: { threadId: string; items: QueuedMessage[] }) => void
     ): (() => void) => {
@@ -659,12 +648,6 @@ const api = {
     }
   },
   quickActions: {
-    onCreated: (cb: (action: unknown) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, action: unknown) => cb(action)
-      ipcRenderer.on('quickActions:created', handler)
-      return () => ipcRenderer.removeListener('quickActions:created', handler)
-    },
-    /** The profile's quick actions for every project changed in this computer's service (`{ version }`). */
     onUpdated: (cb: (update: unknown) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, update: unknown) => cb(update)
       ipcRenderer.on('quickActions:updated', handler)
@@ -675,9 +658,21 @@ const api = {
     /** One agent's log of a runtime workflow run on this computer (`dir`, the run's folder); null for a folder or id that is not one. */
     agentLog: (dir: string, agentId: string): Promise<AgentWorkflowAgentLog | null> => invoke('agentWorkflows:agentLog', dir, agentId)
   },
+  nativeSubagents: {
+    /**
+     * A background native subagent's transcript on this computer, read through the task output file its launch named;
+     * its rows nest under `rootId`, the call that started it. Null for a path or id that is not one.
+     */
+    log: (outputFile: string, agentId: string, rootId: string): Promise<AgentWorkflowAgentLog | null> => invoke('nativeSubagents:log', outputFile, agentId, rootId)
+  },
   subagents: {
     list: (threadId: string): Promise<SubagentSummary[]> => invoke('subagents:list', threadId),
     stopAll: (threadId: string): Promise<boolean> => invoke('subagents:stopAll', threadId),
+    /** Start a forked subagent of a thread, such as a review by another model (issue #3456); a refusal is `started: false`. */
+    fork: (request: SubagentForkRequest): Promise<SubagentForkResult> => invoke('subagents:fork', request),
+    /** Hand a subagent's takeaway to its parent's next message (replaces one not delivered yet). */
+    attachTakeaway: (request: SubagentTakeawayRequest): Promise<SubagentTakeawayResult> => invoke('subagents:attachTakeaway', request),
+    cancelTakeaway: (request: SubagentTakeawayCancelRequest): Promise<SubagentTakeawayCancelResult> => invoke('subagents:cancelTakeaway', request),
     onUpdated: (cb: (payload: SubagentsUpdatedEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, payload: SubagentsUpdatedEvent) => cb(payload)
       ipcRenderer.on('subagents:updated', handler)
@@ -725,8 +720,9 @@ const api = {
     /** `threadId` names the terminal's thread; a terminal on another computer needs it. */
     write: (ptyId: string, data: string, threadId?: string): Promise<void> =>
       invoke('pty:write', ptyId, data, threadId),
-    resize: (ptyId: string, cols: number, rows: number, threadId?: string): Promise<void> =>
-      invoke('pty:resize', ptyId, cols, rows, threadId),
+    /** `use`: the person uses the terminal here, so it has this size and not that of another device's screen. */
+    resize: (ptyId: string, cols: number, rows: number, use: boolean, threadId?: string): Promise<void> =>
+      invoke('pty:resize', ptyId, cols, rows, use, threadId),
     /**
      * The terminals of `threadId` (absent: the thread the window shows). `heldBy` is set on a terminal another of the
      * user's computers opened on this thread.
@@ -738,18 +734,20 @@ const api = {
     isAlive: (ptyId: string, threadId?: string): Promise<boolean> => invoke('pty:isAlive', ptyId, threadId),
     /** Stops reading a terminal of another computer whose tab closed here; it keeps running there. */
     detach: (ptyId: string, threadId?: string): Promise<void> => invoke('pty:detach', ptyId, threadId),
-    lookup: (
-      ptyId: string,
-      threadId?: string
-    ): Promise<{ alive: true; ptyId: string; agentId: string } | { alive: false; ptyId: string }> =>
-      invoke('pty:lookup', ptyId, threadId),
+    /** What it printed after chunk `afterSequence` (0: all that is held), for a view that shows it again. */
+    outputSince: (ptyId: string, afterSequence: number, threadId?: string): Promise<PtyOutput> =>
+      invoke('pty:outputSince', ptyId, afterSequence, threadId),
     create: (request: PtyCreateRequest): Promise<PtyCreateResult> =>
       invoke('pty:create', request),
     kill: (ptyId: string, threadId?: string): Promise<void> =>
       invoke('pty:kill', ptyId, threadId),
-    onData: (cb: (payload: { ptyId: string; data: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string; data: string }) =>
-        cb(payload)
+    /**
+     * `sequence` numbers a terminal's chunks from 1. With `replay`, `data` is the recent output up to there, to show in
+     * place of what is on screen: another computer no longer holds all that was missed. With `pieces`, `data` is several
+     * chunks, the last of them number `sequence`, and `pieces` the length of each.
+     */
+    onData: (cb: (payload: { ptyId: string; data: string; sequence: number; pieces?: number[]; replay?: boolean }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload)
       ipcRenderer.on('pty:data', handler)
       return () => ipcRenderer.removeListener('pty:data', handler)
     },
@@ -759,10 +757,14 @@ const api = {
       ipcRenderer.on('pty:exit', handler)
       return () => ipcRenderer.removeListener('pty:exit', handler)
     },
-    onActivated: (cb: (payload: { ptyId: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string }) => cb(payload)
-      ipcRenderer.on('pty:activated', handler)
-      return () => ipcRenderer.removeListener('pty:activated', handler)
+    /**
+     * Another screen of a terminal is used from now on, or it has another size. `here`: this computer's windows; absent
+     * when none is. Without `size` nothing is said of it.
+     */
+    onUsed: (cb: (payload: { ptyId: string } & Pick<PtyOutput, 'here' | 'size'>) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: Parameters<typeof cb>[0]) => cb(payload)
+      ipcRenderer.on('pty:used', handler)
+      return () => ipcRenderer.removeListener('pty:used', handler)
     },
     /**
      * A bot's terminals: a shell in the bot's files folder, on this computer or on another of the owner's computers
@@ -770,24 +772,23 @@ const api = {
      * terminal's (`onData`, `onExit`).
      */
     bot: {
-      create: (ref: BotTerminalRef, agentId: string): Promise<BotTerminalCreated> => invoke('pty:bot:create', ref, agentId),
+      create: (ref: BotTerminalRef, agentId: string, size: { cols: number; rows: number }): Promise<BotTerminalCreated> =>
+        invoke('pty:bot:create', ref, agentId, size),
+      outputSince: (ref: BotTerminalRef, ptyId: string, afterSequence: number): Promise<PtyOutput> =>
+        invoke('pty:bot:outputSince', ref, ptyId, afterSequence),
       write: (ref: BotTerminalRef, ptyId: string, data: string): Promise<void> => invoke('pty:bot:write', ref, ptyId, data),
-      resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number): Promise<void> =>
-        invoke('pty:bot:resize', ref, ptyId, cols, rows),
-      kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId),
-      isAlive: (ref: BotTerminalRef, ptyId: string): Promise<boolean> => invoke('pty:bot:isAlive', ref, ptyId)
+      resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number, use: boolean): Promise<void> =>
+        invoke('pty:bot:resize', ref, ptyId, cols, rows, use),
+      kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId)
     }
   },
   fs: {
     /** `root`: an absolute folder the Files panel browses instead of the thread's (this computer's window only). */
     listDir: (dirPath?: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileEntry[]> =>
       invoke('fs:listDir', dirPath, projectId, threadId, root),
-    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<string> =>
-      invoke('fs:readFile', filePath, projectId, threadId, root),
-    readFileInWorkspace: (filePath: string, threadId: string, expectedRoot?: string): Promise<FileText & { workspaceRoot?: string }> =>
-      invoke('fs:readFile', filePath, undefined, threadId, undefined, { expectedRoot }),
-    readFileDetails: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileText> =>
-      invoke('fs:readFile', filePath, projectId, threadId, root, true),
+    /** `folder`: the one an open file was read in; the read is refused once the thread works in another. */
+    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string): Promise<FileText> =>
+      invoke('fs:readFile', filePath, projectId, threadId, root, folder),
     readAsset: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean): Promise<FileAsset> =>
       invoke('fs:readAsset', filePath, projectId, threadId, root, details),
     /** A preview's size and write time (`mtimeMs` absent from an older daemon), without reading it. */
@@ -799,8 +800,9 @@ const api = {
     /** Releases a streaming URL returned by `openMediaUrl` when the preview closes or reloads. */
     releaseMediaUrl: (url: string): Promise<void> =>
       invoke('fs:releaseMediaUrl', url),
-    writeFile: (filePath: string, content: string, projectId?: string, threadId?: string | null, root?: string, expectedRoot?: string): Promise<void> =>
-      invoke('fs:writeFile', filePath, content, projectId, threadId, root, expectedRoot),
+    /** Saves an opened file; `opened` is what the read (or the save before) answered. */
+    saveFile: (filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string): Promise<{ revision: string }> =>
+      invoke('fs:saveFile', filePath, content, opened, threadId, root),
     /** This computer's drives (or root and volumes) and home folder, for the Files panel's path menu. */
     listDrives: (): Promise<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }> => invoke('fs:listDrives'),
     search: (
@@ -809,6 +811,16 @@ const api = {
       projectId?: string,
       threadId?: string | null
     ): Promise<FileSearchResponse> => invoke('fs:search', query, options, projectId, threadId),
+    /**
+     * The folders this window shows, all of them each time: their changes arrive in `onChanged`. Settles once they are
+     * watched. `again`: something may have been missed, so the ones already watched are looked at anew too.
+     */
+    follow: (folders: FollowedFolder[], again?: boolean): Promise<void> => invoke('fs:follow', folders, again),
+    onChanged: (cb: (event: FilesChangedEvent) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: FilesChangedEvent): void => cb(payload)
+      ipcRenderer.on('fs:changed', handler)
+      return () => ipcRenderer.removeListener('fs:changed', handler)
+    },
     grep: (
       query: string,
       options?: { regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; limit?: number; timeoutMs?: number },
@@ -821,9 +833,7 @@ const api = {
     createRepository: (input: GitHubCreateRepositoryInput): Promise<GitHubCreateRepositoryResult> =>
       invoke('github:createRepository', input),
     chooseCloneDestination: (): Promise<string | null> =>
-      invoke('github:chooseCloneDestination'),
-    cloneRepository: (input: GitHubCloneRepositoryInput): Promise<GitHubCloneRepositoryResult> =>
-      invoke('github:cloneRepository', input)
+      invoke('github:chooseCloneDestination')
   } satisfies GitHubApi,
   git: {
     // Reads name their folder by scope, like the mutations: the thread when it is the thread's own worktree, else the project.
@@ -832,12 +842,6 @@ const api = {
     /** The branches thread cards name, from Git's files: no Git process. */
     heads: (request: GitHeadsRequest): Promise<GitHeadsResult> =>
       invoke('git:heads', request),
-    /** Mousse changed these threads' branches (made a worktree, renamed its branch). */
-    onHeadsChanged: (cb: (event: GitHeadsChangedEvent) => void): (() => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, payload: GitHeadsChangedEvent): void => cb(payload)
-      ipcRenderer.on('git:headsChanged', handler)
-      return () => ipcRenderer.removeListener('git:headsChanged', handler)
-    },
     log: (limit: number | undefined, scope: GitScope): Promise<GitCommit[]> =>
       invoke('git:log', limit, scope),
     branches: (scope: GitScope): Promise<GitBranchInfo> =>
@@ -869,12 +873,6 @@ const api = {
     /** The reverts of the folder whose copies are still kept, newest first. */
     revertedList: (scope: GitScope): Promise<GitRevertedItem[]> =>
       storageInvoke('git:revertedList', scope),
-    /** Another view changed what the next commit takes in a thread's or project's folder. */
-    onSelectionChanged: (cb: (event: { threadId?: string; projectId?: string }) => void): (() => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, payload: { threadId?: string; projectId?: string }): void => cb(payload)
-      ipcRenderer.on('git:selectionChanged', handler)
-      return () => ipcRenderer.removeListener('git:selectionChanged', handler)
-    },
     push: (scope: GitScope, options?: GitPushOptions): Promise<GitMutationResult> =>
       storageInvoke('git:push', scope, options),
     init: (scope: GitScope): Promise<GitMutationResult> =>
@@ -1002,6 +1000,10 @@ const api = {
     /** Saves picture bytes (a video's frame) where the person picks; the path, or null when they closed the dialog. */
     savePicture: (bytes: Uint8Array, name: string): Promise<string | null> => invoke('localFiles:savePicture', bytes, name)
   },
+  /** Origin favicons for chat web links (raster only, fetched and cached in main); null when unavailable. */
+  siteFavicons: {
+    get: (host: string): Promise<string | null> => invoke('siteFavicons:get', host)
+  },
   /**
    * Dragging a file out of the window into Finder, File Explorer or another app. Call from a `dragstart` handler that
    * cancelled the window's own drag; the app starts the system's drag while the mouse button is still down.
@@ -1024,64 +1026,28 @@ const api = {
     /** Where a dropped file is on this computer; empty when it has no path (a pasted one). */
     pathOf: (file: File): string => webUtils.getPathForFile(file)
   },
-  inAppBrowser: {
-    registerTab: (input) => invoke('browser:register-tab', input),
-    selectTab: (input) => invoke('browser:select-tab', input),
-    resumeAgent: (localTabId) => invoke('browser:resume-agent', localTabId),
-    reportActivity: (activity) => invoke('browser:user-activity', activity),
-    setTabOwner: (input) => invoke('browser:tab-owner', input),
-    setBotTab: (input) => invoke('browser:bot-tab', input),
-    captureTab: (localTabId) => invoke('browser:capture-tab', localTabId),
+  /** The thread's native browser tabs. Main owns them; this window only shows one and asks main to act on it. */
+  nativeBrowser: {
+    state: (threadId) => invoke('browser:state', threadId),
+    open: (threadId) => invoke('browser:open', threadId),
+    select: (threadId, tabId) => invoke('browser:select', threadId, tabId),
+    close: (threadId, tabId) => invoke('browser:close', threadId, tabId),
+    navigate: (threadId, tabId, url) => invoke('browser:navigate', threadId, tabId, url),
+    history: (threadId, tabId, action) => invoke('browser:history', threadId, tabId, action),
+    control: (threadId, tabId, op, epoch) => invoke('browser:control', threadId, tabId, op, epoch),
+    pick: (threadId, tabId, on) => invoke('browser:pick', threadId, tabId, on),
+    place: (placement) => invoke('browser:place', placement),
     onState: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, state: InAppBrowserState) => listener(state)
-      ipcRenderer.on('browser:automation-state', handler)
-      return () => { ipcRenderer.removeListener('browser:automation-state', handler) }
+      const handler = (_event: Electron.IpcRendererEvent, state: NativeBrowserState) => listener(state)
+      ipcRenderer.on('browser:changed', handler)
+      return () => { ipcRenderer.removeListener('browser:changed', handler) }
     },
-    onCursor: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, cursor: InAppBrowserCursor) => listener(cursor)
-      ipcRenderer.on('browser:agent-cursor', handler)
-      return () => { ipcRenderer.removeListener('browser:agent-cursor', handler) }
-    },
-    onTabCommand: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, command: InAppBrowserTabCommand) => listener(command)
-      ipcRenderer.on('browser:tab-command', handler)
-      return () => { ipcRenderer.removeListener('browser:tab-command', handler) }
+    onEvent: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, event: NativeBrowserEvent) => listener(event)
+      ipcRenderer.on('browser:event', handler)
+      return () => { ipcRenderer.removeListener('browser:event', handler) }
     }
-  } satisfies InAppBrowserApi,
-  browser: {
-    navigate: (url: string): Promise<BrowserState> => invoke('browser:navigate', url),
-    goBack: (): Promise<BrowserState> => invoke('browser:goBack'),
-    goForward: (): Promise<BrowserState> => invoke('browser:goForward'),
-    reload: (): Promise<BrowserState> => invoke('browser:reload'),
-    getState: (): Promise<BrowserState> => invoke('browser:getState'),
-    /** Clears the session of the tab's computer (`node`, for a tab of a thread on another computer), else this computer's. */
-    clearCookies: (node?: string): Promise<void> => invoke('browser:clearCookies', node),
-    clearCache: (node?: string): Promise<void> => invoke('browser:clearCache', node),
-    /** Erases the sign-ins and site data of the profile's deleted bots that the service still lists; how many went. */
-    purgeDeletedBots: (): Promise<number> => invoke('browser:purgeDeletedBots'),
-    setVisible: (visible: boolean): Promise<void> =>
-      invoke('browser:setVisible', visible),
-    setBounds: (bounds: BrowserBounds): Promise<void> =>
-      invoke('browser:setBounds', bounds),
-    onState: (cb: (state: BrowserState) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, state: BrowserState) => cb(state)
-      ipcRenderer.on('browser:state', handler)
-      return () => ipcRenderer.removeListener('browser:state', handler)
-    },
-    /** A picture of a thread's browser without a window this window watches (`browser.view.watch`), pushed as the page paints. */
-    onViewFrame: (cb: (event: ThreadBrowserFrameEvent) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, event: ThreadBrowserFrameEvent) => cb(event)
-      ipcRenderer.on('browser:viewFrame', handler)
-      return () => ipcRenderer.removeListener('browser:viewFrame', handler)
-    },
-    /**
-     * A page in a thread's browser without a window asks for files: the app opens this computer's own
-     * file dialog, naming the site, and answers a one-time token for what the person chose (never the
-     * paths), or that they cancelled, or why it was refused.
-     */
-    chooseViewFiles: (request: { threadId: string; viewId: string; holdId: string; multiple: boolean; site?: string; chooserId?: number }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
-      invoke('browser:chooseViewFiles', request)
-  },
+  } satisfies NativeBrowserApi,
   settings: {
     get: (): Promise<MousseSettings> => invoke('settings:get'),
     set: (partial: MousseSettingsUpdate): Promise<MousseSettings> =>
@@ -1158,7 +1124,7 @@ const api = {
       ipcRenderer.on('bots:changed', handler)
       return () => ipcRenderer.removeListener('bots:changed', handler)
     },
-    /** A new or changed chat row (`bots.message`): chat push and notifications. */
+    /** A new or changed chat row (`bots.message`). */
     onMessage: (cb: (event: BotsPersonalV2EventData['bots.message']) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: BotsPersonalV2EventData['bots.message']) => cb(event)
       ipcRenderer.on('bots:message', handler)
@@ -1182,21 +1148,8 @@ const api = {
       ipcRenderer.on('bots:usage', handler)
       return () => ipcRenderer.removeListener('bots:usage', handler)
     },
-    /** A picture of a bot's browser this window watches (`bots.browser.watch`), pushed as the page paints. */
-    onBrowserFrame: (cb: (event: BotBrowserFrameEvent) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, event: BotBrowserFrameEvent) => cb(event)
-      ipcRenderer.on('bots:browserFrame', handler)
-      return () => ipcRenderer.removeListener('bots:browserFrame', handler)
-    },
     /** A composer file's path on this computer: where it is, or, for a pasted one, a temporary copy. */
-    attachmentPath: (file: File): Promise<string> => attachmentPath(file, { kind: 'bot' }),
-    /**
-     * A page in a bot's browser asks for files: the app opens this computer's own file dialog, naming
-     * the site, and answers a one-time token for what the person chose (never the paths), or that they
-     * cancelled, or why it was refused.
-     */
-    chooseBrowserFiles: (request: { botId: string; viewId: string; holdId: string; multiple: boolean; site?: string; chooserId?: number }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
-      invoke('bots:chooseBrowserFiles', request)
+    attachmentPath: (file: File): Promise<string> => attachmentPath(file, { kind: 'bot' })
   },
   skills: {
     list: (projectId?: string): Promise<SkillsRegistrySnapshot> =>
@@ -1214,13 +1167,17 @@ const api = {
     }
   },
   storage: {
-    policy: (): Promise<{ trash: import('../shared/resourceLifecycle').TrashRetentionPolicy; trashSweepStatus: { suspended: boolean; reason?: string }; policy: import('../shared/storage').StoragePolicy; clockSuspended: boolean; reviewRecommended?: boolean }> => storageInvoke('storage:policy'),
-    reviewDismiss: (): Promise<{ reviewRecommended: false }> => storageInvoke('storage:reviewDismiss'),
+    policy: (): Promise<{ policy: import('../shared/storage').StoragePolicy }> => storageInvoke('storage:policy'),
     configure: (policy: import('../shared/storage').StoragePolicy): Promise<{ policy: import('../shared/storage').StoragePolicy }> => storageInvoke('storage:configure', policy),
-    cleanupPlan: (): Promise<{ plan: import('../shared/storage').StorageCleanupPlanItem[]; token: import('../shared/storage').StorageCleanupPlanToken }> => storageInvoke('storage:cleanupPlan'),
-    cleanupRun: (token?: import('../shared/storage').StorageCleanupPlanToken): Promise<{ report: import('../shared/storage').StorageCleanupReport }> => storageInvoke('storage:cleanupRun', token),
-    cleanupLastReport: (): Promise<{ report: import('../shared/storage').StorageCleanupReport | null }> => storageInvoke('storage:cleanupLastReport'),
+    /** "Clean up now": runs the cleanup rules, then answers the list of worktrees. */
+    cleanupRun: (): Promise<{ list: import('../shared/storage').StorageWorktreeList }> => storageInvoke('storage:cleanupRun'),
+    /** The list of worktrees by state, and folders Mousse did not make. Each action answers the list as it is after. */
+    worktrees: (): Promise<{ list: import('../shared/storage').StorageWorktreeList }> => storageInvoke('storage:worktrees'),
+    /** A row's action. `keepReady` for Keep ready; `confirm`, the row's own, for Forget and Remove. */
+    worktreeAction: (action: import('../shared/storage').StorageWorktreeAction, id: string, options?: { keepReady?: boolean; confirm?: string }): Promise<{ list: import('../shared/storage').StorageWorktreeList; notice?: string }> => storageInvoke('storage:worktreeAction', action, id, options),
     usage: (options?: { refresh?: boolean }): Promise<import('../shared/storage').StorageUsageSnapshot> => storageInvoke('storage:usage', options),
+    /** Empties this computer's browser cache; sign-ins, cookies and site data stay. */
+    clearBrowserCache: (): Promise<{ cleared: number; failed: number }> => storageInvoke('storage:clearBrowserCache'),
     worktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:worktreeFolder'),
     /** Opens the folder picker; null when the person cancelled it. */
     chooseWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus } | null> => storageInvoke('storage:chooseWorktreeFolder'),
@@ -1250,8 +1207,8 @@ const api = {
       ipcRenderer.on('actions:updated', handler)
       return () => ipcRenderer.removeListener('actions:updated', handler)
     },
-    undoLatest: (threadId: string, expectedJournalGeneration: number, expectedTurnId?: string): Promise<unknown> =>
-      invoke('actions:undoLatest', threadId, expectedJournalGeneration, expectedTurnId),
+    undoLatest: (threadId: string, expectedJournalGeneration: number, expectedTurnId?: string, reviewedDiffSha?: string): Promise<unknown> =>
+      invoke('actions:undoLatest', threadId, expectedJournalGeneration, expectedTurnId, reviewedDiffSha),
     revertCode: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:revertCode', params),
     redo: (threadId: string, expectedJournalGeneration: number): Promise<unknown> =>
       invoke('actions:redo', threadId, expectedJournalGeneration),
@@ -1331,12 +1288,6 @@ const api = {
      * A thread of another computer shows a copy that may be out of date (`cached`): since when it was last known
      * current (`since`, ms) and whether it is being read again (`refreshing`); `cached: false` once it is current.
      */
-    /** A deleted thread storage cleanup could not remove, put back in Archived, with why. */
-    onDeleteReturned: (cb: (returned: { threadId: string; name?: string; reason: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, returned: { threadId: string; name?: string; reason: string }) => cb(returned)
-      ipcRenderer.on('threads:deleteReturned', handler)
-      return () => ipcRenderer.removeListener('threads:deleteReturned', handler)
-    },
     onFreshness: (cb: (freshness: ThreadFreshness) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, freshness: ThreadFreshness) => cb(freshness)
       ipcRenderer.on('threads:freshness', handler)
@@ -1496,6 +1447,12 @@ const api = {
     /** When the thread archives itself (`Thread.expiresAt`); null: never. */
     setExpiry: (threadId: string, expiresAt: string | null, stopsRun?: boolean): Promise<Thread> =>
       invoke('threads:setExpiry', threadId, expiresAt, stopsRun),
+    /** Mutes or unmutes the thread's notifications (`Thread.muted`). */
+    setMute: (threadId: string, muted: boolean): Promise<Thread> =>
+      invoke('threads:setMute', threadId, muted),
+    /** Hides the thread from the default sidebar (`Thread.hide`), or null to unhide (also clears bot `hidden`). */
+    setHide: (threadId: string, hide: import('../shared/threadHide').ThreadHide | null): Promise<Thread> =>
+      invoke('threads:setHide', threadId, hide),
     reorder: (projectId: string | undefined, threadIds: string[]): Promise<Thread[]> =>
       invoke('threads:reorder', projectId, threadIds),
     /**
@@ -1834,6 +1791,17 @@ const api = {
       ) => cb(event)
       ipcRenderer.on('speech:remoteProgress', handler)
       return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
+    },
+    /** Fired when a `voice_chat_end` tool call asks to close voice chat for `conversation`. */
+    onVoiceEnd: (
+      cb: (conversation: import('../shared/microphone').VoiceConversation) => void
+    ): (() => void) => {
+      const handler = (
+        _: Electron.IpcRendererEvent,
+        conversation: import('../shared/microphone').VoiceConversation
+      ) => cb(conversation)
+      ipcRenderer.on('speech:voiceEnd', handler)
+      return () => ipcRenderer.removeListener('speech:voiceEnd', handler)
     }
   },
 
@@ -1863,7 +1831,13 @@ const api = {
   /** Settings → Computer use. */
   computerUse: {
     /** The system's file picker for a Cua Driver file; null when the person cancels. */
-    chooseDriver: (): Promise<string | null> => invoke('computerUse:chooseDriver')
+    chooseDriver: (): Promise<string | null> => invoke('computerUse:chooseDriver'),
+    /** Cua Driver's install or update started, ended or failed; read it with `computerUse.status`. */
+    onDriverChanged: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('computerUse:driverChanged', handler)
+      return () => ipcRenderer.removeListener('computerUse:driverChanged', handler)
+    }
   },
   /** The profiler's memory monitor (Settings → Labs, and its notice). */
   diagnostics: {
@@ -2022,7 +1996,7 @@ const api = {
     },
     /** The `mousse://pair` link waiting for a window, once (null when none). */
     takePairLink: (): Promise<string | null> => invoke('netEngine:takePairLink'),
-    /** This window's Let a device in dialog shows (or stopped showing) an invitation: no notification for its asks. */
+    /** This window's Add a device shows (or stopped showing) an invitation: no notification for its asks. */
     inviteShown: (profileId: string, invitation: string, shown: boolean): void =>
       ipcRenderer.send('netEngine:inviteShown', { profileId, invitation, shown }),
     /** A notification about a device asking in was clicked: open that profile's Active invites at that request. */

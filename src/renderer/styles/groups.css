@@ -7,9 +7,6 @@
   padding: 4px 20px;
   color: var(--text-secondary);
 }
-.group-workspace .agent-chat-composer-controls {
-  flex-wrap: wrap;
-}
 .groups-tree,
 .group-details,
 .group-dialog,
@@ -234,6 +231,12 @@
 .group-details .settings-item-control {
   text-transform: capitalize;
 }
+:is(.group-details, .group-picker) .settings-item.is-inactive {
+  opacity: 0.65;
+}
+.group-details .group-retention-value {
+  text-transform: none;
+}
 .group-dialog [role='alert'],
 .group-workspace [role='alert'] {
   color: var(--danger);
@@ -295,6 +298,20 @@
   margin-left: auto;
   flex: none;
 }
+.group-creation .group-join-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-line);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.group-creation .group-join-option .settings-btn {
+  flex: none;
+  padding-inline: var(--space-12, 12px);
+}
 .group-join .modal-footer .settings-btn,
 .group-creation .modal-footer .settings-btn {
   padding: 4px var(--space-12, 12px);
@@ -350,3 +367,224 @@
 .group-request-actions { display: inline-flex; gap: 4px; }
 .group-request-approve { color: var(--accent); }
 .group-request-code { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.group-header-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.group-invite-field { display: flex; align-items: center; gap: 6px; }
+.group-invite-field input { flex: 1; min-width: 0; }
+.group-invite-field .copy-announce { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.group-invite-field .copy-announce-status:empty { display: none; }
+.group-invite-field .copy-announce-status { font-size: 12px; color: var(--text-secondary); }
+.group-invite-field .copy-announce-status.failed { color: var(--danger); }
+.group-pending-invites .settings-group { padding-top: 8px; }
+.group-pending-invites .settings-item-control { display: inline-flex; align-items: center; gap: 6px; }
+.group-pending-invites > p { margin-top: 6px; }
+
+/* Your bots here: text keeps the full row width beside the avatar, and actions wrap cleanly below. */
+.group-bots .settings-group-head {
+  flex-wrap: wrap;
+  row-gap: var(--space-8, 8px);
+}
+.group-details .group-bot-row {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: var(--space-8, 8px);
+}
+.group-details .group-bot-row .settings-item-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.group-details .group-bot-row .settings-item-title,
+.group-details .group-bot-row .settings-item-desc {
+  overflow-wrap: break-word;
+}
+.group-details .group-bot-row .settings-item-body {
+  padding-left: 40px;
+}
+.group-bot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8, 8px);
+}
+.group-bot-empty,
+.group-bot-notice,
+.group-bot-alert {
+  margin: 0;
+  padding: var(--space-12, 12px) 0;
+  font-size: var(--settings-fs-small, 12.5px);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.group-bot-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8, 8px);
+  border-top: 1px solid var(--ui-line);
+}
+.group-bot-alert {
+  color: var(--danger);
+  border-top: 1px solid var(--ui-line);
+}
+.group-bots .settings-group-rows > :first-child {
+  border-top: 0;
+}
+.group-bot-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8, 8px);
+}
+.group-bot-dialog-field .ui-select {
+  width: 100%;
+}
+.group-bot-dialog-note {
+  margin: 0;
+  font-size: var(--settings-fs-small, 12.5px);
+  color: var(--text-secondary);
+}
+/* What switching a bot's memory on here means, under its switch. */
+.group-bot-memory-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 4px);
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--settings-fs-small, 12.5px);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  list-style: disc;
+}
+/* Group channel messages reuse bot chat bubble and action bar styling (bots.css). */
+.group-transcript {
+  --bot-text: 1rem;
+  --bot-meta: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+.group-transcript .chat-participant-message {
+  margin-block: 0;
+}
+.group-transcript .chat-participant-message.is-group-start {
+  margin-top: 16px;
+}
+.group-transcript .chat-participant-message:not(.is-group-start) {
+  margin-top: 3px;
+}
+.group-transcript .chat-participant-message:first-child {
+  margin-top: 0;
+}
+.group-transcript .chat-participant-message.bot-message > .bot-from-row {
+  max-width: 86%;
+}
+.group-transcript .bot-bubble,
+.group-transcript .bot-you-bubble {
+  font-size: var(--bot-text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* In the bubble's own padding, so nothing moves when the message is confirmed and the clock goes. */
+.group-transcript .bot-you-bubble > .bot-bubble-sending {
+  position: absolute;
+  right: 2px;
+  bottom: 4px;
+  margin: 0;
+  color: var(--text-secondary);
+}
+.group-transcript .group-message-text {
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* A bot's question, in its message: its words and answers under what the bot said first. */
+.group-message-text:empty { display: none; }
+.group-question { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 2px; }
+.group-question > .group-message-text { font-weight: 600; }
+.group-question > .bot-question-settled { padding: 0; }
+.group-question-own { display: flex; align-items: flex-end; gap: 6px; scroll-margin: 16px; }
+.group-question-own .bot-card-input { flex: 1; min-width: 0; }
+.group-transcript .bot-from-face {
+  display: inline-flex;
+}
+.group-transcript .bot-from-face .chat-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.group-transcript .group-avatar-spacer {
+  flex: none;
+  width: 28px;
+}
+.group-transcript .group-person-name {
+  color: var(--text-secondary);
+}
+.group-workspace .chat-network-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+/* Group channels reuse the bot chat's pill composer (BotComposer + bots.css), full channel width inside the padding. */
+.group-conversation .chat-input-area.group-input-area {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0 24px 18px;
+  box-sizing: border-box;
+}
+.group-composer-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.group-composer-notices:empty {
+  display: none;
+}
+.group-composer-notices .composer-notice {
+  margin-bottom: 0;
+}
+.group-composer-notices:not(:empty) {
+  margin-bottom: 6px;
+}
+@media (max-width: 950px) {
+  .group-conversation .chat-input-area.group-input-area {
+    padding: 0 12px 14px;
+  }
+}
+.group-mention-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8, 8px);
+  width: 100%;
+  min-width: 0;
+}
+.group-mention-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.group-mention-avatar .chat-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  font-size: 10px;
+}
+.group-mention-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-mention-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary, rgba(128, 128, 128, 0.5));
+  flex: none;
+}
+.group-mention-dot.is-online {
+  background: var(--success, #3ba55c);
+}

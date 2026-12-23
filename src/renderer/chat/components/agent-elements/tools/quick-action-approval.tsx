@@ -5,7 +5,7 @@ import type { PendingUserQuestions } from "../../../../../shared/types";
 /**
  * Inline approval for agent-created quick actions.
  *
- * The daemon gates `create_quick_action` on `userQuestionService`, which the
+ * The daemon gates `create_quick_action` on the profile's question service, which the
  * renderer would otherwise show as a generic question modal. For quick
  * actions the modified PlanTool card (`QuickActionTool`) is the approval UI
  * instead, so this context bridges the pending question (requestId) to the

@@ -1,6 +1,6 @@
 import type { BotAutomationCard, BotReminderCard } from '../../../shared/bots/personal/cards'
 import type { BotReminderItem, BotRunItem } from '../../../shared/bots/personal/chat'
-import { clockText, dayOffset, parseSimpleCron, WEEKDAY_NAMES, type BotScheduleWhen } from '../../../shared/scheduleLabel'
+import { clockText, dayOffset, humanCron, parseSimpleCron, WEEKDAY_NAMES, type BotScheduleWhen } from '../../../shared/scheduleLabel'
 
 /**
  * A reminder row under a bot's reply (`BotReminderRows`), worked out from its card and the bot's live runs and reminders:
@@ -71,15 +71,14 @@ function everyText(minutes: number, next: Date | undefined, locale?: string): st
 }
 
 /**
- * A repeating time in a few words: "Daily 9:00 AM", "Weekdays 8:30 AM", "Thu 9:00 PM", "Every 30 min". One that
+ * A repeating time in a few words: "Daily 9:00 AM", "Weekdays 8:30 AM", "Thu 9:00 PM", "Every 2 hours at :35". One that
  * repeats in no simple way says when it next goes off, else "Custom".
  */
 export function scheduleWhenText(when: BotScheduleWhen | undefined, nextAt: string | undefined, now: Date, locale?: string): string | undefined {
   const next = nextAt && Number.isFinite(Date.parse(nextAt)) ? new Date(nextAt) : undefined
   if (when?.kind === 'interval') return everyText(when.minutes, next, locale)
   const cron = when?.kind === 'cron' ? parseSimpleCron(when.expr) : null
-  if (cron?.kind === 'minutes') return everyText(cron.every, next, locale)
-  if (cron?.kind === 'hours') return everyText(cron.every * 60, next, locale)
+  if (when?.kind === 'cron' && (cron?.kind === 'minutes' || cron?.kind === 'hours')) return humanCron(when.expr, false, locale) ?? undefined
   if (cron?.kind === 'days') {
     const clock = clockText(cron.hour, cron.minute, locale)
     const days = cron.days
@@ -116,35 +115,18 @@ export function automationWords(name: string, says: string | undefined, does: st
   return { title, detail: words }
 }
 
-/** The longest time an older card's label may give a row: anything longer is not a time. */
-const MAX_TIME_CHARS = 40
-
-/**
- * An older card's label ('Says “Take your pills” · every day · 09:00') as its line and its time, where they can be told
- * apart: a label cut before its time (a long line, `keptCardOf`) gives neither, rather than words in the time column.
- */
-export function splitLabel(label: string): { says?: string; time?: string } {
-  const bounded = (time: string) => (time && time.length <= MAX_TIME_CHARS ? { time } : {})
-  if (!label.startsWith('Says “')) return bounded(label)
-  const end = label.lastIndexOf('” · ')
-  if (end < 0) return {}
-  return { says: label.slice('Says “'.length, end), ...bounded(label.slice(end + '” · '.length)) }
-}
-
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /**
  * An automation's row: from its run in About while the bot's runs are read (`runs`), paused or gone as they say; from
- * the card alone before then (its said line and time, or as far as an older card's label tells them).
+ * the card alone before then (its said line and time).
  */
 export function automationRow(card: BotAutomationCard, runs: readonly BotRunItem[] | undefined, now: Date, locale?: string): ReminderRow {
   const run = runs?.find((entry) => entry.jobId === card.jobId)
-  const older = card.say === undefined && card.time === undefined ? splitLabel(card.label) : {}
-  const says = run?.say ?? card.say ?? older.says
+  const says = run?.say ?? card.say
   const { title, detail } = automationWords(run?.name ?? card.name, says, says !== undefined ? undefined : run?.does)
   const due = run?.nextAt && !run.paused ? Date.parse(run.nextAt) : NaN
-  const time = card.time ?? older.time
-  const when = scheduleWhenText(run?.when, run?.nextAt, now, locale) ?? (time ? capital(time) : '')
+  const when = scheduleWhenText(run?.when, run?.nextAt, now, locale) ?? (card.time ? capital(card.time) : '')
   return {
     key: rowKeyOf(card),
     title,
@@ -159,7 +141,7 @@ export function automationRow(card: BotAutomationCard, runs: readonly BotRunItem
 
 /**
  * A one-off reminder's row: on while the bot's reminders list it (`reminders`), else said already (its time has passed)
- * or cancelled. A service that lists none (`undefined`) leaves it on.
+ * or cancelled. On while the reminders are not read yet (`undefined`).
  */
 export function reminderRow(card: BotReminderCard, reminders: readonly BotReminderItem[] | undefined, now: Date, locale?: string): ReminderRow {
   const waiting = reminders?.find((entry) => entry.id === card.reminderId)

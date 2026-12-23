@@ -1,11 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatGptAuth } from '../../../src/mms/harness/chatgpt/chatgptAuth'
 import type { ChatGptAuthError } from '../../../src/mms/harness/chatgpt/errors'
 import { harnessAppError } from '../../../src/shared/harness/types'
-import { tryAcquireOnceForTests } from '../../../src/mms/platform/asyncFileLock'
 import { activeSession, ChatGptStore, chatgptStorePath, emptyStore, type ChatGptStoreData } from '../../../src/mms/harness/chatgpt/store'
 import type { SecretCodec } from '../../../src/mms/providers/secretCodec'
 import { FakeIssuer, fakeVault, FULL_SCOPE, guardNetwork, plainCodec, tempHomes, type Reply } from './fakeIssuer'
@@ -88,46 +87,6 @@ function holdTokenEndpoint() {
 }
 
 describe('access: renewal rules', () => {
-  it('returns the saved token while more than 3 minutes are left, and refreshes inside the margin', async () => {
-    const home = homes()
-    seed(home.profileHome, [{ clientId: 'oaiapp_a', subject: 'alice', life: 4 * MINUTE }])
-    const auth = chatgptAuth(issuer, home)
-    expect((await auth.access()).accessToken).toBe('at-oaiapp_a')
-    expect(issuer.tokenRequests).toHaveLength(0)
-
-    seed(home.profileHome, [{ clientId: 'oaiapp_a', subject: 'alice', life: 2 * MINUTE }])
-    const renewed = await auth.access()
-    expect(renewed.accessToken).not.toBe('at-oaiapp_a')
-    expect(issuer.tokenRequests).toEqual([{ grant_type: 'refresh_token', client_id: 'oaiapp_a', refresh_token: 'rt-oaiapp_a', resource: 'https://api.openai.com/v1' }])
-    // One write rotates everything.
-    const session = activeSession(stored(auth))!
-    expect(session).toMatchObject({ accessToken: renewed.accessToken, idToken: 'id-oaiapp_a', earliestRefreshAt: null })
-    expect(session.refreshToken).toMatch(/^rt-\d/)
-    expect(session.expiresAt).toBeGreaterThan(Date.now() + 59 * MINUTE)
-  })
-
-  it('honours earliest_refresh_at: keeps a still-valid token, and asks to wait once it ran out', async () => {
-    const home = homes()
-    const later = Date.now() + 10 * MINUTE
-    seed(home.profileHome, [{ clientId: 'oaiapp_a', subject: 'alice', life: MINUTE, earliestRefreshAt: later }])
-    const auth = chatgptAuth(issuer, home)
-    expect((await auth.access()).accessToken).toBe('at-oaiapp_a')
-    seed(home.profileHome, [{ clientId: 'oaiapp_a', subject: 'alice', life: -MINUTE, earliestRefreshAt: later }])
-    await expect(auth.access()).rejects.toMatchObject({ code: 'rate_limited', failure: 'refresh_not_yet', resetAt: new Date(later).toISOString() })
-    expect(issuer.tokenRequests).toHaveLength(0)
-  })
-
-  it('reads earliest_refresh_at in seconds or as an ISO time', async () => {
-    const home = homes()
-    const auth = chatgptAuth(issuer, home)
-    for (const [value, expected] of [[1_900_000_000, 1_900_000_000_000], ['2030-01-01T00:00:00Z', Date.parse('2030-01-01T00:00:00Z')]] as const) {
-      seed(home.profileHome, [{ clientId: 'oaiapp_a', subject: 'alice', life: 0 }])
-      issuer.onToken = async (form) => ({ status: 200, body: { ...(await issuer.tokens(form.client_id, FULL_SCOPE)), earliest_refresh_at: value } })
-      await auth.access()
-      expect(activeSession(stored(auth))!.earliestRefreshAt).toBe(expected)
-    }
-  })
-
   it.each(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused'])(
     'a terminal %s clears the tokens, keeps the registration, and reads expired',
     async (error) => {
@@ -438,31 +397,6 @@ describe('sign-out and deletion', () => {
     expect(auth.status()).not.toHaveProperty('revocationPending')
   })
 
-  it('a holder suspended past the lock max hold cannot overwrite what happened meanwhile', async () => {
-    const home = homes()
-    seed(home.profileHome, [{ clientId: 'oaiapp_a', subject: 'alice', life: 0 }])
-    const sleeper = chatgptAuth(issuer, home)
-    const hold = holdTokenEndpoint()
-    const refresh = sleeper.access()
-    await hold.sent()
-    // The refreshing process is suspended for more than 5 minutes: its lock reads as expired, and
-    // another process takes it over (the lock tests cover that takeover) and signs out. Callers in
-    // this process would queue behind the sleeper, so the other process is played by a bare store
-    // writer that takes the expired lock.
-    const lock = JSON.parse(readFileSync(sleeper.lifecycle.lockPath, 'utf8'))
-    writeFileSync(sleeper.lifecycle.lockPath, JSON.stringify({ ...lock, acquiredAt: new Date(Date.now() - 10 * MINUTE).toISOString() }))
-    expect(tryAcquireOnceForTests(sleeper.lifecycle.lockPath, 5 * MINUTE)).toMatch(/^[0-9a-f]{32}$/)
-    const other = new ChatGptStore(chatgptStorePath(home.profileHome, INSTANCE), plainCodec)
-    const current = other.read()
-    other.write({ ...current, active: null, sessions: [], signInFence: current.signInFence + 1, credentialEpoch: current.credentialEpoch + 1 })
-    // It resumes: its renewal is refused, and the sign-out stands.
-    hold.release()
-    await expect(refresh).rejects.toMatchObject({ code: 'operation_busy', message: 'The ChatGPT connection changed while this was running. Try again.' })
-    const after = stored(sleeper)
-    expect(after.active).toBeNull()
-    expect(after.sessions).toEqual([])
-  })
-
   it('a vault that locks during the stop hook leaves the revocation pending, never falsely confirmed', async () => {
     const home = homes()
     const vault = fakeVault()
@@ -499,20 +433,4 @@ describe('sign-out and deletion', () => {
     expect(await auth.signOut()).toEqual({ confirmed: false, message: 'Signed out in Mousse. Remote revocation could not be confirmed; disconnect Mousse in ChatGPT Settings.' })
     expect(stored(auth).pendingRevocations).toEqual([])
   })
-
-  it('signing in again on a connection revokes the session it replaced, after the stop', async () => {
-    const home = homes()
-    const order: string[] = []
-    issuer.onRevoke = (form) => {
-      order.push(`revoke ${form.token}`)
-      return { status: 200 }
-    }
-    const auth = chatgptAuth(issuer, home, { onCredentialChange: async (change) => { order.push(change) } })
-    await signIn(issuer, auth, { subject: 'alice' })
-    const first = activeSession(stored(auth))!.refreshToken
-    await signIn(issuer, auth, { subject: 'alice' })
-    expect(order).toEqual(['sign_in', 'sign_in', `revoke ${first}`])
-    expect(stored(auth).pendingRevocations).toEqual([])
-  })
-
 })

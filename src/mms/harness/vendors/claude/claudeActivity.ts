@@ -131,16 +131,6 @@ function changeFromHunks(path: string, change: ActivityFileChange['change'], bui
   }
 }
 
-function joinedEdits(edits: unknown): { oldText: string; newText: string } | undefined {
-  if (!Array.isArray(edits)) return undefined
-  const list = edits.map(record).filter((edit): edit is Record<string, unknown> => Boolean(edit))
-  if (list.length === 0) return undefined
-  return {
-    oldText: list.map((edit) => str(edit.old_string) ?? str(edit.oldText) ?? '').join('\n'),
-    newText: list.map((edit) => str(edit.new_string) ?? str(edit.newText) ?? '').join('\n')
-  }
-}
-
 function fileChangePatch(name: string, args: Record<string, unknown>): ActivityPatch | undefined {
   switch (name) {
     case 'Edit':
@@ -450,6 +440,8 @@ export function claudeActivityComplete(
       const agentId = str(result?.agentId) ?? str(result?.taskId)
       const duration = num(result?.totalDurationMs)
       const agentType = str(result?.agentType)
+      // A background agent's transcript, written as it works: its page reads it there once its turn is over.
+      const outputFile = launched ? str(result?.outputFile) : undefined
       return {
         // A launch placeholder is not the agent's result: the row stays open for its notification.
         handedOff: !isError && (launched || detached),
@@ -457,6 +449,7 @@ export function claudeActivityComplete(
           kind: 'subagent',
           ...(launched || detached ? { background: true } : {}),
           ...(agentId ? { nativeId: agentId } : {}),
+          ...(outputFile ? { outputFile } : {}),
           ...(duration !== undefined ? { durationMs: duration } : {}),
           ...(agentType ? { agentType } : {}),
           ...status

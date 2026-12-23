@@ -12,12 +12,13 @@ import type { IntegrationActor } from '../../../shared/integrations/actor'
 import type { McpServerTestResult, McpToolCallResult } from '../../../shared/integrations/results'
 import { mousseVersion } from '../../appVersion'
 import type { SettingsStore } from '../../settings/SettingsStore'
-import { McpRegistry } from './McpRegistry'
+import type { McpRegistry } from './McpRegistry'
 import { allocateProviderToolName } from './toolNames'
 import { currentDesktopVariables } from '../../harness/graphicalSession'
 import {
   ensureMcpOAuthAuthorized,
   FileMcpOAuthProvider,
+  hasMcpOAuthTokens,
   revokeStoredMcpOAuthSession,
   type OpenExternalFn
 } from './McpOAuthProvider'
@@ -25,12 +26,9 @@ import { TimeoutError, combineSignals, withAbortTimeout } from './abortTimeout'
 import { inferMcpAuthMode, classifyTransportError, shouldAttachOAuthProvider } from './authMode'
 import { buildConnectionKey, mcpInstallationId } from './connectionKey'
 import { mapMcpToolResult } from './mcpResults'
-import {
-  createLegacySingleProfileContext,
-  type IntegrationRuntimeContext
-} from '../profileContext'
+import type { IntegrationRuntimeContext } from '../profileContext'
 import { getManagedMcpOAuthDir } from '../nativePaths'
-import { missingReferences, redactSensitiveText, resolveRecord } from '../secrets'
+import { redactSensitiveText, resolveRecord } from '../secrets'
 import {
   isMcpToolAllowedForActor,
   resolveEffectiveMcpServers
@@ -201,8 +199,9 @@ export interface McpShutdownOptions {
 }
 
 export interface McpManagerDependencies {
-  context?: IntegrationRuntimeContext
   clientFactory?: McpClientFactory
+  /** Where a sign-in waits for the browser to come back (default: the port registered with sign-in sites). */
+  oauthCallbackPort?: number
   now?: () => number
   /** How long the ping after a timed-out stdio call may take (default 5 s). */
   pingTimeoutMs?: number
@@ -233,8 +232,8 @@ export class McpManager {
   private oauthProviders = new Map<string, FileMcpOAuthProvider>()
   private discoveryCache = new Map<string, { snapshot: Awaited<ReturnType<McpRegistry['discover']>>; fetchedAt: number }>()
   private static readonly DISCOVERY_TTL_MS = 30_000
-  private readonly context: IntegrationRuntimeContext
   private readonly clientFactory?: McpClientFactory
+  private readonly oauthCallbackPort?: number
   private readonly pingTimeoutMs: number
   private readonly owned = new McpOwnedWork()
   private drain: Promise<void> | null = null
@@ -245,19 +244,21 @@ export class McpManager {
   private extensionSessionResolver?: (lookup: ExtensionSessionLookup) => ExtensionMcpSession | undefined
 
   constructor(
-    private registry: McpRegistry,
+    private registry: Pick<McpRegistry, 'context' | 'discover'>,
     private settingsStore: SettingsStore,
     private openExternal: OpenExternalFn = async (url) => {
       logWarn('McpOAuth', `Open this URL to authorize: ${url}`)
     },
     deps: McpManagerDependencies = {}
   ) {
-    this.context = deps.context ?? createLegacySingleProfileContext()
     this.clientFactory = deps.clientFactory
+    this.oauthCallbackPort = deps.oauthCallbackPort
     this.pingTimeoutMs = deps.pingTimeoutMs ?? PING_TIMEOUT_MS
     this.extensionLaunch = deps.extensionLaunch
     this.extensionPanelEvent = deps.onExtensionPanelEvent
   }
+
+  private get context(): IntegrationRuntimeContext { return this.registry.context }
 
   /** Wires where extension servers' live panel events go (`ExtensionPanelSessionService.pushPanelEvent`). */
   setExtensionPanelEventHandler(handler: ((extensionId: string, params: unknown) => void) | undefined): void {
@@ -591,20 +592,42 @@ export class McpManager {
     }
     const serverUrl = server.url
 
-    await this.restartServer(server.installationId ?? server.id)
+    const installationId = mcpInstallationId(server)
+    await this.restartServer(installationId)
+    const oauthServer: McpServerConfig = { ...server, authMode: 'oauth' }
+    // Listing holds the sign-in: a page it opened would have nothing waiting for its answer.
+    const list = async (): Promise<void> => {
+      const release = await this.holdSignIn(oauthServer)
+      try {
+        await this.listToolsForServer(oauthServer, projectPath, combined)
+      } finally {
+        release?.()
+      }
+    }
+    if (hasMcpOAuthTokens(installationId, this.oauthDir(), this.context.profileId)) {
+      try {
+        await list()
+        return { success: true }
+      } catch (err) {
+        if (!isUnauthorizedError(err)) throw err
+        // The saved sign-in ended and could not be renewed: without it, the sign-in below starts anew.
+        await this.oauthProviders.get(installationId)?.invalidateCredentials('tokens')
+      }
+    }
     const authConfig = resolveAuthConfig(server)
     const provider = await this.owned.run('mcp-oauth', () =>
       this.awaitRaw(
         'mcp-oauth-raw',
         ensureMcpOAuthAuthorized(
-          mcpInstallationId(server),
+          installationId,
           serverUrl,
           authConfig,
           openExternal,
           {
             oauthDir: this.oauthDir(),
             profileId: this.context.profileId,
-            signal: combined
+            signal: combined,
+            callbackPort: this.oauthCallbackPort
           }
         )
       )
@@ -613,8 +636,8 @@ export class McpManager {
       await provider.revoke().catch(() => {})
       throw abortFrom(this.owned.signal.reason)
     }
-    this.oauthProviders.set(mcpInstallationId(server), provider)
-    await this.listToolsForServer({ ...server, authMode: 'oauth' }, projectPath, combined)
+    this.oauthProviders.set(installationId, provider)
+    await list()
     return { success: true }
   }
 
@@ -1526,7 +1549,7 @@ function pruneEmptyHeaders(headers: Record<string, string>): Record<string, stri
 
 function isUnauthorizedError(err: unknown): boolean {
   const name = err instanceof Error ? err.name : ''
-  if (name === 'UnauthorizedError') return true
+  if (name === 'UnauthorizedError' || (err as { category?: unknown } | undefined)?.category === 'auth-required') return true
   const classified = classifyTransportError(err)
   return classified.category === 'auth-required' || classified.category === 'unauthorized'
 }
@@ -1542,5 +1565,3 @@ function describeSchemaError(schema: Record<string, unknown> | undefined): strin
 function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
-
-export { missingReferences }

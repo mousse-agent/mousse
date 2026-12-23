@@ -104,18 +104,107 @@ export function searchSql(options: { trigram: boolean; perThread: boolean }): st
     : `${select} FROM temp.search_scope s CROSS JOIN msg m ON m.thread_id = s.id WHERE instr(m.folded, ?) > 0 ${page}`
 }
 
+const quoteFts = (word: string): string => `"${word.replace(/"/g, '""')}"`
+
+/** Splits a lowercased query into unique non-empty whitespace-delimited words (capped for SQLite compound query safety). */
+function searchWords(query: string): string[] {
+  return [...new Set(query.trim().split(/\s+/).filter(Boolean))].slice(0, 12)
+}
+
+/**
+ * Multi-word search across scoped threads:
+ * - `perThread: false`: messages containing every word in any order (trigram FTS5 AND for 3+ char words, `instr` for shorter).
+ * - `perThread: true`: threads where every word appears in at least one message (same message or across messages),
+ *   returning the earliest message matching the first word.
+ */
+function runMultiWordSearch(
+  db: DatabaseSync,
+  words: readonly string[],
+  options: { limit: number; offset: number; perThread: boolean }
+): IndexHit[] {
+  if (options.perThread) {
+    const clauses: string[] = []
+    const params: Array<string | number> = []
+    for (const word of words) {
+      if ([...word].length >= 3) {
+        clauses.push('SELECT DISTINCT m.thread_id FROM msg_fts JOIN msg m ON m.id = msg_fts.rowid JOIN temp.search_scope s ON s.id = m.thread_id WHERE msg_fts MATCH ?')
+        params.push(quoteFts(word))
+      } else {
+        clauses.push('SELECT DISTINCT m.thread_id FROM temp.search_scope s CROSS JOIN msg m ON m.thread_id = s.id WHERE instr(m.folded, ?) > 0')
+        params.push(word)
+      }
+    }
+    const first = words[0]!
+    const firstTrigram = [...first].length >= 3
+    const sql = firstTrigram
+      ? `WITH matched AS (${clauses.join(' INTERSECT ')})
+         SELECT m.thread_id AS threadId, m.message_id AS messageId, m.body AS body, min(m.ord) AS first
+         FROM msg_fts
+         JOIN msg m ON m.id = msg_fts.rowid
+         JOIN matched k ON k.thread_id = m.thread_id
+         JOIN temp.search_scope s ON s.id = m.thread_id
+         WHERE msg_fts MATCH ?
+         GROUP BY m.thread_id
+         ORDER BY s.ord
+         LIMIT ? OFFSET ?`
+      : `WITH matched AS (${clauses.join(' INTERSECT ')})
+         SELECT m.thread_id AS threadId, m.message_id AS messageId, m.body AS body, min(m.ord) AS first
+         FROM matched k
+         JOIN temp.search_scope s ON s.id = k.thread_id
+         CROSS JOIN msg m ON m.thread_id = k.thread_id
+         WHERE instr(m.folded, ?) > 0
+         GROUP BY m.thread_id
+         ORDER BY s.ord
+         LIMIT ? OFFSET ?`
+    params.push(firstTrigram ? quoteFts(first) : first, options.limit, options.offset)
+    const rows = db.prepare(sql).all(...params)
+    return (rows as unknown as IndexHit[]).map(({ threadId, messageId, body }) => ({ threadId, messageId, body }))
+  }
+
+  const trigramWords = words.filter((word) => [...word].length >= 3)
+  const shortWords = words.filter((word) => [...word].length < 3)
+  const where: string[] = []
+  const params: Array<string | number> = []
+  let from: string
+  if (trigramWords.length > 0) {
+    from = 'FROM msg_fts JOIN msg m ON m.id = msg_fts.rowid JOIN temp.search_scope s ON s.id = m.thread_id'
+    where.push('msg_fts MATCH ?')
+    params.push(trigramWords.map(quoteFts).join(' '))
+  } else {
+    from = 'FROM temp.search_scope s CROSS JOIN msg m ON m.thread_id = s.id'
+  }
+  for (const word of shortWords) {
+    where.push('instr(m.folded, ?) > 0')
+    params.push(word)
+  }
+  params.push(options.limit, options.offset)
+  const sql = `SELECT m.thread_id AS threadId, m.message_id AS messageId, m.body AS body ${from} WHERE ${where.join(' AND ')} ORDER BY s.ord, m.ord, m.rid LIMIT ? OFFSET ?`
+  const rows = db.prepare(sql).all(...params)
+  return (rows as unknown as IndexHit[]).map(({ threadId, messageId, body }) => ({ threadId, messageId, body }))
+}
+
 /** Runs a search on an open index: fills the scope, runs the query and empties the scope again. */
 export function searchRows(db: DatabaseSync, request: IndexSearchRequest): IndexHit[] {
   const query = request.query
-  const trigram = [...query].length >= 3
+  const words = searchWords(query)
+  if (!words.length) return []
   db.exec(SEARCH_SCOPE_TABLE)
   db.exec('DELETE FROM temp.search_scope')
   try {
     // A thread listed twice keeps its first place.
     db.prepare('INSERT OR IGNORE INTO temp.search_scope(id, ord) SELECT value, key FROM json_each(?)')
       .run(JSON.stringify(request.threads.map((thread) => thread.id)))
+    if (words.length > 1) {
+      return runMultiWordSearch(db, words, {
+        limit: request.limit,
+        offset: request.offset ?? 0,
+        perThread: request.perThread === true
+      })
+    }
+    const single = words[0]!
+    const trigram = [...single].length >= 3
     const rows = db.prepare(searchSql({ trigram, perThread: request.perThread === true }))
-      .all(trigram ? `"${query.replace(/"/g, '""')}"` : query, request.limit, request.offset ?? 0)
+      .all(trigram ? quoteFts(single) : single, request.limit, request.offset ?? 0)
     return (rows as unknown as IndexHit[]).map(({ threadId, messageId, body }) => ({ threadId, messageId, body }))
   } finally {
     db.exec('DELETE FROM temp.search_scope')

@@ -141,7 +141,7 @@
   color: var(--text-secondary);
 }
 
-.bot-reminder-row:has(> .bot-reminder-undo) > :not(.bot-reminder-undo) { visibility: hidden; }
+.bot-reminder-row[data-undoing] > :not(.bot-reminder-undo) { visibility: hidden; }
 
 .bot-reminder-undo-text {
   flex: 1 1 auto;

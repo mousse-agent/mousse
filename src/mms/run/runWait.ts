@@ -1,14 +1,17 @@
 import { ROUTED_RUN_WAIT_MAX_MS } from '../../shared/bridge/routed'
 import { readRunResultText } from './delegation/hold'
+import { carriesOn, handOffOf } from './restartContinuation'
 import type { RunEngine } from './RunEngine'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus } from './types'
+import { waitUntil } from './waitUntil'
 
 /**
  * `runs.wait` on the computer that runs the thread (issue #1160): `thread_wait` of an agent on another computer. It waits
  * at most `ROUTED_RUN_WAIT_MAX_MS` for a run of the thread to end, or to wait on a person (a question, an approval or an
  * MCP request: nothing an agent elsewhere may answer), and answers from this computer's run events.
  *
- * - With `runId`, that run; a usage-limit pause that hands it on to the run continuing it is followed, as on one computer.
+ * - With `runId`, that run; a usage-limit pause, or a restart, that hands it on to the run continuing it is followed, as
+ *   on one computer, and so is a message that joined a running reply into the run that read it.
  * - Without, the run that is active or paused now, else the next one waiting to start. A thread with no run but a message
  *   in its queue is never answered `idle`: the wait goes on until a run starts (or it times out).
  */
@@ -33,6 +36,8 @@ export interface RunWaitReply {
   run?: RunWaitRun
   /** The run the wait was asked about, when a usage-limit pause handed it on to `run`. */
   continuedFrom?: string
+  /** Earlier runs verified on the computer that owns this thread, for matching pending notifications. */
+  ancestorRunIds?: string[]
   /** What waits on a person there: how many requests. */
   needsInput?: { requests: number }
   /** Why a thread with no running work is not idle: a run is preparing, or a message waits in its queue. */
@@ -67,6 +72,26 @@ function runView(run: RunRecord): RunWaitRun {
   }
 }
 
+/** Run id and any earlier runs it legitimately continues (pause or restart hand-off), newest first. */
+export function runLineageIds(engine: Pick<RunEngine, 'getRun'>, run: RunRecord, continuedFrom?: string): string[] {
+  const ids: string[] = [run.runId]
+  const seen = new Set<string>(ids)
+  let current: RunRecord | null = run
+  for (let hops = 0; hops < 20 && current; hops += 1) {
+    const earlierId = current.outcome?.continuationOf
+    if (!earlierId || seen.has(earlierId)) break
+    const earlier = engine.getRun(earlierId)
+    if (!earlier || earlier.threadId !== run.threadId) break
+    const handOff = handOffOf(earlier)
+    if (!handOff || !carriesOn(handOff, current)) break
+    ids.push(earlierId)
+    seen.add(earlierId)
+    current = earlier
+  }
+  if (continuedFrom && !seen.has(continuedFrom)) ids.push(continuedFrom)
+  return ids
+}
+
 /** One wait. Never throws for a run that is not there: the routed row already checked `runId` belongs to the thread. */
 export async function waitOnRun(
   deps: RunWaitDeps,
@@ -78,13 +103,21 @@ export async function waitOnRun(
   let target = request.runId
   let continuedFrom: string | undefined
 
-  /** The run that answers for `run`: itself, or the run a pause handed it on to. */
+  /** The run that answers for `run`: itself, or the run a pause or a restart handed it on to. */
   const followed = (run: RunRecord): RunRecord => {
     let current = run
     for (let hops = 0; hops < 20 && TERMINAL_RUN_STATUSES.has(current.status); hops++) {
-      const endedBy = current.outcome?.pause?.endedBy
-      if (endedBy !== 'resume' && endedBy !== 'resume_now') break
-      const next = engine.listRuns(threadId, { limit: 20 }).find((entry) => entry.outcome?.continuationOf === current.runId)
+      // Its message joined a running reply: that run answers it.
+      const joined = current.outcome?.joinedRunId ? engine.getRun(current.outcome.joinedRunId) : null
+      if (joined) {
+        continuedFrom ??= current.runId
+        current = joined
+        continue
+      }
+      const handOff = handOffOf(current)
+      if (!handOff) break
+      const from = current.runId
+      const next = engine.listRuns(threadId, { limit: 20 }).find((entry) => entry.outcome?.continuationOf === from && carriesOn(handOff, entry))
       if (!next) break
       continuedFrom ??= current.runId
       current = next
@@ -116,38 +149,29 @@ export async function waitOnRun(
     if (run && target) target = run.runId
     if (run && TERMINAL_RUN_STATUSES.has(run.status)) return finished(run)
     const requests = deps.waitingOnPerson(threadId)
-    if (run && requests > 0) return { status: 'needs_input', run: runView(run), needsInput: { requests }, ...(continuedFrom ? { continuedFrom } : {}) }
+    const ancestors = run?.outcome?.continuationOf && (final || requests > 0)
+      ? { ancestorRunIds: runLineageIds(engine, run).slice(1) }
+      : {}
+    if (run && requests > 0) return { status: 'needs_input', run: runView(run), ...ancestors, needsInput: { requests }, ...(continuedFrom ? { continuedFrom } : {}) }
     if (!run) {
       const queued = deps.queued(threadId)
       if (queued === 0) return { status: 'idle', ...(requests > 0 ? { needsInput: { requests } } : {}) }
       return final ? { status: 'timeout', pending: 'queued_message' } : undefined
     }
     if (!final) return undefined
-    return { status: 'timeout', run: runView(run), ...(run.status === 'queued' ? { pending: 'preparing' as const } : {}), ...(continuedFrom ? { continuedFrom } : {}) }
+    return { status: 'timeout', run: runView(run), ...ancestors, ...(run.status === 'queued' ? { pending: 'preparing' as const } : {}), ...(continuedFrom ? { continuedFrom } : {}) }
   }
 
-  const now = look(timeoutMs === 0)
-  if (now) return now
-  return new Promise<RunWaitReply>((resolve) => {
-    let done = false
-    const finish = (final: boolean): void => {
-      if (done) return
-      const reply = look(final)
-      if (!reply) return
-      done = true
-      clearTimeout(timer)
-      clearInterval(poll)
-      unsubscribe()
-      request.signal?.removeEventListener('abort', onAbort)
-      resolve(reply)
-    }
+  return waitUntil<RunWaitReply>({
+    look: () => look(false),
+    // The last look always answers.
+    last: () => look(true)!,
     // A run's status is an event; a question or approval is not, so it is looked for on a short interval.
-    const unsubscribe = engine.store.onEvent((event) => {
-      if (event.threadId === threadId && event.type === 'run.status') finish(false)
-    })
-    const poll = setInterval(() => finish(false), deps.pollMs ?? 500)
-    const timer = setTimeout(() => finish(true), timeoutMs)
-    const onAbort = (): void => finish(true)
-    request.signal?.addEventListener('abort', onAbort, { once: true })
+    subscribe: (again) => engine.store.onEvent((event) => {
+      if (event.threadId === threadId && event.type === 'run.status') again()
+    }),
+    pollMs: deps.pollMs ?? 500,
+    timeoutMs,
+    signal: request.signal
   })
 }

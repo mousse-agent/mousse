@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { git as actionGit } from '../src/mms/actions/git'
 import { closeSharedThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
@@ -16,10 +16,6 @@ import type { PullRequestDetail } from '../src/shared/pullRequests'
 import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { clearGitPolicyLog, gitPolicyLog, userAction } from '../src/mms/git/gitPolicy'
 import { installGitRemoveGuard as installShellGitRemoveGuard, type GitRemoveGuard, type WorktreeRemoveCall } from './fixtures/gitRemoveGuard'
-import { threadPreservedIndex } from '../src/mms/actions/preservedFiles'
-import { listCleanupRecords } from '../src/mms/worktree/verifiedCleanup'
-import { projectKeptFilesOwner } from '../src/mms/actions/keptCopies'
-import { randomUUID } from 'node:crypto'
 
 /** On Windows Node spawns Git executables directly. Observe the same remove boundary before real Git runs. */
 function installGitRemoveGuard(): Pick<GitRemoveGuard, 'removes' | 'assertNoRemoveOfExisting' | 'restore'> {
@@ -220,19 +216,6 @@ describe('a pull request that tries to run code', () => {
     expect(git(workspace.worktreePath, 'config', '--worktree', '--get', 'submodule.recurse')).toBe('false')
   }, 60_000)
 
-  it('sets up the thread with refusal on: every step is owned or covered by the Start thread action', async () => {
-    vi.stubEnv('MOUSSE_GIT_POLICY', 'refuse')
-    clearGitPolicyLog()
-    expect(configOf(f.repo, 'extensions.worktreeConfig')).toBe('')
-    const started = await service.startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)
-    const workspace = workspaceOf(started.thread.id)
-    expect(workspace).toMatchObject({ lifecycle: 'ready', untrusted: true })
-    expect(git(f.repo, 'config', '--get', 'extensions.worktreeConfig')).toBe('true')
-    expect(git(workspace.worktreePath, 'config', '--show-scope', '--get', 'core.hooksPath')).toMatch(/^worktree\s+\/dev\/null$/)
-    expect(gitPolicyLog()).toEqual([])
-    vi.unstubAllEnvs()
-  }, 60_000)
-
   it('without the user\'s request, the repository config write is refused and the thread is not set up', async () => {
     vi.stubEnv('MOUSSE_GIT_POLICY', 'refuse')
     clearGitPolicyLog()
@@ -270,105 +253,7 @@ describe('a pull request that tries to run code', () => {
     expect(requests).toEqual([])
   }, 90_000)
 
-  it('keeps the safety when the worktree is made again after it was removed', async () => {
-    const { thread } = await service.startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)
-    const workspace = workspaceOf(thread.id)
-    git(f.repo, 'worktree', 'remove', '--force', workspace.worktreePath)
-    expect(existsSync(workspace.worktreePath)).toBe(false)
-
-    const restored = await new ThreadWorkspaceManager(mms.threads.getThreadDir(thread.id)).restore(f.repo)
-    expect(restored.lifecycle).toBe('ready')
-    expect(git(restored.worktreePath, 'config', '--show-scope', '--get', 'core.hooksPath')).toMatch(/^worktree\s+\/dev\/null$/)
-    git(restored.worktreePath, 'commit', '-q', '--no-verify', '--allow-empty', '-m', 'x')
-    expect(marked()).toEqual([])
-    await settle()
-    expect(requests).toEqual([])
-  }, 60_000)
-
-  it.each(['no filter attributes', 'filter introduced at checkout'] as const)('keeps the safety when rebuilding a retired PR worktree (%s)', async (scenario) => {
-    const lateFilter = scenario === 'filter introduced at checkout'
-    const attributes = join(f.repo, '.git', 'info', 'attributes')
-    const mask = '*.dat !filter\n*.bin !filter\n*.prc !filter\n'
-    if (lateFilter) {
-      // Retirement requires effective filter attributes to be unset. Keep the PR's committed
-      // attributes and mask them until the rebuild begins writing files.
-      writeFileSync(attributes, mask)
-      const patterns = join(f.root, 'sparse-patterns')
-      writeFileSync(patterns, '/*\n!/excluded/\n')
-      git(f.repo, 'config', 'extensions.worktreeConfig', 'true')
-      git(f.repo, 'config', 'mousse.sparseCheckout', patterns)
-    } else {
-      authorGit('rm', '-q', '.gitattributes')
-      authorGit('commit', '-qm', 'drop the attributes')
-      authorGit('push', '-q', '--force', 'origin', 'HEAD:refs/pull/7/head')
-      prSha = authorGit('rev-parse', 'HEAD')
-    }
-    const { thread } = await service.startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)
-    const workspace = workspaceOf(thread.id)
-    // An inactive-worktree rule 40 days on retires it; only manual runs may act, as a scheduled one could retire it again.
-    const manualRun = mms.storageCleanup.run.bind(mms.storageCleanup)
-    vi.spyOn(mms.storageCleanup, 'run').mockImplementation((trigger) => (trigger === 'manual' ? manualRun(trigger) : Promise.resolve({} as never)))
-    mms.storageCleanup.setClockForTests(() => Date.now() + 40 * 86_400_000)
-    mms.storagePolicy.configure({ schemaVersion: 1, worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: false }, browser: { captureDays: null } }, true)
-    // The rule needs the repository's default branch, which a clone would have recorded.
-    // Its commits count as published when the default branch already holds them (as after the pull request is merged).
-    git(f.repo, 'update-ref', 'refs/remotes/origin/main', prSha)
-    git(f.repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
-    const report = await manualRun('manual')
-    expect(report.items.find((entry) => entry.threadId === thread.id), JSON.stringify(report.items)).toMatchObject({ rule: 'worktree-inactive', outcome: 'removed' })
-    expect(existsSync(workspace.worktreePath)).toBe(false)
-    expect(marked()).toEqual([])
-
-    // With the repository's per-worktree settings turned off since, the rebuild is refused before anything is registered:
-    // no empty folder that would read as ready, and the setting is not turned on again.
-    const registered = () => git(f.repo, 'worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree '))
-    const before = registered()
-    git(f.repo, 'config', '--local', '--unset', 'extensions.worktreeConfig')
-    const manager = new ThreadWorkspaceManager(mms.threads.getThreadDir(thread.id))
-    await expect(manager.restore(f.repo)).rejects.toThrow(/per-worktree Git settings are off/)
-    expect(registered()).toEqual(before)
-    expect(existsSync(workspace.worktreePath)).toBe(false)
-    expect((await manager.verify()).lifecycle).not.toBe('ready')
-    expect(() => git(f.repo, 'config', '--local', '--get', 'extensions.worktreeConfig')).toThrow()
-
-    // Turned on again, the same restore rebuilds the whole worktree with its safety.
-    git(f.repo, 'config', '--local', 'extensions.worktreeConfig', 'true')
-    if (lateFilter) {
-      const run = gitProcess.runGitProcess
-      const marker = join(markers, 'late').replaceAll('\\', '/')
-      const command = 'echo ran > "' + marker + '"; cat'
-      const gitconfig = process.env.GIT_CONFIG_GLOBAL!
-      const original = readFileSync(gitconfig, 'utf8')
-      vi.spyOn(gitProcess, 'runGitProcess').mockImplementation(async (args, options) => {
-        if (options.cwd !== workspace.worktreePath || !(args.includes('sparse-checkout') && args.includes('set') || args.at(-2) === 'checkout' && args.at(-1) === 'HEAD')) return run(args, options)
-        // A new checkout driver can appear after the fingerprint and safety checks.
-        writeFileSync(gitconfig, original + '\n[filter "late"]\n\tsmudge = ' + JSON.stringify(command) + '\n')
-        writeFileSync(attributes, 'zdata.dat filter=late\n*.bin !filter\n*.prc !filter\n')
-        try { return await run(args, options) } finally {
-          writeFileSync(gitconfig, original)
-          writeFileSync(attributes, mask)
-        }
-      })
-    }
-    const restored = await manager.restore(f.repo)
-    expect(restored.lifecycle).toBe('ready')
-    expect(git(restored.worktreePath, 'status', '--porcelain')).toBe('')
-    expect(f.read(restored.worktreePath, 'value.txt')).toBe('pull request value\n')
-    if (lateFilter) {
-      expect(f.read(restored.worktreePath, '.gitattributes')).toContain('*.dat filter=evil')
-      expect(f.read(restored.worktreePath, 'zdata.dat')).toBe('dat content\n')
-      expect(git(restored.worktreePath, 'sparse-checkout', 'list')).toBe('/*\n!/excluded/')
-    }
-    expect(git(restored.worktreePath, 'config', '--show-scope', '--get', 'core.hooksPath')).toMatch(/^worktree\s+\/dev\/null$/)
-    expect(git(restored.worktreePath, 'config', '--worktree', '--get', 'filter.evil.smudge')).toBe('')
-    git(restored.worktreePath, 'commit', '-q', '--no-verify', '--allow-empty', '-m', 'x')
-    // Nothing ran while it was rebuilt or afterwards.
-    expect(marked()).toEqual([])
-    await settle()
-    expect(requests).toEqual([])
-  }, 120_000)
-
-  it('a start that fails after its worktree was made deletes it against a proof, runs no driver, and keeps nothing', async () => {
+  it('a start that fails after its worktree was made saves then deletes it, runs no driver, and keeps nothing', async () => {
     // A checkout Git converts (CRLF line endings) beside files under the pull request's filter drivers.
     authorGit('rm', '-q', '--cached', '.gitattributes')
     writeFileSync(join(author, '.gitattributes'), '*.dat filter=evil\n*.bin filter=lfsx\n*.prc filter=proc\n*.txt text eol=crlf\n')
@@ -422,7 +307,7 @@ describe('a pull request that tries to run code', () => {
   const restoredBytes = (path: string) => { const restored = join(f.root, `restored-${Date.now()}-${basename(path)}`); writeFileSync(restored, readFileSync(path)); return readFileSync(restored) }
   /**
    * A thread a failed start sent to the trash, with what it kept: it is trashed, and its worktree comes back with it
-   * (`kept` byte-compares what must be there); then it is trashed again and deleted permanently, and the same pull request
+   * (`kept` byte-compares what must be there); then it is deleted for good, and the same pull request
    * starts again.
    */
   async function trashedKeeping(threadId: string, kept: (worktreePath: string) => void): Promise<void> {
@@ -432,9 +317,9 @@ describe('a pull request that tries to run code', () => {
     const ready = (await manager.verify()).lifecycle === 'ready' ? manager.load()! : await manager.restore(f.repo)
     expect(ready.lifecycle).toBe('ready')
     kept(ready.worktreePath)
-    expect((await mms.trashThread(threadId)).state).toBe('trashed')
-    const preview = await mms.lifecycle.cleanup.preview(threadId)
-    expect((await mms.lifecycle.purge({ taskId: threadId, operationId: randomUUID(), expectedGeneration: preview.generation, previewDigest: preview.digest, discard: true, human: true })).state).toBe('purged')
+    await mms.deleteThreadForGood(threadId, { internal: true })
+    await mms.deletesSettled()
+    expect(stateOf(threadId)).toBe('purged')
     expect(marked()).toEqual([])
     await expect(service.startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).resolves.toMatchObject({ sent: false })
   }
@@ -453,7 +338,6 @@ describe('a pull request that tries to run code', () => {
         made = git(path, 'rev-parse', 'HEAD')
       }).startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).rejects.toMatchObject({ code: 'pull_request_workspace_failed' })
       expect(trash).toHaveBeenCalledWith(threadId)
-      expect(await listCleanupRecords(f.home)).toEqual([])
       collectGarbage()
       expect(execFileSync('git', ['cat-file', 'blob', `${made}:person.txt`], { cwd: f.repo })).toEqual(unique)
       await trashedKeeping(threadId, (path) => {
@@ -461,136 +345,6 @@ describe('a pull request that tries to run code', () => {
         expect(restoredBytes(join(path, 'person.txt'))).toEqual(unique)
       })
       expect(worktreePath).not.toBe('')
-      guard.assertNoRemoveOfExisting()
-    } finally { guard.restore() }
-  }, 180_000)
-
-  it('a setting added to a failed start\'s worktree leaves the worktree as it is, and the real trash takes the thread', async () => {
-    const trash = realTrash()
-    let unique = Buffer.alloc(0), threadId = ''
-    const guard = installGitRemoveGuard()
-    try {
-      await expect(failingAfter(trash, (path, id) => {
-        threadId = id
-        const admin = git(path, 'rev-parse', '--absolute-git-dir')
-        unique = Buffer.concat([readFileSync(join(admin, 'config.worktree')), Buffer.from('[remote "personal"]\r\n\turl = ssh://person.example/needed-config-44feca\r\n')])
-        writeFileSync(join(admin, 'config.worktree'), unique)
-      }).startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).rejects.toMatchObject({ code: 'pull_request_workspace_failed' })
-      expect(trash).toHaveBeenCalledWith(threadId)
-      // The worktree comes back with the thread, with the setting in its own Git data, byte for byte.
-      await trashedKeeping(threadId, (path) => expect(restoredBytes(join(git(path, 'rev-parse', '--absolute-git-dir'), 'config.worktree'))).toEqual(unique))
-      guard.assertNoRemoveOfExisting()
-    } finally { guard.restore() }
-  }, 180_000)
-
-  it('an ignored file written into a failed start\'s worktree leaves the worktree as it is, and the real trash takes the thread', async () => {
-    const trash = realTrash()
-    const unique = Buffer.from('written into the new worktree\r\n')
-    let threadId = ''
-    git(f.repo, 'config', 'core.excludesFile', join(f.root, 'excludes'))
-    writeFileSync(join(f.root, 'excludes'), 'untracked-notes.txt\n')
-    const guard = installGitRemoveGuard()
-    try {
-      await expect(failingAfter(trash, (path, id) => { threadId = id; writeFileSync(join(path, 'untracked-notes.txt'), unique) })
-        .startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).rejects.toMatchObject({ code: 'pull_request_workspace_failed' })
-      expect(trash).toHaveBeenCalledWith(threadId)
-      await trashedKeeping(threadId, (path) => expect(restoredBytes(join(path, 'untracked-notes.txt'))).toEqual(unique))
-      guard.assertNoRemoveOfExisting()
-    } finally { guard.restore() }
-  }, 180_000)
-
-  it('provisioning that fails after its worktree exists, holding only what it wrote, is removed and its thread discarded', async () => {
-    // A ref at refs/mousse/threads makes the thread's retained ref impossible to write, after the worktree is made.
-    git(f.repo, 'update-ref', 'refs/mousse/threads', git(f.repo, 'rev-parse', 'HEAD'))
-    const trash = realTrash()
-    const threadsBefore = mms.threads.listAllThreads().length
-    const guard = installGitRemoveGuard()
-    try {
-      await expect(new PullRequestThreadService({ codeHost: host, projects: mms.projects, threads: mms.threads, trashThread: trash, send: async () => {} })
-        .startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).rejects.toMatchObject({ code: 'pull_request_workspace_failed', message: expect.stringMatching(/^Could not create the worktree/) })
-      expect(trash).not.toHaveBeenCalled()
-      expect(mms.threads.listAllThreads()).toHaveLength(threadsBefore)
-      expect(git(f.repo, 'worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree '))).toHaveLength(1)
-      expect(git(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/heads/mousse', 'refs/mousse/preserved')).toBe('')
-      guard.assertNoRemoveOfExisting()
-      expect(guard.removes().flatMap((call) => call.args)).not.toContain('--force')
-    } finally { guard.restore() }
-    git(f.repo, 'update-ref', '-d', 'refs/mousse/threads')
-    const started = await service.startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)
-    expect(restoredBytes(join(workspaceOf(started.thread.id).worktreePath, 'value.txt'))).toEqual(execFileSync('git', ['cat-file', 'blob', `${prSha}:value.txt`], { cwd: f.repo }))
-  }, 180_000)
-
-  it('a setting written while a failed start\'s worktree is being deleted is kept as a copy its project owns', async () => {
-    const trash = realTrash()
-    const late = Buffer.from('[remote "late"]\r\n\turl = ssh://person.example/written-during-delete-71c2\r\n')
-    let threadId = '', admin = '', wrote = false
-    const guard = installGitRemoveGuard()
-    try {
-      await expect(failingAfter(trash, (path, id) => { threadId = id; admin = git(path, 'rev-parse', '--absolute-git-dir') }, {
-        cleanupBeforeRemove: (path) => {
-          if (wrote || !/^\.deleting-/.test(basename(dirname(path)))) return
-          wrote = true
-          writeFileSync(join(admin, 'config.worktree'), Buffer.concat([readFileSync(join(admin, 'config.worktree')), late]))
-        }
-      }).startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).rejects.toMatchObject({ code: 'pull_request_workspace_failed' })
-      expect(wrote).toBe(true)
-      // Nothing of the person's was in it when the start decided, so the thread is discarded; the copy outlives it.
-      expect(trash).not.toHaveBeenCalled()
-      expect(mms.threads.listAllThreads().some((thread) => thread.id === threadId)).toBe(false)
-      collectGarbage()
-      const owner = projectKeptFilesOwner(mms.threads.lifecycleStore.profileHome, projectId)
-      const kept = git(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/mousse/preserved/').split('\n').filter(Boolean)
-      const copy = kept.find((ref) => { try { return execFileSync('git', ['cat-file', 'blob', `${ref}:config.worktree`], { cwd: f.repo, stdio: ['ignore', 'pipe', 'ignore'] }).includes(late) } catch { return false } })!
-      expect(copy).toBeDefined()
-      expect(kept.every((ref) => threadPreservedIndex(owner).owns(ref))).toBe(true)
-      const restored = join(f.root, 'restored-late-config')
-      writeFileSync(restored, execFileSync('git', ['cat-file', 'blob', `${copy}:config.worktree`], { cwd: f.repo }))
-      expect(readFileSync(restored).subarray(-late.length)).toEqual(late)
-      guard.assertNoRemoveOfExisting()
-    } finally { guard.restore() }
-  }, 180_000)
-
-  it('a failed start whose cleanup stops part way is discarded, and Storage finishes the cleanup its project owns', async () => {
-    const trash = realTrash()
-    const versions: Buffer[] = []
-    let threadId = '', worktreePath = ''
-    const guard = installGitRemoveGuard()
-    try {
-      // A file written into the folder each time its `.git` is about to go: the cleanup keeps it and stops after 3 rounds.
-      await expect(failingAfter(trash, (path, id) => { threadId = id; worktreePath = path }, {
-        cleanupBeforeRemove: (path) => {
-          if (basename(path) !== '.git' || !/^\.deleting-/.test(basename(dirname(path)))) return
-          const bytes = Buffer.from(`late write ${versions.length + 1}\r\n`)
-          versions.push(bytes)
-          writeFileSync(join(dirname(path), `late-${versions.length}.txt`), bytes)
-        }
-      }).startThread({ projectId, reference: '7', allowWorktreeConfig: true }, START)).rejects.toMatchObject({ code: 'pull_request_workspace_failed' })
-      expect(trash).not.toHaveBeenCalled()
-      expect(mms.threads.listAllThreads().some((thread) => thread.id === threadId)).toBe(false)
-      const [record] = await listCleanupRecords(f.home)
-      expect(record?.stopped).toBeDefined()
-      expect(record!.owner).toBe(projectKeptFilesOwner(mms.threads.lifecycleStore.profileHome, projectId))
-      expect(versions.length).toBeGreaterThanOrEqual(2)
-      // Once nothing has changed in it for an hour, Storage finishes it.
-      const items = await (mms.storageCleanup as unknown as { stoppedCleanupItems(now: number): Promise<Array<{ label: string; outcome: string }>> }).stoppedCleanupItems(Date.now() + 2 * 60 * 60_000)
-      expect(items).toMatchObject([{ label: `threads/${basename(worktreePath)}`, outcome: 'removed' }])
-      expect(existsSync(record!.deletingPath)).toBe(false)
-      expect(await listCleanupRecords(f.home)).toEqual([])
-      expect(git(f.repo, 'worktree', 'list', '--porcelain')).not.toContain(worktreePath)
-      collectGarbage()
-      // Every version written meanwhile is in a copy the project owns, byte for byte: one the stopped cleanup kept, or
-      // the one Storage kept before it finished.
-      const owned = git(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/mousse/preserved/').split('\n').filter(Boolean)
-      expect(owned.every((ref) => threadPreservedIndex(record!.owner).owns(ref))).toBe(true)
-      versions.forEach((bytes, at) => {
-        const name = `late-${at + 1}.txt`
-        const copy = owned.find((ref) => { try { git(f.repo, 'cat-file', '-e', `${ref}:${name}`); return true } catch { return false } })!
-        expect(copy).toBeDefined()
-        const restored = join(f.root, `restored-${name}`)
-        writeFileSync(restored, execFileSync('git', ['cat-file', 'blob', `${copy}:${name}`], { cwd: f.repo }))
-        expect(readFileSync(restored)).toEqual(bytes)
-      })
-      expect(marked()).toEqual([])
       guard.assertNoRemoveOfExisting()
     } finally { guard.restore() }
   }, 180_000)

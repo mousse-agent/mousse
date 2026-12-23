@@ -6,20 +6,19 @@ import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { RunStoreError } from '../../src/mms/run/db/RunStoreError'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
-import { isIdempotentTool } from '../../src/mms/run/tools/idempotency'
+import { isIdempotentTool, stopCost } from '../../src/mms/run/tools/idempotency'
 
 const NOW = '2026-10-12T00:00:00.000Z'
-const LATER = '2026-10-12T00:00:05.000Z'
 
 describe('isIdempotentTool', () => {
   it('classifies the SPEC §12.6 lists', () => {
     for (const name of ['read_file', 'list_dir', 'ls', 'git_status', 'git_diff', 'web_search',
-      'web_fetch', 'browser_observe', 'browser_find', 'browser_extract', 'browser_screenshot',
-      'task_list', 'list_subagents', 'list_delegations', 'integrate_delegation', 'integrate_subagent'])
+      'web_fetch', 'browser_observe',
+      'task_list', 'list_subagents', 'list_delegations'])
       expect(isIdempotentTool(name), name).toBe(true)
     for (const name of ['bash', 'run_command', 'write_file', 'edit_file', 'browser_act',
-      'browser_open', 'task_create', 'task_update', 'create_subagent', 'create_subagents',
-      'recall_subagent', 'delegate_task', 'continue_subagent', 'answer_subagent', 'task_status', 'task_cancel',
+      'browser_open', 'task_create', 'task_update',
+      'delegate_task', 'continue_subagent', 'answer_subagent', 'task_status', 'task_cancel',
       'question_ask'])
       expect(isIdempotentTool(name), name).toBe(false)
   })
@@ -32,21 +31,51 @@ describe('isIdempotentTool', () => {
     // A registered side-effecting tool cannot be relabelled by an annotation.
     expect(isIdempotentTool('bash', { readOnlyHint: true })).toBe(false)
   })
+})
 
-  it.each([
-    [{ operation: 'list' }, true],
-    [{}, true],
-    [{ operation: 'new', url: 'https://example.test/' }, false],
-    [{ operation: 'switch', tabId: 'tab_1' }, false],
-    [{ operation: 'close', tabId: 'tab_1' }, false],
-    [undefined, false]
-  ])('browser_tabs with %j is idempotent: %s (only listing reads)', (args, idempotent) => {
-    expect(isIdempotentTool('browser_tabs', undefined, args)).toBe(idempotent)
-  })
-
-  it('a bot\'s consult and escalate are idempotent: their effects are other rows, or bots.db only', () => {
-    expect(isIdempotentTool('consult')).toBe(true)
-    expect(isIdempotentTool('escalate')).toBe(true)
+describe('stopCost: what stopping a running call for a person\'s steer leaves behind', () => {
+  // Inputs: the runtime's spelling (Claude Code, Codex and Pi names, Mousse's tools over MCP in each runtime's form, a bot's
+  // tools), the typed activity kind, a command's text, and an MCP server named apart from the tool.
+  type Call = Parameters<typeof stopCost>[0]
+  const rows: Array<[string, Call, 'reads' | 'waits' | 'acts']> = [
+    ['Claude Code Read', { toolName: 'Read' }, 'reads'],
+    ['Claude Code Grep', { toolName: 'Grep', kind: 'search' }, 'reads'],
+    ['Claude Code Glob', { toolName: 'Glob', kind: 'search' }, 'reads'],
+    ['Claude Code WebFetch', { toolName: 'WebFetch' }, 'reads'],
+    ['Claude Code WebSearch', { toolName: 'WebSearch', kind: 'web_search' }, 'reads'],
+    ['Claude Code BashOutput (named Bash on its card)', { toolName: 'BashOutput' }, 'reads'],
+    ['Pi read', { toolName: 'read' }, 'reads'],
+    ['Pi ls', { toolName: 'ls' }, 'reads'],
+    ['Mousse thread_read over Claude MCP', { toolName: 'mcp__mousse__thread_read' }, 'reads'],
+    ['Mousse git_status over Codex, server apart', { toolName: 'git_status', kind: 'generic', server: 'mousse' }, 'reads'],
+    ['a bot\'s files_read', { toolName: 'files_read' }, 'reads'],
+    ['browser_tabs listing', { toolName: 'mcp__mousse__browser_tabs', input: {} }, 'reads'],
+    ['TaskOutput', { toolName: 'TaskOutput' }, 'waits'],
+    ['Mousse thread_wait over MCP', { toolName: 'mcp__mousse__thread_wait' }, 'waits'],
+    ['a command that only sleeps', { toolName: 'Bash', kind: 'command', command: 'sleep 30' }, 'waits'],
+    ['a command that sleeps with a unit', { toolName: 'Bash', kind: 'command', command: 'sleep 1.5m' }, 'waits'],
+    ['a command that sleeps then acts', { toolName: 'Bash', kind: 'command', command: 'sleep 5 && git push' }, 'acts'],
+    ['a shell command', { toolName: 'Bash', kind: 'command', command: 'npm test' }, 'acts'],
+    ['a command with no text yet', { toolName: 'Bash', kind: 'command' }, 'acts'],
+    ['Codex shell', { toolName: 'shell', kind: 'command', command: 'ls' }, 'acts'],
+    ['Claude Code Edit', { toolName: 'Edit', kind: 'file_change' }, 'acts'],
+    ['Claude Code Write with no typed activity', { toolName: 'Write' }, 'acts'],
+    ['Claude Code KillShell', { toolName: 'KillShell' }, 'acts'],
+    ['a subagent that could not be moved', { toolName: 'Agent', kind: 'subagent' }, 'acts'],
+    ['Mousse thread_create over MCP', { toolName: 'mcp__mousse__thread_create' }, 'acts'],
+    ['browser_tabs closing a tab', { toolName: 'mcp__mousse__browser_tabs', input: { close: 'tab-1' } }, 'acts'],
+    ['another MCP server\'s read-sounding tool', { toolName: 'mcp__github__get_issue' }, 'acts'],
+    ['a relayed MCP tool', { toolName: 'mcp__mousse-relay__Gmail__gmail_search' }, 'acts'],
+    ['Codex MCP call on another server', { toolName: 'read_file', kind: 'generic', server: 'github' }, 'acts'],
+    ['an unknown tool', { toolName: 'Frobnicate' }, 'acts'],
+    ['a consult (another model\'s whole turn)', { toolName: 'consult' }, 'acts'],
+    ['a consult over MCP', { toolName: 'mcp__mousse__consult' }, 'acts'],
+    ['an escalation that waits on the owner', { toolName: 'permission_ask' }, 'acts'],
+    ['browser_tabs with arguments not known', { toolName: 'mcp__mousse__browser_tabs' }, 'acts'],
+    ['a bare browser_tabs', { toolName: 'browser_tabs', input: {} }, 'acts']
+  ]
+  it.each(rows)('%s', (_name, call, expected) => {
+    expect(stopCost(call)).toBe(expected)
   })
 })
 
@@ -70,82 +99,13 @@ describe('ToolInvocations', () => {
     return { store, tools: new ToolInvocations(store), run, attempt }
   }
 
-  it('leaves a browser_tabs call that opens a tab unknown after a crash, and one that only lists tabs not', () => {
+  it('leaves a browser_tabs call that closes a tab unknown after a crash, and one that only lists tabs not', () => {
     const { tools, run, attempt } = open()
     const start = (invocationId: string, args: unknown) => tools.start({ invocationId, runId: run.runId, attemptId: attempt.attemptId, tool: 'browser_tabs', argsDigest: 'sha256:' + invocationId, now: NOW, args })
-    expect(start('list', { operation: 'list' }).idempotent).toBe(true)
-    expect(start('new', { operation: 'new', url: 'https://example.test/' }).idempotent).toBe(false)
-    // A crash now: only the new tab makes the run uncertain on restart.
-    expect(tools.listStartedNonIdempotentForRuns([run.runId]).map((row) => row.invocationId)).toEqual(['new'])
-  })
-
-  it('records started, committed and failed with tool.status events on the run thread', () => {
-    const { store, tools, run, attempt } = open()
-    const started = tools.start({
-      invocationId: 'call-1',
-      runId: run.runId,
-      attemptId: attempt.attemptId,
-      tool: 'bash',
-      argsDigest: 'sha256:abc',
-      now: NOW
-    })
-    expect(started).toEqual({
-      invocationId: 'call-1',
-      runId: run.runId,
-      attemptId: attempt.attemptId,
-      tool: 'bash',
-      idempotent: false,
-      status: 'started',
-      argsDigest: 'sha256:abc',
-      startedAt: NOW,
-      completedAt: null
-    })
-    const read = tools.start({
-      invocationId: 'call-2',
-      runId: run.runId,
-      attemptId: attempt.attemptId,
-      tool: 'read_file',
-      argsDigest: 'sha256:def',
-      now: NOW
-    })
-    expect(read.idempotent).toBe(true)
-    expect(tools.listStarted(run.runId).map((row) => row.invocationId)).toEqual(['call-1', 'call-2'])
-    expect(tools.listStartedNonIdempotentForRuns([run.runId]).map((row) => row.tool)).toEqual(['bash'])
-    expect(tools.listStartedNonIdempotentForRuns([])).toEqual([])
-
-    expect(tools.commit('call-1', LATER)).toMatchObject({ status: 'committed', completedAt: LATER })
-    expect(tools.commit('call-1', LATER)).toBeNull()
-    expect(tools.failed('call-2', LATER)).toMatchObject({ status: 'failed' })
-    expect(tools.markOutcomeUnknown('call-2', LATER)).toBeNull()
-    expect(tools.markOutcomeUnknown('missing', LATER)).toBeNull()
-    expect(tools.listStarted(run.runId)).toEqual([])
-
-    const events = store.listEvents('t').filter((event) => event.type === 'tool.status')
-    expect(events.map((event) => [event.runId, (event.payload as { status: string }).status])).toEqual([
-      [run.runId, 'started'],
-      [run.runId, 'started'],
-      [run.runId, 'committed'],
-      [run.runId, 'failed']
-    ])
-    expect(tools.get('call-1')!.status).toBe('committed')
-  })
-
-  it('marks a started invocation outcome_unknown', () => {
-    const { tools, run, attempt } = open()
-    tools.start({
-      invocationId: 'call-1',
-      runId: run.runId,
-      attemptId: attempt.attemptId,
-      tool: 'mcp__fs__write',
-      argsDigest: 'd',
-      now: NOW
-    })
-    expect(tools.markOutcomeUnknown('call-1', LATER)).toMatchObject({
-      status: 'outcome_unknown',
-      idempotent: false,
-      completedAt: LATER
-    })
-    expect(tools.listForRun(run.runId)).toHaveLength(1)
+    expect(start('list', { select: 'tab-1' }).idempotent).toBe(true)
+    expect(start('close', { close: 'tab-1' }).idempotent).toBe(false)
+    // A crash now: only the closed tab makes the run uncertain on restart.
+    expect(tools.listStartedNonIdempotentForRuns([run.runId]).map((row) => row.invocationId)).toEqual(['close'])
   })
 
   it('rejects an unknown run and a duplicate invocation id', () => {

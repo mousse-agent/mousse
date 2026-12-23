@@ -14,8 +14,8 @@ import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../setting
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { CopyButton } from '../settings/IconButtons'
 import { CloudflareReachRow } from './CloudflareSetup'
-import { LanFirewallNotice } from './LanFirewallNotice'
-import { hasFeatures } from './ways'
+import { LanAccessNotice } from './LanAccessNotice'
+import { tunnelUrl } from './ways'
 
 /** What Test says when the helper could not reach its own route (1b §1.5). */
 export const TEST_FAILED = "Couldn't confirm from this network"
@@ -198,7 +198,7 @@ function RouteRows({
           </span>
         }
       />
-      {reach.lan && window.mousse?.platform === 'win32' && <LanFirewallNotice />}
+      {reach.lan && <LanAccessNotice status={status} />}
       <SettingsRow
         title="Tailscale"
         description={
@@ -268,8 +268,8 @@ function RouteRows({
           )
         }
         control={
-          // A code-free link over the tunnel: Let a device in on its Link (a helper that names the way).
-          tunnelNow && hasFeatures(status, 'invite-way') && (
+          // A code-free link over the tunnel: Add a device with its link.
+          tunnelNow && (
             <button
               type="button"
               className="settings-btn"
@@ -310,14 +310,6 @@ function RouteRows({
       )}
     </>
   )
-}
-
-/** A stored tunnel route as its owner typed it: `wss://x/mousse-net/1` reads `https://x`. */
-export function tunnelUrl(route: string): string {
-  const match = /^wss:\/\/([^/]+)(\/.*)?$/.exec(route)
-  if (!match) return route
-  const path = (match[2] ?? '').replace(/\/mousse-net\/1$/, '')
-  return `https://${match[1]}${path}`
 }
 
 /** When the next registration starts, as the row says it: the time of day, to the second. */

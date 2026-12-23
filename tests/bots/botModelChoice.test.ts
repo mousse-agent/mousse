@@ -1,11 +1,11 @@
 /**
- * Bot Phase 1 §5.6: the hidden model choice. A depth maps to a tier and an effort; subscriptions,
- * then newer releases, win within a tier; a usage limit moves to the next candidate; a model the
+ * Bot Phase 1 §5.6: the hidden model choice for a bot with no model picked. A standard model first, at its default
+ * effort; subscriptions, then newer releases, win within a tier; a usage limit moves to the next candidate; a model the
  * owner named is used only while it is there.
  */
 import { describe, expect, it } from 'vitest'
 import { botModelCandidates } from '../../src/mms/bots/model/candidates'
-import { chooseBotModel, effortFor, nameMatch, type BotModelCandidate } from '../../src/mms/bots/model/chooseModel'
+import { chooseBotModel, nameMatch, type BotModelCandidate } from '../../src/mms/bots/model/chooseModel'
 import type { BotRuntimeHold } from '../../src/mms/bots/seams'
 import { bundledModelCatalog } from '../../src/mms/models/modelCatalog'
 import { UsageLimitTracker } from '../../src/mms/models/usageLimits'
@@ -34,73 +34,39 @@ const PI = [pi('gpt-5.1', 'standard'), pi('gpt-5.1-mini', 'small'), pi('gpt-5-pr
 const BOTH = [...PI, ...CLAUDE]
 
 describe('chooseBotModel', () => {
-  it('Claude subscription and a Pi OpenAI key: normal is Claude standard at its default effort', () => {
-    expect(chooseBotModel({ mode: 'auto', depth: 'normal' }, BOTH, now)).toEqual({ selection: { instanceId: 'claude:bots', model: 'claude-sonnet-5-5', effort: 'medium' } })
+  it('a Claude subscription and a Pi OpenAI key: the subscription\'s newest standard model at its default effort', () => {
+    expect(chooseBotModel({ mode: 'auto' }, BOTH, now)).toEqual({ selection: { instanceId: 'claude:bots', model: 'claude-sonnet-5-5', effort: 'medium' } })
   })
 
-  it('the same, deep: Claude frontier at high effort', () => {
-    expect(chooseBotModel({ mode: 'auto', depth: 'deep' }, BOTH, now)).toEqual({ selection: { instanceId: 'claude:bots', model: 'claude-opus-5-5', effort: 'high' } })
-  })
-
-  it('the same, quick: Claude standard at low effort (not Haiku)', () => {
-    expect(chooseBotModel({ mode: 'auto', depth: 'quick' }, BOTH, now)).toEqual({ selection: { instanceId: 'claude:bots', model: 'claude-sonnet-5-5', effort: 'low' } })
-  })
-
-  it('Pi only: a Pi model of the right tier for each depth', () => {
-    expect(chooseBotModel({ mode: 'auto', depth: 'normal' }, PI, now)).toEqual({ selection: { instanceId: 'pi:openai', model: 'gpt-5.1', effort: 'medium' } })
-    // Deep on a key paid by use: the standard model at high effort, never the pricier frontier one.
-    expect(chooseBotModel({ mode: 'auto', depth: 'deep' }, PI, now)).toEqual({ selection: { instanceId: 'pi:openai', model: 'gpt-5.1', effort: 'high' } })
-    expect(chooseBotModel({ mode: 'auto', depth: 'quick' }, PI, now)).toEqual({ selection: { instanceId: 'pi:openai', model: 'gpt-5.1', effort: 'low' } })
-  })
-
-  it('after a usage limit on Claude, normal falls to Pi; with every candidate limited, all_limited with the earliest reset', () => {
+  it('after a usage limit on Claude, Pi is next; with every candidate limited, all_limited with the earliest reset', () => {
     const limited = BOTH.map((candidate) => (candidate.instanceId === 'claude:bots' ? { ...candidate, limitedUntil: '2026-11-07T14:00:00.000Z' } : candidate))
-    expect(chooseBotModel({ mode: 'auto', depth: 'normal' }, limited, now)).toEqual({ selection: { instanceId: 'pi:openai', model: 'gpt-5.1', effort: 'medium' } })
+    expect(chooseBotModel({ mode: 'auto' }, limited, now)).toEqual({ selection: { instanceId: 'pi:openai', model: 'gpt-5.1', effort: 'medium' } })
     const all = limited.map((candidate) => (candidate.instanceId === 'pi:openai' ? { ...candidate, limitedUntil: '2026-11-07T12:00:00.000Z' } : candidate))
-    expect(chooseBotModel({ mode: 'auto', depth: 'normal' }, all, now)).toEqual({ problem: 'all_limited', until: '2026-11-07T12:00:00.000Z', instanceId: 'pi:openai' })
+    expect(chooseBotModel({ mode: 'auto' }, all, now)).toEqual({ problem: 'all_limited', until: '2026-11-07T12:00:00.000Z', instanceId: 'pi:openai' })
     // A reset that passed counts for nothing.
     const passed = BOTH.map((candidate) => ({ ...candidate, limitedUntil: '2026-11-07T09:00:00.000Z' }))
-    expect(chooseBotModel({ mode: 'auto', depth: 'normal' }, passed, now)).toMatchObject({ selection: { model: 'claude-sonnet-5-5' } })
+    expect(chooseBotModel({ mode: 'auto' }, passed, now)).toMatchObject({ selection: { model: 'claude-sonnet-5-5' } })
   })
 
-  it('deep by usage takes a frontier model first only on a subscription; one paid by use comes after standard, and alone it is still used', () => {
-    const gateway = [pi('anthropic/claude-opus-5', 'frontier'), pi('deepseek/flash', 'standard')]
-    expect(chooseBotModel({ mode: 'auto', depth: 'deep' }, gateway, now)).toMatchObject({ selection: { model: 'deepseek/flash' } })
-    expect(chooseBotModel({ mode: 'auto', depth: 'deep' }, [...gateway, ...BOTH], now)).toMatchObject({ selection: { instanceId: 'claude:bots', model: 'claude-opus-5-5' } })
-    // Nothing but the paid frontier model: the chat would run on it too.
-    expect(chooseBotModel({ mode: 'auto', depth: 'deep' }, [pi('anthropic/claude-opus-5', 'frontier')], now)).toMatchObject({ selection: { model: 'anthropic/claude-opus-5' } })
-  })
-
-  it('small is used only when no standard model exists; unknown only when no known tier does', () => {
-    const smallOnly = [claude('claude-haiku-5-5', 'small', '2026-10-07'), { ...pi('local-thing', 'unknown') }]
-    expect(chooseBotModel({ mode: 'auto', depth: 'quick' }, smallOnly, now)).toMatchObject({ selection: { model: 'claude-haiku-5-5' } })
-    expect(chooseBotModel({ mode: 'auto', depth: 'deep' }, smallOnly, now)).toMatchObject({ selection: { model: 'claude-haiku-5-5' } })
-    expect(chooseBotModel({ mode: 'auto', depth: 'normal' }, [pi('local-thing', 'unknown')], now)).toMatchObject({ selection: { model: 'local-thing' } })
+  it('frontier only when no standard model is ready, small after that, unknown last', () => {
+    const [frontier, small, unknown] = [pi('anthropic/claude-opus-5', 'frontier'), claude('claude-haiku-5-5', 'small', '2026-10-07'), pi('local-thing', 'unknown')]
+    expect(chooseBotModel({ mode: 'auto' }, [frontier, pi('deepseek/flash', 'standard')], now)).toMatchObject({ selection: { model: 'deepseek/flash' } })
+    expect(chooseBotModel({ mode: 'auto' }, [unknown, small, frontier], now)).toMatchObject({ selection: { model: 'anthropic/claude-opus-5' } })
+    expect(chooseBotModel({ mode: 'auto' }, [unknown, small], now)).toMatchObject({ selection: { model: 'claude-haiku-5-5' } })
+    expect(chooseBotModel({ mode: 'auto' }, [unknown], now)).toMatchObject({ selection: { model: 'local-thing' } })
   })
 
   it('no candidates: no_provider', () => {
-    expect(chooseBotModel({ mode: 'auto', depth: 'normal' }, [], now)).toEqual({ problem: 'no_provider' })
+    expect(chooseBotModel({ mode: 'auto' }, [], now)).toEqual({ problem: 'no_provider' })
   })
 
   it('named: an exact name, a family word or an id; a model that is not there is named_unavailable', () => {
-    expect(chooseBotModel({ mode: 'named', model: 'opus', depth: 'normal' }, BOTH, now)).toEqual({ selection: { instanceId: 'claude:bots', model: 'claude-opus-5-5', effort: 'medium' } })
-    expect(chooseBotModel({ mode: 'named', model: 'Sonnet 4.6', depth: 'deep' }, BOTH, now)).toEqual({ selection: { instanceId: 'claude:bots', model: 'claude-sonnet-4-6', effort: 'high' } })
+    expect(chooseBotModel({ mode: 'named', model: 'opus' }, BOTH, now)).toEqual({ selection: { instanceId: 'claude:bots', model: 'claude-opus-5-5', effort: 'medium' } })
+    expect(chooseBotModel({ mode: 'named', model: 'Sonnet 4.6' }, BOTH, now)).toEqual({ selection: { instanceId: 'claude:bots', model: 'claude-sonnet-4-6', effort: 'medium' } })
     // A family word picks the newest of the family.
-    expect(chooseBotModel({ mode: 'named', model: 'sonnet', depth: 'normal' }, BOTH, now)).toMatchObject({ selection: { model: 'claude-sonnet-5-5' } })
-    expect(chooseBotModel({ mode: 'named', model: 'gpt-5-pro', depth: 'normal' }, BOTH, now)).toMatchObject({ selection: { model: 'gpt-5-pro' } })
-    expect(chooseBotModel({ mode: 'named', model: 'grok', depth: 'normal' }, BOTH, now)).toEqual({ problem: 'named_unavailable' })
-  })
-})
-
-describe('efforts', () => {
-  it('quick low, deep high, normal the default; the nearest offered otherwise', () => {
-    expect(effortFor('quick', { efforts: ['medium', 'high'] })).toBe('medium')
-    expect(effortFor('deep', { efforts: ['low', 'medium'] })).toBe('medium')
-    expect(effortFor('normal', { efforts: ['low', 'medium'], defaultEffort: 'medium' })).toBe('medium')
-    expect(effortFor('normal', { efforts: ['low', 'medium'] })).toBeUndefined()
-    expect(effortFor('deep', { efforts: [] })).toBeUndefined()
-    // "none" is never a depth's effort.
-    expect(effortFor('quick', { efforts: ['none', 'medium'] })).toBe('medium')
+    expect(chooseBotModel({ mode: 'named', model: 'sonnet' }, BOTH, now)).toMatchObject({ selection: { model: 'claude-sonnet-5-5' } })
+    expect(chooseBotModel({ mode: 'named', model: 'gpt-5-pro' }, BOTH, now)).toMatchObject({ selection: { model: 'gpt-5-pro' } })
+    expect(chooseBotModel({ mode: 'named', model: 'grok' }, BOTH, now)).toEqual({ problem: 'named_unavailable' })
   })
 })
 
@@ -169,7 +135,7 @@ describe('a usage limit on one model', () => {
       ['gemini-4-neon', undefined],
       ['gemini-4-hydrogen', '2026-11-07T12:00:00.000Z']
     ])
-    expect(chooseBotModel({ mode: 'auto', depth: 'normal' }, candidates, now)).toMatchObject({ selection: { model: 'gemini-4-neon' } })
-    expect(chooseBotModel({ mode: 'auto', depth: 'normal' }, candidates, new Date('2026-11-07T12:00:01.000Z'))).toMatchObject({ selection: { model: 'gemini-4-hydrogen' } })
+    expect(chooseBotModel({ mode: 'auto' }, candidates, now)).toMatchObject({ selection: { model: 'gemini-4-neon' } })
+    expect(chooseBotModel({ mode: 'auto' }, candidates, new Date('2026-11-07T12:00:01.000Z'))).toMatchObject({ selection: { model: 'gemini-4-hydrogen' } })
   })
 })

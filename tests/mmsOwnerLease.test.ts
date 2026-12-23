@@ -1,151 +1,93 @@
-import {
-  closeSync,
-  existsSync,
-  mkdtempSync,
-  openSync,
-  rmSync,
-  utimesSync,
-  writeFileSync
-} from 'fs'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'fs'
+import { execFileSync, spawnSync } from 'child_process'
+import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import {
-  acquireMmsOwnerLease,
-  getMmsOwnerPath,
-  mayReclaimUnreadableOwner,
-  MmsOwnerBusyError,
-  OWNER_CORRUPT_STALE_MS,
-  OWNER_PUBLICATION_GRACE_MS,
-  releaseMmsOwnerLease,
-  resolveOwnerStatus,
-  tryAcquireMmsOwnerLease
-} from '../src/mms/ownership/MmsOwnerLease'
-import { PROCESS_INSTANCE_ID } from '../src/mms/queue/processLiveness'
-import { MousseMainService } from '../src/mms/MousseMainService'
-import { resolveDaemonHostInvocation } from '../src/cli/daemonHost'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { grepWorkspace } from '../src/mms/files/WorkspaceGrep'
+import { listChangedFiles } from '../src/mms/git/reviewDiff'
+import { acquireMmsOwnerLease, getMmsOwnerPath, MMS_LOCK_FILENAME, MmsOwnerBusyError, readOwnerRecord, readyService, runningService } from '../src/mms/ownership/MmsOwnerLease'
+import { resolveLocalEndpoint } from '../src/mms/protocol/endpoint'
 
-describe('MmsOwnerLease', () => {
-  let home: string
+let home: string
+beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'mousse-owner-')) })
+afterEach(() => { rmSync(home, { recursive: true, force: true }) })
 
-  beforeEach(() => {
-    home = mkdtempSync(join(tmpdir(), 'mousse-owner-'))
-  })
+const DEAD_PID = 2_147_000_111
 
-  afterEach(() => {
-    rmSync(home, { recursive: true, force: true })
-  })
+it('one holder at a time: a second one is told who holds the home, and gets it after the release', async () => {
+  const first = await acquireMmsOwnerLease(home, { kind: 'daemon', version: '9.9.9' })
+  const refused = await acquireMmsOwnerLease(home, { kind: 'daemon', waitMs: 0 }).catch((error: unknown) => error)
+  expect(refused).toBeInstanceOf(MmsOwnerBusyError)
+  expect((refused as Error).message).toContain(`pid ${process.pid}, version 9.9.9`)
+  expect(readOwnerRecord(home)?.token).toBe(first.owner.token)
 
-  it('acquires exclusive owner with fencing token and kind', () => {
-    const handle = tryAcquireMmsOwnerLease(home, { kind: 'daemon', version: '1.0' })
-    expect(handle).not.toBeNull()
-    expect(handle!.owner.pid).toBe(process.pid)
-    expect(handle!.owner.processInstanceId).toBe(PROCESS_INSTANCE_ID)
-    expect(handle!.owner.token).toBeTruthy()
-    expect(handle!.owner.kind).toBe('daemon')
-    expect(handle!.owner.protocolVersion).toBe(1)
-    handle!.release()
-    expect(existsSync(getMmsOwnerPath(home))).toBe(false)
-  })
+  const waiting = acquireMmsOwnerLease(home, { kind: 'daemon' })
+  first.release()
+  const second = await waiting
+  expect(readOwnerRecord(home)?.token).toBe(second.owner.token)
+  // The first one's handle no longer says anything about the home.
+  first.release()
+  expect(() => first.setEndpoint('late')).toThrow()
+  expect(readOwnerRecord(home)?.token).toBe(second.owner.token)
+  second.release()
+  expect(existsSync(getMmsOwnerPath(home))).toBe(false)
+})
 
-  it('refuses concurrent live owner acquisition', () => {
-    const a = acquireMmsOwnerLease(home, { kind: 'gui' })
-    expect(tryAcquireMmsOwnerLease(home, { kind: 'daemon' })).toBeNull()
-    expect(() => acquireMmsOwnerLease(home, { kind: 'cli' })).toThrow(MmsOwnerBusyError)
-    a.release()
-  })
+it.each([
+  ['half written', '{"pid":'],
+  ['of a process that is gone', JSON.stringify({ pid: DEAD_PID, token: 'old', home: '/', acquiredAt: '', kind: 'daemon', protocolVersion: 2 })],
+  ['naming a process that runs', JSON.stringify({ pid: process.pid, token: 'old', home: '/', acquiredAt: '', kind: 'daemon', protocolVersion: 2 })]
+])('a record %s keeps nobody out, and looking never removes it', async (_name, contents) => {
+  writeFileSync(getMmsOwnerPath(home), contents)
+  runningService(home)
+  await readyService(home)
+  expect(existsSync(getMmsOwnerPath(home))).toBe(true)
+  const lease = await acquireMmsOwnerLease(home, { kind: 'daemon', waitMs: 0 })
+  expect(readOwnerRecord(home)?.token).toBe(lease.owner.token)
+  lease.release()
+})
 
-  it('reclaims dead owner', () => {
-    writeFileSync(
-      getMmsOwnerPath(home),
-      JSON.stringify({
-        pid: 2_147_000_111,
-        processInstanceId: 'dead',
-        token: 'dead-tok',
-        home,
-        acquiredAt: new Date().toISOString(),
-        heartbeatAt: new Date().toISOString(),
-        kind: 'daemon',
-        protocolVersion: 1
-      }),
-      'utf-8'
-    )
-    const handle = tryAcquireMmsOwnerLease(home, { kind: 'cli' })
-    expect(handle).not.toBeNull()
-    handle!.release()
-  })
+it('a service is found while it starts, and is ready once something listens where its record says', async () => {
+  const lease = await acquireMmsOwnerLease(home, { kind: 'daemon' })
+  expect(runningService(home)?.token).toBe(lease.owner.token)
+  expect(await readyService(home)).toBeNull()
+  const { path } = resolveLocalEndpoint(home)
+  lease.setEndpoint(path)
+  expect(await readyService(home)).toBeNull()
+  const server = createServer((socket) => socket.end())
+  await new Promise<void>((resolve) => server.listen(path, resolve))
+  expect((await readyService(home))?.token).toBe(lease.owner.token)
+  await new Promise((resolve) => server.close(resolve))
+  lease.release()
+})
 
-  it('recent corrupt owner is fail-closed', () => {
-    const path = getMmsOwnerPath(home)
-    writeFileSync(path, '{broken', 'utf-8')
-    const now = Date.now()
-    utimesSync(
-      path,
-      new Date(now - OWNER_PUBLICATION_GRACE_MS - 50),
-      new Date(now - OWNER_PUBLICATION_GRACE_MS - 50)
-    )
-    expect(mayReclaimUnreadableOwner(path, now)).toBe(false)
-    expect(tryAcquireMmsOwnerLease(home, { kind: 'test' })).toBeNull()
-    expect(() => acquireMmsOwnerLease(home, { kind: 'test' })).toThrow(MmsOwnerBusyError)
-  })
+it('a home whose path is too long for a socket is taken like any other', async () => {
+  const deep = join(home, 'd'.repeat(120), 'e'.repeat(120))
+  const lease = await acquireMmsOwnerLease(deep, { kind: 'daemon', waitMs: 0 })
+  expect(readOwnerRecord(deep)?.token).toBe(lease.owner.token)
+  lease.release()
+})
 
-  it('old corrupt owner can be reclaimed', () => {
-    const path = getMmsOwnerPath(home)
-    writeFileSync(path, '%%%', 'utf-8')
-    const old = Date.now() - OWNER_CORRUPT_STALE_MS - 5_000
-    utimesSync(path, new Date(old), new Date(old))
-    expect(mayReclaimUnreadableOwner(path)).toBe(true)
-    const handle = tryAcquireMmsOwnerLease(home, { kind: 'test' })
-    expect(handle).not.toBeNull()
-    handle!.release()
-  })
+it('reading a whole folder with the home in it does not drop the lock', async () => {
+  const lease = await acquireMmsOwnerLease(home, { kind: 'daemon' })
+  const elsewhere = () => spawnSync(process.execPath, ['-e', "new (require('node:sqlite').DatabaseSync)(process.argv[1], { timeout: 0 }).exec('BEGIN EXCLUSIVE')", join(home, MMS_LOCK_FILENAME)]).status
+  writeFileSync(join(home, 'note.txt'), 'needle\n')
+  const found = await grepWorkspace(home, 'needle', { timeoutMs: 10_000, deps: { detectGit: async () => ({ ok: false, reason: 'not-a-repo' }) } })
+  expect(found.matches.map(({ path }) => path)).toEqual(['note.txt'])
+  expect(elsewhere()).toBe(1)
 
-  it('exact-token heartbeat and release; release refuses wrong token', () => {
-    const handle = acquireMmsOwnerLease(home, { kind: 'daemon' })
-    expect(handle.heartbeat()).toBe(true)
-    expect(releaseMmsOwnerLease(home, 'wrong')).toBe(false)
-    expect(existsSync(getMmsOwnerPath(home))).toBe(true)
-    expect(handle.release()).toBe(true)
-    expect(handle.release()).toBe(true) // idempotent via handle flag
-  })
+  execFileSync('git', ['init', '-q'], { cwd: home })
+  const { files } = await listChangedFiles(home, { from: null, to: { kind: 'worktree' } })
+  expect(files.find(({ path }) => path === MMS_LOCK_FILENAME)).toMatchObject({ additions: 0, countsExact: true })
+  expect(elsewhere()).toBe(1)
+  lease.release()
+  expect(elsewhere()).toBe(0)
+})
 
-  it('release does not unlink empty publication', () => {
-    const handle = acquireMmsOwnerLease(home, { kind: 'cli' })
-    const token = handle.owner.token
-    handle.release()
-    const path = getMmsOwnerPath(home)
-    const fd = openSync(path, 'wx')
-    closeSync(fd)
-    expect(releaseMmsOwnerLease(home, token)).toBe(false)
-    expect(existsSync(path)).toBe(true)
-  })
-
-  it('MousseMainService create holds lease; stop releases once; failure cleans up', async () => {
-    const mms = await MousseMainService.create({
-      homeDir: home,
-      headless: true,
-      ownerKind: 'test',
-      requireOwnership: true
-    })
-    expect(mms.getOwnerRecord()?.kind).toBe('test')
-    expect(resolveOwnerStatus(home).owned).toBe(true)
-
-    // Concurrent create fails
-    await expect(
-      MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'cli' })
-    ).rejects.toThrow(MmsOwnerBusyError)
-
-    await mms.stop()
-    await mms.stop() // idempotent
-    expect(resolveOwnerStatus(home).owned).toBe(false)
-  })
-
-  it('daemon host resolver picks system node outside Electron and reports the node-pty probe', () => {
-    const loadable = resolveDaemonHostInvocation(undefined, { nodePtyOk: true })
-    expect(loadable.mode).toBe('system-node')
-    expect(loadable.nodePtyOk).toBe(true)
-    const broken = resolveDaemonHostInvocation(undefined, { nodePtyOk: false })
-    expect(broken.mode).toBe('system-node')
-    expect(broken.nodePtyOk).toBe(false)
-  })
+it.runIf(process.platform !== 'win32')('only this user may read the record, which holds the token', async () => {
+  const lease = await acquireMmsOwnerLease(home, { kind: 'daemon' })
+  lease.setEndpoint('somewhere')
+  expect(statSync(getMmsOwnerPath(home)).mode & 0o777).toBe(0o600)
+  lease.release()
 })

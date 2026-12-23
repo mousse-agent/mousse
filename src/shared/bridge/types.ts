@@ -1,8 +1,6 @@
 import type {
   NodeId,
   RpcId,
-  StreamDescriptor,
-  StreamHead,
   RpcArtifactRef,
   NetErrorCode
 } from '../net'
@@ -98,11 +96,6 @@ export interface BridgeRemoteParams {
     /** Stop and archive: archives a thread that still runs something, stopping it, instead of refusing (`thread_busy`). */
     force?: boolean
   }
-  /** Legacy: `threads.archive` under its old name, still accepted from a phone or computer that runs an older Mousse. */
-  'threads.settle': {
-    threadId: string
-    settled: boolean
-  }
   'orchestrator.send': BridgeChatInput
   'queue.enqueue': BridgeChatInput
   'queue.list': {
@@ -176,9 +169,6 @@ export interface BridgeRemoteParams {
   'storage.usage': Record<string, never>
   'usage.history': { range: UsageHistoryRange; timeZone?: string; agent?: UsageAgentId }
   'usage.limits': Record<string, never>
-  'bridge.thread.open': {
-    threadId: string
-  }
   'bridge.artifacts.open': {
     forRpcId: RpcId
     forMethod: 'bridge.dispatch'
@@ -186,10 +176,6 @@ export interface BridgeRemoteParams {
   'bridge.dispatch': BridgeDispatchInput
 }
 export type BridgeMethod = keyof BridgeRemoteParams
-export interface BridgeThreadOpenResult {
-  descriptor: StreamDescriptor
-  head: StreamHead
-}
 export interface BridgeHubRequestOptions {
   id?: RpcId
   idem?: string
@@ -233,8 +219,6 @@ export const BRIDGE_HUB_LOCAL_METHODS = [
   'bridge.hub.steer',
   'bridge.hub.abort',
   'bridge.hub.questions',
-  'bridge.hub.attach',
-  'bridge.hub.detach',
   'bridge.hub.dispatch',
   'bridge.hub.result',
   'bridge.hub.cancel',
@@ -320,12 +304,6 @@ export interface BridgeHubLocalParams {
   'bridge.hub.questions': {
     ref: BridgeEntityRef
   }
-  'bridge.hub.attach': {
-    ref: BridgeEntityRef
-  }
-  'bridge.hub.detach': {
-    ref: BridgeEntityRef
-  }
   'bridge.hub.dispatch': {
     target: NodeId
     input: BridgeDispatchInput
@@ -354,5 +332,3 @@ export interface BridgeHubLocalParams {
     target: NodeId
   }
 }
-export type BridgeHubThreadEvent = import('./display').BridgeDisplayPart
-export const BRIDGE_HUB_THREAD_EVENT = 'bridge.hub.thread'

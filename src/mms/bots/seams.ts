@@ -3,7 +3,7 @@ import type { BotChatContext, BotChatContextInput, BotChatEpochSide, BotEpochToo
 import type { BotChatEpochEnd } from './memory/contextBudget'
 import type { BotChip } from '../../shared/bots/personal/chat'
 import type { BotChipCall, BotChipContext } from '../../shared/bots/personal/chips'
-import type { BotDepth, BotLane, BotModelPick, BotModelSlotKey, BotModelSlots, BotSchedule, BotWorkLevel, BotWorkModelName } from '../../shared/bots/personal/definition'
+import type { BotLane, BotModelPick, BotModelSlots, BotSchedule, BotWorkModelName } from '../../shared/bots/personal/definition'
 import type { BotModelRows, BotPickMiss } from '../../shared/bots/personal/modelSlots'
 import type { BotQuestionAsk, BotQuestionStatus } from '../../shared/bots/personal/questions'
 import type { BotCard } from '../../shared/bots/personal/cards'
@@ -58,9 +58,9 @@ export interface BotModelResolver {
   /**
    * A turn's model. A pick on an entry runs there, at its reasoning level, or not at all: at its usage limit
    * `all_limited` with the reset, otherwise `pick_unavailable` with `missed`. A pick by name from an older bot, and a row
-   * on which Mousse chooses (null), resolve as before picks: by name across entries, else by usage at `depth`.
+   * on which Mousse chooses (null), resolve as before picks: by name across entries, else by usage.
    */
-  resolve(input: { botId: string; pick: BotModelPick | null; depth: BotDepth; policy: RunPolicy }): Promise<BotModelResolution>
+  resolve(input: { botId: string; pick: BotModelPick | null; policy: RunPolicy }): Promise<BotModelResolution>
   /** A bot turn on `instanceId` hit its usage limit; skip it until `until`. */
   markLimited(instanceId: string, until: string): void
   /** The owner's Resume: forget `instanceId`'s limit, so the next turn tries it again. */
@@ -108,9 +108,9 @@ export interface BotToolHost {
   }
   /**
    * The bot activation a thread's turn belongs to. Lane and bot always come from here, never from
-   * tool arguments; `memoryLane` is the activation's memory rights (missing means run notes only); `role` is the calling thread's (a consult calls from a `context` thread).
+   * tool arguments; `memoryLane` is the activation's memory rights (missing means run notes only); `role` is the calling thread's (a consult calls from a `context` thread); `outside`: something from outside has reached the turn (`BotActivationRow.readOutside`); `passwords`: the memory entries whose password its owner let it look up since.
    */
-  activationOf(threadId: string): { botId: string; activationId: string; lane: BotLane; memoryLane?: BotLane; role?: 'home' | 'activation' | 'context' | 'subagent' } | undefined
+  activationOf(threadId: string): { botId: string; activationId: string; lane: BotLane; memoryLane?: BotLane; role?: 'home' | 'activation' | 'context' | 'subagent'; outside?: boolean; passwords?: string[] } | undefined
   schedules: {
     /** `from`: the turn that adds it; its next message shows the automation as a card (`card`). */
     add(botId: string, s: { when: BotSchedule['when']; prompt?: string; say?: string; until?: string; onlyIfChanged?: import('./pageChecks').PageSetting }, from?: string): { scheduleId: string; label: string; card?: true }
@@ -125,10 +125,8 @@ export interface BotToolHost {
   /** `get_profile`: the bot's own profile, read where each part is kept. Absent: no profile here. */
   profile?(botId: string): import('./profile').BotProfileFacts
   /**
-   * `set_depth` and `use_model` (#673). `now`: this activation only, by a reload; `always`: saved as a revision with no
-   * re-approval. A depth is the activation's level (`now`) or the bot's standing level (`always`); a pick is one of the
-   * Runs on choices, on this chat (`now`) or on `rows` (`always`). The answer says whether a depth changed what runs:
-   * a depth moves work between its rows, and changes nothing on a pick that keeps its model and reasoning level.
+   * `use_model` (#673), one of the Runs on choices. `now`: this activation only, by a reload; `always`: on `rows`, saved
+   * as a revision with no re-approval. The answer says whether anything changed.
    */
   setModel(botId: string, activationId: string, scope: 'now' | 'always', change: BotModelChange): { changed: boolean }
   /** The owner's own words in a chat activation: its owner messages, oldest first (`use_model` checks them). */
@@ -144,17 +142,17 @@ export interface BotToolHost {
    * typed in this chat activation names it; otherwise why not. Absent: not here.
    */
   saveOwnerName?(botId: string, activationId: string, name: string): { saved: true } | { refused: string }
-  /** The bot's rows as they are now (`use_model` keeps each on its entry when two entries offer the model). */
+  /** The bot's rows as they are now (`use_model` keeps a row on its entry when two entries offer the model). */
   rows(botId: string): BotModelSlots
   /**
    * The chat's work (docs/plans/bot-always-free.md): runs beside the chat that report back. `from` is the chat
-   * activation that hands it off; `key` makes a repeated call start nothing new; `level` is how hard the job is (#673).
+   * activation that hands it off; `key` makes a repeated call start nothing new.
    * `model`: the model the owner asked for this work alone, one of the Runs on choices, kept with the work as its own
    * pick (`BotWorkModel`); the bot's rows stay as they are. `slot`: one of the owner's custom slots, which it runs on
-   * instead of its level's row; one the bot doesn't have is refused and nothing starts.
+   * instead of the Work row; one the bot doesn't have is refused and nothing starts.
    */
   work: {
-    start(botId: string, from: string, input: { title: string; brief: string; key: string; level?: BotWorkLevel; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted>
+    start(botId: string, from: string, input: { title: string; brief: string; key: string; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted>
     replay?(botId: string, workId: string): BotWorkStarted | undefined
     list(botId: string): BotWorkList
     stop(botId: string, workId: string): Promise<'stopped' | 'ended' | 'not_found'>
@@ -201,6 +199,12 @@ export interface BotToolHost {
     /** Whether `questionId` is a question this bot's work asked its owner, in any state (`request_answer`'s kind). */
     asked?(botId: string, questionId: string): boolean
   }
+  /** Why turn `activationId` may not save these changes of settings now, in words for the bot: they wait for the owner. */
+  settingsHeld?(activationId: string, changes: unknown): string | undefined
+  /** Whether a webhook request started the turn run `runId` is of (`BotEngine.webhookRooted`); undefined: no turn's run. */
+  webhookRun?(runId: string): boolean | undefined
+  /** Mousse's line about settings turn `activationId` changed, with what its Undo goes by (`putSettingsBack`). */
+  settingsChanged?(activationId: string, changed: readonly import('../../shared/bots/personal/mousseSettings').SettingChanged[], undo: import('../../shared/bots/personal/cards').BotSettingsUndo): void
   /**
    * `show_card` (issue #1123): a small card, already checked for shape (`cardOf`), kept for the turn's next message. A
    * gallery's pictures are checked here to be pictures in the bot's files folder. `shown` is false, with why, when it was
@@ -329,15 +333,8 @@ export interface BotMcpListing {
   note: string
 }
 
-/**
- * What `set_depth` (a depth) or `use_model` changes: a pick among the Runs on choices, on this chat (`now`), or with
- * `always` on the rows given (`rows`, one pick on each), or one pick per row (`slots`: two entries offer the model, and
- * each row stays on its own).
- */
-export type BotModelChange =
-  | { depth: BotDepth }
-  | { pick: BotModelPick & { instanceId: string }; rows?: BotModelRows }
-  | { slots: Partial<Record<BotModelSlotKey, BotModelPick & { instanceId: string }>> }
+/** What `use_model` changes: a pick among the Runs on choices, on this activation (`now`), or on `rows` with `always` (all by default). */
+export interface BotModelChange { pick: BotModelPick & { instanceId: string }; rows?: BotModelRows }
 
 /**
  * A model one piece of work was asked to run on: the pick (an entry, its model and a reasoning level, with the entry's
@@ -486,6 +483,10 @@ export interface BotMemoryAdmin {
   /** Quiet upkeep; calls canTidy only after finding duplicates, before any write. */
   tidyDuplicates?(botId: string, canTidy?: () => boolean): number
   list(botId: string, history?: boolean): BotMemoryListing
+  /** Puts dots for each password the bot's memory keeps in a text shown outside its chat (a notification, the bot list). */
+  hiding(botId: string): (text: string) => string
+  /** What the password entry `id` keeps now is for, in the entry's own words, never the password. Undefined when it keeps none now. */
+  passwordFor(botId: string, id: string): string | undefined
   forget(botId: string, id: string): BotMemoryForgetResult
   /** The owner's new words for an entry (`bots.memory.edit`): its next version. */
   edit(botId: string, id: string, text: string): BotMemoryEntry

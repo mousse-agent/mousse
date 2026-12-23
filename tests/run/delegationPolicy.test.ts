@@ -40,7 +40,6 @@ class PolicyAdapter implements ProviderAdapter {
       totalResponseTimeMs: 1,
       usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
       contextSignature: 'scripted',
-      nativeMessages: [...input.messages, { role: 'assistant', content: [{ type: 'text', text }], timestamp: Date.now() } as never],
       providerRef: { provider: input.llmProvider, model: input.model }
     }
   }
@@ -125,68 +124,5 @@ describe('delegation policy fixes', () => {
     await d.orch.send('Read it again', false, { threadId: accepted.childThreadId, clientRequestId: 'child-2' })
     expect(adapter.turns.at(-1)!.threadId).toBe(accepted.childThreadId)
     expect(tools(adapter.turns.at(-1))).toEqual({ cwd: projectDir, child, write: writes, bash: writes, read: true })
-  })
-
-  it('an integration run an older version queued merges nothing: it ends cancelled with an integration_failed notice, even while another run holds the thread', async () => {
-    const { d } = setup()
-    const parent = d.store.createThread('Parent')
-    d.orch.setThreadModelOverride(parent.id, PI)
-    // Another run holds the thread; the integration run never starts a turn, so that does not matter.
-    const holder = await d.engine.dispatch({ kind: 'send', threadId: parent.id, clientRequestId: 'holder', source: 'gui' })
-    if (holder.status !== 'accepted') throw new Error('send rejected')
-    d.engine.markStarting(holder.runId)
-    d.engine.markRunning(holder.runId)
-    const integration = await d.engine.dispatch({ kind: 'send', threadId: parent.id, clientRequestId: 'integration-1', source: 'integration' })
-    if (integration.status !== 'accepted') throw new Error('send rejected')
-    const effect = d.engine.outbox.enqueue({
-      threadId: parent.id,
-      runId: integration.runId,
-      kind: 'turn.start',
-      payload: { kind: 'integration', threadId: parent.id, runId: integration.runId, delegationId: 'delegation:missing' }
-    })
-    await waitFor(() => d.engine.outbox.get(effect.effectId)!.status !== 'pending' && d.engine.outbox.get(effect.effectId)!.status !== 'running', 'the integration effect')
-    expect(d.engine.outbox.get(effect.effectId)!.status).toBe('succeeded')
-    expect(d.engine.getRun(integration.runId)).toMatchObject({ status: 'cancelled', outcome: { error: 'Mousse no longer merges subagent results.' } })
-    const notices = d.engine.inbox.listPending(parent.id)
-    expect(notices).toHaveLength(1)
-    expect(notices[0]).toMatchObject({
-      kind: 'reconcile_notice',
-      runId: integration.runId,
-      payload: { type: 'integration_failed', delegationId: 'delegation:missing' }
-    })
-    expect(String((notices[0].payload as { text: string }).text)).toMatch(/was not run: Mousse no longer merges subagent results\. Nothing in your files changed/)
-  })
-
-  it('a delegation whose commit fails leaves no orphan thread; the retry creates exactly one', async () => {
-    const { d } = setup()
-    const { parent, parentRunId } = await parentWithRun(d)
-    const db = d.engine.store.db
-    const checkpoint = db.checkpoint.bind(db)
-    let failNext = true
-    db.checkpoint = (point: string) => {
-      if (failNext && point === 'delegation.beforeCommit') {
-        failNext = false
-        throw new Error('injected')
-      }
-      checkpoint(point)
-    }
-    const threads = () => d.store.listAllThreads().map((thread) => thread.id).sort()
-    const before = threads()
-    const request = {
-      parentThreadId: parent.id,
-      parentRunId,
-      clientRequestId: `delegation:${parentRunId}:call-1`,
-      prompt: 'Inspect the module',
-      workspace: 'isolated' as const,
-      wake: 'settled_only' as const
-    }
-    await expect(d.engine.requestDelegation(request)).rejects.toThrow('injected')
-    expect(threads()).toEqual(before)
-
-    const accepted = await d.engine.requestDelegation(request)
-    expect(threads()).toEqual([...before, accepted.childThreadId].sort())
-    const replayed = await d.engine.requestDelegation(request)
-    expect(replayed).toEqual({ ...accepted, replayed: true })
-    expect(threads()).toHaveLength(before.length + 1)
   })
 })

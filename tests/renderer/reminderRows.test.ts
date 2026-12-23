@@ -1,9 +1,11 @@
+// @vitest-environment jsdom
 /**
  * What a reminder row says (reminderRows.ts): its words, never twice, and its time the way an alarm list says it.
- * Locale en-US, so the clock reads "9:00 PM".
+ * And where a bubble's time goes when its words end with a quote (bubbleTime.ts). Locale en-US, so the clock reads "9:00 PM".
  */
 import { describe, expect, it } from 'vitest'
-import { automationWords, countdownText, reminderAtText, scheduleWhenText } from '../../src/renderer/components/bots/reminderRows'
+import { automationRow, automationWords, countdownText, reminderAtText, rowTimeSizes, scheduleWhenText } from '../../src/renderer/components/bots/reminderRows'
+import { placeBubbleTime } from '../../src/renderer/components/bots/bubbleTime'
 
 const NOW = new Date('2026-12-18T00:30:00') // a Friday
 
@@ -16,10 +18,12 @@ describe('a row\'s time', () => {
     ['some days', { kind: 'cron', expr: '0 7 * * 1,3' }, undefined, 'Mon, Wed 7:00 AM'],
     ['every 30 minutes', { kind: 'interval', minutes: 30 }, undefined, 'Every 30 min'],
     ['every hour', { kind: 'cron', expr: '0 * * * *' }, undefined, 'Hourly'],
+    ['every two hours, not on the hour', { kind: 'cron', expr: '35 */2 * * *' }, undefined, 'Every 2 hours at :35'],
+    ['every 15 minutes', { kind: 'cron', expr: '*/15 * * * *' }, undefined, 'Every 15 min'],
     ['every day by minutes, next at 9', { kind: 'interval', minutes: 1440 }, '2026-12-18T09:00:00', 'Daily 9:00 AM'],
     ['a custom cron, by its next time', { kind: 'cron', expr: '0 9 1 * *' }, '2026-12-20T09:00:00', 'Sun 9:00 AM'],
     ['a custom cron, paused', { kind: 'cron', expr: '0 9 1 * *' }, undefined, 'Custom'],
-    ['no time known (an older service), by its next time', undefined, '2026-12-19T09:00:00', 'Tomorrow 9:00 AM']
+    ['no repeating time, by its next time', undefined, '2026-12-19T09:00:00', 'Tomorrow 9:00 AM']
   ] as const)('%s', (_name, when, nextAt, expected) => {
     expect(scheduleWhenText(when, nextAt && new Date(nextAt).toISOString(), NOW, 'en-US')).toBe(expected)
   })
@@ -51,5 +55,36 @@ describe('a row\'s words', () => {
     ['nothing more', 'Stretch', undefined, undefined, { title: 'Stretch' }]
   ])('%s', (_name, name, says, does, expected) => {
     expect(automationWords(name, says, does)).toEqual(expected)
+  })
+})
+
+it('the time column keeps one width whether the automation is on or paused', () => {
+  const card = { type: 'automation' as const, jobId: 'job-1', name: 'Stretch', label: 'every day · 09:00', time: 'every day · 09:00' }
+  const run = { id: 's1', jobId: 'job-1', label: card.label, kind: 'schedule' as const, name: 'Stretch', when: { kind: 'cron' as const, expr: '0 9 * * *' } }
+  const on = automationRow(card, [{ ...run, nextAt: '2026-12-18T00:49:00Z' }], NOW, 'en-US')
+  const paused = automationRow(card, [{ ...run, paused: true }], NOW, 'en-US')
+  expect([on.state, paused.state]).toEqual(['on', 'paused'])
+  expect(rowTimeSizes(paused, 'en-US')).toEqual(rowTimeSizes(on, 'en-US'))
+})
+
+describe('the time of a message with quotes in it', () => {
+  const words = (text: string) => `<div class="bot-markdown"><p>${text}</p></div>`
+  const bubble = (inner: string) => {
+    const element = document.createElement('div')
+    element.innerHTML = `<div class="bot-message-fold-body"><div class="bot-message-fold-inner"><div class="bot-find-text">${inner}</div></div></div><span class="bot-bubble-time">9:00</span>`
+    placeBubbleTime(element)
+    return element
+  }
+
+  it('sits on the last words, not on those before the quote', () => {
+    const element = bubble(`${words('Intro.')}<button>quoted</button>${words('Final words')}`)
+    expect([...element.querySelectorAll('[data-time-room]')].map((block) => block.textContent)).toEqual(['Final words'])
+    expect(element.hasAttribute('data-time-inline')).toBe(true)
+  })
+
+  it('takes a line of its own under a quote that ends the message', () => {
+    const element = bubble(`${words('Intro.')}<button>quoted</button>`)
+    expect(element.querySelector('[data-time-room]')).toBeNull()
+    expect(element.hasAttribute('data-time-inline')).toBe(false)
   })
 })

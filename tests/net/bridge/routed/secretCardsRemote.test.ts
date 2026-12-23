@@ -7,7 +7,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Thread } from '../../../../src/shared/types'
-import { MmsListsSource } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import { readLists } from '../live/readSource'
 import { cleanupAll, homeOf, linked } from './routerFixture'
 
 const VALUE = 'routed-typed-secret-Q8vN3pLx27Rk'
@@ -50,6 +50,7 @@ describe('a secret card answered from another computer', () => {
       const id = t.qualified(thread.id)
       // The window has the thread in view: the card's changes reach it live.
       await t.dispatch('threads.focus', { threadId: id })
+      await vi.waitFor(() => expect(t.router.attached.state()).toMatchObject([{ threadId: thread.id, attached: true }]))
       const from = t.events.length
       const waiting = t.owner.secretRequests.request(thread.id, { label: 'GitHub token', reason: 'push', name: 'GH_TOKEN' })
 
@@ -133,10 +134,10 @@ describe('a secret card answered from another computer', () => {
     // The agent's wait ends at once; the card stays open for the person.
     await expect(t.owner.secretRequests.request(thread.id, { label: 'Key', reason: 'r', name: 'LEFT_OPEN' }, { timeoutMs: 1 })).resolves.toEqual({ kind: 'waiting' })
     expect(t.owner.secretRequests.waiting(thread.id)).toBe(false)
-    // The owner's own window, this computer's window and a phone (`MmsListsSource`) all read it.
+    // The owner's own window, this computer's window and a phone (`ListsSource`) all read it.
     expect(t.owner.threads.listAllThreadsVersioned().threads.find((row) => row.id === thread.id)?.openSecretRequests).toBe(1)
     await vi.waitFor(async () => expect((await listedRow(id))?.openSecretRequests).toBe(1), { timeout: 15_000 })
-    expect(new MmsListsSource(t.owner).snapshot().threads.find((row) => row.id === thread.id)?.openSecretRequests).toBe(1)
+    expect(readLists(t.owner).threads.find((row) => row.id === thread.id)?.openSecretRequests).toBe(1)
 
     const [{ requestId }] = t.owner.secretRequests.list(thread.id)
     await t.dispatch('secrets.requests.answer', { threadId: id, requestId, value: VALUE, keep: 'thread' })

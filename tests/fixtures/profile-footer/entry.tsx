@@ -33,15 +33,15 @@ window.addEventListener('unhandledrejection', event => errors.push(String(event.
 const find = (id: string) => roster.find(profile => profile.id === id) ?? alpha
 
 const enginePlus = account === 'in'
-  ? { configured: true, linked: true, plan: 'active', planId: 'plus', periodEndsAt: 1_800_000_000, linkedAccount: 'ada.lovelace@example.com' }
-  : { configured: true, linked: false }
+  ? { configured: true, state: 'connected', plan: 'active', planId: 'plus', periodEndsAt: 1_800_000_000, linkedAccount: 'ada.lovelace@example.com' }
+  : { configured: true, state: 'unlinked' }
 ;(window as any).mousse = {
   platformRequest: {
     request: async (method: string) => {
-      // The Chats sidebar lists the bots itself, this computer's and its other computers'; the log holds account
-      // requests only.
+      // The Chats sidebar lists the bots and checks whether older Spaces are on; the log holds account requests only.
       if (method === 'bots.personal.list') return { bots: [] }
       if (method === 'bots.remote.list') return { bots: [], computers: [] }
+      if (method === 'net.status') return { enabled: false }
       // The networking engine: Mousse ID signed in or out; with none, networking is off and nothing is logged.
       if (method === 'netEngine.status') {
         if (account === 'none') throw new Error('networking is off')

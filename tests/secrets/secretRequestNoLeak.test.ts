@@ -19,7 +19,8 @@ import { registerSecretMethods } from '../../src/mms/secrets/registerMethods'
 import { SecretRequests } from '../../src/mms/secrets/SecretRequests'
 import { SecretVault } from '../../src/mms/secrets/SecretVault'
 import { createSecretToolHost } from '../../src/mms/secrets/secretToolHost'
-import { CLAUDE, PI, claudeAdapter, createOrchestrator, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from '../run/phase6Fixture'
+import { CLAUDE, PI, claudeAdapter, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from '../run/phase6Fixture'
+import { createOrchestrator } from '../run/testOrchestrator'
 
 const VALUE = 'hf_Secr3tValue-that-must-never-leak'
 
@@ -71,7 +72,7 @@ describe('a secret given through the card', () => {
     orch.setPersistCallback((threadId) => {
       if (!threadId) return
       const existing = store.loadThreadData(threadId)
-      store.saveThreadData(threadId, { messages: orch.liveMessagesForSave(threadId) as never, agents: existing.agents, tasks: existing.tasks, llmContext: orch.getNativeContext(threadId) })
+      store.saveThreadData(threadId, { messages: orch.liveMessagesForSave(threadId) as never, agents: existing.agents, tasks: existing.tasks, contextState: orch.getContextStateForSave(threadId) })
     })
     const host = createSecretToolHost({ vault, requests, scratchRoot: join(home, 'secrets', 'run') })
     orch.setSecrets({ tools: host, masker: (threadId) => vault.maskerFor(threadId), copies: copyControl() })
@@ -133,7 +134,7 @@ describe('a secret given through the card', () => {
       sink.providerRef({ provider: input.llmProvider, model: input.model })
       if (agentToolResult) {
         // A later turn: what the runtime is sent again (the history, the prompt) is kept to be checked.
-        laterTurnInputs.push(JSON.stringify({ messages: input.messages, nativeHistory: input.nativeHistory, prompt: input.prompt }))
+        laterTurnInputs.push(JSON.stringify({ priorHistory: input.priorHistory, prompt: input.prompt }))
         sink.text({ phase: 'complete', content: 'ok', contentIndex: 0 })
         return { text: 'ok', aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef: { provider: input.llmProvider, model: input.model } }
       }
@@ -186,7 +187,7 @@ describe('a secret given through the card', () => {
     expect(existsSync(join(home, 'secrets', 'threads', threadId, 'HF_TOKEN'))).toBe(false)
     expect(messages).not.toContain(VALUE)
     expect(messages).not.toContain(Buffer.from(VALUE).toString('base64'))
-    expect(JSON.stringify(orch.getNativeContext(threadId))).not.toContain(VALUE)
+    expect(JSON.stringify(orch.getContextStateForSave(threadId) ?? null)).not.toContain(VALUE)
     // A window never received it, in any event; the protocol's replies and the card events never held it.
     expect(events.length).toBeGreaterThan(0)
     for (const event of events) expect(event).not.toContain(VALUE)
@@ -375,33 +376,6 @@ describe('a secret given through the card', () => {
     requests.answer(threadId, requests.list(threadId)[0].requestId, VALUE, 'day')
     await asked
   }
-
-  it("keeps the parent's copy off while a subagent on another runtime still runs, even across the parent's next Claude Code turn", async () => {
-    let parent = ''
-    const copy = () => join(home, 'secrets', 'threads', parent, 'API_TOKEN')
-    let childStarted = false
-    let finishChild: () => void = () => {}
-    const childDone = new Promise<void>((resolve) => { finishChild = resolve })
-    const seenByParent: boolean[] = []
-    twoRuntimes(() => { seenByParent.push(existsSync(copy())); return 'Claude here.' }, async () => { childStarted = true; await childDone; return 'Pi child done.' })
-    parent = store.createThread('Release').id
-    orch.setThreadModelOverride(parent, CLAUDE)
-    await giveOnClaude(parent)
-    expect(existsSync(copy())).toBe(true)
-    const child = store.createThread('Worker', undefined, undefined, { lineage: { parentThreadId: parent, rootThreadId: parent, relationship: 'subagent' } }).id
-    const childTurn = orch.send('Publish it', false, { threadId: child })
-    await waitFor(() => childStarted, 'the child turn')
-    expect(existsSync(copy())).toBe(false)
-    // The parent's own Claude Code turn starts and ends while the child still runs: the copy stays off.
-    await orch.send('Meanwhile', false, { threadId: parent })
-    expect(seenByParent).toEqual([false])
-    expect(existsSync(copy())).toBe(false)
-    finishChild()
-    await childTurn
-    await waitFor(() => !orch.activeTurnThreadIds().includes(child), 'the child turn to end')
-    // Settled: the parent, still on Claude Code, has its copy back.
-    expect(readFileSync(copy(), 'utf8')).toBe(VALUE)
-  })
 
   it('refuses to start a turn on another runtime when a copy cannot be removed, and runs nothing', async () => {
     let locked = false

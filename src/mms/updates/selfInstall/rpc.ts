@@ -87,7 +87,7 @@ export function registerSelfUpdateMethods(registry: DomainHandlerRegistry, hub: 
     validate: (params) => ({ job: job(params).job }),
     handle: (ctx, input) => {
       local(ctx)
-      return hub.status(CLI_NODE, input.job)
+      return hub.status(input.job)
     }
   })
   registry.register({

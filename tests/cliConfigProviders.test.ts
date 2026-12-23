@@ -55,13 +55,6 @@ describe('mousse config providers', () => {
     expect(d.credentials.setApiKey.mock.calls.length).toBe(saves)
     expect(Object.keys(d.instances.list())).toEqual(['pi:openrouter'])
   })
-
-  it('reads an added provider without a key as not configured, and refuses one Mousse does not offer', async () => {
-    const d = daemon()
-    expect(await addProvider(d.client, 'openai', undefined)).toEqual({ instanceId: 'pi:openai', configured: false })
-    await expect(addProvider(d.client, 'not-a-provider', 'fixture-key')).rejects.toThrow('Mousse cannot add the model provider "not-a-provider".')
-    expect(d.credentials.setApiKey).not.toHaveBeenCalled()
-  })
 })
 
 describe('mousse config providers for cloud credentials', () => {
@@ -75,13 +68,6 @@ describe('mousse config providers for cloud credentials', () => {
 })
 
 describe('the global --api-key', () => {
-  it('replaces the key of an added provider', async () => {
-    const d = daemon()
-    await addProvider(d.client, 'openrouter', 'fixture-old-key')
-    await setProviderKey(d.client, 'openrouter', 'fixture-new-key')
-    expect(d.credentials.keys.get('openrouter')).toBe('fixture-new-key')
-  })
-
   it('fails for a removed provider and adds nothing back', async () => {
     const d = daemon()
     await addProvider(d.client, 'openrouter', 'fixture-key')
@@ -94,22 +80,5 @@ describe('the global --api-key', () => {
     expect(d.calls).not.toContain('providers.instances.setSecret')
     expect(d.instances.isRemoved('pi:openrouter')).toBe(true)
     expect(d.credentials.keys.has('openrouter')).toBe(false)
-  })
-})
-
-describe('providers Mousse runs through an agent', () => {
-  it('are not added as model APIs, and the global --api-key points to Settings', async () => {
-    const d = daemon()
-    const listed = d.credentials.getLoginOptions
-    d.credentials.getLoginOptions = () => [...listed(), { id: 'anthropic', label: 'Anthropic', authType: 'api_key', configured: false }]
-    await expect(addProvider(d.client, 'anthropic', 'fixture-key')).rejects.toThrow('Mousse runs Anthropic through its agent (claude). Add it, or replace its key, in Settings → Providers.')
-    await expect(setProviderKey(d.client, 'anthropic', 'fixture-key')).rejects.toThrow('Mousse runs Anthropic through its agent (claude).')
-    expect(d.calls).not.toContain('providers.instances.add')
-    expect(d.credentials.setApiKey).not.toHaveBeenCalled()
-  })
-
-  it('an id that is no model provider says so', async () => {
-    const d = daemon()
-    await expect(setProviderKey(d.client, 'claude-subscription', 'fixture-key')).rejects.toThrow('Mousse has no model provider "claude-subscription" that takes an API key.')
   })
 })

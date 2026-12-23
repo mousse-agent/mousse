@@ -1,5 +1,6 @@
 import { NetError } from '../../../shared/net/errors'
-import { busyError, logBusy } from '../../../shared/net/busy'
+import { busyError } from '../../../shared/net/busy'
+import { logBusy } from '../../log/busy'
 import { engineLimits, helperReadAheadBytes } from '../limits'
 
 /**
@@ -160,6 +161,8 @@ export class AppChannel {
   >()
   private readonly eventListeners = new Set<(event: Json) => void>()
   private readonly closeListeners = new Set<(reason: string) => void>()
+  /** The events that wait, while `holdEvents` holds them. */
+  private held: Json[] | undefined
   /**
    * `stream.open` requests that ran out of time here, by id: a reply that still comes names a stream nobody here
    * reads, so it is reset at once instead of holding a place on the connection, here and on the other computer,
@@ -240,6 +243,15 @@ export class AppChannel {
   onEvent(listener: (event: Json) => void): () => void {
     this.eventListeners.add(listener)
     return () => this.eventListeners.delete(listener)
+  }
+
+  /** The helper's events wait from now on, in the order they came, until the returned call passes them on. */
+  holdEvents(): () => void {
+    const held: Json[] = (this.held = [])
+    return () => {
+      this.held = undefined
+      for (const event of held) this.told(event)
+    }
   }
 
   onClose(listener: (reason: string) => void): void {
@@ -494,15 +506,19 @@ export class AppChannel {
       }
       return
     }
-    if (typeof message.ev === 'string') {
-      if (message.ev === 'stream.reset' && typeof message.handle === 'number') {
-        const stream = this.receiving.get(message.handle)
-        this.forget(message.handle)
-        stream?.sink.reset(typeof message.code === 'string' ? message.code : 'reset')
-        return
-      }
-      for (const listener of [...this.eventListeners]) listener(message)
+    if (typeof message.ev !== 'string') return
+    if (this.held) this.held.push(message)
+    else this.told(message)
+  }
+
+  private told(event: Json): void {
+    if (event.ev === 'stream.reset' && typeof event.handle === 'number') {
+      const stream = this.receiving.get(event.handle)
+      this.forget(event.handle)
+      stream?.sink.reset(typeof event.code === 'string' ? event.code : 'reset')
+      return
     }
+    for (const listener of [...this.eventListeners]) listener(event)
   }
 
   /**
@@ -574,16 +590,58 @@ function wireCode(code: string): string {
   return 'cancelled'
 }
 
+/** What a person reads for each of the helper's own error codes. */
+const HELPER_TEXT: Partial<Record<string, string>> = {
+  account_off: 'Sign in to Mousse ID first.',
+  attempts_exhausted: 'No tries left. Ask for a new link or code.',
+  bad_code: "That code isn't right.",
+  bad_name: "That name can't be used.",
+  bad_route: "That address can't be used.",
+  bad_ticket: 'This link is damaged. Ask for a new one.',
+  bad_link: 'This link is damaged. Ask for a new one.',
+  busy: 'Networking is busy. Try again in a moment.',
+  declined: 'The other device said no.',
+  expired: 'This link has expired. Ask for a new one.',
+  forbidden_address: "That address can't be used.",
+  forgotten: 'The device was removed meanwhile.',
+  grant_revoked: 'The other device no longer lets this one in. Pair them again.',
+  invitation_invalid: "This link or code can't be used any more. Ask for a new one.",
+  managed_by_account: 'Mousse ID manages this device.',
+  needs_relay: 'It can only be reached through a relay, and none is allowed.',
+  no_conn: 'Not connected right now.',
+  no_grant: 'It no longer uses this computer.',
+  no_peer: "This computer isn't paired with it any more. Pair them again.",
+  no_relay: 'That relay is not set up here.',
+  no_request: 'That request has ended.',
+  no_route: "Couldn't reach the other device.",
+  not_authorized: "The other device doesn't let this one in. Pair them again.",
+  not_supported: 'The other device needs a newer Mousse.',
+  pairing_declined: 'The other device said no.',
+  pairing_failed: "Pairing didn't work. Ask for a new link or code and try again.",
+  paused: 'Networking is paused.',
+  peer_certificate: "The other device couldn't prove who it is.",
+  pin_mismatch: 'Another device answered at that address.',
+  stale: 'That request has ended.',
+  store_failed: "Networking couldn't save that. Try again.",
+  timeout: 'The other device took too long to answer.',
+  unreachable: "Couldn't reach the other device."
+}
+/** The same for a code the app has no words of its own for. */
+export const HELPER_FAILED = "Networking couldn't do that. Try again."
+
 /**
  * A helper's error reply as a Net error: its code when the app knows it, with its reason; `details.helper` is the
- * helper's code and `details.why` the cause it named (a dial's SSH refusal, say).
+ * helper's code and `details.why` the cause it named (a dial's SSH refusal, say). What the helper says of a code the
+ * app doesn't know is for the log (`details.said`), never a message a person reads.
  */
 function helperError(code: string, reason?: string, why?: string, more: Record<string, unknown> = {}): NetError {
   const cause = { ...(why ? { why } : {}), ...more }
   try {
     return new NetError(code as never, undefined, { details: { ...(reason ? { reason } : {}), helper: code, ...cause } })
   } catch {
-    return new NetError('internal', reason, { details: { reason: code, helper: code, ...cause } })
+    return new NetError('internal', Object.hasOwn(HELPER_TEXT, code) ? HELPER_TEXT[code]! : HELPER_FAILED, {
+      details: { reason: code, helper: code, ...(reason ? { said: reason } : {}), ...cause }
+    })
   }
 }
 

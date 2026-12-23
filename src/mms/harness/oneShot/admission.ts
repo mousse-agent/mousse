@@ -72,11 +72,9 @@ export interface OneShotPlan {
 
 export type NotAdmittedCode =
   | 'unknown_entry'
-  | 'retired'
   | 'disabled'
   | 'stopped'
   | 'signed_out'
-  | 'locked'
   | 'unchecked'
   | 'no_route'
   | 'refused'
@@ -100,12 +98,9 @@ export interface AdmissionEntry {
   instanceId: string
   label: string
   enabled: boolean
-  retired: boolean
   /** Removed or turned off while requests ran. */
   stopped: boolean
   signedOut: boolean
-  /** A bot-only entry. */
-  locked: boolean
   /** A check has ended with a result: the facts a route relies on are known. */
   checked: boolean
   /** The driver's route for this model; undefined when the driver has none. */
@@ -128,11 +123,8 @@ export function admit(op: OneShotOp, binding: OneShotBinding, view: AdmissionVie
   const { instanceId, model } = binding
   const entry = view.entry(instanceId)
   if (!entry) return no(instanceId, 'unknown_entry', binding.kind === 'local_thread' ? 'The local model this thread ran on is gone; the thread keeps its first line.' : 'This provider is no longer set up.')
-  if (entry.retired) return no(instanceId, 'retired', `${entry.label} is retired.`)
   if (!entry.enabled) return no(instanceId, 'disabled', `${entry.label} is turned off.`)
   if (entry.stopped) return no(instanceId, 'stopped', `${entry.label} was turned off.`)
-  // A bot-only entry serves its bots' own requests (a bot's name and digest), never a thread's.
-  if (entry.locked && op !== 'bot_name' && op !== 'bot_digest') return no(instanceId, 'locked', `${entry.label} runs bots only.`)
   if (entry.signedOut) return no(instanceId, 'signed_out', `${entry.label} is signed out.`)
   const decision = entry.route(model)
   if (!decision) return no(instanceId, 'no_route', `${entry.label} cannot run a single request.`)

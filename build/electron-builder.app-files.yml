@@ -1,0 +1,17 @@
+files:
+  - out/**/*
+  - package.json
+  - '!**/node_modules/@pierre/**'
+  - '!**/node_modules/@shikijs/**'
+  - '!**/node_modules/@streamdown/**'
+  - '!**/node_modules/clsx/**'
+  - '!**/node_modules/framer-motion/**'
+  - '!**/node_modules/shiki/**'
+  - '!**/node_modules/streamdown/**'
+  - '!**/node_modules/tailwind-merge/**'
+  - '!**/node_modules/cpu-features/**'
+  - '!**/node_modules/buildcheck/**'
+  - '!**/node_modules/nan/**'
+  - '!**/node_modules/ssh2/lib/protocol/crypto/build/**'
+  - '!**/node_modules/ssh2/lib/protocol/crypto/src/**'
+  - '!**/node_modules/ssh2/lib/protocol/crypto/binding.gyp'

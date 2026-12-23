@@ -71,7 +71,6 @@ export type PillSettings = {
   position?: Record<string, PillPosition>
   voice?: {
     endOfTurnMs?: number
-    interruptByVoice?: boolean
     /** Short spoken updates, such as "Let me check that for you.", while a reply is slow to start. */
     processingCues?: boolean
   }
@@ -86,7 +85,7 @@ export const DEFAULT_PILL_SETTINGS = {
   size: 'medium',
   restOpacity: 0.75,
   toastSeconds: 8,
-  voice: { endOfTurnMs: 800, interruptByVoice: false, processingCues: true },
+  voice: { endOfTurnMs: 800, processingCues: true },
   meeting: { sources: ['microphone'] }
 } as const satisfies PillSettings
 
@@ -149,6 +148,8 @@ export function parsePillSettings(
     positions.push([layout, { x, y }])
   }
 
+  // Speaking over a reply always interrupts it now; profiles saved while that was a setting still have
+  // `interruptByVoice`, which is accepted and dropped.
   const voice = object(pill.voice, 'pill.voice', ['endOfTurnMs', 'interruptByVoice', 'processingCues'])
   const meeting = object(pill.meeting, 'pill.meeting', ['sources'])
   return {
@@ -165,7 +166,6 @@ export function parsePillSettings(
     ...(voice ? {
       voice: {
         ...field(voice, 'endOfTurnMs', 'pill.voice', inRange(500, 1500, true), 'must be a whole number from 500 to 1500'),
-        ...field(voice, 'interruptByVoice', 'pill.voice', bool, 'must be a boolean'),
         ...field(voice, 'processingCues', 'pill.voice', bool, 'must be a boolean')
       }
     } : {}),

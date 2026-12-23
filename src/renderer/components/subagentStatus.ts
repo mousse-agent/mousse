@@ -29,11 +29,14 @@ export function subagentBadgeTone(subagent: { state: SubagentState; pending?: bo
 }
 
 /**
- * Which logo a subagent row shows: the provider instance it was asked to run on, else the one it
- * inherited from its parent thread. Empty when neither is known, which draws the generic mark.
+ * Which logo a subagent row shows: the provider instance it runs on, as its record says (named or inherited at launch).
+ * Only a card with no record yet (still starting) and a provider's own subagent, which runs inside its parent's turn,
+ * take what the parent runs on now: a recorded subagent never follows a later switch of its parent. Empty draws the
+ * generic mark.
  */
-export function subagentIconId(provider: string | null | undefined, inherited: string | null | undefined): string {
-  return provider || inherited || ''
+export function subagentIconId(row: { provider?: string | null; pending?: boolean; native?: unknown } | undefined, inherited: string | null | undefined): string {
+  if (row?.provider) return row.provider
+  return row?.pending || row?.native ? inherited || '' : ''
 }
 
 /** The provider a thread runs on: its own override, else the default provider. Null when neither is known. */

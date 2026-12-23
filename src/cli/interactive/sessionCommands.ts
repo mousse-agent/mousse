@@ -5,7 +5,7 @@
 
 import { findListedModel, modelChoiceOf, modelLabel } from '../../shared/modelChoice'
 import { formatThreadList, resolveThreadSelection, shortThreadId } from '../../shared/threadSelection'
-import { listingKey, listingServes, selectionFromListing } from '../../shared/providerInstances'
+import { listingKey, listingServes, selectionFromListing, type ModelOverride } from '../../shared/providerInstances'
 import type { LlmProviderOption } from '../../shared/settings'
 import type { ContextUsageSnapshot } from '../../shared/types'
 
@@ -14,34 +14,23 @@ export interface SessionThread {
   name?: string
 }
 
-export interface SessionModel {
-  /** The provider instance (two Claude instances share `llmProvider`); absent on older selections. */
-  instanceId?: string
-  llmProvider: string
-  /** The model as its agent lists it; the reasoning level is `effort`. */
-  model: string
-  effort?: string
-  /** The model's name, as the daemon stored it with the selection. */
-  name?: string
-}
-
 export interface InteractiveSessionState {
   threadId: string | null
-  modelOverride?: SessionModel
+  modelOverride?: ModelOverride
 }
 
 export interface InteractiveCommandContext {
   state: InteractiveSessionState
   listThreads: () => SessionThread[]
   listModels: () => LlmProviderOption[]
-  getGlobalModel: () => SessionModel
-  setGlobalModel: (model: SessionModel) => void
+  getGlobalModel: () => ModelOverride
+  setGlobalModel: (model: ModelOverride) => void
   getContextUsage: () => ContextUsageSnapshot | null
   isTurnActive: () => boolean
   abortTurn: () => boolean
   steerTurn: (text: string) => boolean
   bindThread: (threadId: string) => void
-  setModelOverride: (override: SessionModel | undefined) => void
+  setModelOverride: (override: ModelOverride | undefined) => void
 }
 
 export interface InteractiveCommandResult {
@@ -110,7 +99,6 @@ export function handleInteractiveSlash(
           reply: 'Usage: `/steer <prompt>` — inject mid-turn guidance after the next tool call.'
         }
       }
-      // Prefer local in-process steer; when a peer holds the lease, persist a one-time intent.
       const ok = ctx.steerTurn(args)
       return {
         handled: true,
@@ -118,7 +106,7 @@ export function handleInteractiveSlash(
           ? `Steered: ${args.length > 200 ? `${args.slice(0, 200)}…` : args}`
           : ctx.isTurnActive()
             ? 'Could not steer — the turn may have just finished.'
-            : 'No active turn to steer. Send a message first, then `/steer <prompt>` while it runs (or while a peer MMS process owns the turn).'
+            : 'No active turn to steer. Send a message first, then `/steer <prompt>` while it runs.'
       }
     }
     case 'thread':
@@ -271,11 +259,11 @@ function formatModelList(ctx: InteractiveCommandContext): string {
 }
 
 /** The current model by name, then the id `/models` takes: "Claude Opus 5.5 · High (claude/opus)". */
-function currentModelLine(current: SessionModel, providers: LlmProviderOption[]): string {
+function currentModelLine(current: ModelOverride, providers: LlmProviderOption[]): string {
   const listing = providers.find((provider) => listingServes(provider, current))
   const listed = listing && findListedModel(listing.models, current.model)
   const name = modelLabel(modelChoiceOf({ ...current, provider: current.llmProvider }, listed?.label))
-  return `${name} (${listing ? listingKey(listing) : current.instanceId ?? current.llmProvider}/${current.model})`
+  return `${name} (${current.instanceId}/${current.model})`
 }
 
 /** `<instance>/<model>`: how a model of one instance is named when another lists it too. */
@@ -292,7 +280,7 @@ function findModel(
   providers: LlmProviderOption[],
   query: string,
   ctx: InteractiveCommandContext
-): { match: SessionModel } | { choices: string[] } | undefined {
+): { match: ModelOverride } | { choices: string[] } | undefined {
   const q = query.trim()
   if (!q) return undefined
   const current = ctx.state.modelOverride ?? ctx.getGlobalModel()
@@ -302,6 +290,7 @@ function findModel(
   const hitsIn = (listings: LlmProviderOption[], name: string): Hit[] => {
     const hits: Hit[] = []
     for (const provider of listings) {
+      if (!provider.instanceId) continue
       for (const model of provider.models) {
         if (model.id === name) {
           hits.push({ provider, model: model.id, score: 0 })
@@ -323,12 +312,14 @@ function findModel(
     .sort((a, b) => b.key.length - a.key.length)[0]
   if (qualified) {
     const [hit] = hitsIn([qualified.provider], q.slice(qualified.key.length + 1).trim())
-    if (hit) return { match: selectionFromListing(hit.provider, hit.model) }
+    const match = hit && selectionFromListing(hit.provider, hit.model)
+    if (match) return { match }
   }
 
   const hits = hitsIn(providers, q)
   if (hits.length === 0) return undefined
   const chosen = hits.length === 1 ? hits[0] : hits.find((hit) => listingServes(hit.provider, current))
-  if (chosen) return { match: selectionFromListing(chosen.provider, chosen.model) }
+  const match = chosen && selectionFromListing(chosen.provider, chosen.model)
+  if (match) return { match }
   return { choices: hits.map((hit) => qualifiedName(hit.provider, hit.model)) }
 }

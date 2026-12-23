@@ -26,8 +26,7 @@ export function BotReminderRows({ botId, cards }: { botId: string; cards: readon
   // A bot of another computer set it up there: Pause names it as this computer names that computer's.
   const there = useBotsStore((s) => s.bots.find((bot) => bot.id === botId)?.lives?.node)
   useSyncExternalStore(subscribeCancels, cancelsVersion)
-  // Before the bot's runs are read, a row shows its card as it is; a service that lists no reminders (an older one)
-  // leaves a one-off reminder on.
+  // Before the bot's runs are read, a row shows its card as it is.
   return <ul className="bot-reminder-rows" aria-label="Reminders">
     {cards.map((card) => <ReminderRowItem key={rowKeyOf(card)} botId={botId} card={card} runs={detail?.runs} reminders={detail?.reminders} loaded={Boolean(detail)} there={there} />)}
   </ul>
@@ -127,7 +126,7 @@ function ReminderRowItem({ botId, card, runs, reminders, loaded, there }: {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setRevealed(false)
   }
 
-  return <li ref={item} className="bot-reminder-row" data-testid="bot-reminder-row" data-state={state} data-soon={time.soon || undefined} data-revealed={revealed || undefined}
+  return <li ref={item} className="bot-reminder-row" data-testid="bot-reminder-row" data-state={state} data-soon={time.soon || undefined} data-revealed={revealed || undefined} data-undoing={undoing || undefined}
     tabIndex={-1} onPointerDown={reveal} onBlur={hide} title={failed ?? undefined}>
     <span className="bot-reminder-icon" aria-hidden="true"><Clock size={14} /></span>
     <p className="bot-reminder-text">

@@ -10,9 +10,11 @@ import type { AdapterHost, ProviderAdapter, TurnBridge, TurnControl, TurnInput, 
 import { systemClock } from '../../src/mms/net/clock'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
-import { releaseExecutionLeaseHandle, tryAcquireExecutionLease } from '../../src/mms/queue/ThreadExecutionLease'
 import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../../src/mms/run/spokenReply'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { spokenReasoningLevel } from '../../src/shared/modelVariants'
+import type { LlmModelOption } from '../../src/shared/settings'
+import type { RunningRegistry } from '../../src/mms/running/RunningRegistry'
 import { newId, type NodeId } from '../../src/shared/net/ids'
 import type { Thread } from '../../src/shared/types'
 
@@ -44,7 +46,7 @@ class ScriptedAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const text = await this.script(turn, index)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.nativeHistoryAfterTurn(text)
+    host.context.headEntryIdAfterTurn(text)
     return {
       text,
       aborted: false,
@@ -68,7 +70,38 @@ function deferred<T = void>() {
   return { promise, resolve }
 }
 
-describe('read-aloud instruction for voice mode turns and steers', () => {
+// The instruction as it was before it asked for spoken cadence. A steer queued under it before an
+// update must not leak the instruction into the transcript.
+const PREVIOUS_PREAMBLE =
+  'This message came from voice mode and your reply will be read aloud, so keep it short. Answer in one to three short spoken sentences, about 30 to 50 words, unless the user asks for more detail or a walkthrough. Lead with the answer itself: no filler intro, no recap of the steps or tools you used, no bulleted or numbered lists, and no sign-off. If you are about to run a slow search or tool and have said nothing yet, a few natural words first, like "Let me look that up.", are welcome. Avoid tables, code blocks, raw URLs, and heavy markdown. Write numbers and symbols the way they are spoken. When speaking English, write any non-English words phonetically in Latin letters, not in their own script. If there are longer details, briefly offer them as a follow-up instead of reading them out.'
+
+/** The instruction as it was while it ruled lists out. */
+const BEFORE_LISTS = SPOKEN_REPLY_PREAMBLE
+  .replace('about 30 to 50 words, or a short list, unless', 'about 30 to 50 words, unless')
+  .replace(/you used, and no sign-off\. When the answer is steps[\s\S]*?(?= If you are about to run)/, 'you used, no bulleted or numbered lists, and no sign-off.')
+
+/** The instruction as it was while voice chat asked twice before it closed. */
+const BEFORE_FIRST_CLOSE = BEFORE_LISTS.replace('call voice_chat_end.', 'call voice_chat_end (it requires confirmation first and closes on the second call after they confirm).')
+
+/** The instruction as it was before `chat-only` blocks: that one without the sentences about them. */
+const BEFORE_CHAT_ONLY = BEFORE_FIRST_CLOSE.replace(/Put any text meant to be read[\s\S]*?(?=Write numbers and symbols)/, '')
+
+describe('stripSpokenSteerPreamble', () => {
+  it('strips the current and the previous read-aloud prefix, and nothing else', () => {
+    const rows: Array<[string, string, { text: string; spoken: boolean }]> = [
+      ['current prefix', withSpokenSteerPreamble('Keep it brief'), { text: 'Keep it brief', spoken: true }],
+      ['previous prefix', `${PREVIOUS_PREAMBLE}\n\nCurrent request:\n Keep it brief`, { text: ' Keep it brief', spoken: true }],
+      ['prefix from before replies could use lists', `${BEFORE_LISTS}\n\nCurrent request:\nKeep it brief`, { text: 'Keep it brief', spoken: true }],
+      ['prefix from before voice chat closed at once', `${BEFORE_FIRST_CLOSE}\n\nCurrent request:\nKeep it brief`, { text: 'Keep it brief', spoken: true }],
+      ['prefix from before chat-only blocks', `${BEFORE_CHAT_ONLY}\n\nCurrent request:\nKeep it brief`, { text: 'Keep it brief', spoken: true }],
+      ['previous preamble without the request marker', `${PREVIOUS_PREAMBLE} Keep it brief`, { text: `${PREVIOUS_PREAMBLE} Keep it brief`, spoken: false }],
+      ['typed steer', 'Keep it brief', { text: 'Keep it brief', spoken: false }]
+    ]
+    for (const [name, input, expected] of rows) expect(stripSpokenSteerPreamble(input), name).toEqual(expected)
+  })
+})
+
+describe('voice mode turns: the read-aloud instruction, the reasoning level and how soon they start', () => {
   let home: string
   let mms: MousseMainService
   let previousHome: string | undefined
@@ -88,9 +121,11 @@ describe('read-aloud instruction for voice mode turns and steers', () => {
     rmSync(home, { recursive: true, force: true })
   })
 
-  const setup = async (script: (turn: ScriptedTurn, index: number) => Promise<string> | string) => {
+  const setup = async (script: (turn: ScriptedTurn, index: number) => Promise<string> | string, models?: LlmModelOption[]) => {
     const adapter = new ScriptedAdapter(script)
-    const harness = testHarness({ adapters: [adapter], profileHome: home })
+    const harness = models
+      ? testHarness({ drivers: [adapterDriver(adapter, { runtime: { models: () => models } })], profileHome: home })
+      : testHarness({ adapters: [adapter], profileHome: home })
     mms.harness = harness
     mms.orchestrator.setHarness(harness)
     await mms.start()
@@ -100,270 +135,9 @@ describe('read-aloud instruction for voice mode turns and steers', () => {
       connection: { id: 'gui-1', clientType: 'gui', capabilities: new Set() }
     }
     const { thread } = (await dispatchMethod(guiCtx, 'threads.create', { name: 'Voice check' })) as { thread: Thread }
-    mms.orchestrator.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'scripted-model' })
+    mms.orchestrator.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'scripted-model' })
     return { adapter, guiCtx, thread }
   }
-
-  it('adds the read-aloud instruction to spoken turns and leaves typed turns and visible text untouched', async () => {
-    const { adapter, guiCtx, thread } = await setup(() => 'Done.')
-
-    await dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'What is the build status?',
-      spoken: true
-    })
-    await dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'Show the full table of timings.'
-    })
-
-    expect(adapter.turns).toHaveLength(2)
-    const [spokenTurn, typedTurn] = adapter.turns
-    expect(spokenTurn.bridge.turnPreamble).toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(spokenTurn.input.prompt).toBe('What is the build status?')
-    expect(typedTurn.bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(typedTurn.input.prompt).toBe('Show the full table of timings.')
-
-    const userMessages = mms.threads.loadThreadData(thread.id).messages.filter((m) => m.role === 'user')
-    expect(userMessages.map((m) => m.content)).toEqual([
-      'What is the build status?',
-      'Show the full table of timings.'
-    ])
-    for (const row of userMessages) expect(row).not.toHaveProperty('spoken')
-  })
-
-  it('preserves spoken on queue.enqueue and omits it on typed queue.enqueue', async () => {
-    const firstRunning = deferred()
-    const releaseFirst = deferred()
-    const { adapter, guiCtx, thread } = await setup(async (_turn, index) => {
-      if (index === 0) {
-        firstRunning.resolve()
-        await releaseFirst.promise
-      }
-      return 'Done.'
-    })
-
-    const firstTurn = dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'Initial typed turn'
-    })
-    await firstRunning.promise
-
-    await dispatchMethod(guiCtx, 'queue.enqueue', {
-      threadId: thread.id,
-      content: 'Read me the summary',
-      spoken: true
-    })
-    await dispatchMethod(guiCtx, 'queue.enqueue', {
-      threadId: thread.id,
-      content: 'Write a detailed report'
-    })
-    const queued = mms.threads.loadMessageQueue(thread.id)
-    expect(queued[0]).toMatchObject({ content: 'Read me the summary', spoken: true })
-    expect(queued[1]).toMatchObject({ content: 'Write a detailed report' })
-    expect(queued[1]).not.toHaveProperty('spoken')
-
-    releaseFirst.resolve()
-    await firstTurn
-    await vi.waitFor(() => expect(adapter.turns).toHaveLength(3), { timeout: 10_000 })
-
-    expect(adapter.turns[0].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(adapter.turns[1].bridge.turnPreamble).toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(adapter.turns[2].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-
-    const userMessages = mms.threads.loadThreadData(thread.id).messages.filter((m) => m.role === 'user')
-    expect(userMessages.map((m) => m.content)).toEqual([
-      'Initial typed turn',
-      'Read me the summary',
-      'Write a detailed report'
-    ])
-  })
-
-  it('prefixes spoken steers into a typed turn without leaking into transcript or native history, and leaves typed steers untouched', async () => {
-    const firstRunning = deferred()
-    const steerReady = deferred()
-    const typedSteerReady = deferred()
-    const drainedTexts: string[] = []
-
-    const { adapter, guiCtx, thread } = await setup(async (turn, index) => {
-      if (index === 0) {
-        firstRunning.resolve()
-        await steerReady.promise
-        const spokenEntry = turn.ctl.drainSteerEntry?.()
-        expect(spokenEntry).toBeDefined()
-        drainedTexts.push(spokenEntry!.text)
-        turn.sink.steerAccepted(spokenEntry!.text, spokenEntry!.token)
-
-        await typedSteerReady.promise
-        const typedEntry = turn.ctl.drainSteerEntry?.()
-        expect(typedEntry).toBeDefined()
-        drainedTexts.push(typedEntry!.text)
-        turn.sink.steerAccepted(typedEntry!.text, typedEntry!.token)
-      }
-      return 'All set.'
-    })
-
-    const runningTurn = dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'Start the long check'
-    })
-    await firstRunning.promise
-
-    await dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'Actually just tell me if tests passed',
-      steer: true,
-      spoken: true
-    })
-    steerReady.resolve()
-    await vi.waitFor(() => expect(drainedTexts).toHaveLength(1))
-
-    await dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'Also print the raw JSON',
-      steer: true
-    })
-    typedSteerReady.resolve()
-    await runningTurn
-
-    expect(adapter.turns[0].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(drainedTexts[0]).toBe(withSpokenSteerPreamble('Actually just tell me if tests passed'))
-    expect(drainedTexts[1]).toBe('Also print the raw JSON')
-    expect(drainedTexts[1]).not.toContain(SPOKEN_REPLY_PREAMBLE)
-
-    const data = mms.threads.loadThreadData(thread.id)
-    const userMessages = data.messages.filter((m) => m.role === 'user').map((m) => m.content)
-    expect(userMessages).toEqual([
-      'Start the long check',
-      'Actually just tell me if tests passed',
-      'Also print the raw JSON'
-    ])
-    const nativeUserTexts = (data.llmContext?.messages ?? [])
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : m.content.map((part) => (part.type === 'text' ? part.text : '')).join('')))
-    expect(nativeUserTexts).toContain('Actually just tell me if tests passed')
-    expect(nativeUserTexts.every((text) => !text.includes(SPOKEN_REPLY_PREAMBLE))).toBe(true)
-  })
-
-  it('keeps spoken when a spoken steer is handed back and runs as the next turn', async () => {
-    const firstRunning = deferred()
-    const steerQueued = deferred()
-
-    const { adapter, guiCtx, thread } = await setup(async (turn, index) => {
-      if (index === 0) {
-        firstRunning.resolve()
-        await steerQueued.promise
-        const entry = turn.ctl.drainSteerEntry?.()
-        expect(entry?.text).toBe(withSpokenSteerPreamble('Tell me the result out loud'))
-        turn.ctl.returnSteer?.(entry!.text, entry!.token)
-      }
-      return 'Finished.'
-    })
-
-    const firstTurn = dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'Run the migration'
-    })
-    await firstRunning.promise
-
-    await dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'Tell me the result out loud',
-      steer: true,
-      spoken: true
-    })
-    steerQueued.resolve()
-    await firstTurn
-
-    await vi.waitFor(() => expect(adapter.turns).toHaveLength(2), { timeout: 10_000 })
-    expect(adapter.turns[0].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(adapter.turns[1].bridge.turnPreamble).toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(adapter.turns[1].input.prompt).toBe('Tell me the result out loud')
-
-    const userMessages = mms.threads.loadThreadData(thread.id).messages.filter((m) => m.role === 'user' && !m.hidden)
-    expect(userMessages.map((m) => m.content)).toEqual(['Run the migration', 'Tell me the result out loud'])
-  })
-
-  it('supports spoken sends, enqueues, and steers over phone RemoteApi while keeping older phones without spoken working', async () => {
-    const remoteTurnOpen = deferred()
-    const remoteSteerSent = deferred()
-    const remoteTypedSteerSent = deferred()
-    const drainedRemoteSteers: string[] = []
-
-    const { adapter, thread } = await setup(async (turn, index) => {
-      if (index === 2) {
-        remoteTurnOpen.resolve()
-        await remoteSteerSent.promise
-        const spokenSteer = turn.ctl.drainSteerEntry?.()
-        expect(spokenSteer).toBeDefined()
-        drainedRemoteSteers.push(spokenSteer!.text)
-        turn.sink.steerAccepted(spokenSteer!.text, spokenSteer!.token)
-
-        await remoteTypedSteerSent.promise
-        const typedSteer = turn.ctl.drainSteerEntry?.()
-        expect(typedSteer).toBeDefined()
-        drainedRemoteSteers.push(typedSteer!.text)
-        turn.sink.steerAccepted(typedSteer!.text, typedSteer!.token)
-      }
-      return 'Phone reply.'
-    })
-
-    const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
-    const call = (method: string, params: Record<string, unknown>, id = newId('rpc')) => {
-      const context = {
-        id,
-        caller: { node: 'phone-1' as NodeId, user: 'owner' },
-        signal: new AbortController().signal,
-        deadlineAt: Date.now() + 10_000
-      } as unknown as RpcContext
-      return api.methods().find((entry) => entry.method === method)!.handle(params, context)
-    }
-
-    // Newer phone sending a spoken message
-    await call('orchestrator.send', { threadId: thread.id, content: 'Spoken from phone', spoken: true })
-    // Older phone omitting `spoken`
-    await call('orchestrator.send', { threadId: thread.id, content: 'Typed from older phone' })
-
-    // Running remote typed turn steered first by a spoken steer, then by an older-phone typed steer
-    const runRpcId = newId('rpc')
-    const remoteRun = call('orchestrator.send', { threadId: thread.id, content: 'Check logs' }, runRpcId)
-    await remoteTurnOpen.promise
-
-    await expect(
-      call('orchestrator.steer', { threadId: thread.id, run: runRpcId, text: 'Keep it brief', spoken: true })
-    ).resolves.toEqual({ ok: true })
-    remoteSteerSent.resolve()
-    await vi.waitFor(() => expect(drainedRemoteSteers).toHaveLength(1))
-
-    await expect(
-      call('orchestrator.steer', { threadId: thread.id, run: runRpcId, text: 'Show full trace' })
-    ).resolves.toEqual({ ok: true })
-    remoteTypedSteerSent.resolve()
-    await remoteRun
-
-    // Phone queue.enqueue: spoken and legacy typed (while a turn is running so they drain cleanly after it)
-    const lease = tryAcquireExecutionLease(mms.threads.getThreadDir(thread.id), { source: 'git-operation' })!
-    try {
-      await expect(
-        call('queue.enqueue', { threadId: thread.id, content: 'Queued spoken from phone', spoken: true })
-      ).resolves.toMatchObject({ ok: true })
-      await expect(
-        call('queue.enqueue', { threadId: thread.id, content: 'Queued typed from older phone' })
-      ).resolves.toMatchObject({ ok: true })
-    } finally {
-      releaseExecutionLeaseHandle(lease)
-    }
-    await vi.waitFor(() => expect(adapter.turns).toHaveLength(5), { timeout: 10_000 })
-
-    expect(adapter.turns[0].bridge.turnPreamble).toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(adapter.turns[1].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(adapter.turns[2].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(adapter.turns[3].bridge.turnPreamble).toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(adapter.turns[4].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-
-    expect(drainedRemoteSteers[0]).toBe(withSpokenSteerPreamble('Keep it brief'))
-    expect(drainedRemoteSteers[1]).toBe('Show full trace')
-  })
 
   it('runs a phone steer its provider never took as the next turn, spoken or typed, instead of dropping it', async () => {
     const turnOpen = deferred()
@@ -424,106 +198,61 @@ describe('read-aloud instruction for voice mode turns and steers', () => {
     expect(userMessages).toEqual(['Check logs', 'Keep it brief', 'Check again', 'Show the trace'])
   })
 
-  it('supports spoken orchestrator.steer with and without runId, and keeps spoken when an itemless phone steer is handed back', async () => {
-    const firstOpen = deferred()
-    const firstSteerSent = deferred()
-    const secondSteerSent = deferred()
-    const remoteOpen = deferred()
-    const remoteSteerSent = deferred()
-    const drained: string[] = []
-
-    const { adapter, guiCtx, thread } = await setup(async (turn, index) => {
-      if (index === 0) {
-        firstOpen.resolve()
-        await firstSteerSent.promise
-        const byRun = turn.ctl.drainSteerEntry?.()
-        expect(byRun).toBeDefined()
-        drained.push(byRun!.text)
-        turn.sink.steerAccepted(byRun!.text, byRun!.token)
-
-        await secondSteerSent.promise
-        const withoutRun = turn.ctl.drainSteerEntry?.()
-        expect(withoutRun).toBeDefined()
-        drained.push(withoutRun!.text)
-        turn.sink.steerAccepted(withoutRun!.text, withoutRun!.token)
-      } else if (index === 1) {
-        remoteOpen.resolve()
-        await remoteSteerSent.promise
-        const returned = turn.ctl.drainSteerEntry?.()
-        expect(returned?.text).toBe(withSpokenSteerPreamble('Read the status after that'))
-        turn.ctl.returnSteer?.(returned!.text, returned!.token)
-      }
-      return 'Done.'
-    })
-
-    const firstTurn = dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'Start typed work'
-    })
-    await firstOpen.promise
-
-    const activeRunId = mms.runEngine.getActiveRun(thread.id)!.runId
-    await dispatchMethod(guiCtx, 'orchestrator.steer', {
-      threadId: thread.id,
-      runId: activeRunId,
-      text: 'Summarize out loud',
-      spoken: true
-    })
-    firstSteerSent.resolve()
-    await vi.waitFor(() => expect(drained).toHaveLength(1))
-
-    await dispatchMethod(guiCtx, 'orchestrator.steer', {
-      threadId: thread.id,
-      text: 'Skip the tables',
-      spoken: true
-    })
-    secondSteerSent.resolve()
-    await firstTurn
-
-    expect(drained).toEqual([
-      withSpokenSteerPreamble('Summarize out loud'),
-      withSpokenSteerPreamble('Skip the tables')
-    ])
-
-    // Phone RemoteApi itemless spoken steer handed back by provider -> runs as follow-up turn with SPOKEN_REPLY_PREAMBLE.
+  it('runs a spoken message at the lowest level and a typed one at the chosen level, with no marker between them', async () => {
+    const { adapter, thread } = await setup(() => 'Reply.', [{ id: 'scripted-model', label: 'Scripted', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }])
+    mms.orchestrator.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'scripted-model', effort: 'high' })
     const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
-    const call = (method: string, params: Record<string, unknown>, id = newId('rpc')) => {
-      const context = {
-        id,
-        caller: { node: 'phone-1' as NodeId, user: 'owner' },
-        signal: new AbortController().signal,
-        deadlineAt: Date.now() + 10_000
-      } as unknown as RpcContext
-      return api.methods().find((entry) => entry.method === method)!.handle(params, context)
-    }
-
-    const runRpcId = newId('rpc')
-    const remoteTurn = call('orchestrator.send', { threadId: thread.id, content: 'Run check' }, runRpcId)
-    await remoteOpen.promise
-    await expect(
-      call('orchestrator.steer', { threadId: thread.id, run: runRpcId, text: 'Read the status after that', spoken: true })
-    ).resolves.toEqual({ ok: true })
-    remoteSteerSent.resolve()
-    await remoteTurn
-
-    expect(mms.threads.loadMessageQueue(thread.id)).toContainEqual(
-      expect.objectContaining({ content: 'Read the status after that', spoken: true, source: 'steer-followup' })
+    const send = (content: string, spoken?: true) => api.methods().find((entry) => entry.method === 'orchestrator.send')!.handle(
+      { threadId: thread.id, content, ...(spoken ? { spoken } : {}) },
+      { id: newId('rpc'), caller: { node: 'phone-1' as NodeId, user: 'owner' }, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 } as unknown as RpcContext
     )
-    // Trigger queue drain (remote turns set suppressAutoQueueDrain): the returned spoken steer runs with SPOKEN_REPLY_PREAMBLE.
-    await dispatchMethod(guiCtx, 'orchestrator.send', {
-      threadId: thread.id,
-      content: 'Follow-up typed turn'
-    })
-    await vi.waitFor(() => expect(adapter.turns).toHaveLength(4), { timeout: 10_000 })
-    const spokenFollowUp = adapter.turns.find((turn) => turn.input.prompt === 'Read the status after that')
-    const typedFollowUp = adapter.turns.find((turn) => turn.input.prompt === 'Follow-up typed turn')
-    expect(adapter.turns[1].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(spokenFollowUp?.bridge.turnPreamble).toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(typedFollowUp?.bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
+
+    await send('Typed first')
+    await send('Spoken next', true)
+    await send('Typed again')
+
+    // What reached the agent: the spoken turn alone ran lower.
+    expect(adapter.turns.map((turn) => turn.input.model)).toEqual(['scripted-model:high', 'scripted-model:low', 'scripted-model:high'])
+    // The chosen level is kept: on the thread, and on every message, so no reasoning marker splits the conversation.
+    const messages = mms.threads.loadThreadData(thread.id).messages
+    expect(messages.filter((m) => m.kind === 'context_handoff')).toEqual([])
+    expect(messages.filter((m) => m.role === 'user').map((m) => m.modelSelection?.effort)).toEqual(['high', 'high', 'high'])
+    expect(mms.threads.getThread(thread.id)?.modelOverride?.effort).toBe('high')
   })
 
-  it('strips the spoken steer prefix only when present', () => {
-    expect(stripSpokenSteerPreamble(withSpokenSteerPreamble('Hello'))).toEqual({ text: 'Hello', spoken: true })
-    expect(stripSpokenSteerPreamble('Hello')).toEqual({ text: 'Hello', spoken: false })
+  // Listing what runs for the turn's folder takes a process listing (0.1-1.6 s measured on a busy computer): it runs
+  // beside the turn's setup, so it has already started when the turn binds its model.
+  it("lists what runs for the turn's folder beside its setup, before the turn binds", async () => {
+    const { thread } = await setup(() => 'Reply.')
+    const bind = vi.spyOn(mms.harness, 'bind')
+    const bindsBeforeListing: number[] = []
+    mms.orchestrator.setRunning({ list: async () => { bindsBeforeListing.push(bind.mock.calls.length); return [] } } as unknown as RunningRegistry)
+    const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
+    await api.methods().find((entry) => entry.method === 'orchestrator.send')!.handle(
+      { threadId: thread.id, content: 'Hello' },
+      { id: newId('rpc'), caller: { node: 'phone-1' as NodeId, user: 'owner' }, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 } as unknown as RpcContext
+    )
+    expect(bindsBeforeListing).toEqual([0])
+    expect(bind).toHaveBeenCalledTimes(1)
+  })
+})
+
+// The level a spoken turn runs at, from the model's levels and the one it would run at otherwise.
+describe('spokenReasoningLevel', () => {
+  const CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode']
+  it.each([
+    ['lowers a chosen level to the lowest offered', CLAUDE, 'high', 'low'],
+    ['lowers the model default (no level chosen)', CLAUDE, undefined, 'low'],
+    ['lowers Ultracode too', CLAUDE, 'ultracode', 'low'],
+    ['keeps a level that is already the lowest', CLAUDE, 'low', undefined],
+    ['keeps thinking off', CLAUDE, 'off', undefined],
+    ['never raises a level below the lowest listed', ['medium', 'high'], 'low', undefined],
+    ['uses minimal where the model offers it', ['minimal', 'low', 'medium', 'high'], 'medium', 'minimal'],
+    ['uses none where the model offers it (Codex)', ['none', 'low', 'medium', 'high', 'xhigh'], 'xhigh', 'none'],
+    ['keeps the level of a model listed without levels', [], 'high', undefined],
+    ['never turns Ultracode on when it is the only level', ['ultracode'], undefined, undefined],
+    ['takes the first of levels Mousse does not know', ['fast', 'deep'], 'deep', 'fast']
+  ] as const)('%s', (_name, levels, current, expected) => {
+    expect(spokenReasoningLevel(levels, current)).toBe(expected)
   })
 })

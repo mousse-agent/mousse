@@ -1,3 +1,4 @@
+import { watchOffscreen } from '../../../lib/offscreenMotion'
 import { BOT_ACCESSORIES, BOT_ACCESSORY_HEX, BOT_COLOUR_HEX, BOT_COLOURS, BOT_EYES, BOT_KINDS, botEyeColourOf, type KnownBotLook } from '../../../../shared/bots/personal/look'
 import type { BotFaceState } from './BotFace'
 import { browserFrameCodec, hashText, indexedDbFrameBackend, SavedFaceFrames, type FaceFrameStore } from './faceFrameStore'
@@ -42,10 +43,13 @@ import { noteWebGlContext } from '../../../lib/webglCount'
  *   again when the window has focus.
  *
  * Ready from launch, and never blank:
- * - Each window starts the renderer right after its first paint (`warmFaceRendererAfterPaint`,
- *   from `main.tsx`), so the shader compiles before any face shows: ANGLE's Direct3D 11 backend on
- *   Windows takes seconds. Once compiled it stays for the life of the window; with no face shown
- *   for `IDLE_SHRINK_MS`, only the shared drawing buffer shrinks to 1×1.
+ * - On Windows and macOS each window starts the renderer right after its first paint
+ *   (`warmFaceRendererAfterPaint`, via `scheduleFaceRendererWarmup` in `main.tsx`), so the shader
+ *   compiles before any face shows: ANGLE's Direct3D 11 backend on Windows takes seconds. On Linux,
+ *   `scheduleFaceRendererWarmup` defers that warm-up until bots exist, Chats is selected, or New
+ *   bot is requested (and a face or portrait mounting still starts it lazily). Once compiled it
+ *   stays for the life of the window; with no face shown for `IDLE_SHRINK_MS`, only the shared
+ *   drawing buffer shrinks to 1×1.
  * - Every still frame drawn is also saved between runs (`faceFrameStore.ts`), under its exact spec
  *   and the art version (`faceArtVersion`). A face that can't draw live (compiling, context lost,
  *   WebGL failed) shows the saved frame of its spec; a moving face shows the saved still pose of its
@@ -139,8 +143,7 @@ export interface FaceRendererEnv {
   onFocusChange?(listener: () => void): () => void
   /** Calls `listener` when `pixelRatio()` changes (a zoom, another screen); returns a function that stops it. */
   onPixelRatioChange?(listener: () => void): () => void
-  document?: Document
-  IntersectionObserver?: typeof IntersectionObserver
+  watchVisibility?(canvas: HTMLCanvasElement, onChange: (offscreen: boolean) => void): () => void
   random?: () => number
   /** Calls `callback` after `ms`; returns a function that cancels it. Without it a lost context waits for its restore. */
   setTimer?(callback: () => void, ms: number): () => void
@@ -290,6 +293,7 @@ interface Slot {
   spec: FaceSpec
   motion: FaceMotion
   visible: boolean
+  unwatch?: () => void
   /** Wants a frame whatever its timing: new or changed. */
   dirty: boolean
   /** When its next frame is due, in seconds: a time on the shared grid. */
@@ -338,7 +342,6 @@ export class FaceRenderer {
   private readonly loads = new Map<string, Promise<CanvasImageSource | null>>()
   /** Still poses of moving faces drawn to be saved this run, by key, so each is drawn once. */
   private readonly stillsTaken = new Set<string>()
-  private readonly observer: IntersectionObserver | null
   private readonly listeners = new Set<() => void>()
   private readonly random: () => number
   private frameId: number | null = null
@@ -354,7 +357,6 @@ export class FaceRenderer {
   private cancelReadyPoll: (() => void) | null = null
   /** Whether the first drawn face has been read back to check that it is not empty. */
   private verified = false
-  private readonly onVisibility = () => this.schedule()
   private readonly stopRatioWatch: (() => void) | null
   private readonly stopFocusWatch: (() => void) | null
   private focused: boolean
@@ -380,17 +382,6 @@ export class FaceRenderer {
       this.startReadyPoll()
       this.schedule()
     })
-    const Observer = env.IntersectionObserver
-    this.observer = Observer && this.gpu
-      ? new Observer((entries) => {
-          for (const entry of entries) {
-            const slot = this.slots.get(entry.target as HTMLCanvasElement)
-            if (slot) slot.visible = entry.isIntersecting
-          }
-          this.schedule()
-        })
-      : null
-    env.document?.addEventListener('visibilitychange', this.onVisibility)
     this.focused = env.hasFocus?.() ?? true
     this.stopFocusWatch = env.onFocusChange?.(() => {
       const focused = env.hasFocus?.() ?? true
@@ -456,7 +447,7 @@ export class FaceRenderer {
       ctx,
       spec,
       motion: new FaceMotion(spec.state, this.random),
-      visible: !this.observer,
+      visible: true,
       dirty: true,
       nextAt: t,
       heldTill: -Infinity,
@@ -473,7 +464,10 @@ export class FaceRenderer {
     }
     this.slots.set(canvas, slot)
     this.sizeCanvas(slot)
-    this.observer?.observe(canvas)
+    slot.unwatch = this.env.watchVisibility?.(canvas, (offscreen) => {
+      slot.visible = !offscreen
+      this.schedule()
+    })
     if (!this.live()) {
       this.showSaved(slot)
     } else {
@@ -499,7 +493,7 @@ export class FaceRenderer {
         slot.load++
         slot.cancelHold?.()
         slot.cancelHold = null
-        this.observer?.unobserve(canvas)
+        slot.unwatch?.()
         if (!this.wanted()) this.stop()
       }
     }
@@ -551,9 +545,10 @@ export class FaceRenderer {
     this.cancelLostTimer = null
     this.cancelReadyPoll?.()
     this.cancelReadyPoll = null
-    for (const slot of this.slots.values()) slot.cancelHold?.()
-    this.observer?.disconnect()
-    this.env.document?.removeEventListener('visibilitychange', this.onVisibility)
+    for (const slot of this.slots.values()) {
+      slot.cancelHold?.()
+      slot.unwatch?.()
+    }
     this.stopRatioWatch?.()
     this.stopFocusWatch?.()
     this.slots.clear()
@@ -606,10 +601,6 @@ export class FaceRenderer {
     return this.ready && !this.failed
   }
 
-  private hidden(): boolean {
-    return this.env.document?.visibilityState === 'hidden'
-  }
-
   /** Whether the face draws its still pose at `t`: asked to, or settled (see the cost notes above). */
   private still(slot: Slot, t: number): boolean {
     const { spec } = slot
@@ -620,7 +611,7 @@ export class FaceRenderer {
 
   /** Whether any face wants a frame, now or later. */
   private wanted(): boolean {
-    if (this.failed || this.hidden()) return false
+    if (this.failed) return false
     const t = this.env.now() / 1000
     for (const slot of this.slots.values()) if (slot.visible && (slot.dirty || !slot.drawnStill || !this.still(slot, t))) return true
     return false
@@ -871,7 +862,7 @@ export class FaceRenderer {
   private tick(nowMs: number): void {
     this.frameId = null
     const gpu = this.gpu
-    if (!gpu || this.failed || this.hidden()) return
+    if (!gpu || this.failed) return
     const gpuStatus = gpu.status()
     if (gpuStatus === 'failed') return this.fail()
     if (gpuStatus !== 'ready') {
@@ -1347,8 +1338,7 @@ function browserEnv(): FaceRendererEnv | null {
     },
     frames: startFaceFrameStore(),
     log: (message) => console.info(message),
-    document,
-    IntersectionObserver: typeof IntersectionObserver === 'undefined' ? undefined : IntersectionObserver
+    watchVisibility: (canvas, onChange) => watchOffscreen(canvas, onChange, 'face')
   }
 }
 
@@ -1428,21 +1418,4 @@ function shrinkIdleRenderer(): void {
   cancelIdleShrink = null
   if (sharedListeners.size > 0 || !shared) return
   shared.shrink()
-}
-
-export function faceRendererStats(): FaceRendererStats | null {
-  return shared ? shared.stats() : null
-}
-
-/** Drops the shared renderer; the next use makes a new one from `env` (the browser by default). */
-export function resetSharedFaceRenderer(env?: () => FaceRendererEnv | null): void {
-  cancelIdleShrink?.()
-  cancelIdleShrink = null
-  unsubscribeShared?.()
-  unsubscribeShared = null
-  shared?.dispose()
-  shared = undefined
-  sharedTimerEnv = null
-  sharedEnv = env ?? browserEnv
-  notifyShared()
 }

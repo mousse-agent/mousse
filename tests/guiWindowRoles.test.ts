@@ -36,7 +36,7 @@ vi.mock('electron', () => ({
   Notification: class {
     static isSupported() { return true }
     private click = () => undefined
-    on(_event: string, click: () => undefined) { this.click = click }
+    on(event: string, click: () => undefined) { if (event === 'click') this.click = click }
     show() { electron.banners.push(this.click) }
   },
   app: { getPath: () => '', getVersion: () => 'test', on() {} },
@@ -129,6 +129,7 @@ beforeEach(() => {
       on: bus.on.bind(bus),
       request,
       activityForSender: async () => ({ activity: { t1: 'completed' }, revision: sequence + 1 }),
+      snapshotThreadForSender: async () => ({ messages: [], queue: [], activeTurn: { active: false, running: false }, turnState: null, revision: sequence + 1 }),
       runWithSender: (sender: { id: number }, run: () => unknown) => senderContext.run(sender.id, run),
       getCurrentSenderId: () => senderContext.getStore() ?? null,
       getWindowBindingForSender: () => ({ profileId: 'profile' })
@@ -422,10 +423,6 @@ it.each(['pill first', 'main first'])('only the main window announces a completi
   expect(pill.webContents.send).not.toHaveBeenCalledWith('notifications:threadToast', expect.anything())
   expect(pill.webContents.send).not.toHaveBeenCalledWith('threads:activity', expect.anything())
 
-  deliver(recipients, 'ui.focus-intent', {})
-  expect(main.focus).toHaveBeenCalledOnce()
-  expect(pill.focus).not.toHaveBeenCalled()
-
   electron.banners[0]()
   expect(main.webContents.send).toHaveBeenCalledWith('app:openThread', 't1')
   expect(pill.webContents.send).not.toHaveBeenCalledWith('app:openThread', 't1')
@@ -441,6 +438,12 @@ it('announces the completion in main after the pill catches up with the finished
   expect(main.webContents.send).toHaveBeenCalledWith('notifications:threadToast', expect.objectContaining({ threadId: 't1' }))
 })
 
+it('has the pill read its open questions again after it reconnects: one closed meanwhile was never told', async () => {
+  await invoke('pill:setCurrentThread', pill, 't1')
+  bus.emit('window-session-reopened', { senderId: pill.webContents.id })
+  await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith('orchestrator:openQuestionsChanged', {}))
+})
+
 it('keeps the main window’s newer thread list in the warm-start cache when the pill reconnects', async () => {
   const newThreads = [...oldThreads, { id: 't2', name: 'New thread' }]
   deliver([main], 'threads.updated', { threads: newThreads })
@@ -452,6 +455,13 @@ it('keeps the main window’s newer thread list in the warm-start cache when the
 
   expect(observe.mock.calls.filter(([, channel]) => channel === 'threads:updated'))
     .toEqual([['profile', 'threads:updated', newThreads]])
+})
+
+it('tells a window that shows Groups which kept messages were deleted, and not the pill', () => {
+  const what = { groupId: 'g', channelId: 'c', before: '4' }
+  deliver([main, pill], 'ui.notify', { kind: 'groups.forgotten', ...what })
+  expect(main.webContents.send).toHaveBeenCalledWith('groups:forgotten', { profileId: 'profile', ...what })
+  expect(pill.webContents.send).not.toHaveBeenCalled()
 })
 
 it('forwards settings and bots, plus messages, turns and requests of the pill’s current thread', async () => {
@@ -603,14 +613,23 @@ describe('a voice chat speaks its replies instead of alerting', () => {
     expect(electron.banners).toHaveLength(2)
   })
 
-  it('keeps a bot chat’s spoken replies quiet, and other bots’ replies not', async () => {
-    const reply = (botId: string, id: string) => deliver([main], 'bots.message', {
-      botId, botName: 'Helper', message: { seq: 1, id, at: new Date().toISOString(), author: 'bot', kind: 'text', text: 'Done.', chips: [] }
-    })
+  it('shows a daemon telling once and keeps the bot in voice chat quiet', async () => {
+    const reply = (botId: string, id: string) => {
+      const message = { seq: 1, id, at: new Date().toISOString(), author: 'bot', kind: 'text', text: 'Done.', chips: [] }
+      deliver([main], 'bots.message', { botId, message })
+      expect(main.webContents.send).toHaveBeenCalledWith('bots:message', { botId, message })
+      expect(electron.banners).toHaveLength(0)
+      return {
+        id: `tell-${id}`, rows: [{ botId, messageId: id, seq: 1, tell: 'now' }],
+        title: 'Helper', body: 'Done.', kind: 'completed', sound: false
+      }
+    }
     await voiceChat(main, { botId: 'b1' })
-    reply('b1', 'm1')
+    deliver([main], 'bots.tell', reply('b1', 'm1'))
     expect(electron.banners).toHaveLength(0)
-    reply('b2', 'm2')
+    deliver([main, main], 'bots.tell', reply('b2', 'm2'))
     expect(electron.banners).toHaveLength(1)
+    electron.banners[0]!()
+    expect(main.webContents.send).toHaveBeenCalledWith('notifications:openBot', 'b2')
   })
 })

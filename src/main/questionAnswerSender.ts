@@ -23,6 +23,7 @@ const TRANSIENT = new Set([
   'outcome_uncertain',
   'workspace_connection_lost',
   'service_connection_lost',
+  'service_reconnecting',
   'service_timeout'
 ])
 

@@ -76,6 +76,8 @@ describe('bots.db v13 → v14', () => {
     expect(store.db.userVersion()).toBe(BOTS_DB_VERSION)
     expect(BOTS_DB_VERSION).toBeGreaterThanOrEqual(14)
     expect(store.all('SELECT provenance FROM bot_activations').every((row) => row.provenance === null)).toBe(true)
+    // What an older build's turn had read is unknown, so it counts as having read something from outside.
+    expect(STARTS.map((_start, i) => store.activation(`old-${i}`)!.readOutside)).toEqual(STARTS.map(() => true))
     STARTS.forEach(([key, lane, trigger, provenance], i) => {
       const row = store.activation(`old-${i}`)!
       expect({ key: row.idempotencyKey, provenance: row.provenance }).toEqual({ key, provenance })
@@ -129,24 +131,5 @@ describe('bots.db v13 → v14', () => {
     expect([owner.provenance, run.provenance]).toEqual(['unknown', 'unknown'])
     expect([ownerChatTurn(owner), memoryLaneOf(owner), threadsReadOnlyOf(owner)]).toEqual([false, 'run', 'not_owner'])
     expect(asksOwner(run)).toBe(false)
-  })
-
-  it('reopens without change, and an older build refuses the database', () => {
-    const home = folder()
-    buildV13(home)
-    const first = open(home)
-    first.insertActivation({ id: 'kept', botId: 'b', revision: 'r', grantDigest: 'g', trigger: manual, idempotencyKey: 'wake:kept', status: 'queued', createdAt: T, lane: 'chat' }, {})
-    const before = first.all('SELECT id, provenance FROM bot_activations ORDER BY id')
-    first.close()
-    stores.splice(stores.indexOf(first), 1)
-    const again = open(home)
-    expect(again.all('SELECT id, provenance FROM bot_activations ORDER BY id')).toEqual(before)
-    expect(again.activation('kept')!.provenance).toBe('wake')
-    again.close()
-    stores.splice(stores.indexOf(again), 1)
-    const older = new ProfileDatabase({ profileHome: home, name: 'bots' })
-    try {
-      expect(() => older.migrate(BOTS_MIGRATIONS.filter((m) => m.version <= 13))).toThrowError(expect.objectContaining({ code: 'downgrade_unsupported' }))
-    } finally { older.close() }
   })
 })

@@ -5,7 +5,7 @@
  * saves it twice.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
+import type { BotChatMessage, BotChatQuote } from '../../src/shared/bots/personal/chat'
 import { fakeBots, installPreload, message, summary } from './fakeBotsClient'
 
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
@@ -154,6 +154,30 @@ describe('sending again with the same request id', () => {
     expect(ownerRows().map((row) => row.id)).toEqual(['srv-970'])
   })
 
+  it('reuses the request id only for the same words to the same quoted message', async () => {
+    const fake = await openChat()
+    const refused = () => Promise.reject(Object.assign(new Error('This bot is moving to another computer.'), { code: 'transfer_in_progress' }))
+    vi.mocked(fake.client.send).mockImplementation((botId, text, clientRequestId) => {
+      fake.calls.push(['send', botId, text, clientRequestId])
+      return refused()
+    })
+    const keys = () => fake.calls.filter(([name]) => name === 'send').map((call) => call[3])
+    const sendAgain = async (quote?: { id: string; author: 'bot'; text: string }) => {
+      useBotsStore.getState().setReplyingTo('loki', quote ?? null)
+      useBotsStore.getState().setDraft('loki', 'same words')
+      await useBotsStore.getState().send('loki')
+    }
+    const first = { id: 'm1', author: 'bot' as const, text: 'Message 1' }
+    await sendAgain(first)
+    await sendAgain(first)
+    // The same words to another message, or with the quote cleared, are another message.
+    await sendAgain({ id: 'm0', author: 'bot', text: 'Older' })
+    await sendAgain()
+    const [a, b, c, d] = keys()
+    expect(b).toBe(a)
+    expect(new Set([a, c, d]).size).toBe(3)
+  })
+
   it('never starts a message with files again while an attempt is still going up; only after one failed', async () => {
     vi.useFakeTimers()
     const fake = await openChat()
@@ -175,9 +199,10 @@ describe('sending again with the same request id', () => {
 })
 
 describe('a message shown as not sent', () => {
-  async function notSent() {
+  async function notSent(quote?: BotChatQuote) {
     vi.useFakeTimers()
     const fake = await openChat()
+    if (quote) useBotsStore.getState().setReplyingTo('loki', quote)
     vi.mocked(fake.client.send).mockImplementation((botId, text, clientRequestId) => {
       fake.calls.push(['send', botId, text, clientRequestId])
       return new Promise<BotChatMessage>(() => undefined)
@@ -197,6 +222,30 @@ describe('a message shown as not sent', () => {
     void useBotsStore.getState().retryUnsent('loki', bubble.id)
     await vi.advanceTimersByTimeAsync(0)
     expect(fake.calls.filter(([name]) => name === 'send').length - before).toBe(1)
+  })
+
+  it('a refused Retry puts its quote back in the composer, unless another was picked since', async () => {
+    const quote = { id: 'm1', author: 'bot' as const, text: 'Message 1' }
+    const refuseRetry = async (fake: ReturnType<typeof fakeBots>, bubbleId: string) => {
+      vi.mocked(fake.client.send).mockImplementation(() => Promise.reject(Object.assign(new Error('This bot is moving to another computer.'), { code: 'transfer_in_progress' })))
+      void useBotsStore.getState().retryUnsent('loki', bubbleId)
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    const { fake, bubble } = await notSent(quote)
+    expect(bubble.replyTo).toEqual(quote)
+    expect(useBotsStore.getState().replyingTo.loki).toBeUndefined()
+    await refuseRetry(fake, bubble.id)
+    expect(pendingOf()).toEqual([])
+    expect(useBotsStore.getState().drafts.loki).toBe('hello')
+    expect(useBotsStore.getState().replyingTo.loki).toEqual(quote)
+
+    // A quote picked while the bubble waited stays.
+    useBotsStore.setState(botsInitial)
+    const again = await notSent(quote)
+    const newer = { id: 'm2', author: 'bot' as const, text: 'Newer' }
+    useBotsStore.getState().setReplyingTo('loki', newer)
+    await refuseRetry(again.fake, again.bubble.id)
+    expect(useBotsStore.getState().replyingTo.loki).toEqual(newer)
   })
 
   it('lets go of the pictures it showed once the chat shows it saved (a guard: the saved copy takes them or they go)', async () => {

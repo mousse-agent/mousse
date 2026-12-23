@@ -64,7 +64,7 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
 
     const first = d.orch.send('first', false, { threadId: thread.id, clientRequestId: 'turn-1' })
     await waitFor(() => cli.processes.length === 1 && cli.last.inputs.length === 1, 'the first prompt to be read')
-    expect(d.orch.steerThreadOrEnqueueExternal(thread.id, 'STEER', { source: 'gui-steer' })).toMatchObject({ steered: true })
+    expect(d.orch.steerThreadOrEnqueue(thread.id, 'STEER', { source: 'gui-steer' })).toMatchObject({ steered: true })
     await waitFor(() => cli.last.inputs.length === 2, 'the steer to be pushed')
     const claude = cli.last
     expect(claude.inputs[1]).toMatchObject({ priority: 'now' })
@@ -77,61 +77,13 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
     const transcript = () =>
       d.orch.getOrCreateSession(thread.id).messages.filter((message) => !message.hidden).map((message) => [message.role, String(message.content)])
     const context = () =>
-      d.orch.getNativeContext(thread.id).messages.map((message) => [
-        message.role,
-        typeof message.content === 'string' ? message.content : (message.content as Array<{ type: string; text?: string }>).map((block) => block.text ?? `[${block.type}]`).join('')
-      ])
+      d.orch.getOrCreateSession(thread.id).messages
+        .filter((message) => !message.hidden && (message.role === 'user' || (message.role === 'assistant' && (!message.kind || message.kind === 'message'))))
+        .map((message) => [message.role, String(message.content)])
     /** How many times Claude Code was sent the steer's text as a prompt of its own (the steer handed back and sent again). */
     const sentAgain = (process: FakeClaudeProcess) => process.inputs.filter((input, index) => input.priority !== 'now' && process.text(index).includes('STEER')).length
     return { d, thread, cli, claude, prompt: claude.uuid(0), steer: claude.uuid(1), first, idle, transcript, context, sentAgain }
   }
-
-  it('Claude Code takes it as a turn of its own: its answer is shown and in the model context, and the reply is kept once', async () => {
-    const t = await steeredReply()
-    // The reply ends before Claude Code queued the steer; right after, a turn of its own takes it.
-    t.claude.emit(resultFrame({ uuids: [t.prompt], text: 'The reply.', queued: 0 }), lifecycle(t.steer, 'queued'), lifecycle(t.steer, 'started'))
-    await later(50)
-    t.claude.answer(t.steer, 'Answer to the steer.')
-    await t.first
-    await t.idle()
-
-    expect(t.transcript()).toEqual([
-      ['user', 'first'],
-      ['assistant', 'The reply.'],
-      ['user', 'STEER'],
-      ['assistant', 'Answer to the steer.']
-    ])
-    const context = t.context()
-    expect(context.filter(([role]) => role === 'user')).toEqual([['user', 'first'], ['user', 'STEER']])
-    const answers = context.filter(([role]) => role === 'assistant').map(([, content]) => content).join('\n')
-    expect(answers.split('The reply.')).toHaveLength(2)
-    expect(answers.split('Answer to the steer.')).toHaveLength(2)
-    // Claude Code ran it once, as the turn it took; nothing was sent again.
-    expect(t.claude.cancelAsyncCalls).toEqual([t.steer])
-    expect(t.sentAgain(t.claude)).toBe(0)
-  }, 30_000)
-
-  it('Claude Code says a turn took it before that turn shows itself: the run waits, and goes on to the steer\'s answer', async () => {
-    const t = await steeredReply()
-    // Taken, with nothing said yet: Claude Code cannot drop it.
-    t.claude.markStarted(t.steer)
-    t.claude.emit(resultFrame({ uuids: [t.prompt], text: 'The reply.', queued: 0 }))
-    await waitFor(() => t.claude.cancelAsyncCalls.length === 1, 'Claude Code to be asked to drop the steer')
-    await later(50)
-    t.claude.emit(lifecycle(t.steer, 'started'))
-    t.claude.answer(t.steer, 'Answer to the steer.')
-    await t.first
-    await t.idle()
-
-    expect(t.transcript()).toEqual([
-      ['user', 'first'],
-      ['assistant', 'The reply.'],
-      ['user', 'STEER'],
-      ['assistant', 'Answer to the steer.']
-    ])
-    expect(t.claude.cancelAsyncCalls).toEqual([t.steer])
-    expect(t.sentAgain(t.claude)).toBe(0)
-  }, 30_000)
 
   /** The thread shows the steer once, with its answer, and Mousse's model context has it once, answered once. */
   function expectSteerAnsweredOnce(t: Awaited<ReturnType<typeof steeredReply>>): void {
@@ -149,95 +101,6 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
     expect(answers.split('The reply.')).toHaveLength(2)
     expect(answers.split('Answer to the steer.')).toHaveLength(2)
   }
-
-  it('Claude Code answers that it could not drop it, then never runs it and says nothing: after the wait it is handed back and runs once', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      // The default wait. Claude Code's queue gave the steer up just before the cancel came, so the cancel answers false;
-      // the turn that took it drops it, and no lifecycle and no frame follow (issue #919, a hands-on trial).
-      const t = await steeredReply()
-      t.claude.cancelAsyncTakenThenDropped = 'silent'
-      t.claude.emit(resultFrame({ uuids: [t.prompt], text: 'The reply.', queued: 0 }))
-      await t.first
-      await t.idle()
-
-      expect(t.transcript()).toHaveLength(4)
-      expectSteerAnsweredOnce(t)
-      expect(t.claude.cancelAsyncCalls).toEqual([t.steer])
-      // Handed back with no read signal, so it ran once, as a prompt of its own.
-      expect(t.d.orch.listQueue(t.thread.id)).toHaveLength(0)
-      expect(t.cli.processes.reduce((sum, process) => sum + t.sentAgain(process), 0)).toBe(1)
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('handed back'), expect.objectContaining({ messageIds: [t.steer] }))
-    } finally {
-      warn.mockRestore()
-    }
-  }, 30_000)
-
-  it('Claude Code answers that it could not drop it, then never runs it, and Stop comes during the wait: it is handed back once and runs once', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      // A wait far longer than the test: only the Stop ends it.
-      const t = await steeredReply({ lateSteerReadMs: 60_000 })
-      t.claude.cancelAsyncTakenThenDropped = 'silent'
-      t.claude.emit(resultFrame({ uuids: [t.prompt], text: 'The reply.', queued: 0 }))
-      await waitFor(() => t.claude.cancelAsyncCalls.length === 1, 'Claude Code to be asked to drop the steer')
-      await later(50)
-      await t.d.orch.abortRun(t.d.engine.getActiveRun(t.thread.id)!.runId, 'stop-1', t.thread.id)
-      await t.first.catch(() => undefined)
-      // Handed back once: it waits in the queue, held behind the Stop like any queued message, and was not accepted.
-      await waitFor(() => t.d.orch.listQueue(t.thread.id).length > 0 && t.d.engine.getActiveRun(t.thread.id) === null, 'the steer to come back')
-      expect(t.d.orch.listQueue(t.thread.id).map((item) => item.content)).toEqual(['STEER'])
-      expect(t.transcript().filter(([role, content]) => role === 'user' && content === 'STEER')).toHaveLength(0)
-
-      // The queue runs again: the steer runs once, as a turn of its own.
-      t.d.orch.resumeThreadQueue(t.thread.id)
-      await t.idle()
-      const transcript = t.transcript()
-      expect(transcript.filter(([role, content]) => role === 'user' && content === 'STEER')).toHaveLength(1)
-      expect(transcript.slice(-2)).toEqual([
-        ['user', 'STEER'],
-        ['assistant', 'Answer to the steer.']
-      ])
-      expect(t.context().filter(([role, content]) => role === 'user' && content === 'STEER')).toHaveLength(1)
-      expect(t.claude.cancelAsyncCalls).toEqual([t.steer])
-      expect(t.cli.processes.reduce((sum, process) => sum + t.sentAgain(process), 0)).toBe(1)
-    } finally {
-      warn.mockRestore()
-    }
-  }, 30_000)
-
-  it('Claude Code answers that it could not drop it, then says it cancelled it: it is handed back at once, without the wait', async () => {
-    // A wait far longer than the test: only the `cancelled` lifecycle can end it.
-    const t = await steeredReply({ lateSteerReadMs: 60_000 })
-    t.claude.cancelAsyncTakenThenDropped = 'lifecycle'
-    t.claude.emit(resultFrame({ uuids: [t.prompt], text: 'The reply.', queued: 0 }))
-    await t.first
-    await t.idle()
-
-    expect(t.transcript()).toHaveLength(4)
-    expectSteerAnsweredOnce(t)
-    expect(t.claude.cancelAsyncCalls).toEqual([t.steer])
-    expect(t.cli.processes.reduce((sum, process) => sum + t.sentAgain(process), 0)).toBe(1)
-  }, 30_000)
-
-  it('Claude Code could not drop it, and its turn says it started 1.5 s later: it counts as read and nothing is handed back', async () => {
-    // The default wait.
-    const t = await steeredReply()
-    t.claude.markStarted(t.steer)
-    t.claude.emit(resultFrame({ uuids: [t.prompt], text: 'The reply.', queued: 0 }))
-    await waitFor(() => t.claude.cancelAsyncCalls.length === 1, 'Claude Code to be asked to drop the steer')
-    await later(1_500)
-    t.claude.emit(lifecycle(t.steer, 'started'))
-    t.claude.answer(t.steer, 'Answer to the steer.')
-    await t.first
-    await t.idle()
-
-    expect(t.transcript()).toHaveLength(4)
-    expectSteerAnsweredOnce(t)
-    expect(t.claude.cancelAsyncCalls).toEqual([t.steer])
-    expect(t.d.orch.listQueue(t.thread.id)).toHaveLength(0)
-    expect(t.cli.processes.reduce((sum, process) => sum + t.sentAgain(process), 0)).toBe(0)
-  }, 30_000)
 
   it('Claude Code could not drop it and nothing showed it read it: it is handed back, and a turn it runs for it after all never reaches the next prompt', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)

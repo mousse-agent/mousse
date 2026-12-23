@@ -42,6 +42,9 @@ export interface PocketBundle {
   text: PocketTextOptions
 }
 
+/** Pocket packages whose `tokenizer.json` (at the pinned revision) has no em dash piece. */
+const NO_EM_DASH = new Set(['de', 'fr', 'nl'])
+
 export function parsePocketBundle(json: string): PocketBundle {
   const raw = JSON.parse(json) as Record<string, unknown>
   if (raw.schema_version !== 3) throw new Error(`Unsupported Pocket TTS bundle schema ${String(raw.schema_version)}`)
@@ -74,7 +77,8 @@ export function parsePocketBundle(json: string): PocketBundle {
       appendTerminalPunctuation: raw.append_terminal_punctuation !== false,
       capitalizeFirstLetter: raw.capitalize_first_letter !== false,
       padWithSpacesForShortInputs: raw.pad_with_spaces_for_short_inputs === true,
-      replaceCharacters: (raw.replace_characters as Record<string, string> | undefined) ?? {},
+      // The German, French and Dutch tokenizers have no em dash; a comma keeps its pause.
+      replaceCharacters: { ...(NO_EM_DASH.has(String(raw.language)) ? { ' — ': ', ', '—': ',' } : {}), ...(raw.replace_characters as Record<string, string> | undefined) },
       maxTokensPerChunk: num('max_token_per_chunk')
     }
   }

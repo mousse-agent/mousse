@@ -1,11 +1,14 @@
+import { isNetEngineWay, type NetEngineJoinHint } from '../../shared/netEngine/local'
 import {
   automaticRoute,
   isLoopbackIp,
+  isMousseRelayKey,
   parseRoute,
   routeClass,
   ticketDestinations
 } from '../../shared/netEngine/routes'
-import { engineControl, packagedBuild } from './limits'
+import { packagedBuild } from './limits'
+import type { EnginePeerRow } from './store'
 
 /** 1a's limit on the routes a pairback carries, and on each one's length (1b §1.3 keeps it). */
 export const PAIRBACK_MAX_ROUTES = 8
@@ -64,20 +67,9 @@ export function automatic(route: string): boolean {
  * What Connect approves (§1.3): every dialable hint of the ticket outside the private ranges, as the join's
  * `approved`. Loopback hints of an unpackaged build count too, whatever class the checks map them to; approving an
  * automatic hint changes nothing. A relay hint is approved as its destination, `relay://host:port` (Phase 3
- * §B.11, source `ticket`). Under the `lan-only-candidates` control, none.
+ * §B.11, source `ticket`).
  */
-/**
- * A pairing's addresses as the app hands them to the helper (`peer.addresses.set`): all of them, or under the
- * `lan-only-candidates` control its LAN addresses only (no other address and no SSH route), as the join's
- * `approved` is then empty.
- */
-export function handedRoutes<T>(routes: readonly T[]): T[] {
-  if (!engineControl('lan-only-candidates')) return [...routes]
-  return routes.filter((route) => typeof route === 'string' && privateRoute(route))
-}
-
 export function approvedHints(hints: readonly string[]): string[] {
-  if (engineControl('lan-only-candidates')) return []
   return ticketDestinations(hints, !packagedBuild())
     .filter((hint) => !privateRoute(hint.route))
     .map((hint) => hint.destination ?? hint.route)
@@ -85,14 +77,9 @@ export function approvedHints(hints: readonly string[]): string[] {
 
 /**
  * The routes a joiner's pairback carries (§1.3): its advertised routes under the automatic rule, then those the
- * owner ticked under "Also share", within 1a's limits. Under the `route-leak` control, `leaked` (a second address of its
- * listener, outside the checks' class map) or else its loopback listener, first.
+ * owner ticked under "Also share", within the route count and size limits.
  */
-export function pairbackRoutes(
-  info: Record<string, unknown>,
-  share: readonly string[],
-  leaked?: string
-): string[] {
+export function pairbackRoutes(info: Record<string, unknown>, share: readonly string[]): string[] {
   const advertised = Array.isArray(info.routes)
     ? info.routes.filter((route): route is string => typeof route === 'string')
     : []
@@ -100,8 +87,6 @@ export function pairbackRoutes(
   const push = (route: string) => {
     if (!out.includes(route) && route.length <= PAIRBACK_MAX_ROUTE_BYTES) out.push(route)
   }
-  if (engineControl('route-leak') && (leaked || typeof info.port === 'number'))
-    push(leaked ?? `tcp://127.0.0.1:${info.port}`)
   for (const route of advertised) if (automatic(route)) push(route)
   for (const route of share) {
     const parsed = parseRoute(route)
@@ -133,4 +118,59 @@ export function splitPairback(
     out.offered.push(route)
   }
   return out
+}
+
+/**
+ * `join.check`'s hints as the pairing window gets them. A Mousse relay hint (`relay_kind: "mousse"`) comes from the
+ * helper as its opaque `mousse-relay:<id>` key, in `route` and `destination` alike; one that carries anything else is
+ * dropped, so no hosted relay address reaches the window.
+ */
+export function readJoinHints(answer: Record<string, unknown>): NetEngineJoinHint[] {
+  return (Array.isArray(answer.hints) ? answer.hints : []).flatMap((entry: unknown): NetEngineJoinHint[] => {
+    if (!entry || typeof entry !== 'object') return []
+    const hint = entry as Record<string, unknown>
+    if (typeof hint.route !== 'string') return []
+    if (
+      hint.relay_kind === 'mousse' &&
+      (!isMousseRelayKey(hint.route) || (hint.destination != null && hint.destination !== hint.route))
+    )
+      return []
+    const eligibility =
+      hint.eligibility === 'automatic' || hint.eligibility === 'approval_required' ? hint.eligibility : 'skip'
+    const local =
+      hint.local === 'interface_present' || hint.local === 'no_matching_interface' ? hint.local : 'unknown'
+    return [
+      {
+        route: hint.route,
+        way: isNetEngineWay(hint.way) ? hint.way : null,
+        eligibility,
+        ...(typeof hint.reason === 'string' && hint.reason ? { reason: hint.reason } : {}),
+        local
+      }
+    ]
+  })
+}
+
+/** An SSH route entry as `peer.addresses.set` takes it (§3.4 step 5). */
+export interface SshRouteEntry {
+  route_id: string
+  selector: string
+  shell: string
+}
+
+/**
+ * The owner's routes as `peer.addresses.set` takes them: the addresses as text, then the row's SSH route as
+ * `{route_id, selector, shell}` when it was added over SSH and that way is on.
+ */
+export function ownerRoutes(
+  row: Pick<EnginePeerRow, 'ssh' | 'waysOff'>,
+  addresses: readonly string[]
+): Array<string | SshRouteEntry> {
+  const ssh = row.waysOff?.ssh ? undefined : row.ssh
+  return [
+    ...addresses,
+    ...(ssh?.routeId && ssh.selector
+      ? [{ route_id: ssh.routeId, selector: ssh.selector, shell: ssh.shell ?? 'sh' }]
+      : [])
+  ]
 }

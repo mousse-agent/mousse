@@ -7,10 +7,18 @@ import type {
   GitHubCreateRepositoryInput,
   GitHubCreateRepositoryResult
 } from '../../shared/github'
-import { defaultRunner, isMissingExecutable, processMessage, type ExecutableRunner } from './ghRunner'
+import { gitHubRunner, isMissingExecutable, processMessage, type ExecutableRunner } from './ghRunner'
+import { englishMessagesEnv, type GitLine } from './gitProcess'
 
-export { createGhFallbackRunner } from './ghRunner'
-export type { ExecutableResult, ExecutableRunner } from './ghRunner'
+/** A clone that prints nothing for this long is stopped. While it prints, it may take as long as it needs. */
+export const CLONE_SILENCE_MS = 10 * 60_000
+
+/** How a clone is followed and stopped. */
+export interface CloneFollow {
+  signal?: AbortSignal
+  /** Gets every line Git prints; a progress line is `transient`. */
+  onLine?: (line: GitLine) => void
+}
 
 function validateRepository(value: string): string {
   const repository = value.trim()
@@ -33,7 +41,7 @@ function validateRepositoryName(value: string): string {
 export class GitHubService {
   private operationActive = false
 
-  constructor(private readonly runExecutable: ExecutableRunner = defaultRunner) {}
+  constructor(private readonly runExecutable: ExecutableRunner = gitHubRunner) {}
 
   async getAvailability(): Promise<GitHubAvailability> {
     if (this.operationActive) {
@@ -92,7 +100,7 @@ export class GitHubService {
     })
   }
 
-  async cloneRepository(input: GitHubCloneRepositoryInput, userRequested: UserAction): Promise<string> {
+  async cloneRepository(input: GitHubCloneRepositoryInput, userRequested: UserAction, follow: CloneFollow = {}): Promise<string> {
     const repository = validateRepository(input.repository)
     const destination = resolve(input.destination.trim())
     if (!input.destination.trim() || !isAbsolute(input.destination) || destination === parse(destination).root) {
@@ -100,28 +108,35 @@ export class GitHubService {
     }
 
     return this.runExclusive(async () => {
-      await this.requireReady()
+      await this.requireReady(follow.signal)
       await this.assertSafeDestination(destination)
       try {
-        await this.runExecutable('gh', ['repo', 'clone', repository, destination], { userRequested })
+        await this.runExecutable('gh', ['repo', 'clone', repository, destination, '--', '--progress'], {
+          userRequested,
+          env: englishMessagesEnv(),
+          silenceMs: CLONE_SILENCE_MS,
+          ...follow
+        })
       } catch (error) {
-        throw new Error(`GitHub clone failed: ${processMessage(error)}`)
+        throw new Error(`GitHub clone failed: ${processMessage(error)}`, { cause: error })
       }
       return destination
     })
   }
 
-  private async requireReady(): Promise<void> {
+  private async requireReady(signal?: AbortSignal): Promise<void> {
+    // A followed command has no total limit, so the usual minute is its silence.
+    const args = signal ? [{ signal, silenceMs: 60_000 }] as const : []
     // Called only while the exclusive flag is held, so probe directly instead of
     // getAvailability(), whose busy response is intended for concurrent callers.
     try {
-      await this.runExecutable('gh', ['--version'])
+      await this.runExecutable('gh', ['--version'], ...args)
     } catch (error) {
       if (isMissingExecutable(error)) throw new Error('GitHub CLI (gh) was not found. Install it and try again.')
       throw new Error(`Could not run GitHub CLI: ${processMessage(error)}`)
     }
     try {
-      await this.runExecutable('gh', ['auth', 'status'])
+      await this.runExecutable('gh', ['auth', 'status'], ...args)
     } catch (error) {
       throw new Error(`GitHub CLI is not authenticated. Run “gh auth login” in a terminal. ${processMessage(error)}`)
     }

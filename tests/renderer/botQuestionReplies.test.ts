@@ -2,8 +2,14 @@
 /**
  * A bot's question in its chat (#1123), in the chat the owner uses: the question's bubble with its answers as quick
  * replies under it and "Other…", a tap that answers it and leaves a quiet line, "Other…" that replies to it from the
- * composer, buttons that stay (quieter) once the owner moved on, and the text alone from a service that has no
- * questions or whose answers can't be sent here.
+ * composer, and buttons that stay available after a failed answer. A reply that asks several questions answers each
+ * under its number. A card of a thread's questions
+ * (docs/plans/owner-answer-relay.md) sends nothing until each question has an answer, then all of them together, each
+ * to its own question.
+ *
+ * The needs-you slot (docs/plans/bot-one-person.md): what waits on the owner shows above the message box one item at a
+ * time, the oldest first, and the history never carries live buttons. Typed words go straight to a job only while its one
+ * plain question is all that waits ("Answering"); otherwise they are a chat message.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -13,10 +19,6 @@ import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
-vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -41,11 +43,9 @@ const bubble = (over: Partial<BotChatMessage> = {}, status: 'open' | 'moved_on' 
 })
 
 const transcript = () => host.querySelector<HTMLElement>('.chat-transcript')!
-const box = () => host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea.composer-input')!
 const button = (label: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label || element.querySelector('.bot-question-label')?.textContent === label)
 const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click() }); await act(async () => {}) }
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
-const answers = (scope: ParentNode = transcript()) => [...scope.querySelectorAll('.bot-question-replies button')].map((element) => element.textContent)
 
 async function open(rows: BotChatMessage[]) {
   fake.bots = [flats]
@@ -74,28 +74,6 @@ afterEach(() => {
 })
 
 describe('a question in the bot chat', () => {
-  it('shows its words in a bubble, and its answers as quick replies under it with Other…', async () => {
-    await open([message(1, { id: 'r', text: 'I found two.' }), bubble()])
-    const shown = transcript().querySelector('[data-message-id="qb"]')!
-    expect(shown.querySelector('.bot-bubble')?.textContent).toContain(QUESTION_TEXT)
-    // The plain copy is for apps that can't draw the buttons: here it is not repeated.
-    expect(shown.querySelector('.bot-bubble')?.textContent).not.toContain('Flat B')
-    expect(answers(shown)).toEqual(['Flat A2 bed, Hackney, £1,900', 'Flat B', 'Other…'])
-    expect(button('Flat A', shown)?.title).toBe('2 bed, Hackney, £1,900')
-  })
-
-  it('a tap sends that answer once, and the question becomes a quiet line with what was picked', async () => {
-    await open([bubble()])
-    await click(button('Flat B'))
-    await settle()
-    expect(fake.calls.filter(([name]) => name === 'answerQuestion')).toEqual([['answerQuestion', 'flats', 'q_1', 'Flat B']])
-    expect(answers()).toEqual([])
-    const line = [...transcript().querySelectorAll('.bot-system-line')].find((element) => element.textContent === 'You answered “Flat B”')
-    expect(line?.getAttribute('title')).toBe(QUESTION_TEXT)
-    // No bubble of the owner's repeats it.
-    expect(transcript().querySelector('.bot-you')).toBeNull()
-  })
-
   it('a second tap while the first is on its way sends nothing more', async () => {
     let finish: (() => void) | undefined
     const held = new Promise<void>((resolve) => { finish = resolve })
@@ -111,149 +89,173 @@ describe('a question in the bot chat', () => {
     expect(fake.client.answerQuestion).toHaveBeenCalledTimes(1)
   })
 
-  it('a tap the service refuses (answered elsewhere) gives the buttons back and says why', async () => {
-    await open([bubble()])
-    fake.client.answerQuestion = vi.fn(async () => { throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' }) })
-    await click(button('Flat A'))
+  it('a card of a thread\'s questions sends nothing until each has an answer, then every answer at once, in its question\'s place', async () => {
+    const words = '  Keep them\n for a month  '
+    const shown = '1. Which picture style?\n\n2. Keep the old pictures?'
+    await open([message(2, {
+      id: 'cb', text: `${shown}\n\n1. Initials · Shapes\n2. Yes · No`, plainFrom: shown.length,
+      question: { questionId: 'q_card', choices: [], other: false, status: 'open', thread: { threadId: 't1', title: 'Default pictures', card: [{ choices: ['Initials', 'Shapes'] }, { choices: ['Yes', 'No'] }] } }
+    })])
+    const card = host.querySelector<HTMLElement>('.bot-card-replies')!
+    const send = () => button('Send', card)!
+    expect(send().disabled).toBe(true)
+    await click(button('Shapes', card))
+    expect(send().disabled).toBe(true)
+    // Question 2 in the owner's own words: blank words are no answer.
+    const second = card.querySelector<HTMLElement>('[aria-label="Question 2"]')!
+    await click(button('Other…', second))
+    const field = second.querySelector<HTMLTextAreaElement>('textarea')!
+    const type = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    await type('   ')
+    expect(send().disabled).toBe(true)
+    await type(words)
+    expect(send().disabled).toBe(false)
+    await click(send())
     await settle()
-    expect(host.querySelector('.bot-input-area .composer-notice[data-tone="error"] .composer-notice-title')?.textContent).toBe('This was already answered.')
-    // The chat is read again, so it shows the question as it is now.
-    expect(fake.calls.filter(([name]) => name === 'messages').length).toBeGreaterThan(1)
+    expect(fake.client.answerQuestion).toHaveBeenCalledTimes(1)
+    expect(fake.client.answerQuestion).toHaveBeenCalledWith('flats', 'q_card', [{ choice: 'Shapes' }, { text: words }], expect.any(String))
+    // Answered: the card is gone, and the owner's message lists the answers under the bubble's questions.
+    expect(host.querySelector('.bot-card-replies')).toBeNull()
+    expect(transcript().textContent).toContain('Keep them')
   })
 
-  it('Other… replies to the question from the composer, and the answer is sent as a reply to it', async () => {
-    await open([bubble()])
-    await click(button('Other…'))
-    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))) })
-    const replying = host.querySelector('.bot-replying')
-    expect(replying?.textContent).toContain(QUESTION_TEXT)
-    expect(replying?.textContent).not.toContain('Flat B')
-    expect(document.activeElement).toBe(box())
-    await act(async () => useBotsStore.getState().setDraft('flats', 'Neither, somewhere near the park'))
+  // A turn posts one message (#3620): a reply that asks two questions shows both in its one bubble, each one's answers
+  // under its number. A tap must answer the question it sits under, never the first one.
+  it('a reply that asks two questions sends each tap to the question it sits under', async () => {
+    const words = 'I found two.\n\n1. Which flat?\n2. Which day?'
+    const flat = { questionId: 'q_1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' as const }
+    const day = { questionId: 'q_2', choices: [{ label: 'Saturday' }, { label: 'Sunday' }], other: true, status: 'open' as const }
+    await open([message(2, { id: 'rb', text: `${words}\n\n1. Flat A · Flat B\n\n2. Saturday · Sunday`, plainFrom: words.length, question: flat, questions: [flat, day] })])
+    expect(transcript().textContent).toContain('Which day?')
+    expect(transcript().textContent).not.toContain('Saturday · Sunday')
+    await click(button('Sunday', host.querySelector<HTMLElement>('[aria-label="Question 2"]')!))
+    await settle()
+    expect(fake.client.answerQuestion).toHaveBeenCalledTimes(1)
+    expect(fake.client.answerQuestion).toHaveBeenCalledWith('flats', 'q_2', 'Sunday', expect.any(String))
+  })
+
+  // "Other…" under the second question: the owner's words answer that question, not the first (review R6).
+  it('"Other…" under the second of two questions sends the reply as an answer to that question', async () => {
+    const words = 'I found two.\n\n1. Which flat?\n2. Which day?'
+    const flat = { questionId: 'q_1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' as const }
+    const day = { questionId: 'q_2', choices: [{ label: 'Saturday' }, { label: 'Sunday' }], other: true, status: 'open' as const }
+    await open([message(2, { id: 'rb', text: `${words}\n\n1. Flat A · Flat B\n\n2. Saturday · Sunday`, plainFrom: words.length, question: flat, questions: [flat, day] })])
+    await click(button('Other…', host.querySelector<HTMLElement>('[aria-label="Question 2"]')!))
+    await act(async () => { useBotsStore.getState().setDraft('flats', 'Sunday afternoon') })
     await act(async () => { await useBotsStore.getState().send('flats') })
-    expect(fake.calls.find(([name]) => name === 'send')).toEqual(['send', 'flats', 'Neither, somewhere near the park', expect.any(String), [], 'qb'])
-  })
-
-  it('once the owner moved on, the buttons stay and still answer it; answered or no longer needed, there are none', async () => {
-    await open([bubble({}, 'moved_on'), bubble({ id: 'qa', seq: 3, question: { questionId: 'q_2', choices: [{ label: 'Yes' }, { label: 'No' }], other: false, status: 'answered', answer: 'Yes', answeredWith: 'choice' } }), bubble({ id: 'qw', seq: 4, question: { questionId: 'q_3', choices: [], other: false, status: 'withdrawn' }, text: 'Shall I?', plainFrom: undefined })])
-    const moved = transcript().querySelector('[data-message-id="qb"] .bot-question-replies')
-    expect(moved?.getAttribute('data-status')).toBe('moved_on')
-    expect(answers(transcript().querySelector('[data-message-id="qb"]')!)).toEqual(['Flat A2 bed, Hackney, £1,900', 'Flat B', 'Other…'])
-    expect(answers(transcript().querySelector('[data-message-id="qa"]')!)).toEqual([])
-    expect(answers(transcript().querySelector('[data-message-id="qw"]')!)).toEqual([])
-    await click(button('Flat A'))
     await settle()
-    expect(fake.calls.filter(([name]) => name === 'answerQuestion')).toEqual([['answerQuestion', 'flats', 'q_1', 'Flat A']])
+    expect(fake.client.send).toHaveBeenCalledWith('flats', 'Sunday afternoon', expect.any(String), [], 'rb', { questionId: 'q_2' })
   })
 
-  it('a question from work is answered with a tap the same way; answered in the chat, or no longer needed, it says so under the bubble', async () => {
+  it('two jobs that both ask: one in the slot at a time, the oldest first, the next once it is skipped; no buttons in the history', async () => {
+    const flat = { questionId: 'q_flat', words: 'Which flat?', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' as const, work: true as const }
+    const movers = { questionId: 'q_movers', words: 'Book the cheaper movers?', choices: [{ label: 'Yes' }, { label: 'No' }], other: true, status: 'open' as const, work: true as const }
+    const closed = { questionId: 'q_old', words: 'Which day?', choices: [{ label: 'Saturday' }, { label: 'Sunday' }], other: true, status: 'moved_on' as const }
     await open([
-      bubble({ id: 'qr', kind: 'notice', activationId: 'act_w1' }),
-      bubble({ id: 'qc', seq: 3, kind: 'notice', question: { questionId: 'q_2', choices: [{ label: 'Yes' }, { label: 'No' }], other: false, status: 'answered', answer: 'The second one', answeredWith: 'text', by: 'chat' } }),
-      bubble({ id: 'qn', seq: 4, kind: 'notice', question: { questionId: 'q_3', choices: [{ label: 'Yes' }, { label: 'No' }], other: false, status: 'withdrawn' } })
+      message(1, { id: 'old', text: 'Which day?', question: closed }),
+      message(2, { id: 'w1', text: 'Which flat?', activationId: 'work-1', question: flat }),
+      message(3, { id: 'w2', text: 'Book the cheaper movers?', activationId: 'work-2', question: movers })
     ])
-    expect(answers(transcript().querySelector('[data-message-id="qr"]')!)).toEqual(['Flat A2 bed, Hackney, £1,900', 'Flat B', 'Other…'])
-    expect(transcript().querySelector('[data-message-id="qc"] .bot-question-settled')?.textContent).toBe('Answered in chat: The second one')
-    expect(transcript().querySelector('[data-message-id="qn"] .bot-question-settled')?.textContent).toBe('No longer needed')
-    await click(button('Flat B', transcript().querySelector('[data-message-id="qr"]')!))
+    const slot = () => host.querySelector<HTMLElement>('section[aria-label="Needs you"]')!
+    // The history has no answers to tap, the closed question included; it says how that one ended.
+    expect(transcript().querySelectorAll('[role="group"][aria-label="Answers"]')).toHaveLength(0)
+    expect(transcript().querySelector('[data-message-id="old"]')?.parentElement?.textContent).toContain('You wrote something else')
+    expect(slot().querySelectorAll('[role="group"][aria-label="Answers"]')).toHaveLength(1)
+    expect(slot().textContent).toContain('Which flat?')
+    expect(slot().textContent).not.toContain('Book the cheaper movers?')
+    await click(button('Skip', slot()))
     await settle()
-    expect(fake.calls.filter(([name]) => name === 'answerQuestion')).toEqual([['answerQuestion', 'flats', 'q_1', 'Flat B']])
+    expect(fake.client.skipQuestion).toHaveBeenCalledExactlyOnceWith('flats', 'q_flat')
+    expect(slot().textContent).toContain('Book the cheaper movers?')
+    expect(transcript().textContent).toContain('Skipped')
+    await click(button('Yes', slot()))
+    await settle()
+    expect(fake.client.answerQuestion).toHaveBeenCalledExactlyOnceWith('flats', 'q_movers', 'Yes', expect.any(String))
+    expect(slot().hidden).toBe(true)
   })
 
-  it('a tap that sets waiting work going again says the bot is back on it until that work posts, as a typed message shows typing', async () => {
-    const work = (status: 'paused' | 'queued' | 'running') => [{ id: 'act_w1', title: 'GitHub App', status, startedAt: '2026-11-27T06:10:00.000Z', ...(status === 'paused' ? { waitsFor: 'answer' as const } : {}) }]
-    const status = () => transcript().querySelector('[data-work-id="act_w1"]')?.textContent
-    flats.work = work('paused')
-    try {
-      await open([bubble({ id: 'qr', activationId: 'act_w1' })])
-      expect(status()).toBeUndefined()
-      await click(button('Flat B'))
+  // Typed words go to a job only while its one plain question is all that waits: anything else is a chat message, so
+  // the owner's words never answer something they didn't mean to.
+  it('"Answering" sends typed words to the one waiting job question; × or a second thing waiting sends them to the chat', async () => {
+    const flat = { questionId: 'q_flat', words: 'Which flat?', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' as const, work: true as const }
+    const answering = () => host.querySelector<HTMLElement>('.bot-input-area [role="status"][aria-label^="Answering"]')
+    // Typed into the message box and sent with Enter, as the owner does.
+    const sendTyped = async (words: string) => {
+      const box = host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea.composer-input')!
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, words); box.dispatchEvent(new Event('input', { bubbles: true })) })
+      await act(async () => { box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
       await settle()
-      expect([...transcript().querySelectorAll('.bot-system-line')].some((element) => element.textContent === 'You answered “Flat B”')).toBe(true)
-      // The service lists the work as waiting its turn, then running.
-      fake.bots = [{ ...flats, work: work('queued') }]
-      await act(async () => fake.emit.changed('flats'))
-      await settle()
-      expect(status()).toBe('Flat finder will get back to GitHub App')
-      fake.bots = [{ ...flats, work: work('running') }]
-      await act(async () => fake.emit.changed('flats'))
-      await settle()
-      expect(status()).toBe('Flat finder is back on GitHub App')
-      // The owner types meanwhile: a chat turn of its own; the work still carries on.
-      await act(async () => fake.emit.message('flats', message(2000, { id: 'typed', author: 'owner', text: 'signed in', activationId: 'act_chat' })))
-      await settle()
-      expect(status()).toBe('Flat finder is back on GitHub App')
-      // The work posts: its own message says the rest.
-      await act(async () => fake.emit.message('flats', message(2001, { id: 'report', text: 'The app is made.', activationId: 'act_w1' })))
-      await settle()
-      expect(status()).toBeUndefined()
-    } finally {
-      delete flats.work
     }
-  })
-
-  it('a tap answering the chat (no work waits on it) shows no such line', async () => {
-    flats.work = [{ id: 'act_w1', title: 'GitHub App', status: 'running', startedAt: '2026-11-27T06:10:00.000Z' }]
-    try {
-      await open([bubble({ activationId: 'act_chat' })])
-      await click(button('Flat B'))
-      await settle()
-      expect(transcript().querySelector('[data-work-id]')).toBeNull()
-    } finally {
-      delete flats.work
-    }
-  })
-
-  it('one the bot goes with a default on says what and when; once it went with it, says so and still takes a late tap; answered late, says both', async () => {
-    const choices = [{ label: 'Flat A' }, { label: 'Flat B' }]
-    const at = '2026-11-07T15:30:00.000Z'
-    await open([
-      bubble({ id: 'qd', question: { questionId: 'q_1', choices, other: true, status: 'open', default: 'Flat A', defaultAt: at } }),
-      bubble({ id: 'qg', seq: 3, question: { questionId: 'q_2', choices, other: true, status: 'defaulted', by: 'default', answer: 'Flat A', answeredWith: 'choice' } }),
-      bubble({ id: 'ql', seq: 4, question: { questionId: 'q_3', choices, other: true, status: 'defaulted', by: 'default', answer: 'Flat A', answeredWith: 'choice', late: 'Flat B' } })
-    ])
-    const time = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    expect(transcript().querySelector('[data-message-id="qd"] .bot-question-settled')?.textContent).toBe(`Goes with Flat A at ${time} if you don't answer`)
-    expect(transcript().querySelector('[data-message-id="qg"] .bot-question-settled')?.textContent).toBe('No answer · went with Flat A')
-    expect(answers(transcript().querySelector('[data-message-id="qg"]')!)).toEqual(['Flat A', 'Flat B', 'Other…'])
-    expect(transcript().querySelector('[data-message-id="ql"] .bot-question-settled')?.textContent).toBe('Went with Flat A · you said Flat B')
-    expect(answers(transcript().querySelector('[data-message-id="ql"]')!)).toEqual([])
-    await click(button('Flat B', transcript().querySelector('[data-message-id="qg"]')!))
+    await open([message(2, { id: 'w1', text: 'Which flat?', activationId: 'work-1', question: flat })])
+    expect(answering()?.getAttribute('aria-label')).toBe('Answering: Which flat?')
+    await sendTyped('The one near the park')
+    expect(fake.client.send).toHaveBeenLastCalledWith('flats', 'The one near the park', expect.any(String), [], 'w1', { questionId: 'q_flat' })
+    fake.chats.flats = [message(2, { id: 'w1', text: 'Which flat?', activationId: 'work-1', question: flat }), message(3, { id: 'w3', text: 'Which flat, again?', activationId: 'work-3', question: { ...flat, questionId: 'q_again' } })]
+    await act(async () => useBotsStore.getState().loadChat('flats'))
     await settle()
-    expect(fake.calls.filter(([name]) => name === 'answerQuestion')).toEqual([['answerQuestion', 'flats', 'q_2', 'Flat B']])
-  })
-
-  it('a nudge takes the buttons over while the question waits, and shows nothing once it is answered', async () => {
-    const choices = [{ label: 'Flat A' }, { label: 'Flat B' }]
-    await open([
-      bubble({ question: { questionId: 'q_1', choices, other: true, status: 'open', nudged: true } }),
-      bubble({ id: 'qn1', seq: 3, text: 'Still need your answer on this one.\n\nFlat A · Flat B · Something else', plainFrom: 35, replyTo: { id: 'qb', author: 'bot', text: QUESTION_TEXT }, question: { questionId: 'q_1', choices, other: true, status: 'open', nudge: true } }),
-      bubble({ id: 'qn2', seq: 4, text: 'Still need your answer on this one.', plainFrom: undefined, question: { questionId: 'q_2', choices, other: true, status: 'answered', answer: 'Flat A', answeredWith: 'choice', nudge: true } })
-    ])
-    // The question's own bubble keeps its words, and the nudge under it has the answers: they show once.
-    expect(transcript().querySelector('[data-message-id="qb"] .bot-bubble')?.textContent).toContain(QUESTION_TEXT)
-    expect(answers(transcript().querySelector('[data-message-id="qb"]')!)).toEqual([])
-    expect(transcript().querySelector('[data-message-id="qn1"] .bot-bubble')?.textContent).not.toContain('Flat B')
-    expect(answers(transcript().querySelector('[data-message-id="qn1"]')!)).toEqual(['Flat A', 'Flat B', 'Other…'])
-    expect(transcript().querySelector('[data-message-id="qn2"] .bot-question-replies, [data-message-id="qn2"] .bot-question-settled')).toBeNull()
-    await click(button('Flat A', transcript().querySelector('[data-message-id="qn1"]')!))
+    // Two things wait: no "Answering", and the words are a chat message.
+    expect(answering()).toBeNull()
+    await sendTyped('Hello')
+    expect(fake.client.send).toHaveBeenLastCalledWith('flats', 'Hello', expect.any(String), [], undefined)
+    // The second is answered on another device: the first is all that waits again.
+    fake.chats.flats = [message(2, { id: 'w1', text: 'Which flat?', activationId: 'work-1', question: flat }), message(3, { id: 'w3', text: 'Which flat, again?', activationId: 'work-3', question: { ...flat, questionId: 'q_again', status: 'answered' } })]
+    await act(async () => useBotsStore.getState().loadChat('flats'))
     await settle()
-    expect(fake.calls.filter(([name]) => name === 'answerQuestion')).toEqual([['answerQuestion', 'flats', 'q_1', 'Flat A']])
+    expect(answering()).not.toBeNull()
+    // × writes to the chat instead.
+    await click(button('Write to the chat instead'))
+    expect(answering()).toBeNull()
+    await sendTyped('Something else')
+    expect(fake.client.send).toHaveBeenLastCalledWith('flats', 'Something else', expect.any(String), [], undefined)
+    // A chat question never takes typed words this way: the chat reads them.
+    fake.chats.flats = [message(2, { id: 'w1', text: 'Which flat?', activationId: 'work-1', question: { ...flat, status: 'answered' } }), message(4, { id: 'c1', text: 'Which flat?', question: { ...flat, questionId: 'q_chat', work: undefined } })]
+    await act(async () => useBotsStore.getState().loadChat('flats'))
+    await settle()
+    expect(answering()).toBeNull()
   })
 
-  it('a service with no questions sends the text alone, and the chat shows it all, answers included', async () => {
-    await open([message(2, { id: 'old', text: `${QUESTION_TEXT}\n\n${PLAIN}` })])
-    expect(transcript().querySelector('[data-message-id="old"] .bot-bubble')?.textContent).toContain(PLAIN)
-    expect(answers()).toEqual([])
+  // The slot shows what the service says waits, not what the loaded page holds: a permission ask 50 messages back still
+  // shows, first, and the job's question is then not all that waits, so typed words stay a chat message.
+  it('an open item older than the loaded page still shows in the slot, oldest first, and keeps "Answering" off', async () => {
+    const flat = { questionId: 'q_flat', words: 'Which flat?', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: true, status: 'open' as const, work: true as const }
+    const ask = { askId: 'k1', title: 'use the browser', note: 'Its own browser.', status: 'open' as const }
+    const rows = [
+      message(1, { id: 'ask', text: 'Wants to use the browser', at: '2026-12-01T09:00:00.000Z', ask }),
+      ...Array.from({ length: 49 }, (_, index) => message(index + 2, { at: '2026-12-01T09:30:00.000Z' })),
+      message(51, { id: 'w1', text: 'Which flat?', at: '2026-12-01T10:00:00.000Z', activationId: 'work-1', question: flat })
+    ]
+    await open(rows)
+    const slot = () => host.querySelector<HTMLElement>('section[aria-label="Needs you"]')!
+    const answering = () => host.querySelector<HTMLElement>('.bot-input-area [role="status"][aria-label^="Answering"]')
+    // The newest page is loaded; the ask is not in it.
+    expect(transcript().querySelector('[data-message-id="ask"]')).toBeNull()
+    expect(transcript().querySelector('[data-message-id="w1"]')).not.toBeNull()
+    expect(slot().textContent).toContain('use the browser')
+    expect(slot().textContent).not.toContain('Which flat?')
+    expect(slot().textContent).toContain('1 more after this')
+    expect(answering()).toBeNull()
+    // Once the ask is settled, the job's question is all that waits.
+    fake.chats.flats = [{ ...rows[0]!, ask: { ...ask, status: 'allowed' as const } }, ...rows.slice(1)]
+    await act(async () => useBotsStore.getState().loadChat('flats'))
+    await settle()
+    expect(slot().textContent).toContain('Which flat?')
+    expect(answering()?.getAttribute('aria-label')).toBe('Answering: Which flat?')
   })
 
-  it('a service that lacks the method: the buttons go, and the question shows its answers as text to reply to', async () => {
+  it('keeps a question answerable when a request fails', async () => {
     await open([bubble()])
-    fake.client.answerQuestion = vi.fn(async () => { throw Object.assign(new Error('Method not found'), { code: 'method_not_found' }) })
+    vi.mocked(fake.client.answerQuestion).mockRejectedValueOnce(Object.assign(new Error('Method not found'), { code: 'method_not_found' }))
     await click(button('Flat A'))
     await settle()
-    expect(answers()).toEqual([])
-    expect(transcript().querySelector('[data-message-id="qb"] .bot-bubble')?.textContent).toContain(PLAIN)
-    expect(host.querySelector('.bot-input-area .composer-notice[data-tone="error"]')).toBeNull()
+    expect(button('Flat A')?.disabled).toBe(false)
+    expect(host.querySelector('.bot-input-area .composer-notice[data-tone="error"]')?.textContent).toContain('Method not found')
+    await click(button('Flat B'))
+    await settle()
+    expect(transcript().querySelector('[role="note"]')?.textContent).toContain('Flat B')
   })
 })

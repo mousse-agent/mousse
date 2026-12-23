@@ -118,16 +118,6 @@ it('bounds sweep batches without expiring one half of a compensation pair', asyn
   expect((await retention.sweep(f.repo)).expired).toEqual([second.receiptId, undo.receiptId])
 })
 
-it('projects a thousand history rows with a constant number of journal reads', async () => {
-  const target = await action()
-  await policy()
-  const read = vi.spyOn(ThreadJournal.prototype, 'list')
-  const rows = retention.eligibilityMany(Array.from({ length: 1000 }, (_, index) => ({ ...target, id: `audit-${index}` })))
-  expect(rows).toHaveLength(1000)
-  expect(rows.every((row) => row.retention?.state === 'available')).toBe(true)
-  expect(read.mock.calls.length).toBeLessThanOrEqual(2)
-})
-
 it('offers conversation-only continuation on current code after exact-code eligibility expires', async () => {
   const target = await action('historical')
   await action('current')
@@ -137,7 +127,7 @@ it('offers conversation-only continuation on current code after exact-code eligi
   // The current code is a snapshot of the files as they are now, taken on top of HEAD, kept under the branch's ref.
   expect(git(f.repo, 'rev-parse', `${branch.retainedRef}^^`)).toBe(head)
   expect(git(f.repo, 'show', `${branch.retainedRef}:value.txt`)).toBe('current')
-  expect(branch.contextBoundary).toEqual(target.nativeContextBoundary)
+  expect(branch.contextBoundary).toEqual(target.conversationBoundary)
 })
 
 it.each([

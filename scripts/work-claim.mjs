@@ -3,8 +3,11 @@
 // Every update is fetch + commit + non-forced push; a rejected push means someone else wrote
 // first, so the change is recomputed from the fresh state and pushed again (compare-and-swap).
 // The commit is built with git plumbing, so the working tree and index are never touched.
-import { hostname } from 'node:os';
+// The branch is public: the script never writes a computer's name or a home folder to it.
+import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   formatSpan, git, parseArgv, parseDuration, pathSetsOverlap, readNotes, recordNotes, repoRoot, run,
@@ -20,15 +23,18 @@ Commands:
 
 Options:
   --task <id>       task id (default: the current branch name)
-  --path <p>        planned file or directory (repeatable); --paths a,b also works
+  --path <p>        planned file or directory in this checkout (repeatable); --paths a,b also works
   --ttl <dur>       claim length, e.g. 90m, 2h, 1d (default 2h)
   --session <id>    session id (default: WORK_SESSION_ID, the one in .task-notes.json, or a new one)
-  --machine <name>  machine name (default: this host)
+  --machine <name>  label for this computer (default: a random one like pc-7f3a9c, made once and
+                    kept in your user state folder)
   --remote <r>      remote name or URL holding the agent-claims branch (default origin)
   --dry-run         compute and print the change without pushing
   --json            print JSON
   --help            this text
 
+Claims are public. --session, --machine, --task and --branch are published exactly as given, so
+never pass a computer's name, a user name or a home folder.
 A live claim on the same task by another session refuses (exit 3, prints the holder).
 Overlapping paths with another live claim only warn. Expired claims are ignored.
 Exit codes: 0 ok, 1 could not reach the remote or push (NOT CLAIMED), 2 usage error, 3 refused.`;
@@ -122,8 +128,64 @@ export function formatClaims(state, now, { all = false } = {}) {
   }).join('\n');
 }
 
+/**
+ * The session a new claim is made under. The one in this worktree's notes goes on while it still holds
+ * a claim, so that claim can be renewed and released; after that a new one replaces it.
+ */
+export const claimSession = (state, stored, fresh) =>
+  (stored && state.claims.some((claim) => claim.session === stored) ? stored : fresh);
+
 export const formatHolder = (holder) =>
   `held by session ${holder.session} on ${holder.machine} (branch ${holder.branch ?? '-'}, ${holder.expiresIn} left)`;
+
+// ---------- this computer's label ----------
+
+const LABEL = /^pc-[0-9a-f]{6}$/;
+
+/** One file per user and computer, outside every checkout, so all worktrees share it. */
+function labelFile(env, platform) {
+  const folder = platform === 'win32' ? env.LOCALAPPDATA : env.XDG_STATE_HOME;
+  const fallback = platform === 'win32' ? ['AppData', 'Local'] : ['.local', 'state'];
+  return join(folder && isAbsolute(folder) ? folder : join(homedir(), ...fallback), 'mousse-work', 'machine-label');
+}
+
+/**
+ * A random label for this computer, made on first use. It is derived from nothing, because claims are
+ * public. When the file cannot be used, the label lasts for this run only.
+ */
+export function machineLabel({ env = process.env, platform = process.platform } = {}) {
+  const fresh = `pc-${randomBytes(3).toString('hex')}`;
+  const read = (file) => {
+    try {
+      const label = readFileSync(file, 'utf8').trim();
+      return LABEL.test(label) ? label : null;
+    } catch { return null; }
+  };
+  try {
+    const file = labelFile(env, platform);
+    const kept = read(file);
+    if (kept) return kept;
+    mkdirSync(join(file, '..'), { recursive: true });
+    // Linking a finished file is exclusive and never shows a half-written label, so agents that start
+    // together all read the one that got there first.
+    const draft = `${file}.${process.pid}.${fresh}.tmp`;
+    try {
+      writeFileSync(draft, `${fresh}\n`, { flag: 'wx' });
+      linkSync(draft, file);
+    } catch { /* another agent was first, or the folder is not writable */ } finally {
+      rmSync(draft, { force: true });
+    }
+    return read(file) ?? fresh;
+  } catch { return fresh; }
+}
+
+/** A planned path as published: relative to the checkout, or null when it is outside it. */
+function publicPath(path, root) {
+  if (path === '/' || !isAbsolute(path)) return path; // "/" is a planned path for the whole checkout
+  const inside = relative(root, path);
+  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
+  return inside.split(sep).join('/') || '.';
+}
 
 // ---------- remote access (git plumbing) ----------
 
@@ -206,9 +268,9 @@ async function main(argv) {
   if (!ttlMs) return usage(`cannot read --ttl ${args.value.ttl}`);
   const notes = readNotes(root);
   const task = args.value.task ?? currentBranch(root);
-  const session = args.value.session ?? process.env.WORK_SESSION_ID ?? notes.claim?.session ?? `${hostname()}-${randomBytes(3).toString('hex')}`;
-  const machine = args.value.machine ?? hostname();
-  const paths = [...(args.multi.path ?? []), ...(args.value.paths ? args.value.paths.split(',') : [])].map((p) => p.trim()).filter(Boolean);
+  const paths = [...(args.multi.path ?? []), ...(args.value.paths ? args.value.paths.split(',') : [])]
+    .map((p) => p.trim()).filter(Boolean).map((p) => publicPath(p, root));
+  if (paths.includes(null)) return usage('--path must be inside this checkout');
 
   try {
     if (command === 'list') {
@@ -218,8 +280,16 @@ async function main(argv) {
       return 0;
     }
     if (!task) return usage('give --task <id> (no current branch to default to)');
+    const label = machineLabel();
+    const machine = args.value.machine ?? label;
+    const given = args.value.session ?? process.env.WORK_SESSION_ID;
+    const fresh = `${label}-${randomBytes(3).toString('hex')}`;
+    let session = given ?? notes.claim?.session ?? fresh;
     const change = {
-      claim: (state, now) => applyClaim(state, { task, session, machine, branch: args.value.branch ?? currentBranch(root), paths, ttlMs }, now),
+      claim: (state, now) => {
+        session = given ?? claimSession(state, notes.claim?.session, fresh);
+        return applyClaim(state, { task, session, machine, branch: args.value.branch ?? currentBranch(root), paths, ttlMs }, now);
+      },
       renew: (state, now) => applyRenew(state, { task, session, ttlMs, paths }, now),
       release: (state, now) => applyRelease(state, { task, session, force: Boolean(args.bool.force) }, now),
     }[command];

@@ -50,34 +50,6 @@ describe('WebPictures', () => {
     expect(web.asked).toHaveLength(2)
   })
 
-  it('joins two asks at once into one fetch', async () => {
-    let release!: () => void
-    const web = scripted(() => new Promise<Buffer>((done) => { release = () => done(PNG) }))
-    const pictures = new WebPictures({ folder, fetch: web.fetch })
-    const both = Promise.all([pictures.get(BOT, 'https://pics.example/a.png'), pictures.get(BOT, 'https://pics.example/a.png')])
-    await new Promise((done) => setTimeout(done, 10))
-    release()
-    await both
-    expect(web.asked).toHaveLength(1)
-  })
-
-  it('remembers a failure for a while, then asks again', async () => {
-    let now = 1_000
-    let fail = true
-    const web = scripted(() => {
-      if (fail) throw new WebPictureError('refused', 'no')
-      return PNG
-    })
-    const pictures = new WebPictures({ folder, fetch: web.fetch, failureMs: 60_000, now: () => now })
-    await expect(pictures.get(BOT, 'https://pics.example/a.png')).rejects.toMatchObject({ code: 'refused' })
-    await expect(pictures.get(BOT, 'https://pics.example/a.png')).rejects.toMatchObject({ code: 'refused' })
-    expect(web.asked).toHaveLength(1)
-    fail = false
-    now += 60_001
-    await expect(pictures.get(BOT, 'https://pics.example/a.png')).resolves.toMatchObject({ size: PNG.length })
-    expect(web.asked).toHaveLength(2)
-  })
-
   it('refuses an address that is not https without fetching', async () => {
     const web = scripted()
     const pictures = new WebPictures({ folder, fetch: web.fetch })
@@ -105,19 +77,18 @@ describe('WebPictures', () => {
     expect(web.asked.filter((url) => url.endsWith('/a.png'))).toHaveLength(3)
   })
 
-  it('keeps within its limits, the least recently shown going first', async () => {
-    let now = 0
+  it('keeps a picture asked for while the copies of its cleared chat are still being removed', async () => {
     const web = scripted()
-    const pictures = new WebPictures({ folder, fetch: web.fetch, maxFiles: 2, now: () => (now += 10) })
-    await pictures.get(BOT, 'https://pics.example/1.png')
-    await pictures.get(BOT, 'https://pics.example/2.png')
-    await pictures.get(BOT, 'https://pics.example/1.png')
-    await pictures.get(BOT, 'https://pics.example/3.png')
-    expect(files()).toHaveLength(2)
-    // 2 was shown least recently: it went, and is fetched again; 1 stayed.
-    await pictures.get(BOT, 'https://pics.example/1.png')
-    await pictures.get(BOT, 'https://pics.example/2.png')
-    expect(web.asked).toEqual(['https://pics.example/1.png', 'https://pics.example/2.png', 'https://pics.example/3.png', 'https://pics.example/2.png'])
+    const pictures = new WebPictures({ folder, fetch: web.fetch })
+    const all = Array.from({ length: 30 }, (_, n) => `https://pics.example/${n}.png`)
+    for (let round = 1; round <= 5; round++) {
+      await Promise.all(all.map((url) => pictures.get(BOT, url)))
+      const dropped = pictures.drop(BOT)
+      await Promise.all(all.map((url) => pictures.get(BOT, url)))
+      await dropped
+      expect(files()).toHaveLength(all.length)
+      expect(web.asked).toHaveLength(all.length * (round + 1))
+    }
   })
 
   it('serves copies an earlier run kept, and removes what it left half written', async () => {

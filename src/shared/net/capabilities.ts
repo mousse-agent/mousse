@@ -36,11 +36,6 @@ export interface BotAudiencePolicy {
   visibility: BotVisibility
 }
 
-/** `operator` bots are owner-steered in v1; any other steer policy is rejected. */
-export function isAllowedBotPolicy(profile: BotProfile, policy: BotAudiencePolicy): boolean {
-  return profile !== 'operator' || policy.steer.kind === 'owner'
-}
-
 /** Optional session features negotiated in `hello`. */
 export const SESSION_CAPABILITIES = [
   'streams.v1',

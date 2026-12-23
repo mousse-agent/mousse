@@ -51,6 +51,7 @@ export function hostedCreation(
     }
   }
   return {
+    usage: async () => (await call('groups.hosted.state', { usage: true })).usage,
     recoveryScope: state.recoveryScope,
     displayName: state.displayName,
     protectInput(value) {

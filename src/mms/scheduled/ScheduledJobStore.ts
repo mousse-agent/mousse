@@ -39,11 +39,9 @@ import {
   isOwnerLive,
   PROCESS_INSTANCE_ID
 } from '../queue/processLiveness'
-import { createLeaseToken } from '../queue/ThreadExecutionLease'
 import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isExpired } from './agentJobLimits'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from './computeNextRun'
-import { botJobThreadGuard, schedulePrompt } from './botJobs'
 import { withFileLock } from './fileLock'
 import { isWorkflowPrompt, JobPermissionRefused, permissionAboveCeiling, type JobPermissionEdit } from './jobPermission'
 import {
@@ -195,10 +193,10 @@ function atomicWriteJson(path: string, data: unknown): void {
 function atomicWriteEpoch(path: string, at: Date = new Date()): void {
   ensureScheduledDir(dirname(path))
   const tmpPath = join(dirname(path), `.hb_${process.pid}_${Date.now()}.tmp`)
+  // Liveness telemetry: atomic rename keeps the file complete across process crashes without fsyncing the main thread.
   const fd = openSync(tmpPath, 'w')
   try {
     writeSync(fd, String(at.getTime() / 1000))
-    fsyncSync(fd)
   } finally {
     closeSync(fd)
   }
@@ -241,29 +239,6 @@ export function readTickerHeartbeat(homeDir = getMousseHomeDir()): { heartbeatAt
     heartbeatAt: readEpoch(join(homeDir, 'scheduled', 'ticker_heartbeat')),
     successAt: readEpoch(join(homeDir, 'scheduled', 'ticker_last_success')),
     ...(downtime ? { downtime } : {})
-  }
-}
-
-/** The fields an older build's save drops, kept aside for `restoreDroppedFields`. */
-type KeptJobFields = Pick<ScheduledJob, 'bot' | 'draft' | 'keys' | 'tellMe' | 'agent' | 'cliName' | 'heldTo'>
-const KEPT_FIELDS_FILE = 'jobs-kept.json'
-/** What an older build pauses a bot's schedule with: the thread its job names does not exist. */
-const GUARD_PAUSE = 'Its thread was deleted'
-/**
- * A bot schedule's fields put back on their own, whatever this build changed since: each only says who the job was
- * added for (an owner's turn, another device) or what it says, and holds its runs no wider than they were.
- */
-const BOT_FIELDS_PUT_BACK = new Set(['say', 'ownerAsked', 'device'])
-
-function keptFieldsOf(job: ScheduledJob): KeptJobFields {
-  return {
-    ...(job.bot ? { bot: job.bot } : {}),
-    ...(job.heldTo ? { heldTo: job.heldTo } : {}),
-    ...(job.draft ? { draft: job.draft } : {}),
-    ...(job.keys?.length ? { keys: job.keys } : {}),
-    ...(job.tellMe ? { tellMe: job.tellMe } : {}),
-    ...(job.agent ? { agent: job.agent } : {}),
-    ...(job.cliName ? { cliName: job.cliName } : {})
   }
 }
 
@@ -348,10 +323,6 @@ function mergeJob(definition: ScheduledJobDefinition, runtime?: ScheduledJobRunt
 
   return {
     ...definition,
-    // say can only be created in an owner's turn (or edited by the owner). Older
-    // writers can lose the provenance key alone: the intact line preserves it.
-    ...(definition.bot?.say !== undefined && definition.bot.ownerAsked === undefined
-      ? { bot: { ...definition.bot, ownerAsked: true } } : {}),
     state: runtime?.state ?? (definition.enabled ? 'scheduled' : 'paused'),
     // Preserve explicit null (e.g. interrupted one-shot) — do not recompute.
     nextRunAt:
@@ -382,7 +353,7 @@ function newRunClaim(occurrenceKey: string): ScheduledJobRunClaim {
   return {
     pid: process.pid,
     processInstanceId: PROCESS_INSTANCE_ID,
-    token: createLeaseToken(),
+    token: uuidv4(),
     claimedAt: now,
     heartbeatAt: now,
     occurrenceKey
@@ -442,7 +413,6 @@ export class ScheduledJobStore {
 
   constructor(private readonly config: MousseConfigStore) {
     this.homeDir = config.getHomeDir()
-    this.migrateLegacyRuntimeIfNeeded()
   }
 
   /** Lets occurrences outlive their claim: the Run Engine decides when one is over. */
@@ -480,23 +450,6 @@ export class ScheduledJobStore {
       this.onOrphanedThread({ jobId, threadId: claim.threadId, runId: claim.runId })
     } catch {
       /* best effort: an empty per-run thread left behind is harmless */
-    }
-  }
-
-  private migrateLegacyRuntimeIfNeeded(): void {
-    const runtimePath = join(this.homeDir, 'scheduled', 'jobs-runtime.json')
-    if (existsSync(runtimePath)) return
-    const jobsPath = join(this.homeDir, 'scheduled', 'jobs.json')
-    if (!existsSync(jobsPath)) return
-    try {
-      const jobs = JSON.parse(readFileSync(jobsPath, 'utf-8')) as ScheduledJob[]
-      const runtime: Record<string, ScheduledJobRuntime> = {}
-      for (const job of jobs) {
-        runtime[job.id] = extractRuntime(job)
-      }
-      atomicWriteJson(runtimePath, runtime)
-    } catch {
-      /* ignore */
     }
   }
 
@@ -538,87 +491,6 @@ export class ScheduledJobStore {
     const definitions = jobs.map((job) => jobToDefinition(job))
     this.config.updateScheduledSection({ jobs: definitions })
     this.saveRuntimeDurably(jobs)
-    this.saveKeptFields(jobs)
-  }
-
-  /**
-   * A copy of the fields an older build drops when it saves the jobs (its field list does not know them), in a file it
-   * never writes. `restoreDroppedFields` puts them back when this build opens the profile again.
-   */
-  private saveKeptFields(jobs: ScheduledJob[]): void {
-    const kept: Record<string, KeptJobFields> = {}
-    for (const job of jobs) {
-      const fields = keptFieldsOf(job)
-      if (Object.keys(fields).length) kept[job.id] = fields
-    }
-    const path = join(this.homeDir, 'scheduled', KEPT_FIELDS_FILE)
-    try {
-      if (!Object.keys(kept).length && !existsSync(path)) return
-      atomicWriteJsonSync(path, { version: 1, jobs: kept })
-    } catch (error) {
-      // The jobs themselves are saved; only the copy an older build's save could need is behind.
-      console.warn('scheduled jobs: the copy of fields older builds drop could not be written', error instanceof Error ? error.message : String(error))
-    }
-  }
-
-  /**
-   * After a profile was opened by an older build that saved the jobs: puts back each job's fields that build dropped
-   * (`bot`, `draft`, `keys`, `tellMe`, `agent`, `cliName`, `heldTo`), from the copy this build keeps. A bot's schedule that build
-   * paused because its guard thread does not exist ("Its thread was deleted") runs again. A field is put back only on
-   * a job that has none of the kept ones, so an edit this build made is never undone. Returns the ids put back.
-   */
-  restoreDroppedFields(): string[] {
-    const path = join(this.homeDir, 'scheduled', KEPT_FIELDS_FILE)
-    if (!existsSync(path)) return []
-    let kept: Record<string, KeptJobFields>
-    try {
-      const parsed = JSON.parse(readFileSync(path, 'utf8')) as { jobs?: Record<string, KeptJobFields> }
-      kept = parsed && typeof parsed.jobs === 'object' && parsed.jobs ? parsed.jobs : {}
-    } catch {
-      return []
-    }
-    return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
-      const jobs = this.listJobs()
-      const restored: string[] = []
-      let droppedStaleSay = false
-      for (const job of jobs) {
-        const saved = kept[job.id]
-        if (!saved || typeof saved !== 'object') continue
-        const fields = { ...saved, ...(saved.bot ? { bot: { ...saved.bot } } : {}) }
-        if (fields.bot?.say !== undefined && job.prompt !== schedulePrompt({ say: fields.bot.say })) {
-          // The older writer changed Do. Its newer prompt wins over the kept fixed words,
-          // whether it dropped just say or the whole bot link.
-          delete fields.bot.say
-          droppedStaleSay = true
-        }
-        if (job.bot && fields.bot && job.bot.botId === fields.bot.botId && job.bot.scheduleId === fields.bot.scheduleId) {
-          const missing = Object.entries(fields.bot).filter(([key]) => BOT_FIELDS_PUT_BACK.has(key) && !(key in job.bot!))
-          if (missing.length) {
-            Object.assign(job.bot, Object.fromEntries(missing))
-            restored.push(job.id)
-          }
-        }
-        // The device a bot's turn that made the job was held to only narrows its runs: it comes back on its own too.
-        if (fields.heldTo && !job.heldTo && Object.keys(keptFieldsOf(job)).length) {
-          job.heldTo = { ...fields.heldTo }
-          if (!restored.includes(job.id)) restored.push(job.id)
-        }
-        if (Object.keys(keptFieldsOf(job)).length) continue
-        Object.assign(job, fields)
-        if (fields.bot) {
-          // A bot's job runs on its guard, as the repair from `bots.db` sets it, whatever thread that build gave it.
-          const guard = botJobThreadGuard(fields.bot.botId)
-          const guardPaused = job.threadId === guard && job.pausedReason === GUARD_PAUSE
-          job.threadId = guard
-          if (guardPaused) Object.assign(job, resumeFields(job))
-        }
-        // A draft never runs, even one that build turned on: it waits for Turn on again.
-        if (fields.draft) Object.assign(job, { enabled: false, ...(job.state === 'running' ? {} : { state: 'paused' as const }), nextRunAt: null, resumeAt: undefined })
-        restored.push(job.id)
-      }
-      if (restored.length || droppedStaleSay) this.saveJobs(jobs)
-      return restored
-    })
   }
 
   getJob(id: string): ScheduledJob | undefined {
@@ -626,9 +498,7 @@ export class ScheduledJobStore {
   }
 
   /**
-   * Adds a job. `options.id` keeps an id the job already had elsewhere (a bot's schedule moved from `bots.db`): a job
-   * with that id already here is returned as it is, so a repeated move adds nothing. `options.nextRunAt` keeps the next
-   * run it had there.
+   * Adds a job or returns the existing job with the supplied id. A supplied `nextRunAt` sets its first run.
    */
   createJob(input: CreateScheduledJobInput, options: { id?: string; nextRunAt?: string | null; createdAt?: string } = {}): ScheduledJob {
     const now = new Date().toISOString()
@@ -652,7 +522,7 @@ export class ScheduledJobStore {
       createThread: input.createThread,
       selection: input.selection,
       ...(input.agent && !isWorkflowPrompt(input.prompt) ? { agent: { definitionId: input.agent.definitionId } } : {}),
-      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}), ...(input.bot.device ? { device: { ...input.bot.device } } : {}) } } : {}),
+      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}), ...(input.bot.device ? { device: { ...input.bot.device } } : {}) } } : {}),
       workspace: input.workspace,
       permissionMode,
       permissionCeiling,

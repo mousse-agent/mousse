@@ -5,7 +5,7 @@ import { isThreadStarted } from '../../shared/threadTitle'
 import { isQualifiedId } from '../../shared/threadRef'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ModelOverride } from '../../shared/providerInstances'
-import { isTurnActivePhase, type NewThreadChoice, type Project, type ThreadLineage, type TurnPhase } from '../../shared/types'
+import { isTurnActivePhase, type NewThreadChoice, type Project, type ThreadActivitySnapshot, type ThreadLineage, type TurnPhase } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
 
 /**
@@ -20,6 +20,12 @@ export interface ComposerWorkspace {
   node?: NodeId
   /** With `node`: the project this draft had on this computer, restored when it is picked again. */
   localProjectId?: string
+  /**
+   * The computer the person picked for the chat (`''`: this one) while its project has it run on another, one that has
+   * that project: Add to machine offers it first, and the next project it has goes back to it. Gone once the chat runs
+   * there again, or another computer is picked.
+   */
+  wantedNode?: string
   /** A private thread (`Thread.localOnly`): it runs on this computer only, so `node` is never set with it. */
   localOnly?: boolean
   /** The new chat archives itself this long after it is created (`Thread.expiresAt`); absent: never. */
@@ -37,13 +43,15 @@ export interface ComposerWorkspace {
   worktreePicked?: true
   /** A model picked for the new chat, applied when a send makes its thread (and remembered for the project). */
   model?: ModelOverride
+  /** `model` was picked while the chat ran on another computer: it is dropped when this one does not offer it. */
+  modelCarried?: true
   /** A permission mode picked for the new chat, applied when a send makes its thread (and remembered for the project). */
   permissionMode?: PermissionMode
 }
 
 /** The draft without the picks made for its chat (after a send applied them, or when its project or computer changes). */
 export function withoutPicks(workspace: ComposerWorkspace): ComposerWorkspace {
-  const { worktreePicked: _checkout, model: _model, permissionMode: _mode, ...rest } = workspace
+  const { worktreePicked: _checkout, model: _model, modelCarried: _carried, permissionMode: _mode, ...rest } = workspace
   return rest
 }
 
@@ -180,6 +188,16 @@ export function workspaceWithPrivate(
   return { ...here, ...withDefault, localOnly: true }
 }
 
+/** What was chosen for the chat itself, whichever computer runs it: kept when its project is added to another one. */
+export function chatChoicesOf(workspace: ComposerWorkspace): Partial<ComposerWorkspace> {
+  return {
+    ...withExpiryOf(workspace),
+    ...(workspace.worktreePicked ? { worktreePicked: true } : {}),
+    ...(workspace.model ? { model: workspace.model, modelCarried: true } : {}),
+    ...(workspace.permissionMode ? { permissionMode: workspace.permissionMode } : {})
+  }
+}
+
 /** The draft's expiry fields alone. */
 function withExpiryOf(workspace: ComposerWorkspace): Pick<ComposerWorkspace, 'expiryMs' | 'expiryStopsRun' | 'expiryFromPrivateDefault'> {
   return {
@@ -196,7 +214,7 @@ function withExpiryOf(workspace: ComposerWorkspace): Pick<ComposerWorkspace, 'ex
  */
 export function workspaceWithProject(workspace: ComposerWorkspace, projectId: string | undefined, projects: ProjectChoices): ComposerWorkspace {
   // Another project shows its own remembered choices: what was picked for the previous one goes.
-  const { localProjectId: _remembered, baseBranch: _branch, ...rest } = withoutPicks(workspace)
+  const { localProjectId: _remembered, wantedNode: _wanted, baseBranch: _branch, ...rest } = withoutPicks(workspace)
   return { ...rest, projectId, worktreeEnabled: Boolean(projectId && newThreadWorktree(projects, projectId)) }
 }
 
@@ -225,19 +243,25 @@ export function isWorkspacePending(state: {
   return Boolean(state.workspacePending[workspacePendingKey(state.profileId, state.activeThreadId)])
 }
 
-/**
- * True while a send is in flight for the selected thread, when the workspace
- * can no longer change. The composer toolbar and the thread side card both
- * lock on this, so a send that is still preparing a new thread (from the composer
- * or a quick action) locks both.
- */
+/** A turn's phase is authoritative once its snapshot arrives. */
+export function isThreadTurnActive(state: {
+  turnStates: Record<string, { phase: TurnPhase } | undefined>
+  threadActivity?: ThreadActivitySnapshot
+}, threadId: string | null): boolean {
+  if (!threadId) return false
+  const phase = state.turnStates[threadId]?.phase
+  return phase ? isTurnActivePhase(phase) : state.threadActivity?.[threadId] === 'processing'
+}
+
+/** Locks the toolbar and side card while a send prepares the workspace, awaits admission, or runs. */
 export function isComposerWorkspaceLocked(state: {
-  loading: boolean
   activeThreadId: string | null
   turnStates: Record<string, { phase: TurnPhase } | undefined>
+  threadActivity?: ThreadActivitySnapshot
   profileId?: string
   workspacePending?: Record<string, true>
+  pendingPromptSends?: Record<string, number>
 }): boolean {
-  const phase = state.activeThreadId ? state.turnStates[state.activeThreadId]?.phase : undefined
-  return state.loading || isTurnActivePhase(phase ?? 'idle') || isWorkspacePending(state)
+  const key = workspacePendingKey(state.profileId ?? '', state.activeThreadId)
+  return Boolean(state.pendingPromptSends?.[key]) || isThreadTurnActive(state, state.activeThreadId) || isWorkspacePending(state)
 }

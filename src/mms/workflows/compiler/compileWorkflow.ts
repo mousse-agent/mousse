@@ -39,7 +39,7 @@ import {
   type WorkflowSubgraph
 } from '../../../shared/workflows'
 import { checkBundleRelativePath } from '../pathSafety'
-import { boundedJsonSchemaSubsetValidator } from '../schema/boundedJsonSchema'
+import { workflowJsonSchemaValidator } from '../schema/boundedJsonSchema'
 import { parseWorkflowGraph, parseWorkflowManifest } from './parseManifest'
 
 export function compileWorkflow(
@@ -505,7 +505,7 @@ function validateTypedConfig(
       if (cfg.fileInputs !== undefined) validateFileInputs(cfg.fileInputs, node.id, diagnostics)
       if (cfg.outputSchema !== undefined) {
         diagnostics.push(
-          ...boundedJsonSchemaSubsetValidator.validateDocument(cfg.outputSchema, `/${node.id}/outputSchema`).diagnostics
+          ...workflowJsonSchemaValidator.validateDocument(cfg.outputSchema, `/${node.id}/outputSchema`).diagnostics
         )
       }
       break
@@ -519,7 +519,7 @@ function validateTypedConfig(
       if (typeof cfg.instructions !== 'string' || !cfg.instructions) fail('agent.instructions is required')
       if (cfg.outputSchema !== undefined) {
         diagnostics.push(
-          ...boundedJsonSchemaSubsetValidator.validateDocument(cfg.outputSchema, `/${node.id}/outputSchema`).diagnostics
+          ...workflowJsonSchemaValidator.validateDocument(cfg.outputSchema, `/${node.id}/outputSchema`).diagnostics
         )
       }
       break
@@ -563,10 +563,24 @@ function validateTypedConfig(
       if (!isPlainObject(cfg.skill) || typeof cfg.skill.id !== 'string') fail('load-skill.skill.id is required')
       break
     case 'browser-session':
+      if (cfg.url !== undefined && typeof cfg.url !== 'string') fail('browser-session.url must be a string')
+      break
     case 'browser-observe':
+      if (cfg.tabId !== undefined && typeof cfg.tabId !== 'string') fail('browser-observe.tabId must be a string')
+      break
     case 'browser-action':
+      if (
+        cfg.action !== undefined &&
+        (typeof cfg.action !== 'string' || !['click', 'scroll', 'type', 'key'].includes(cfg.action))
+      ) {
+        fail('browser-action supports only click, scroll, type, or key on the native browser')
+      }
+      break
     case 'browser-extract':
+      fail('browser-extract is not supported by the native browser (no semantic DOM extraction). Use browser-observe with a vision-capable agent node instead.')
+      break
     case 'browser-task':
+      fail('browser-task is not supported by the native browser (no built-in autonomous task runner). Use an agent node with browser tools, or chain browser-session, browser-observe, and browser-action nodes.')
       break
     case 'condition':
       if (cfg.expression === undefined) fail('condition.expression is required')

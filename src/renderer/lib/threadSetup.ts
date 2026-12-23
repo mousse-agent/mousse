@@ -21,8 +21,7 @@ export function needsSetup(setup: ThreadSetup): boolean {
 /** The thread's model is exactly the wanted one: the same account, model and reasoning level. */
 export function sameModel(has: ModelOverride | undefined, wanted: ModelOverride): boolean {
   return !!has &&
-    (has.instanceId ?? '') === (wanted.instanceId ?? '') &&
-    has.llmProvider === wanted.llmProvider &&
+    has.instanceId === wanted.instanceId &&
     has.model === wanted.model &&
     (has.effort ?? '') === (wanted.effort ?? '')
 }

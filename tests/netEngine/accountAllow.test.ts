@@ -7,10 +7,9 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { engineLimits } from '../../src/mms/netEngine/limits'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { accessPreset, accessPresetOf } from '../../src/shared/net/accessPresets'
 import { NetError } from '../../src/shared/net'
 import { EngineAccount, type AccountPort } from '../../src/mms/netEngine/account'
-import { roleForLevel } from '../../src/mms/netEngine/roles'
 import { registerNetEngineMethods } from '../../src/mms/netEngine/registerMethods'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import type { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
@@ -30,7 +29,9 @@ const CARD = {
   endpoint: 'bb'.repeat(16),
   since: 1_800_000_000
 }
-const ACTIVE = { state: 'active', account: 'ab', epoch: 1, sequence: 1, notAfter: 1_900_000_000_000, autoAllow: null }
+/** As the page gets it: named by what it is, since the helper only sends its system. */
+const SHOWN = { ...CARD, name: 'Android phone' }
+const ACTIVE = { state: 'active', account: 'ab', epoch: 1, sequence: 1, notAfter: 1_900_000_000_000 }
 const MEMBER = { identity: ID, kind: 'client', platform: 'android', endpoint: 'bb'.repeat(16) }
 const helperError = (code: string) => new NetError('bad_request', code, { details: { helper: code } })
 
@@ -69,9 +70,7 @@ const settle = async () => {
 async function setup(replies: Record<string, Reply> = {}, waiting: Json[] = []) {
   const calls: string[] = []
   const port: AccountPort = {
-    role: (access) => roleForLevel({ ...(access ?? accessPreset('work').fields), blocked: false }),
-    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${roleForLevel({ ...access, blocked: false })}`),
-    allowed: () => calls.push('allowed')
+    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${accessPresetOf(access)}`),
   }
   const h = helper({
     'account.status': ACTIVE,
@@ -96,7 +95,14 @@ describe('the card', () => {
     const { account, h } = await setup()
     expect(account.approvals()).toEqual([])
     h.emit({ ev: 'approval', ...CARD })
-    expect(account.approvals()).toEqual([CARD])
+    expect(account.approvals()).toEqual([SHOWN])
+  })
+
+  it('opens again when a waiting phone repeats the request', async () => {
+    const { account, h } = await setup({ 'account.pending': { pending: [CARD] } })
+    const open = account.approvals()[0]
+    h.emit({ ev: 'approval.asked_again', kind: 'account', request: CARD.request, asked_at: CARD.since + 31 })
+    expect(account.approvals()[0]).toMatchObject({ request: open?.request, opened: expect.any(Number) })
   })
 
   it.each(['allowed', 'denied', 'not_now', 'left'])('goes on approval.ended %s', async (reason) => {
@@ -108,14 +114,13 @@ describe('the card', () => {
 })
 
 describe('the answers', () => {
-  it('Allow saves the level, then sends the role it gives, and writes the row', async () => {
+  it('Allow saves the level, lets the phone in as no owner, and clears the answered card', async () => {
     const { account, h, calls } = await setup()
     h.emit({ ev: 'approval', ...CARD })
     await account.answer(REQUEST, 'allow', accessPreset('full').fields)
     expect(calls).toEqual([
-      `saveLevel aaaa owner`,
-      `answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'owner' })}`,
-      'allowed'
+      `saveLevel aaaa full`,
+      `answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'work' })}`,
     ])
     expect(account.approvals()).toEqual([])
   })
@@ -150,14 +155,14 @@ describe('waiting phones and their level', () => {
   it('a waiting phone shows Waiting with its request; Allow… shows its card again', async () => {
     const { account, h } = await setup({}, [CARD])
     // A start shows the card of every phone still waiting.
-    expect(account.approvals()).toEqual([CARD])
+    expect(account.approvals()).toEqual([SHOWN])
     h.emit({ ev: 'approval.ended', kind: 'account', request: REQUEST, reason: 'not_now' })
     await settle()
     expect(account.approvals()).toEqual([])
     expect(account.view().account?.phones[0]).toMatchObject({ id: ID, waiting: REQUEST })
     account.reopen(REQUEST)
     // Opened again: marked, so a window that closed it shows it again.
-    expect(account.approvals()).toEqual([{ ...CARD, opened: expect.any(Number) }])
+    expect(account.approvals()).toEqual([{ ...SHOWN, opened: expect.any(Number) }])
   })
 
   it('a start does not bring back a card approval.ended closed while the first read ran', async () => {
@@ -232,7 +237,7 @@ describe('waiting phones and their level', () => {
       expect(account.approvals()).toEqual([])
       failing = false
       await vi.advanceTimersByTimeAsync(engineLimits().plusReadRetryMs + 10)
-      expect(account.approvals()).toEqual([CARD])
+      expect(account.approvals()).toEqual([SHOWN])
     } finally {
       vi.useRealTimers()
     }
@@ -264,45 +269,6 @@ describe('waiting phones and their level', () => {
     const { account } = await setup({ 'account.pending': helperError('unknown_op') })
     expect(account.view().account?.phones[0]).not.toHaveProperty('waiting')
   })
-
-  it('an allowed phone shows the level its grant role gives', async () => {
-    const { account } = await setup({ 'grants.list': { grants: [{ identity: ID, source: 'account', role: 'view' }] } })
-    expect(account.view().account?.phones[0]).toMatchObject({ id: ID, level: 'view' })
-    expect(account.view().account?.phones[0]).not.toHaveProperty('waiting')
-  })
-})
-
-describe('auto-allow', () => {
-  it('is off (null) by default, and on with the role of the level picked', async () => {
-    const { account, h } = await setup({ 'account.auto_allow': (fields) => ({ autoAllow: fields.role }) })
-    expect(account.view().account?.autoAllow).toBeNull()
-    await account.setAutoAllow(accessPreset('view').fields)
-    expect(h.sent('account.auto_allow')).toEqual([{ role: 'view' }])
-    expect(account.view().account?.autoAllow).toBe('view')
-    await account.setAutoAllow(null)
-    expect(h.sent('account.auto_allow').at(-1)).toEqual({ role: null })
-    expect(account.view().account?.autoAllow).toBeNull()
-  })
-
-  it('account_off hides the setting and says so', async () => {
-    const { account } = await setup({ 'account.auto_allow': helperError('account_off') })
-    await expect(account.setAutoAllow(accessPreset('work').fields)).rejects.toThrow(
-      'Phones on your Mousse ID account are off on this computer.'
-    )
-    expect(account.view().account).not.toHaveProperty('autoAllow')
-  })
-
-  it('a setting the helper could not save says so as a setting, not as an answer', async () => {
-    const { account } = await setup({ 'account.auto_allow': helperError('store_failed') })
-    await expect(account.setAutoAllow(accessPreset('work').fields)).rejects.toThrow(
-      "This computer couldn't save that setting. Try again."
-    )
-  })
-
-  it('a helper that does not say autoAllow shows no setting', async () => {
-    const { account } = await setup({ 'account.status': { state: 'active' } })
-    expect(account.view().account).not.toHaveProperty('autoAllow')
-  })
 })
 
 describe('the registered handlers', () => {
@@ -319,7 +285,7 @@ describe('the registered handlers', () => {
     await answer.handle({}, answer.validate({ request: REQUEST, choice: 'allow', access: accessPreset('work').fields }), {
       profileId: 'p1'
     })
-    expect(calls.at(-2)).toBe(`answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'work' })}`)
+    expect(calls.at(-1)).toBe(`answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'work' })}`)
   })
 })
 
@@ -330,15 +296,20 @@ describe('the row an allowed phone gets (pairing)', () => {
     reserved: Record<string, string> = {},
     saveFails = false,
     /** Nodes with a saved level (the store's `net_node_policy`); a reservation alone is not one. */
-    saved = new Set<string>()
+    saved = new Set<string>(),
+    members?: Json[]
   ) {
     const { EnginePairing } = await import('../../src/mms/netEngine/pairing')
-    const rows: Array<{ localId: string; endpoint: string; grant: string }> = []
+    const rows: Array<{ localId: string; endpoint: string; grant: string; name?: string }> = []
     const levels: Array<[string, string]> = []
     const order: string[] = []
     const peers = {
       holdsGrant: (grant: string) => rows.some((row) => row.grant === grant),
       byEndpoint: (endpoint: string) => rows.find((row) => row.endpoint === endpoint),
+      serving: (node: string) => rows.find((row) => row.localId === node),
+      rowsOfDevice: () => [],
+      endedRow: () => undefined,
+      toldNext: () => undefined,
       reserved: (key: string | undefined) => (key ? reserved[key] : undefined),
       pendingAccess: (key: string) => (reserved[key] ??= `node-reserved-${key.slice(0, 12)}`),
       add: (row: { endpoint: string; grant: string }, reservedFor?: string) => {
@@ -350,11 +321,13 @@ describe('the row an allowed phone gets (pairing)', () => {
       replaceWith: (older: string | undefined, row: { endpoint: string; grant: string }, options: { reservedFor?: string } = {}) =>
         older ? expect.unreachable() : peers.add(row, options.reservedFor),
       directChoiceByGrant: () => undefined,
+      update: () => undefined,
       all: () => rows
     }
+    const helper = { request: async () => ({ grants, members }), claim: () => undefined, has: () => true }
     const pairing = new EnginePairing({
       peers,
-      helper: () => ({ request: async () => ({ grants }), claim: () => undefined, has: () => true }),
+      helper: () => helper,
       applyAccess: (node: string, access: { work: boolean; terminal: boolean }) => {
         if (saveFails) throw new Error('disk full')
         saved.add(node)
@@ -371,6 +344,22 @@ describe('the row an allowed phone gets (pairing)', () => {
     return { rows, levels, order, approvals: pairing.pendingApprovals() }
   }
 
+  it('is named by the label the account lists, else by what the device is, never by its system text', async () => {
+    const grant = (id: number, identity: string, name: string) => ({ grant: id, identity, source: 'account', role: 'work', name })
+    const { rows } = await reconcile(
+      [grant(1, 'c1', 'Windows x64'), grant(2, 'c2', 'Windows x64'), grant(3, 'p1', 'Android arm64')],
+      {},
+      false,
+      new Set(),
+      [
+        { identity: 'c1', kind: 'computer', label: ' LAPTOP-7\n' },
+        { identity: 'c2', kind: 'computer' },
+        { identity: 'p1', kind: 'client' }
+      ]
+    )
+    expect(rows.map((row) => row.name)).toEqual(['LAPTOP-7', 'Windows PC', 'Android phone'])
+  })
+
   it('takes the id its Allow saved the level under', async () => {
     const { rows, levels, approvals } = await reconcile(
       [{ grant: 7, identity: ID, source: 'account', role: 'work', name: 'Android' }],
@@ -384,7 +373,7 @@ describe('the row an allowed phone gets (pairing)', () => {
     expect(approvals).toEqual([])
   })
 
-  it('auto-allowed (no level picked here): takes the level its role gives, so following the role keeps it', async () => {
+  it('recovers a shared Allow from its grant role', async () => {
     const { rows, levels, order } = await reconcile([{ grant: 8, identity: ID, source: 'account', role: 'owner', name: 'Android' }])
     expect(levels).toEqual([[rows[0]!.localId, 'full']])
     // Saved before the row exists: it never serves at the default level.
@@ -409,33 +398,6 @@ describe('the row an allowed phone gets (pairing)', () => {
   it('a View grant whose level cannot be saved gets no row (never the default Work); the next reconciliation retries', async () => {
     const { rows } = await reconcile([{ grant: 9, identity: ID, source: 'account', role: 'view', name: 'Android' }], {}, true)
     expect(rows).toEqual([])
-  })
-})
-
-describe('an allowed phone’s level follows its grant at once (release E2E 2)', () => {
-  it('reads the account again on grant.role_changed, not at the next list', async () => {
-    let role = 'work'
-    const { account, h } = await setup({ 'grants.list': () => ({ grants: [{ identity: ID, source: 'account', role }] }) })
-    expect(account.view().account?.phones[0]).toMatchObject({ level: 'work' })
-    role = 'owner'
-    h.emit({ ev: 'grant.role_changed', grant: 7, identity: ID, role: 'owner', revision: 2 })
-    await settle()
-    expect(account.view().account?.phones[0]).toMatchObject({ level: 'full' })
-  })
-
-  it('refresh() reads it again and resolves once read', async () => {
-    let role = 'view'
-    const { account } = await setup({ 'grants.list': () => ({ grants: [{ identity: ID, source: 'account', role }] }) })
-    role = 'owner'
-    await account.refresh()
-    expect(account.view().account?.phones[0]).toMatchObject({ level: 'full' })
-  })
-
-  it('shows a phone as blocked only when the helper says so (a member\'s blocked)', async () => {
-    const plain = await setup()
-    expect(plain.account.view().account?.phones[0]).not.toHaveProperty('blocked')
-    const said = await setup({ 'account.devices': { members: [{ ...MEMBER, blocked: true }] } })
-    expect(said.account.view().account?.phones[0]).toMatchObject({ blocked: true })
   })
 })
 
@@ -472,7 +434,7 @@ describe('Unblock (mousse-net 8b5b93a: members carry blocked, account.unblock)',
     expect(row).toMatchObject({ waiting: REQUEST })
     // The helper's new card shows as any other.
     h.emit({ ev: 'approval', ...CARD })
-    expect(account.approvals()).toEqual([CARD])
+    expect(account.approvals()).toEqual([SHOWN])
   })
 
   it.each([

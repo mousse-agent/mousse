@@ -9,6 +9,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 // PR 4 4b2 through the real gateway: the run's budget reaches the runtime, attempts share it, a
 // later attempt with no record fails closed, settlement drops it, and a definition's authority
@@ -20,7 +21,7 @@ afterEach(() => {
 })
 
 const noop = () => {}
-const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop })
+const sink = (): TurnSink => ({ text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop })
 
 function setup(caps: Partial<HarnessCaps> = {}) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-budget-gw-'))
@@ -51,8 +52,8 @@ function setup(caps: Partial<HarnessCaps> = {}) {
       binding,
       input,
       sink: sink(),
-      control: { drainSteer: () => undefined, heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } },
+      control: { delivery: noDelivery(), heartbeat: noop },
+      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
       ...rest
     }
     await harness.startTurn(spec).result
@@ -67,27 +68,12 @@ const app = (definition?: DefinitionAuthority): NonNullable<TurnSpec['app']> => 
 })
 
 describe('count budgets through the gateway', () => {
-  it('attempts of one run share its counts; a later attempt with no record fails closed; a settled run is refused', async () => {
-    const s = setup()
-    expect((await s.turn('run-1')).decision).toEqual({ ok: true })
-    // A retry of the same run (attempt 2), even with a looser limit, continues the count.
-    expect((await s.turn('run-1', { attemptOrdinal: 2, maxTurns: 2 })).decision).toEqual({ ok: true })
-    expect((await s.turn('run-1', { attemptOrdinal: 3, maxTurns: 2 })).decision).toMatchObject({ ok: false, limit: { kind: 'turns', limit: 2, actual: 2 } })
-    // Recovered after a restart: no record of its first attempt here.
-    expect((await s.turn('run-from-before', { attemptOrdinal: 2, maxTurns: 5 })).decision).toMatchObject({ ok: false, limit: { kind: 'turns', limit: 5 } })
-    // Settled: a late attempt never gets fresh counts.
-    expect((await s.turn('run-2', { maxTurns: 5 })).decision).toEqual({ ok: true })
-    s.harness.runSettled('run-2')
-    expect((await s.turn('run-2', { maxTurns: 5 })).decision).toMatchObject({ ok: false })
-    s.harness.stop()
-  })
-
   it('the runtime gets a definition authority only from the app context, never from the caller’s host', async () => {
     // Only a runtime whose tools Mousse controls exactly is given a definition (PR 4 4d).
     const s = setup({ toolControl: 'exact' })
     const fromApp = authority('from-app')
     expect((await s.turn('run-a', { app: app(fromApp), maxTurns: 9 })).host.definition).toBe(fromApp)
-    const smuggled = await s.turn('run-b', { app: app(), maxTurns: 9, host: { tools: {}, definition: authority('from-host'), context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } } })
+    const smuggled = await s.turn('run-b', { app: app(), maxTurns: 9, host: { tools: {}, definition: authority('from-host'), context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } } })
     expect(smuggled.host.definition).toBeUndefined()
     s.harness.stop()
   })

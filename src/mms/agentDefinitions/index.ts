@@ -1,56 +1,14 @@
-import { AgentDefinitionRegistry, type AgentDefinitionRegistryOptions } from './AgentDefinitionRegistry'
+import { AgentDefinitionRegistry } from './AgentDefinitionRegistry'
 import { AgentResolver } from './AgentResolver'
-import type { AgentIntegrationLookup, AgentModelLookup } from '../../shared/agents/types'
-import { AgentExecutionService, createAgentExecutionService } from './AgentExecutionService'
+import { AgentExecutionService } from './AgentExecutionService'
 
 export { AgentDefinitionRegistry } from './AgentDefinitionRegistry'
-export type { AgentDefinitionRegistryOptions } from './AgentDefinitionRegistry'
 export { AgentResolver } from './AgentResolver'
-export type { AgentResolverOptions } from './AgentResolver'
-export { AgentExecutionService, createAgentExecutionService } from './AgentExecutionService'
-export type {
-  AgentExecutionBindings,
-  AgentExecutionBudget,
-  AgentExecutionHistoryEntry,
-  AgentExecutionLimit,
-  AgentExecutionLimitKind,
-  AgentExecutionRequest,
-  AgentExecutionResult,
-  AgentRuntimeInput,
-  AgentRuntimeResult,
-  AgentRuntimePort,
-  NativeAgentRuntimePort
-} from '../../shared/agents/execution'
-export {
-  BUILTIN_CLI_ENGINE_IDS,
-  describeRuntimeAgentLink,
-  isBuiltinCliEngineId
-} from './adapters'
-export type {
-  AgentDefinitionExecutionContext,
-  AgentDefinitionHostBindings,
-  AgentRunnerPort
-} from './adapters'
 export { StaticAgentIntegrationLookup, StaticAgentModelLookup } from './lookups'
-export type { StaticIntegrationState, StaticModelEntry } from './lookups'
 
 export interface AgentDefinitionServices {
   registry: AgentDefinitionRegistry
   resolver: AgentResolver
   /** Present when the host explicitly composes native execution bindings. */
   execution?: AgentExecutionService
-}
-
-export function createAgentDefinitionServices(options: AgentDefinitionRegistryOptions & {
-  modelLookup: AgentModelLookup
-  integrationLookup: AgentIntegrationLookup
-  execution?: import('../../shared/agents/execution').AgentExecutionBindings
-}): AgentDefinitionServices {
-  const registry = new AgentDefinitionRegistry(options)
-  const resolver = new AgentResolver({
-    registry,
-    modelLookup: options.modelLookup,
-    integrationLookup: options.integrationLookup
-  })
-  return { registry, resolver, execution: createAgentExecutionService(options.execution ?? {}) }
 }

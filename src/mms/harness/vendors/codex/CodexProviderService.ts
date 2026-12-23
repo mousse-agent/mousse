@@ -1,14 +1,16 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
+import { recordSessionReplaced } from '../../sessionTelemetry'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, posix, resolve } from 'node:path'
 import { AppError, redactSecrets } from '../../../../shared/errors'
 import { CODEX_INSTANCE_ID } from '../../../../shared/providerInstances'
 import { lowestReasoningLevel, parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
 import { exactDirectory } from '../../../run/approvalFingerprint'
+import type { ProviderCheckpoint } from '../../../run/types'
 import type { ProviderToolEvent } from '../../../../shared/agentActivity'
 import type {
   CliProviderConfig,
@@ -29,10 +31,10 @@ import type { UserQuestionService } from '../../../orchestrator/UserQuestionServ
 import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME, chatgptTokenCommand, codexMcpConfigOverrides, type CliCommand } from '../../../run/mcp/attachment'
 import type { CodexModelRoute } from '../../../../shared/harness/modelRoute'
 import { chatgptTokenBroker, type ChatGptTokenBroker } from './broker'
-import { checkRouteKey, CUSTOM_MODEL_PROVIDER, customProviderArgs, readCodexConfig, routeLayerProblem, routeSubject, routeTable, type KeyCheck } from './providerRoute'
+import { checkRouteKey, CUSTOM_MODEL_PROVIDER, customProviderArgs, readCodexConfig, routeLayerProblem, routeSubject, routeTable, type KeyCheck, type RunnableTable } from './providerRoute'
+import { CODEX_IMAGE_MODEL, codexImageModels, paidChatGptPlan, runCodexImage } from './images'
 import type { McpAttachment } from '../../../run/mcp/MousseMcpServer'
 import type { LoginSession } from '../../../providers/LoginSession'
-import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
 import {
   cliLaunch,
   requireExecutable,
@@ -107,13 +109,13 @@ import { NativeHelpers, type StrayThread } from './nativeHelpers'
 import { codexRulesFiles, readCodexUserSetup, type CodexUserSetup } from './userSetup'
 import { isMousseTempEntry } from '../../../data/closedPlaces'
 import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './oneShot'
-import { runCodexDirectOneShot, runCodexResponsesOneShot, type CodexDirectStream, type CodexResponsesStream } from './directOneShot'
+import { CHATGPT_CODEX_BASE_URL, runCodexDirectOneShot, runCodexResponsesOneShot, type CodexDirectStream, type CodexResponsesStream } from './directOneShot'
 import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
 import type { BotAuthority, BotCommandSandbox } from '../../../../shared/bots/personal/authority'
 import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
 import { type CodexSandboxProgram, codexSandboxStartFailure } from './botSandbox'
-import type { ChildTurnPolicy, PlanWindowUse } from '../../adapter'
-import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
+import type { ChildTurnPolicy, DeliveryBatch, DeliveryTrigger, PlanWindowUse, TurnDeliveryPort } from '../../adapter'
+import { ImageRequestError, ONE_SHOT_TASK_TEXT, type GeneratedImage, type ImageModelFacts, type ImageRequestSpec, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import { QUESTIONS_REFUSED_MESSAGE } from '../../acp/permissions'
@@ -299,20 +301,12 @@ type SavedThread = {
   account?: string
   /** Provider instance that owns the Codex thread; absent means the default `codex` instance. */
   instanceId?: string
-  /** Fingerprint of the canonical history the thread holds; set after the turn commits, or after a stopped turn is fingerprinted. */
-  historyKey?: string
+  /** Immutable head entry ID the Codex thread holds; set after the turn commits or interrupts. */
+  headEntryId?: string | null
   /** A bot's thread: a fingerprint of the system text (developer instructions) it was opened with. */
   instructionsHash?: string
 }
 type Settings = {
-  /**
-   * The launch settings and the sign-out flag as an older Mousse reads them: a mirror of the
-   * instance config, written only through `vendorMirror()` and never read for a launch.
-   */
-  binaryPath?: string
-  args?: string[]
-  env?: Record<string, string>
-  disconnected?: boolean
   models?: LlmModelOption[]
   /** ISO time `models` was last listed by Codex. */
   modelsRefreshedAt?: string
@@ -493,8 +487,8 @@ export type CodexServiceDependencies = {
    * killed, then the wait for its exit before `stopAll` gives up and rejects.
    */
   stopTiming?: { killAfterMs?: number; exitDeadlineMs?: number }
-  /** Kills a process and everything it started (tests substitute it; it may throw). */
-  killTree?: (process: CodexProcess) => void
+  /** Kills a process and everything it started, settling once the kill has landed (tests substitute it; it may throw). */
+  killTree?: (process: CodexProcess) => void | Promise<void>
   /** How long Stop gives Codex to end a thread's running commands while it reads the process list (tests). */
   stopGraceMs?: number
   /** Kills the processes below `roots` running one of `commands` (`stopCommandProcesses`; tests substitute it). */
@@ -622,9 +616,10 @@ interface LiveProcess {
   done: boolean
 }
 
-function defaultKillTree(process: CodexProcess): void {
-  if (process.pid) killTree(process as unknown as ChildProcess)
-  else process.kill('SIGKILL')
+function defaultKillTree(process: CodexProcess): Promise<void> {
+  if (process.pid) return killTree(process as unknown as ChildProcess)
+  process.kill('SIGKILL')
+  return Promise.resolve()
 }
 
 export type CodexToolEvent = ProviderToolEvent
@@ -671,7 +666,9 @@ export type CodexChatInput = {
   prompt: string
   /** Prefixed to the prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
-  /** Canonical prior turns; injected as a preamble when no matching Codex thread is resumed. */
+  /** Immutable head entry ID before this turn; matched against `saved.headEntryId`. */
+  headEntryId?: string | null
+  /** Bounded prior turns; injected as a preamble when no matching Codex thread is resumed. */
   history?: string
   images?: ChatImageAttachment[]
   signal?: AbortSignal
@@ -691,11 +688,6 @@ export type CodexChatInput = {
    */
   developerInstructions?: string
   /**
-   * Codex compacts its thread once it holds this many tokens (`model_auto_compact_token_limit`): the
-   * user's compaction threshold. Absent keeps Codex's own limit.
-   */
-  autoCompactTokens?: number
-  /**
    * `never`: every command and file change that needs approval is declined, and every question to
    * the user refused, without asking (`RunPolicy.approvals`).
    */
@@ -710,6 +702,8 @@ export type CodexChatInput = {
    * `sandbox.startFailed`.
    */
   bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools' | 'sandbox'>>
+  /** Codex writes no rollout of the thread, and it is not kept to be resumed (`TurnInput.unwritten`). */
+  unwritten?: true
   onText: (text: string) => void
   onThinking?: (text: string) => void
   /** The run put `sep` into the cumulative text at `atOffset` (between two messages): not the model's words. */
@@ -728,51 +722,28 @@ export type CodexChatInput = {
   onRetry?: (attempt: number, detail?: CodexRetryDetail) => void
   /** The Codex thread (and, once known, turn) serving this chat. */
   onSession?: (session: { codexThreadId: string; turnId?: string }) => void
-  drainSteer?: () => string | undefined
-  /**
-   * `drainSteer` that also says whether the text is a person's (`cut`): see `TurnControl.drainSteerEntry`. With
-   * `expect`, it takes only when the decision now is one of those deliveries.
-   */
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
   prepareImages?: PrepareImages
-  drainSteerEntry?: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => { text: string; token?: string; cut?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
-  /** The note a cut of drain `token` carries, from the calls open now (`TurnControl.steerNote`). */
-  steerNote?: (token: string) => string | undefined
   /**
-   * The hold (`TurnControl.peekSteer`): what a drain now would do, without taking anything. With it, the turn drains
-   * only what it can deliver now: a cut, or a native steer (`turn/steer`, or the next turn at a boundary).
+   * The turn's queued messages (`TurnControl.delivery`): into the open server turn by `turn/steer` (read once its
+   * `userMessage` item starts, matched by `clientUserMessageId`), or carried by the next `turn/start` of the run.
    */
-  peekSteer?: () => { delivery: 'cut' | 'native' | 'hold' } | undefined
-  /** The check right before `turn/interrupt` for a drained cut (`TurnControl.mayCut`): false hands it back. */
-  mayCut?: (token: string) => boolean
-  /** The server turn ended inside the run (`turn/completed`), and no command of it runs (`TurnSink.boundary`). */
-  onBoundary?: () => void
-  /** The server accepted another turn of the run (`TurnSink.providerTurn`). */
+  delivery?: TurnDeliveryPort
+  /** A batch is read: the reply's rows split there. */
+  onSteerRead?: () => void
+  /** The server accepted another turn of the run. */
   onProviderTurn?: () => void
   /** A person is asked about the call `callId` (an approval or a question); false once it is answered. */
   onToolAwaiting?: (callId: string, waiting: boolean) => void
-  /** The drain `token` names was taken by a turn the server accepted; it will not be handed back. */
-  steerTaken?: (token?: string) => void
-  /** Hands back a drained steer no turn took (a Stop, a failed turn, a refused `turn/start`): it is not lost. */
-  returnSteer?: (text: string, token?: string) => void
-  /**
-   * A drained steer is read: Codex has it (`turn/steer` answered, or the `turn/start` that carries it accepted).
-   * `token` names its drain (`drainSteerEntry`), when it had one. If this throws, a drain with a token is handed back.
-   */
-  onSteer?: (text: string, token?: string) => void
   /** Liveness while the turn only waits for the native helpers it started. */
   onHeartbeat?: () => void
 }
 
-/** A steer `chat` drained, with the images sent with it; `token` names its drain (`drainSteerEntry`), when it had one. */
+/** A batch of queued messages the turn took (`TurnDelivery.offer`), with its images, by its token. */
 interface DrainedSteer {
   text: string
-  token?: string
+  token: string
   images?: ChatImageAttachment[]
-  /** The note the orchestrator put at the end of `text` at the drain (`TurnControl.steerNote`). */
-  note?: string
-  /** A person's message is among them: it answers what the person is being asked. */
-  person?: boolean
 }
 
 /** The images Codex takes: JPEG, PNG, GIF or WebP within the per-image size (`shared/imageLimits.ts`). */
@@ -831,11 +802,11 @@ export function findCodexBinary(env: NodeJS.ProcessEnv = process.env): string | 
   return findOnPath(cliNames('codex'), { env, searchPath: codexStandalonePaths(env) })
 }
 
-const historyKey = (history: string): string => createHash('sha256').update(history).digest('hex')
+const sha256Hex = (value: string): string => createHash('sha256').update(value).digest('hex')
 
 /** A bot thread's saved fingerprint of the system text it was opened with (`SavedThread.instructionsHash`). */
 const botInstructionsKey = (input: Pick<CodexChatInput, 'bot' | 'developerInstructions'>): { instructionsHash?: string } =>
-  input.bot && input.developerInstructions ? { instructionsHash: historyKey(input.developerInstructions).slice(0, 32) } : {}
+  input.bot && input.developerInstructions ? { instructionsHash: sha256Hex(input.developerInstructions).slice(0, 32) } : {}
 
 /**
  * What the account check says. `ownSignIn` is the instruction for an instance with a home of its own
@@ -958,6 +929,10 @@ class TurnRun {
   selfInterrupted = false
   /** Turns a person's steer cut (`turn/interrupt` for a steer): their `interrupted` end is expected, never a failure. */
   readonly cutTurns = new Set<string>()
+  /** A steered message's `userMessage` item started (its `clientId`): the turn read it. */
+  onUserMessage?: (clientId: string) => void
+  /** A turn the run adopted ended while the run waits for its helpers. */
+  onAdoptedEnd?: () => void
   /** The chat returned; late events only settle the turn and reach nobody. */
   private muted = false
   private readonly questionsDone = new AbortController()
@@ -1382,7 +1357,7 @@ class TurnRun {
         this.turnId = started.turn.id
         this.adoptedTurn = started.turn.id
         this.turnOpen = true
-        // A turn of the run, as one Mousse starts: a held steer now waits for its commands, and for its end.
+        // A turn of the run, as one Mousse starts.
         this.input.onProviderTurn?.()
       } else this.turnId ??= started.turn.id
       return
@@ -1402,9 +1377,10 @@ class TurnRun {
         // An interruption this run asked for itself (a cap or a Stop sweep) is how the run ends, not a failure. A person's
         // steer that cut the adopted turn is not a failure either: the steer goes in as the next turn of the run.
         const failed = completed.turn.status === 'failed' || (completed.turn.status === 'interrupted' && !this.selfInterrupted && !this.cutTurns.has(completed.turn.id))
-        // The adopted turn is over and none of its commands runs: a steer held for it (strict release) goes in now, as
-        // the next turn of the run, rather than waiting for the helpers.
-        if (current && !failed) this.input.onBoundary?.()
+        // The adopted turn is over and none of its commands runs: what waits for a turn's end goes in now, as the next
+        // turn of the run, rather than waiting for the helpers.
+        if (current) this.onAdoptedEnd?.()
+        if (current && !failed) void this.input.delivery?.atBoundary()
         if (current && failed) {
           this.adoptedFailure = completed.turn
           for (const waiter of this.adoptedFailureWaiters.splice(0)) waiter()
@@ -1464,6 +1440,10 @@ class TurnRun {
       if (item.type !== 'userMessage') {
         this.clearRetryTimer()
         this.retries = 0
+      } else {
+        // A steered message the turn read now (`turn/steer` `clientUserMessageId`).
+        const clientId = (item as { clientId?: unknown }).clientId
+        if (typeof clientId === 'string' && clientId) this.onUserMessage?.(clientId)
       }
       this.noteHelperItem(item)
       this.items.set(item.id, item)
@@ -1796,19 +1776,6 @@ export class CodexProviderService {
     return this.options.signedOut?.() === true
   }
 
-  /**
-   * The copy of `fields` in this service's `settings.json` for an older Mousse, read from and
-   * written to the settings loaded now and saved through `save()`, the file's one writer.
-   */
-  vendorMirror(fields: readonly MirrorField[]): VendorMirror {
-    return settingsMirror(fields, {
-      settings: () => this.settings as Record<string, unknown>,
-      settingsError: () => this.settingsError ?? (this.settingsFrozen ? 'Another Codex service writes these settings now.' : undefined),
-      save: () => this.save(),
-      exists: () => existsSync(this.settingsPath),
-      signedOutKey: 'disconnected'
-    })
-  }
 
   /** How to start Codex: the chosen or detected executable, with an npm shim resolved. */
   private launchTarget(): CliLaunch | undefined {
@@ -2094,9 +2061,13 @@ export class CodexProviderService {
     return this.app!.threadOwner
   }
 
-  /** Verify the server that will receive input, including a replacement after an observed account switch. */
+  /**
+   * Verify the server that will receive input, including a replacement after an observed account switch. `tokenOnly`: it
+   * is only asked for its token, which opens no thread, so it never waits for a turn to end (that turn may be the one
+   * asking); a server whose sign-in changed under its turns would give the old account's, and is refused.
+   */
   private async verifiedConnection(
-    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string; timing?: CodexTurnTiming } = {}
+    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string; timing?: CodexTurnTiming; tokenOnly?: boolean } = {}
   ) {
     let replacements = 0
     for (;;) {
@@ -2121,13 +2092,15 @@ export class CodexProviderService {
           const loaded = savedId && !app.unloading.has(savedId) ? this.loaded.get(savedId) : undefined
           const reuse = Boolean(loaded && (prepared ? this.canReuseThread(prepared, loaded, owner) : true))
           // No await between checking admission and pinning a loaded thread or reserving a new slot.
-          if (this.canAdmitThread(app)) {
+          if (options.tokenOnly ? !this.credentialsChanged(app) : this.canAdmitThread(app)) {
             if (savedId && loaded) reserved.add(savedId)
-            const release = this.holdThreads(app, reserved, !reuse)
+            const opens = !reuse && !options.tokenOnly
+            const release = this.holdThreads(app, reserved, opens)
             // The cap never holds a turn back: idle threads over it are unloaded alongside.
-            if (!reuse) this.unloadIdleOverCap(app)
+            if (opens) this.unloadIdleOverCap(app)
             return { conn, prepared, reuse, release }
           }
+          if (options.tokenOnly) throw new ImageRequestError('busy', 'The Codex sign-in changed, and turns still run on the one before.')
           await this.awaitRecycle(app, signal)
           continue
         }
@@ -2573,9 +2546,9 @@ export class CodexProviderService {
    * have stopped short (the interrupt failed, no end came, or the compaction completed anyway), the saved thread
    * is dropped: the next turn starts a new Codex thread with the full history in the prompt.
    */
-  async compactConversation(threadId: string, history: string, instanceId: string | undefined, signal: AbortSignal): Promise<boolean> {
+  async compactConversation(threadId: string, headEntryId: string | null, instanceId: string | undefined, signal: AbortSignal): Promise<ProviderCheckpoint | null> {
     const saved = this.settings.threads?.[threadId]
-    if (!saved || saved.historyKey !== historyKey(history) || (saved.instanceId ?? CODEX_INSTANCE_ID) !== (instanceId ?? CODEX_INSTANCE_ID)) return false
+    if (!saved || headEntryId === null || saved.headEntryId !== headEntryId || (saved.instanceId ?? CODEX_INSTANCE_ID) !== (instanceId ?? CODEX_INSTANCE_ID)) return null
     if (this.activeThreads.has(threadId)) throw new Error('A Codex turn is already running for this thread')
     // Held from here, before anything is awaited: no turn of the thread starts while it compacts.
     this.activeThreads.add(threadId)
@@ -2595,15 +2568,15 @@ export class CodexProviderService {
       }
       if (this.checkDue()) await abortable(this.status(), signal)
       if (signal.aborted) throw stopReason(signal)
-      if (!this.configured()) return false
+      if (!this.configured()) return null
       // The saved thread may have changed while this waited (a sign-out, a new account).
-      if (this.settings.threads?.[threadId] !== saved) return false
+      if (this.settings.threads?.[threadId] !== saved) return null
       const reserved = new Set<string>()
       const admission = await this.verifiedConnection(signal, reserved, { savedId: codexThreadId })
       const { conn } = admission
       releaseThreads = admission.release
       const owner = this.threadOwner(conn)
-      if (!owner || saved.account !== owner || this.app!.unloading.has(codexThreadId)) return false
+      if (!owner || saved.account !== owner || this.app!.unloading.has(codexThreadId)) return null
       const wasLoaded = this.loaded.has(codexThreadId)
       if (!wasLoaded) {
         await this.assertRouteLayers(conn, saved.cwd, signal)
@@ -2615,7 +2588,7 @@ export class CodexProviderService {
           config: { model_provider: this.modelProvider }
         }, signal, reserved)
         compactOnly = { conn, id: resumed.thread.id }
-        if (resumed.thread.id !== codexThreadId) return false
+        if (resumed.thread.id !== codexThreadId) return null
       }
       // Codex runs the compaction as a turn of its own: its `turn/completed` says how it went.
       let done!: (turn: CodexTurn) => void
@@ -2663,10 +2636,15 @@ export class CodexProviderService {
         this.forgetConversation(threadId)
         throw stopReason(signal)
       }
-      return true
+      return {
+        provider: CODEX_PROVIDER_ID,
+        instanceId: saved.instanceId ?? instanceId ?? CODEX_INSTANCE_ID,
+        sessionId: codexThreadId,
+        headEntryId
+      }
     } catch (error) {
       // An older Codex without `thread/compact/start`, or a thread it no longer has.
-      if (error instanceof CodexRpcError && !signal.aborted) return false
+      if (error instanceof CodexRpcError && !signal.aborted) return null
       throw error
     } finally {
       this.activeThreads.delete(threadId)
@@ -2704,6 +2682,86 @@ export class CodexProviderService {
     return !this.stopped && !this.settingsError && !this.signedOut() && Boolean(this.binary()) && this.probeResult?.result.kind === 'signed_in'
   }
 
+  /** The agreed route's address and key, read now for one direct request; throws why it can't be used. */
+  private routeTableNow(): RunnableTable {
+    if (this.stopped || this.settingsError || this.signedOut() || (this.probeResult && this.probeResult.result.kind !== 'signed_in'))
+      throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
+    const read = routeTable(this.agreedRoute()!, readCodexConfig(this.codexHome()))
+    if (!read.ok) throw harnessAppError({ code: 'signed_out', message: read.message })
+    this.secrets.add(read.table.key)
+    return read.table
+  }
+
+  /**
+   * The picture models of this entry's own account. On an agreed route, the ones its address lists (the key check's
+   * answer); on OpenAI's own provider, Codex's own picture model while the ChatGPT plan is a paid one, as Codex offers it.
+   */
+  imageModels(): ImageModelFacts[] {
+    if (this.customRoute()) return codexImageModels(this.keyCheck?.result.kind === 'ok' ? this.keyCheck.result.imageModels : [])
+    const account = this.directOneShots() && this.signedInAsChecked() ? this.probeResult?.result : undefined
+    return account?.kind === 'signed_in' && paidChatGptPlan(account.planType) ? codexImageModels([CODEX_IMAGE_MODEL]) : []
+  }
+
+  /** One picture on this entry's own account (`runCodexImage`): one request, with the sign-in or key its chats use. */
+  async generateImage(spec: ImageRequestSpec, signal: AbortSignal): Promise<GeneratedImage> {
+    const controller = new AbortController()
+    this.controllers.add(controller)
+    const ends = AbortSignal.any([signal, controller.signal])
+    let sent = false
+    try {
+      ends.throwIfAborted()
+      const access = this.customRoute() ? await this.routeImageAccess(spec.model, ends) : await this.chatGptImageAccess(spec.model, ends)
+      sent = true
+      return await runCodexImage({ ...spec, ...access }, ends, this.dependencies.fetch)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof ImageRequestError || error instanceof AppError) throw error
+      // Codex was stopped, or could not be asked for its sign-in: whether the request had gone out decides if another may be sent.
+      throw new ImageRequestError(sent ? 'no_answer' : 'unreachable', this.redact(error instanceof Error ? error.message : String(error)))
+    } finally {
+      this.controllers.delete(controller)
+    }
+  }
+
+  /** The account just read may differ from the one a picture was offered on (a replaced key, an ended plan). */
+  private assertImageModel(id: string): void {
+    if (!this.imageModels().some((model) => model.id === id)) throw new ImageRequestError('unsupported', `This account does not list ${id} now.`)
+  }
+
+  private async routeImageAccess(model: string, signal: AbortSignal): Promise<{ token: string; baseUrl: string }> {
+    // A key replaced since the last check gets its own, so the models listed are this key's.
+    await abortable(this.routeAccount(this.agreedRoute()!, signal), signal)
+    const table = this.routeTableNow()
+    if (this.keyCheck?.subject !== routeSubject(table)) throw new ImageRequestError('unsupported', 'The API key changed while its models were read.')
+    this.assertImageModel(model)
+    return { token: table.key, baseUrl: table.baseUrl }
+  }
+
+  /** Codex's ChatGPT sign-in for one picture. Its process is let go once it gave the token: the request needs only that. */
+  private async chatGptImageAccess(model: string, signal: AbortSignal): Promise<{ token: string; baseUrl: string; headers: Record<string, string> }> {
+    if (!this.signedInAsChecked()) throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
+    // Held so the idle close doesn't end the process while it is asked.
+    const key = `image:${randomUUID()}`
+    this.activeThreads.add(key)
+    let release: (() => Promise<void> | undefined) | undefined
+    try {
+      const admission = await this.verifiedConnection(signal, new Set(), { tokenOnly: true })
+      release = admission.release
+      const token = await abortable(this.chatGptToken(admission.conn, signal), signal)
+      if (!token) throw harnessAppError({ code: 'signed_out', message: 'Codex did not give its ChatGPT sign-in for this request. Sign in to Codex again in Settings → Providers.' })
+      this.assertAccount(admission.conn)
+      // Changed while it was read: held for this picture, the process is only marked for replacement, and gave the old one.
+      if (this.app && this.credentialsChanged(this.app)) throw new ImageRequestError('busy', 'The Codex sign-in changed while it was read.')
+      this.assertImageModel(model)
+      const account = chatGptTokenWorkspace(token)
+      return { token, baseUrl: `${this.dependencies.directBaseUrl ?? CHATGPT_CODEX_BASE_URL}/codex`, headers: { originator: 'mousse', ...(account ? { 'chatgpt-account-id': account } : {}) } }
+    } finally {
+      this.activeThreads.delete(key)
+      void release?.()?.catch(() => undefined)
+      this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
+    }
+  }
+
   private async oneShotRequest(spec: Pick<OneShotSpec, 'model' | 'effort' | 'task'>, wire: OneShotWireRequest, events: OneShotEvents, signal: AbortSignal): Promise<{ text: string }> {
     signal.throwIfAborted()
     // Held for the whole request, so the idle close never ends the process under it.
@@ -2720,12 +2778,7 @@ export class CodexProviderService {
       const effort = spec.effort ?? supportedEffortOf(spec.model, cachedModels, EFFORTS)
       const { baseId } = parseThinkingSuffixFromModelId(spec.model)
       if (this.customRoute()) {
-        if (this.stopped || this.settingsError || this.signedOut() || (this.probeResult && this.probeResult.result.kind !== 'signed_in'))
-          throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
-        const route = this.agreedRoute()!
-        const read = routeTable(route, readCodexConfig(this.codexHome()))
-        if (!read.ok) throw harnessAppError({ code: 'signed_out', message: read.message })
-        this.secrets.add(read.table.key)
+        const table = this.routeTableNow()
         const known = baseId === 'default' ? cachedModels[0] : cachedModels.find((model) => model.id === baseId)
         const modelId = known?.id ?? (baseId === 'default' ? undefined : baseId)
         if (!modelId)
@@ -2737,8 +2790,8 @@ export class CodexProviderService {
           return await runCodexResponsesOneShot({
             model: modelId,
             effort: effort ?? namingEffortFromOption(spec, known) ?? known?.defaultEffort,
-            token: read.table.key,
-            baseUrl: read.table.baseUrl,
+            token: table.key,
+            baseUrl: table.baseUrl,
             system: wire.system,
             prompt: wire.prompt,
             ...(directImages?.length ? { images: directImages } : {}),
@@ -2912,18 +2965,40 @@ export class CodexProviderService {
   }
 
   /** The last verified ChatGPT account. The gateway hashes its subject for account routing. */
-  account(): { label?: string; subject?: string } | undefined {
+  account(): { label?: string; subject?: string; email?: string; workspaceId?: string } | undefined {
     const result = this.probeResult?.result
     if (result?.kind !== 'signed_in') return undefined
-    const email = result.email?.trim().toLowerCase()
+    let parsedEmail: string | undefined
+    let workspaceId: string | undefined
+    const rawSubject = result.subject
+    if (rawSubject?.startsWith('chatgpt:')) {
+      const candidate = rawSubject.slice('chatgpt:'.length).trim().toLowerCase()
+      if (candidate.includes('@')) parsedEmail = candidate
+    } else if (rawSubject?.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(rawSubject) as unknown
+        if (Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0].startsWith('chatgpt:terminal-workspace:')) {
+          workspaceId = parsed[0].slice('chatgpt:terminal-workspace:'.length).trim() || undefined
+          if (typeof parsed[1] === 'string' && parsed[1].includes('@')) parsedEmail = parsed[1].trim().toLowerCase()
+        }
+      } catch {
+        // Ignore unparseable subject strings.
+      }
+    }
+    const email = result.email?.trim().toLowerCase() ?? parsedEmail
     const plan = result.planType ? result.planType[0]!.toUpperCase() + result.planType.slice(1) : ''
-    const subject = result.subject ?? (email ? 'chatgpt:' + email : undefined)
-    return { label: result.label ?? (plan ? 'ChatGPT ' + plan : 'ChatGPT'), ...(subject ? { subject } : {}) }
+    const subject = rawSubject ?? (email ? 'chatgpt:' + email : undefined)
+    return {
+      label: result.label ?? (plan ? 'ChatGPT ' + plan : 'ChatGPT'),
+      ...(subject ? { subject } : {}),
+      ...(email ? { email } : {}),
+      ...(workspaceId ? { workspaceId } : {})
+    }
   }
 
   /**
    * Disconnects this profile in Mousse only; the terminal sign-in is never logged out. The gateway
-   * keeps the signed-out flag in the instance config (and mirrors it to `settings.json`).
+   * keeps the signed-out flag in the instance config.
    */
   async logout(): Promise<void> {
     this.scope += 1
@@ -3097,7 +3172,8 @@ export class CodexProviderService {
       }
       if (await exitWithin(entry.exited, killAfterMs)) return
       try {
-        (this.dependencies.killTree ?? defaultKillTree)(entry.process)
+        // The exit deadline starts once the kill has landed: reading the process list may take seconds on a busy computer.
+        await (this.dependencies.killTree ?? defaultKillTree)(entry.process)
       } catch (error) {
         failures.push(`the kill failed (${error instanceof Error ? error.message : String(error)})`)
         return
@@ -3343,8 +3419,9 @@ export class CodexProviderService {
     this.clearLoaded()
     this.orphans.clear()
     this.forgetCommands()
-    // The next process must prove its own sign-in before it gets a turn.
-    this.probeResult = undefined
+    // The next process must prove its own sign-in before it gets a turn. One closed because it takes a single use (an
+    // opaque auth store) leaves its check, as `probe` does, so the entry stays listed between uses.
+    if (!app.terminal?.coldOnly || this.credentialsChanged(app)) this.probeResult = undefined
     for (const [threadId, run] of [...this.turns]) {
       this.turns.delete(threadId)
       run.fail(reason)
@@ -3607,27 +3684,26 @@ export class CodexProviderService {
   // -------------------------------------------------------------------------------------------
   // Turns
 
-  /** Records the canonical history the thread's Codex thread now holds (after a committed turn). */
-  commitConversation(threadId: string, history: string): void {
+  /** Records the committed head entry cursor the thread's Codex thread now holds. */
+  commitConversation(threadId: string, headEntryId: string | null): void {
     if (!this.readyToCommit.delete(threadId)) return
     const saved = this.settings.threads?.[threadId]
     if (saved) {
-      saved.historyKey = historyKey(history)
+      saved.headEntryId = headEntryId
       this.save()
     }
   }
 
   /**
-   * Records the history a stopped turn, or one a usage limit ended, left in its Codex thread (Codex took the
-   * request in before rejecting it), so the next turn resumes that thread instead of starting a new one with
-   * the history replayed. A turn that ended before the thread was opened saves nothing.
+   * Records the head entry cursor a stopped turn, or one a usage limit ended, left in its Codex thread,
+   * so the next turn resumes that thread instead of starting a new one.
    */
-  commitInterrupted(threadId: string, history: string): void {
+  commitInterrupted(threadId: string, headEntryId: string | null): void {
     const codexThreadId = this.interruptedThreads.get(threadId)
     this.interruptedThreads.delete(threadId)
     const saved = this.settings.threads?.[threadId]
     if (!codexThreadId || !saved || saved.codexThreadId !== codexThreadId) return
-    saved.historyKey = historyKey(history)
+    saved.headEntryId = headEntryId
     this.save()
   }
 
@@ -4178,12 +4254,10 @@ export class CodexProviderService {
     await abortable(this.ensureTreeMode(conn), signal)
     const cwd = resolve(input.cwd)
     await this.assertRouteLayers(conn, cwd, signal)
-    const instructionsHash = input.developerInstructions ? historyKey(input.developerInstructions).slice(0, 32) : undefined
+    const instructionsHash = input.developerInstructions ? sha256Hex(input.developerInstructions).slice(0, 32) : undefined
     const mcpToken = input.mcp?.token ?? null
     // The MCP relay and its catalogue revision: Codex lists a server's tools when it loads a thread.
     const relayKey = input.mcp?.relay ? `${input.mcp.relay.url}|${input.mcp.relay.revision}` : null
-    const compactLimit = input.autoCompactTokens !== undefined && Number.isFinite(input.autoCompactTokens) && input.autoCompactTokens > 0
-      ? Math.round(input.autoCompactTokens) : undefined
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
     let botEnvironment: Record<string, unknown> | undefined
@@ -4239,8 +4313,7 @@ export class CodexProviderService {
       ...botOverrides,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
       ...botEnvironment,
-      ...codexMcpConfigOverrides(input.mcp),
-      ...(compactLimit !== undefined ? { model_auto_compact_token_limit: compactLimit } : {})
+      ...codexMcpConfigOverrides(input.mcp)
     } as ThreadConfig
     // A bot's turn without the web has Codex's hosted web search off too, whatever the owner's Codex config says.
     const webOff = input.bot !== undefined && codexBotWebOff(input.bot)
@@ -4253,7 +4326,7 @@ export class CodexProviderService {
     // The policy a loaded thread was opened with: a change of child policy, permission mode, compaction
     // threshold, a bot's sandbox (held, open or no commands, its network, the owner's setting revision) or its writable
     // folders reopens it (Codex applies thread overrides when it loads a thread and ignores them on a loaded one).
-    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${historyKey(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
+    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${sha256Hex(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
     const params = {
       cwd,
       approvalPolicy: policy.approvalPolicy,
@@ -4263,11 +4336,19 @@ export class CodexProviderService {
       // Pinned twice: the request field and the config layer above user and workspace config.
       modelProvider: this.modelProvider,
       config: { ...overrides, model_provider: this.modelProvider },
-      ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {})
+      ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {}),
+      ...(input.unwritten ? { ephemeral: true } : {})
     }
-    const saved = this.settings.threads?.[input.threadId]
-    const resumable = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID) &&
-      saved.cwd === cwd && saved.historyKey === historyKey(input.history ?? '')
+    const saved = input.unwritten ? undefined : this.settings.threads?.[input.threadId]
+    const headNow = input.headEntryId ?? null
+    const sameInstance = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID)
+    const sameCwd = saved && saved.cwd === cwd
+    const sameHead = saved && headNow !== null && saved.headEntryId === headNow
+    const resumable = Boolean(sameInstance && sameCwd && sameHead)
+    if (saved && !resumable) {
+      const reason = !sameInstance ? 'provider_switched' : !sameCwd ? 'runtime_key_changed' : 'head_mismatch'
+      recordSessionReplaced({ provider: 'codex', threadId: input.threadId, reason, previousSessionId: saved.codexThreadId })
+    }
     return { threadId: input.threadId, saved: resumable ? saved : undefined, params, mcpToken, relayKey, cwd, childKey, instructionsHash, botSandbox, bot: Boolean(input.bot), delegated: Boolean(input.child && !input.bot) }
   }
 
@@ -4307,6 +4388,7 @@ export class CodexProviderService {
       // new Codex thread under the new text, with the history given in its prompt.
       const opened = loaded?.instructionsHash ?? saved.instructionsHash
       if (bot && instructionsHash !== undefined && opened !== undefined && opened !== instructionsHash) {
+        recordSessionReplaced({ provider: 'codex', threadId, reason: 'bot_authority_changed', previousSessionId: saved.codexThreadId })
         if (loaded) void this.unloadThread(conn, saved.codexThreadId)
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
         this.loaded.set(fresh.thread.id, loadedMeta())
@@ -4337,6 +4419,7 @@ export class CodexProviderService {
         this.loaded.set(resumed.thread.id, loadedMeta())
         // A resume answered with another thread holds none of the conversation: the history goes in the prompt.
         if (resumed.thread.id !== saved.codexThreadId) {
+          recordSessionReplaced({ provider: 'codex', threadId, reason: 'provider_session_missing', previousSessionId: saved.codexThreadId, detail: 'substituted_thread' })
           console.warn('[codex] Codex was asked to resume a thread and opened another one', { threadId })
           return { codexThreadId: resumed.thread.id, model: resumed.model, continued: false, botSandbox, resumeLost: true }
         }
@@ -4345,10 +4428,14 @@ export class CodexProviderService {
         signal.throwIfAborted()
         conn.signal.throwIfAborted()
         if (!missingCodexThread(error)) throw error
+        recordSessionReplaced({ provider: 'codex', threadId, reason: 'provider_session_missing', previousSessionId: saved.codexThreadId })
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
         this.loaded.set(fresh.thread.id, loadedMeta())
         return { codexThreadId: fresh.thread.id, model: fresh.model, continued: false, botSandbox, resumeLost: true }
       }
+    }
+    if (saved && (!owner || saved.account !== owner)) {
+      recordSessionReplaced({ provider: 'codex', threadId, reason: 'credential_changed', previousSessionId: saved.codexThreadId })
     }
     const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
     this.loaded.set(fresh.thread.id, loadedMeta())
@@ -4368,11 +4455,14 @@ export class CodexProviderService {
     let scope = this.scope
     let run: TurnRun | undefined
     let completedDelegateThread: { conn: CodexConnection; id: string } | undefined
+    let unwrittenThread: typeof completedDelegateThread
     let releaseThreads: (() => Promise<void> | undefined) | undefined
     let unopened: { conn: CodexConnection; id: string } | undefined
-    let steerTimer: ReturnType<typeof setInterval> | undefined
-    // Hands back drained steers and cut messages Codex does not have (set once the turn's steer handling exists).
+    // Hands back the batches the turn took that Codex never read (set once the turn's delivery exists).
     let handBack: () => void = () => {}
+    let unregister: (() => void) | undefined
+    // The turn loop is over: a batch offered now rides no turn, and waits for the next one.
+    let loopDone = false
     const onAbort = (): void => {
       this.questions.dismissAllForThread(input.threadId)
       if (run) this.requestInterrupt(run)
@@ -4409,9 +4499,12 @@ export class CodexProviderService {
       unopened = { conn, id: codexThreadId }
       signal.throwIfAborted()
       const account = this.threadOwner(conn)
-      // The thread is not resumable until the turn commits its history.
-      this.settings.threads = { ...this.settings.threads, [input.threadId]: { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) } }
-      this.save()
+      if (input.unwritten) unwrittenThread = { conn, id: codexThreadId }
+      else {
+        // The thread is not resumable until the turn commits its history.
+        this.settings.threads = { ...this.settings.threads, [input.threadId]: { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) } }
+        this.save()
+      }
       input.onSession?.({ codexThreadId })
       let current!: TurnRun
       const abortRetryTurn = (turnId: string | undefined): void => {
@@ -4448,158 +4541,118 @@ export class CodexProviderService {
         summary: 'auto' as const
       }
 
-      // A drained steer counts as read only once Codex has it: `turn/steer` answered, or the `turn/start` that
-      // carries it accepted. Then it is saved as read, by its drain's token when it has one
-      // (`TurnSink.steerAccepted`). If that call throws, the drain is handed back by its token as well. The sink
-      // decides what that means: the orchestrator's sink settles the token, and appends the text to the model
-      // context, before it saves, so when its own save fails it ignores the hand-back and the next save keeps the
-      // text. A sink that throws before settling the drain gets it back, and it runs as the next turn.
-      const accept = (entry: DrainedSteer): void => {
-        input.steerTaken?.(entry.token)
-        try {
-          if (entry.token) input.onSteer?.(entry.text, entry.token)
-          else input.onSteer?.(entry.text)
-        } catch (error) {
-          // Without a token the sink cannot tell a saved drain from one it lost: nothing is handed back.
-          if (entry.token) input.returnSteer?.(entry.text, entry.token)
-          throw error
-        }
-      }
-      // Steers join the running turn (`turn/steer`); one that arrives after the turn ended
-      // starts the next turn instead. Steers that wait for the next turn (`hold`) and cut messages (`cut`) share this
-      // one list, in the order the steering chain settled them, which is the order they were drained: the next turn
-      // carries them in that order, whichever way each went.
+      // Queued messages (`TurnDelivery.offer`). One is read once Codex shows it has it: the `userMessage` item a
+      // `turn/steer` added (by its `clientUserMessageId`, the batch's token), or the `turn/start` that carries it accepted.
+      // `waiting`: for the next `turn/start`; `steered`: sent by `turn/steer`, not read yet; `nextSteers`: what the
+      // `turn/start` in flight carries. Codex waits for a running command by itself: no settle timer.
       const waiting: DrainedSteer[] = []
-      let steering: Promise<void> = Promise.resolve()
-      // Steers and cut messages handed to the `steering` chain that it has not settled yet: one whose `turn/steer`
-      // Codex has not answered, and every one queued behind it. They join the chain when drained, so a Stop or a
-      // dead process that ends the chat mid-request still hands each back (`handBack`).
-      const inFlight: DrainedSteer[] = []
-      // Takes an entry off `inFlight` when its step settles it. False when `handBack` already returned it: a late
-      // answer then neither accepts nor holds it, so it runs once, from the queue.
-      const land = (entry: DrainedSteer): boolean => {
-        const at = inFlight.indexOf(entry)
-        if (at < 0) return false
-        inFlight.splice(at, 1)
-        return true
-      }
-      // Wakes the wait for native helpers when a steer has to start a turn of its own.
+      const steered = new Map<string, DrainedSteer>()
+      // `turn/steer` requests not answered yet: Codex may have taken them.
+      const unanswered = new Set<string>()
+      let nextSteers: DrainedSteer[] = []
+      // Wakes the wait for native helpers when a batch has to start a turn of its own.
       let steerWake: (() => void) | undefined
-      const hold = (entry: DrainedSteer): void => {
-        if (!land(entry)) return
+      const read = (tokens: readonly string[]): void => {
+        if (!tokens.length) return
+        input.onSteerRead?.()
+        for (const token of tokens) input.delivery?.consumed(token)
+      }
+      current.onUserMessage = (clientId) => {
+        if (!steered.delete(clientId)) return
+        read([clientId])
+      }
+      // Steered input an adopted turn never read is not in it any more: the next turn of the run carries it.
+      current.onAdoptedEnd = () => {
+        if (!steered.size) return
+        const unread = [...steered.values()]
+        steered.clear()
+        waiting.unshift(...unread)
+        for (const entry of unread) input.delivery?.providerOwned(entry.token)
+        steerWake?.()
+      }
+      // The chat ends with batches Codex never showed it read. Codex drops unread input with the turn it interrupts, so
+      // after a Stop they wait for the person; a `turn/start` in flight when the chat failed may have carried its own.
+      handBack = (): void => {
+        for (const entry of [...steered.values(), ...waiting.splice(0)]) {
+          if (unanswered.has(entry.token)) input.delivery?.uncertain(entry.token)
+          else if (signal.aborted) input.delivery?.held(entry.token)
+          else input.delivery?.rejected(entry.token)
+        }
+        steered.clear()
+        for (const entry of nextSteers.splice(0)) input.delivery?.uncertain(entry.token)
+      }
+      const carryNext = (entry: DrainedSteer): void => {
         waiting.push(entry)
         steerWake?.()
       }
-      const deliver = (entry: DrainedSteer): void => {
-        inFlight.push(entry)
-        steering = steering.then(async () => {
-          if (!current.turnOpen || !current.turnId || signal.aborted) {
-            hold(entry)
-            return
-          }
-          try {
-            const preparedInput = await steerInput([entry], input.prepareImages)
-            if (!current.turnOpen || !current.turnId || signal.aborted) {
-              hold(entry)
-              return
-            }
-            this.assertAccount(conn)
-            await conn.request('turn/steer', { threadId: codexThreadId, expectedTurnId: current.turnId, input: preparedInput }, { signal })
-          } catch (error) {
-            // A Stop or a dead process: the entry stays in flight, and the chat's end hands it back.
-            if (!(error instanceof CodexRpcError)) throw error
-            hold(entry)
-            return
-          }
-          if (land(entry)) accept(entry)
-        })
-        steering.catch(() => controller.abort(new Error('Codex steer delivery failed')))
-      }
-      // A person's message is read now: `turn/steer` would wait for the reply or command in progress to end, so the
-      // server turn is interrupted and the next one starts with the message. What the turn wrote and the results of
-      // its finished tools stay; Codex's own helpers keep running (an interrupt of the parent leaves them), and their
-      // results join later. Subagent results and an agent's steer still join natively.
-      // A cut message is taken only once the `turn/start` that carries it is accepted. Until then it is held here,
-      // and handed back on any failure (a Stop, a failed turn, a refused start), so it never goes missing.
-      // What the next `turn/start` carries, in the order they were drained.
-      let nextSteers: DrainedSteer[] = []
-      // Oldest first: what the chain already settled comes before what is still on it.
-      handBack = (): void => {
-        for (const entry of [...nextSteers.splice(0), ...waiting.splice(0), ...inFlight.splice(0)])
-          input.returnSteer?.(entry.text, entry.token)
-      }
       const cutTurns = current.cutTurns
-      let cutWaiting = false
       const cutTurn = (): void => {
         const turnId = current.turnId
         if (!current.turnOpen || !turnId || cutTurns.has(turnId) || signal.aborted) return
         cutTurns.add(turnId)
-        cutWaiting = false
         void conn.request('turn/interrupt', { threadId: codexThreadId, turnId }, { timeoutMs: INTERRUPT_TIMEOUT_MS }).catch(() => {
-          /* the turn ended meanwhile: the held text starts the next turn all the same */
+          /* the turn ended meanwhile: the batch starts the next turn all the same */
         })
       }
-      const cut = (entry: DrainedSteer): void => {
-        inFlight.push(entry)
-        // In order behind native steers already on their way.
-        steering = steering.then(() => {
-          if (!land(entry)) return
-          // The check at dispatch (docs/design/steer-and-interruptions.md §2.3): a command that started while the cut
-          // waited behind earlier steers is not ended for it. The drain goes back, and the hold resumes.
-          if (entry.token && input.mayCut && !input.mayCut(entry.token)) {
-            input.returnSteer?.(entry.text, entry.token)
+      /** Sends a batch the turn owns into the open server turn; one that cannot go in waits for the next turn. */
+      const steerIn = async (entry: DrainedSteer, owned: boolean, check?: () => boolean): Promise<void> => {
+        const delivery = input.delivery
+        try {
+          const preparedInput = await steerInput([entry], input.prepareImages)
+          if (!current.turnOpen || !current.turnId || signal.aborted) {
+            carryNext(entry)
+            if (!owned) delivery?.providerOwned(entry.token)
             return
           }
-          // The note names the calls open as the cut goes out, not when the steer was drained.
-          if (entry.token && input.steerNote) {
-            const base = entry.note && entry.text.endsWith(`\n\n${entry.note}`) ? entry.text.slice(0, -(entry.note.length + 2)) : entry.text
-            const note = input.steerNote(entry.token)
-            entry.text = note ? `${base}\n\n${note}` : base
-            entry.note = note
+          // Checked right before the request: a question or a compaction since the offer keeps it back.
+          if (check && !check()) return delivery?.rejected(entry.token)
+          this.assertAccount(conn)
+          steered.set(entry.token, entry)
+          unanswered.add(entry.token)
+          await conn.request('turn/steer', { threadId: codexThreadId, expectedTurnId: current.turnId, input: preparedInput, clientUserMessageId: entry.token }, { signal })
+          unanswered.delete(entry.token)
+          if (!owned && steered.has(entry.token)) delivery?.providerOwned(entry.token)
+        } catch (error) {
+          // Only Codex's own refusal says it never took it; a Stop or a dead process leaves that unknown.
+          if (error instanceof CodexRpcError) unanswered.delete(entry.token)
+          if (!steered.delete(entry.token)) return
+          // Refused (the turn ended meanwhile): the next turn carries it. A Stop or a dead process: the chat's end decides.
+          if (!(error instanceof CodexRpcError)) {
+            if (!owned) delivery?.uncertain(entry.token)
+            else steered.set(entry.token, entry)
+            return
           }
-          waiting.push(entry)
-          cutWaiting = true
-          steerWake?.()
-          cutTurn()
-        })
-        steering.catch(() => controller.abort(new Error('Codex steer delivery failed')))
-      }
-      // The hold (docs/design/steer-and-interruptions.md §2.5): a person's steer waits while a command, MCP call or web
-      // search runs, and through the release window after it. Each poll asks first and takes only what can go in now.
-      const holds = Boolean(input.peekSteer && input.drainSteerEntry)
-      const collectSteer = (): void => {
-        if (signal.aborted) return
-        let entry: { text: string; token?: string; cut?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
-        let asCut: boolean
-        if (holds) {
-          const delivery = input.peekSteer!()?.delivery
-          if (!delivery || delivery === 'hold') return
-          entry = input.drainSteerEntry!({ expect: [delivery] })
-          // `native`: an agent's steer, or a held steer at the server turn's end, joins without a cut (`turn/steer`
-          // while a turn is open, else the next turn of the run). A person's steer never goes in by `turn/steer`
-          // (§2.5: Codex may drop a steer it has not read yet): at the boundary it goes through the cut, which carries it
-          // in the next `turn/start`, and cuts a turn that opened meanwhile.
-          asCut = delivery === 'cut' || entry?.cut === true
-        } else {
-          entry = input.drainSteerEntry ? input.drainSteerEntry() : undefined
-          asCut = entry?.cut === true
+          carryNext(entry)
+          if (!owned) delivery?.providerOwned(entry.token)
         }
-        const steer = (entry ? entry.text : holds ? undefined : input.drainSteer?.())?.trim()
-        if (!steer) return
-        const drainedSteer: DrainedSteer = { text: steer, ...(entry?.token ? { token: entry.token } : {}), ...(entry?.images?.length ? { images: entry.images } : {}), ...(entry?.note ? { note: entry.note } : {}), ...(entry && entry.cut === false ? { person: false } : {}) }
-        if (asCut) return cut(drainedSteer)
-        deliver(drainedSteer)
       }
-      if (input.drainSteer || input.drainSteerEntry) {
-        steerTimer = setInterval(() => {
-          try {
-            collectSteer()
-          } catch (error) {
-            controller.abort(error)
+      const offer = async (batch: DeliveryBatch, trigger: DeliveryTrigger): Promise<void> => {
+        const delivery = input.delivery
+        if (!delivery) return
+        if (signal.aborted) return delivery.held(batch.token)
+        if (loopDone) return delivery.rejected(batch.token, { until: 'turn_end' })
+        const entry: DrainedSteer = { text: batch.text, token: batch.token, ...(batch.images.length ? { images: [...batch.images] } : {}) }
+        // Between server turns (the boundary): the next `turn/start` carries it.
+        if (trigger === 'boundary' || !current.turnOpen || !current.turnId) {
+          carryNext(entry)
+          return delivery.providerOwned(batch.token)
+        }
+        if (trigger === 'interrupt') {
+          if (!batch.canProceed()) return delivery.rejected(batch.token)
+          // What Codex holds unread stays tracked until the cut turn completes: one it shows it read meanwhile (its
+          // `userMessage` item) is read, and only what it never read goes first into the next turn.
+          // Send now for what Codex already holds carries nothing of its own.
+          if (!batch.messages.length) delivery.consumed(batch.token)
+          else {
+            carryNext(entry)
+            delivery.providerOwned(batch.token)
           }
-        }, 100)
-        steerTimer.unref?.()
+          cutTurn()
+          return
+        }
+        await steerIn(entry, false, () => batch.canProceed())
       }
+      unregister = input.delivery?.register({ offer })
       const aborted = new Promise<never>((_resolve, reject) => {
         const fail = (): void => reject(signal.reason ?? new Error('Codex turn cancelled'))
         if (signal.aborted) fail()
@@ -4645,6 +4698,8 @@ export class CodexProviderService {
           },
           (error: unknown) => {
             current.startInFlight = false
+            // The server refused the turn: it never took what the turn carried.
+            if (error instanceof CodexRpcError) waiting.unshift(...nextSteers.splice(0))
             current.wakeIdle()
             throw error
           }
@@ -4652,41 +4707,32 @@ export class CodexProviderService {
         starting.catch(() => undefined)
         await Promise.race([starting, aborted])
         current.turnOpen = true
-        // A boundary the previous turn's end reported is over: a steer now waits for this turn's commands, or cuts.
         input.onProviderTurn?.()
-        // The server took the turn that carries the held steers and cut messages: they are read now, and the reply
-        // goes on below them. Each is saved or handed back on its own, so one failed save loses none of the others.
-        let unsaved: { error: unknown } | undefined
-        for (const entry of nextSteers.splice(0)) {
-          try {
-            accept(entry)
-          } catch (error) {
-            unsaved ??= { error }
-          }
-        }
-        if (unsaved) throw unsaved.error
+        // The server took the turn that carries the batches: they are read now, and the reply goes on below them.
+        read(nextSteers.splice(0).map((entry) => entry.token))
         input.onSession?.({ codexThreadId, turnId: current.turnId })
-        // A person's message drained before the turn existed cuts it at once; it goes next with everything held.
-        // Otherwise steers drained before the turn existed go in now.
-        if (cutWaiting) cutTurn()
-        else for (const steer of waiting.splice(0)) deliver(steer)
+        // Batches taken while the turn was being started go into it now.
+        for (const entry of waiting.splice(0)) void steerIn(entry, true)
         lastTurn = await Promise.race([completion, aborted])
         current.turnOpen = false
-        // The server turn is over and none of its commands runs: a held steer goes in as the next turn, with no
-        // interrupt (strict release waits for this).
-        if (lastTurn.status === 'completed' || (lastTurn.status !== 'failed' && !current.retryAbort)) input.onBoundary?.()
-        // Stop must not wait for a steer the server has not answered yet.
-        await Promise.race([steering, aborted])
-        collectSteer()
-        await Promise.race([steering, aborted])
+        // Steered input Codex never read is not in this turn any more: the next turn carries it first, before what came
+        // after it (owned from here, also when its `turn/steer` is still unanswered).
+        const unread = [...steered.values()]
+        steered.clear()
+        waiting.unshift(...unread)
+        for (const entry of unread) input.delivery?.providerOwned(entry.token)
+        // The server turn is over and none of its commands runs: what waits for the turn's end goes in as the next turn.
+        if (lastTurn.status === 'completed' || (lastTurn.status !== 'failed' && !current.retryAbort)) await Promise.race([input.delivery?.atBoundary(), aborted])
+        // The run ends with this turn: a batch offered while its failure is read is refused, never carried into a turn
+        // that will not start.
+        if (lastTurn.status === 'failed' || (current.retryAbort && lastTurn.status !== 'completed')) loopDone = true
         if (current.retryAbort && lastTurn.status !== 'completed') throw await this.retryAbortFailure(current.retryAbort, current, conn, signal)
         if (lastTurn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(lastTurn.error, current.lastError), current, conn, signal)
         if (lastTurn.status === 'interrupted') {
           signal.throwIfAborted()
-          // Cut for a person's message: the run goes on with it.
-          if (!(cutTurns.has(lastTurn.id) && waiting.length)) throw new Error('Codex interrupted the turn')
+          // Cut for Send now: the run goes on with what waits, or ends with what it has when Codex had read it all.
+          if (!cutTurns.has(lastTurn.id)) throw new Error('Codex interrupted the turn')
         }
-        cutWaiting = false
         if (!waiting.length) {
           // Codex completes the parent's turn while the helpers it started keep running, so this chat
           // (the child's run) stays open until they settle: the thread's whole helper tree when the
@@ -4713,11 +4759,10 @@ export class CodexProviderService {
         }
         if (abandoned) afterCap = true
         nextSteers = waiting.splice(0)
-        // A cut taken while no turn was open (the run waited for its helpers) is carried by this next turn: there is
-        // nothing left to cut, and cutting would end the very turn that carries it.
-        cutWaiting = false
         nextInput = await abortable(steerInput(nextSteers, input.prepareImages), signal)
       }
+      loopDone = true
+      handBack()
       // A turn that ran after the cap (a held steer) does not wait for helpers; its own are interrupted
       // before the run ends.
       await this.throwAdoptedFailure(current, signal, conn)
@@ -4725,7 +4770,7 @@ export class CodexProviderService {
       if (abandoned) current.addNote(abandoned)
       this.release(current)
       current.closeTools('no_result')
-      if (scope === this.scope) {
+      if (scope === this.scope && !input.unwritten) {
         this.settings.threads = { ...this.settings.threads, [input.threadId]: { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) } }
         this.save()
         this.readyToCommit.add(input.threadId)
@@ -4741,6 +4786,9 @@ export class CodexProviderService {
         ...(thread.resumeLost ? { resumeLost: true as const } : {})
       }
     } catch (error) {
+      // The run is over: what the hand-back and the closed calls below wake is refused, never carried into a turn that
+      // will not start.
+      loopDone = true
       handBack()
       // What the model used before the chat failed or was stopped is still spent: reported once, here.
       try {
@@ -4763,7 +4811,8 @@ export class CodexProviderService {
       if (stopped) throw input.signal?.reason ?? error
       throw error
     } finally {
-      if (steerTimer) clearInterval(steerTimer)
+      loopDone = true
+      unregister?.()
       signal.removeEventListener('abort', onAbort)
       input.signal?.removeEventListener('abort', forward)
       this.controllers.delete(controller)
@@ -4773,6 +4822,7 @@ export class CodexProviderService {
       run?.mute()
       run?.cancelQuestions()
       await releaseThreads?.()
+      if (unwrittenThread) void this.unloadThread(unwrittenThread.conn, unwrittenThread.id)
       if (completedDelegateThread) this.scheduleThreadUnload(completedDelegateThread.conn, completedDelegateThread.id)
       this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
       timing.end(outcome)

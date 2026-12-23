@@ -173,27 +173,17 @@ The exact source archives `bwrap` and `socat` were built from ship beside them, 
 
 Adapted from `kokoro-js` 1.2.1 (Apache-2.0; hexgrad and Xenova), `dist/kokoro.js`:
 
-- `src/main/readAloud/kokoroText.ts`: the text normalisation before phonemes, the punctuation kept around the espeak-ng phonemes, the fixes to those phonemes, and the choice of a voice's style by input length.
+- `src/main/readAloud/kokoroText.ts`: the text normalisation before phonemes, the tokenizer, and the choice of a voice's style by input length.
 
 The full Apache License 2.0 text is in `node_modules/kokoro-js/LICENSE`.
 
-## Playwright (the macOS editing commands of an agent's key presses)
+## Misaki (read aloud's English phonemes for Kokoro)
 
-Copied unchanged from Playwright (Apache-2.0; Google Inc. and Microsoft Corporation), `packages/playwright-core/src/server/macEditingCommands.ts` (unchanged there since commit `0c6a0f40`, November 2022):
+Adapted from `misaki` 0.9.4 (Apache-2.0; hexgrad), `misaki/en.py` and `misaki/espeak.py`:
 
-- `src/browser-worker/action/macEditingCommands.ts`: the editing command each key combination stands for on macOS.
+- `src/main/readAloud/misakiEn.ts`: the gold lexicon's lookup, its rules for `-s`, `-ed` and `-ing`, stress and context, the splitting of words into parts, and the mapping from espeak-ng's phonemes to Misaki's.
 
-Playwright's notice:
-
-```
-Playwright
-Copyright (c) Microsoft Corporation
-
-This software contains code derived from the Puppeteer project (https://github.com/puppeteer/puppeteer),
-available under the Apache 2.0 license (https://github.com/puppeteer/puppeteer/blob/master/LICENSE).
-```
-
-The full Apache License 2.0 text is at https://www.apache.org/licenses/LICENSE-2.0.
+Shipped unchanged from `misaki` 0.9.4: `misaki/data/us_gold.json` and `misaki/data/gb_gold.json`, as `resources/misaki/`, with the full Apache License 2.0 text in `resources/misaki/LICENSE`.
 
 ## ONNX Runtime and the ort crate (read aloud's voice engine)
 

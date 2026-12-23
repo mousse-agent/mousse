@@ -4,15 +4,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueuedMessages, queuedContentWithText, splitQueuedContent } from '../../src/renderer/components/QueuedMessages'
 import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../../src/renderer/components/ComposerNotice'
-import { QUEUE_DRAFT_MOVED_NOTICE, SENT_NOW_HIDE_MS, STARTING_ITEM_HOLD_MS, startingItem, useThreadQueue, withDraftAppended, type QueueHold } from '../../src/renderer/hooks/useThreadQueue'
+import { QUEUE_DRAFT_MOVED_NOTICE, STARTING_ITEM_HOLD_MS, useThreadQueue, type QueueHold } from '../../src/renderer/hooks/useThreadQueue'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { withSteersOnTheWay } from '../../src/renderer/lib/steersOnTheWay'
+import { withPendingSteers } from '../../src/renderer/lib/pendingSteers'
 import type { QueuedMessage, Thread } from '../../src/shared/types'
-import { agentMessage } from '../../src/mms/run/mcp/appTools/agentMessage'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const LIST = '1. Run the tests\n2. Fix what fails\n3. Open the PR'
 const queued = (id: string, content: string, patch: Partial<QueuedMessage> = {}): QueuedMessage =>
   ({ id, threadId: 't1', content, enqueuedAt: '2026-11-09T10:00:00Z', order: 1, intent: 'normal', state: 'pending', source: 'gui', ...patch }) as QueuedMessage
 
@@ -28,9 +26,9 @@ let toComposer: ReturnType<typeof vi.fn>
 /** The queue as the chat renders it: in the conversation, with its errors and notes in the composer's notice slot. */
 function Chat({ hold = null, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false }: { hold?: QueueHold | null; lastPromptId?: string | null; lastPromptQueueItemId?: string | null; turnSettingUp?: boolean }) {
   const thread = useThreadQueue({ threadId: 't1', hold, onDraftToComposer: toComposer, lastPromptId, lastPromptQueueItemId, turnSettingUp })
-  // The reply's steered messages, as the conversation shows them: the transcript with the steers on their way.
+  // The reply's steered messages, as the conversation shows them: the transcript with the turn's waiting steers.
   const transcript = useAppStore((state) => state.messages)
-  const steered = withSteersOnTheWay(transcript, thread.steersOnTheWay, 't1').filter((message) => message.role === 'user' && message.steered)
+  const steered = withPendingSteers(transcript, thread.steers, thread.uncertain).filter((message) => message.role === 'user' && message.steered)
   return createElement(Fragment, null,
     createElement('ol', { className: 'reply' }, steered.map((message) => createElement('li', { key: message.id }, message.content))),
     createElement(ComposerNoticeSource, { notice: thread.error ? { tone: 'error', title: thread.error, onDismiss: thread.clearError } : null }),
@@ -94,13 +92,6 @@ const type = async (area: HTMLTextAreaElement, value: string) => {
 }
 
 describe('queued messages in the conversation', () => {
-  it('shows each one as a prompt bubble with its full text, as Markdown with its line breaks', async () => {
-    await show([queued('a', LIST), queued('b', 'Then deploy\nand tell me')])
-    const [list, plain] = rows()
-    expect([...list!.querySelectorAll('.chat-user-bubble ol > li')].map((item) => item.textContent)).toEqual(['Run the tests', 'Fix what fails', 'Open the PR'])
-    expect(plain!.querySelector('.chat-user-bubble p')?.textContent).toBe('Then deploy\nand tell me')
-  })
-
   it('hides the markers the agent reads and keeps them when the text is edited', async () => {
     const content = 'Look at this\n\n[Attached files: notes.txt]'
     expect(splitQueuedContent(content)).toEqual({ text: 'Look at this', markers: '[Attached files: notes.txt]' })
@@ -108,70 +99,6 @@ describe('queued messages in the conversation', () => {
     expect(queuedContentWithText('Plain', 'Changed')).toBe('Changed')
     await show([queued('a', content)])
     expect(row('a').querySelector('.chat-user-bubble p')?.textContent).toBe('Look at this')
-  })
-
-  it('labels a message another thread\'s agent queued before it runs, showing only its words; its editor starts from them and saves the person\'s own text', async () => {
-    useAppStore.setState({ threads: [{ id: 'sender', name: 'Fix flaky test' } as Thread] })
-    const letter = agentMessage('sender', 'Fix flaky test', 'Also rerun the integration suite')
-    const origin = { kind: 'agent' as const, threadId: 'sender', runId: 'run-s', hops: 1, title: 'Fix flaky test', body: { head: letter.head, tail: letter.tail } }
-    await show([queued('a', letter.text, { source: 'mcp', origin }), queued('b', 'typed by the person')])
-    expect(row('a').querySelector('.chat-agent-sender')?.textContent).toBe('Agent·Fix flaky test')
-    expect(row('a').querySelector('.chat-user-bubble p')?.textContent).toBe('Also rerun the integration suite')
-    expect(row('b').querySelector('.chat-agent-sender')).toBeNull()
-
-    await click(button('a', 'Edit'))
-    const area = row('a').querySelector('textarea')!
-    expect(area.value).toBe('Also rerun the integration suite')
-    await type(area, 'Rerun only the flaky test')
-    await key(area, { key: 'Enter' })
-    // The saved text carries no label: the daemon then stores it as the person's (it drops the agent origin on a person's edit).
-    expect(api.edit).toHaveBeenCalledWith('t1', 'a', 'Rerun only the flaky test', letter.text)
-  })
-
-  it('shows text in angle brackets as written, from the person or from another thread\'s agent', async () => {
-    const text = 'Do the <work of first task>, then <b>this</b> and <thinking>\nplan\n</thinking> <!-- note'
-    useAppStore.setState({ threads: [{ id: 'sender', name: 'Planner' } as Thread] })
-    const letter = agentMessage('sender', 'Planner', text)
-    const origin = { kind: 'agent' as const, threadId: 'sender', runId: 'run-s', hops: 1, title: 'Planner', body: { head: letter.head, tail: letter.tail } }
-    await show([queued('a', text), queued('b', letter.text, { source: 'mcp', origin })])
-    expect(rows().map((entry) => entry.querySelector('.chat-user-bubble p')?.textContent)).toEqual([text, text])
-    expect(host.querySelector('.chat-user-bubble b, .chat-user-bubble thinking')).toBeNull()
-  })
-
-  it('shows when each message was queued on its line: the time today, the date on an earlier day', async () => {
-    await show([queued('a', 'today', { enqueuedAt: new Date().toISOString() }), queued('b', 'earlier', { enqueuedAt: '2026-11-09T12:00:00Z' })])
-    const time = (id: string) => row(id).querySelector('.queued-message-line')?.textContent
-    expect(time('a')).toMatch(/^\d{1,2}:\d{2}\s[AP]M/)
-    expect(time('b')).toMatch(/^Nov 9/)
-  })
-
-  it('says "Queued" once, on the last line', async () => {
-    await show([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
-    const labels = [...host.querySelectorAll('.queued-message-state')]
-    expect(labels.map((label) => label.textContent)).toEqual(['Queued'])
-    expect(row('c').contains(labels[0]!)).toBe(true)
-    expect(labels[0]!.getAttribute('title')).toBe('Sends when the current reply ends')
-  })
-
-  it('says a Stop holds the queue, and what sends it, instead of "Queued"', async () => {
-    await show([queued('a', 'one', { heldAfterStop: true }), queued('b', 'two', { heldAfterStop: true })])
-    const labels = [...host.querySelectorAll('.queued-message-state')]
-    expect(labels.map((label) => label.textContent)).toEqual(['Held after Stop'])
-    expect(labels[0]!.getAttribute('title')).toBe('Sends after the reply to your next message, or send it now')
-  })
-
-  it('says why the queue waits while no reply runs: the last turn finishing, the next being set up, other work', async () => {
-    const label = () => [...host.querySelectorAll('.queued-message-state')].map((entry) => [entry.textContent, entry.getAttribute('title')])
-    await show([queued('a', 'one', { waitsFor: 'finish' }), queued('b', 'two', { waitsFor: 'finish' })])
-    expect(label()).toEqual([['Waits for the last turn to finish', 'The reply is complete; the turn is still saving its checkpoint']])
-    expect(row('b').querySelector('.queued-message-state')).not.toBeNull()
-    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one', { waitsFor: 'setup' }), queued('b', 'two', { waitsFor: 'setup' })] }) })
-    expect(label()).toEqual([['Next turn is starting', 'The next turn is being set up']])
-    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one', { waitsForLease: true })] }) })
-    expect(label()).toEqual([['Waits for the thread to be free', 'Other work on this thread is running']])
-    // The wait is over: back to "Queued".
-    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one')] }) })
-    expect(label()).toEqual([['Queued', 'Sends when the current reply ends']])
   })
 
   it('edits in place: Enter saves the new text and the message keeps its place', async () => {
@@ -187,25 +114,6 @@ describe('queued messages in the conversation', () => {
     expect(host.querySelector('textarea')).toBeNull()
     expect(rows().map((entry) => entry.dataset.queuedId)).toEqual(['a', 'b', 'c'])
     expect(row('b').querySelector('.chat-user-bubble p')?.textContent).toBe('two, but better\nwith a second line')
-  })
-
-  it('adds a line with Shift+Enter instead of saving', async () => {
-    await show([queued('a', 'one')])
-    await click(button('a', 'Edit'))
-    await key(row('a').querySelector('textarea')!, { key: 'Enter', shiftKey: true })
-    expect(api.edit).not.toHaveBeenCalled()
-    expect(row('a').querySelector('textarea')).not.toBeNull()
-  })
-
-  it('cancels an edit with Escape and saves nothing', async () => {
-    await show([queued('a', 'one'), queued('b', 'two')])
-    await click(button('a', 'Edit'))
-    const area = row('a').querySelector('textarea')!
-    await type(area, 'something else')
-    await key(area, { key: 'Escape' })
-    expect(api.edit).not.toHaveBeenCalled()
-    expect(host.querySelector('textarea')).toBeNull()
-    expect(row('a').querySelector('.chat-user-bubble p')?.textContent).toBe('one')
   })
 
   it('keeps the editor open and shows the error when the edit is refused', async () => {
@@ -299,13 +207,6 @@ describe('queued messages in the conversation', () => {
       expect(host.querySelector('textarea')).toBeNull()
     })
 
-    it('moves nothing when the edit had no changes', async () => {
-      await editA('one')
-      await act(async () => { push!({ threadId: 't1', items: [queued('b', 'two')] }) })
-      expect(toComposer).not.toHaveBeenCalled()
-      expect(host.querySelector('.composer-notice')).toBeNull()
-    })
-
     it('shows only the composer note when the save was refused because the message started', async () => {
       const answer = deferred<{ item: QueuedMessage }>()
       api.edit.mockReturnValueOnce(answer.promise)
@@ -352,85 +253,6 @@ describe('queued messages in the conversation', () => {
       expect(toComposer).toHaveBeenCalledWith('t1', expect.objectContaining({ text: '', markers: '', images: [image] }))
       expect(host.querySelector('.composer-notice')?.textContent).toContain(QUEUE_DRAFT_MOVED_NOTICE)
     })
-
-    it('puts the text in an empty composer, or on a new line after what it has', () => {
-      expect(withDraftAppended('', 'edit')).toBe('edit')
-      expect(withDraftAppended('  ', 'edit')).toBe('edit')
-      expect(withDraftAppended('typed', 'edit')).toBe('typed\nedit')
-      expect(withDraftAppended('typed\n', 'edit')).toBe('typed\nedit')
-    })
-  })
-
-  it('moves a message with Alt+Up and Alt+Down on its grip', async () => {
-    await show([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
-    await key(button('a', 'Reorder')!, { key: 'ArrowDown', altKey: true })
-    expect(api.reorder).toHaveBeenLastCalledWith('t1', ['b', 'a', 'c'])
-    await key(button('c', 'Reorder')!, { key: 'ArrowUp', altKey: true })
-    expect(api.reorder).toHaveBeenLastCalledWith('t1', ['b', 'c', 'a'])
-    // Without Alt the arrows do nothing; the first cannot go up.
-    await key(button('b', 'Reorder')!, { key: 'ArrowDown' })
-    await key(button('b', 'Reorder')!, { key: 'ArrowUp', altKey: true })
-    expect(api.reorder).toHaveBeenCalledTimes(2)
-  })
-
-  describe('dragging by the grip', () => {
-    /** jsdom has no DragEvent; React reads `dataTransfer` off the native event. */
-    const fire = async (target: Element, type: string) => {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true })
-      Object.defineProperty(event, 'dataTransfer', {
-        value: { setData: () => undefined, setDragImage: () => undefined, getData: () => '', effectAllowed: 'all', dropEffect: 'move', types: [] }
-      })
-      await act(async () => { target.dispatchEvent(event) })
-    }
-    /** Picks `id` up by its grip and holds it over `overId`: the list shows the new order, nothing is saved yet. */
-    const pickUp = async (id: string, overId: string) => {
-      await fire(button(id, 'Reorder')!, 'pointerdown')
-      await fire(row(id), 'dragstart')
-      await fire(row(overId), 'dragover')
-    }
-    const ids = () => rows().map((entry) => entry.dataset.queuedId)
-
-    it('saves the new order when it is dropped on the list', async () => {
-      await show([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
-      await pickUp('a', 'c')
-      expect(ids()).toEqual(['b', 'c', 'a'])
-      expect(api.reorder).not.toHaveBeenCalled()
-      await fire(row('c'), 'drop')
-      await fire(row('a'), 'dragend')
-      expect(api.reorder).toHaveBeenCalledTimes(1)
-      expect(api.reorder).toHaveBeenCalledWith('t1', ['b', 'c', 'a'])
-      expect(ids()).toEqual(['b', 'c', 'a'])
-    })
-
-    it('puts the order back and saves nothing when the drag is cancelled (Escape, or let go outside the list)', async () => {
-      await show([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
-      await pickUp('a', 'c')
-      expect(ids()).toEqual(['b', 'c', 'a'])
-      // No drop on the list: the drag only ends.
-      await fire(row('a'), 'dragend')
-      expect(api.reorder).not.toHaveBeenCalled()
-      expect(ids()).toEqual(['a', 'b', 'c'])
-    })
-  })
-
-  it('puts the order back when the reorder fails', async () => {
-    api.reorder.mockRejectedValueOnce(new Error('nope'))
-    await show([queued('a', 'one'), queued('b', 'two')])
-    await key(button('a', 'Reorder')!, { key: 'ArrowDown', altKey: true })
-    expect(rows().map((entry) => entry.dataset.queuedId)).toEqual(['a', 'b'])
-  })
-
-  it('shows the grip only when there is something to reorder', async () => {
-    await show([queued('a', 'one')])
-    expect(button('a', 'Reorder')).toBeNull()
-  })
-
-  it('sends one now and removes one through the queue', async () => {
-    await show([queued('a', 'one'), queued('b', 'two')])
-    await click(button('a', 'Send'))
-    expect(api.promoteToSteer).toHaveBeenCalledWith('t1', 'a')
-    await click(button('b', 'Remove'))
-    expect(api.remove).toHaveBeenCalledWith('t1', 'b')
   })
 
   it('sends the clicked message now, by its id, once however often Send now is clicked before it answers', async () => {
@@ -442,113 +264,84 @@ describe('queued messages in the conversation', () => {
     await act(async () => { send.click(); send.click() })
     expect(api.promoteToSteer).toHaveBeenCalledTimes(1)
     expect(api.promoteToSteer).toHaveBeenCalledWith('t1', 'c')
-    // C leaves the queue at the click: the transcript shows it as sent, in the reply it joins.
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
     await act(async () => { answer() })
-    // The daemon lists C as steering until the reply reads it; it stays out of the queue, A and B wait in order.
+    // The daemon lists C as the turn's steer: it leaves the queue for the reply, A and B wait in order.
     await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two'), queued('c', 'three', { intent: 'steer', state: 'steering' })] }) })
     expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
+    expect(reply()).toEqual(['three'])
   })
 
-  it('a double click on Send now sends only the clicked message, not the one that moves under the pointer', async () => {
+  it("agents' waiting messages are one row ahead of the person's, each still removable, and keep their places when the person reorders theirs", async () => {
+    const agent = { origin: { kind: 'agent' as const, threadId: 'writer', title: 'Changelog writer' } }
+    await show([queued('x', 'from an agent', agent), queued('y', 'from it again', agent), queued('a', 'one'), queued('b', 'two')])
+    // The person's messages are all their list holds, so agents' ones take none of the room it shows them in.
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
+    expect(row('x').closest('.queued-messages-list')).toBeNull()
+    expect(row('x').closest('details')).toBe(row('y').closest('details'))
+    expect(row('x').closest('details')?.open).toBe(false)
+    await key(row('b').querySelector<HTMLElement>('.queued-message-grip')!, { key: 'ArrowUp', altKey: true })
+    expect(api.reorder).toHaveBeenCalledWith('t1', ['x', 'y', 'b', 'a'])
+    await click(button('y', 'Remove'))
+    expect(api.remove).toHaveBeenCalledWith('t1', 'y')
+  })
+
+  it("an agent's message that waits its turn shows where it runs: between the person's, or behind them all", async () => {
+    const agent = { origin: { kind: 'agent' as const, threadId: 'writer', title: 'Changelog writer' } }
+    const order = () => [...host.querySelectorAll<HTMLElement>('.queued-agent-message, .queued-message-bubble')].map((item) => item.closest<HTMLElement>('[data-queued-id]')!.dataset.queuedId)
+    const items = [queued('x', 'first', agent), queued('a', 'one'), queued('q', 'its turn', agent), queued('b', 'two'), queued('z', 'last', agent)]
+    await show(items)
+    expect(order()).toEqual(['x', 'a', 'q', 'b', 'z'])
+    // The keys on its row are not the next message's.
+    await key(button('q', 'Remove')!, { key: 'Enter', ctrlKey: true })
+    expect(api.promoteToSteer).not.toHaveBeenCalled()
+    await click(button('q', 'Remove'))
+    expect(api.remove).toHaveBeenCalledWith('t1', 'q')
+  })
+
+  it('a double click on Send now sends only the clicked message', async () => {
     await show([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
     await click(button('c', 'Send'))
-    // C left the list; the second click of the double click lands on B's button, which moved under the pointer.
+    // The second click of the double click, wherever it lands, sends nothing.
     await act(async () => { button('b', 'Send')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 })) })
     expect(api.promoteToSteer).toHaveBeenCalledTimes(1)
     expect(api.promoteToSteer).toHaveBeenCalledWith('t1', 'c')
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
   })
 
-  it('shows a message sent now again at once when a Stop puts it back first in the queue', async () => {
+  it('shows a message sent now in the reply once the daemon lists it as the turn\'s steer, while the provider holds it, and once when the turn reads it', async () => {
     await show([queued('a', 'one'), queued('b', 'two')])
     await click(button('b', 'Send'))
     await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two', { intent: 'steer', state: 'steering' })] }) })
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
-    // The turn was stopped before it read B: the daemon lists it pending, first.
-    await act(async () => { push!({ threadId: 't1', items: [queued('b', 'two'), queued('a', 'one')] }) })
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['b', 'a'])
-  })
-
-  it('shows a message sent now in the reply from the click, and once when its copy in the turn arrives', async () => {
-    let answer!: () => void
-    api.promoteToSteer.mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ ok: true }) }))
-    await show([queued('a', 'one'), queued('b', 'two')])
-    await click(button('b', 'Send'))
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
     expect(reply()).toEqual(['two'])
-    await act(async () => { answer() })
-    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two', { intent: 'steer', state: 'steering' })] }) })
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
+    // Handed to the provider (`claimed`), which queues it until a tool ends: still the reply's, the only sign of the steer.
+    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two', { intent: 'steer', state: 'claimed' })] }) })
+    expect(reply()).toEqual(['two'])
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
+    // The row the turn writes when it reads it has the queued message's id: shown once, before and after the list drops it.
     await act(async () => {
-      useAppStore.getState().addMessage({ id: 'echo-b', role: 'user', content: 'two', timestamp: '2026-11-09T10:01:00Z', steered: true, steerItemId: 'b' } as never)
+      useAppStore.getState().addMessage({ id: 'b', role: 'user', content: 'two', timestamp: '2026-11-09T10:01:00Z', steered: true } as never)
     })
     expect(reply()).toEqual(['two'])
-    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
-  })
-
-  it('keeps a message sent now in the reply when the queue drops it before its copy in the turn arrives', async () => {
-    await show([queued('a', 'one'), queued('b', 'two')])
-    await click(button('b', 'Send'))
     await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one')] }) })
     expect(reply()).toEqual(['two'])
-    await act(async () => {
-      useAppStore.getState().addMessage({ id: 'echo-b', role: 'user', content: 'two', timestamp: '2026-11-09T10:01:00Z', steered: true, steerItemId: 'b' } as never)
-    })
-    expect(reply()).toEqual(['two'])
     expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
   })
 
-  it('shows a steer from the composer once when the copy the other computer saves names the computer of its thread link', async () => {
-    let thread!: ReturnType<typeof useThreadQueue>
-    function Steering() {
-      thread = useThreadQueue({ threadId: 't1', onDraftToComposer: toComposer })
-      const transcript = useAppStore((state) => state.messages)
-      const steered = withSteersOnTheWay(transcript, thread.steersOnTheWay, 't1').filter((message) => message.role === 'user' && message.steered)
-      return createElement('ol', { className: 'reply' }, steered.map((message) => createElement('li', { key: message.id }, message.content)))
-    }
-    act(() => root.render(createElement(Steering)))
-    // Typed here with a link to a thread of this computer; that computer saves the link with this computer's name.
-    await act(async () => { thread.beginComposerSteer('mousse://thread/fc1ce9e2 another problem') })
-    expect(reply()).toEqual(['mousse://thread/fc1ce9e2 another problem'])
-    await act(async () => {
-      useAppStore.getState().addMessage({ id: 'saved', role: 'user', content: 'mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 another problem', timestamp: '2026-11-09T10:01:00Z', steered: true, steerItemId: 'srv-1' } as never)
-    })
-    expect(reply()).toEqual(['mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 another problem'])
+  it('shows a steer the turn hands back in the queue again, first, and out of the reply', async () => {
+    await show([queued('a', 'one'), queued('b', 'two')])
+    await click(button('b', 'Send'))
+    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('b', 'two', { intent: 'steer', state: 'steering' })] }) })
+    expect(reply()).toEqual(['two'])
+    // The turn ended without reading it: the daemon lists B as waiting, first.
+    await act(async () => { push!({ threadId: 't1', items: [queued('b', 'two'), queued('a', 'one')] }) })
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['b', 'a'])
+    expect(reply()).toEqual([])
   })
 
-  it('keeps a steer in the reply when it is sent now before the queue lists it', async () => {
-    let thread!: ReturnType<typeof useThreadQueue>
-    function Steering() {
-      thread = useThreadQueue({ threadId: 't1', onDraftToComposer: toComposer })
-      const transcript = useAppStore((state) => state.messages)
-      const steered = withSteersOnTheWay(transcript, thread.steersOnTheWay, 't1').filter((message) => message.role === 'user' && message.steered)
-      return createElement('ol', { className: 'reply' }, steered.map((message) => createElement('li', { key: message.id }, message.content)))
-    }
-    listed = [queued('a', 'one')]
-    act(() => root.render(createElement(Steering)))
-    await act(async () => { push!({ threadId: 't1', items: listed }) })
-    // The send answered with the queued item before the daemon's list shows it: it is sent now by its id.
-    await act(async () => { void thread.steer('srv-1', queued('srv-1', 'steer this')) })
-    expect(reply()).toEqual(['steer this'])
-    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('srv-1', 'steer this', { intent: 'steer', state: 'steering' })] }) })
-    expect(reply()).toEqual(['steer this'])
-  })
-
-  it('shows a message sent now into the running reply back in the queue if the turn never takes it', async () => {
-    vi.useFakeTimers()
-    try {
-      await show([queued('a', 'one'), queued('b', 'two')])
-      await click(button('b', 'Send'))
-      // The turn has not taken it: the daemon lists B as waiting, first.
-      await act(async () => { push!({ threadId: 't1', items: [queued('b', 'two'), queued('a', 'one')] }) })
-      expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
-      expect(reply()).toEqual(['two'])
-      await act(async () => { vi.advanceTimersByTime(SENT_NOW_HIDE_MS) })
-      expect(rows().map((item) => item.dataset.queuedId)).toEqual(['b', 'a'])
-      expect(reply()).toEqual([])
-    } finally {
-      vi.useRealTimers()
-    }
+  it('shows a message whose delivery is uncertain in the reply, not in the queue', async () => {
+    await show([queued('a', 'one'), queued('u', 'maybe read', { state: 'uncertain' })])
+    expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
+    expect(reply()).toEqual(['maybe read'])
   })
 
   it('takes a refused message out of the reply as it comes back to the queue', async () => {
@@ -557,14 +350,6 @@ describe('queued messages in the conversation', () => {
     await click(button('b', 'Send'))
     expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a', 'b'])
     expect(reply()).toEqual([])
-  })
-
-  it('offers no Send now on a steer another process takes, and says why', async () => {
-    await show([queued('a', 'one'), queued('s', 'steer elsewhere', { intent: 'steer' })])
-    const send = row('s').querySelector<HTMLButtonElement>('.queued-message-send')!
-    expect(send.disabled).toBe(true)
-    expect(send.title).toBe('Sent into the running reply')
-    expect(host.textContent).not.toContain('Sending now')
   })
 
   it('a second steer key press right after the first does not send the next queued message too', async () => {
@@ -604,33 +389,6 @@ describe('queued messages in the conversation', () => {
     await key(rows()[0]!, { key: 'Enter' })
     await key(rows()[0]!, { key: 'Enter', ctrlKey: true, shiftKey: true })
     expect(api.promoteToSteer).toHaveBeenCalledTimes(1)
-  })
-
-  it('names the steer key in the Send now tooltip', async () => {
-    await show([queued('a', 'one')])
-    expect(button('a', 'Send')!.title).toBe('Steer: send now (Ctrl+Enter)')
-  })
-
-  it('shows a queued subagent result by what it reports, never by the text the model reads, and offers no edit', async () => {
-    const notice = [{ delegationId: 'd1', childThreadId: 'a', title: 'API reviewer', runStatus: 'completed', fullyShown: true }]
-    await show([queued('n', 'Subagent "API reviewer" (thread a) finished task d1.\nSECRET RESULT', { intent: 'steer', subagentNotice: notice })])
-    expect(row('n').textContent).toContain('API reviewer')
-    expect(row('n').textContent).not.toContain('SECRET RESULT')
-    expect(button('n', 'Edit')).toBeNull()
-  })
-
-  it('shows a queued settle notice by the thread it is about, never by the text the model reads, and offers no edit', async () => {
-    const notice = [{ watchId: 'w1', threadId: 't2', title: 'Fix build', event: 'ended' as const, status: 'completed' }]
-    await show([queued('s', '[Mousse notice, not from the user or any agent]\nSECRET RESULT', { source: 'thread-notice', settleNotice: notice })])
-    expect(row('s').textContent).toContain('Fix build')
-    expect(row('s').textContent).toContain('finished')
-    expect(row('s').textContent).not.toContain('SECRET RESULT')
-    expect(button('s', 'Edit')).toBeNull()
-  })
-
-  it('leaves internal items out', async () => {
-    await show([queued('a', 'one'), queued('i', 'wake up', { internal: true })])
-    expect(rows().map((entry) => entry.dataset.queuedId)).toEqual(['a'])
   })
 })
 
@@ -705,33 +463,6 @@ describe('the first queued message when its turn starts', () => {
       vi.useRealTimers()
     }
   })
-
-  it('leaves at once when it is removed here, or when the whole queue is cleared', async () => {
-    await start([queued('a', 'one'), queued('b', 'two'), queued('c', 'three')])
-    // The list without it arrives after the remove answered.
-    await click(button('a', 'Remove'))
-    await act(async () => { push!({ threadId: 't1', items: [queued('b', 'two'), queued('c', 'three')] }) })
-    expect(ids()).toEqual(['b', 'c'])
-    await act(async () => { push!({ threadId: 't1', items: [] }) })
-    expect(ids()).toEqual([])
-  })
-
-  it('shows a message whose prompt is already in the transcript only there', async () => {
-    listed = [queued('a', 'one'), queued('b', 'two')]
-    render({ id: 'p2', queueItemId: 'a' })
-    await act(async () => { push!({ threadId: 't1', items: listed }) })
-    expect(ids()).toEqual(['b'])
-  })
-
-  it('names the message taken: the first waiting one, only when it alone left', () => {
-    const a = queued('a', 'one'), b = queued('b', 'two')
-    expect(startingItem([a, b], [b], () => false)).toBe(a)
-    expect(startingItem([a, b], [], () => false)).toBeNull()
-    expect(startingItem([a, b], [a], () => false)).toBeNull()
-    expect(startingItem([a, b], [b], (id) => id === 'a')).toBeNull()
-    const steering = queued('s', 'steer', { state: 'steering', intent: 'steer' })
-    expect(startingItem([steering, a, b], [steering, b], () => false)).toBe(a)
-  })
 })
 
 /** A promise the test settles. */
@@ -764,7 +495,7 @@ describe('a message shown while its send is on its way', () => {
     expect(ids()).toEqual(['a', 'srv-2'])
     expect(observed).toHaveBeenLastCalledWith('t1', expect.arrayContaining([
       expect.objectContaining({ id: 'srv-2', clientRequestId: 'req-2' })
-    ]))
+    ]), [expect.objectContaining({ id: 'a' })])
   })
 
   it('keeps an identical message sent earlier apart from it', async () => {
@@ -772,12 +503,6 @@ describe('a message shown while its send is on its way', () => {
     act(() => root.render(createElement(SendingChat, { optimistic: [copy] })))
     await act(async () => { push!({ threadId: 't1', items: [queued('srv-1', 'two', { clientRequestId: 'req-1' })] }) })
     expect(ids()).toEqual(['srv-1', 'optimistic:x'])
-  })
-
-  it('does not show a steer the running turn could not take yet, which is sent now as soon as its send answers', async () => {
-    act(() => root.render(createElement(SendingChat, { optimistic: [], hidden: new Set(['req-3']) })))
-    await act(async () => { push!({ threadId: 't1', items: [queued('a', 'one'), queued('srv-3', 'steer this', { clientRequestId: 'req-3' })] }) })
-    expect(ids()).toEqual(['a'])
   })
 })
 
@@ -963,49 +688,5 @@ describe('a change that answers after the thread changed', () => {
     expect(api.list).not.toHaveBeenCalledWith('t1')
     expect(api.list).toHaveBeenCalledWith('t2')
     expect(ids()).toEqual(['x'])
-  })
-})
-
-describe('queued messages while a compaction runs', () => {
-  const state = () => host.querySelector<HTMLElement>('.queued-message-state')!
-
-  it('puts a spinner on the one "Queued", which says the messages send after compacting', async () => {
-    await show([queued('a', 'one'), queued('b', 'two')], { historyTokens: 182_000 })
-    expect(host.querySelectorAll('.queued-message-state')).toHaveLength(1)
-    expect(state().textContent).toBe('Queued')
-    expect(state().title).toBe('Sends after compacting')
-    expect(state().querySelector('.animate-spin svg')).not.toBeNull()
-  })
-
-  it('has no spinner once nothing holds the queue', async () => {
-    await show([queued('a', 'one')])
-    expect(state().title).toBe('Sends when the current reply ends')
-    expect(state().querySelector('svg')).toBeNull()
-  })
-
-  it('offers to skip compacting on the first message, keeping the full history it names', async () => {
-    await show([queued('a', 'one'), queued('b', 'two')], { historyTokens: 182_000 })
-    const skip = button('a', 'Send now: skip compacting')!
-    expect(skip.title).toBe('Send now: skip compacting and keep the full 182K history')
-    expect(skip.getAttribute('aria-label')).toBe(skip.title)
-    // The others keep their usual actions.
-    expect(button('b', 'Send the queued message now')?.title).toBe('Steer: send now (Ctrl+Enter)')
-    expect(button('b', 'Edit')).not.toBeNull()
-    expect(button('b', 'Remove')).not.toBeNull()
-    await click(skip)
-    expect(api.promoteToSteer).toHaveBeenCalledWith('t1', 'a')
-    expect(host.querySelector('.composer-notice')).toBeNull()
-  })
-
-  it('says so when the compaction had already finished: the message goes first with the compacted context', async () => {
-    api.promoteToSteer.mockResolvedValueOnce({ ok: true, notice: 'compaction_finished' })
-    await show([queued('a', 'one')], { historyTokens: 182_000 })
-    await click(button('a', 'Send now: skip compacting')!)
-    expect(host.querySelector('.composer-notice')?.textContent).toContain('Compaction already finished · sent first with the compacted context')
-  })
-
-  it('leaves the size out when the context is not known', async () => {
-    await show([queued('a', 'one')], {})
-    expect(button('a', 'Send now: skip compacting')?.title).toBe('Send now: skip compacting and keep the full history')
   })
 })

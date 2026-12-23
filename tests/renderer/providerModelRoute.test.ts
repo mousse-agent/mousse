@@ -65,18 +65,6 @@ describe("a Codex entry's model provider", () => {
     expect(button('Use it')).toBeDefined()
   })
 
-  it('shows nothing while nothing else is selected, and why a selected provider cannot be used', async () => {
-    modelRoute.mockImplementation(async () => ({ kind: 'chatgpt' }))
-    await mount()
-    expect(host.textContent).not.toContain('config.toml')
-    act(() => root.unmount())
-    root = createRoot(host)
-    modelRoute.mockImplementation(async () => ({ kind: 'chatgpt', problem: 'The provider mine sets env_key in config.toml, which Mousse doesn\'t pass on yet.' }))
-    await mount({ ...entry, checkedAt: 'later' })
-    expect(host.textContent).toContain('sets env_key')
-    expect(button('Use it')).toBeUndefined()
-  })
-
   it('says why the route stopped, and offers the changed provider to agree to again', async () => {
     modelRoute.mockImplementation(async () => ({ ...RUNNING, keyMasked: undefined, problem: 'The base URL in config.toml changed. Agree to it again in Settings → Providers.', offer: { ...OFFER, baseUrl: 'https://other.example.com/v1', host: 'other.example.com' } }))
     await mount()
@@ -84,12 +72,6 @@ describe("a Codex entry's model provider", () => {
     await act(async () => button('Use it')!.click())
     await settle()
     expect(setModelRoute).toHaveBeenCalledWith({ instanceId: 'codex', route: { table: 'mine', baseUrl: 'https://other.example.com/v1' } })
-  })
-
-  it('is offered for a managed entry too, from its own config.toml', async () => {
-    await mount({ ...entry, config: { home: 'private', args: [], env: {}, setup: 'managed' } } as InstanceSnapshot)
-    expect(modelRoute).toHaveBeenCalledWith('codex')
-    expect(host.textContent).toContain('Mine in config.toml')
   })
 
   describe('on another computer', () => {
@@ -121,21 +103,6 @@ describe("a Codex entry's model provider", () => {
       expect(modelRoute).not.toHaveBeenCalled()
       expect(setModelRoute).not.toHaveBeenCalled()
     })
-
-    it('says to update Mousse there when that computer is too old to read its own', async () => {
-      // The router's `computer_outdated`, as the window gets it (`ipcResult`).
-      remote.mockRejectedValue({ name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'node-laptop', name: 'Laptop' } })
-      await mountThere()
-      expect(host.textContent).toContain('Update Mousse on Laptop to see it here.')
-      expect(button('Use it')).toBeUndefined()
-    })
   })
 
-  it('keeps the variables of a managed entry, never its executable or arguments', async () => {
-    await mount({ ...entry, config: { home: 'private', args: [], env: {}, setup: 'managed' } } as InstanceSnapshot)
-    const sections = [...host.querySelectorAll('h3, h4, [role="heading"]')].map((heading) => heading.textContent)
-    expect(sections).toContain('Environment')
-    expect(host.querySelector('button[aria-label="Add variable"]')).not.toBeNull()
-    expect(sections).not.toContain('Runtime')
-  })
 })

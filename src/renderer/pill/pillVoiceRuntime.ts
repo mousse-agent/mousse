@@ -55,6 +55,6 @@ export function watchSpeakerLevels(onLevels: (levels: AudioLevels | null) => voi
   })
 }
 
-export function createPillVoiceSession(target: VoiceTarget, settings: PillSettings['voice'] | undefined, onChange: (snapshot: VoiceSessionSnapshot) => void): VoiceSession {
-  return new VoiceSession({ target, ...(settings ? { settings } : {}), onChange })
+export function createPillVoiceSession(target: VoiceTarget, settings: PillSettings['voice'] | undefined, onChange: (snapshot: VoiceSessionSnapshot) => void, onUnsentAfterEnd: (error: string) => void): VoiceSession {
+  return new VoiceSession({ target, ...(settings ? { settings } : {}), onChange, onUnsentAfterEnd })
 }

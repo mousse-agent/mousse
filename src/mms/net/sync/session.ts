@@ -10,17 +10,12 @@ import type {
   RpcArtifactRef,
   RpcId,
   Signed,
-  SpaceId,
-  SpaceDiscoveryGetMessage,
-  SpaceIdentityGetMessage,
-  SpaceStreamDiscoveryProof,
   SnapshotReason,
   StoredRecord,
   StreamDescriptor,
   StreamHead,
   StreamId,
   TunnelMessage,
-  UserId,
   WireError,
   WireMessage
 } from '../../../shared/net'
@@ -48,9 +43,7 @@ import {
   SESSION_MAX_LIVE_QUEUE_RECORDS,
   SESSION_MAX_SUBSCRIPTIONS,
   SESSION_PING_INTERVAL_MS,
-  SNAPSHOT_FINISH_DEADLINE_MS,
-  SESSION_MAX_SPACE_PROOFS,
-  SPACE_PROOF_DEADLINE_MS
+  SNAPSHOT_FINISH_DEADLINE_MS
 } from '../../../shared/net/limits'
 import { validateSignedDocument } from '../../../shared/net/schemas'
 import type {
@@ -84,34 +77,10 @@ export interface SessionRpcPort {
     peer: SyncSession['peer'],
     signal: AbortSignal,
     progress: (data: unknown) => void | Promise<void>,
-    session?: { carrier?: string }
+    session?: { carrier?: string; connection?: AbortSignal }
   ): Promise<unknown>
   result(id: RpcId, peer: SyncSession['peer']): Promise<unknown>
   cancel(id: RpcId, peer: SyncSession['peer']): Promise<void>
-}
-export interface SessionDiscoveryPort {
-  get(request: SpaceDiscoveryGetMessage, peer: SyncSession['peer']): SpaceStreamDiscoveryProof
-  revalidate(
-    request: SpaceDiscoveryGetMessage,
-    proof: SpaceStreamDiscoveryProof,
-    peer: SyncSession['peer']
-  ): void
-  /** Original recipient leases needed by independently verified controls; retained as history only. */
-  evidence?(
-    request: SpaceDiscoveryGetMessage,
-    proof: SpaceStreamDiscoveryProof,
-    peer: SyncSession['peer']
-  ): readonly Signed[]
-  /** Original recipient proof for incremental/snapshot controls, never CURRENT authority. */
-  recordEvidence?(
-    stream: StreamId,
-    records: readonly StoredRecord[],
-    peer: SyncSession['peer']
-  ): readonly Signed[]
-}
-export interface SessionIdentityPort {
-  get(request: SpaceIdentityGetMessage, peer: SyncSession['peer']): Signed
-  revalidate(request: SpaceIdentityGetMessage, roster: Signed, peer: SyncSession['peer']): void
 }
 
 export interface SyncSessionOptions {
@@ -130,18 +99,11 @@ export interface SyncSessionOptions {
   rpc?: SessionRpcPort
   /** Receives the `tunnel.*` messages. Without it `tunnel.v1` is not offered and the lane is never used. */
   tunnels?: SessionTunnelPort
-  discovery?: SessionDiscoveryPort
-  spaceIdentity?: SessionIdentityPort
   clock?: Clock
   capabilities?: SessionCapability[]
-  /** Already trusted stream scope. Space membership/projection guards must be supplied. */
+  /** Already trusted stream scope. */
   canReceive?: (descriptor: StreamDescriptor, peer: SyncSession['peer']) => boolean
   verifyRecord?: (record: StoredRecord, descriptor: StreamDescriptor, snapshot: boolean) => void
-  /** End-to-end current delegation, signature and persistent counter validation. */
-  verifyPresence?: (
-    message: Extract<WireMessage, { t: 'presence' }>,
-    peer: SyncSession['peer']
-  ) => boolean
   localRoutes?: () => Signed
   onPeerRoutes?: (routes: Signed, peer: SyncSession['peer']) => void
   /**
@@ -151,8 +113,6 @@ export interface SyncSessionOptions {
   lanPort?: () => number | undefined
   /** A peer of the same user told its LAN listener port; at most once per session. */
   onPeerLanPort?: (port: number, peer: SyncSession['peer']) => void
-  /** Bounded retained evidence for a prepared Space snapshot; never grants a pin. */
-  retainRosterEvidence?: (roster: Signed, peer: SyncSession['peer']) => void
   onAuthenticated?: () => void
   /**
    * Whether this computer opens a session with the peer at all, asked once the peer is authenticated and its routes
@@ -163,16 +123,11 @@ export interface SyncSessionOptions {
   /** The inbound carrier this session arrived on, passed to RPC handlers. */
   carrier?: string
   signal?: AbortSignal
-  /** Trusted local archive fence, inherited by every new session. */
-  isStreamQuiesced?: (stream: StreamId) => boolean
-  isSpaceQuiesced?: (space: SpaceId) => boolean
   /**
    * The owner of this computer blocked the peer for this stream. The peer is told `forbidden` for
    * that stream alone, and the connection stays up, unlike an authorization failure, which ends it.
    */
   isStreamBlocked?: (stream: StreamId, peer: SyncSession['peer']) => boolean
-  /** The latest delta of each reply in progress on a stream, sent right after its `caughtUp`. */
-  latestDeltas?: (stream: StreamId) => Array<{ data: unknown; key: string }>
 }
 
 type Pending = {
@@ -184,8 +139,7 @@ type Pending = {
 }
 type Upload = { upload: BlobUpload; stream: StreamId; size: number; sealed: boolean }
 type Download = { stream: StreamId; chunks: Buffer[]; bytes: number }
-type JobScope = { stream?: StreamId; space?: SpaceId; rpc?: boolean }
-type SessionJob = JobScope & { controller?: AbortController }
+type SessionJob = { controller?: AbortController }
 type LiveQueue = { tail: Promise<void>; records: number; bytes: number; overflowed: boolean }
 /** How long an RPC answer waits before trying again when the control queue is full. */
 const RPC_RESULT_RETRY_MS = 50
@@ -262,7 +216,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     peer: boolean
     from: number
     until: number
-    own: NodeDelegation
   }
   /** `identity.self()`'s ids at one identity revision; see selfIds. */
   private selfAt?: {
@@ -270,6 +223,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     self: { user: SyncSession['peer']['user']; node: SyncSession['peer']['node'] } | undefined
   }
   private helloReceived = false
+  private refusingHello = false
   private ackReceived = false
   private ackSent = false
   private preauthMessageBytes = 0
@@ -289,9 +243,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   private estimate?: QualifiedClockEstimate
   private subscriptions = new Map<StreamId, SubscriptionReceiver>()
   private serving = new Map<StreamId, { cancelled: boolean; live: boolean }>()
-  /** Unsent display deltas by stream and key; at most one delta per session is being written. */
-  private deltas = new Map<string, { stream: StreamId; key: string; data: unknown }>()
-  private deltaSending = false
   /** Live publications queued per stream; each starts after the previous one settles. */
   private livePublishing = new Map<StreamId, LiveQueue>()
   private snapshotJobs = new Map<
@@ -317,11 +268,9 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   private pending = new Map<string, Pending>()
   private uploads = new Map<BlobId, Upload>()
   private downloads = new Map<BlobId, Download>()
+  private readonly lifetime = new AbortController()
   private rpcControllers = new Map<RpcId, AbortController>()
-  private spaceProofJobs = new Map<number, { space: SpaceId; controller: AbortController }>()
-  private readonly archiveFences = new Map<SpaceId, Set<StreamId>>()
   private readonly jobs = new Map<Promise<unknown>, SessionJob>()
-  private spaceProofTimes: number[] = []
   private ephemerals = new Set<
     (message: Extract<WireMessage, { t: 'presence' | 'ephemeral' }>) => void
   >()
@@ -356,8 +305,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       'streams.v1' as const,
       ...(options.blobs ? ['blobs.v1' as const] : []),
       ...(options.rpc ? ['rpc.v1' as const] : []),
-      ...(options.tunnels ? ['tunnel.v1' as const] : []),
-      ...(options.discovery || options.spaceIdentity ? ['space.discovery.v1' as const] : [])
+      ...(options.tunnels ? ['tunnel.v1' as const] : [])
     ]
     // Added before duplicates are removed: a caller that lists it too still offers it once. `lan.port.v1` is offered
     // only by a session that can tell a port.
@@ -367,11 +315,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         ...(caps.includes('streams.v1') ? ['snapshot.stale.v1' as const] : []),
         ...(options.lanPort ? ['lan.port.v1' as const] : [])
       ])
-    ].filter(
-      (cap) =>
-        (cap !== 'presence.v1' || !!options.verifyPresence) &&
-        (cap !== 'lan.port.v1' || !!options.lanPort)
-    )
+    ].filter((cap) => cap !== 'lan.port.v1' || !!options.lanPort)
     this.opened = new Promise((resolve, reject) => {
       this.openResolve = resolve
       this.openReject = reject
@@ -507,42 +451,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         (this.clock.monotonic() - this.estimate.measuredAtMonotonic)
     }
   }
-  discoverSpaceStream(
-    space: SpaceId,
-    stream: StreamId,
-    metaHead: StreamHead,
-    options?: { signal?: AbortSignal }
-  ): Promise<SpaceStreamDiscoveryProof> {
-    this.requireCap('space.discovery.v1')
-    this.assertSpaceActive(space)
-    this.spaceProofCapacity()
-    const n = this.nextNumber()
-    return this.request(
-      `discovery:${n}`,
-      { t: 'space.discovery.get', n, space, stream, metaHead },
-      [],
-      SPACE_PROOF_DEADLINE_MS,
-      options?.signal
-    ) as Promise<SpaceStreamDiscoveryProof>
-  }
-  spaceIdentity(
-    space: SpaceId,
-    user: UserId,
-    metaHead: StreamHead,
-    options?: { signal?: AbortSignal }
-  ): Promise<Signed> {
-    this.requireCap('space.discovery.v1')
-    this.assertSpaceActive(space)
-    this.spaceProofCapacity()
-    const n = this.nextNumber()
-    return this.request(
-      `identity:${n}`,
-      { t: 'space.identity.get', n, space, user, metaHead },
-      [],
-      SPACE_PROOF_DEADLINE_MS,
-      options?.signal
-    ) as Promise<Signed>
-  }
   private sampleWall?: number
 
   subscribe(stream: StreamId, handlers: SubscriptionHandlers): { close(): void } {
@@ -594,7 +502,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     sig: Uint8Array
   ): Promise<{ epoch: number; seq: number; recvTs: number }> {
     this.requireCap('streams.v1')
-    this.assertStreamActive(stream)
     const decoded = decodeEnvelope(envelope).envelope
     if (decoded.id !== id || decoded.stream !== stream) throw new NetError('bad_request')
     return this.request(
@@ -622,10 +529,8 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   }
   async putBlob(stream: StreamId, blob: BlobId, bytes: Uint8Array, sealed: boolean): Promise<void> {
     this.requireCap('blobs.v1')
-    this.assertStreamActive(stream)
     const controller = new AbortController()
     return this.startJob(() => this.sendBlob(stream, blob, bytes, sealed, controller), {
-      stream,
       controller
     })
   }
@@ -637,7 +542,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     controller: AbortController
   ): Promise<void> {
     this.requireCap('blobs.v1')
-    this.assertStreamActive(stream)
     if (controller.signal.aborted) throw new NetError('cancelled')
     if (bytes.length > DEFAULT_MAX_BLOB_BYTES || hashBlob(bytes) !== blob)
       throw new NetError('conflict')
@@ -782,70 +686,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     this.ephemeralScope(message.stream)
     void this.send(message).catch((error) => this.fail(error))
   }
-  /** True while the peer holds a subscription to the stream on this session. */
-  serves(stream: StreamId): boolean {
-    return this.serving.has(stream)
-  }
-  /**
-   * Display-only delta for a stream this session is live-serving. Peers that did not negotiate
-   * presence.v1 or are not subscribed get nothing; deltas are never stored or replayed.
-   */
-  publishDelta(stream: StreamId, data: unknown, key = ''): void {
-    if (
-      this.currentState !== 'open' ||
-      !this.negotiatedCaps.includes('presence.v1') ||
-      !this.serving.get(stream)?.live
-    )
-      return
-    try {
-      this.authorizedRead(stream)
-    } catch (error) {
-      if (!this.readLost(error)) throw error
-      void this.endForbidden(stream)
-      return
-    }
-    // One delta per session is written at a time, so deltas never hold more than one message in
-    // the control lane; newer ones replace older unsent ones with the same key. A slow link then
-    // sees fewer deltas instead of a full mux queue that would refuse pings and snapshot requests.
-    // Replacing a waiting delta keeps its place in line, so a thread that updates faster than the
-    // writer drains still gets its turn; a key that was just selected re-enters at the tail.
-    this.deltas.set(`${stream}\u0000${key}`, { stream, key, data })
-    if (!this.deltaSending) this.sendDeltas()
-  }
-  /**
-   * Drops unsent deltas a durable record supersedes. Called before that record is published, so a
-   * stale streaming update never reaches the phone after the settled one.
-   */
-  discardDeltas(stream: StreamId, matches: (key: string) => boolean): void {
-    for (const [id, delta] of this.deltas)
-      if (delta.stream === stream && matches(delta.key)) this.deltas.delete(id)
-  }
-  private sendDeltas(): void {
-    for (const [id, next] of this.deltas) {
-      this.deltas.delete(id)
-      if (this.currentState !== 'open' || !this.serving.get(next.stream)?.live) continue
-      try {
-        // The read right may have gone while the delta waited; it is dropped, and the stream ends.
-        this.authorizedRead(next.stream)
-      } catch (error) {
-        if (this.readLost(error)) void this.endForbidden(next.stream)
-        continue
-      }
-      this.deltaSending = true
-      void this.send({ t: 'ephemeral', stream: next.stream, kind: 'delta', data: next.data })
-        .catch((error) => {
-          // Deltas are best effort: a busy or cancelled send never ends the session.
-          if (error instanceof NetError && ['rate_limited', 'cancelled'].includes(error.code))
-            return
-          this.fail(error)
-        })
-        .finally(() => {
-          this.deltaSending = false
-          this.sendDeltas()
-        })
-      return
-    }
-  }
   onEphemeral(
     listener: (message: Extract<WireMessage, { t: 'presence' | 'ephemeral' }>) => void
   ): () => void {
@@ -869,7 +709,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   /** After a local authority transaction commits; all serving sessions recheck ACLs. */
   publishRecord(stream: StreamId, record: StoredRecord): Promise<void> {
     // Only a live stream sends records. While a snapshot is pulled the subscriber reads the store
-    // instead (opening it refreshes the display snapshot, a burst that must not queue here).
+    // instead.
     const attempt = this.serving.get(stream)
     if (!attempt?.live || this.currentState !== 'open') return Promise.resolve()
     const size = record.envelope.length + record.sig.length
@@ -891,8 +731,8 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       return this.resyncLagging(stream).catch((error) => this.failCarrier(error))
     }
     const controller = new AbortController()
-    // One live record per stream at a time: a burst (a refreshed display snapshot is dozens of
-    // ~44 KiB records) would otherwise overflow the mux waiting queue and drop records.
+    // One live record per stream at a time: a burst of
+    // large records would otherwise overflow the mux waiting queue and drop records.
     const current: LiveQueue = (queue ??= {
       tail: Promise.resolve(),
       records: 0,
@@ -908,7 +748,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         if (current.overflowed) return
         return this.publishRecordJob(stream, record, controller.signal)
       },
-      { stream, controller }
+      { controller }
     )
     const settled = job.then(
       () => undefined,
@@ -1086,23 +926,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     )
   }
 
-  private scope(header: WireMessage): JobScope {
-    // Releasing a subscription must not look up or reactivate its failed source.
-    // It can only remove serving state, including while an archive fence is held.
-    if (header.t === 'unsubscribe') return {}
-    if ('stream' in header)
-      return { stream: header.stream, ...('space' in header ? { space: header.space } : {}) }
-    if ('space' in header) return { space: header.space }
-    if ('blob' in header && isBlobId(header.blob)) {
-      const stream =
-        this.uploads.get(header.blob)?.stream ??
-        this.downloads.get(header.blob)?.stream ??
-        this.blobJobs.get(header.blob)?.stream ??
-        this.sendingUploads.get(header.blob)?.stream
-      return { stream }
-    }
-    return { rpc: header.t.startsWith('rpc.') }
-  }
   private startJob<T>(work: () => Promise<T>, scope: SessionJob): Promise<T> {
     // Register before invoking any callback: it may synchronously close this
     // carrier and still return work that ignores cancellation.
@@ -1114,137 +937,18 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     )
     return operation
   }
-  private fenced(scope: JobScope): boolean {
-    return !!(
-      (scope.stream && this.streamQuiesced(scope.stream)) ||
-      (scope.space && this.spaceQuiesced(scope.space))
-    )
-  }
-  private streamQuiesced(stream: StreamId): boolean {
-    if (this.options.isStreamQuiesced?.(stream)) return true
-    const space = this.options.store.getStream(stream)?.space
-    return (
-      !!(space && this.archiveFences.has(space)) ||
-      [...this.archiveFences.values()].some((streams) => streams.has(stream))
-    )
-  }
-  private spaceQuiesced(space: SpaceId): boolean {
-    return this.archiveFences.has(space) || !!this.options.isSpaceQuiesced?.(space)
-  }
-  private assertStreamActive(stream: StreamId): void {
-    if (this.streamQuiesced(stream)) throw new NetError('outcome_uncertain')
-  }
-  private assertSpaceActive(space: SpaceId): void {
-    if (this.spaceQuiesced(space)) throw new NetError('outcome_uncertain')
-  }
   private dispatch(message: MuxMessage): Promise<void> {
-    const scope = this.scope(message.header),
-      controller = new AbortController()
+    const controller = new AbortController()
     return this.startJob(
       async () => {
         if (controller.signal.aborted) return
-        if (this.currentState === 'open' && this.fenced(scope)) {
-          const h = message.header
-          if (h.t === 'append')
-            return this.send({
-              t: 'appendResult',
-              stream: h.stream,
-              id: h.id,
-              error: wireError(new NetError('outcome_uncertain'))
-            })
-          // Existing selected receivers are closed by the trusted local fence.
-          // No selected response may stage records or restart a source afterwards.
-          return Promise.resolve()
-        }
         try {
           await this.receive(message, controller.signal)
         } catch (error) {
-          if (!controller.signal.aborted && !this.fenced(scope)) throw error
+          if (!controller.signal.aborted) throw error
         }
       },
-      { ...scope, controller }
-    )
-  }
-  /** Deny only: hidden imported IDs never become a read/serving authorization. */
-  fenceSpaceArchive(space: SpaceId, streams: readonly StreamId[]): void {
-    const selected = this.archiveFences.get(space) ?? new Set<StreamId>()
-    for (const stream of streams) selected.add(stream)
-    this.archiveFences.set(space, selected)
-  }
-  resumeSpaceStreams(space: SpaceId): void {
-    this.archiveFences.delete(space)
-  }
-  /** Abort selected work, but keep its actual promises until they settle. */
-  cancelSpaceStreams(space: SpaceId, streams: readonly StreamId[]): void {
-    this.fenceSpaceArchive(space, streams)
-    const selected = (scope: JobScope): boolean =>
-      scope.space === space ||
-      !!(
-        scope.stream &&
-        (streams.includes(scope.stream) ||
-          this.options.store.getStream(scope.stream)?.space === space)
-      )
-    for (const job of this.jobs.values()) if (selected(job)) job.controller?.abort()
-    for (const [stream, attempt] of this.serving)
-      if (selected({ stream })) {
-        attempt.cancelled = true
-        this.serving.delete(stream)
-        this.cancelSnapshot(stream)
-      }
-    for (const stream of [...this.held.keys()]) if (selected({ stream })) this.dropHeld(stream)
-    for (const [stream, receiver] of this.subscriptions)
-      if (selected({ stream })) {
-        receiver.close()
-        this.subscriptions.delete(stream)
-        this.snapshotWaiting.delete(stream)
-        this.snapshotReceiving.delete(stream)
-        if (this.currentState === 'open')
-          void this.send({ t: 'unsubscribe', stream }).catch(() => {})
-      }
-    for (const [blob, upload] of this.uploads)
-      if (selected(upload)) {
-        upload.upload.abort()
-        this.uploads.delete(blob)
-      }
-    for (const [blob, upload] of this.sendingUploads)
-      if (selected(upload)) {
-        upload.controller.abort()
-        this.finish(`blobput:${blob}`, undefined, new NetError('outcome_uncertain'))
-      }
-    for (const job of this.blobJobs.values()) if (selected(job)) job.controller.abort()
-    for (const job of this.spaceProofJobs.values()) if (selected(job)) job.controller.abort()
-    for (const [key, pending] of this.pending)
-      if (pending.request && selected(this.scope(pending.request)))
-        this.finish(key, undefined, new NetError('outcome_uncertain'))
-    // The protocol has no remote blob cancellation; closing releases both ends.
-    if ([...this.downloads.values()].some(selected)) this.close('cancelled')
-  }
-  archiveTasks(space: SpaceId, streams: readonly StreamId[]): Promise<unknown>[] {
-    return [...this.jobs]
-      .filter(
-        ([, scope]) =>
-          scope.space === space ||
-          !!(
-            scope.stream &&
-            (streams.includes(scope.stream) ||
-              this.options.store.getStream(scope.stream)?.space === space)
-          )
-      )
-      .map(([promise]) => promise)
-  }
-  hasPendingSpaceMutation(space: SpaceId, streams: readonly StreamId[]): boolean {
-    const selected = (stream: StreamId): boolean =>
-      streams.includes(stream) || this.options.store.getStream(stream)?.space === space
-    return (
-      [...this.pending.values()].some(
-        (pending) => pending.request?.t === 'append' && selected(pending.request.stream)
-      ) || [...this.sendingUploads.values()].some((upload) => selected(upload.stream))
-    )
-  }
-  hasUnscopedArchiveWork(): boolean {
-    return (
-      [...this.jobs.values()].some((job) => job.rpc) ||
-      [...this.pending.values()].some((pending) => pending.request?.t.startsWith('rpc.'))
+      { controller }
     )
   }
   activeTasks(): Promise<unknown>[] {
@@ -1258,6 +962,8 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         this.preauthMessageBytes += encodeMessage(h, message.parts).length
         if (this.preauthMessageBytes > PREAUTH_MAX_BYTES) throw new NetError('too_large')
       }
+      // An in-flight helloAck must not replace the refusal with incompatible_peer while goAway flushes.
+      if (this.refusingHello) return
       if (h.t === 'hello') {
         await this.hello(h)
         return
@@ -1300,14 +1006,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         const doc = parseProtocolJson(Buffer.from(h.roster.payload, 'base64url')) as Roster
         if (!validateSignedDocument('roster', doc)) throw new NetError('bad_delegation')
         const root = this.options.identity.pinnedRootKey(doc.owner)
-        // A third user's document is historical proof relayed by this peer.
-        // A membership-derived root pin does not make that relay CURRENT.
-        if (!root || doc.owner !== this.peer.user) {
-          if (!this.options.retainRosterEvidence) throw new NetError('bad_delegation')
-          this.options.retainRosterEvidence(h.roster, this.peer)
-          return
-        }
-        this.options.retainRosterEvidence?.(h.roster, this.peer)
+        if (!root || doc.owner !== this.peer.user) throw new NetError('bad_delegation')
         this.options.identity.acceptRoster(h.roster, root)
         this.revalidateIdentity()
         return
@@ -1408,60 +1107,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         if (request?.t === 'metaHead.get' && request.stream !== h.stream)
           throw new NetError('conflict')
         this.finish(`meta:${h.n}`, h.head)
-        return
-      }
-      case 'space.discovery.get':
-      case 'space.identity.get':
-        this.requireCap('space.discovery.v1')
-        await this.serveSpaceProof(h, signal)
-        return
-      case 'space.proof.cancel':
-        this.requireCap('space.discovery.v1')
-        this.spaceProofJobs.get(h.n)?.controller.abort()
-        return
-      case 'space.discovery.result': {
-        this.requireCap('space.discovery.v1')
-        const key = `discovery:${h.n}`,
-          request = this.pending.get(key)?.request
-        if (!request) return
-        if (
-          request.t !== 'space.discovery.get' ||
-          request.space !== h.space ||
-          request.stream !== h.stream ||
-          !sameHead(request.metaHead, h.metaHead)
-        )
-          throw new NetError('conflict')
-        if ('error' in h) {
-          this.finish(key, undefined, remoteError(h.error))
-          return
-        }
-        const rows = recordsFrom([h.parent, ...h.controls], message.parts)
-        this.finish(key, {
-          descriptor: h.descriptor,
-          metaHead: h.metaHead,
-          head: h.head,
-          parentOpenEvent: rows[0],
-          controllerEvents: rows.slice(1)
-        } satisfies SpaceStreamDiscoveryProof)
-        return
-      }
-      case 'space.identity.result': {
-        this.requireCap('space.discovery.v1')
-        const key = `identity:${h.n}`,
-          request = this.pending.get(key)?.request
-        if (!request) return
-        if (
-          request.t !== 'space.identity.get' ||
-          request.space !== h.space ||
-          request.user !== h.user ||
-          !sameHead(request.metaHead, h.metaHead)
-        )
-          throw new NetError('conflict')
-        this.finish(
-          key,
-          'error' in h ? undefined : h.roster,
-          'error' in h ? remoteError(h.error) : undefined
-        )
         return
       }
       case 'append': {
@@ -1606,11 +1251,11 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       case 'ephemeral':
         this.requireCap('presence.v1')
         this.ephemeralScope(h.stream)
-        if (h.t === 'presence' && !this.options.verifyPresence?.(h, this.peer)) return
+        if (h.t === 'presence') return
         for (const listener of this.ephemerals) listener(h)
         return
       default:
-        throw new NetError('forbidden') // Enrollment / space admission are quarantine services, never normal domain RPC.
+        throw new NetError('forbidden') // Enrollment is a quarantine service, never normal domain RPC.
     }
   }
 
@@ -1658,7 +1303,15 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       user: delegation.owner,
       delegation: current.document
     }
-    if (h.routes) this.options.onPeerRoutes?.(h.routes, this.authenticatedPeer)
+    if (h.routes) {
+      try {
+        this.options.onPeerRoutes?.(h.routes, this.authenticatedPeer)
+      } catch (error) {
+        if (!(error instanceof NetError) || error.code !== 'clock_skew') throw error
+        this.refusingHello = true
+        return this.goAway(error)
+      }
+    }
     if (this.options.admitPeer) {
       try {
         this.options.admitPeer(this.authenticatedPeer)
@@ -1819,7 +1472,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       until = Math.min(until, current.expiresAt)
     }
     if (revision !== undefined)
-      this.identityChecked = { revision, peer: !!this.authenticatedPeer, from, until, own }
+      this.identityChecked = { revision, peer: !!this.authenticatedPeer, from, until }
   }
   /** The identity's revision, when it keeps one (`NetIdentityService` does; test doubles may not). */
   private identityRevision(): number | undefined {
@@ -1836,16 +1489,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       self = found ? { user: found.user, node: found.node } : undefined
     if (revision !== undefined) this.selfAt = { revision, self }
     return self
-  }
-  /** This computer's current delegation, from the last passed identity check while it still holds. */
-  private ownDelegation(): NodeDelegation {
-    const held = this.identityChecked,
-      now = this.clock.now()
-    if (held && held.revision === this.identityRevision() && held.from <= now && now < held.until)
-      return held.own
-    const self = this.options.identity.self()
-    if (!self) throw new NetError('not_enrolled')
-    return this.currentDelegation(self.user, self.node).document
   }
   private requireOpen(): void {
     if (this.revocationFence) throw this.revocationFence
@@ -1866,18 +1509,12 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   }
   private readScope(stream: StreamId): StreamDescriptor {
     this.requireOpen()
-    this.assertStreamActive(stream)
     const descriptor = this.options.store.getStream(stream)
     if (!descriptor) throw new NetError('stream_unknown')
     if (descriptor.authority !== this.peer.node) throw new NetError('forbidden')
     if (this.options.canReceive) {
       if (!this.options.canReceive(descriptor, this.peer)) throw new NetError('forbidden')
-    } else if (
-      descriptor.kind !== 'node.thread' ||
-      this.peer.user !== this.selfIds()?.user ||
-      !this.ownDelegation().caps.includes('read')
-    )
-      throw new NetError('forbidden')
+    } else throw new NetError('forbidden')
     return descriptor
   }
   private verifyRecord(stream: StreamId, record: StoredRecord, snapshot: boolean): void {
@@ -1897,16 +1534,10 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       envelope.ts,
       'history'
     )
-    if (
-      descriptor.kind === 'node.thread' &&
-      (envelope.author.node !== descriptor.authority || envelope.author.user !== this.peer.user)
-    )
-      throw new NetError('forbidden')
     this.options.verifyRecord?.(record, descriptor, snapshot)
   }
   private authorizedRead(stream: StreamId): void {
     this.requireOpen()
-    this.assertStreamActive(stream)
     if (!this.options.authority?.canRead(stream, this.peer)) throw new NetError('forbidden')
     if (this.options.store.getStream(stream)?.authority !== this.selfIds()?.node)
       throw new NetError('forbidden')
@@ -1944,9 +1575,8 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         this.authorizedRead(stream)
         const page = this.replayPage(stream, cursor, head.seq)
         if (!page) {
-          // The history this replay reads was trimmed or replaced after it started (a display
-          // snapshot refresh, a new thread generation). The subscriber resyncs from a snapshot,
-          // as a lagging one does, and the connection stays up for everything else it carries.
+          // The history this replay reads was trimmed or replaced after it started. The subscriber
+          // resyncs from a snapshot, as a lagging one does, and the connection stays up for everything else it carries.
           attempt.live = false
           attempt.cancelled = true
           await this.requireSnapshot(
@@ -1963,9 +1593,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       if (!attempt.cancelled) {
         this.authorizedRead(stream)
         await this.send({ t: 'caughtUp', stream }, [], signal)
-        // A reply in progress is shown at once, not only with its next update.
-        if (!attempt.cancelled)
-          for (const delta of this.options.latestDeltas?.(stream) ?? []) this.publishDelta(stream, delta.data, delta.key)
       }
     } catch (error) {
       if (!this.readLost(error)) throw error
@@ -1995,7 +1622,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   }
   /**
    * Whether `error` says the peer may no longer read a stream this session was serving it: its reader
-   * closed it (a private stream let go of while its records were on their way), or the right to read it
+   * closed it (a stream let go of while its records were on their way), or the right to read it
    * was taken away. That stream ends with `forbidden` and the connection stays up for everything else
    * the peer does here.
    */
@@ -2060,7 +1687,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         done = page.done
         if (!done && !page.records.length) throw new NetError('storage_corrupt')
         // Only this transfer's own stop lets a started chunk finish, and only for a reader that ignores
-        // the chunk once it has let go. An archive or a closing session (`signal`) still stops a chunk
+        // the chunk once it has let go. A closing session (`signal`) still stops a chunk
         // part way and closes the connection, and so does any stop for an older reader, which would
         // take the rest of the chunk as the start of its next snapshot.
         job.sending = this.sendRecords(
@@ -2106,18 +1733,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       if (!roster) throw new NetError('bad_delegation')
       evidence.set(roster.sig, roster)
     }
-    const recipients = this.options.discovery?.recordEvidence?.(stream, records, this.peer) ?? []
-    for (const roster of recipients) evidence.set(roster.sig, roster)
-    if (
-      recipients.length &&
-      (evidence.size > 64 ||
-        [...evidence.values()].reduce(
-          (n, roster) => n + Buffer.byteLength(JSON.stringify(roster)),
-          0
-        ) >
-          512 * 1024)
-    )
-      throw new NetError('too_large')
     for (const roster of evidence.values()) {
       this.authorizedRead(stream)
       await this.send({ t: 'rosterUpdate', roster }, [], signal, sending)
@@ -2143,7 +1758,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     )
   }
   private beginUpload(h: Extract<WireMessage, { t: 'blob.put.begin' }>): void {
-    this.assertStreamActive(h.stream)
     if (!this.options.blobs || !this.options.authority || h.bytes > DEFAULT_MAX_BLOB_BYTES)
       throw new NetError('forbidden')
     if (
@@ -2169,7 +1783,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     if (upload && download) throw new NetError('conflict')
     if (upload) {
       if (!this.options.authority) throw new NetError('forbidden')
-      this.assertStreamActive(upload.stream)
       this.options.authority.acceptBlob(
         upload.stream,
         h.blob,
@@ -2213,7 +1826,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   }
   private authorizedUpload(upload: Upload, blob: BlobId): void {
     this.requireOpen()
-    this.assertStreamActive(upload.stream)
     if (!this.options.authority) throw new NetError('forbidden')
     this.options.authority.acceptBlob(upload.stream, blob, upload.size, upload.sealed, this.peer)
   }
@@ -2223,7 +1835,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     offset: number,
     signal?: AbortSignal
   ): Promise<void> {
-    this.assertStreamActive(stream)
     if (this.blobJobs.has(blob)) return
     if (this.sendingUploads.has(blob) || this.downloads.has(blob) || this.uploads.has(blob))
       throw new NetError('conflict')
@@ -2246,7 +1857,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       for (let at = offset; at < size; at += BLOB_CHUNK_BYTES) {
         if (cancelled.aborted) return
         this.requireOpen()
-        this.assertStreamActive(stream)
         if (!this.options.authority.canFetchBlob(stream, blob, this.peer))
           throw new NetError('forbidden')
         const bytes = store.read(blob, at, Math.min(BLOB_CHUNK_BYTES, size - at))
@@ -2279,7 +1889,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         this.peer,
         controller.signal,
         (data) => this.send({ t: 'rpc.progress', id: h.id, data }),
-        { carrier: this.options.carrier }
+        { carrier: this.options.carrier, connection: this.lifetime.signal }
       )
       await this.sendRpcResult(resultMessage(h.id, result), controller.signal)
     } catch (error) {
@@ -2315,132 +1925,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       })
       // A request cancelled or past its deadline while waiting is not answered.
       if (signal.aborted) return
-    }
-  }
-  private spaceProofCapacity(): void {
-    if (
-      [...this.pending.keys()].filter(
-        (key) => key.startsWith('discovery:') || key.startsWith('identity:')
-      ).length >= SESSION_MAX_SPACE_PROOFS
-    )
-      throw new NetError('rate_limited')
-  }
-  private async serveSpaceProof(
-    request: SpaceDiscoveryGetMessage | SpaceIdentityGetMessage,
-    signal?: AbortSignal
-  ): Promise<void> {
-    this.assertSpaceActive(request.space)
-    const errorResult = (error: unknown): WireMessage =>
-      request.t === 'space.discovery.get'
-        ? {
-            t: 'space.discovery.result',
-            n: request.n,
-            space: request.space,
-            stream: request.stream,
-            metaHead: request.metaHead,
-            error: wireError(error)
-          }
-        : {
-            t: 'space.identity.result',
-            n: request.n,
-            space: request.space,
-            user: request.user,
-            metaHead: request.metaHead,
-            error: wireError(error)
-          }
-    const now = this.clock.monotonic()
-    this.spaceProofTimes = this.spaceProofTimes.filter((at) => now >= at && now - at < 10000)
-    if (
-      this.spaceProofJobs.has(request.n) ||
-      this.spaceProofJobs.size >= SESSION_MAX_SPACE_PROOFS ||
-      this.spaceProofTimes.length >= 20
-    ) {
-      await this.send(errorResult(new NetError('rate_limited')))
-      return
-    }
-    this.spaceProofTimes.push(now)
-    const controller = new AbortController()
-    this.spaceProofJobs.set(request.n, { space: request.space, controller })
-    const cancelled = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
-    const timer = this.clock.setTimeout(() => controller.abort(), SPACE_PROOF_DEADLINE_MS)
-    try {
-      if (request.t === 'space.identity.get') {
-        const port = this.options.spaceIdentity
-        if (!port) throw new NetError('forbidden')
-        const roster = port.get(request, this.peer),
-          response: WireMessage = {
-            t: 'space.identity.result',
-            n: request.n,
-            space: request.space,
-            user: request.user,
-            metaHead: request.metaHead,
-            roster
-          }
-        encodeMessage(response)
-        await Promise.resolve()
-        if (cancelled.aborted) return
-        this.requireOpen()
-        this.assertSpaceActive(request.space)
-        port.revalidate(request, roster, this.peer)
-        await this.send(response, [], cancelled)
-      } else {
-        const port = this.options.discovery
-        if (!port) throw new NetError('forbidden')
-        const proof = port.get(request, this.peer),
-          records = [proof.parentOpenEvent, ...proof.controllerEvents],
-          parts = records.flatMap((record) => [record.envelope, record.sig]),
-          rows = records.map(({ epoch, seq, recvTs }) => ({ epoch, seq, recvTs })),
-          response: WireMessage = {
-            t: 'space.discovery.result',
-            n: request.n,
-            space: request.space,
-            stream: request.stream,
-            metaHead: proof.metaHead,
-            descriptor: proof.descriptor,
-            head: proof.head,
-            parent: rows[0],
-            controls: rows.slice(1),
-            parts: parts.map((part) => part.length)
-          }
-        if (!sameHead(proof.metaHead, request.metaHead)) throw new NetError('meta_stale')
-        encodeMessage(response, parts)
-        const evidence = new Map<string, Signed>()
-        for (const record of records) {
-          const envelope = decodeEnvelope(record.envelope).envelope,
-            roster = this.options.identity.historicalRosterFor(envelope.author, envelope.ts)
-          if (!roster) throw new NetError('bad_delegation')
-          evidence.set(roster.sig, roster)
-        }
-        for (const roster of port.evidence?.(request, proof, this.peer) ?? [])
-          evidence.set(roster.sig, roster)
-        if (
-          evidence.size > 64 ||
-          [...evidence.values()].reduce(
-            (n, roster) => n + Buffer.byteLength(JSON.stringify(roster)),
-            0
-          ) >
-            512 * 1024
-        )
-          throw new NetError('too_large')
-        for (const roster of evidence.values()) {
-          if (cancelled.aborted) return
-          this.requireOpen()
-          this.assertSpaceActive(request.space)
-          port.revalidate(request, proof, this.peer)
-          await this.send({ t: 'rosterUpdate', roster }, [], cancelled)
-        }
-        if (cancelled.aborted) return
-        this.requireOpen()
-        this.assertSpaceActive(request.space)
-        port.revalidate(request, proof, this.peer)
-        await this.send(response, parts, cancelled)
-      }
-    } catch (error) {
-      if (!cancelled.aborted && this.currentState === 'open') await this.send(errorResult(error))
-    } finally {
-      timer.cancel()
-      if (this.spaceProofJobs.get(request.n)?.controller === controller)
-        this.spaceProofJobs.delete(request.n)
     }
   }
   private schedulePing(): void {
@@ -2513,14 +1997,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     if (signal?.aborted) throw new NetError('cancelled')
     return new Promise((resolve, reject) => {
       const timer = this.clock.setTimeout(() => {
-        const request = this.pending.get(key)?.request
-        if (
-          (request?.t === 'space.discovery.get' || request?.t === 'space.identity.get') &&
-          this.currentState === 'open'
-        )
-          void this.send({ t: 'space.proof.cancel', n: request.n }).catch((error) =>
-            this.fail(error)
-          )
         this.finish(key, undefined, new NetError('deadline_exceeded'))
       }, deadlineMs)
       const abort = (): void => {
@@ -2528,13 +2004,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
         if (request?.t === 'rpc.request' && this.currentState === 'open') {
           void this.send({ t: 'rpc.cancel', id: request.id }).catch((error) => this.fail(error))
         }
-        if (
-          (request?.t === 'space.discovery.get' || request?.t === 'space.identity.get') &&
-          this.currentState === 'open'
-        )
-          void this.send({ t: 'space.proof.cancel', n: request.n }).catch((error) =>
-            this.fail(error)
-          )
         this.finish(key, undefined, new NetError('cancelled'))
       }
       signal?.addEventListener('abort', abort, { once: true })
@@ -2579,10 +2048,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     if (this.revocationFence) return Promise.reject(this.revocationFence)
     if (this.currentState === 'closed' || this.currentState === 'closing')
       return Promise.reject(new NetError('peer_offline'))
-    return this.startJob(
-      () => this.mux.send(laneFor(header), { header, parts }, signal, options),
-      this.scope(header)
-    )
+    return this.startJob(() => this.mux.send(laneFor(header), { header, parts }, signal, options), {})
   }
   private fail(cause: unknown, teardown = false): void {
     if (this.currentState === 'closed' || this.currentState === 'closing') return
@@ -2598,6 +2064,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
             ? cause
             : new NetError('internal')
     this.currentState = 'closing'
+    this.lifetime.abort()
     this.handshakeTimer.cancel()
     this.pingTimer?.cancel()
     this.expiryTimer?.cancel()
@@ -2613,7 +2080,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     this.subscriptions.clear()
     for (const attempt of this.serving.values()) attempt.cancelled = true
     this.serving.clear()
-    this.deltas.clear()
     for (const stream of [...this.snapshotJobs.keys()]) this.cancelSnapshot(stream)
     for (const stream of [...this.held.keys()]) this.dropHeld(stream)
     for (const deadline of this.finishDeadlines.values()) deadline.cancel()
@@ -2623,8 +2089,6 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     for (const job of this.jobs.values()) job.controller?.abort()
     for (const job of this.blobJobs.values()) job.controller.abort()
     for (const job of this.sendingUploads.values()) job.controller.abort()
-    for (const job of this.spaceProofJobs.values()) job.controller.abort()
-    this.spaceProofJobs.clear()
     this.blobJobs.clear()
     this.sendingUploads.clear()
     for (const upload of this.uploads.values()) {
@@ -2664,9 +2128,6 @@ function recordsFrom(
     envelope: parts[index * 2],
     sig: parts[index * 2 + 1]
   }))
-}
-function sameHead(a: StreamHead, b: StreamHead): boolean {
-  return a.epoch === b.epoch && a.seq === b.seq
 }
 function hashBlob(bytes: Uint8Array): BlobId {
   return `blb_${createHash('sha256').update(bytes).digest('hex')}` as BlobId

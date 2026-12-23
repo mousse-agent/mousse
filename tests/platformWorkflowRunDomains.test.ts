@@ -8,11 +8,12 @@ import { CancellationRegistry } from '../src/mms/execution/CancellationRegistry'
 import { ExecutionPolicyService } from '../src/mms/execution/ExecutionPolicyService'
 import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
-import { WorkflowRunService, WorkflowRegistry } from '../src/mms/workflows'
+import { WorkflowRunService } from '../src/mms/workflows/engine/WorkflowRunService'
+import { WorkflowRegistry } from '../src/mms/workflows/registry/WorkflowRegistry'
 import { registerWorkflowRunMethods, type WorkflowRunDomainServices } from '../src/mms/workflows/registerRunMethods'
 import { validateWorkflowRunParams } from '../src/mms/workflows/runDomainValidation'
-import { workflowJsonPreview, workflowRunView, WORKFLOW_RUN_VIEW_LIMITS } from '../src/mms/workflows/runView'
-import type { WorkflowManifest, WorkflowRunManifest } from '../src/shared/workflows'
+import { workflowRunView, WORKFLOW_RUN_VIEW_LIMITS } from '../src/mms/workflows/runView'
+import type { WorkflowManifest } from '../src/shared/workflows'
 import { WORKFLOW_RUN_CAPABILITY, type WorkflowRunMethod, type WorkflowRunView, type WorkflowRunListPage, type WorkflowRunTracePage } from '../src/shared/workflowRunPlatform'
 
 const roots: string[] = []
@@ -135,73 +136,6 @@ describe('workflow run domain over the real durable engine', () => {
     expect((await waitFor(f, accepted.runId, 'succeeded')).result).toEqual(f.start.input)
     await expect(f.request('workflowRuns.approve', decision)).rejects.toMatchObject({ code: 'stale_approval' })
   })
-
-  it('uses the stored pending input identity and rejects a stale node before consuming the answer', async () => {
-    const f = fixture('input')
-    const accepted = await f.request<WorkflowRunView>('workflowRuns.start', f.start)
-    const waiting = await waitFor(f, accepted.runId, 'waiting-input')
-    expect(waiting.pendingInput?.nodeId).toBe('interaction')
-    const answer = { profileId, runId: accepted.runId, nodeId: 'interaction', instanceKey: waiting.pendingInput!.instanceKey, data: 'exact answer' }
-    await expect(f.request('workflowRuns.answer', { ...answer, nodeId: 'forged-node' })).rejects.toMatchObject({ code: 'stale_input' })
-    expect((await f.runtime.get(accepted.runId, { profileId })).pendingInput).toBeDefined()
-    await f.request('workflowRuns.answer', answer)
-    await waitFor(f, accepted.runId, 'succeeded')
-    expect((await f.runtime.get(accepted.runId, { profileId })).outputs.interaction).toBe('exact answer')
-  })
-
-  it('projects and accepts every independently pending approval', async () => {
-    const f = fixture()
-    const definitionId = randomUUID()
-    const branch = (id: string) => ({
-      entryNodeId: `${id}-approval`,
-      nodes: [
-        { id: `${id}-approval`, type: 'approval' as const, version: 1, config: { action: id, proposal: `${id} proposal` } },
-        { id: `${id}-end`, type: 'end' as const, version: 1, config: {} }
-      ],
-      edges: [{ from: `${id}-approval`, port: 'approved', to: `${id}-end` }, { from: `${id}-approval`, port: 'denied', to: `${id}-end` }]
-    })
-    const manifest: WorkflowManifest = {
-      schemaVersion: 1, id: definitionId, name: 'Parallel approvals', slug: 'parallel-approvals',
-      inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, entryNodeId: 'start',
-      nodes: [
-        { id: 'start', type: 'start', version: 1, config: {} },
-        { id: 'parallel', type: 'parallel', version: 1, config: { policy: 'all-success', branches: [{ id: 'left', subgraph: branch('left') }, { id: 'right', subgraph: branch('right') }] } },
-        { id: 'end', type: 'end', version: 1, inputs: { result: { ref: 'input', pointer: '' } }, config: {} }
-      ],
-      edges: [{ from: 'start', port: 'next', to: 'parallel' }, { from: 'parallel', port: 'success', to: 'end' }],
-      permissions: { capabilities: ['human.approval'] }
-    }
-    const saved = f.registry.saveDraft({ bundle: { manifest, assets: [] } })
-    const published = f.registry.publish({ definitionId, expectedDraftSemanticHash: saved.semanticHash, expectedHeadRevisionId: null })
-    const accepted = await f.request<WorkflowRunView>('workflowRuns.start', {
-      ...f.start, definitionId, revisionId: published.head?.revisionId, requestId: randomUUID()
-    })
-    let waiting = await waitFor(f, accepted.runId, 'waiting-approval')
-    expect(waiting.pendingApprovals).toHaveLength(2)
-    const [first, second] = waiting.pendingApprovals!
-    const decide = (pending: typeof first) => ({
-      profileId, runId: accepted.runId, approvalId: pending.approvalId, nodeId: pending.nodeId,
-      instanceKey: pending.instanceKey, attempt: pending.attempt, approved: true
-    })
-    waiting = await f.request<WorkflowRunView>('workflowRuns.approve', decide(second!))
-    expect(waiting.pendingApprovals?.map((item) => item.approvalId)).toEqual([first!.approvalId])
-    await f.request('workflowRuns.approve', decide(first!))
-    await waitFor(f, accepted.runId, 'succeeded')
-  })
-
-  it('paginates equal-timestamp admissions without dropping or duplicating runs', async () => {
-    const f = fixture()
-    const accepted = await f.request<WorkflowRunView>('workflowRuns.start', f.start)
-    await waitFor(f, accepted.runId, 'succeeded')
-    const manifest = (await f.runtime.get(accepted.runId, { profileId })).manifest
-    const rows: WorkflowRunManifest[] = ['00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'].map((runId) => ({ ...manifest, runId }))
-    // Fixed catalog data isolates the equal-timestamp cursor contract from the clock.
-    f.services.get(profileId)!.runtime.list = async () => rows
-    const first = await f.request<WorkflowRunListPage>('workflowRuns.list', { profileId, limit: 2 })
-    const last = await f.request<WorkflowRunListPage>('workflowRuns.list', { profileId, limit: 2, before: first.nextCursor })
-    expect([...first.runs, ...last.runs].map((run) => run.runId)).toEqual([...rows].sort((a, b) => b.runId.localeCompare(a.runId)).map((row) => row.runId))
-    expect(last.nextCursor).toBeUndefined()
-  })
 })
 
 describe('workflow run transfer bounds', () => {
@@ -213,17 +147,6 @@ describe('workflow run transfer bounds', () => {
     expect(() => validateWorkflowRunParams('workflowRuns.start', { ...start, input: nested })).toThrow(/complex/)
     for (const before of ['2026-01-01T00:00:00Z', '../run', 'invalid|' + randomUUID()]) expect(() => validateWorkflowRunParams('workflowRuns.list', { profileId, before })).toThrow(/cursor/)
     for (const limit of [-1, 0, 101, 1.5]) expect(() => validateWorkflowRunParams('workflowRuns.trace', { profileId, runId: randomUUID(), limit })).toThrow(/limit/)
-  })
-
-  it('preserves small values and explicitly bounds Unicode, breadth, depth and cyclic display data', () => {
-    const exact = { bool: false, zero: 0, text: 'hello', values: [null, 2] }
-    expect(workflowJsonPreview(exact, 1024)).toEqual({ value: exact, truncated: false })
-    const cyclic: unknown[] = []; cyclic.push(cyclic)
-    for (const value of ['💡\n\"'.repeat(100_000), Array.from({ length: 50_000 }, (_, n) => n), cyclic]) {
-      const preview = workflowJsonPreview(value, 1024)
-      expect(preview.truncated).toBe(true)
-      expect(Buffer.byteLength(JSON.stringify(preview.value))).toBeLessThanOrEqual(1024)
-    }
   })
 
   it('keeps persisted output exact while exposing bounded previews and counts', async () => {

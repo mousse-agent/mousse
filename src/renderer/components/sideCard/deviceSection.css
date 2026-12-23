@@ -113,6 +113,11 @@
   cursor: default;
 }
 
+/* It can't run there until something is done on that computer's card, which the row opens. */
+.side-card-device-item.fix {
+  color: var(--text-secondary);
+}
+
 .side-card-device-item-label {
   min-width: 0;
   overflow: hidden;
@@ -125,12 +130,6 @@
   margin-left: auto;
   display: inline-flex;
   color: var(--text-secondary);
-}
-
-.side-card-device-note {
-  padding: 2px var(--ui-menu-row-x) 4px;
-  color: var(--ui-faint);
-  font-size: 11px;
 }
 
 .side-card-device-check {
@@ -284,12 +283,6 @@
   overflow-wrap: anywhere;
   font-size: 11.5px;
   color: var(--text-primary);
-}
-
-.side-card-open-editor-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
 }
 
 /* After Mousse added its Include line to ~/.ssh/config: said once, with Undo. */

@@ -6,84 +6,10 @@ import {
   type FormEvent,
   type KeyboardEvent
 } from 'react'
-import type {
-  NetEngineDevice,
-  NetEngineJoinPreview,
-  NetEngineLinkJoin,
-  NetEngineStatus
-} from '../../../shared/netEngine/local'
-import { ROUTE_WORDS, unreachableDetail } from './engineRows'
-import { relayName } from '../../../shared/netEngine/routes'
+import type { NetEngineJoinPreview, NetEngineLinkJoin, NetEngineStatus } from '../../../shared/netEngine/local'
+import { ROUTE_WORDS } from './engineRows'
 import { AlsoLet } from './pairingParts'
-import { Switch } from '../settings/SettingsRow'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
-
-/**
- * What the inviting window shows once the other computer joined: connected, or finishing the other direction until
- * the row's stuck bound (`rowStuckMs`), then why and Retry.
- */
-export function JoinedLine({ device }: { device: NetEngineDevice }) {
-  const { call, busy, error } = useDaemonCall()
-  if (device.phoneBotsPending) return <PhoneBotSetup key={device.node} node={device.node} />
-  // Let in one way: done once it is let in.
-  if (device.direction === 'in')
-    return (
-      <p role="status" className="settings-muted">
-        {device.name} can use this computer.
-      </p>
-    )
-  if (device.state === 'connected')
-    return (
-      <p role="status" className="settings-muted">
-        {device.name} is connected.
-      </p>
-    )
-  if (!device.stuck)
-    return (
-      <p role="status" className="settings-muted">
-        {device.name} can use this computer; finishing the other direction…
-      </p>
-    )
-  return (
-    <div className="engine-link-ended" role="group" aria-label="Pairing did not finish">
-      <p role="alert" className="chat-error">
-        {error || unreachableDetail(device, 'in')}
-      </p>
-      <button
-        type="button"
-        className="settings-btn"
-        disabled={busy}
-        onClick={() => void call('netEngine.retry', { node: device.node })}
-      >
-        Retry
-      </button>
-    </div>
-  )
-}
-
-export function PhoneBotSetup({ node }: { node: string }) {
-  const { call, busy, error } = useDaemonCall()
-  const [enabled, setEnabled] = useState(true)
-  return (
-    <div className="engine-allow">
-      <div className="engine-allow-switch">
-        <span>Use my bots on this phone</span>
-        <Switch label="Use my bots on this phone" checked={enabled} disabled={busy} onChange={setEnabled} />
-      </div>
-      <div className="devices-dialog-actions">
-        <button
-          type="button"
-          className="settings-btn ui-btn-primary"
-          disabled={busy}
-          onClick={() => void call('netEngine.phoneBots.set', { node, yes: enabled })}
-        >
-          Save
-        </button>
-      </div>
-      {error && <p role="alert" className="chat-error">{error}</p>}
-    </div>
-  )
-}
 
 /** What Enter link says of a link it cannot read. */
 const DAMAGED = 'This link is damaged. Ask for a new one.'
@@ -360,15 +286,14 @@ export function JoinRoutes({
       {!!preview.destinations?.length && (
         <p
           className="settings-muted engine-destinations"
-          // A Mousse relay's address is never shown, not even here.
           title={`Connect lets this computer dial these addresses: ${preview.destinations
-            .map((item) => (item.kind === 'mousse' ? 'Mousse relay' : item.label))
+            .map((item) => item.label)
             .join(', ')}.`}
         >
           {preview.destinations
             .map((item) =>
-              // A relay is named by whose it is; its address is in the tooltip.
-              item.cls === 'relay' ? `Through ${relayName(item.kind)}` : `${item.label} (${ROUTE_WORDS[item.cls]})`
+              // A relay hint comes with no address.
+              item.cls === 'relay' ? 'Through a relay' : `${ROUTE_WORDS[item.cls]} ${item.label}`
             )
             .join(', ')}
         </p>

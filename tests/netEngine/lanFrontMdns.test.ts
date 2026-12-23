@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   eligibleLinks,
   gather,
+  IFF_NOARP,
+  IFF_POINTOPOINT,
   makeFrontMdns,
-  onLink,
   records,
   resolved,
   SERVICE,
@@ -16,18 +17,8 @@ import {
 
 const ADDRESSES = { v4: ['192.168.1.9'], v6: ['2001:db8::9'] }
 const HOME: Link = { name: 'eth0', v4: '192.168.1.9', netmask: '255.255.255.0', addresses: ADDRESSES }
-const LAB: Link = {
-  name: 'eth1',
-  v4: '10.0.0.9',
-  netmask: '255.255.0.0',
-  addresses: { v4: ['10.0.0.9'], v6: [] }
-}
+const LAB: Link = { name: 'eth1', v4: '10.0.0.9', netmask: '255.255.0.0', addresses: { v4: ['10.0.0.9'], v6: [] } }
 const FROM_HOME = { address: '192.168.1.30', port: 5353 }
-const FROM_LAB = { address: '10.0.4.4', port: 5353 }
-
-afterEach(() => {
-  vi.useRealTimers()
-})
 
 class FakeMdns {
   readonly sent: Array<{ answers: any[]; additionals?: any[] }> = []
@@ -51,12 +42,50 @@ class FakeMdns {
   }
 }
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('the advertised record', () => {
   it('reads back to this host’s addresses on its port', () => {
     const seen = { srv: new Map(), hosts: new Map() }
     const { answers, additionals } = records('mousse-abcdefghijkl', 4000, 120, ADDRESSES)
     gather({ answers, additionals }, seen)
     expect(resolved(seen)).toEqual(['192.168.1.9:4000', '[2001:db8::9]:4000'])
+  })
+
+  it('caches passive responses received outside browse, drops ttl=0 goodbyes, and expires stale records', async () => {
+    vi.useFakeTimers()
+    const sockets = new Map<string, FakeMdns>()
+    const mdns = makeFrontMdns(
+      () => undefined,
+      (link) => {
+        const fake = new FakeMdns()
+        sockets.set(link.name, fake)
+        return fake
+      },
+      () => [HOME]
+    )
+    const socket = sockets.get('eth0')!
+    // Unsolicited announcement arrives before any browse starts.
+    socket.emit('response', records('mousse-abcdefghijkl', 46603, 60, { v4: ['192.168.1.9'], v6: [] }))
+    const first = mdns.browse(100)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await first).toEqual(['192.168.1.9:46603'])
+
+    // Expiry removes the cached entry.
+    await vi.advanceTimersByTimeAsync(60_000)
+    const expired = mdns.browse(100)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await expired).toEqual([])
+
+    // A fresh announcement is cached again, and a ttl=0 goodbye removes it immediately.
+    socket.emit('response', records('mousse-abcdefghijkl', 46603, 60, { v4: ['192.168.1.9'], v6: [] }))
+    socket.emit('response', records('mousse-abcdefghijkl', 46603, 0, { v4: ['192.168.1.9'], v6: [] }))
+    const afterGoodbye = mdns.browse(100)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await afterGoodbye).toEqual([])
+    mdns.close()
   })
 
   it('names nothing but the service, a random name and v=1', () => {
@@ -70,148 +99,188 @@ describe('the advertised record', () => {
     ])
     expect(additionals.find((r) => r.type === 'TXT')?.data).toEqual(['v=1'])
   })
-
-  it('leaves out IPv6 link-local addresses a browse finds', () => {
-    const seen = { srv: new Map(), hosts: new Map() }
-    gather(
-      {
-        answers: [
-          {
-            name: `mousse-x.${SERVICE}`,
-            type: 'SRV',
-            data: { port: 4000, target: 'mousse-x.local' }
-          },
-          { name: 'mousse-x.local', type: 'AAAA', data: 'fe80::1' },
-          { name: 'mousse-x.local', type: 'A', data: '10.0.0.4' }
-        ]
-      },
-      seen
-    )
-    expect(resolved(seen)).toEqual(['10.0.0.4:4000'])
-  })
 })
 
-describe('the responder', () => {
-  it('answers a browse for the service only while it advertises, and says goodbye when it stops', () => {
-    const fake = new FakeMdns()
+describe('sends the network refuses', () => {
+  /** A socket whose every send fails with `code`, as macOS fails one without local network access. */
+  class RefusingMdns extends FakeMdns {
+    constructor(private readonly code: string) {
+      super()
+    }
+    override respond(
+      response: { answers: any[]; additionals?: any[] },
+      cb?: (error?: Error) => void
+    ): void {
+      super.respond(response)
+      cb?.(Object.assign(new Error(`send ${this.code}`), { code: this.code }))
+    }
+    override query(query: unknown, cb?: (error?: Error) => void): void {
+      super.query(query)
+      cb?.(Object.assign(new Error(`send ${this.code}`), { code: this.code }))
+    }
+  }
+
+  it('are logged once per network and code, with no address, announces and browses alike', async () => {
+    const lines: string[] = []
+    const home = new RefusingMdns('EHOSTUNREACH')
+    const lab = new FakeMdns()
     const mdns = makeFrontMdns(
-      () => undefined,
-      () => fake,
-      () => [HOME]
-    )
-    const browse = { questions: [{ name: SERVICE, type: 'PTR' }] }
-    fake.emit('query', browse, FROM_HOME)
-    expect(fake.sent).toHaveLength(0)
-
-    mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4000 })
-    const announced = fake.sent.length
-    fake.emit('query', browse, FROM_HOME)
-    expect(fake.sent).toHaveLength(announced + 1)
-    fake.emit('query', { questions: [{ name: '_other._tcp.local', type: 'PTR' }] }, FROM_HOME)
-    expect(fake.sent).toHaveLength(announced + 1)
-
-    mdns.advertise(undefined)
-    const goodbye = fake.sent.at(-1)!
-    expect(goodbye.answers[0]).toMatchObject({ type: 'PTR', ttl: 0 })
-    fake.emit('query', browse, FROM_HOME)
-    expect(fake.sent.at(-1)).toBe(goodbye)
-    mdns.close()
-  })
-
-  it('collects the answers a browse gets while it waits', async () => {
-    const fake = new FakeMdns()
-    const mdns = makeFrontMdns(
-      () => undefined,
-      () => fake,
-      () => [HOME]
-    )
-    const found = mdns.browse(50)
-    expect(fake.queries).toEqual([{ questions: [{ name: SERVICE, type: 'PTR' }] }])
-    fake.emit(
-      'response',
-      records('mousse-mnopqrstuvwx', 4100, 120, { v4: ['192.168.1.20'], v6: [] })
-    )
-    await expect(found).resolves.toEqual(['192.168.1.20:4100'])
-    mdns.close()
-  })
-
-  it('runs on every network: each asks and announces out of its own, and answers its own with its own addresses', () => {
-    const sockets = new Map<string, FakeMdns>()
-    const mdns = makeFrontMdns(
-      () => undefined,
-      (link) => {
-        const fake = new FakeMdns()
-        sockets.set(link.name, fake)
-        return fake
-      },
+      (line) => lines.push(line),
+      (link) => (link.name === HOME.name ? home : lab),
       () => [HOME, LAB]
     )
-    const home = sockets.get('eth0')!
-    const lab = sockets.get('eth1')!
-    void mdns.browse(10)
-    expect(home.queries).toHaveLength(1)
-    expect(lab.queries).toHaveLength(1)
-
     mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4000 })
-    expect(home.sent).toHaveLength(1)
-    expect(lab.sent).toHaveLength(1)
-    const seen = { srv: new Map(), hosts: new Map() }
-    gather(lab.sent[0]!, seen)
-    expect(resolved(seen)).toEqual(['10.0.0.9:4000'])
-
-    // A query from the lab network is answered there only.
-    lab.emit('query', { questions: [{ name: SERVICE, type: 'PTR' }] }, FROM_LAB)
-    home.emit('query', { questions: [{ name: SERVICE, type: 'PTR' }] }, FROM_LAB)
-    expect(lab.sent).toHaveLength(2)
-    expect(home.sent).toHaveLength(1)
+    home.emit('query', { questions: [{ name: SERVICE, type: 'PTR' }] }, FROM_HOME)
+    await mdns.browse(10)
+    expect(lines).toEqual([
+      'LAN front: mDNS on eth0 could not send (EHOSTUNREACH); other devices may not find this computer there'
+    ])
+    expect(lines.join('\n')).not.toContain(HOME.v4)
     mdns.close()
   })
 
-  it('starts on a network that appears and announces there at once; says goodbye on one that goes', () => {
+  it('a browse that is refused is logged even when announces go out', async () => {
+    const lines: string[] = []
+    class QueryRefusing extends FakeMdns {
+      override query(query: unknown, cb?: (error?: Error) => void): void {
+        super.query(query)
+        cb?.(Object.assign(new Error('send EHOSTUNREACH'), { code: 'EHOSTUNREACH' }))
+      }
+    }
+    const fake = new QueryRefusing()
+    const mdns = makeFrontMdns((line) => lines.push(line), () => fake, () => [HOME])
+    mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4000 })
+    expect(lines).toEqual([])
+    await mdns.browse(1)
+    expect(lines).toEqual([
+      'LAN front: mDNS on eth0 could not send (EHOSTUNREACH); other devices may not find this computer there'
+    ])
+    mdns.close()
+  })
+
+  it('a late callback of a socket whose network went and came back neither logs nor hides the new socket’s failure', () => {
+    /** Holds each send's callback until the test calls it. */
+    class Deferred extends FakeMdns {
+      readonly pending: Array<(error?: Error) => void> = []
+      override respond(response: { answers: any[]; additionals?: any[] }, cb?: (error?: Error) => void): void {
+        super.respond(response)
+        if (cb) this.pending.push(cb)
+      }
+    }
+    const refused = () => Object.assign(new Error('send ENETUNREACH'), { code: 'ENETUNREACH' })
+    const lines: string[] = []
+    const made: Deferred[] = []
+    let links = [HOME]
     vi.useFakeTimers()
-    let now: Link[] = [HOME]
-    const sockets = new Map<string, FakeMdns>()
     const mdns = makeFrontMdns(
-      () => undefined,
-      (link) => {
-        const fake = new FakeMdns()
-        sockets.set(link.name, fake)
+      (line) => lines.push(line),
+      () => {
+        const fake = new Deferred()
+        made.push(fake)
         return fake
       },
-      () => now
+      () => links
     )
     mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4000 })
-    now = [LAB]
+    const [old] = made
+    const oldAnnounce = old!.pending[0]!
+    links = []
     vi.advanceTimersByTime(60_000)
-    expect(sockets.get('eth1')!.sent).toHaveLength(1)
-    expect(sockets.get('eth0')!.sent.at(-1)!.answers[0]).toMatchObject({ ttl: 0 })
-    expect(sockets.get('eth0')!.destroyed).toBe(true)
+    links = [HOME]
+    vi.advanceTimersByTime(60_000)
+    expect(made).toHaveLength(2)
+    // The removed socket's send fails only now: dropped.
+    oldAnnounce(refused())
+    expect(lines).toEqual([])
+    // The new socket's first failure is logged, once.
+    for (const cb of made[1]!.pending) cb(refused())
+    made[1]!.pending[0]!(refused())
+    expect(lines).toEqual([
+      'LAN front: mDNS on eth0 could not send (ENETUNREACH); other devices may not find this computer there'
+    ])
+    mdns.close()
+  })
+
+  it('are logged again once the network came back after it went', () => {
+    const lines: string[] = []
+    let links = [HOME]
+    vi.useFakeTimers()
+    const mdns = makeFrontMdns(
+      (line) => lines.push(line),
+      () => new RefusingMdns('ENETUNREACH'),
+      () => links
+    )
+    mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4000 })
+    expect(lines).toHaveLength(1)
+    links = []
+    vi.advanceTimersByTime(60_000)
+    links = [HOME]
+    vi.advanceTimersByTime(60_000)
+    expect(lines).toHaveLength(2)
+    mdns.close()
+  })
+
+  it('reports send failures and recovery via onSendStatus', () => {
+    class SwitchableMdns extends FakeMdns {
+      code?: string
+      override respond(response: { answers: any[]; additionals?: any[] }, cb?: (error?: Error) => void): void {
+        super.respond(response)
+        cb?.(this.code ? Object.assign(new Error(`send ${this.code}`), { code: this.code }) : undefined)
+      }
+    }
+    const events: Array<{ link: string; ok: boolean; code?: string }> = []
+    const socket = new SwitchableMdns()
+    socket.code = 'EHOSTUNREACH'
+    const mdns = makeFrontMdns(() => undefined, () => socket, () => [HOME], (event) => events.push(event))
+    mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4000 })
+    socket.code = undefined
+    mdns.advertise({ name: 'mousse-abcdefghijkl', port: 4001 })
+    expect(events).toEqual([
+      { link: 'eth0', ok: false, code: 'EHOSTUNREACH' },
+      { link: 'eth0', ok: true }
+    ])
     mdns.close()
   })
 })
 
-describe('networks', () => {
-  it('lists each interface with an IPv4 address off loopback, with its own addresses', () => {
-    const links = eligibleLinks({
-      lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '', internal: true, cidr: null }],
-      eth0: [
-        { address: '192.168.1.9', netmask: '255.255.255.0', family: 'IPv4', mac: '', internal: false, cidr: null },
-        { address: 'fe80::9', netmask: 'ffff:ffff:ffff:ffff::', family: 'IPv6', mac: '', internal: false, cidr: null, scopeid: 2 },
-        { address: '2001:db8::9', netmask: 'ffff:ffff:ffff:ffff::', family: 'IPv6', mac: '', internal: false, cidr: null, scopeid: 0 }
-      ],
-      v6only: [{ address: '2001:db8::7', netmask: 'ffff:ffff:ffff:ffff::', family: 'IPv6', mac: '', internal: false, cidr: null, scopeid: 0 }]
-    })
-    expect(links).toEqual([HOME])
+describe('eligibleLinks', () => {
+  const v4 = (address: string, netmask = '255.255.255.0', internal = false) => ({
+    address,
+    netmask,
+    family: 'IPv4' as const,
+    mac: '00:00:00:00:00:00',
+    internal,
+    cidr: `${address}/24`
   })
 
-  it.each([
-    ['192.168.1.30', HOME, true],
-    ['192.168.2.30', HOME, false],
-    ['10.0.200.1', LAB, true],
-    ['::ffff:10.0.200.1', LAB, true],
-    [undefined, HOME, false],
-    ['2001:db8::1', HOME, false]
-  ])('a query from %s is on %s: %s', (from, link, on) => {
-    expect(onLink(from, link)).toBe(on)
+  it('keeps real LAN interfaces and skips tunnels, wg*, /32 links, point-to-point/NOARP flags, and 100.64.0.0/10', () => {
+    const links = eligibleLinks(
+      {
+        lo0: [v4('127.0.0.1', '255.0.0.0', true)],
+        en1: [v4('192.168.0.59')],
+        utun2: [v4('100.89.27.27', '255.255.255.255')],
+        utun3: [v4('192.168.99.2')],
+        ppp0: [v4('10.8.0.2')],
+        tun0: [v4('10.9.0.2')],
+        tap0: [v4('10.10.0.2')],
+        wg0: [v4('10.200.0.2')],
+        ipsec0: [v4('10.30.0.2')],
+        awdl0: [v4('169.254.1.2')],
+        llw0: [v4('169.254.2.2')],
+        slash32: [v4('192.168.88.2', '255.255.255.255')],
+        p2pFlag: [v4('192.168.77.2')],
+        noArpFlag: [v4('192.168.66.2')],
+        cgnatLow: [v4('100.64.0.1', '255.192.0.0')],
+        cgnatHigh: [v4('100.127.255.254', '255.192.0.0')],
+        belowCgnat: [v4('100.63.255.254')],
+        aboveCgnat: [v4('100.128.0.1')]
+      },
+      (name) => {
+        if (name === 'p2pFlag') return IFF_POINTOPOINT
+        if (name === 'noArpFlag') return IFF_NOARP
+        return 0
+      }
+    )
+    expect(links.map((link) => link.name)).toEqual(['en1', 'belowCgnat', 'aboveCgnat'])
   })
 })

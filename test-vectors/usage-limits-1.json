@@ -17,12 +17,6 @@
             "plan": "Max",
             "limits": [
               {
-                "id": "five_hour",
-                "label": "5-hour",
-                "left": 100,
-                "resetsAt": "2026-12-13T09:00:00.000Z"
-              },
-              {
                 "id": "seven_day",
                 "label": "Weekly",
                 "left": 42,
@@ -168,12 +162,6 @@
             "organization": "Example Labs",
             "plan": "Max",
             "limits": [
-              {
-                "id": "five_hour",
-                "label": "5-hour",
-                "left": 100,
-                "resetsAt": "2026-12-13T09:00:00.000Z"
-              },
               {
                 "id": "seven_day",
                 "label": "Weekly",

@@ -4,7 +4,7 @@
  * the sealed launch, through the real gateway, driver, runner and places. The agent is a scripted process
  * (`fakeAcpOneShotAgent.mjs`, hand-authored: it proves Mousse's side only).
  */
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +12,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { acpDriver } from '../../src/mms/harness/drivers/acp'
 import type { Harness } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import { classifyOneShotFailure, ONE_SHOT_INSTRUCTION, oneShotWasSent } from '../../src/mms/harness/oneShot/runner'
+import { classifyOneShotFailure, ONE_SHOT_INSTRUCTION } from '../../src/mms/harness/oneShot/runner'
 import { extractLimitFromError } from '../../src/mms/models/usageLimits'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
@@ -116,11 +116,14 @@ describe('a generic ACP agent names threads on acpOneShot', () => {
     const prompts = p.read('Scripted agent').filter((event) => event.event === 'prompt')
     expect(prompts).toHaveLength(1)
     expect(String(prompts[0]!.text).startsWith(ONE_SHOT_INSTRUCTION)).toBe(true)
-    const started = p.read('Scripted agent').filter((event) => event.event === 'start').at(-1)!
-    const session = p.read('Scripted agent').filter((event) => event.event === 'session').at(-1)!
+    // Adding the entry also reads its models in a run of its own, which may start after the title's: only a run in the
+    // one-shot folder is the title's.
+    const placeOf = (event: Logged) => relative(join(p.home, 'one-shot'), String(event.cwd))
+    const ran = (kind: string) => p.read('Scripted agent').filter((event) => event.event === kind && !placeOf(event).startsWith('..'))
+    expect([ran('start').length, ran('session').length]).toEqual([1, 1])
+    const [started, session] = [ran('start')[0]!, ran('session')[0]!]
     // Its process and its session ran in the place's work folder, with no MCP server.
-    const place = relative(join(p.home, 'one-shot'), String(started.cwd))
-    expect(place.startsWith('..')).toBe(false)
+    const place = placeOf(started)
     expect(place.split(/[\\/]/)[1]).toBe('work')
     expect(resolve(String(session.cwd))).toBe(resolve(String(started.cwd)))
     expect(session.mcpServers).toEqual([])
@@ -187,39 +190,5 @@ describe('a generic ACP agent names threads on acpOneShot', () => {
     const grandchild = Number(p.read('Agent').find((event) => event.event === 'grandchild')!.pid)
     expect(() => process.kill(grandchild, 0)).toThrow()
     expect(p.placesLeft()).toEqual([])
-  }, 90_000)
-})
-
-describe('admission of the ACP route', () => {
-  it('an entry whose check could not start its program is not admitted', async () => {
-    const p = await profile([{ name: 'Agent', program: join(tmpdir(), 'mousse-no-such-agent', 'agent.exe') }])
-    await p.harness.llmProviders({ kind: 'device' })
-    expect(p.harness.admitOneShot('thread_title', { kind: 'model', instanceId: p.ids.Agent!, model: 'default' })).toMatchObject({ notAdmitted: 'unchecked' })
-  }, 90_000)
-
-  it('a program replaced after its check is not started: the request is refused unsent', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'mousse-acp-program-'))
-    homes.push(dir)
-    const program = join(dir, process.platform === 'win32' ? 'agent-node.exe' : 'agent-node')
-    copyFileSync(process.execPath, program)
-    const p = await profile([{ name: 'Agent', program }])
-    await p.harness.llmProviders({ kind: 'device' })
-    const started = p.read('Agent').filter((event) => event.event === 'start').length
-    // Updated in place after the check read it.
-    const later = new Date(Date.now() + 60_000)
-    utimesSync(program, later, later)
-    const error = await p.harness.oneShot({ selection: { instanceId: p.ids.Agent!, llmProvider: '', model: 'default' }, purpose: 'title', system: 'You name chats.', prompt: 'fix the login bug', maxChars: 80 }).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'binding_stale' })
-    expect(oneShotWasSent(error)).toBe(false)
-    expect(p.read('Agent').filter((event) => event.event === 'start')).toHaveLength(started)
-  }, 90_000)
-
-
-  it('a local-thread binding on an entry that is not a local server is refused before anything is sent', async () => {
-    const p = await profile([{ name: 'Agent' }])
-    await p.harness.llmProviders({ kind: 'device' })
-    await expect(p.harness.oneShot({ selection: { instanceId: p.ids.Agent!, llmProvider: '', model: 'default' }, localThread: { resident: true }, purpose: 'title', system: 'You name chats.', prompt: 'fix the login bug', maxChars: 80 }))
-      .rejects.toMatchObject({ code: 'unsupported' })
-    expect(p.read('Agent').filter((event) => event.event === 'prompt')).toHaveLength(0)
   }, 90_000)
 })

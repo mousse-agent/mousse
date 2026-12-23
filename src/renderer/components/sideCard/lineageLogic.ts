@@ -21,7 +21,7 @@ type LineageSubagent = Pick<SubagentSummary, 'childThreadId' | 'state' | 'create
  * Claude Code's `Agent`). A native one has no thread: `childThreadId` is the call's message id, and its row
  * shows its card in the conversation instead of opening a thread.
  */
-export type LineageEntry = Pick<SubagentSummary, 'childThreadId' | 'state' | 'createdAt' | 'updatedAt' | 'title' | 'provider' | 'model' | 'waitingOn' | 'computer' | 'wakeSet'> & {
+export type LineageEntry = Pick<SubagentSummary, 'childThreadId' | 'state' | 'createdAt' | 'updatedAt' | 'title' | 'provider' | 'model' | 'effort' | 'waitingOn' | 'computer' | 'wakeSet'> & {
   native?: boolean
   launched?: boolean
   /** A native subagent's line under its name: its kind of agent in plain words and its model (`nativeSubagentLabel`). */
@@ -124,12 +124,6 @@ export function groupLineageSubagents<T extends LineageSubagent>(subagents: read
   return { running, finished }
 }
 
-/** Running subagents first, then finished ones, each in their group's order. */
-export function orderLineageSubagents<T extends LineageSubagent>(subagents: readonly T[]): T[] {
-  const { running, finished } = groupLineageSubagents(subagents)
-  return [...running, ...finished]
-}
-
 /** Label of the folded group of finished subagents: "3 finished", or "3 finished · 1 failed". */
 export function finishedGroupLabel(finished: readonly Pick<LineageEntry, 'state' | 'launched'>[]): string {
   const failed = finished.filter((subagent) => subagent.state === 'failed').length
@@ -148,8 +142,6 @@ export function sliceLineage<T>(ordered: readonly T[], expanded: boolean, limit 
   if (expanded || ordered.length <= limit) return { visible: [...ordered], hiddenCount: 0 }
   return { visible: ordered.slice(0, limit), hiddenCount: ordered.length - limit }
 }
-
-export { formatAgo }
 
 const RUNNING_LABELS: Record<string, string> = {
   needs_input: 'Needs input',
@@ -198,9 +190,9 @@ export function lineageSubagentName(subagent: Pick<SubagentSummary, 'title'>): s
  * parent's. The provider's icon beside it names the provider, so neither its id (`codex:chatgpt-subscription`) nor
  * Claude's brand is repeated ("Opus 5.5", "GPT-6.1 Sol · High"); a reasoning level the agent chose stays.
  */
-export function lineageModelLabel(subagent: Pick<SubagentSummary, 'provider' | 'model'>): string | null {
+export function lineageModelLabel(subagent: Pick<SubagentSummary, 'provider' | 'model' | 'effort'>): string | null {
   if (!subagent.model?.trim()) return null
-  return modelLabel(resolveModelChoice({ provider: subagent.provider ?? '', model: subagent.model }), { short: true }) || null
+  return modelLabel(resolveModelChoice({ provider: subagent.provider ?? '', model: subagent.model, effort: subagent.effort }), { short: true }) || null
 }
 
 /** The error of a daemon that does not know the method (the code survives the socket; over IPC only the message does). */

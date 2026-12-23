@@ -22,14 +22,29 @@ export interface OwnerRelaySource {
  * `content`, so Forget can blank them and handoffs and search never carry them.
  */
 export interface OwnerRelayRow extends OwnerRelaySource {
-  /** The question as the thread asked it. */
+  /** The question as the thread asked it (a card's first question). */
   prompt: string
   /** Typed: the owner's words, exactly as saved. */
   text?: string
   /** Option: the option they tapped. */
   option?: { id: string; label: string }
+  /**
+   * A card of several questions answered at once (docs/plans/owner-answer-relay.md, "Several questions in one card"):
+   * each question and the owner's answer to it, in the thread's order. The words are only here then, never in `text`
+   * or `option`; `kind` and `prompt` are the first question's.
+   */
+  parts?: OwnerRelayPart[]
   /** The owner forgot the message: the words are gone. */
   forgotten?: true
+}
+
+/** One question of a card the owner answered through their bot, and their answer: their words, or the option they tapped. */
+export interface OwnerRelayPart {
+  questionId: string
+  prompt: string
+  kind: OwnerRelayKind
+  text?: string
+  option?: { id: string; label: string }
 }
 
 /** The prefix of a link to one message of a bot's chat. */

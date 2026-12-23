@@ -60,3 +60,11 @@
 .bot-tag.is-across:hover {
   background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
 }
+
+.bot-tag.is-group {
+  cursor: default;
+}
+
+.bot-tag.is-group:hover {
+  background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
+}

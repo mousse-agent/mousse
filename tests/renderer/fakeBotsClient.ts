@@ -3,7 +3,7 @@
  * details held in memory, every call recorded, and the three bot events pushed by hand.
  */
 import { vi } from 'vitest'
-import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../src/shared/bots/personal/chat'
+import { waitsOnOwner, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../src/shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../src/shared/bots/personal/memory'
 import type { BotDevicesView } from '../../src/shared/bots/personal/deviceAccess'
 import type { BotChatGrantView } from '../../src/shared/bots/personal/offers'
@@ -16,6 +16,18 @@ import { noMarks, withMark, type BotMarksByRef } from '../../src/shared/bots/per
 import type { PersonalBotsClient, PersonalBotsEvents } from '../../src/renderer/services/personalBotsClient'
 import type { SecretShareView } from '../../src/shared/secform'
 import type { BotFolderListing } from '../../src/shared/bots/personal/remoteFiles'
+
+const SONNET = { instanceId: 'claude', model: 'sonnet' }
+const MODEL_CHOICES = {
+  providers: [{ id: 'claude', instanceId: 'claude', label: 'Claude', models: [{ id: 'sonnet', label: 'Sonnet' }] }],
+  computer: 'this_computer',
+  computers: [{ id: 'this_computer', name: 'Desk' }]
+}
+
+export const readyBotModelChoices = {
+  ...MODEL_CHOICES,
+  last: { talk: SONNET, work: SONNET }
+}
 
 export const AT = '2026-11-07T09:00:00.000Z'
 
@@ -172,7 +184,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     messages: vi.fn((botId, page = {}) => record('messages', [botId, page], () => {
       const all = fake.chats[botId] ?? []
       const before = page.beforeSeq === undefined ? all : all.filter((row) => row.seq < page.beforeSeq!)
-      return { messages: before.slice(-(page.limit ?? 100)), ...(fake.live[botId] ? { live: fake.live[botId] } : {}) }
+      // As the service: the newest page also brings every message that waits on the owner, however old.
+      return { messages: before.slice(-(page.limit ?? 100)), ...(fake.live[botId] ? { live: fake.live[botId] } : {}), ...(page.beforeSeq === undefined ? { open: all.filter(waitsOnOwner) } : {}) }
     })),
     send: vi.fn((botId, text, clientRequestId, attachments, replyTo) => record('send', [botId, text, clientRequestId, attachments, ...(replyTo ? [replyTo] : [])], () => {
       // The service saves the files in the bot's files folder; the row names the copies: by full path on this
@@ -199,15 +212,26 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     remoteWebPicture: vi.fn((botId, messageId, src, hash, width) => record('remoteWebPicture', [botId, messageId, src, hash, width], () => ({ path: `/home/me/.mousse/bots/remote-files/web-${(hash ?? 'f'.repeat(16)).slice(0, 16)}.png`, name: `web-${(hash ?? 'f'.repeat(16)).slice(0, 16)}.png`, size: 3 }))),
     // A picture from the web a bot's message shows, as the bot's computer hands it over (`bots.chat.webPicture`): three bytes.
     webPicture: vi.fn((botId, messageId, src, offset) => record('webPicture', [botId, messageId, src, offset], () => ({ mime: 'image/png', size: 3, offset, dataB64: 'AQID' }))),
-    stop: vi.fn((botId) => record('stop', [botId], () => undefined)),
+    stop: vi.fn((botId, activationId?: string) => record('stop', activationId ? [botId, activationId] : [botId], () => undefined)),
     stopWork: vi.fn((botId, workId) => record('stopWork', [botId, workId], () => undefined)),
     markRead: vi.fn((botId, at) => record('markRead', [botId, at], () => undefined)),
+    typing: vi.fn((botId) => record('typing', [botId], () => undefined)),
     react: vi.fn((botId, messageId, emoji) => record('react', [botId, messageId, emoji], () => {
       const rows = fake.chats[botId] ?? []
       const at = rows.findIndex((entry) => entry.id === messageId)
       if (at < 0) throw new Error('No such message')
       const { reaction: _old, ...rest } = rows[at]!
       rows[at] = emoji === null ? rest : { ...rest, reaction: emoji }
+      return rows[at]!
+    })),
+    undoSettings: vi.fn((botId, messageId) => record('undoSettings', [botId, messageId], () => {
+      const rows = fake.chats[botId] ?? []
+      const at = rows.findIndex((entry) => entry.id === messageId)
+      rows[at] = { ...rows[at]!, cards: rows[at]!.cards!.map((card) => {
+        if (card.type !== 'settings') return card
+        const { undo: _undo, ...rest } = card
+        return { ...rest, undone: true as const }
+      }) }
       return rows[at]!
     })),
     answer: vi.fn((botId, askId, answer) => record('answer', [botId, askId, answer], () => {
@@ -226,10 +250,23 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const bubble = rows.find((entry) => entry.question?.questionId === questionId)
       if (!bubble?.question) throw Object.assign(new Error('This bot has no such question.'), { code: 'question_not_found' })
       if (bubble.question.status === 'answered') throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' })
-      const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, answer: choice, answeredWith: 'choice' as const } }
-      const reply = message(++seq, { id: `sent:${clientRequestId}`, author: 'owner', text: choice, clientRequestId, replyTo: { id: bubble.id, author: 'bot', text: bubble.text.slice(0, bubble.plainFrom).trim() }, answers: { questionId, tapped: true }, ...(bubble.activationId ? { activationId: bubble.activationId } : {}) })
+      // A card's answers sent together are the owner's message listing them, not a tap.
+      const card = Array.isArray(choice) ? choice : undefined
+      const text = card ? card.map((entry, index) => `${index + 1}. ${'choice' in entry ? entry.choice : entry.text.trim()}`).join('\n') : choice as string
+      const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, ...(card ? {} : { answer: text, answeredWith: 'choice' as const }) } }
+      const reply = message(++seq, { id: `sent:${clientRequestId}`, author: 'owner', text, clientRequestId, replyTo: { id: bubble.id, author: 'bot', text: bubble.text.slice(0, bubble.plainFrom).trim() }, answers: { questionId, tapped: !card }, ...(bubble.activationId ? { activationId: bubble.activationId } : {}) })
       fake.chats[botId] = [...rows.map((entry) => (entry.id === bubble.id ? next : entry)), reply]
       return { message: reply, question: next }
+    })),
+    // Skip writes no message: the question's bubble says it was skipped.
+    skipQuestion: vi.fn((botId, questionId) => record('skipQuestion', [botId, questionId], () => {
+      const rows = fake.chats[botId] ?? []
+      const bubble = rows.find((entry) => entry.question?.questionId === questionId)
+      if (!bubble?.question) throw Object.assign(new Error('This bot has no such question.'), { code: 'question_not_found' })
+      if (bubble.question.status !== 'open') throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' })
+      const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, skipped: true as const } }
+      fake.chats[botId] = rows.map((entry) => (entry.id === bubble.id ? next : entry))
+      return { question: next }
     })),
     setPermission: vi.fn((botId, permissionId, enabled) => record('setPermission', [botId, permissionId, enabled], () => {
       const next = permissionId === 'full_trust' ? { ...detail(botId), fullTrust: enabled } : { ...detail(botId), permissions: detail(botId).permissions.map((item) => item.id === permissionId ? { ...item, enabled } : item) }
@@ -242,8 +279,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       return next
     })),
     addSchedule: vi.fn((botId, when, prompt, model) => record('addSchedule', [botId, when, prompt, model], () => detail(botId))),
-    model: vi.fn((botId) => record('model', [botId], () => ({ model: null, models: [{ model: 'sonnet', label: 'Claude · sonnet' }], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }))),
-    setModel: vi.fn((botId, model) => record('setModel', [botId, model], () => detail(botId).summary)),
+    model: vi.fn((botId) => record('model', [botId], () => ({ ...MODEL_CHOICES, slots: { talk: null, work: null } }))),
     setSlots: vi.fn((botId, change) => record('setSlots', [botId, change], () => detail(botId).summary)),
     setCustomSlot: vi.fn((botId, name, pick, description) => record('setCustomSlot', [botId, name, pick, description], () => detail(botId).summary)),
     clearChat: vi.fn((botId) => record('clearChat', [botId], () => { fake.chats[botId] = [] })),
@@ -259,7 +295,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.memory[botId] = []
       return detail(botId).summary
     })),
-    modelChoices: vi.fn((node?: string) => record('modelChoices', node ? [node] : [], () => ({ models: [{ model: 'sonnet', label: 'Claude · sonnet' }], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }] }))),
+    modelChoices: vi.fn((node?: string) => record('modelChoices', node ? [node] : [], () => readyBotModelChoices)),
     removeSchedule: vi.fn((botId, scheduleId) => record('removeSchedule', [botId, scheduleId], () => {
       const next = { ...detail(botId), runs: detail(botId).runs.filter((item) => item.id !== scheduleId) }
       fake.details[botId] = next

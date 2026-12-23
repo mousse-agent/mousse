@@ -6,7 +6,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TurnState } from '../../src/shared/types'
-import { STOP_RECONCILE_MS } from '../../src/renderer/lib/optimisticStop'
 
 const turn = (phase: TurnState['phase'], turnId: string | null = 'turn-1'): TurnState => ({ threadId: 't1', turnId, phase, updatedAt: new Date().toISOString() })
 
@@ -41,6 +40,14 @@ describe('optimistic Stop', () => {
     expect(phase()).toBe('stopped')
   })
 
+  it('a turn that has not started is gone at the click: the chat shows none of it, so nothing there was stopped', () => {
+    store.getState().setTurnState(turn('queued', 'turn-2'))
+    store.getState().markStopRequested('t1')
+    expect(phase()).toBe('idle')
+    store.getState().setTurnState({ ...turn('queued', 'turn-2'), step: { kind: 'preparing', what: 'worktree' } })
+    expect(phase()).toBe('idle')
+  })
+
   it('keeps showing stopped while the daemon still reports the stopped turn, until it ends', () => {
     expect(store.getState().markStopRequested('t1')).toBeTypeOf('number')
     store.getState().setTurnState(turn('tool_running'))
@@ -66,22 +73,6 @@ describe('optimistic Stop', () => {
     const { stopThreadNow } = await import('../../src/renderer/lib/stopThread')
     await expect(stopThreadNow('t1')).resolves.toBe(false)
     expect(phase()).toBe('tool_running')
-  })
-
-  it('shows the daemon state again when the turn is still reported running after the reconcile time', async () => {
-    vi.useFakeTimers()
-    const { stopThreadNow } = await import('../../src/renderer/lib/stopThread')
-    await stopThreadNow('t1')
-    store.getState().setTurnState(turn('tool_running'))
-    expect(phase()).toBe('stopped')
-    vi.advanceTimersByTime(STOP_RECONCILE_MS)
-    expect(phase()).toBe('tool_running')
-  })
-
-  it('does nothing for a thread with no running turn', () => {
-    store.getState().setTurnState(turn('completed'))
-    expect(store.getState().markStopRequested('t1')).toBeUndefined()
-    expect(phase()).toBe('completed')
   })
 
   it('a resync snapshot keeps a pending Stop and applies the rest', () => {

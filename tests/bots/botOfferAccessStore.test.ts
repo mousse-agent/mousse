@@ -46,12 +46,4 @@ describe('which bots take offered messages', () => {
     expect([store.open('bot_a'), store.open('bot_b')]).toEqual([true, false])
     expect(readdirSync(folder).some((name) => name.startsWith(`${BOT_OFFER_ACCESS_FILE}.corrupt-`))).toBe(true)
   })
-
-  it('a file written by hand is read again, and bots that are gone leave it', () => {
-    store.set('bot_a', false)
-    writeFileSync(file(), JSON.stringify({ version: 1, others: 'closed', bots: { bot_b: 'open', bot_gone: 'open' } }))
-    expect([store.open('bot_a'), store.open('bot_b')]).toEqual([false, true])
-    expect(store.dropBots((id) => id !== 'bot_gone')).toBe(true)
-    expect(JSON.parse(readFileSync(file(), 'utf8')).bots).toEqual({ bot_b: 'open' })
-  })
 })

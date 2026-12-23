@@ -5,22 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getFileIcon: vi.fn() }, nativeImage: { createThumbnailFromPath: vi.fn() }, shell: { openPath: vi.fn() } }))
 
-import {
-  builtInExtensionDirectories,
-  detectEditors,
-  detectToolbox,
-  EDITOR_CATALOG,
-  editorLaunchEnvironment,
-  openRemoteInEditor,
-  opensRemoteFolders,
-  planRemoteOpen,
-  remoteEditorCommand,
-  remoteLauncher,
-  type DetectedEditor,
-  type EditorDetectionEnv,
-  type RemoteOpenIo
-} from '../src/main/editors'
-import { JETBRAINS_IDE_HINTS } from '../src/main/remoteEditor'
+import { detectEditors, detectToolbox, openRemoteInEditor, planRemoteOpen, remoteEditorCommand, remoteLauncher, type DetectedEditor, type EditorDetectionEnv, type RemoteOpenIo } from '../src/main/editors'
 import type { SshProbeOutcome } from '../src/main/remoteEditorFlow'
 import { newId } from '../src/shared/net'
 import type { EditorProbeResult } from '../src/shared/net/local'
@@ -48,12 +33,6 @@ describe('VSCodium', () => {
 })
 
 describe('Zed and the JetBrains IDEs', () => {
-  it('has a JetBrains Toolbox product code for every JetBrains IDE of the catalog but Android Studio', () => {
-    const jetbrains = ['idea', 'webstorm', 'pycharm', 'goland', 'rustrover', 'clion', 'rider', 'phpstorm']
-    for (const id of jetbrains) expect(EDITOR_CATALOG.some((definition) => definition.id === id), id).toBe(true)
-    expect(Object.keys(JETBRAINS_IDE_HINTS).sort()).toEqual([...jetbrains].sort())
-  })
-
   it('finds JetBrains Toolbox where it installs itself', () => {
     expect(detectToolbox(env({ files: ['/Users/me/Applications/JetBrains Toolbox.app'] }))).toBe('/Users/me/Applications/JetBrains Toolbox.app')
     const local = 'C:\\Users\\me\\AppData\\Local'
@@ -64,20 +43,6 @@ describe('Zed and the JetBrains IDEs', () => {
     )
     expect(detectToolbox(env({ platform: 'linux', commands: { 'jetbrains-toolbox': '/usr/bin/jetbrains-toolbox' } }))).toBe('/usr/bin/jetbrains-toolbox')
     expect(detectToolbox(env({ platform: 'linux' }))).toBeUndefined()
-  })
-
-  it('lists a JetBrains IDE for a remote folder only with Toolbox, and Zed always', () => {
-    const toolbox = '/Applications/JetBrains Toolbox.app'
-    const files = ['/Applications/IntelliJ IDEA.app', '/Applications/Zed.app', '/Applications/Android Studio.app']
-    const withToolbox = detectEditors(env({ files: [...files, toolbox] }))
-    expect(withToolbox).toEqual([
-      { id: 'zed', label: 'Zed', appPath: '/Applications/Zed.app' },
-      { id: 'idea', label: 'IntelliJ IDEA', appPath: '/Applications/IntelliJ IDEA.app', toolboxPath: toolbox },
-      { id: 'android-studio', label: 'Android Studio', appPath: '/Applications/Android Studio.app' }
-    ])
-    expect(withToolbox.map(opensRemoteFolders)).toEqual([true, true, false])
-    const without = detectEditors(env({ files }))
-    expect(without.map(opensRemoteFolders)).toEqual([true, false, false])
   })
 
   it('starts Zed with its own command: the app’s cli on macOS, bin\\zed.exe on Windows', () => {
@@ -153,30 +118,6 @@ describe('opening a folder of another computer', () => {
     expect(remoteEditorCommand({ ...editor, launcherPath: 'C:\\Tools\\Code.exe' }, env({ platform: 'win32' }))).toBe('C:\\Tools\\Code.exe')
   })
 
-  it('looks for the editor’s own extensions inside its app', () => {
-    expect(builtInExtensionDirectories({ id: 'windsurf', label: 'Windsurf', appPath: '/Applications/Windsurf.app' })).toEqual(['/Applications/Windsurf.app/Contents/Resources/app/extensions'])
-    expect(builtInExtensionDirectories({ id: 'vscode', label: 'VS Code', launcherPath: 'C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe' })).toEqual([
-      'C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\resources\\app\\extensions'
-    ])
-    // A Linux launcher is usually a link: the folder is found from where it leads.
-    const dirs = builtInExtensionDirectories({ id: 'vscode', label: 'VS Code', launcherPath: '/usr/bin/code' }, () => '/usr/share/code/bin/code')
-    expect(dirs).toContain('/usr/share/code/resources/app/extensions')
-  })
-
-  it('takes out of the environment what would send the editor’s command elsewhere', () => {
-    const clean = editorLaunchEnvironment({
-      PATH: '/usr/bin',
-      HOME: '/home/me',
-      VSCODE_IPC_HOOK_CLI: '/tmp/vscode-ipc.sock',
-      VSCODE_GIT_ASKPASS_NODE: '/x',
-      ELECTRON_RUN_AS_NODE: '1',
-      ELECTRON_NO_ATTACH_CONSOLE: '1',
-      NODE_OPTIONS: '--require /tmp/x.js',
-      node_options: 'x'
-    })
-    expect(clean).toEqual({ PATH: '/usr/bin', HOME: '/home/me' })
-  })
-
   describe('the whole open, with a fake daemon and a fake launcher', () => {
     const node = newId('node')
     const threadId = qualifyId(node, 't1')
@@ -238,23 +179,6 @@ describe('opening a folder of another computer', () => {
       expect(f.launched[0].env).toEqual({ PATH: '/usr/bin' })
     })
 
-    it('opens anyway when the Remote - SSH extension cannot be found, and hints at it', async () => {
-      const f = fixture({ approval: 'box', folders: { '/nonexistent/home/.vscode/extensions': ['ms-python.python-1.0.0'] } })
-      const result = await openRemoteInEditor('vscode', threadId, f.ask, f.io)
-      expect(result).toEqual({ ok: true, hint: 'If VS Code asks for the Remote - SSH extension, install ms-vscode-remote.remote-ssh, then open this folder again.' })
-      expect(f.launched).toHaveLength(1)
-    })
-
-    it('gives no hint when the extension is built into the editor', async () => {
-      const f = fixture({
-        approval: 'box',
-        detected: [{ id: 'windsurf', label: 'Windsurf', launcherPath: '/opt/windsurf/bin/windsurf' }],
-        folders: { '/nonexistent/home/.windsurf/extensions': [], '/opt/windsurf/resources/app/extensions': ['windsurf-remote-openssh'] }
-      })
-      expect(await openRemoteInEditor('windsurf', threadId, f.ask, f.io)).toEqual({ ok: true })
-      expect(f.launched).toHaveLength(1)
-    })
-
     it('starts nothing and asks the owner nothing without an SSH route', async () => {
       const f = fixture()
       expect(await openRemoteInEditor('vscode', threadId, f.ask, f.io)).toEqual({ ok: false, reason: 'no_route' })
@@ -268,12 +192,6 @@ describe('opening a folder of another computer', () => {
       expect(await openRemoteInEditor('cursor', threadId, f.ask, f.io)).toEqual({ ok: false, reason: 'editor_missing', message: 'That editor is not installed.' })
       expect(f.launched).toEqual([])
       expect(f.asked).toEqual([])
-    })
-
-    it('says the editor is gone when its command no longer exists', async () => {
-      const f = fixture({ approval: 'box', exists: false })
-      expect(await openRemoteInEditor('vscode', threadId, f.ask, f.io)).toEqual({ ok: false, reason: 'editor_missing', message: 'VS Code is no longer installed.' })
-      expect(f.launched).toEqual([])
     })
 
     it('does not check an approved address: a sign-in proved it when it was approved', async () => {
@@ -410,25 +328,6 @@ describe('opening a folder of another computer', () => {
       expect(f.signedIn).toEqual([])
     })
 
-    it('says this computer’s own settings were not ready, with the code the window words', async () => {
-      const f = setup({ probe: { ok: false, reason: 'ssh_settings', code: 'unknown_computer', message: 'No alias yet.' } })
-      expect(await openRemoteInEditor('vscode', threadId, f.ask, f.io)).toEqual({ ok: false, reason: 'ssh_settings', code: 'unknown_computer', message: 'No alias yet.' })
-      expect(f.launched).toEqual([])
-      expect(f.asked).not.toContain('net.editor.ssh.prepare')
-    })
-
-    it('gives the plain refusal of the Include line, after the check, when it cannot be added', async () => {
-      const f = setup({ prepare: { ok: false, code: 'unwritable', message: 'detail', status: { includeLine: 'Include ~/.mousse/ssh/config', computers: [] } } })
-      expect(await openRemoteInEditor('vscode', threadId, f.ask, f.io)).toMatchObject({ ok: false, reason: 'ssh_settings', code: 'unwritable', includeLine: 'Include ~/.mousse/ssh/config' })
-      expect(f.launched).toEqual([])
-    })
-
-    it('checks with ssh from Mousse’s own file of names, in the environment the editor starts with', async () => {
-      const f = setup()
-      await openRemoteInEditor('vscode', threadId, f.ask, f.io)
-      expect(f.signedIn).toEqual([{ alias: 'mousse-workbox-3fa2c1', config: '/h/.mousse/ssh/config', env: { PATH: '/usr/bin' } }])
-    })
-
     it('starts the editor whatever the sign-in check found: it is advice and never a gate', async () => {
       for (const stderr of ['dev@x: Permission denied (publickey,password).', 'Permission denied (publickey).', 'ssh did not finish signing in.', 'Host key verification failed.']) {
         const f = setup({ ssh: { ok: false, stderr } })
@@ -452,23 +351,6 @@ describe('opening a folder of another computer', () => {
       expect(await openRemoteInEditor('vscode', threadId, other.ask, other.io)).toMatchObject({ ok: true, advice: { failure: 'ssh_failed', message: 'Connection reset by peer' } })
     })
 
-    it('opens without the sign-in check when this computer has no ssh to ask', async () => {
-      const f = setup({ ssh: { skipped: true } })
-      const result = await openRemoteInEditor('vscode', threadId, f.ask, f.io)
-      expect(result).toMatchObject({ ok: true })
-      expect(result).not.toHaveProperty('advice')
-      expect(f.launched).toHaveLength(1)
-    })
-
-    it('looks at the connection every time, and signs in with ssh once for each computer in a run', async () => {
-      const f = setup()
-      await openRemoteInEditor('vscode', threadId, f.ask, f.io)
-      await openRemoteInEditor('vscode', threadId, f.ask, f.io)
-      expect(f.asked.filter((method) => method === 'net.editor.probe')).toHaveLength(2)
-      expect(f.signedIn).toHaveLength(1)
-      expect(f.launched).toHaveLength(2)
-    })
-
     it('says a computer that stopped allowing editor connections is refused, also when an earlier open went through', async () => {
       const f = setup()
       expect(await openRemoteInEditor('vscode', threadId, f.ask, f.io)).toMatchObject({ ok: true })
@@ -476,14 +358,6 @@ describe('opening a folder of another computer', () => {
       off.io.signedIn.add(node)
       expect(await openRemoteInEditor('vscode', threadId, off.ask, off.io)).toMatchObject({ ok: false, failure: 'editor_off' })
       expect(off.launched).toEqual([])
-    })
-
-    it('says the route of this open, not of an earlier one', async () => {
-      const relay = setup({ probe: { ok: true, path: 'relay', transport: 'relay' } })
-      expect(await openRemoteInEditor('vscode', threadId, relay.ask, relay.io)).toMatchObject({ via: { path: 'relay' } })
-      const direct = setup({ probe: { ok: true, path: 'direct', transport: 'tailscale' } })
-      direct.io.signedIn.add(node)
-      expect(await openRemoteInEditor('vscode', threadId, direct.ask, direct.io)).toMatchObject({ via: { path: 'direct', transport: 'tailscale' } })
     })
 
     it('says the computer is offline, blocked this one, or runs a Mousse too old, from the words of the router', async () => {

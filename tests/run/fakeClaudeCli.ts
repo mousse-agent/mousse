@@ -49,6 +49,9 @@ export const messageStart = (uuid?: string): Frame => ({
   event: { type: 'message_start', message: { id: `msg-${uuid ?? 'next'}`, type: 'message', role: 'assistant', content: [] } }
 })
 
+/** The top-level assistant message is whole: no more calls follow in it. */
+export const messageStop = (): Frame => ({ type: 'stream_event', session_id: SESSION, parent_tool_use_id: null, event: { type: 'message_stop' } })
+
 export const toolStart = (id: string, name: string, uuid?: string): Frame => ({
   type: 'stream_event',
   session_id: SESSION,
@@ -132,6 +135,8 @@ export class FakeClaudeProcess {
   /** Every message read from the prompt stream, in order. */
   readonly inputs: SDKUserMessage[] = []
   readonly permissionModes: string[] = []
+  /** The mode `setPermissionMode` answers as the one in effect; by default none, like a host that says nothing. */
+  permissionModeApplied: ((asked: string) => string | undefined) | undefined
   /** Every `applyFlagSettings` call, in order. */
   readonly flagSettings: Array<Record<string, unknown>> = []
   /** `applyFlagSettings` rejects (`'throw'`) or never answers (`'hang'`), like a Claude Code that cannot switch in place. */
@@ -445,6 +450,8 @@ export class FakeClaudeProcess {
       setPermissionMode: async (mode: string) => {
         await this.permissionGate
         this.permissionModes.push(mode)
+        const applied = this.permissionModeApplied?.(mode)
+        return applied === undefined ? undefined : { mode: applied }
       },
       // Like the real Claude Code (2.1.322): the set replaces the one registered before; a server is added when its
       // config is new or changed (an unchanged one stays connected), and one that failed is added and named in `errors`.

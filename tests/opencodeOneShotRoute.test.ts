@@ -14,8 +14,7 @@ import { opencodeDriver } from '../src/mms/harness/drivers/opencode'
 import type { Harness } from '../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../src/mms/harness/instanceMap'
 import { ONE_SHOT_INSTRUCTION } from '../src/mms/harness/oneShot/runner'
-import { OPENCODE_CONSOLE_FACTS, OPENCODE_FREE_FACTS, OPENCODE_SEALED_FACTS } from '../src/mms/harness/oneShot/routes'
-import { opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns } from '../src/mms/harness/opencode/oneShot'
+import { opencodeDatabasePath } from '../src/mms/harness/opencode/oneShot'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 import { testHarness } from '../src/mms/run/testkit/harness'
@@ -148,29 +147,4 @@ describe.skipIf(!binary)('OpenCode names threads on opencode:sealed (real OpenCo
     }
     expect(placesLeft(user.profile)).toEqual([])
   }, 120_000)
-})
-
-describe('the route of each OpenCode model, from what the entry’s last check read', () => {
-  // `GET /api/integration` as OpenCode 2.0.20 answers it: a key and an account sign-in stored through its API, and a
-  // provider connected through its variable.
-  const integrations = [
-    { id: 'anthropic', name: 'Anthropic', methods: [], connections: [{ type: 'credential', id: 'cred_1', label: 'default', method: 'key' }] },
-    { id: 'groq', name: 'Groq', methods: [], connections: [{ type: 'env', name: 'GROQ_API_KEY' }] },
-    { id: 'openai', name: 'OpenAI', methods: [], connections: [{ type: 'credential', id: 'cred_2', label: 'default', method: 'oauth' }] },
-    { id: 'mistral', name: 'Mistral', methods: [], connections: [] }
-  ]
-
-  it('a provider with a key, an account sign-in or a variable is held; OpenCode’s own models are best-effort', () => {
-    const signIns = opencodeSignIns(integrations)
-    expect(signIns).toEqual({ anthropic: { kind: 'key' }, groq: { kind: 'env', names: ['GROQ_API_KEY'] }, openai: { kind: 'oauth' } })
-    const cache = { signIns, free: ['opencode/big-pickle'] }
-    expect(opencodeOneShotRoute('anthropic/claude-haiku-5-5', cache)).toMatchObject({ route: { id: 'opencode:sealed', facts: OPENCODE_SEALED_FACTS } })
-    expect(opencodeOneShotRoute('groq/llama-4', cache)).toMatchObject({ route: { facts: OPENCODE_SEALED_FACTS } })
-    expect(opencodeOneShotRoute('openai/gpt-6:high', cache)).toMatchObject({ route: { facts: OPENCODE_SEALED_FACTS } })
-    // OpenCode's own: free by the last listing's price or by name, else its paid Console models.
-    expect(opencodeOneShotRoute('opencode/big-pickle', cache)).toMatchObject({ route: { facts: OPENCODE_FREE_FACTS } })
-    expect(opencodeOneShotRoute('opencode/nemotron-3-ultra-free', undefined)).toMatchObject({ route: { facts: OPENCODE_FREE_FACTS } })
-    expect(opencodeOneShotRoute('opencode/claude-opus-5-5', cache)).toMatchObject({ route: { facts: OPENCODE_CONSOLE_FACTS } })
-    expect(opencodeOneShotRoute('default', cache)).toEqual({ refused: expect.any(String) })
-  })
 })

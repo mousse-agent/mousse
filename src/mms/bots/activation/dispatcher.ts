@@ -1,9 +1,7 @@
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import type { BotLane } from '../../../shared/bots/personal/definition'
-import type { BrowserRuntimePort } from '../../../shared/browser/runtime'
 import type { BindPolicy, ProviderSelection } from '../../../shared/harness/types'
 import type { ChatImageAttachment } from '../../../shared/types'
-import type { BrowserExecutionBinding } from '../../orchestrator/browser/binding'
 import type { BotTurnPayload } from '../../run/types'
 import type { ProviderMetrics } from '../../harness/adapter'
 import type { CounterScope } from '../../../shared/harness/counters'
@@ -62,6 +60,12 @@ export interface PreparedBotTurn {
   /** The runtime produced model text, thinking or a tool call: its prompt reached the model. */
   modelOutput?(): void
   /**
+   * Called on each event the model sends over the wire: its text, its thinking, a tool call it makes (a call's start).
+   * Never for a tool's result or progress, which this computer produces. The internet monitor hears it
+   * (`BotInternet.heard`). Must be cheap and must not throw.
+   */
+  received?(): void
+  /**
    * The turn's runtime reported token usage (`TurnSink.usage`): one request, or the whole turn where the runtime sums
    * them. A main turn keeps it as a measurement in `bots.db` (`bot_turn_usage`); every turn (a consult's and a
    * subagent's too) adds what its runtime records none of itself to its activation's counts and spend. It never changes
@@ -86,8 +90,12 @@ export interface PreparedBotTurn {
    * `thread`: a continuation or a consult, on the thread's own history.
    */
   history: 'none' | 'cleared' | 'thread'
+  /** The turn answers in a chat Group: its runtime keeps no session of it on disk (`TurnInput.unwritten`). */
+  unwritten?: true
   /** The activation's lane: the owner's chat on the home thread, or a run. */
   lane?: BotLane
+  /** A chat turn the owner's message (or tapped answer) started: when it was taken. The turn's logged wait counts from it. */
+  askedAt?: string
   /** The context pack (bot-context.md §5), frozen for the activation: placed in the turn's preamble. */
   preamble?: string
   /** A chat turn the owner spoke (voice chat): its Mousse tools include the voice settings tools. */
@@ -97,8 +105,6 @@ export interface PreparedBotTurn {
    * epoch): the turn's preamble then leaves the list out. A list it does not hold is recorded as held for the next turn.
    */
   usableToolsHeld?(names: readonly string[]): boolean
-  /** The bot's own browser, when its grant holds "use the browser": the turn's browser tools run on it. */
-  browser?: BotTurnBrowser
   /**
    * What reaches the turn while it runs (a main dispatch only): the owner's notes to running work, and, after the
    * runtime compacted the turn's context, the memory pack and the job's brief again. The orchestrator offers it to the
@@ -126,39 +132,19 @@ export interface BotTurnSteer {
   peek(): string | undefined
   /** Takes what waits: its text, the token it is accepted or handed back by, and whether a voice chat's message is in it. */
   take(): { text: string; token: string; spoken?: true } | undefined
-  /** The model read what `token` names: delivered, once. */
-  accepted(token: string): void
+  /**
+   * The model read what `token` names: delivered, once. `reply`: the reply it had written by then (the thread's row
+   * `messageId`), which the owner sees as it stands.
+   */
+  accepted(token: string, reply?: { messageId: string; text: string }): void
   /** The runtime could not give it to the turn: it waits again. */
   handedBack(token: string): void
   /** The runtime compacted the turn's context: the memory pack and the job's brief go in again at the next safe point. */
   compacted(): void
   /** The runtime starts (`true`) or ends compacting the turn's context: a note waits for it (`work_note` says so). */
   compacting?(active: boolean): void
-}
-
-/** A bot turn's browser: its trusted binding, and the runtime that holds it to the bot's own browser. */
-export interface BotTurnBrowser {
-  binding: BrowserExecutionBinding
-  runtime: BrowserRuntimePort
-}
-
-/** The engine's view of the bots' browsers (`BotTabs`). */
-export interface BotBrowserHost {
-  /**
-   * The browser of one dispatch; undefined when the bot's browser can't be offered here. `filesFolder`: the bot's files
-   * folder, where its screenshots are saved for its owner to see.
-   */
-  turn(input: { botId: string; activationId: string; lane: BotLane; homeThreadId: string; runId: string; signal: AbortSignal; filesFolder?: string }): BotTurnBrowser | undefined
-  /**
-   * The activation ended (done, failed or stopped) or let go of the browser to wait: its tabs close, and an idle browser
-   * after them; later when `waitingForOwner` (it waits for its owner's answer, who may check or take over the page), or
-   * while it asked its owner to act in its browser (`browser_request_human`), unless it was `stopped`.
-   */
-  activationEnded(input: { botId: string; activationId: string; waitingForOwner?: boolean; stopped?: boolean }): void
-  /** The bot was deleted: its browser closes; `purge` also erases its sign-ins and site data. */
-  removeBot?(botId: string, purge: boolean): Promise<void> | void
-  /** Its open tab as the bots list names it (`BotSummary.browser`): title and host alone; undefined while none is open. */
-  listed?(botId: string): import('../../../shared/bots/personal/chat').BotBrowserTabSummary | undefined
+  /** Calls `listener` whenever what waits may have changed (a note came, a compaction asks for the pack again). */
+  onChange?(listener: () => void): () => void
 }
 
 /** The abort reason of a bot dispatch that ended at a wall (PR 6 §5): its run ends `bot_wall`. */
@@ -171,7 +157,7 @@ export class BotWallAbort extends Error {
 }
 
 /**
- * The abort reason of a dispatch ended to change its model (`set_depth`/`use_model` with scope
+ * The abort reason of a dispatch ended to change its model (`use_model` with scope
  * `now`, Bot Phase 1 §5.6): the wall-abort path with no wall. It continues on the same thread.
  */
 export class BotReloadAbort extends BotWallAbort {

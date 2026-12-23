@@ -39,9 +39,9 @@ export interface BotChipCall {
 /** What a call does, for its words and how it rolls up. */
 type ChipKind =
   | 'search' | 'fetch' | 'service_read' | 'browse' | 'read' | 'change' | 'save' | 'draft' | 'lookback' | 'consult' | 'skill' | 'tool' | 'mcp' | 'schedules'
-  | 'schedule' | 'unschedule' | 'remember' | 'forget' | 'depth' | 'profile' | 'model'
+  | 'schedule' | 'unschedule' | 'remember' | 'forget' | 'profile' | 'model'
   | 'work' | 'work_stop' | 'work_note' | 'remind' | 'unremind' | 'work_look' | 'wake' | 'watch' | 'unwatch' | 'bot_send' | 'bot_look'
-  | 'threads_look' | 'profiler' | 'themes_look' | 'theme' | 'voice_look' | 'voice' | 'thread_wait' | 'thread_start' | 'thread_send' | 'thread_stop' | 'thread_archive' | 'thread_hide' | 'picture'
+  | 'threads_look' | 'profiler' | 'themes_look' | 'theme' | 'voice_look' | 'voice' | 'voice_end' | 'settings_look' | 'settings' | 'thread_wait' | 'thread_start' | 'thread_send' | 'thread_stop' | 'thread_archive' | 'thread_hide' | 'picture'
   | 'thread_steer' | 'thread_fork' | 'thread_merge' | 'approval' | 'queue' | 'jobs' | 'secret' | 'secret_run' | 'quick_action'
   | 'subagent' | 'subagent_wait' | 'subagent_look' | 'computer'
 
@@ -160,8 +160,6 @@ function classifyFile(tool: string, input: unknown, ctx: BotChipContext): Classi
     : { kind: 'read', icon: 'read', live: 'reading files', ...(detail ? { detail } : {}) }
 }
 
-const DEPTH_WORDS: Record<string, string> = { deep: 'taking more time', quick: 'going quicker', normal: 'back to the usual pace' }
-
 function classify(name: string, input: unknown, ctx: BotChipContext): Classified | null {
   // A call an older activation recorded under a tool's old name reads as the tool it was renamed to; a bot's own tool
   // that became a variant of a thread tool (`work_start`) keeps its own words.
@@ -195,14 +193,10 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
     case 'browser_open':
     case 'browser_tabs':
     case 'browser_observe':
-    case 'browser_screenshot':
-    case 'browser_find':
     case 'browser_act':
-    case 'browser_wait':
-    case 'browser_extract': {
-      // The page it goes to, when the call names one: a browser_open, a new tab or a navigate action.
-      const action = record(args.action)
-      const domain = domainOf(args.url) ?? (action.type === 'navigate' ? domainOf(action.url) : undefined)
+    case 'browser_request_human': {
+      // The page it goes to, when the call names one (browser_open url).
+      const domain = domainOf(args.url)
       return { kind: 'browse', icon: 'web', live: 'using the browser', ...(domain ? { detail: domain } : {}) }
     }
     case 'bot_schedule_add': return { kind: 'schedule', icon: 'schedule', live: 'setting a schedule' }
@@ -210,10 +204,6 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
     case 'bot_schedule_list': return { kind: 'schedules', icon: 'schedule', live: 'checking its schedules' }
     case 'memory_save': return { kind: 'remember', icon: 'memory', live: 'remembering' }
     case 'memory_forget': return { kind: 'forget', icon: 'memory', live: 'forgetting' }
-    case 'set_depth': {
-      const words = DEPTH_WORDS[String(args.depth)]
-      return words ? { kind: 'depth', icon: 'think', live: words } : null
-    }
     case 'set_profile': return { kind: 'profile', icon: 'name', live: 'updating its profile' }
     case 'save_owner_name': return { kind: 'profile', icon: 'name', live: 'saving your name' }
     // `use_model` (#673): the owner sees the change, never the model's name (About → Runs on names it).
@@ -235,7 +225,6 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
       return { kind: 'mcp', icon: 'think', live: server ? 'using' : 'using a tool', ...(server ? { detail: shortChipText(server, 30) } : {}) }
     }
     case 'shell': return { kind: 'tool', icon: 'think', live: 'running a command' }
-    // A picture on the Images row's model (#1088), never the model's name.
     case 'make_image': return { kind: 'picture', icon: 'think', live: 'making a picture' }
     // The chat's work and reminders (docs/plans/bot-always-free.md), worded as the bot's own doing: never a hand-off.
     case 'work_start': return { kind: 'work', icon: 'think', live: 'starting on it' }
@@ -299,6 +288,9 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
     case 'theme_set': return { kind: 'theme', icon: 'edit', live: 'changing how Mousse looks' }
     case 'voice_settings_read': return { kind: 'voice_look', icon: 'read', live: 'looking at voice settings' }
     case 'voice_settings_set': return { kind: 'voice', icon: 'edit', live: 'changing voice settings' }
+    case 'settings_read': return { kind: 'settings_look', icon: 'read', live: "looking at Mousse's settings" }
+    case 'settings_set': return { kind: 'settings', icon: 'edit', live: "changing Mousse's settings" }
+    case 'voice_chat_end': return { kind: 'voice_end', icon: 'think', live: 'ending voice chat' }
     case 'thread_create': {
       const title = str(args.title)
       return { kind: 'thread_start', icon: 'think', live: 'starting a thread', ...(title ? { detail: shortChipText(title, 40) } : {}) }
@@ -370,7 +362,8 @@ function outcomeChip(kind: ChipKind, call: BotChipCall): BotChip | null {
       return label ? { icon: 'schedule', text: label } : { icon: 'schedule', text: 'set a schedule' }
     }
     case 'remember': {
-      const text = str(input.text) ?? str(result.text)
+      // The result's text first: a password in it is dots there.
+      const text = str(result.text) ?? str(input.text)
       const absorbed = Array.isArray(result.absorbed) ? result.absorbed.flatMap((entry) => {
         const text = str(record(entry).text)
         return text ? [shortChipText(text)] : []
@@ -507,6 +500,10 @@ function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified
     case 'theme': return chip('changed how Mousse looks')
     case 'voice_look': return chip('looked at voice settings')
     case 'voice': return chip('changed voice settings')
+    case 'settings_look': return chip("looked at Mousse's settings")
+    // Mousse's own line says what changed (`BotSettingsCard`).
+    case 'settings': return null
+    case 'voice_end': return all.some((call) => succeeded(call.result)) ? chip('ended voice chat') : null
     case 'queue': return chip("changed a thread's queue")
     case 'jobs': return chip('changed your scheduled jobs')
     case 'secret': return chip('asked you for a secret')
@@ -517,16 +514,17 @@ function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified
       const titles = [...new Set(details)]
       return chip(titles.length > 1 ? `used ${titles.length} subagents` : 'used a subagent', listed(titles))
     }
-    // Only the pictures made: a refused or failed call shows none.
+    // Only the pictures made: a refused or failed call shows none. Each with the model and account that made it, since
+    // that may not be the bot's own.
     case 'picture': {
-      const made = all.filter((call) => succeeded(call.result)).length
-      return made ? chip(made === 1 ? 'made a picture' : `made ${made} pictures`) : null
+      const made = all.filter((call) => succeeded(call.result))
+      const by = listed(made.flatMap((call) => { const name = str(record(call.result).madeWith); return name ? [shortChipText(name, 60)] : [] }))
+      return made.length ? chip(made.length === 1 ? 'made a picture' : `made ${made.length} pictures`, by) : null
     }
     case 'unschedule': {
       const done = all.filter((call) => succeeded(call.result)).length
       return done ? chip(done === 1 ? 'removed a schedule' : `removed ${done} schedules`) : null
     }
-    case 'depth': return chip(calls[n - 1]!.live)
     default: return null
   }
 }

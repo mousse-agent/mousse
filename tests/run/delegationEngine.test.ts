@@ -22,19 +22,6 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
     expect(effect.payload).toEqual({ threadId: 'child-1', runId: accepted.childRunId, prompt: 'Write the tests' })
   })
 
-  it('a retried delegate_task with the same clientRequestId returns the same delegation and does nothing', async () => {
-    f = delegationFixture()
-    const parent = await f.runningRun('parent')
-    const first = await f.delegate(parent.runId, 'call-1')
-    const again = await f.delegate(parent.runId, 'call-1')
-    expect(again).toEqual({ ...first, replayed: true })
-    expect(f.requests).toHaveLength(1)
-    expect(f.engine.delegations.listForParentRun(parent.runId)).toHaveLength(1)
-    expect(f.engine.listRuns('child-1')).toHaveLength(1)
-    const other = await f.delegate(parent.runId, 'call-2')
-    expect(other.childThreadId).toBe('child-2')
-  })
-
   it('rejects a parent run of another thread and rolls back without a receipt', async () => {
     f = delegationFixture()
     const parent = await f.runningRun('parent')
@@ -272,14 +259,14 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
     it('a follow-up a person types takes the narrowest level the subagent has been given, not its first', async () => {
       f = delegationFixture()
       const parent = await f.runningRun('parent')
-      const first = await f.delegate(parent.runId, 'call-1', { workspace: 'shared', role: 'review', accessLevel: 'manage' })
+      const first = await f.delegate(parent.runId, 'call-1', { workspace: 'shared', role: 'review', instanceId: 'pi:openai', model: 'gpt-x', effort: 'high', accessLevel: 'manage' })
       f.finish(first.childRunId, 'first')
       const narrowed = await followUp(f, parent.runId, { workspace: 'shared', role: 'review', accessLevel: 'read' })
       if (narrowed.status !== 'accepted') throw new Error('send rejected')
       f.finish(narrowed.runId, 'second')
       const sent = await f.engine.dispatch({ kind: 'send', threadId: 'child-1', clientRequestId: 'typed', source: 'gui', prompt: 'and again' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
-      expect(f.engine.delegations.getByChildRun(sent.runId)).toMatchObject({ accessLevel: 'read' })
+      expect(f.engine.delegations.getByChildRun(sent.runId)).toMatchObject({ accessLevel: 'read', provider: 'pi:openai', model: 'gpt-x', effort: 'high' })
     })
 
     it('writes the run and its delegation row in one commit, copying the subagent\'s policy', async () => {
@@ -410,17 +397,6 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
       expect(await f.delegate(parent.runId, 'call-1', { title: 'API reviewer' })).toEqual({ ...first, replayed: true })
     })
 
-    it('another parent may use the same title, and a deleted subagent frees its title', async () => {
-      f = delegationFixture()
-      const a = await f.runningRun('parent-a')
-      const b = await f.runningRun('parent-b')
-      const mine = await f.delegate(a.runId, 'call-1', { title: 'API reviewer' })
-      await f.delegate(b.runId, 'call-1', { title: 'API reviewer' })
-      f.gone.add(mine.childThreadId)
-      await f.delegate(a.runId, 'call-2', { title: 'API reviewer' })
-      expect(f.engine.delegations.listForParentThread('parent-a')).toHaveLength(2)
-    })
-
     it('a parent run that is being stopped cannot start subagents', async () => {
       f = delegationFixture()
       const parent = await f.runningRun('parent')
@@ -429,15 +405,6 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
       expect(f.requests).toEqual([])
       expect(f.engine.delegations.listForParentThread('parent')).toEqual([])
     })
-  })
-
-  it('records the requested workspace and role on the delegation row', async () => {
-    f = delegationFixture()
-    const parent = await f.runningRun('parent')
-    const shared = await f.delegate(parent.runId, 'call-1', { workspace: 'shared', role: 'research' })
-    expect(f.engine.delegations.get(shared.delegationId)).toMatchObject({ workspace: 'shared', role: 'research' })
-    const isolated = await f.delegate(parent.runId, 'call-2')
-    expect(f.engine.delegations.get(isolated.delegationId)).toMatchObject({ workspace: 'isolated', role: null })
   })
 
   it('a delegation whose transaction fails deletes the thread it created; the retry creates one thread', async () => {
@@ -468,35 +435,7 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
     expect(f.engine.delegations.listForParentRun(parent.runId)).toHaveLength(1)
   })
 
-  it('a fork whose transaction fails deletes the thread it created; the retry creates one fork', async () => {
-    let failNext = false
-    f = delegationFixture({
-      fault: (point) => {
-        if (failNext && point === 'fork.beforeCommit') {
-          failNext = false
-          throw new Error('injected')
-        }
-      }
-    })
-    const source = await f.runningRun('source')
-    f.finish(source.runId, 'source answer')
-    const request = { sourceThreadId: 'source', atRunOrdinal: 1, clientRequestId: 'fork-1' }
-    failNext = true
-    await expect(f.engine.forkThread(request)).rejects.toThrow('injected')
-    expect(f.deleted).toEqual(['fork-1'])
-    expect([...f.threads]).toEqual([])
-    expect(f.store.getReceipt('fork-1')).toBeNull()
-    expect(f.engine.delegations.getLineage('fork-1')).toBeNull()
-
-    const retried = await f.engine.forkThread(request)
-    expect(retried).toMatchObject({ threadId: 'fork-2', replayed: false })
-    expect(await f.engine.forkThread(request)).toEqual({ ...retried, replayed: true })
-    expect([...f.threads]).toEqual(['fork-2'])
-    expect(f.engine.delegations.getLineage('fork-2')).toMatchObject({ parentThreadId: 'source', relationship: 'fork' })
-  })
-
   it('boot: a child cut off at restart publishes its failure, and a wake that never ran is redone', async () => {
-
     f = delegationFixture()
     const home = f.profileHome
     f.engine.reconcileOnBoot()

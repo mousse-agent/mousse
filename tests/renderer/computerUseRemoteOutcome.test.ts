@@ -30,6 +30,7 @@ import type { ProviderToolEvent } from '../../src/shared/agentActivity'
 import { qualifyId } from '../../src/shared/threadRef'
 import type { ChatMessage } from '../../src/shared/types'
 import { FakeCursorHost } from '../harness/fakeCursorHost'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -119,9 +120,9 @@ async function cursorRows(output: string): Promise<ChatMessage[]> {
   const spec: TurnSpec = {
     binding,
     input: { threadId: 'thread', instanceId: binding.instanceId, llmProvider: '', model: binding.model, mode: 'agent', prompt: 'Open Figma', cwd: home, nativeHistory: '', signal: new AbortController().signal } as unknown as TurnInput,
-    sink: { text: () => {}, thinking: () => {}, tool: (event: StreamingLlmToolEvent) => assembler.tool(event), progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {} } as unknown as TurnSpec['sink'],
-    control: { drainSteer: () => undefined, heartbeat: () => {} } as unknown as TurnSpec['control'],
-    host: { context: { nativeHistoryAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
+    sink: { text: () => {}, thinking: () => {}, tool: (event: StreamingLlmToolEvent) => assembler.tool(event), progress: () => {}, providerRef: () => {}, usage: () => {} } as unknown as TurnSpec['sink'],
+    control: { delivery: noDelivery(), heartbeat: () => {} } as unknown as TurnSpec['control'],
+    host: { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as TurnSpec['host']
   }
   await (await harness.startTurn(spec)).result
   return saved()
@@ -189,15 +190,5 @@ describe("another computer's computer_use_request, in this computer's window", (
     else expect(text).toBe('')
     expect(request).not.toHaveBeenCalled()
     expect(set).not.toHaveBeenCalled()
-  })
-
-  it('names the computer as Mousse knows it, else as the outcome line did; the latest call decides', async () => {
-    const needed = await acpRows(OUTPUTS.setup_needed)
-    expect((await shown(needed, 'qualified')).match(BANNER)?.[1]).toBe('Studio Mac')
-    expect((await shown(needed, 'qualified', 'Ada’s laptop')).match(BANNER)?.[1]).toBe('Ada’s laptop')
-    // Set up since: a later call said ready, so nothing shows.
-    const ready = (await acpRows(OUTPUTS.ready)).map((row) => ({ ...row, id: `later-${row.id}` }))
-    expect(await shown([...needed, ...ready], 'qualified')).toBe('')
-    expect(request).not.toHaveBeenCalled()
   })
 })

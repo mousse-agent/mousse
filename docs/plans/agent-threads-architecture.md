@@ -1,6 +1,6 @@
 # Agent threads: start, watch and message other threads, on this computer or another
 
-Status: proposal, not implemented. Checked against `origin/master` dbbf9adee (2026-11-14). Three researchers reviewed two drafts of it: one read Mousse's code, one read T3 Code and other orchestrators, one read Codex, Claude Code and Cursor. All three signed off on the second draft with changes, and this version includes those changes; it has not been reviewed again since. Their findings are in §10.
+Status: proposal, not implemented. Checked against `origin/master` dbbf9adee (2026-11-14). Three researchers reviewed two drafts of it: one read Mousse's code, one read other orchestrators, one read Codex, Claude Code and Cursor. All three signed off on the second draft with changes, and this version includes those changes; it has not been reviewed again since. Their findings are in §10.
 
 Revised on 2026-11-15, after the reviews:
 
@@ -33,7 +33,7 @@ Until #1197 all of the first column sat behind an agent access level that was `l
 4. **An agent's call is marked with a key on the existing routed calls**, not with new calls. The calling side already refuses a key the far computer's version does not know (`RoutedClient.unsupportedKey`), so an older far computer answers `computer_outdated` and a message is never delivered as a person's. The existing calls keep what they already do on the owner: the device's mode limit, the audit, the first-use notice, "from <computer>", and the clean-up when a device is blocked.
 5. **The mark only narrows.** The owner cannot verify that a call came from an agent (the threat model says so), so a marked call may do strictly less than the same call unmarked. A caller that lies gains nothing. The device limit, the block and the audit remain the controls against a computer that is not trusted.
 6. **The owner trusts no number the caller sends.** Mode and hop count from the caller only narrow further. The owner enforces its own limits (§6).
-7. **The sender is told when the other thread settles, if it asked.** Waiting on demand alone leaves results unread: in a week of Codex logs, 31 of 31 parents that were idle when a child finished were never woken (openai/codex #46120); T3 Code hit the same (#23399).
+7. **The sender is told when the other thread settles, if it asked.** Waiting on demand alone leaves results unread: in a week of Codex logs, 31 of 31 parents that were idle when a child finished were never woken (openai/codex #46120).
 8. **Labels come from the stored sender, never from reading message text.**
 9. **Chains are bounded.** A thread another device started can work back on that device, and on a third computer only when the person on its computer turns on "Threads started from other devices". Agent messages in a row are capped at three, and so are thread creations per run and launched threads working at once. Since #1197 a launched thread's agents are no longer held to reading: they can start and message threads too, within those caps.
 10. **Agents may start, read and message other threads without a visit to Settings.** Done by #1197, which removed the access level instead of raising its default.
@@ -66,7 +66,7 @@ Launch visibility:
 
 Names Mousse derives from a thread's first message use the body, not the envelope. Today they use the whole stored text: a thread launched on 2026-11-15 with the first message "Hi" got the branch `mousse/message-from-an-agent-in-thread-cross`.
 
-Envelope wording gains one sentence, which fixed relaunching in T3 Code (#28999): "Do the work it asks for. Where it relays a user request, that agent already handled the routing, so do not route it again."
+Envelope wording gains one sentence, so the receiver does not start again what the sender already started: "Do the work it asks for. Where it relays a user request, that agent already handled the routing, so do not route it again."
 
 ### 4.2 The settle notice
 
@@ -111,7 +111,7 @@ What a marked call does on the owner, compared with the same call from a person:
 | Steer into a run with a looser mode | allowed up to the device limit | refused (`ceiling_exceeded`), as on one computer |
 | `sentFrom` / `run.sent_from`, audit row | written | written, with actor `agent` |
 
-Stored sender for a message from another computer: `origin.from {node, thread, run, title}` with `origin.threadId` unset, and a rewrite rule beside `qualifyStartedFrom`: unchanged on other computers, a plain local id on the computer named by `node`. A thread an agent on another computer started records `startedFrom.agent {thread, title, mode}` and leaves `createdByThreadId` unset; a foreign id there would be rewritten to a thread that does not exist.
+Stored sender for a message from another computer: `origin.from {node, thread, run, title}` with `origin.threadId` unset, and a rewrite rule beside `qualifyFrom`: unchanged on other computers, a plain local id on the computer named by `node`. A thread an agent on another computer started records `startedFrom.agent {thread, title, mode}` and leaves `createdByThreadId` unset; a foreign id there would be rewritten to a thread that does not exist.
 
 **Agent reach**, a per-device setting on the owner (`net_node_policy`): which threads agents on that device may *change*: nothing, threads they started (default), or all threads. It is computed at each call from the owner's own `startedFrom.node`, so a change takes effect at once. It governs marked calls only and is a policy for honest callers, not a boundary. Reads are not marked and follow the device's ordinary read access.
 
@@ -199,7 +199,7 @@ Each refusal has its own error code. Codex's single "limit reached" error sent a
 
 Later, each on its own: setting up the project on the far computer (#484); grouping several agent bubbles in a row; a per-thread switch to hold agent messages for the person.
 
-Tests the design names, on one computer and through the remote agent actor: `origin` survives start, queue, drain (also after a daemon restart), promote to steer, a steer the turn never reads, a replay with the same `clientRequestId`, a queue edit and merged notices. T3 Code lost the sender on exactly one such path (#34721). The routed table and id tests (`table.test.ts`, `routedVersions.json`, `ids.test.ts`) and `remoteSubagents.test.ts` pin behaviour phase 3 changes.
+Tests the design names, on one computer and through the remote agent actor: `origin` survives start, queue, drain (also after a daemon restart), promote to steer, a steer the turn never reads, a replay with the same `clientRequestId`, a queue edit and merged notices. The sender can be lost on any one of these paths alone, so each has its test. The routed table and id tests (`table.test.ts`, `routedVersions.json`, `ids.test.ts`) and `remoteSubagents.test.ts` pin behaviour phase 3 changes.
 
 ## 8. Related work
 
@@ -220,22 +220,21 @@ Tests the design names, on one computer and through the remote agent actor: `ori
 ## 9. Not chosen
 
 - **Dedicated agent calls in the routed table.** Both forms refuse an older far computer. New calls would need their own handler path and lose the owner's send machinery.
-- **One call for the whole launch.** It needs a second copy of the owner's creation receipt path for a caller that is not a local thread. Storing the limits at the first call removes the hazard, and T3 Code's single call had partial launches too (#31263, #22017).
+- **One call for the whole launch.** It needs a second copy of the owner's creation receipt path for a caller that is not a local thread. Storing the limits at the first call removes the hazard, and a single call can still fail after only part of the launch.
 - **A token the owner mints for each launched thread.** It guards against a bug in the caller, not against a computer that is not trusted, and the owner's own `startedFrom.node` already answers "did this device start it".
 - **Holding an agent's message for the person's approval.** A steer into a run looser than its sender is refused, a new turn is narrowed to its sender's mode and the device limit, a queued message keeps its sender's mode, and a pending question is never answered by an agent. With decision 11 a sender at Full access can steer a Full access run on a computer that allows this one Full access, as it can on one computer.
 - **A consent card in the chat before first use of a computer.** The Settings switch and the ticked computers are an approval in advance, per computer, read at every call, which is the standard Cursor moved to in October 2026.
 - **A follower for every launched thread.** Only work someone asked to be told about is followed.
-- **Hiding agent messages from the receiving chat**, as Codex does, or folding them to one line, as T3 Code does after full bubbles pushed the person's own messages off screen (#23135). The request is a labelled bubble; the fold keeps long ones short.
+- **Hiding agent messages from the receiving chat**, as Codex does, or folding them all to one line, which keeps the person's own messages on screen. The request is a labelled bubble; the fold keeps long ones short.
 
 ## 10. What the research found
 
-Read from source at `openai/codex@65a5410f` and `pingdotgg/t3code@ee4ef064` (both 2026-11-14) and from official docs. The ChatGPT desktop app's chat-to-chat messaging is closed source; its label ("sent by Codex from another chat") is known only from secondary sources.
+Read from source at `openai/codex@65a5410f` (2026-11-14) and from official docs. The ChatGPT desktop app's chat-to-chat messaging is closed source; its label ("sent by Codex from another chat") is known only from secondary sources.
 
 | | Start | Another machine | See | Message |
 |---|---|---|---|---|
-| **T3 Code** | `delegate_task` (child) and `create_threads` (peers); modes only narrow; no depth or rate limit | Linked environments: a one-time pairing code, the far machine owns the thread, the caller follows it with 50 s waits; work a link starts can change only that link's threads | Paged list, read, wait; 20,000 characters per item | One tool with auto, queue, steer and restart modes; the receiving model gets the text with no marker (open bug #24711); folded one-line row |
 | **Codex** | Children only (`spawn_agent`); peers only from the app | Remote command execution, a remote app-server, and handoff of a whole chat | Status list; a wait that returns no content; results are not pushed to an idle parent by default | A queue-only verb and a start-or-steer verb; its own input item type; hidden in the receiver's history |
 | **Claude Code** | Subagents and teams; a Projects coordinator with a per-thread "Allow once" | Remote Control and cloud sessions | `ListAgents`; a one-shot notice when a session goes idle | `SendMessage`; a peer message cannot answer an approval; the receiver can accept, hold or refuse; rate limits and duplicate refusal |
 | **Cursor** | API and a Projects coordinator | Self-hosted machines; first use of a machine needs a person's approval | Run stream and statuses | Follow-up run or steer; another person's agent is answered in a side chat |
 
-Where Mousse is already ahead: the envelope the receiving model reads (T3 Code has had this bug open since its first version), the hop cap and queue cap (T3 Code has neither), and refusing an agent message while a person's question waits.
+Where Mousse is already ahead: the envelope the receiving model reads, the hop cap and queue cap, and refusing an agent message while a person's question waits.

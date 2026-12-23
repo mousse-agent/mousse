@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
-import { groupClientInstalled } from '../../../src/mms/groups/pipe'
-import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
+import { groupClientInstalled, provisionHostedProfile } from '../../../src/mms/groups/pipe'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS } from '../../../src/shared/groups'
 
 // Smoke check against the staged native build (`node scripts/build-spaces-client.mjs`). Skipped when it is absent.
 // The profile is provisioned offline only: hello loads it, and nothing connects to a server.
@@ -52,36 +52,92 @@ function provision(home: string) {
 }
 
 describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () => {
+  it('offers invitation and join actions to hosted-only profiles', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'spaces-hosted-'))
+    const groups = new GroupService('hosted', root, vi.fn())
+    try {
+      const issuer = createECDH('prime256v1')
+      issuer.generateKeys()
+      expect(provisionHostedProfile(root, [issuer.getPublicKey('hex')])).toBe(true)
+      expect(await groups.listed()).toContain('groups.join.preview')
+      const caps = await groups.capabilities()
+      expect(caps).toEqual(
+        expect.arrayContaining(['groups.invite', 'groups.join.preview', 'groups.join', 'groups.join.status', 'groups.join.cancel'])
+      )
+      expect(caps).toContain('groups.open')
+      expect(await groups.listed()).toContain('groups.pass.supply')
+    } finally {
+      await groups.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 20000)
+
   it('negotiates hello version 2 and advertises every Group operation', async () => {
     provision(home)
     const groups = new GroupService('smoke', home, vi.fn())
     try {
       const capabilities = await groups.capabilities()
-      // `groups.watch` too: this smoke profile has a private server.
-      expect([...capabilities].sort()).toEqual([...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, 'groups.watch'].sort())
-      // The full version 2 list: what a window gets, plus pairing, devices, hosted Groups and `groups.unwatch`, which
-      // MMS uses itself or does not forward from this client yet (they stay out of the window's list).
+      // `groups.watch`, the bot ops and the private-server ops too: this smoke profile has a private server.
+      expect([...capabilities].sort()).toEqual(
+        [
+          ...GROUP_CHAT_METHODS,
+          ...GROUP_EDIT_METHODS,
+          ...GROUP_BOT_METHODS,
+          ...GROUP_SERVER_METHODS,
+          ...GROUP_TRANSFER_METHODS,
+          'groups.watch',
+          'groups.messages.meta',
+          'groups.send.mentions'
+        ]
+          // The smoke server is at 127.0.0.1: invitations need an address others can reach.
+          .filter((op) => op !== 'groups.invite')
+          .sort()
+      )
+      // The full version 2 list: what a window gets, plus hosted Groups, `groups.unwatch` and
+      // `groups.watch.mentions`, which MMS uses itself or does not forward yet (they stay out of the window's list).
       const listed = await groups.listed()
-      expect(listed).toHaveLength(28)
+      expect(listed).toHaveLength(52)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
       expect(unforwarded).toEqual(
         [
-          'groups.confirm',
-          'groups.connect',
-          'groups.create',
           'groups.create.status',
-          'groups.devices',
+          'groups.hosted.clear',
+          'groups.hosted.sync',
+          'groups.invite',
           'groups.issuers.set',
           'groups.pass.supply',
-          'groups.protect',
-          'groups.status',
-          'groups.unwatch'
+          'groups.unwatch',
+          'groups.watch.mentions'
         ].sort()
       )
     } finally {
       await groups.close()
     }
   }, 20000)
+
+  it('answers the bot ops with its own codes, never a malformed frame, and keeps the pipe open', async () => {
+    const botHome = mkdtempSync(join(tmpdir(), 'spaces-bots-'))
+    provision(botHome)
+    const groups = new GroupService('bots', botHome, vi.fn())
+    try {
+      const groupId = randomBytes(16).toString('hex')
+      const botId = randomBytes(16).toString('hex')
+      const code = (call: Promise<unknown>) => call.then(() => 'answered', (error: { code?: string }) => error.code)
+      // Nothing listens at this profile's server, and these Groups are not its own: refusals, not protocol faults.
+      expect(await code(groups.call('groups.bots.list', { groupId }))).toBe('access_denied')
+      expect(['access_denied', 'unavailable', 'trust_failed']).toContain(
+        await code(groups.call('groups.bots.mentions', { groupId, botId }))
+      )
+      expect(['access_denied', 'unavailable', 'trust_failed']).toContain(
+        await code(groups.call('groups.bots.reply.status', { groupId, botId, opId: 'r1' }))
+      )
+      // Still the same client: it answers again without a restart.
+      await expect(groups.capabilities()).resolves.toContain('groups.bots.register')
+    } finally {
+      await groups.close()
+      rmSync(botHome, { recursive: true, force: true })
+    }
+  }, 30000)
 
   it('answers a watch and an unwatch in shapes MMS accepts, without closing the pipe', async () => {
     const watchHome = mkdtempSync(join(tmpdir(), 'spaces-watch-'))

@@ -24,7 +24,7 @@ export interface ChatGrant {
   openedAt: number
   /** The last message from its window (what the bot does under it never keeps it open). */
   activeAt: number
-  /** Its own hold on the chat's stream, to hear when that ends or comes back anew. */
+  /** Its own hold on the chat, to hear the moment that is not live. */
   stream?: { close(): void }
 }
 

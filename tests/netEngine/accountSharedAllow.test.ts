@@ -9,11 +9,10 @@
  * the live field that PR is adding (name as briefed, not yet in it).
  */
 import { describe, expect, it } from 'vitest'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { accessPreset, accessPresetOf } from '../../src/shared/net/accessPresets'
 import { NetError } from '../../src/shared/net'
 import { accountLabel, EngineAccount, type AccountPort } from '../../src/mms/netEngine/account'
 import { shortDeviceId } from '../../src/mms/netEngine/pairing'
-import { roleForLevel } from '../../src/mms/netEngine/roles'
 import { registerNetEngineMethods } from '../../src/mms/netEngine/registerMethods'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import type { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
@@ -36,7 +35,7 @@ const CARD = {
 const STUDIO = { identity: 'c1'.repeat(65), kind: 'computer', platform: 'macOS arm64', endpoint: 'c1'.repeat(16), label: 'Studio' }
 const LAPTOP = { identity: 'd2'.repeat(65), kind: 'computer', platform: 'windows x64', endpoint: 'd2'.repeat(16) }
 const PHONE = { identity: ID, kind: 'client', platform: 'android', endpoint: 'bb'.repeat(16) }
-const ACTIVE = { state: 'active', autoAllow: null, acceptShared: true }
+const ACTIVE = { state: 'active', acceptShared: true }
 const SHARED = ['account-access', 'account-shared-allow']
 const helperError = (code: string) => new NetError('bad_request', code, { details: { helper: code } })
 
@@ -71,9 +70,7 @@ async function setup(options: { replies?: Record<string, Reply>; features?: stri
   }
   const calls: string[] = []
   const port: AccountPort = {
-    role: (access) => roleForLevel({ ...(access ?? accessPreset('work').fields), blocked: false }),
-    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${roleForLevel({ ...access, blocked: false })}`),
-    allowed: () => calls.push('allowed'),
+    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${accessPresetOf(access)}`),
     label: options.name ?? (() => 'Desk (Work)')
   }
   const account = new EngineAccount(() => undefined)
@@ -138,7 +135,7 @@ describe('a Plus that cannot take approvals (helper answers unsupported)', () =>
       { request: REQUEST, yes: true, role: 'work', computers: [STUDIO.endpoint, LAPTOP.endpoint] },
       { request: REQUEST, yes: true, role: 'work' }
     ])
-    expect(calls).toEqual(['saveLevel aaaa work', 'allowed'])
+    expect(calls).toEqual(['saveLevel aaaa work'])
     expect(account.approvals()).toEqual([])
   })
 
@@ -206,7 +203,7 @@ describe('a phone another computer allowed', () => {
     const { account, emit, calls } = await setup()
     await emit({ ev: 'approval', ...CARD })
     await emit({ ev: 'approval.ended', kind: 'account', request: REQUEST, reason: 'allowed', role: 'view', by: STUDIO.endpoint })
-    expect(calls).toEqual(['saveLevel aaaa view', 'allowed'])
+    expect(calls).toEqual(['saveLevel aaaa view'])
     expect(account.approvals()).toEqual([])
     expect(account.view().account?.notices).toEqual([
       { id: `allowed-${REQUEST}`, kind: 'allowed_by', name: 'Android phone', by: 'Studio', at: expect.any(Number) }
@@ -247,12 +244,14 @@ describe('an approval that did not reach the other computers', () => {
     ])
   })
 
-  it('account.shared sent leaves none', async () => {
+  it('account.shared sent reports that Plus received the approval', async () => {
     const { account, emit } = await setup()
     await emit({ ev: 'approval', ...CARD })
     await account.answer(REQUEST, 'allow', accessPreset('work').fields, [STUDIO.endpoint])
     await emit({ ev: 'account.shared', request: REQUEST, state: 'sent' })
-    expect(account.view().account?.notices).toBeUndefined()
+    expect(account.view().account?.notices).toEqual([
+      { id: `shared-${REQUEST}`, kind: 'shared_sent', name: 'Android phone', at: expect.any(Number) }
+    ])
   })
 })
 
@@ -298,7 +297,7 @@ describe('this computer’s name (account.label)', () => {
 describe('Accept phone approvals from your other computers', () => {
   it('shows what account.status says, and absent when it says nothing', async () => {
     expect((await setup()).account.view().account?.acceptShared).toBe(true)
-    const older = await setup({ replies: { 'account.status': { state: 'active', autoAllow: null } } })
+    const older = await setup({ replies: { 'account.status': { state: 'active' } } })
     expect(older.account.view().account?.acceptShared).toBeUndefined()
   })
 

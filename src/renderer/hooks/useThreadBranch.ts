@@ -1,19 +1,17 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
-import { isTurnActivePhase, type GitFolderHead, type GitHeadsChangedEvent, type GitThreadHead, type Thread } from '../../shared/types'
+import type { GitFolderHead, GitThreadHead, Thread } from '../../shared/types'
 import { folderKey } from '../lib/activeProject'
-import { anyTurnEnded } from '../lib/turnEnded'
+import { followFolder } from '../lib/filesChanged'
 import { useAppStore } from '../stores/appStore'
 import { useGitStatusStore } from '../stores/gitStatusStore'
 
 /**
  * The branch a thread's card names: the branch of the thread's own worktree, else of its project's folder. The daemon
  * reads it from Git's files (`git.heads`), never with a Git process, and the cards shown are read together in one call:
- * when they first show, on window focus, when a run ends (every project, and the thread whose run it was), when
- * Mousse changes a thread's branch (`git.headsChanged`: its worktree is planned or made, its branch renamed), and every
- * few seconds while the window is visible, so a checkout, detach or rebase made by hand shows soon. The daemon reads a
- * `HEAD` file again only when it changed; otherwise a read costs a few file system calls. A newer read of a project's
- * folder by the Git panel wins. A read that fails changes nothing shown, and is read once more a moment later.
+ * when they first show, and when the service says a folder's branch or a thread's worktree changed (`filesChanged`). A
+ * newer read of a project's folder by the Git panel wins. A read that fails changes nothing shown, and is made again a
+ * moment later.
  *
  * A worktree that is not on disk (being set up, retired by a storage rule) names the branch Mousse recorded for it:
  * nothing here sets a worktree up or brings one back.
@@ -43,8 +41,7 @@ interface Target {
   threadId?: string
 }
 /** The keys mounted cards show, with how many show each and what each reads. */
-const watched = new Map<string, { count: number; target: Target }>()
-let detach: (() => void) | null = null
+const watched = new Map<string, { count: number; target: Target; stop: () => void }>()
 
 const projectKey = (projectId: string) => JSON.stringify(['project', projectId])
 const threadKey = (threadId: string, projectId: string) => JSON.stringify(['thread', threadId, projectId])
@@ -53,21 +50,14 @@ const threadKey = (threadId: string, projectId: string) => JSON.stringify(['thre
 const pending = new Set<string>()
 let flushing: ReturnType<typeof setTimeout> | undefined
 let readCount = 0
-/** Older services answer with Git reads. Refresh those cards on explicit triggers only. */
-let legacy = false
 /** The number of the read whose answer each key shows: an older read's late answer never replaces a newer one's. */
 const shownRead = new Map<string, number>()
-/** Keys whose next read is the one read again after a failure: if it fails too, the regular reads carry on. */
-const recovering = new Set<string>()
 
 /** The window shows its warm start and does not know its profile yet: nothing is read for its threads until it does. */
 const warmOnly = (state: ReturnType<typeof useAppStore.getState>): boolean => !state.profileReady && state.warmView !== null
 
-function request(keys: Iterable<string>, recovery = false) {
-  for (const key of keys) {
-    pending.add(key)
-    if (recovery) recovering.add(key)
-  }
+function request(keys: Iterable<string>) {
+  for (const key of keys) pending.add(key)
   if (flushing === undefined && pending.size) flushing = setTimeout(flush, 0)
 }
 
@@ -90,15 +80,13 @@ const sameRead = (read: Omit<BranchRead, 'readAt'>, shown: BranchRead | undefine
 function flush() {
   flushing = undefined
   const api = window.mousse?.git
-  // Read once the profile is known (`attach`); until then the keys wait.
+  // Until the profile is known the keys wait; every card is told to read once it is (`filesChanged`).
   if (!api?.heads || warmOnly(useAppStore.getState())) return
   const reads = [...pending].flatMap((key) => {
     const entry = watched.get(key)
     return entry ? [{ key, ...entry.target }] : []
   })
   pending.clear()
-  const recovery = new Set(reads.filter(({ key }) => recovering.delete(key)).map(({ key }) => key))
-  recovering.clear()
   if (!reads.length) return
   const count = ++readCount
   const threadIds = new Set<string>()
@@ -107,9 +95,7 @@ function flush() {
     if (threadId) threadIds.add(threadId)
     else projectIds.add(projectId)
   }
-  const failedOnce = (keys: string[]) => readOnceMore(keys.filter((key) => !recovery.has(key)))
   void api.heads({ threadIds: [...threadIds], projectIds: [...projectIds] }).then((result) => {
-    legacy = result.legacy === true
     const now = Date.now()
     const shown = useBranchReads.getState()
     const changes: Record<string, BranchRead> = {}
@@ -127,85 +113,38 @@ function flush() {
       changes[key] = { ...read, readAt: now }
     }
     if (Object.keys(changes).length) useBranchReads.setState(changes)
-    failedOnce(failed)
-  }, () => failedOnce(reads.map(({ key }) => key)))
+    readAgain(failed)
+  }, () => readAgain(reads.map(({ key }) => key)))
 }
 
-/** How long after a read that failed (a drive that did not answer, a service restarting) its cards are read once more. */
+/** How long after a read that failed (a drive that did not answer, a service restarting) its cards are read again. */
 export const FAILED_READ_AGAIN_MS = 5_000
-let again: ReturnType<typeof setTimeout> | undefined
-const againKeys = new Set<string>()
 
-/**
- * Reads the cards whose read failed once more a moment later, while they still show, so a card never stays blank or
- * stale until something unrelated happens. One read per failure: if it fails too, the regular reads carry on.
- */
-function readOnceMore(keys: readonly string[]) {
-  for (const key of keys) againKeys.add(key)
-  if (again !== undefined || !againKeys.size) return
-  again = setTimeout(() => {
-    again = undefined
-    const due = [...againKeys].filter((key) => watched.has(key))
-    againKeys.clear()
-    request(due, true)
+/** Keys whose read failed, waiting for the one timer that reads them again. */
+const failedKeys = new Set<string>()
+
+/** A card whose read failed never stays blank or stale until something unrelated happens. */
+function readAgain(keys: readonly string[]) {
+  if (keys.length && !failedKeys.size) setTimeout(() => {
+    const again = [...failedKeys].filter((key) => watched.has(key))
+    failedKeys.clear()
+    request(again)
   }, FAILED_READ_AGAIN_MS)
-}
-
-/**
- * How often the cards shown are read again while the window is visible: a checkout, detach or rebase made by hand in a
- * worktree or a project folder shows within this. Each read costs the daemon a few file system calls per card (a `HEAD`
- * file is read only when it changed) and no Git process; a card whose branch did not change does not re-render.
- */
-export const HEAD_RECHECK_MS = 4_000
-
-function attach() {
-  if (detach) return
-  const readAll = () => request(watched.keys())
-  window.addEventListener('focus', readAll)
-  const unsubscribe = useAppStore.subscribe((state, previous) => {
-    // The window's profile is known: the cards shown meanwhile are read now.
-    if (warmOnly(previous) && !warmOnly(state)) {
-      readAll()
-      return
-    }
-    if (!anyTurnEnded(previous.turnStates, state.turnStates)) return
-    const ended: string[] = []
-    for (const [key, { target }] of watched) {
-      if (!target.threadId) { ended.push(key); continue }
-      const before = previous.turnStates[target.threadId]
-      const after = state.turnStates[target.threadId]
-      if (before && after && isTurnActivePhase(before.phase) && !isTurnActivePhase(after.phase)) ended.push(key)
-    }
-    request(ended)
-  })
-  const stopHeads = window.mousse?.git?.onHeadsChanged?.((event: GitHeadsChangedEvent) => {
-    const threads = new Set(event?.threadIds ?? [])
-    request([...watched].filter(([, { target }]) => target.threadId && threads.has(target.threadId)).map(([key]) => key))
-  })
-  const recheck = setInterval(() => {
-    if (!legacy && document.visibilityState === 'visible') readAll()
-  }, HEAD_RECHECK_MS)
-  detach = () => {
-    window.removeEventListener('focus', readAll)
-    unsubscribe()
-    stopHeads?.()
-    clearInterval(recheck)
-  }
+  for (const key of keys) failedKeys.add(key)
 }
 
 function watch(key: string, target: Target): () => void {
-  watched.set(key, { count: (watched.get(key)?.count ?? 0) + 1, target })
-  attach()
-  // Read once; after that, only the moments above read it again.
+  const known = watched.get(key)
+  if (known) known.count++
+  else watched.set(key, { count: 1, target, stop: followFolder(target.threadId ? { threadId: target.threadId } : { projectId: target.projectId }, (changed) => {
+    if (changed.has('git') || changed.has('folder')) request([key])
+  }) })
   if (!useBranchReads.getState()[key]) request([key])
   return () => {
     const entry = watched.get(key)
-    if (entry && entry.count > 1) watched.set(key, { ...entry, count: entry.count - 1 })
-    else watched.delete(key)
-    if (watched.size === 0 && detach) {
-      detach()
-      detach = null
-    }
+    if (!entry || --entry.count > 0) return
+    watched.delete(key)
+    entry.stop()
   }
 }
 

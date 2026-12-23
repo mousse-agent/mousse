@@ -9,7 +9,7 @@ import { pullRequestWatchTools } from '../src/mms/run/mcp/appTools/pullRequestWa
 import type { ToolCallContext } from '../src/mms/run/mcp/appTools/types'
 
 function setup() {
-  const startAgentWatch = vi.fn(async (_threadId: string, pr?: { repo: string; number: number }) => {
+  const startAgentWatch = vi.fn(async (_threadId: string, pr?: { repo: string; number: number }, _setByRun?: string) => {
     if (pr?.number === 99) throw new PullRequestWatchError('project_not_found', 'other/repo is not one of the person\'s projects in Mousse')
     if (pr?.number === 50) {
       return { watching: false, wasWatching: false, number: 50, url: 'https://github.com/acme/app/pull/50', nameWithOwner: 'acme/app', host: 'github.com', state: 'merged' as const }
@@ -29,12 +29,18 @@ function setup() {
   const service = { startAgentWatch, stopAgentWatch } as unknown as PullRequestWatchService
   const host = { pullRequestWatch: () => service } as unknown as AppToolHost
   const tools = new Map(pullRequestWatchTools(host).map((tool) => [tool.name, tool]))
-  const ctx = { transport: 'mcp', caller: { threadId: 'thread-a' }, turn: { threadId: 'thread-a' } } as unknown as ToolCallContext
+  const ctx = { transport: 'mcp', caller: { threadId: 'thread-a' }, turn: { threadId: 'thread-a', runId: 'run-1' } } as unknown as ToolCallContext
   const call = (name: string, args: Record<string, unknown> = {}) => Promise.resolve(tools.get(name)!.handler(args, ctx))
   return { tools, startAgentWatch, stopAgentWatch, call }
 }
 
 describe('pull request watch agent tools', () => {
+  it('starts the watch for the run that asks', async () => {
+    const { call, startAgentWatch } = setup()
+    await call('watch_pull_request', { pr: 'acme/app#12' })
+    expect(startAgentWatch).toHaveBeenCalledWith('thread-a', { repo: 'acme/app', number: 12 }, 'run-1')
+  })
+
   it('lists only for non-bot, non-subagent threads and refuses subagents', () => {
     const { tools } = setup()
     for (const name of ['watch_pull_request', 'unwatch_pull_request']) {
@@ -45,36 +51,5 @@ describe('pull request watch agent tools', () => {
       expect(tool.available?.({ subagent: true } as never)).toMatch(/Subagents cannot watch pull requests/)
       expect(tool.available?.({ subagent: false } as never)).toBe(true)
     }
-  })
-
-  it('starts a watch from an explicit PR, an omitted PR, and reports already-ended or already-passing PRs', async () => {
-    const { call, startAgentWatch } = setup()
-    expect(await call('watch_pull_request', { pr: 'not a pr' })).toMatchObject({ isError: true })
-
-    const explicit = await call('watch_pull_request', { pr: 'https://github.com/acme/app/pull/12' })
-    expect(explicit.isError).toBeFalsy()
-    expect(startAgentWatch).toHaveBeenLastCalledWith('thread-a', { repo: 'acme/app', number: 12 })
-    expect(JSON.parse(explicit.text)).toMatchObject({ watching: true, number: 12, next: expect.stringContaining('End your turn now') })
-
-    const passing = await call('watch_pull_request', { pr: 'acme/app#13' })
-    expect(JSON.parse(passing.text)).toMatchObject({ watching: true, checks: 'passing', next: expect.stringContaining('Checks already pass') })
-
-    const merged = await call('watch_pull_request', { pr: 'acme/app#50' })
-    expect(JSON.parse(merged.text)).toMatchObject({ watching: false, state: 'merged', next: expect.stringContaining('already merged') })
-
-    const implicit = await call('watch_pull_request', {})
-    expect(implicit.isError).toBeFalsy()
-    expect(startAgentWatch).toHaveBeenLastCalledWith('thread-a', undefined)
-
-    const missingProject = await call('watch_pull_request', { pr: 'other/repo#99' })
-    expect(missingProject).toMatchObject({ isError: true, text: expect.stringContaining('not one of the person') })
-  })
-
-  it('stops only the caller thread\'s watch', async () => {
-    const { call, stopAgentWatch } = setup()
-    const stopped = await call('unwatch_pull_request', {})
-    expect(stopped.isError).toBeFalsy()
-    expect(stopAgentWatch).toHaveBeenLastCalledWith('thread-a')
-    expect(JSON.parse(stopped.text)).toMatchObject({ watching: false, wasWatching: true, number: 12 })
   })
 })

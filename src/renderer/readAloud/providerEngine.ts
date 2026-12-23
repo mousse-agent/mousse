@@ -1,33 +1,31 @@
-import { PROVIDER_TTS_MAX_CHARS, type ProviderSpeechResult } from '../../shared/readAloud'
-import { playClipStream, type SpeakOptions } from './playback'
+import { providerTtsMaxChars, type ProviderSpeechResult } from '../../shared/readAloud'
 import { createLevelMeter } from '../speech/audioLevels'
-import { spokenShortFormsIfEnglish } from './shortForms'
-import { splitSpeechChunks, type SpeechPiece } from './speechText'
-
-export type { SpeakOptions } from './playback'
+import { playClipStream, trackAudioElementCues, type SpeakOptions } from './playback'
+import { splitSpeechChunks, splitSpeechChunksWithSpans, type SpeechChunk, type SpeechHighlightSpan, type SpeechPiece } from './speechText'
 
 type Synthesize = (text: string) => Promise<ProviderSpeechResult>
 
 function playAudio(
   result: ProviderSpeechResult,
-  { signal, speed, pause }: SpeakOptions,
+  { signal, speed, pause, onActiveCue }: SpeakOptions,
   output: { context: AudioContext; node: AudioNode },
-  onStart: () => void
+  onStart: () => void,
+  spans?: readonly SpeechHighlightSpan[]
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return resolve()
-    const url = URL.createObjectURL(
-      new Blob([result.audio as Uint8Array<ArrayBuffer>], { type: result.mimeType })
-    )
+    const url = URL.createObjectURL(new Blob([result.audio as Uint8Array<ArrayBuffer>], { type: result.mimeType }))
     const audio = new Audio(url)
-    // The element keeps the pitch while it changes the pace.
     audio.preservesPitch = true
-    audio.playbackRate = speed()
-    // The element plays through the level meter, so the wave follows what is heard.
+    const rate = speed()
+    audio.defaultPlaybackRate = rate
+    audio.playbackRate = rate
     const source = output.context.createMediaElementSource(audio)
     source.connect(output.node)
+    const stopCueTracking = trackAudioElementCues(audio, spans, onActiveCue)
     let unsubscribe = (): void => undefined
     const finish = (error?: Error): void => {
+      stopCueTracking()
       unsubscribe()
       signal.removeEventListener('abort', onAbort)
       audio.onended = null
@@ -42,16 +40,11 @@ function playAudio(
     }
     const onAbort = (): void => finish()
     const play = (): void => {
-      audio
-        .play()
-        .then(onStart, (error: unknown) =>
-          finish(error instanceof Error ? error : new Error(String(error)))
-        )
+      audio.play().then(onStart, (error: unknown) => finish(error instanceof Error ? error : new Error(String(error))))
     }
     signal.addEventListener('abort', onAbort)
     audio.onended = () => finish()
-    audio.onerror = () =>
-      finish(new Error('The audio returned by the provider could not be played'))
+    audio.onerror = () => finish(new Error('The audio returned by the provider could not be played'))
     unsubscribe = pause.subscribe((paused) => {
       if (paused) audio.pause()
       else play()
@@ -60,16 +53,21 @@ function playAudio(
   })
 }
 
-/** Plays `chunks` in order, requesting the next one while the current one plays. */
-export async function playChunks(
-  chunks: readonly string[],
-  synthesize: Synthesize,
-  options: SpeakOptions
-): Promise<void> {
+function providerVoice(providerId: string, modelId: string, voice: string | undefined): Synthesize {
+  return (text) => window.mousse.readAloud.synthesizeWithProvider({ providerId, modelId, text, voice })
+}
+
+type ProviderChunk = string | Pick<SpeechChunk, 'text' | 'spans'>
+
+const chunkText = (chunk: ProviderChunk): string => (typeof chunk === 'string' ? chunk : chunk.text)
+const chunkSpans = (chunk: ProviderChunk): readonly SpeechHighlightSpan[] | undefined => (typeof chunk === 'string' ? undefined : chunk.spans)
+
+/** Plays provider chunks in order, prefetching the next chunk while the current one plays. */
+export async function playChunks(chunks: readonly ProviderChunk[], synthesize: Synthesize, options: SpeakOptions): Promise<void> {
   const { signal, onPlaying } = options
   const request = (index: number): Promise<ProviderSpeechResult> | null => {
     if (index >= chunks.length) return null
-    const pending = synthesize(chunks[index])
+    const pending = synthesize(chunkText(chunks[index]!))
     pending.catch(() => undefined)
     return pending
   }
@@ -79,19 +77,11 @@ export async function playChunks(
   meter.analyser.connect(context.destination)
   options.onLevels(meter.levels)
   try {
-    await playAll()
-  } finally {
-    void context.close().catch(() => undefined)
-  }
-
-  async function playAll(): Promise<void> {
     let current = request(0)
     for (let index = 0; current; index += 1) {
       const result = await Promise.race([
         current,
-        new Promise<null>((resolve) =>
-          signal.addEventListener('abort', () => resolve(null), { once: true })
-        )
+        new Promise<null>((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }))
       ])
       if (!result || signal.aborted) return
       current = request(index + 1)
@@ -100,27 +90,25 @@ export async function playChunks(
         if (started) return
         started = true
         onPlaying()
-      })
+      }, chunkSpans(chunks[index]!))
       if (signal.aborted) return
     }
+  } finally {
+    void context.close().catch(() => undefined)
   }
 }
 
-export function speakWithProvider(
-  providerId: string,
-  modelId: string,
-  text: string,
-  options: SpeakOptions
-): Promise<void> {
-  return playChunks(
-    splitSpeechChunks(spokenShortFormsIfEnglish(text), PROVIDER_TTS_MAX_CHARS),
-    providerVoice(providerId, modelId, options.voice),
-    options
+function normalizeProviderChunks(input: string | readonly SpeechChunk[], maxChars: number): ProviderChunk[] {
+  if (typeof input === 'string') return splitSpeechChunks(input, maxChars)
+  return input.flatMap((chunk) =>
+    chunk.text.length <= maxChars
+      ? [{ text: chunk.text, ...(chunk.spans ? { spans: chunk.spans } : {}) }]
+      : splitSpeechChunksWithSpans(chunk.text, maxChars, chunk.spans)
   )
 }
 
-function providerVoice(providerId: string, modelId: string, voice: string | undefined): Synthesize {
-  return (text) => window.mousse.readAloud.synthesizeWithProvider({ providerId, modelId, text, voice })
+export function speakWithProvider(providerId: string, modelId: string, input: string | readonly SpeechChunk[], options: SpeakOptions): Promise<void> {
+  return playChunks(normalizeProviderChunks(input, providerTtsMaxChars(providerId, modelId)), providerVoice(providerId, modelId, options.voice), options)
 }
 
 export function speakWithProviderStream(
@@ -130,12 +118,13 @@ export function speakWithProviderStream(
   options: SpeakOptions
 ): Promise<void> {
   const synthesize = providerVoice(providerId, modelId, options.voice)
+  const maxChars = providerTtsMaxChars(providerId, modelId)
   return playClipStream(options, async (queueClip, signal) => {
-    for await (const { text } of pieces) {
-      for (const chunk of splitSpeechChunks(spokenShortFormsIfEnglish(text), PROVIDER_TTS_MAX_CHARS)) {
+    for await (const { text, spans } of pieces) {
+      for (const chunk of splitSpeechChunksWithSpans(text, maxChars, spans)) {
         if (signal.aborted) return
-        const clip = await synthesize(chunk)
-        await queueClip((output) => playAudio(clip, { ...options, signal }, output, output.onStart))
+        const clip = await synthesize(chunk.text)
+        await queueClip((output) => playAudio(clip, { ...options, signal }, output, output.onStart, chunk.spans))
       }
     }
   })

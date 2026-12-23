@@ -71,7 +71,7 @@ it('shows each bot’s state in coloured words with no status dots, idle bots as
     const { open } = evidence
     const row = (name: string) => open.rows.find((entry) => entry.name === name)!
     expect(open.rows.map((entry) => [entry.name, entry.text]), all).toEqual([
-      ['Busy', 'Merging PR #1354'], ['Asking', 'Wants to use files on this computer'], ['Resting', 'Idle'], ['Off', 'Paused']
+      ['Busy', 'Working on Merging PR #1354'], ['Asking', 'Wants to use files on this computer'], ['Resting', 'Idle'], ['Off', 'Paused']
     ])
 
     // Working reads purple (blue strongest, then red), waiting on the owner reads amber (the app's warning colour),

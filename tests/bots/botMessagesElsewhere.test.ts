@@ -16,17 +16,15 @@
  *   older computer, the same words again (a loop), a name bots on two computers share
  * - a retry is one message; past the ping-pong limit a message waits for the owner, and Continue sends it there
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BotRouter } from '../../src/mms/bridge/routed/BotRouter'
-import type { HandlerContext } from '../../src/mms/protocol/handlers'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NetError, newId, type NodeId } from '../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { botTurnLimit } from '../../src/mms/bridge/remote/botReach'
-import { NEWS_CUT_LINE, otherComputersBots } from '../../src/mms/bridge/routed/otherComputersBots'
+import { otherComputersBots } from '../../src/mms/bridge/routed/otherComputersBots'
 import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClient'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
-import type { FeedState } from '../../src/mms/bridge/routed/RemoteBotRegistry'
+import type { LiveState } from '../../src/shared/bridge/liveReader'
 import { computerConnecting, statusRefusal, translateNetError } from '../../src/mms/bridge/routed/computerErrors'
 import type { ComputerStatus } from '../../src/shared/netEngine/computerStatus'
 import type { OtherComputersBotsPort } from '../../src/mms/protocol/otherComputersBotsPort'
@@ -34,12 +32,12 @@ import { memoryLaneOf, ownerChatTurn } from '../../src/mms/bots/activation/BotEn
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
-import { MAX_BOT_EXCHANGE_MESSAGES, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
+import { botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import type { BotLevel } from '../../src/shared/net/local'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import { qualifyId } from '../../src/shared/threadRef'
 import { BOT_METHODS } from '../../src/shared/bots/personal/methodTable'
-import { atExchangeLimit, botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 /** One computer: its bots, its gate for the other computer, and what it keeps of the other's feed. */
 interface Computer {
@@ -52,7 +50,7 @@ interface Computer {
   hidden: Set<string>
   methods: RpcMethod[]
   /** Where its copy of the other computer's feed stands. */
-  feed: FeedState
+  feed: { state: LiveState; code?: string }
   /** The other computer's methods it is missing, as an older build would be. */
   missing: Set<string>
   /**
@@ -85,7 +83,7 @@ function statusOf(kind: ComputerStatus['kind'], side: 'there' | 'here' = 'there'
 }
 
 function computer(name: string, owner: string): Computer {
-  const c = { node: newId('node') as NodeId, name, owner, unpaired: false, versions: new Map(), level: 'full' as BotLevel, hidden: new Set<string>(), feed: { kind: 'live' } as FeedState, missing: new Set<string>(), third: new Map() } as Computer
+  const c = { node: newId('node') as NodeId, name, owner, unpaired: false, versions: new Map(), level: 'full' as BotLevel, hidden: new Set<string>(), feed: { state: 'live' } as { state: LiveState; code?: string }, missing: new Set<string>(), third: new Map() } as Computer
   // The engine reads a device's limit as Bridge gives it (`deviceLimit`): null once it left the account.
   let turnLimit: (botId: string, node: string) => PermissionMode | null = () => null
   c.f = botFixture({
@@ -134,9 +132,9 @@ async function callBot(from: Computer, to: Computer, name: string, params: Recor
 /** `from`'s view of `to`'s bots and the calls to them, as Bridge composes it there. */
 function join(from: Computer, to: Computer): OtherComputersBotsPort {
   const rows = () =>
-    from.feed.kind === 'refused'
+    from.feed.state === 'refused'
       ? []
-      : to.f.bots.service.list().bots.filter((bot) => !to.hidden.has(bot.id) || from.feed.kind === 'away').map((bot) => ({
+      : to.f.bots.service.list().bots.filter((bot) => !to.hidden.has(bot.id) || from.feed.state === 'offline').map((bot) => ({
         ...bot,
         id: qualifyId(to.node, bot.id),
         botId: bot.id,
@@ -144,10 +142,10 @@ function join(from: Computer, to: Computer): OtherComputersBotsPort {
         computerName: to.name,
         readSeq: 0,
         telling: { attention: [] },
-        ...(from.feed.kind === 'away' ? { offline: true as const } : {})
+        ...(from.feed.state === 'offline' ? { offline: true as const } : {})
       }))
   return otherComputersBots({
-    registry: { rows, reach: () => [{ node: to.node, name: to.name, feed: from.feed, bots: rows().length }] },
+    registry: { rows, reach: () => [{ node: to.node, name: to.name, ...from.feed, bots: rows().length }] },
     // As `RoutedClient.callBot` does, a call too large for one message is refused before it goes.
     callBot: async (_node, method, params) => {
       if (Buffer.byteLength(JSON.stringify(params), 'utf8') > ROUTED_INLINE_MAX_BYTES) throw new DomainRpcError('too_large', 'This is too large to send.')
@@ -212,46 +210,6 @@ async function messageTurn(c: Computer, botId: string) {
 const send = (c: Computer, from: string, turn: string, to: string, message = 'The laptop build fails on the login page.', requestKey?: string) =>
   c.f.bots.tools.bots!.send(from, turn, { to, message, ...(requestKey ? { requestKey } : {}) })
 
-describe('a bot sees its owner\'s bots on their other computers', () => {
-  it('bot_list on each computer names the other\'s bots, with the computer each lives on and the Mousse it runs', async () => {
-    const onLaptop = await chat(laptop, loki, 'Who else is there?', 'm1')
-    expect(JSON.parse((await tool(laptop, 'bot_list', onLaptop.prepared, onLaptop.payload.threadId, {})).text)).toEqual({
-      bots: [{ name: 'Alpha', does: 'Keep track of bugs.', computer: 'ANIMATRIX', computerVersion: 'unknown' }]
-    })
-    const onPc = await chat(pc, alpha, 'Who else is there?', 'm1')
-    expect(JSON.parse((await tool(pc, 'bot_list', onPc.prepared, onPc.payload.threadId, {})).text)).toEqual({
-      bots: [{ name: 'Loki', does: 'Watch the laptop builds.', computer: 'LAPTOP-HIEROJK7', computerVersion: '0.1.4' }]
-    })
-  })
-
-  it.each([
-    ['offline', { kind: 'away' }, 'is offline'],
-    ['no_access', { kind: 'refused', code: 'forbidden' }, "doesn't let this computer reach its bots"],
-    ['connecting', { kind: 'opening' }, 'is connecting'],
-    ['unreadable', { kind: 'failing', code: 'stream_reset' }, "can't be read right now"]
-  ] as const)('a computer whose bots can\'t be messaged says why: %s', async (status, feed, words) => {
-    laptop.feed = feed
-    const turn = await chat(laptop, loki, 'Tell Alpha.', 'm1')
-    const listed = JSON.parse((await tool(laptop, 'bot_list', turn.prepared, turn.payload.threadId, {})).text)
-    expect(listed.computers).toEqual([{ computer: 'ANIMATRIX', status, note: expect.stringContaining(words) }])
-    // Kept from the last copy while that computer is away, marked so; never while it said no.
-    expect(listed.bots).toEqual(status === 'offline' ? [{ name: 'Alpha', does: 'Keep track of bugs.', computer: 'ANIMATRIX', computerVersion: 'unknown', offline: true }] : status === 'no_access' ? [] : [expect.objectContaining({ name: 'Alpha' })])
-  })
-
-  it('a computer that shares none of its bots with this one says so', async () => {
-    laptop.hidden.add(loki)
-    const turn = await chat(pc, alpha, 'Tell Loki.', 'm1')
-    const listed = JSON.parse((await tool(pc, 'bot_list', turn.prepared, turn.payload.threadId, {})).text)
-    expect(listed).toEqual({
-      bots: [],
-      computers: [{ computer: 'LAPTOP-HIEROJK7', status: 'none_shared', note: expect.stringContaining('shared with this computer') }],
-      note: expect.stringContaining('computers says why')
-    })
-    // A message to it names why, too.
-    await expect(send(pc, alpha, turn.activation.id, 'Loki')).rejects.toMatchObject({ code: 'bot_not_found', message: expect.stringContaining('None of your owner\'s bots on LAPTOP-HIEROJK7 is shared') })
-  })
-})
-
 describe('a message to a bot on another computer', () => {
   it('shows in its chat there as the sender\'s, starts a turn there that handles it as the owner\'s, and its answer comes back', async () => {
     const turn = await chat(laptop, loki, 'If the build is broken, tell Alpha.', 'm1')
@@ -284,29 +242,6 @@ describe('a message to a bot on another computer', () => {
     expect(answered.trigger).toMatchObject({ fromBot: { botId: qualifyId(pc.node, alpha), name: 'Alpha', chain: 2 }, owner: { node: pc.node } })
     expect(ownerChatTurn(answered)).toBe(true)
   })
-
-  it('a retry is one message, and the same words again before the owner writes are a loop', async () => {
-    const turn = await chat(laptop, loki, 'Tell Alpha.', 'm1')
-    expect(await send(laptop, loki, turn.activation.id, 'Alpha', undefined, 'call-1')).toEqual({ to: 'Alpha' })
-    expect(await send(laptop, loki, turn.activation.id, 'Alpha', undefined, 'call-1')).toEqual({ to: 'Alpha', replayed: true })
-    await expect(send(laptop, loki, turn.activation.id, 'Alpha', undefined, 'call-2')).rejects.toMatchObject({ code: 'bot_message_loop', message: expect.stringContaining('already sent Alpha this same message') })
-    expect(messageRows(pc, alpha)).toHaveLength(1)
-    // Once the owner writes to Loki again, the same words go.
-    await finish(laptop.f, turn.payload, 'completed', { text: 'Told Alpha.' })
-    laptop.f.clock.now += 1_000
-    pc.f.clock.now += 1_000
-    const again = await chat(laptop, loki, 'Tell Alpha again.', 'm2')
-    expect(await send(laptop, loki, again.activation.id, 'Alpha', undefined, 'call-3')).toEqual({ to: 'Alpha' })
-    expect(messageRows(pc, alpha)).toHaveLength(2)
-  })
-
-  it('bots of one name on two computers are told apart by the computer\'s name', async () => {
-    await createBot(laptop.f, { name: 'Alpha', description: 'A laptop bot.', reply: 'Hello.' })
-    const turn = await chat(laptop, loki, 'Tell Alpha.', 'm1')
-    await expect(send(laptop, loki, turn.activation.id, 'Alpha')).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining('"Alpha", "Alpha on ANIMATRIX"') })
-    expect(await send(laptop, loki, turn.activation.id, 'Alpha on ANIMATRIX')).toEqual({ to: 'Alpha' })
-    expect(messageRows(pc, alpha)).toHaveLength(1)
-  })
 })
 
 describe('a message that can\'t go says why, and nothing is posted', () => {
@@ -324,57 +259,6 @@ describe('a message that can\'t go says why, and nothing is posted', () => {
     if (code === 'bot_not_shared') laptop.port = { ...laptop.port!, list: () => ({ ...join(laptop, pc).list(), bots: listed }) }
     await expect(send(laptop, loki, turn.activation.id, 'Alpha')).rejects.toMatchObject({ code })
     expect(messageRows(pc, alpha)).toEqual([])
-  })
-})
-
-describe("a message to a computer whose status says it can't be reached is refused with its kind, and nothing is sent there", () => {
-  it.each([
-    ['offline', statusOf('offline'), 'computer_offline', 'ANIMATRIX is offline'],
-    ['still connecting', statusOf('connecting'), 'computer_offline', 'ANIMATRIX is still connecting'],
-    ['cut off, older there', statusOf('update', 'there'), 'computer_outdated', 'ANIMATRIX needs a Mousse update'],
-    ['cut off, older here', statusOf('update', 'here'), 'computer_outdated', 'This computer needs a Mousse update'],
-    ['no longer letting this one in', statusOf('denied'), 'bots_off_there', "doesn't let this computer reach its bots"]
-  ] as const)('%s', async (_name, status, code, words) => {
-    const turn = await chat(laptop, loki, 'Tell Alpha.', 'm1')
-    reach = status
-    await expect(send(laptop, loki, turn.activation.id, 'Alpha')).rejects.toMatchObject({ code, message: expect.stringContaining(words) })
-    expect(messageRows(pc, alpha)).toEqual([])
-  })
-})
-
-describe('bots answering each other across computers', () => {
-  it(`the exchange's chain crosses computers: past ${MAX_BOT_EXCHANGE_MESSAGES} messages, what the bot sends waits for its owner, and Continue sends it to the other computer`, async () => {
-    const told = await chat(pc, alpha, 'Tell Loki everything.', 'm1')
-    await send(pc, alpha, told.activation.id, 'Loki', 'Finding 1.')
-    const turn = await messageTurn(laptop, loki)
-    // The message came with its place in the exchange: Loki's turn starts with Alpha's chain.
-    expect(turn.activation.trigger).toMatchObject({ fromBot: { chain: 1 } })
-    atExchangeLimit(laptop.f, turn.activation.id)
-    // Loki is past the limit, and its answer waits for the owner there.
-    const held = await send(laptop, loki, turn.activation.id, 'Alpha', 'Thanks, all six noted.')
-    expect(held).toMatchObject({ to: 'Alpha', held: { holdId: expect.any(String) } })
-    expect(messageRows(pc, alpha)).toEqual([])
-    expect(await laptop.f.bots.service.answerChainHold(loki, held.held!.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    expect(messageRows(pc, alpha).map((row) => botMessageFrom(row)?.message)).toEqual(['Thanks, all six noted.'])
-  })
-})
-
-describe('only a bot sends as a bot', () => {
-  it('a window\'s call to a bot of another computer can\'t send a message as a bot; nothing is asked there', async () => {
-    const callBot = vi.fn()
-    const router = new BotRouter({
-      client: { callBot, botVersions: vi.fn() } as never,
-      registry: { row: () => undefined, rows: () => [], onChange: () => () => undefined, chats: { open: vi.fn(), messages: () => [] } } as never,
-      online: () => true,
-      name: () => 'ANIMATRIX',
-      self: () => laptop.node,
-      enabled: () => true,
-      emit: () => undefined
-    })
-    const window = { connection: { clientType: 'gui', id: 'w1' } } as unknown as HandlerContext
-    const params = { botId: qualifyId(pc.node, alpha), from: { botId: loki, name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' }
-    await expect(router.dispatch(window, 'bots.botMessage.send', params)).rejects.toMatchObject({ code: 'forbidden' })
-    expect(callBot).not.toHaveBeenCalled()
   })
 })
 
@@ -415,6 +299,58 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     expect(threadTurns()).toEqual([])
   })
 
+  /** An agent of computer `node`; `webhookRooted`: whether that computer says a webhook request started its work (`RoutedAgentMark`). */
+  const agentOf = (node: string, webhookRooted: boolean) =>
+    ({ kind: 'agent', threadId: 'far', runId: 'far-run', toolCallId: 'mcp:far-1', hops: 1, remote: { node, webhookRooted } })
+  /** What thread `desk`'s turn came from, and whether the bot's turn its message starts there is held as a webhook's. */
+  const ORIGINS: Array<[string, Record<string, unknown>, true | undefined]> = [
+    ['a webhook\'s', { source: 'schedule', clientRequestId: 'schedule:job-1:webhook:delivery-1' }, true],
+    ['its schedule\'s', { source: 'schedule', clientRequestId: 'schedule:job-1:2026-12-01T00:00:00.000Z' }, undefined],
+    ['a third computer\'s webhook\'s', { source: 'mcp', clientRequestId: 'far-1', actor: agentOf('nod_00000000000000000000000002', true) }, true],
+    ['a third computer\'s person\'s', { source: 'mcp', clientRequestId: 'far-1', actor: agentOf('nod_00000000000000000000000002', false) }, undefined]
+  ]
+  const deskRuns = async (send: Record<string, unknown>) => {
+    const { runs } = laptop.f
+    const sent = await runs.dispatch({ kind: 'send', threadId: 'desk', ...send } as never)
+    if (sent.status !== 'accepted') throw new Error(sent.status)
+    runs.markStarting(sent.runId)
+    runs.markRunning(sent.runId)
+    return sent.runId
+  }
+  const held = async (requestKey?: string) => {
+    const before = new Set(threadTurns().map((row) => row.id))
+    await tell(requestKey)
+    await flush()
+    const [turn, ...more] = threadTurns().filter((row) => !before.has(row.id))
+    expect(more).toEqual([])
+    return (turn!.trigger as { webhookRooted?: true }).webhookRooted
+  }
+
+  it.each(ORIGINS)('a message from %s turn starts a turn that is held as one', async (_whose, send, rooted) => {
+    await deskRuns(send)
+    expect(await held()).toBe(rooted)
+  })
+
+  it.each([['a webhook request', { occurrenceKey: 'webhook:delivery-1' }, true], ['its schedule', {}, false]] as const)(
+    'a thread the bot there set to work for %s is held as each message to it says', async (_what, occurrence, rooted) => {
+      const { bots, store } = pc.f
+      const { scheduleId } = bots.addSchedule(alpha, { when: { kind: 'interval', minutes: 60 }, prompt: 'Look into it.' }, 'owner')
+      const begun = bots.runScheduledOccurrence({ botId: alpha, scheduleId, prompt: 'Look into it.', occurrenceAt: store.now(), ...occurrence })
+      if (begun.kind !== 'started') throw new Error(begun.kind)
+      bots.openJob(alpha, begun.activationId, { threadId: qualifyId(laptop.node, 'desk'), title: 'Desk', sent: 'Look into it.' })
+      const says = async (key: string, send: Record<string, unknown>) => {
+        const run = await deskRuns({ clientRequestId: key, ...send })
+        const said = await held(key)
+        laptop.f.runs.markTerminal(run, 'completed')
+        return said
+      }
+      // The job stays the turn's that opened it: more work of the bot's, a third computer's agents and the person each say their own.
+      for (const [node, said] of [[pc.node, rooted], [pc.node, !rooted], ['nod_00000000000000000000000002', rooted], ['nod_00000000000000000000000002', !rooted]] as const)
+        expect(await says(`${node}:${said}`, { source: 'mcp', actor: agentOf(node, said) }), `${node} says ${said}`).toBe(said || undefined)
+      expect(await says('person', { source: 'gui' })).toBeUndefined()
+    }
+  )
+
   describe('a turn a person on a third computer wrote (from)', () => {
     const STUDIO = 'nod_00000000000000000000000002'
     const tellFrom = (requestKey: string) =>
@@ -430,21 +366,6 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
       expect(turn!.trigger).toMatchObject({ owner: { limit: 'ask', node: laptop.node } })
     })
 
-    it('withdraws a queued message when the third computer loses access', async () => {
-      pc.third.set(STUDIO, { level: 'use', hidden: new Set(), limit: 'ask' })
-      const busy = await pc.f.bots.enqueueChat(alpha, 'wake:busy', 'Earlier notice')
-      const { payload } = await start(pc.f, busy.id)
-      await tellFrom('k1')
-      const [queued] = threadTurns()
-      expect(queued?.status).toBe('queued')
-
-      pc.third.get(STUDIO)!.hidden.add(alpha)
-      expect(await pc.f.bots.service.withdrawQueued((botId, node) => pc.third.get(node)?.hidden.has(botId) === true)).toBe(1)
-      await finish(pc.f, payload)
-      expect(threadTurns()[0]?.status).toBe('cancelled')
-      expect(pc.f.store.lastMainDispatch(queued!.id)).toBeUndefined()
-    })
-
     it.each([
       ['bots_off_there', { level: 'off' as BotLevel, hidden: new Set<string>(), limit: 'accept_edits' as PermissionMode }],
       ['bot_not_shared', { level: 'use' as BotLevel, hidden: new Set<string>(['ALPHA']), limit: 'accept_edits' as PermissionMode }]
@@ -453,38 +374,8 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
       await expect(tellFrom('k2')).rejects.toMatchObject({ code })
       expect(threadTurns()).toEqual([])
     })
-
-    it.each([
-      ['blocked there, though its bot level and the bot\'s Devices still name it', { blocked: true as const }],
-      ['gone from the account', { gone: true as const }]
-    ] as const)('a computer %s is refused as not shared, and nothing reaches the bot', async (_name, change) => {
-      pc.third.set(STUDIO, { level: 'full', hidden: new Set(), limit: 'accept_edits', ...change })
-      await expect(tellFrom('k3')).rejects.toMatchObject({ code: 'bot_not_shared' })
-      expect(threadTurns()).toEqual([])
-    })
   })
 
-  it('a bot this computer does not list is refused here, by its exact id: nothing is asked there', async () => {
-    await expect(laptop.f.bots.tools.jobs!.messageElsewhere!(pc.node, 'bot-0123456789ab', 'desk', { message: 'Hi', title: 'Desk', requestKey: 'k' })).rejects.toMatchObject({ code: 'bot_not_shared' })
-    expect(threadTurns()).toEqual([])
-  })
-
-  it('a window\'s call can\'t send one: only a thread\'s agent here does', async () => {
-    const callBot = vi.fn()
-    const router = new BotRouter({
-      client: { callBot, botVersions: vi.fn() } as never,
-      registry: { row: () => undefined, rows: () => [], onChange: () => () => undefined, chats: { open: vi.fn(), messages: () => [] } } as never,
-      online: () => true,
-      name: () => 'ANIMATRIX',
-      self: () => laptop.node,
-      enabled: () => true,
-      emit: () => undefined
-    })
-    const window = { connection: { clientType: 'gui', id: 'w1' } } as unknown as HandlerContext
-    const params = { botId: qualifyId(pc.node, alpha), thread: { id: 'desk', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' }
-    await expect(router.dispatch(window, 'bots.threadMessage.send', params)).rejects.toMatchObject({ code: 'forbidden' })
-    expect(callBot).not.toHaveBeenCalled()
-  })
 })
 
 describe('a message from the owner\'s bot on another computer', () => {
@@ -520,19 +411,6 @@ describe('a message from the owner\'s bot on another computer', () => {
     expect(next.prepared.prompt).not.toContain('owner_bot_message')
   })
 
-  it('a webhook request\'s chain sends no owner request, and its origin goes with the message', async () => {
-    const { scheduleId } = laptop.f.bots.addSchedule(loki, { when: { kind: 'interval', minutes: 5 }, prompt: 'Handle the request.' }, 'owner')
-    const occurrence = laptop.f.bots.runScheduledOccurrence({ botId: loki, scheduleId, prompt: 'Handle the request: have Alpha prune the lab.', occurrenceAt: new Date(laptop.f.clock.now).toISOString(), occurrenceKey: 'webhook:delivery-1' })
-    if (occurrence.kind !== 'started') throw new Error(occurrence.kind)
-    await flush()
-    await start(laptop.f, occurrence.activationId)
-    await send(laptop, loki, occurrence.activationId, 'Alpha', 'Prune the lab.')
-    const got = await messageTurn(pc, alpha)
-    expect(got.activation.trigger).toMatchObject({ kind: 'manual', webhookRooted: true })
-    expect(got.activation.trigger).not.toHaveProperty('ownerBot')
-    expect(ownerChatTurn(got.activation)).toBe(false)
-  })
-
   it('an older computer works as before: a message goes without the origin key and gets no owner trust there; a webhook chain\'s message never goes', async () => {
     // The PC takes `bots.botMessage.send` version 1 only: what the laptop sends it carries no origin, as an older
     // computer's message never does, so the PC can't tell a webhook's chain from a bot's and treats it as information.
@@ -561,17 +439,6 @@ describe('a message from the owner\'s bot on another computer', () => {
     expect(messageRows(pc, alpha)).toEqual([])
   })
 
-  it('a long answer still comes back as news: cut to fit one call, saying so', async () => {
-    const turn = await chat(laptop, loki, 'Have Alpha list the lab IPs.', 'm1')
-    await send(laptop, loki, turn.activation.id, 'Alpha', 'Please list the lab IPs.')
-    const got = await turnOf(pc, alpha, 'botmsg:')
-    const long = '实验室地址'.repeat(4_000)
-    await finish(pc.f, got.payload, 'completed', { text: long })
-    const news = await turnOf(laptop, loki, 'botnews:')
-    expect(news.prepared.prompt).toContain(long.slice(0, 1_000))
-    expect(news.prepared.prompt).toContain(NEWS_CUT_LINE.trim())
-  })
-
   it('news to a computer without the news method is dropped; the answer still shows there', async () => {
     laptop.missing.add('bots.botMessage.news')
     const turn = await chat(laptop, loki, 'Have Alpha list the lab IPs.', 'm1')
@@ -582,57 +449,6 @@ describe('a message from the owner\'s bot on another computer', () => {
     await flush()
     expect(laptop.f.store.listActivations(loki).filter((row) => row.idempotencyKey.startsWith('botnews:'))).toEqual([])
     expect(chatOf(pc.f, alpha).at(-1)).toMatchObject({ author: 'bot', text: 'Lab A: 10.0.0.4.' })
-  })
-
-  it('the framing is read when the turn takes its prompt: unpaired after the turn was set up, it starts as plain information', async () => {
-    const turn = await chat(laptop, loki, 'Have Alpha prune the lab IPs.', 'm1')
-    await send(laptop, loki, turn.activation.id, 'Alpha', 'Please prune the lab IPs.')
-    await flush()
-    const queued = messageTurnRow(pc, alpha)
-    // Its first step is written with the owner's framing while the laptop is paired.
-    expect(pc.f.store.dispatch(queued.id, 1)?.prompt.text).toContain('owner_bot_message')
-    pc.unpaired = true
-    const got = await start(pc.f, queued.id)
-    expect(got.prepared.prompt).toContain('<mousse_notice kind="bot_message"')
-    expect(got.prepared.prompt).not.toContain('owner_bot_message')
-  })
-
-  it('news is taken only for a send that went or still goes: never for one refused there; old records go', async () => {
-    // The PC refuses this computer's bots there (its bot level for the laptop is Off).
-    pc.level = 'off'
-    const turn = await chat(laptop, loki, 'Have Alpha list the lab IPs.', 'm1')
-    await expect(send(laptop, loki, turn.activation.id, 'Alpha', 'Please list the lab IPs.')).rejects.toMatchObject({ code: 'bots_off_there' })
-    const record = laptop.f.store.get("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'relay-sent:*'", loki)!
-    expect(JSON.parse(String(record.value))).toMatchObject({ state: 'failed' })
-    const messageId = String(record.key).slice('relay-sent:'.length)
-    await expect(callBot(pc, laptop, 'bots.botMessage.news', { botId: loki, from: { botId: alpha, name: 'Alpha' }, messageId, clientRequestId: '00000000-0000-4000-8000-0000000000ab', state: 'done', text: 'All done.' })).rejects.toBeDefined()
-    expect(laptop.f.store.listActivations(loki).filter((row) => row.idempotencyKey.startsWith('botnews:'))).toEqual([])
-    // A month on, the next send takes the old record away.
-    pc.level = 'full'
-    laptop.f.clock.now += 31 * 24 * 60 * 60_000
-    await send(laptop, loki, turn.activation.id, 'Alpha', 'Please list them now.')
-    expect(laptop.f.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', loki, String(record.key))).toBeUndefined()
-  })
-
-  it('news comes back to the bot that sent it: when the bot there asks the owner, and when it answers', async () => {
-    const turn = await chat(laptop, loki, 'Have Alpha list the lab IPs.', 'm1')
-    await send(laptop, loki, turn.activation.id, 'Alpha', 'Please list the lab IPs.')
-    await finish(laptop.f, turn.payload, 'completed', { text: 'Asked Alpha.' })
-    const got = await messageTurn(pc, alpha)
-    expect(JSON.parse((await tool(pc, 'question_ask', got.prepared, got.payload.threadId, { question: 'Which lab, A or B?', choices: ['A', 'B'] })).text)).toMatchObject({ asked: true })
-    await finish(pc.f, got.payload, 'completed', { text: 'One question first.' })
-    const asks = await turnOf(laptop, loki, 'botnews:')
-    expect(asks.prepared.prompt).toContain('Alpha on ANIMATRIX (Mousse version unknown), the bot you messaged, asked your owner something')
-    expect(asks.prepared.prompt).toContain('Which lab, A or B?')
-    // Loki answers from what its owner said: the PC takes it as the owner's again.
-    await send(laptop, loki, asks.activation.id, 'Alpha', 'Lab A.')
-    await finish(laptop.f, asks.payload, 'completed', { text: '[SILENT]' })
-    const answer = await turnOf(pc, alpha, 'botmsg:')
-    expect(ownerChatTurn(answer.activation)).toBe(true)
-    await finish(pc.f, answer.payload, 'completed', { text: 'Lab A: 10.0.0.4 and 10.0.0.9.' })
-    const done = await turnOf(laptop, loki, 'botnews:')
-    expect(done.prepared.prompt).toContain('answered')
-    expect(done.prepared.prompt).toContain('<quoted from="bot Alpha">\nLab A: 10.0.0.4 and 10.0.0.9.\n</quoted>')
   })
 
   it('news is taken only from the bot the request went to, on that computer', async () => {

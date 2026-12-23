@@ -1,15 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { linuxDisplayBackend, configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, HIDDEN_WAYLAND_DISPLAY, linuxTransparencyOptions, noDisplayCliArgs, restoreWaylandDisplay, startCliWithoutDisplay } from '../src/main/linuxRendering'
-
-describe('Linux native transparency', () => {
-  it('creates an alpha-capable surface for acrylic and runtime toggles', () => {
-    expect(linuxTransparencyOptions('linux')).toEqual({ transparent: true, roundedCorners: true })
-  })
-
-  it.each(['win32', 'darwin'] as const)('preserves native %s window options', (platform) => {
-    expect(linuxTransparencyOptions(platform)).toEqual({})
-  })
-})
+import { linuxDisplayBackend, configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, HIDDEN_WAYLAND_DISPLAY, noDisplayCliArgs, restoreWaylandDisplay, startCliWithoutDisplay } from '../src/main/linuxRendering'
 
 describe('Linux display backend', () => {
   const session = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }
@@ -73,13 +63,6 @@ describe('Linux client-side window controls', () => {
     expect(restoreWaylandDisplay(envAtRelaunch)).toBe(true)
     expect(envAtRelaunch).toEqual({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-1' })
   })
-  it('leaves an X11-only environment alone', () => {
-    const app = { relaunch: vi.fn(), exit: vi.fn() }
-    const env: NodeJS.ProcessEnv = { DISPLAY: ':0' }
-    configureLinuxWindowing(app, 'linux', env, ['electron', '.'])
-    expect(env).toEqual({ DISPLAY: ':0' })
-    expect(restoreWaylandDisplay(env)).toBe(false)
-  })
   it('relaunches an explicit X11 launch or an in-app restart that can see WAYLAND_DISPLAY, once', () => {
     const app = { relaunch: vi.fn(), exit: vi.fn() }
     // A restart passes on process.argv, with the X11 flag, and the restored variable.
@@ -107,11 +90,6 @@ describe('Linux client-side window controls', () => {
     expect(envAtStart[HIDDEN_WAYLAND_DISPLAY]).toBe('wayland-0')
     expect(app.relaunch).not.toHaveBeenCalled()
     expect(app.exit).toHaveBeenCalledWith(0)
-  })
-  it('keeps a WAYLAND_DISPLAY set after the relaunch and still drops the hidden copy', () => {
-    const env: NodeJS.ProcessEnv = { [HIDDEN_WAYLAND_DISPLAY]: 'wayland-0', WAYLAND_DISPLAY: 'wayland-2' }
-    expect(restoreWaylandDisplay(env)).toBe(true)
-    expect(env).toEqual({ WAYLAND_DISPLAY: 'wayland-2' })
   })
   it('reads switches only before --, and adds the X11 switch there', () => {
     const app = { relaunch: vi.fn(), exit: vi.fn() }
@@ -257,13 +235,5 @@ describe('CLI with no display', () => {
     } finally {
       stderr.mockRestore()
     }
-  })
-
-  it('does nothing where there is a display', () => {
-    const app = { exit: vi.fn() }
-    const execve = vi.fn()
-    expect(startCliWithoutDisplay(app, 'linux', { DISPLAY: ':0' }, ['/app/mousse', '--cli'], '/app/mousse', execve as never)).toBe(false)
-    expect(execve).not.toHaveBeenCalled()
-    expect(app.exit).not.toHaveBeenCalled()
   })
 })

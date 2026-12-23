@@ -13,19 +13,13 @@ export interface QuickAction {
 
 export type ProjectQuickAction = Omit<QuickAction, 'isBuiltIn' | 'projectId'>
 export type ProjectQuickActionChange =
-  | { op: 'save' | 'edit' | 'import'; action: ProjectQuickAction }
+  | { op: 'save' | 'edit'; action: ProjectQuickAction }
   | { op: 'remove'; id: string }
 
 export interface ProjectQuickActionsSnapshot {
   version: number
   actions: ProjectQuickAction[]
 }
-
-export interface ProjectQuickActions extends ProjectQuickActionsSnapshot {
-  imported: string[]
-}
-
-export const QUICK_ACTION_KINDS: readonly QuickActionKind[] = ['send-current', 'send-new-chat', 'bash']
 
 export function isValidQuickActionKind(value: unknown): value is QuickActionKind {
   return value === 'send-current' || value === 'send-new-chat' || value === 'bash'
@@ -82,7 +76,7 @@ export function builtInQuickActions(timestamp: string): QuickAction[] {
 
 /**
  * An action as the service keeps it, checked as a project's action is, with whether it is built in and the project it
- * was made for (a window's older entry, not yet moved to its project). Undefined when it breaks a rule.
+ * belongs to. Undefined when it breaks a rule.
  */
 export function readQuickAction(raw: unknown): QuickAction | undefined {
   const action = readProjectQuickAction(raw)
@@ -98,16 +92,9 @@ export interface QuickActionsSnapshot {
   actions: QuickAction[]
 }
 
-/**
- * A change to a profile's actions for every project (`quickActions.change`). `adopt` hands the service the list a
- * window kept in its own storage before the service kept it, merged in by id; `removed` names the built-in actions that
- * list lacks (removed there). A merge only adds, so a list too long for one request goes in parts, and one sent again
- * adds nothing twice.
- */
 export type QuickActionChange =
   | { op: 'save' | 'edit'; action: QuickAction }
   | { op: 'remove'; id: string }
-  | { op: 'adopt'; actions: QuickAction[]; removed?: string[] }
 
 /** What `quickActions.list` answers: the actions a thread's (or a project's) side card shows on this computer. */
 export interface SideCardQuickActions {
@@ -116,13 +103,11 @@ export interface SideCardQuickActions {
 
 /**
  * The actions for every project and the projects' actions as one list, as the side card lists them: those for every
- * project first, then each project's. A project's copy of an action replaces a window's older entry made for it.
+ * project first, then each project's.
  */
 export function combineQuickActions(own: QuickAction[], shared: Readonly<Record<string, readonly ProjectQuickAction[]>>): QuickAction[] {
   const fromProjects = Object.entries(shared).flatMap(([projectId, actions]) => actions.map((action) => ({ ...action, projectId })))
-  if (fromProjects.length === 0) return own
-  const keys = new Set(fromProjects.map((action) => JSON.stringify([action.projectId, action.id])))
-  return [...own.filter((action) => !keys.has(JSON.stringify([action.projectId, action.id]))), ...fromProjects]
+  return fromProjects.length ? [...own, ...fromProjects] : own
 }
 
 /**

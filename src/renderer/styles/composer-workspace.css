@@ -91,17 +91,22 @@ button.new-thread-chip:hover:not(:disabled),
 .composer-workspace-menu-hint { color: var(--text-secondary); font-size: 12px; }
 .composer-workspace-menu-hint + .composer-workspace-menu-check { margin-left: 8px; }
 .composer-workspace-menu-item .composer-workspace-menu-note { flex-shrink: 0; margin-left: auto; color: var(--text-secondary); }
-.composer-workspace-device-menu .composer-workspace-menu-item[aria-disabled='true'] { color: var(--text-secondary); cursor: default; }
-.composer-workspace-device-menu .composer-workspace-menu-item[aria-disabled='true']:hover:not(:focus-visible) { background: transparent; }
+:is(.composer-workspace-device-menu, .composer-workspace-project-menu) .composer-workspace-menu-item[aria-disabled='true'] { color: var(--text-secondary); cursor: default; }
+/* It can't run there until something is done on that computer's card, which the row opens. */
+.composer-workspace-device-menu .composer-workspace-menu-item.fix { color: var(--text-secondary); }
+:is(.composer-workspace-device-menu, .composer-workspace-project-menu) .composer-workspace-menu-item[aria-disabled='true']:hover:not(:focus-visible) { background: transparent; }
 /* Its list being read: the spinner (a turning span) stands where the icon does, at the icon's size. */
 .composer-workspace-menu-item > span.turning:first-child:not(:last-child) { flex: 0 0 16px; display: inline-flex; justify-content: center; overflow: visible; }
 .composer-workspace-menu-item > span:first-child:not(:last-child) { flex: 1 1 auto; }
 .composer-workspace-menu-separator { height: 1px; background: var(--border); margin: 5px; }
+/* A short menu (the title bar's New) is as wide as its rows, not the composer menus' 280px. */
+.composer-workspace-menu.composer-workspace-menu-fit { width: max-content; min-width: 180px; }
 .composer-workspace-menu-label { padding: 6px 10px 3px; color: var(--text-secondary); font-size: 11px; font-weight: 500; }
 /* Projects of one name: the folder follows the name, dim, and gives way first when the row is short. */
 .composer-workspace-menu.composer-workspace-project-menu-wide { width: min(360px, calc(100vw - 16px)); }
 .composer-workspace-checkout-row { display: grid; gap: 2px; min-width: 0; }
 .composer-workspace-project-name { flex: 0 1 auto; }
+.composer-workspace-menu-item .composer-workspace-project-place { max-width: 50%; padding-left: 8px; }
 .composer-workspace-project-folder { flex: 1 1 0; min-width: 0; color: var(--text-secondary); font-size: 12px; }
 
 /* The workspace menu: a filter, about five branches then a scroll, a separator, the two modes. */

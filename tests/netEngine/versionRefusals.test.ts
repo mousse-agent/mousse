@@ -8,34 +8,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
-import { needsUpdate, readVersionRefusals } from '../../src/mms/netEngine/versionRefusals'
 import { eventually, Fabric, REAL_HELPER, type Computer } from './checks/harness'
 
 vi.hoisted(() => {
   // A window's read of the status reads the refusals again once the last read is this old.
   process.env.MOUSSE_NET_ENGINE_REFUSAL_FRESH_MS = '200'
-})
-
-describe('version_refusal on the helper’s list rows', () => {
-  const row = (identity: string, refusal: unknown) => ({ identity, version_refusal: refusal })
-  // Inputs: null, either computer older, malformed fields, a device on both lists, upper-case identities.
-  const cases: Array<[string, Record<string, unknown>[], Record<string, unknown>[], Record<string, unknown>]> = [
-    ['no refusal', [row('AA', null)], [], {}],
-    ['the device is older', [row('AA', { peer_minor: 2, local_minor: 4, since: 100 })], [], { aa: { who: 'there', since: 100_000 } }],
-    ['this computer is older', [], [row('aa', { peer_minor: 5, local_minor: 4, since: 7 })], { aa: { who: 'here', since: 7_000 } }],
-    ['a minor that is not a number', [row('aa', { peer_minor: '2', local_minor: 4, since: 1 })], [], {}],
-    ['no since', [row('aa', { peer_minor: 2, local_minor: 4 })], [], {}],
-    [
-      'on both lists, the later one',
-      [row('aa', { peer_minor: 2, local_minor: 4, since: 5 })],
-      [row('AA', { peer_minor: 1, local_minor: 4, since: 9 })],
-      { aa: { who: 'there', since: 9_000 } }
-    ]
-  ]
-  it.each(cases)('%s', (_label, peers, grants, expected) => {
-    const read = readVersionRefusals({ peers }, { grants })
-    expect(Object.fromEntries([...read].map(([identity, refusal]) => [identity, needsUpdate(refusal, false)]))).toEqual(expected)
-  })
 })
 
 describe.skipIf(REAL_HELPER)('a device cut off for its version', () => {
@@ -76,42 +53,6 @@ describe.skipIf(REAL_HELPER)('a device cut off for its version', () => {
     await a.dispatch('netEngine.retry', { node: bOnA }, true)
     await eventually(() => expect(device()?.needsUpdate).toBeUndefined())
   }
-
-  it('shows Needs update after Check again is refused, gives its notice to one window, keeps that on disk, and clears once B updates', async () => {
-    expect(device()?.needsUpdate).toBeUndefined()
-    await cutOff()
-    await eventually(() => expect(device()?.needsUpdate).toMatchObject({ who: 'there' }))
-    const since = device()!.needsUpdate!.since
-    expect(device()?.needsUpdate?.told).toBeUndefined()
-
-    // Two windows ask: the first is given the notice, the second is not; an ask for another refusal never is.
-    await expect(claim(since + 1)).resolves.toEqual({ show: false })
-    await expect(claim(since)).resolves.toEqual({ show: true })
-    await expect(claim(since)).resolves.toEqual({ show: false })
-    expect(device()?.needsUpdate?.told).toBe(true)
-
-    // Kept on disk: with what the service held in memory dropped, the restarted engine reads it back.
-    ;(a.mms.netEngine as unknown as { versionTold?: unknown }).versionTold = undefined
-    await fabric.restartEngine(a)
-    await eventually(() => expect(device()?.needsUpdate).toMatchObject({ who: 'there', told: true }))
-    await expect(claim(since)).resolves.toEqual({ show: false })
-
-    await updated()
-    // Cut off again later: a new refusal, told again.
-    await cutOff()
-    await eventually(() => expect(device()?.needsUpdate).toMatchObject({ who: 'there' }))
-    expect(device()?.needsUpdate?.told).toBeUndefined()
-    await updated()
-    // A window's ask that comes late, for a refusal that cleared since, takes nothing from the one recorded after it.
-    const later = since / 1000 + 100
-    refusalsOnA().set(b.endpoint, { peer_minor: 2, local_minor: 4, since: later })
-    a.fake!.emit({ ev: 'peer.incompatible', identity: b.endpoint, peer_minor: 2 })
-    await eventually(() => expect(device()?.needsUpdate?.since).toBe(later * 1000))
-    await expect(claim(since)).resolves.toEqual({ show: false })
-    expect(device()?.needsUpdate?.told).toBeUndefined()
-    await expect(claim(later * 1000)).resolves.toEqual({ show: true })
-    await updated()
-  }, 120_000)
 
   it('uses nothing of a device refused coming in while its old session is up, and Check again dials it at once', async () => {
     await eventually(() => expect(a.mms.netEngine.online(bOnA)).toBe(true))

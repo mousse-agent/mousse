@@ -1,4 +1,5 @@
 import { COMMANDS_IN_DISPLAY_ORDER, commandAllowedInContext, type CommandContext, type CommandId } from '../../shared/commands'
+import { qualifyId } from '../../shared/threadRef'
 import { visibleThreads } from '../../shared/threadLineage'
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { Project, Thread, ThreadSearchResult } from '../../shared/types'
@@ -23,19 +24,17 @@ export type PaletteItem =
   | { kind: 'project'; key: string; id: string; title: string; detail: string; threadId?: string }
   /** Opens the bot's chat. */
   | { kind: 'bot'; key: string; id: string; title: string; detail?: string }
-  /** Opens a direct or group chat. */
-  | { kind: 'chat'; key: string; id: string; title: string; detail?: string }
   /**
    * A message hit: `id` is the message, `title` its snippet, `match` the text to mark in it. `place` is set when
-   * the thread is a bot's or a chat's own: choosing the hit opens that chat.
+   * the thread is a bot's own: choosing the hit opens that chat.
    */
   | { kind: 'message'; key: string; id: string; threadId: string; title: string; match: string; place?: ChatPlace }
   /** Shows the rest of a thread's message hits in place. */
   | { kind: 'more'; key: string; threadId: string; title: string }
 
-/** A bot's chat or a direct or group chat, where a message hit in its thread opens. */
+/** A bot's chat, where a message hit in its thread opens. */
 export interface ChatPlace {
-  kind: 'bot' | 'chat'
+  kind: 'bot'
   id: string
 }
 
@@ -47,15 +46,6 @@ export interface PaletteBot {
   last?: { text: string }
   /** The thread its chat runs in. */
   homeThreadId?: string
-}
-
-/** A direct or group chat as the search finds it: by name or by its latest message. */
-export interface PaletteChat {
-  id: string
-  name: string
-  kind: 'direct' | 'group'
-  threadId?: string
-  lastMessage?: { text: string }
 }
 
 export interface PaletteGroup {
@@ -101,8 +91,6 @@ export interface PaletteInput {
   projects: readonly Project[]
   /** The bots, found by name, by what they do, or by their chat's latest message. */
   bots?: readonly PaletteBot[]
-  /** Direct and group chats, found by name or latest message. */
-  chats?: readonly PaletteChat[]
   /** The names of the user's other computers by node, for the rows that are on one. */
   computers?: Readonly<Record<string, { name: string }>>
   /** Hits of the message search for this query (the palette searches once two characters are typed). */
@@ -135,8 +123,8 @@ function firstLine(text: string | undefined): string | undefined {
 /**
  * What the palette shows for a query. An empty query lists the newest threads ("Recent"), then every
  * eligible command (in `messages` mode, the newest threads only). Typed text finds, each in its own group:
- * Threads (yours), Bot threads (started by a bot), Archived, Bots, Chats, Messages (hits in threads not
- * listed above; a hit in a bot's or a chat's own thread opens that chat), Projects and Commands, ranked
+ * Threads (yours), Bot threads (started by a bot), Archived, Bots, Messages (hits in threads not
+ * listed above; a hit in a bot's own thread opens its chat), Projects and Commands, ranked
  * with the same matcher. In `messages` mode (Search everything) commands come last; otherwise they come
  * first and messages last. A thread found by title shows its message hits under its row. A leading `>`
  * limits the list to commands. A thread or project on another computer names that computer; a project
@@ -148,7 +136,6 @@ export function buildPaletteGroups({
   threads,
   projects,
   bots = [],
-  chats = [],
   computers,
   messages = [],
   expanded,
@@ -172,12 +159,12 @@ export function buildPaletteGroups({
     return groups
   }
 
-  // A bot's chat and a chat each run in a thread of their own: it is found as the bot or the chat, never as a thread.
+  // A bot's chat runs in a thread of its own: it is found as the bot, never as a thread.
   const places = new Map<string, ChatPlace & { title: string; detail: string }>()
+  const botById = new Map(bots.map((bot) => [bot.id, bot]))
   for (const bot of bots) if (bot.homeThreadId) places.set(bot.homeThreadId, { kind: 'bot', id: bot.id, title: bot.name, detail: 'Bot chat' })
-  for (const chat of chats) if (chat.threadId) places.set(chat.threadId, { kind: 'chat', id: chat.id, title: chat.name, detail: chat.kind === 'group' ? 'Group' : 'Chat' })
-  const notChats = (pool: readonly Thread[]) => pool.filter((thread) => !places.has(thread.id))
-  const listed = notChats(listedThreads(threads))
+  const notBotChats = (pool: readonly Thread[]) => pool.filter((thread) => !places.has(thread.id))
+  const listed = notBotChats(listedThreads(threads))
   const archivedIds = new Set(threads.filter((thread) => thread.archivedAt).map((thread) => thread.id))
   const { groups: projectGroups, groupOf } = groupProjects(projects)
   const groupById = new Map(projectGroups.map((group) => [group.id, group]))
@@ -185,6 +172,20 @@ export function buildPaletteGroups({
   // The bot that started it (or "Quick chat with <bot>"), where it is, and (outside the Archived group) that it is archived.
   const where = (bot: string | undefined, projectName: string | undefined, node: string | undefined, archived = false): string | undefined =>
     [bot, projectName, node ? computerName(node) : undefined, archived ? 'Archived' : undefined].filter(Boolean).join(' · ') || undefined
+  // Bot chat message hits carry `botId` directly (works even before `homeThreadId` exists or across computers).
+  for (const hit of messages) {
+    if (!hit.botId) continue
+    const localBotId = hit.node ? qualifyId(hit.node, hit.botId) : hit.botId
+    if (!places.has(hit.threadId)) {
+      const bot = botById.get(localBotId)
+      places.set(hit.threadId, {
+        kind: 'bot',
+        id: localBotId,
+        title: bot?.name ?? hit.threadName,
+        detail: where('Bot chat', undefined, hit.node) ?? 'Bot chat'
+      })
+    }
+  }
   const threadItem = (thread: Thread, inArchived = false): Extract<PaletteItem, { kind: 'thread' }> => {
     const group = thread.projectId ? groupById.get(groupOf.get(thread.projectId) ?? '') : undefined
     return {
@@ -216,7 +217,7 @@ export function buildPaletteGroups({
   const open = rankThreads(listed)
   const yours = open.filter((thread) => !thread.startedByBot).map((thread) => threadItem(thread))
   const byBots = open.filter((thread) => thread.startedByBot).map((thread) => threadItem(thread))
-  const archived = rankThreads(notChats(searchableThreads(threads)).filter((thread) => thread.archivedAt)).map((thread) => threadItem(thread, true))
+  const archived = rankThreads(notBotChats(searchableThreads(threads)).filter((thread) => thread.archivedAt)).map((thread) => threadItem(thread, true))
   const titled = new Set([...yours, ...byBots, ...archived].map((row) => row.id))
 
   const botRows = rankItems(text, bots.map((bot) => ({ bot, title: bot.name, terms: [bot.description, bot.last?.text ?? ''] }))).map(
@@ -225,14 +226,7 @@ export function buildPaletteGroups({
       return { kind: 'bot', key: `bot:${bot.id}`, id: bot.id, title: bot.name, detail: lineWith(text, [description, firstLine(bot.last?.text)]) ?? description }
     }
   )
-  const chatRows = rankItems(text, chats.map((chat) => ({ chat, title: chat.name, terms: chat.lastMessage?.text ? [chat.lastMessage.text] : undefined }))).map(
-    ({ chat }): PaletteItem => {
-      const detail = [chat.kind === 'group' ? 'Group' : undefined, firstLine(chat.lastMessage?.text)].filter(Boolean).join(' · ')
-      return { kind: 'chat', key: `chat:${chat.id}`, id: chat.id, title: chat.name, detail: detail || undefined }
-    }
-  )
-
-  // Threads that match only by message text get their own header row in Messages: the thread, or the bot or chat it is.
+  // Threads that match only by message text get their own header row in Messages: the thread, or the bot it is.
   const messageItems: PaletteItem[] = []
   for (const [threadId, hits] of hitsByThread) {
     if (titled.has(threadId)) continue
@@ -272,7 +266,6 @@ export function buildPaletteGroups({
   push('Bot threads', byBots.flatMap(withHits))
   push('Archived', archived.flatMap(withHits))
   push('Bots', botRows)
-  push('Chats', chatRows)
   if (mode === 'messages') push('Messages', messageItems)
   push('Projects', projectRows)
   if (mode !== 'messages') push('Messages', messageItems)
@@ -293,7 +286,7 @@ function groupMessageHits(results: readonly ThreadSearchResult[]): Map<string, T
 }
 
 /**
- * One thread's hit rows (`place`: the bot's or chat's thread they open): newest first (the search returns them oldest first), stopping at three and a
+ * One thread's hit rows (`place`: the bot's chat they open): newest first (the search returns them oldest first), stopping at three and a
  * "+N more" row unless the thread is expanded. When the search stopped at its limit the count is a
  * lower bound ("N+ more").
  */
@@ -305,7 +298,8 @@ function messageHitRows(
   capped: boolean,
   place?: ChatPlace
 ): PaletteItem[] {
-  const newest = [...hits].reverse()
+  // Thread search returns messages oldest-first; bot chat search already returns them newest-first.
+  const newest = place?.kind === 'bot' ? [...hits] : [...hits].reverse()
   const shown = expanded ? newest : newest.slice(0, MESSAGE_HITS_PER_THREAD)
   const rows: PaletteItem[] = shown.map((hit) => ({
     kind: 'message',
@@ -322,19 +316,46 @@ function messageHitRows(
 }
 
 /**
- * Splits `text` into runs and marks every case-insensitive occurrence of `match`, as the message
- * search matches (lower case, accents kept).
+ * Splits `text` into runs and marks every case-insensitive occurrence of `match` (exact phrase first,
+ * falling back to each whitespace-separated word for multi-word queries).
  */
 export function markMatches(text: string, match: string): Array<{ text: string; match: boolean }> {
-  const needle = match.toLowerCase()
+  const needle = match.trim().toLowerCase()
   if (!needle) return [{ text, match: false }]
   const haystack = text.toLowerCase()
+  if (haystack.includes(needle)) {
+    const runs: Array<{ text: string; match: boolean }> = []
+    let from = 0
+    for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, from)) {
+      if (at > from) runs.push({ text: text.slice(from, at), match: false })
+      runs.push({ text: text.slice(at, at + needle.length), match: true })
+      from = at + needle.length
+    }
+    if (from < text.length) runs.push({ text: text.slice(from), match: false })
+    return runs
+  }
+  const words = [...new Set(needle.split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length)
+  if (words.length <= 1) return [{ text, match: false }]
+  const spans: Array<[number, number]> = []
+  for (const word of words) {
+    for (let at = haystack.indexOf(word); at !== -1; at = haystack.indexOf(word, at + word.length)) {
+      spans.push([at, at + word.length])
+    }
+  }
+  if (!spans.length) return [{ text, match: false }]
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged: Array<[number, number]> = []
+  for (const [start, end] of spans) {
+    const last = merged[merged.length - 1]
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end)
+    else merged.push([start, end])
+  }
   const runs: Array<{ text: string; match: boolean }> = []
   let from = 0
-  for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, from)) {
-    if (at > from) runs.push({ text: text.slice(from, at), match: false })
-    runs.push({ text: text.slice(at, at + needle.length), match: true })
-    from = at + needle.length
+  for (const [start, end] of merged) {
+    if (start > from) runs.push({ text: text.slice(from, start), match: false })
+    runs.push({ text: text.slice(start, end), match: true })
+    from = end
   }
   if (from < text.length) runs.push({ text: text.slice(from), match: false })
   return runs

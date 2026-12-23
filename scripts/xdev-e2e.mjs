@@ -306,7 +306,9 @@ export async function kindOf(from, to) {
 export const pairings = []
 
 async function pair(owner, caller) {
-  const invite = await sessions[owner].must('netEngine.invite', {})
+  // Every invitation names the way its device may come in over: third reaches the others only through the relay once
+  // it leaves the LAN, the rest share the LAN.
+  const invite = await sessions[owner].must('netEngine.invite', { way: caller === 'third' ? 'relay' : 'lan' })
   const joined = await sessions[caller].call('netEngine.join', { ticket: invite.uri }, { timeoutMs: 120_000 })
   if (!joined.ok) throw new Error(`${caller} could not join ${owner}: ${joined.code} ${joined.message}`)
   await readIds()

@@ -1,16 +1,16 @@
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { vi } from 'vitest'
-import { createInstallationPaths, ProfileManager } from '../src/mms/profiles'
+import { createInstallationPaths } from '../src/mms/profiles/paths'
+import { ProfileManager } from '../src/mms/profiles/ProfileManager'
 import { resetProfileRegistryCacheForTests } from '../src/mms/profiles/ProfileManager'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
-import { cacheSignature, sameFileIdentity } from '../src/mms/data/FileSignature'
+import { sameFileIdentity } from '../src/mms/data/FileSignature'
 import { withFileLock } from '../src/mms/scheduled/fileLock'
-import { getThreadDataMutationLockPath, withThreadDataMutationLock } from '../src/mms/queue/ThreadExecutionLease'
 
 /**
  * How `stat` reports files to the code under test:
@@ -74,15 +74,6 @@ function replaceSameSize(path: string, patch: Record<string, unknown>): void {
 }
 
 describe('signatures the file system cannot be trusted with', () => {
-  it('are not used for caching', () => {
-    const stats = { dev: 1n, ino: 7n, size: 10n, mtimeNs: 1_700_000_000_123_456_700n, ctimeNs: 1_700_000_000_123_456_700n }
-    expect(cacheSignature(stats)).toBeDefined()
-    expect(cacheSignature({ ...stats, ino: 0n })).toBeUndefined()
-    expect(cacheSignature({ ...stats, mtimeNs: 1_700_000_000_123_000_000n })).toBeUndefined()
-    expect(cacheSignature({ ...stats, mtimeNs: 1_700_000_000_000_000_000n })).toBeUndefined()
-    expect(sameFileIdentity({ dev: 1n, ino: 7n }, { dev: 1n, ino: 0n })).toBeUndefined()
-  })
-
   for (const mode of ['no-identity', 'coarse-times'] as const) {
     it(`a profile rewritten with the same size and time is read again (${mode})`, () => {
       const home = join(tempDir('mousse-untrusted-profile-'), 'home')
@@ -169,20 +160,6 @@ describe('releasing a lock', () => {
     fsView.mode = 'no-identity'
     store.withGate('task', () => undefined)
     expect(readdirSync(join(home, 'lifecycle', 'gates', 'task'))).toEqual([])
-  })
-
-  it('keeps a thread save lock open until it is removed', () => {
-    const thread = tempDir('mousse-release-thread-')
-    withThreadDataMutationLock(thread, () => undefined)
-    expectClosedAfterRemoval(getThreadDataMutationLockPath(thread))
-    withThreadDataMutationLock(thread, () => undefined)
-  })
-
-  it('removes a thread save lock on a file system without file identities', () => {
-    const thread = tempDir('mousse-release-thread-')
-    fsView.mode = 'no-identity'
-    withThreadDataMutationLock(thread, () => undefined)
-    expect(existsSync(getThreadDataMutationLockPath(thread))).toBe(false)
   })
 
   it('an open file and its path report the same identity on this file system', () => {

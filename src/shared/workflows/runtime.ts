@@ -3,14 +3,11 @@ import type {
   ArtifactReference,
   EffectClass,
   ExecutionActor,
-  ExecutionContext,
   ExecutionWorkspaceRevision,
   ExecutionPolicyLayer,
-  ExecutionPolicySnapshot,
   ExecutionSource
 } from '../execution/types'
 import type { BoundedJsonSchema } from './schema'
-import type { WorkflowBundle } from './bundle'
 import type { CompiledWorkflow } from './compiled'
 import type { WorkflowLimits } from './manifest'
 import type { WorkflowExecutionBindings } from './executionBindings'
@@ -271,5 +268,3 @@ export interface DurableApprovalRecord {
   decision?: 'approved' | 'denied'
   decidedBy?: string
 }
-
-export type { ArtifactReference, ExecutionContext, ExecutionPolicySnapshot, WorkflowBundle }

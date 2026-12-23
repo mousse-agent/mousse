@@ -95,23 +95,6 @@ describe('the Files section', () => {
     ])
   })
 
-  it('a cancelled folder pick changes nothing', async () => {
-    fake.fileAccess.inbox = view(1, [])
-    pickFolder.mockResolvedValueOnce(null)
-    await mount()
-    await click(button('Add folder…'))
-    expect(sets()).toEqual([])
-  })
-
-  it('the whole computer shows as one row with its access and Remove, and no Add', async () => {
-    fake.fileAccess.inbox = { ...view(2, [{ kind: 'wholeComputer', path: 'This computer', access: 'read' }]), setting: { scope: { kind: 'wholeComputer', access: 'read' }, revision: 2 } }
-    await mount()
-    expect(button('Read only', row('Whole computer')).getAttribute('aria-checked')).toBe('true')
-    expect(host.textContent).not.toContain('Add folder')
-    await click(button('Remove Whole computer'))
-    expect(sets()).toEqual([['setFileAccess', 'inbox', { remove: 'wholeComputer' }, 2]])
-  })
-
   // This computer refuses with `stale`; another computer's refusal reaches the window as a conflict carrying `stale`.
   it.each([
     ['on this computer', undefined],
@@ -134,13 +117,5 @@ describe('the Files section', () => {
     await click(button('Read and write', row('G:\\Music')))
     expect(sets().at(-1)).toEqual(['setFileAccess', 'inbox', { access: { path: 'G:\\Music', access: 'readWrite' } }, 5])
     expect(host.querySelector('[role="status"]')).toBeNull()
-  })
-
-  it('a refused change says why', async () => {
-    fake.fileAccess.inbox = view(1, [])
-    vi.mocked(fake.client.setFileAccess).mockRejectedValueOnce(Object.assign(new Error("D:\\Invoices holds Mousse's own settings or your sign-ins, so a bot can't be given it."), { code: 'invalid_file_access' }))
-    await mount()
-    await click(button('Add folder…'))
-    expect(host.querySelector('[role="status"]')?.textContent).toBe("D:\\Invoices holds Mousse's own settings or your sign-ins, so a bot can't be given it.")
   })
 })

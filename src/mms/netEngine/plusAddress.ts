@@ -4,7 +4,7 @@
  * another address for a profile, for testing a Plus server.
  */
 
-import { PLUS_DASHBOARD_URL } from '../../shared/netEngine/plusLink'
+import { DEFAULT_PLUS_DASHBOARD } from '../../shared/netEngine/plusLink'
 
 /** The variable the helper reads (mousse-net `limits.rs`, "Settings"). */
 export const PLUS_URL_VARIABLE = 'MOUSSE_NET_PLUS_URL'
@@ -13,7 +13,7 @@ export const PLUS_URL_VARIABLE = 'MOUSSE_NET_PLUS_URL'
 export const DEFAULT_PLUS_URL = 'https://api.mousse.work'
 
 /** The Plus website where a sign-in is approved, when the Plus address is the default one. */
-export const DEFAULT_PLUS_WEB_ORIGIN = PLUS_DASHBOARD_URL
+export const DEFAULT_PLUS_WEB_ORIGIN = DEFAULT_PLUS_DASHBOARD
 
 /**
  * The Plus address the helper gets: `MOUSSE_NET_PLUS_URL` in the app's environment when it is set (it wins), else

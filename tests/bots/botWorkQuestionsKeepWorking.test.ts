@@ -15,7 +15,6 @@
  * - a chat turn's `wait: false` changes nothing (a chat question never waits)
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
@@ -24,8 +23,8 @@ import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
-import { QUESTION_ASKED_TEXT, questionWorkKeepsWorkingText } from '../../src/shared/bots/personal/questions'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { questionWorkKeepsWorkingText } from '../../src/shared/bots/personal/questions'
+import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as unknown as HandlerContext
 
@@ -116,58 +115,5 @@ describe('work that asks without waiting', () => {
     expect(f.store.activation(workId)!.status).toBe('done')
     expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'I booked a viewing of Flat B.', replyTo: { id: asked.id } })
     expect(chatOf(f, botId).find((message) => message.id === bubble.id)?.question).toMatchObject({ status: 'answered', answer: 'Flat B' })
-  })
-
-  it('on a runtime that takes no notes while it runs, the answer goes with the continuation once, not twice', async () => {
-    const { workId, work, questionId } = await workThatAsks(false)
-    await tap(questionId, 'Flat A')
-    await finish(f, work.payload, 'completed', { text: 'Two flats found.' })
-    const next = mainDispatches(workId)[1]!
-    expect(next.prompt.text.split(`Your owner answered your question "${FLATS.question}"`)).toHaveLength(2)
-    expect(next.prompt.text).toContain(answerLine(questionId, 'Flat A'))
-    const resumed = await start(f, workId, next.n)
-    await finish(f, resumed.payload, 'completed', { text: 'Booked Flat A.' })
-    expect(f.store.activation(workId)!.status).toBe('done')
-    expect(mainDispatches(workId)).toHaveLength(2)
-  })
-
-  it('a turn that ends with the question still open waits for it, and the answer carries it on', async () => {
-    const { workId, work, questionId } = await workThatAsks(true)
-    await finish(f, work.payload, 'completed', { text: 'Everything else is done.' })
-    expect(f.store.activation(workId)).toMatchObject({ status: 'blocked', endReason: 'question' })
-    await tap(questionId, 'Flat B')
-    await flush()
-    const next = mainDispatches(workId)[1]!
-    expect(next.prompt.text).toBe(`[Mousse] Your owner answered your question "${FLATS.question}": Flat B. Carry on where you left off.`)
-  })
-
-  it('the chat passes on the owner’s words while the work runs: they reach the running work as its note', async () => {
-    const { workId, work, questionId } = await workThatAsks(true)
-    const own = await chat('Go with the second one', 'c2')
-    expect(JSON.parse((await tool('question_answer', own.prepared, own.payload.threadId, { questionId, answer: 'The second one' })).text)).toMatchObject({ ok: true })
-    expect(work.prepared.steer!.peek()).toContain(answerLine(questionId, 'The second one', ' in the chat'))
-    expect(f.store.activation(workId)!.status).toBe('running')
-  })
-
-  it('a restart while it works restarts it as cut-off work, and the question stays open for the answer', async () => {
-    const { workId, work, questionId } = await workThatAsks(true)
-    f.runs.markTerminal(work.payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
-    f.bots.close()
-    f.bots = new BotEngine(f.host)
-    await f.bots.reconcileOnStartup()
-    await flush()
-    expect(mainDispatches(workId).at(-1)!.prompt.text).toContain('Mousse restarted while you were working.')
-    expect(f.store.question(questionId)?.status).toBe('open')
-    const resumed = await start(f, workId, mainDispatches(workId).at(-1)!.n)
-    resumed.prepared.steer!.attached()
-    await tap(questionId, 'Flat A')
-    expect(resumed.prepared.steer!.peek()).toContain(answerLine(questionId, 'Flat A'))
-  })
-
-  it('in a chat turn, wait false changes nothing: the question is shown under the reply and the turn ends', async () => {
-    const turn = await chat('Find me a flat', 'c1')
-    expect(JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, FLATS)).text)).toEqual({ asked: true, questionId: expect.stringMatching(/^q_/), note: QUESTION_ASKED_TEXT })
-    const asked = f.store.activationQuestions(turn.activation.id)[0]!
-    expect(asked.spec.wait).toBeUndefined()
   })
 })

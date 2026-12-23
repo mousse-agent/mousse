@@ -60,7 +60,7 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
   const out: Record<string, unknown> = {}
   const written = botWords(at, value)
   for (const [name, inner] of Object.entries(value)) {
-    if (written && (name === WORDS || name === 'plainFrom' || name === 'rowsFrom')) out[name] = written[name as 'text' | 'plainFrom' | 'rowsFrom']
+    if (written && (name === WORDS || name === 'plainFrom')) out[name] = written[name as 'text' | 'plainFrom']
     else if (TEXT_KEYS.has(name)) out[name] = inner
     else if (name === POINTER && typeof inner === 'string') continue
     else if (name === 'threadId' && typeof value[POINTER] === 'string') {
@@ -80,18 +80,16 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
  * owner's own messages keep their links (a link the person here wrote names a thread of this computer), and so does a
  * message a thread of another computer sent the bot (its links name threads there), or another bot's message it received.
  */
-function botWords(at: Context, value: Record<string, unknown>): { text: string; plainFrom?: number; rowsFrom?: number } | undefined {
+function botWords(at: Context, value: Record<string, unknown>): { text: string; plainFrom?: number } | undefined {
   if (typeof value.seq !== 'number' || value.author !== 'bot' || typeof value.text !== 'string') return undefined
   const from = value.fromThread
   if (isRecord(from) && typeof from.threadId === 'string' && isQualifiedId(from.threadId)) return undefined
   // Another bot's message, quoted in this bot's chat: that bot may run on another computer, whose threads its links name.
   if (typeof value.id === 'string' && botMessageFrom({ id: value.id, text: value.text })) return undefined
-  const { text, plainFrom, rowsFrom } = value
+  const { text, plainFrom } = value
   if (typeof plainFrom !== 'number') return { text: qualifyThreadLinks(text, at.node) }
-  // Reminder rows' plain lines (`rowsFrom` to `plainFrom`) move with the words before them, as `plainFrom` does.
-  const own = typeof rowsFrom === 'number' && rowsFrom <= plainFrom ? qualifyThreadLinks(text.slice(0, rowsFrom), at.node) : undefined
-  const said = own !== undefined ? own + qualifyThreadLinks(text.slice(rowsFrom as number, plainFrom), at.node) : qualifyThreadLinks(text.slice(0, plainFrom), at.node)
-  return { text: said + qualifyThreadLinks(text.slice(plainFrom), at.node), plainFrom: said.length, ...(own !== undefined ? { rowsFrom: own.length } : {}) }
+  const said = qualifyThreadLinks(text.slice(0, plainFrom), at.node)
+  return { text: said + qualifyThreadLinks(text.slice(plainFrom), at.node), plainFrom: said.length }
 }
 
 /**

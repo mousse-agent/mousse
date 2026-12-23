@@ -115,31 +115,119 @@ function percentEchoPattern(value: string): RegExp {
   )
 }
 
-/** A function that replaces every form of the given secrets in a text with `[secret NAME hidden]`; undefined when there is none. */
+/** Maskers kept by their set of secrets: callers ask for one on every save, and building one compiles many regexes. */
+const builtMaskers = new Map<string, { masker: SecretMasker; cache: CleanCache } | null>()
+const MAX_BUILT_MASKERS = 16
+
+/**
+ * A function that replaces every form of the given secrets in a text with `[secret NAME hidden]`; undefined when there is
+ * none. The same set of secrets gets the same masker back (built once), and the masker remembers texts it found clean,
+ * so a thread saved again is not scanned again: only its new or changed strings are.
+ */
 export function secretMasker(
   secrets: ReadonlyArray<{ name: string; value: string }>
+): SecretMasker | undefined {
+  const key = JSON.stringify(secrets.map(({ name, value }) => [name, value]))
+  const built = builtMaskers.get(key)
+  if (built !== undefined) {
+    // Most recently used last: the oldest set is dropped first.
+    builtMaskers.delete(key)
+    builtMaskers.set(key, built)
+    return built?.masker
+  }
+  const cache = new CleanCache()
+  const masker = buildSecretMasker(secrets, cache)
+  builtMaskers.set(key, masker ? { masker, cache } : null)
+  if (builtMaskers.size > MAX_BUILT_MASKERS) {
+    const oldest = builtMaskers.keys().next().value!
+    // A dropped masker's clean texts leave the shared budget with it.
+    builtMaskers.get(oldest)?.cache.clear()
+    builtMaskers.delete(oldest)
+  }
+  return masker
+}
+
+/** How many characters of clean texts all maskers together remember; the oldest are forgotten first. */
+export const MAX_CLEAN_CHARS = 16 * 1024 * 1024
+/** The caches holding clean texts, least recently added to first, and their characters in all. */
+const cleanCaches = new Set<CleanCache>()
+let cleanChars = 0
+
+/** Characters of clean texts remembered by every masker together (never above `MAX_CLEAN_CHARS`). */
+export function rememberedCleanChars(): number {
+  return cleanChars
+}
+
+/** One masker's texts known to hold none of its secrets, counted against the budget all maskers share. */
+class CleanCache {
+  private readonly texts = new Set<string>()
+
+  has(text: string): boolean {
+    return this.texts.has(text)
+  }
+
+  add(text: string): void {
+    if (text.length > MAX_CLEAN_CHARS / 8 || this.texts.has(text)) return
+    this.texts.add(text)
+    cleanChars += text.length
+    cleanCaches.delete(this)
+    cleanCaches.add(this)
+    // Forget the oldest texts of the cache added to longest ago (the one just added to is last).
+    while (cleanChars > MAX_CLEAN_CHARS) {
+      const cache = cleanCaches.values().next().value!
+      const oldest = cache.texts.values().next().value
+      if (oldest === undefined) {
+        cleanCaches.delete(cache)
+        continue
+      }
+      cache.texts.delete(oldest)
+      cleanChars -= oldest.length
+      if (!cache.texts.size) cleanCaches.delete(cache)
+    }
+  }
+
+  clear(): void {
+    for (const text of this.texts) cleanChars -= text.length
+    this.texts.clear()
+    cleanCaches.delete(this)
+  }
+}
+
+function buildSecretMasker(
+  secrets: ReadonlyArray<{ name: string; value: string }>,
+  clean: CleanCache
 ): SecretMasker | undefined {
   const pairs = secrets.flatMap(({ name, value }) =>
     [...secretForms(value), ...secretLines(value)].map((form) => ({ form, mask: secretMask(name) }))
   )
   if (pairs.length === 0) return undefined
   pairs.sort((a, b) => b.form.length - a.form.length)
+  const shortest = pairs[pairs.length - 1]!.form.length
   const echoes = secrets.flatMap(({ name, value }) =>
     [value, ...secretLines(value)]
       .filter((form) => form.length >= MIN_SECRET_VALUE_LENGTH)
-      .flatMap((form) =>
-        [...jsonEchoPatterns(form), percentEchoPattern(form)].map((pattern) => ({
-          pattern,
-          mask: secretMask(name)
-        }))
-      )
+      .flatMap((form) => [
+        ...jsonEchoPatterns(form).map((pattern) => ({ pattern, mask: secretMask(name), escape: '\\' })),
+        { pattern: percentEchoPattern(form), mask: secretMask(name), escape: '%' }
+      ])
   )
-  return (text) => {
+  const mask = (text: string): string => {
     let out = text
-    for (const { pattern, mask } of echoes) out = out.replace(pattern, () => mask)
+    // An echo pattern differs from the plain form (masked below) only where a character is escaped: a JSON pattern
+    // needs a backslash in the text, a percent pattern a `%`. Without one, its regex could only find the plain form.
+    for (const { pattern, mask, escape } of echoes) if (out.includes(escape)) out = out.replace(pattern, () => mask)
     for (const { form, mask } of pairs) {
       if (out.includes(form)) out = out.split(form).join(mask)
     }
+    return out
+  }
+  // Texts known to hold no secret: strings, not objects, so a message changed in place holds a new string and is scanned.
+  return (text) => {
+    if (text.length < shortest) return text
+    if (clean.has(text)) return text
+    const out = mask(text)
+    // Only a text found clean as it was is remembered; a masked one is checked again next time.
+    if (out === text) clean.add(text)
     return out
   }
 }

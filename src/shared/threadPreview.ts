@@ -1,3 +1,4 @@
+import { showChatOnly } from './chatOnly'
 import type { ChatMessage } from './types'
 
 /** The longest reply preview a thread keeps (`Thread.lastReply`), in characters. The row cuts it further with an ellipsis. */
@@ -8,7 +9,7 @@ export const REPLY_PREVIEW_CHARS = 160
  * whitespace collapsed, cut at `max` characters with an ellipsis. Empty when nothing readable is left.
  */
 export function replyPreviewText(text: string, max = REPLY_PREVIEW_CHARS): string {
-  const plain = text
+  const plain = showChatOnly(text)
     .replace(/```[\s\S]*?(```|$)/g, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -27,11 +28,11 @@ function isReply(message: ChatMessage): boolean {
 }
 
 /** The preview of the latest reply in `messages` (`Thread.lastReply`); undefined when there is none with text. */
-export function latestReplyPreview(messages: readonly ChatMessage[]): string | undefined {
+export function latestReplyPreview(messages: readonly ChatMessage[], transform?: (text: string) => string): string | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (!isReply(message) || !message.content) continue
-    const preview = replyPreviewText(message.content)
+    const preview = replyPreviewText(transform ? transform(message.content) : message.content)
     if (preview) return preview
   }
   return undefined

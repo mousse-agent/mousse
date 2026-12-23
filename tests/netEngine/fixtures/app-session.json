@@ -85,42 +85,6 @@
       ]
     },
     {
-      "name": "open lists",
-      "label": "mousse.rpc",
-      "steps": [
-        {
-          "send": {
-            "t": "call",
-            "id": "rpc_00000000000000000000000001",
-            "method": "routed.stream.open",
-            "deadline": 5000,
-            "params": {
-              "kind": "lists"
-            }
-          }
-        },
-        {
-          "receive": {
-            "t": "result",
-            "result": {
-              "ok": true,
-              "result": {
-                "descriptor": {
-                  "id": "str_00000000000000000000000001"
-                },
-                "kind": "lists",
-                "subject": "mousse:lists",
-                "head": {
-                  "epoch": 1,
-                  "seq": 0
-                }
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
       "name": "older messages",
       "label": "mousse.rpc",
       "steps": [
@@ -213,110 +177,392 @@
       ]
     },
     {
-      "name": "replay from current cursor",
+      "name": "follow lists sends everything, then what changed",
       "label": "mousse.sub",
+      "fixture": {
+        "view": {
+          "full": {
+            "projects": [],
+            "threads": [],
+            "chats": [],
+            "bots": []
+          }
+        }
+      },
       "steps": [
         {
           "send": {
-            "t": "subscribe",
-            "stream": "str_00000000000000000000000001",
+            "t": "view",
+            "kind": "lists"
+          }
+        },
+        {
+          "receive": {
+            "t": "batch",
+            "run": "run-1",
+            "seq": 0,
+            "full": true
+          },
+          "partsHex": [
+            "7b2270726f6a65637473223a5b5d2c2274687265616473223a5b5d2c226368617473223a5b5d2c22626f7473223a5b5d7d"
+          ]
+        },
+        {
+          "change": {
+            "key": "thread-1",
+            "type": "lists.thread",
+            "data": {
+              "id": "thread-1",
+              "thread": {
+                "id": "thread-1",
+                "name": "Plan"
+              }
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "batch",
+            "run": "run-1",
+            "seq": 1
+          },
+          "partsHex": [
+            "5b7b2274797065223a226c697374732e746872656164222c2264617461223a7b226964223a227468726561642d31222c22746872656164223a7b226964223a227468726561642d31222c226e616d65223a22506c616e227d7d7d5d"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "view continued from where the device has it sends only what it missed",
+      "label": "mousse.sub",
+      "fixture": {
+        "view": {
+          "full": {
+            "projects": [],
+            "threads": [],
+            "chats": [],
+            "bots": []
+          },
+          "before": [
+            {
+              "key": "thread-1",
+              "type": "lists.thread",
+              "data": {
+                "id": "thread-1",
+                "thread": {
+                  "id": "thread-1",
+                  "name": "Plan"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "view",
+            "kind": "lists",
             "after": {
-              "epoch": 1,
+              "run": "run-1",
               "seq": 0
             }
           }
         },
         {
           "receive": {
-            "t": "subscribed",
-            "head": {
-              "epoch": 1,
+            "t": "batch",
+            "run": "run-1",
+            "seq": 1
+          },
+          "partsHex": [
+            "5b7b2274797065223a226c697374732e746872656164222c2264617461223a7b226964223a227468726561642d31222c22746872656164223a7b226964223a227468726561642d31222c226e616d65223a22506c616e227d7d7d5d"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "view continued with nothing missed says so",
+      "label": "mousse.sub",
+      "fixture": {
+        "view": {
+          "full": {
+            "projects": [],
+            "threads": [],
+            "chats": [],
+            "bots": []
+          }
+        }
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "view",
+            "kind": "lists",
+            "after": {
+              "run": "run-1",
               "seq": 0
-            },
-            "replayThrough": 0
+            }
           }
         },
         {
           "receive": {
-            "t": "caughtUp"
+            "t": "batch",
+            "run": "run-1",
+            "seq": 0
+          },
+          "partsHex": [
+            "5b5d"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "view of another run sends everything again",
+      "label": "mousse.sub",
+      "fixture": {
+        "view": {
+          "full": {
+            "projects": [],
+            "threads": [],
+            "chats": [],
+            "bots": []
           }
-        },
+        }
+      },
+      "steps": [
         {
-          "publishDelta": {
-            "stream": "str_00000000000000000000000001",
-            "data": {
-              "threadId": "thread-1",
-              "type": "questions.updated",
-              "data": {
-                "pending": []
-              }
-            },
-            "key": "questions"
+          "send": {
+            "t": "view",
+            "kind": "lists",
+            "after": {
+              "run": "run-0",
+              "seq": 7
+            }
           }
         },
         {
           "receive": {
-            "t": "delta",
-            "data": {
-              "threadId": "thread-1",
-              "type": "questions.updated",
+            "t": "batch",
+            "run": "run-1",
+            "seq": 0,
+            "full": true
+          },
+          "partsHex": [
+            "7b2270726f6a65637473223a5b5d2c2274687265616473223a5b5d2c226368617473223a5b5d2c22626f7473223a5b5d7d"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "growing reply sends its whole message, the newest once",
+      "label": "mousse.sub",
+      "fixture": {
+        "view": {
+          "full": {
+            "thread": {
+              "id": "thread-1"
+            },
+            "messages": []
+          },
+          "before": [
+            {
+              "key": "message\nm-1",
+              "type": "thread.message",
               "data": {
-                "pending": []
+                "threadId": "thread-1",
+                "message": {
+                  "id": "m-1",
+                  "role": "assistant",
+                  "content": "Hello"
+                }
               }
             },
-            "key": "questions"
+            {
+              "key": "message\nm-1",
+              "type": "thread.message-updated",
+              "data": {
+                "threadId": "thread-1",
+                "message": {
+                  "id": "m-1",
+                  "role": "assistant",
+                  "content": "Hello again"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "view",
+            "kind": "thread",
+            "threadId": "thread-1",
+            "after": {
+              "run": "run-1",
+              "seq": 0
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "batch",
+            "run": "run-1",
+            "seq": 2
+          },
+          "partsHex": [
+            "5b7b2274797065223a227468726561642e6d6573736167652d75706461746564222c2264617461223a7b227468726561644964223a227468726561642d31222c226d657373616765223a7b226964223a226d2d31222c22726f6c65223a22617373697374616e74222c22636f6e74656e74223a2248656c6c6f20616761696e227d7d7d5d"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "notice goes to a device that follows now",
+      "label": "mousse.sub",
+      "fixture": {
+        "view": {
+          "full": {
+            "thread": {
+              "id": "thread-1"
+            },
+            "messages": []
+          }
+        }
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "view",
+            "kind": "thread",
+            "threadId": "thread-1",
+            "after": {
+              "run": "run-1",
+              "seq": 0
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "batch",
+            "run": "run-1",
+            "seq": 0
+          },
+          "partsHex": [
+            "5b5d"
+          ]
+        },
+        {
+          "notice": {
+            "key": "agents",
+            "type": "agents.updated",
+            "data": {
+              "threadId": "thread-1"
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "notice",
+            "type": "agents.updated"
+          },
+          "partsHex": [
+            "7b227468726561644964223a227468726561642d31227d"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "view the device may not read ends at once",
+      "label": "mousse.sub",
+      "fixture": {
+        "view": {
+          "full": {
+            "projects": [],
+            "threads": [],
+            "chats": [],
+            "bots": []
+          },
+          "denied": "stream_unknown"
+        }
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "view",
+            "kind": "thread",
+            "threadId": "thread-1"
+          }
+        },
+        {
+          "receive": {
+            "t": "end",
+            "error": {
+              "code": "stream_unknown"
+            }
           }
         }
       ]
     },
     {
-      "name": "stale cursor requires snapshot",
+      "name": "view with ids its kind does not take is refused",
       "label": "mousse.sub",
+      "fixture": {
+        "view": {
+          "full": {
+            "projects": [],
+            "threads": [],
+            "chats": [],
+            "bots": []
+          }
+        }
+      },
       "steps": [
         {
           "send": {
-            "t": "subscribe",
-            "stream": "str_00000000000000000000000001",
-            "after": {
-              "epoch": 0,
-              "seq": 0
-            }
+            "t": "view",
+            "kind": "lists",
+            "threadId": "thread-1"
           }
         },
         {
           "receive": {
-            "t": "snapshotRequired",
-            "head": {
-              "epoch": 1,
-              "seq": 0
+            "t": "end",
+            "error": {
+              "code": "bad_request"
             }
           }
-        },
+        }
+      ]
+    },
+    {
+      "name": "view of a bot is refused on the thread lane",
+      "label": "mousse.sub",
+      "fixture": {
+        "view": {
+          "full": {
+            "projects": [],
+            "threads": [],
+            "chats": [],
+            "bots": []
+          }
+        }
+      },
+      "steps": [
         {
           "send": {
-            "t": "snapshot.get"
+            "t": "view",
+            "kind": "bot",
+            "botId": "bot-1"
           }
         },
         {
           "receive": {
-            "t": "snapshot",
-            "target": {
-              "epoch": 1,
-              "seq": 0
-            },
-            "done": true,
-            "records": [
-              {
-                "epoch": 1,
-                "seq": 0,
-                "recvTs": 10
-              }
-            ]
-          },
-          "partsHex": [
-            "7b7d",
-            "0102"
-          ]
+            "t": "end",
+            "error": {
+              "code": "forbidden"
+            }
+          }
         }
       ]
     },
@@ -378,46 +624,8 @@
       "reset": "bad_message"
     },
     {
-      "name": "discovery advertises lists by routed method version",
+      "name": "discovery says what a computer answers",
       "label": "mousse.rpc",
-      "fixture": {
-        "info": "stream"
-      },
-      "steps": [
-        {
-          "send": {
-            "t": "call",
-            "id": "rpc_00000000000000000000000001",
-            "method": "net.info",
-            "deadline": 5000,
-            "params": {}
-          }
-        },
-        {
-          "receive": {
-            "t": "result",
-            "result": {
-              "v": 1,
-              "version": "1.2.3",
-              "platform": "win32",
-              "arch": "x64",
-              "protoMinor": 3,
-              "routed": {
-                "stream.open": 1,
-                "threads.list": 1,
-                "projects.list": 1
-              }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "discovery without stream.open permits polling",
-      "label": "mousse.rpc",
-      "fixture": {
-        "info": "poll"
-      },
       "steps": [
         {
           "send": {
@@ -441,153 +649,6 @@
                 "threads.list": 1,
                 "projects.list": 1
               }
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "discovery advertised but lists access refused without polling",
-      "label": "mousse.rpc",
-      "fixture": {
-        "rpcError": {
-          "code": "forbidden"
-        }
-      },
-      "steps": [
-        {
-          "send": {
-            "t": "call",
-            "id": "rpc_00000000000000000000000001",
-            "method": "routed.stream.open",
-            "deadline": 5000,
-            "params": {
-              "kind": "lists"
-            }
-          }
-        },
-        {
-          "receive": {
-            "t": "error",
-            "error": {
-              "code": "forbidden"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "record stream is refused outside its serving pairing",
-      "label": "mousse.sub",
-      "fixture": {
-        "denyRead": true
-      },
-      "steps": [
-        {
-          "send": {
-            "t": "subscribe",
-            "stream": "str_00000000000000000000000001",
-            "after": {
-              "epoch": 1,
-              "seq": 0
-            }
-          }
-        },
-        {
-          "receive": {
-            "t": "end",
-            "error": {
-              "code": "forbidden"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "positive epoch subscription sends the whole growing row",
-      "label": "mousse.sub",
-      "steps": [
-        {
-          "send": {
-            "t": "subscribe",
-            "stream": "str_00000000000000000000000001",
-            "after": {
-              "epoch": 1,
-              "seq": 0
-            }
-          }
-        },
-        {
-          "receive": {
-            "t": "subscribed",
-            "head": {
-              "epoch": 1,
-              "seq": 0
-            },
-            "replayThrough": 0
-          }
-        },
-        {
-          "receive": {
-            "t": "caughtUp"
-          }
-        },
-        {
-          "publishDelta": {
-            "stream": "str_00000000000000000000000001",
-            "data": {
-              "threadId": "thread-1",
-              "type": "thread.message-updated",
-              "data": {
-                "message": {
-                  "id": "m-1",
-                  "role": "assistant",
-                  "content": "Hello again"
-                }
-              }
-            },
-            "key": "message:m-1"
-          }
-        },
-        {
-          "receive": {
-            "t": "delta",
-            "data": {
-              "threadId": "thread-1",
-              "type": "thread.message-updated",
-              "data": {
-                "message": {
-                  "id": "m-1",
-                  "role": "assistant",
-                  "content": "Hello again"
-                }
-              }
-            },
-            "key": "message:m-1"
-          }
-        }
-      ]
-    },
-    {
-      "name": "zero epoch cannot resume positive epoch history",
-      "label": "mousse.sub",
-      "steps": [
-        {
-          "send": {
-            "t": "subscribe",
-            "stream": "str_00000000000000000000000001",
-            "after": {
-              "epoch": 0,
-              "seq": 0
-            }
-          }
-        },
-        {
-          "receive": {
-            "t": "snapshotRequired",
-            "head": {
-              "epoch": 1,
-              "seq": 0
             }
           }
         }

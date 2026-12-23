@@ -1,3 +1,4 @@
+import { showChatOnly } from '../../shared/chatOnly'
 import { useAppStore } from '../stores/appStore'
 import { useBotsStore } from '../stores/botsStore'
 import { createBotVoiceTarget } from '../voice/botVoiceTarget'
@@ -49,38 +50,26 @@ export async function openPillBotVoice(botId: string, toast: VoiceToastSink): Pr
 }
 
 /**
- * The toast follows the voice chat's turns: what was said, then its reply as it is written, until its turn ends. A
- * turn spoken while a reply runs waits its turn, as the bot chat queues it: the toast keeps answering the earlier one.
+ * The toast follows the voice chat's turns: what was said last, then the answer to it as it is written, until its turn
+ * ends. Words said while a reply runs replace it, as they do what is heard.
  */
 export function withVoiceToast(target: VoiceTarget, toast: VoiceToastSink): VoiceTarget {
-  /** The turn the toast answers: null until its first reply row names it. */
+  /** What the toast answers; its turn is null until the first reply row names it. */
   let current: { turnId: string | null; rows: Map<string, string> } | null = null
-  const waiting: string[] = []
-  /** Turns already ended: a reply that lands after its turn settled must not fill or close a later turn's toast. */
-  const ended = new Set<string>()
   let users = 0
   let unwatch: (() => void) | undefined
 
-  const answer = (question: string) => {
-    current = { turnId: null, rows: new Map() }
-    toast.show(question)
-  }
   const onReply = (row: VoiceReply) => {
-    if (!current || row.kind === 'tool' || ended.has(row.turnId)) return
+    if (!current || row.kind === 'tool') return
     current.turnId ??= row.turnId
     if (row.turnId !== current.turnId) return
-    current.rows.set(row.rowId, row.text)
+    current.rows.set(row.rowId, showChatOnly(row.text, { live: true }))
     toast.reply([...current.rows.values()].filter((text) => text.trim()).join('\n\n'))
   }
   const onTurnEnd = (turnId: string, error?: string) => {
-    if (ended.has(turnId)) return
-    ended.add(turnId)
     if (!current || (current.turnId !== null && current.turnId !== turnId)) return
-    const next = waiting.shift()
-    if (next !== undefined) {
-      answer(next)
-      return
-    }
+    // An earlier turn ended: what was said last is still to be answered.
+    if (current.turnId === null && !error && target.status().awaiting) return
     current = null
     toast.end(error)
   }
@@ -107,15 +96,12 @@ export function withVoiceToast(target: VoiceTarget, toast: VoiceToastSink): Voic
 
   return {
     async send(text, options) {
-      const queued = current !== null
-      if (queued) waiting.push(text)
-      else answer(text)
+      const question = current = { turnId: null, rows: new Map<string, string>() }
+      toast.show(text)
       try {
         await target.send(text, options)
       } catch (error) {
-        const index = waiting.indexOf(text)
-        if (queued && index >= 0) waiting.splice(index, 1)
-        else if (!queued) {
+        if (current === question) {
           current = null
           toast.fail(text, error)
         }
@@ -124,6 +110,8 @@ export function withVoiceToast(target: VoiceTarget, toast: VoiceToastSink): Voic
     },
     onReply: (listener) => watch((next) => target.onReply(next), listener),
     onTurnEnd: (listener) => watch((next) => target.onTurnEnd(next), listener),
+    status: () => target.status(),
+    onStatus: (listener) => watch((next) => target.onStatus(next), listener),
     conversation: () => target.conversation()
   }
 }

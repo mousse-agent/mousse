@@ -83,6 +83,11 @@ export type AgentActivityItem = ActivityBase &
         nativeId?: string
         background?: boolean
         durationMs?: number
+        /**
+         * Where the runtime writes a background agent's transcript as it works (Claude Code's task output file), read
+         * on this computer for its page while the turn that started it is over.
+         */
+        outputFile?: string
       }
     | {
         /**
@@ -338,10 +343,6 @@ export function buildUnifiedDiff(
   return { diff, added: addedLines.length, removed: removedLines.length }
 }
 
-export function unifiedDiff(path: string, oldText: string, newText: string): string {
-  return buildUnifiedDiff(path, oldText, newText).diff
-}
-
 /**
  * The old and new text a stored diff describes, for a viewer that draws two texts. Hunks are joined
  * in order; a diff without hunk headers (Codex gives an added or deleted file's text as it is) is
@@ -510,8 +511,6 @@ export function knownToolName(rawName: string | undefined): string | undefined {
     case 'skilllist':
     case 'loadskill':
     case 'listskills':
-    case 'skillload':
-    case 'skilllist':
       return 'Skill'
     case 'agent':
       return 'Agent'

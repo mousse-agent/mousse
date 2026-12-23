@@ -7,10 +7,10 @@
  *   linked phone's), and `internal` (authenticated clients that are neither the GUI nor the CLI, see
  *   `admittedChatSource` in the protocol handlers);
  * - never tracked: `delegation` (it has its row already), `wake` (delivers a result, is not new work),
- *   `provider-continuation`, `integration`, `resume` and `resume_now` (the continue turn after a
- *   usage-limit pause: the task is the paused run's), `goal` (a turn Mousse starts for the thread's goal), `steer-late` and `steer-followup` (a steer that
+ *   `provider-continuation`, `resume` and `resume_now` (the continue turn after a
+ *   usage-limit pause: the task is the paused run's), `restart` (the turn that carries on work a restart cut off), `goal` (a turn Mousse starts for the thread's goal), `steer-late` and `steer-followup` (a steer that
  *   missed its turn), `lease-race`, `queue` (a legacy queue item without a source), `schedule`,
- *   `workflow-observer`, `protocol`, `cli-steer`, `protocol-steer` and local actions (undo, restore).
+ *   `workflow-observer`, `protocol`, `protocol-steer` and local actions (undo, restore).
  */
 export const FOLLOW_UP_SOURCES: ReadonlySet<string> = new Set(['gui', 'cli', 'remote', 'internal'])
 
@@ -22,9 +22,9 @@ export function isFollowUpSource(source: string): boolean {
 /**
  * Sources of work that starts on behalf of a parent or of the engine, not of a person: a delegated
  * task or follow-up (`delegation`), the wake and the queued steer that deliver a subagent's result
- * (`wake`, `steer-late`), a provider's own continuation turn, an integration, and the continue turn
- * that follows a usage-limit pause (`resume`, `resume_now`), and the turns Mousse starts for a thread's goal (`goal`,
- * issue #1207). The Stop fence (`stopGeneration.ts`)
+ * (`wake`, `steer-late`), a provider's own continuation turn and the continue turn
+ * that follows a usage-limit pause (`resume`, `resume_now`), the turns Mousse starts for a thread's goal (`goal`,
+ * issue #1207), and the turn that carries on work a restart cut off (`restart`, SPEC §12.9). The Stop fence (`stopGeneration.ts`)
  * refuses such work at execution once a Stop came after it was admitted, and while a thread is
  * paused none of it runs beside the pause, except the resume itself (`RESUME_SOURCES`). Every other
  * source (a person's send from the app, the CLI, a remote send or the protocol, a plain steer left for
@@ -35,11 +35,19 @@ export const FENCED_SOURCES: ReadonlySet<string> = new Set([
   'wake',
   'steer-late',
   'provider-continuation',
-  'integration',
   'resume',
   'resume_now',
-  'goal'
+  'goal',
+  'restart'
 ])
+
+/**
+ * Sources of turns that only carry on the thread's earlier work, so whoever that work is for, the turn is theirs: a
+ * notice, a provider's own continuation, and the turn after a usage-limit pause or a restart. Narrower than
+ * `FENCED_SOURCES`: a `goal` is a person's own (only a person sets one), and a `steer-late` can be a person's words. A
+ * source that is not named here says nothing about whose work it is.
+ */
+export const CARRIES_ON_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation', 'resume', 'resume_now', 'restart'])
 
 /** Whether work with this `source` is subject to the Stop fence. */
 export function isFencedSource(source: string | null | undefined): boolean {
@@ -65,4 +73,24 @@ export const RESUME_SOURCES: ReadonlySet<string> = new Set(['resume', 'resume_no
 
 export function isResumeSource(source: string | null | undefined): boolean {
   return source !== null && source !== undefined && RESUME_SOURCES.has(source)
+}
+
+/** Turns Mousse starts to deliver something: a steer or notice a turn never read is one too (`steer-followup`). */
+const JOIN_SOURCES: ReadonlySet<string> = new Set(['provider-continuation', 'wake', 'steer-late', 'steer-followup', 'goal', 'thread-notice'])
+
+/**
+ * How a turn of `source` treats pending context transfers (`RunEngine.claimPendingTransfers`): only a message someone
+ * sent (`submit`: a person's, an agent's, a delegated task, a schedule) claims a fork's history, a merge-back or a
+ * subagent's takeaway. A turn that only continues work (`continue`: the resume after a usage-limit pause, a Continue
+ * after a restart or an approval, `run.continuationOf`) or that Mousse starts to deliver something (`join`: a wake with a
+ * subagent's result, a late or unread steer, a provider's own continuation, a goal's next turn, a settle notice) leaves
+ * them for that message. A steer its turn never read (`steer`, `steer-late`) is that message only when a person typed it
+ * (`typed`), never as an agent's note or a notice.
+ */
+export function transferModeOf(source: string | undefined, run: { continuationOf?: string; typed?: boolean } = {}): 'submit' | 'continue' | 'join' {
+  if (source === 'steer' || source === 'steer-late') return run.typed ? 'submit' : 'join'
+  if (JOIN_SOURCES.has(source ?? '')) return 'join'
+  // A Continue after a restart or an approval carries on the run it continues, whoever pressed it.
+  if (source === 'resume' || source === 'resume_now' || run.continuationOf) return 'continue'
+  return 'submit'
 }

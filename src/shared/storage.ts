@@ -1,56 +1,76 @@
-import type { TrashRetentionPolicy } from './resourceLifecycle'
-
-/** Storage cleanup rules kept next to the trash policy (`storage-policy.json`). `null` turns a rule off. */
+/** Storage cleanup rules (`<profile>/lifecycle/storage-policy.json`). `null` turns a rule off. */
 export interface StoragePolicy {
   schemaVersion: 1
   worktrees: {
-    removeWithDeletedThreads: boolean
-    inactiveDays: number | null
-    removeMerged: boolean
-  }
-  browser: {
-    captureDays: number | null
+    /**
+     * Days a thread's or workflow agent's worktree is unused before it is saved and removed (`worktreeSave.ts`); it comes
+     * back when the thread is used.
+     */
+    removeDays: number | null
+    /** Days a thread's worktree is unused before its dependency folders are trimmed (`dependencyTrim.ts`). */
+    trimDays: number | null
+    /** Days a subagent's worktree is unused before it is trimmed, and then saved and removed. */
+    subagentDays: number | null
+    /**
+     * When a drive holding worktrees has less than this many GB free, the least recently used worktrees on it are trimmed
+     * until it has more (`StorageCleanupService.lowDiskPhase`). Trimming only; nothing is saved or removed early.
+     */
+    lowDiskFreeGb: number | null
   }
 }
 
 export const STORAGE_POLICY_MAX_DAYS = 3650
 
+/** What the trim rules are when a saved policy does not name them: a policy saved before they existed reads these. */
+export const STORAGE_TRIM_DEFAULTS = { trimDays: 3, subagentDays: 1 } as const
+
+/** Days before an unused worktree is saved and removed, when the policy does not say otherwise. */
+export const STORAGE_REMOVE_DAYS_DEFAULT = 14
+
+/** GB free below which a worktree drive gets its least recently used worktrees trimmed, when the policy does not say. */
+export const STORAGE_LOW_DISK_GB_DEFAULT = 10
+
 /**
- * What a profile gets until it saves a policy: remove the worktrees of deleted threads (what deleting a
- * thread already does), remove worktrees inactive for 30 days or already merged, and delete browser
- * captures after 30 days. Every rule keeps unpublished work, and a profile that already saved a policy
- * keeps what it saved. The Storage page shows each of these and can turn each off.
+ * A profile with no saved policy saves and removes worktrees unused for 14 days (they come back on use) and trims
+ * dependency folders of unused worktrees. Each rule can be changed in Settings → Storage.
  */
 export const STORAGE_POLICY_DEFAULTS: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { removeWithDeletedThreads: true, inactiveDays: 30, removeMerged: true },
-  browser: { captureDays: 30 }
+  worktrees: { removeDays: STORAGE_REMOVE_DAYS_DEFAULT, ...STORAGE_TRIM_DEFAULTS, lowDiskFreeGb: STORAGE_LOW_DISK_GB_DEFAULT }
 }
 
-/**
- * What an installation that was already in use gets when the recommended rules arrive: the behaviour it
- * had before (only the worktrees of deleted threads are removed). It is saved explicitly, so the later
- * recommended rules are the person's choice and nothing starts deleting on its own.
- */
-export const STORAGE_POLICY_EXISTING_INSTALL: StoragePolicy = {
-  schemaVersion: 1,
-  worktrees: { removeWithDeletedThreads: true, inactiveDays: null, removeMerged: false },
-  browser: { captureDays: null }
+/** True when a trim rule is on. */
+export function storagePolicyTrims(policy: StoragePolicy): boolean {
+  return policy.worktrees.trimDays !== null || policy.worktrees.subagentDays !== null
 }
 
-/** True when any cleanup rule, including automatic trash emptying, would act on a run. */
-export function storagePolicyHasRule(policy: StoragePolicy, trash: TrashRetentionPolicy): boolean {
-  return trash.automaticPurge
-    || policy.worktrees.removeWithDeletedThreads
-    || policy.worktrees.inactiveDays !== null
-    || policy.worktrees.removeMerged
-    || policy.browser.captureDays !== null
+/** True when a rule saves and removes unused worktrees (`removeDays`, or `subagentDays` for subagents). */
+export function storagePolicySavesWorktrees(policy: StoragePolicy): boolean {
+  return policy.worktrees.removeDays !== null || policy.worktrees.subagentDays !== null
+}
+
+/** True when a rule that removes worktrees is on. */
+export function storagePolicyRemoves(policy: StoragePolicy): boolean {
+  return storagePolicySavesWorktrees(policy)
+}
+
+/** True when any cleanup rule, including trimming and the low disk rule, would act on a run. */
+export function storagePolicyHasRule(policy: StoragePolicy): boolean {
+  return storagePolicyRemoves(policy) || storagePolicyTrims(policy) || policy.worktrees.lowDiskFreeGb !== null
 }
 
 export type StorageCleanupRule =
   | 'worktree-deleted'
+  /** An unused worktree saved (`refs/mousse/saved/<record>`) and removed; it comes back when its thread is used. */
+  | 'worktree-unused'
+  /**
+   * Rules that are gone, named by reports written before: an inactive or merged worktree moved to the trash, and a
+   * browser capture deleted.
+   */
   | 'worktree-inactive'
   | 'worktree-merged'
+  /** Dependency folders deleted from an unused worktree, which stays where it is. */
+  | 'worktree-trim'
   | 'worktree-orphan'
   | 'dispatch-worktree'
   | 'browser-capture'
@@ -58,8 +78,6 @@ export type StorageCleanupRule =
 
 export interface StorageCleanupItem {
   rule: StorageCleanupRule
-  /** What a confirmed plan names this item by (`worktree:<thread>`, `trash:<thread>`, `capture:<session>`). */
-  key?: string
   threadId?: string
   projectId?: string
   label: string
@@ -83,8 +101,6 @@ export interface StorageCleanupReport {
   bytesApproximate: boolean
   /** `bytesRecovered` is a proven lower bound: every approximate removed item was cut short, none estimated. */
   bytesLowerBound?: boolean
-  clockNote?: string
-  suspended?: string
   counts: { removed: number; kept: number; failed: number }
   items: StorageCleanupItem[]
   omittedCount: number
@@ -92,34 +108,66 @@ export interface StorageCleanupReport {
 
 export const REPORT_ENTRY_LIMIT = 200
 
-/** How long a plan can be confirmed. After that the person checks again. */
-export const STORAGE_PLAN_TTL_MS = 10 * 60_000
+// ---- The Storage page's list of worktrees ----
 
 /**
- * What the person confirmed: the time of the dry run, the policy it used, and exactly which items it
- * would remove. A run given this token removes only items that are in it and still eligible.
+ * The groups of the Storage page's list. `live`: in use or used recently. `trimmed`: its dependency folders were deleted.
+ * `saved`: its folder is gone and its save brings it back (also a deleted thread's saved work). `lost`: its folder was
+ * deleted outside Mousse. `cannot-save`: it would be removed but a save cannot hold it. `unclaimed`: a folder in Mousse's
+ * worktree folders that Mousse did not make.
  */
-export interface StorageCleanupPlanToken {
-  issuedAt: number
-  expiresAt: number
-  policyDigest: string
-  keys: string[]
-}
+export type StorageWorktreeGroup = 'live' | 'trimmed' | 'saved' | 'lost' | 'cannot-save' | 'unclaimed'
 
-/** One line of a dry run: what a run would do with an item right now, and why. Nothing has been changed. */
-export interface StorageCleanupPlanItem {
-  rule: StorageCleanupRule
-  /** What a confirmed plan names this item by; only a removal has one. */
-  key?: string
+export const STORAGE_WORKTREE_GROUPS: readonly StorageWorktreeGroup[] = ['live', 'trimmed', 'saved', 'lost', 'cannot-save', 'unclaimed']
+
+/** What a row offers: bring it back, trim it, keep it ready, forget its save (confirmed), remove it (confirmed). */
+export type StorageWorktreeAction = 'restore' | 'trim' | 'keepReady' | 'forget' | 'remove'
+
+export const STORAGE_WORKTREE_ACTIONS: readonly StorageWorktreeAction[] = ['restore', 'trim', 'keepReady', 'forget', 'remove']
+
+/** One row of the list: a worktree on the worktree list, or a folder Mousse did not make. Ids are opaque to the page. */
+export interface StorageWorktreeRow {
+  id: string
+  group: StorageWorktreeGroup
+  /** The thread or owner's name, or where a folder Mousse did not make is. */
+  label: string
   threadId?: string
   projectId?: string
-  label: string
-  action: 'remove' | 'keep'
-  reason: string
-  /** Space a removal would free (0 for a kept item), measured the way a run measures it. */
-  bytes: number
+  /** The space its folder holds; absent when it has no folder or was not measured yet. */
+  bytes?: number
   bytesApproximate?: true
-  bytesLowerBound?: true
+  /** When it was last used (a worktree), or last changed (a folder Mousse did not make). */
+  lastUsedAt?: string
+  /** One line: why it is kept, saved, or cannot be saved. */
+  reason: string
+  keepReady?: boolean
+  actions: StorageWorktreeAction[]
+  /** A folder Mousse did not make: its branch and what Git says of its files. */
+  branch?: string
+  gitStatus?: string
+  /** What Remove deletes for good, said in its confirmation. */
+  removeLoses?: string
+  /**
+   * What a confirmed Forget or Remove acts on, as listed (the folder and the ignored folders left out, or the save). The
+   * page sends it back with the action, which is refused when it no longer matches. Opaque to the page.
+   */
+  confirm?: string
+}
+
+/** What the last cleanup run did, for the page's header. */
+export interface StorageLastCheck {
+  at: string
+  trimmed: { count: number; bytes: number }
+  removed: { count: number; bytes: number }
+}
+
+export interface StorageWorktreeList {
+  rows: StorageWorktreeRow[]
+  /** The space every listed folder holds. */
+  totalBytes: number
+  lastCheck?: StorageLastCheck
+  /** A cleanup run is going on now. */
+  running: boolean
 }
 
 // ---- Disk usage ----
@@ -138,12 +186,31 @@ export const STORAGE_USAGE_KIND_LABELS: Record<StorageUsageKind, string> = {
 }
 
 /**
+ * A named part of a kind, shown under it in the kind view: the browser's cache and its site data, and the parts of
+ * Other. A reader that does not know a part counts the entry under its kind as before.
+ */
+export type StorageUsagePart = 'cache' | 'site-data' | 'tools' | 'bot-files' | 'run-database' | 'search-index'
+
+export const STORAGE_USAGE_PARTS: readonly StorageUsagePart[] = ['cache', 'site-data', 'tools', 'bot-files', 'run-database', 'search-index']
+
+export const STORAGE_USAGE_PART_LABELS: Record<StorageUsagePart, string> = {
+  cache: 'Cache',
+  'site-data': 'Sign-ins and site data',
+  tools: "Agent tools' data",
+  'bot-files': 'Files bots saved',
+  'run-database': 'Run history',
+  'search-index': 'Search index'
+}
+
+/**
  * Space held for one project and thread. Subagents count under their root thread. An entry with no
  * `threadId` is not attributed to a live thread (logs, trash, unclaimed worktrees); with no `projectId`
  * it is not attributed to a project. Nothing here is a path.
  */
 export interface StorageUsageEntry {
   kind: StorageUsageKind
+  /** Which part of its kind (`StorageUsagePart`); absent for the rest of the kind. */
+  part?: StorageUsagePart
   projectId?: string
   threadId?: string
   bytes: number
@@ -205,7 +272,9 @@ export function groupUsage(rows: readonly MachineUsageEntry[], by: UsageGroupBy,
     if (row.bytes <= 0) continue
     const machine = row.machine
     if (by === 'kind') {
-      add({ key: row.kind, label: STORAGE_USAGE_KIND_LABELS[row.kind], kind: row.kind }, row.bytes)
+      // Logs are one of Other's parts (`usageParts`), so the chart keeps a few readable kinds.
+      const kind = row.kind === 'logs' ? 'other' : row.kind
+      add({ key: kind, label: STORAGE_USAGE_KIND_LABELS[kind], kind }, row.bytes)
     } else if (by === 'project') {
       const id = row.projectId
       add({ key: `${machine.node}:${id ?? OTHER_ID}`, label: id ? names[machine.node]?.projects[id] || 'Unnamed project' : 'Other', machine, ...(id ? { id } : {}) }, row.bytes)
@@ -234,23 +303,57 @@ export function groupUsage(rows: readonly MachineUsageEntry[], by: UsageGroupBy,
   return list.sort((a, b) => isOther(a) - isOther(b) || b.bytes - a.bytes || a.label.localeCompare(b.label))
 }
 
+/** One part of a kind in the kind view, as a row under it. */
+export interface UsagePartRow {
+  key: string
+  label: string
+  part?: StorageUsagePart | 'logs'
+  bytes: number
+  /** Of the whole total, as the kind's own share is. */
+  share: number
+}
+
+const PART_ORDER: Record<string, readonly (StorageUsagePart | 'logs')[]> = {
+  browser: ['cache', 'site-data'],
+  other: ['tools', 'bot-files', 'run-database', 'search-index', 'logs']
+}
+const REST_LABEL: Record<string, string> = { browser: 'Other browser data', other: 'Everything else' }
+
+/**
+ * The parts of a kind in the kind view, biggest first, with the rest of the kind last: the browser's cache and its
+ * site data; Other's agent tools' data, files bots saved, run history, search index, logs and everything else. Empty
+ * for a kind with no parts, or whose rows name none (a reply from an older version).
+ */
+export function usageParts(rows: readonly MachineUsageEntry[], kind: StorageUsageKind): UsagePartRow[] {
+  const order = PART_ORDER[kind]
+  if (!order) return []
+  const total = rows.reduce((sum, row) => sum + Math.max(0, row.bytes), 0)
+  const sums = new Map<string, number>()
+  let named = false
+  for (const row of rows) {
+    if (row.bytes <= 0) continue
+    const part = row.kind === 'logs' && kind === 'other' ? 'logs' : row.kind === kind ? row.part ?? 'rest' : undefined
+    if (!part) continue
+    if (part !== 'rest') named = true
+    sums.set(part, (sums.get(part) ?? 0) + row.bytes)
+  }
+  if (!named) return []
+  const parts: UsagePartRow[] = []
+  for (const part of order) {
+    const bytes = sums.get(part)
+    if (bytes) parts.push({ key: `${kind}:${part}`, label: part === 'logs' ? 'Logs' : STORAGE_USAGE_PART_LABELS[part], part, bytes, share: total > 0 ? bytes / total : 0 })
+  }
+  parts.sort((a, b) => b.bytes - a.bytes)
+  const rest = sums.get('rest')
+  if (rest) parts.push({ key: `${kind}:rest`, label: REST_LABEL[kind]!, bytes: rest, share: total > 0 ? rest / total : 0 })
+  return parts
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   if (bytes < 1024 ** 3) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`
-}
-
-/** One plain sentence for the last-run summary. An approximate figure says so. */
-export function summarizeCleanupReport(report: StorageCleanupReport): string {
-  const { removed, kept, failed } = report.counts
-  if (removed + kept + failed === 0) return 'Nothing needed cleanup.'
-  const counts = `Removed ${removed}, kept ${kept}, failed ${failed}.`
-  if (removed === 0 || report.bytesRecovered === 0) return `${counts} No space recovered.`
-  const size = formatBytes(report.bytesRecovered)
-  if (report.bytesLowerBound) return `${counts} At least ${size} recovered.`
-  if (report.bytesApproximate) return `${counts} About ${size} recovered.`
-  return `${counts} ${size} recovered.`
 }
 
 /**

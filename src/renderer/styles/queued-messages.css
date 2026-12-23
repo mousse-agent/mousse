@@ -1,6 +1,7 @@
 /* Queued messages at the end of the conversation (QueuedMessages): each one a sent prompt's bubble,
-   dimmed until it sends, with the same 28px line under it as a sent prompt. The line's buttons show on
-   hover or keyboard focus; the line itself is always there, so nothing moves when they appear. */
+   dimmed until it sends, with the same 28px line under it as a sent prompt. Its buttons always show, quiet, as they
+   are the only way to send, change or drop it; its time and grip show on hover or keyboard focus, in their own place,
+   so nothing moves when they appear. */
 .queued-messages {
   display: flex;
   flex-direction: column;
@@ -78,13 +79,22 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+.queued-message-time,
+.queued-message-btn.queued-message-grip,
+.queued-agent-message > .queued-message-actions {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.1s ease;
 }
 
-.queued-message:is(:hover, :focus-within, .is-dragging, .is-editing) .queued-message-actions {
+.queued-message:is(:hover, :focus-within, .is-dragging) .queued-message-time {
   opacity: 1;
+}
+
+.queued-message:is(:hover, :focus-within, .is-dragging) .queued-message-grip {
+  opacity: 0.5;
   pointer-events: auto;
 }
 
@@ -117,8 +127,9 @@
   background-image: var(--ui-focus-layer);
 }
 
-/* Send now is the line's one coloured action. */
-.queued-message-send {
+/* Send now is the line's one coloured action; it is a word when it is the only way the message sends. */
+.queued-message-send,
+.queued-message-text-btn.queued-message-send {
   color: var(--accent);
   opacity: 0.85;
 }
@@ -133,6 +144,14 @@
 
 .queued-message-state {
   padding: 0 2px;
+}
+
+.queued-message-sending {
+  align-self: flex-start;
+  display: inline-flex;
+  margin-inline-end: 4px;
+  color: var(--text-secondary);
+  opacity: .8;
 }
 
 /* Held by a compaction: a small spinner before "Queued"; the tooltip says it sends after compacting. */
@@ -216,4 +235,54 @@
 .queued-message-text-btn:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
+}
+
+/* What other agents sent (QueuedAgentMessages): the small row it will be, its buttons at the end of the same line. As a
+   rule above the person's own messages; between two of them or below them all when it runs there. */
+.queued-agent-messages {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.875rem;
+  color: color-mix(in oklab, var(--color-an-foreground-muted) 70%, transparent);
+}
+
+.queued-agent-messages:has(+ .queued-messages-fold .queued-message),
+.queued-message > .queued-agent-messages {
+  margin-bottom: 8px;
+}
+
+.queued-agent-messages > [role="list"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.queued-agent-messages > .queued-message-state {
+  flex: none;
+  line-height: 26px;
+}
+
+.queued-agent-message {
+  position: relative;
+}
+
+.queued-agent-message > .queued-message-actions {
+  position: absolute;
+  top: 1px;
+  right: 0;
+}
+
+/* Its buttons show for itself, not for the person's message it stands before. */
+.queued-message .queued-agent-message:not(:hover, :focus-within) > .queued-message-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.queued-agent-message:is(:hover, :focus-within) > .queued-message-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.queued-agent-message:is(:hover, :focus-within) .subagent-notice-row {
+  max-width: calc(100% - 124px);
 }

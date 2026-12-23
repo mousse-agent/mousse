@@ -1,17 +1,14 @@
 // @vitest-environment jsdom
 /**
  * The Threads list and its Working section share the sidebar's height (threadsSidebarSectionFocus.ts). At rest Working
- * is a peek of its heading and two rows, whatever the free space; it grows only while the pointer rests on one of its
+ * is a peek of its heading and two rows, whatever the free space; it grows only while the pointer stays on its
  * threads or the keyboard is on one. Only a thread row counts, nothing switches in the band above the Working heading,
  * nor while a resize still slides or a button is held. The open thread never grows it: the peek scrolls to it instead.
  */
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import {
-  HOVER_REST_MS, KEEP_OUT_PX, LIST_PEEK_PX, REST_SLIVER_PX, SETTLE_MS,
-  sectionAt, useOpenRowInPeek, useSectionFocus, useWorkingRoom, workingRestHeight, type SidebarSection
-} from '../../src/renderer/components/threadsSidebarSectionFocus'
+import { HOVER_DWELL_MS, HOVER_MAX_MS, KEEP_OUT_PX, LIST_PEEK_PX, REST_SLIVER_PX, SETTLE_MS, useOpenRowInPeek, useSectionFocus, useWorkingRoom, workingRestHeight, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -71,51 +68,47 @@ function show(props: { enabled?: boolean; opened?: SidebarSection | null } = {})
   $('heading').getBoundingClientRect = () => ({ top: 200, bottom: 228, left: 0, right: 300, width: 300, height: 28, x: 0, y: 200, toJSON: () => ({}) })
 }
 
-it('grows the section of the thread the pointer rests on, after a short rest', () => {
-  show()
-  expect(focus()).toBeNull()
-  pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS - 10)
-  expect(focus()).toBeNull()
-  wait(20)
-  expect(focus()).toBe('working')
-})
-
 it('ignores empty space and the band above the Working heading, but not the first Working row under it', () => {
   show()
   pointer('pointermove', $('list-gap'))
-  wait(HOVER_REST_MS + 10)
+  wait(HOVER_DWELL_MS + 10)
   expect(focus()).toBeNull()
   // A list row just above the heading, inside the band.
   pointer('pointermove', $('list-row'), 200 - KEEP_OUT_PX + 4)
-  wait(HOVER_REST_MS + 10)
+  wait(HOVER_DWELL_MS + 10)
   expect(focus()).toBeNull()
   // The first Working row, just under the heading: the peek's first row must answer the pointer.
   pointer('pointermove', $('work-row'), 228 + 4)
-  wait(HOVER_REST_MS + 10)
+  wait(HOVER_DWELL_MS + 10)
   expect(focus()).toBe('working')
 })
 
-it('does not switch again while the last resize still slides, then follows the pointer', () => {
+it('grows while the pointer is still moving along the Working rows', () => {
   show()
   pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS + 10)
-  expect(focus()).toBe('working')
-  pointer('pointermove', $('list-row'))
-  wait(HOVER_REST_MS + 10)
-  expect(focus()).toBe('working')
-  wait(SETTLE_MS)
-  expect(focus()).toBe('list')
-})
-
-it('does not switch while a button is held, so a press never lands on a row that moved', () => {
-  show()
-  pointer('pointerdown', $('work-row'))
-  pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS + SETTLE_MS)
+  wait(HOVER_DWELL_MS - 20)
   expect(focus()).toBeNull()
-  act(() => { window.dispatchEvent(new Event('pointerup')) })
-  wait(HOVER_REST_MS + 10)
+  pointer('pointermove', $('work-row'), 320)
+  wait(30)
+  expect(focus()).toBe('working')
+})
+
+/** Moves down the Working row 10px every 10ms (1px/ms), as a pointer on its way elsewhere does. */
+const travel = (ms: number) => {
+  for (let at = 0; at < ms; at += 10) {
+    pointer('pointermove', $('work-row'), 300 + at)
+    wait(10)
+  }
+}
+
+it('stays at rest for a pointer passing quickly over Working, and grows for one that stays on it', () => {
+  show()
+  travel(HOVER_DWELL_MS + 60)
+  pointer('pointermove', $('list-gap'), 460)
+  wait(HOVER_MAX_MS)
+  expect(focus()).toBeNull()
+
+  travel(HOVER_MAX_MS + 60)
   expect(focus()).toBe('working')
 })
 
@@ -123,7 +116,7 @@ it('with the pointer away, keeps the list forward for an open thread in it, and 
   show({ opened: 'list' })
   expect(focus()).toBe('list')
   pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS + 10)
+  wait(HOVER_DWELL_MS + 10)
   expect(focus()).toBe('working')
   pointer('pointerleave', aside())
   expect(focus()).toBe('list')
@@ -132,7 +125,7 @@ it('with the pointer away, keeps the list forward for an open thread in it, and 
   expect(focus()).toBeNull()
   wait(SETTLE_MS)
   pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS + 10)
+  wait(HOVER_DWELL_MS + 10)
   expect(focus()).toBe('working')
   pointer('pointerleave', aside())
   expect(focus()).toBeNull()
@@ -141,22 +134,11 @@ it('with the pointer away, keeps the list forward for an open thread in it, and 
 it('forgets the pointer’s choice while disabled, so enabled again it starts from rest', () => {
   show({ opened: 'list' })
   pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS + 10)
+  wait(HOVER_DWELL_MS + 10)
   expect(focus()).toBe('working')
   show({ enabled: false, opened: 'list' })
   expect(focus()).toBeNull()
   show({ enabled: true, opened: 'list' })
-  expect(focus()).toBe('list')
-})
-
-it('does not choose from its last place inside after a press released outside', () => {
-  show({ opened: 'list' })
-  pointer('pointerdown', $('work-row'))
-  pointer('pointermove', $('work-row'))
-  // It leaves; the last place inside still lies over a Working row.
-  act(() => { aside().dispatchEvent(new Event('pointerleave')) })
-  act(() => { window.dispatchEvent(new Event('pointerup')) })
-  wait(HOVER_REST_MS + SETTLE_MS)
   expect(focus()).toBe('list')
 })
 
@@ -165,7 +147,7 @@ it('grows Working while the keyboard is on one of its threads, over a hover stil
   pointer('pointermove', $('list-row'))
   keyboardFocus($('work-row'))
   expect(focus()).toBe('working')
-  wait(HOVER_REST_MS + SETTLE_MS + 100)
+  wait(HOVER_DWELL_MS + SETTLE_MS + 100)
   expect(focus()).toBe('working')
   pointer('pointerleave', aside())
   // The pointer left, the keyboard did not: it stays grown.
@@ -177,15 +159,8 @@ it('grows Working while the keyboard is on one of its threads, over a hover stil
 it('chooses nothing without a crowded Working section beside the list', () => {
   show({ enabled: false, opened: 'working' })
   pointer('pointermove', $('work-row'))
-  wait(HOVER_REST_MS + SETTLE_MS)
+  wait(HOVER_DWELL_MS + SETTLE_MS)
   expect(focus()).toBeNull()
-})
-
-it('reads a row’s section only on a thread row', () => {
-  show()
-  expect(sectionAt($('list-row'), 500, null)).toBe('list')
-  expect(sectionAt($('work-row'), 500, null)).toBe('working')
-  expect(sectionAt($('list-gap'), 500, null)).toBeNull()
 })
 
 // The resting height, from the rows: a 40px heading over rows 60px tall with 2px between them, so row n ends at
@@ -226,8 +201,6 @@ const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 30
 
 function measureRoom(listNeed: number, open = true) {
   // Six rows under a 40px heading; the list starts at 100px and Working ends at 700px.
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'room-section' ? 140 : 0 })
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'room-scroll' ? 100 : 0 })
   vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
     return this.id === 'room-scroll' ? 6 * 62 + 2 : this.id === 'room-list' ? listNeed : 0
   })

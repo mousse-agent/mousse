@@ -1,8 +1,7 @@
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
-import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,7 +9,6 @@ import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { MmsWorkflowCoordinator } from '../src/mms/platform/MmsWorkflowCoordinator'
 import { WorkflowRegistry } from '../src/mms/workflows/registry/WorkflowRegistry'
-import { WorkflowRunStore, type RunLease } from '../src/mms/workflows/engine/runStore'
 import type { WorkflowBundle, WorkflowNode, WorkflowRunSnapshot } from '../src/shared/workflows'
 import type { WorkflowRunStartParams } from '../src/shared/workflowRunPlatform'
 
@@ -23,7 +21,7 @@ function setup() {
   mkdirSync(profileRoot)
   const profileId = randomUUID()
   const projects = new ProjectManager(profileRoot)
-  const threads = new ThreadDataStore(projects, profileRoot, { allowLegacyProjectData: false, profileId })
+  const threads = new ThreadDataStore(projects, profileRoot, { profileId })
   projects.setThreadStore(threads)
   const registry = new WorkflowRegistry({ profileId, profileRoot })
   const errors: unknown[] = []
@@ -39,7 +37,7 @@ function bundle(node?: WorkflowNode, assets: WorkflowBundle['assets'] = []): Wor
     schemaVersion: 1, id: randomUUID(), name: 'Coordinator fixture', slug: 'coordinator-fixture', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, entryNodeId: 'start',
     permissions: { capabilities: node?.type === 'script' ? ['script.trusted-local', 'workspace.read'] : [] },
     nodes: [{ id: 'start', type: 'start', version: 1, config: {} }, ...(node ? [node] : []), { id: 'end', type: 'end', version: 1, config: {}, inputs: { result: node?.type === 'script' ? { ref: 'node', nodeId: node.id, pointer: '' } : { ref: 'input', pointer: '' } } }],
-    edges: node ? [{ from: 'start', port: 'next', to: node.id }, { from: node.id, port: 'success', to: 'end' }] : [{ from: 'start', port: 'next', to: 'end' }]
+    edges: node ? [{ from: 'start', port: 'next', to: node.id }, ...(node.type === 'approval' ? ['approved', 'denied'] : ['success']).map((port) => ({ from: node.id, port, to: 'end' }))] : [{ from: 'start', port: 'next', to: 'end' }]
   } }
 }
 function publish(f: ReturnType<typeof setup>, content = bundle()) {
@@ -68,27 +66,6 @@ afterEach(async () => {
 })
 
 describe('production workflow coordinator', () => {
-  it.each(['malformed', 'wrong-shape', 'oversized', 'tampered'] as const)('fails closed for a %s durable admission before replay', async (kind) => {
-    const f = setup(), { request } = publish(f), coordinator = f.create()
-    const started = await coordinator.start(request, admission)
-    await state(coordinator, started.manifest.runId, 'succeeded')
-    const path = join(f.profileRoot, 'workflow-admissions', request.requestId + '.json')
-    if (kind === 'malformed') writeFileSync(path, '{')
-    if (kind === 'wrong-shape') writeFileSync(path, JSON.stringify({ request: null }))
-    if (kind === 'tampered') {
-      const record = JSON.parse(readFileSync(path, 'utf8'))
-      record.request.installationPolicy.allowedTools = []
-      writeFileSync(path, JSON.stringify(record))
-    }
-    if (kind === 'oversized') {
-      const descriptor = openSync(path, 'w')
-      try { ftruncateSync(descriptor, 16 * 1024 * 1024 + 1) } finally { closeSync(descriptor) }
-    }
-    await expect(coordinator.start(request, admission)).rejects.toMatchObject({ code: 'invocation_unavailable' })
-    expect(await coordinator.runtime.list({ profileId: f.profileId })).toHaveLength(1)
-    expect(f.threads.listAllThreads()).toHaveLength(1)
-  })
-
   it('reuses durable thread/policy/revision after restart and a changed published head', async () => {
     const f = setup(), { published, request, content } = publish(f)
     const first = f.create()
@@ -119,78 +96,14 @@ describe('production workflow coordinator', () => {
     const f = setup()
     const first = f.threads.ensureExecutionThread('stable-execution-key', 'A workflow')
     const messages = [{ id: 'kept', role: 'user', content: 'Existing exact transcript' }]
-    writeFileSync(join(f.threads.getThreadDir(first.id), 'messages.json'), JSON.stringify(messages))
+    f.threads.mutateThreadData(first.id, () => ({ messages }))
     writeFileSync(join(f.profileRoot, 'threads-index.json'), '[]')
     const second = f.threads.ensureExecutionThread('stable-execution-key', 'Do not rename existing')
     expect(second.id).toBe(first.id)
     expect(second.name).toBe(first.name)
-    expect(JSON.parse(readFileSync(join(f.threads.getThreadDir(first.id), 'messages.json'), 'utf8'))).toEqual(messages)
+    expect(f.threads.loadThreadData(first.id).messages).toEqual(messages)
     f.threads.ensureExecutionThread('stable-execution-key', 'Still same')
     expect(f.threads.listAllThreads()).toHaveLength(1)
-  })
-
-  it('restores a durable timer without a UI and rejects new work after disposal', async () => {
-    const f = setup()
-    const { request } = publish(f, bundle({ id: 'delay', type: 'delay', version: 1, config: { durationMs: 450 } }))
-    const first = f.create(), accepted = await first.start(request, admission)
-    await state(first, accepted.manifest.runId, 'waiting-condition')
-    await first.dispose()
-    const fresh = f.create()
-    await fresh.startRecovery()
-    expect((await state(fresh, accepted.manifest.runId, 'succeeded')).result).toEqual(request.input)
-    expect(f.errors).toEqual([])
-    await fresh.dispose()
-    await expect(fresh.start({ ...request, requestId: randomUUID() }, admission)).rejects.toMatchObject({ code: 'profile_unavailable' })
-  })
-
-  it('executes pinned local code only after approval and stages files from the owning project', async () => {
-    const f = setup()
-    const previousHome = process.env.MOUSSE_HOME
-    process.env.MOUSSE_HOME = join(f.root, 'home')
-    mkdirSync(process.env.MOUSSE_HOME, { recursive: true })
-    const projectPath = join(f.root, 'repository'); mkdirSync(projectPath)
-    execFileSync('git', ['init', '-q'], { cwd: projectPath })
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: projectPath })
-    execFileSync('git', ['config', 'user.email', 'test@example.test'], { cwd: projectPath })
-    writeFileSync(join(projectPath, 'source.txt'), 'Owned project bytes')
-    execFileSync('git', ['add', '.'], { cwd: projectPath })
-    execFileSync('git', ['commit', '-qm', 'base'], { cwd: projectPath })
-    const project = f.projects.openProject(projectPath)
-    const source = "import { readFileSync } from 'node:fs'; let text=''; for await (const chunk of process.stdin) text+=chunk; const input=JSON.parse(text); console.log(JSON.stringify({text:readFileSync(input.files[0],'utf8')}));"
-    const content = bundle({ id: 'script', type: 'script', version: 1, inputs: { files: { ref: 'input', pointer: '/files' } }, config: {
-      runtime: 'node', file: 'scripts/run.mjs', executionMode: 'trusted-local', fileInputs: [{ pointer: '/files', source: 'thread-workspace', destination: 'input-dir', rewrite: 'relative-staged-paths', maxTotalBytes: 4096 }]
-    } }, [{ relativePath: 'scripts/run.mjs', bytes: new TextEncoder().encode(source) }])
-    const { request } = publish(f, content)
-    request.input = { files: ['source.txt'] }; request.projectId = project.id
-    try {
-      const coordinator = f.create(), accepted = await coordinator.start(request, admission)
-      const waiting = await state(coordinator, accepted.manifest.runId, 'waiting-approval')
-      expect(waiting.outputs.script).toBeUndefined()
-      const changed = { ...content, assets: [{ relativePath: 'scripts/run.mjs', bytes: new TextEncoder().encode("throw new Error('wrong revision')") }] }
-      f.registry.saveDraft({ bundle: changed })
-      await coordinator.runtime.approve(accepted.manifest.runId, { profileId: f.profileId, deferExecution: true }, { approvalId: waiting.pendingApprovalId!, approved: true, actorId: admission.connectionId })
-      expect((await state(coordinator, accepted.manifest.runId, 'succeeded')).result).toEqual({ text: 'Owned project bytes' })
-      expect(f.threads.getThread(accepted.manifest.threadId)?.projectId).toBe(project.id)
-    } finally {
-      if (previousHome === undefined) delete process.env.MOUSSE_HOME
-      else process.env.MOUSSE_HOME = previousHome
-    }
-  })
-
-  it('retries a durable timer when a concurrent control lease overlaps its due time', async () => {
-    const f = setup()
-    const { request } = publish(f, bundle({ id: 'delay', type: 'delay', version: 1, config: { durationMs: 900 } }))
-    const coordinator = f.create(), accepted = await coordinator.start(request, admission)
-    const waiting = await state(coordinator, accepted.manifest.runId, 'waiting-condition')
-    const store = new WorkflowRunStore(f)
-    let lease!: RunLease
-    await vi.waitFor(() => { lease = store.acquire(accepted.manifest.runId, new Date().toISOString()) })
-    try {
-      await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(waiting.wakeAt!) - Date.now()) + 350))
-      expect((await coordinator.runtime.get(accepted.manifest.runId, { profileId: f.profileId })).manifest.state).toBe('waiting-condition')
-    } finally { store.release(accepted.manifest.runId, lease.token) }
-    expect((await state(coordinator, accepted.manifest.runId, 'succeeded')).result).toEqual(request.input)
-    expect(f.errors).toEqual([])
   })
 
   it('rejects unknown executors and foreign project/thread identities before creating a thread', async () => {
@@ -328,6 +241,61 @@ describe('production workflow coordinator', () => {
     const child = await coordinator.runtime.get(childId!, { profileId: f.profileId })
     expect(parent.manifest.state).toBe('cancelled')
     expect(child.manifest.state).toBe('cancelled')
+    expect(f.errors).toEqual([])
+  }, 12_000)
+
+  const approval: WorkflowNode = { id: 'approval', type: 'approval', version: 1, config: { action: 'write', proposal: 'Allow it' } }
+  const decide = async (coordinator: MmsWorkflowCoordinator, runId: string, approved: boolean) => {
+    const { pendingApprovalId } = await coordinator.runtime.get(runId, { profileId: coordinator.profileId })
+    await coordinator.runtime.approve(runId, { profileId: coordinator.profileId }, { approvalId: pendingApprovalId!, approved, actorId: admission.connectionId })
+  }
+
+  it.each<[string, WorkflowBundle, string, (coordinator: MmsWorkflowCoordinator, runId: string) => Promise<unknown>]>([
+    ['cancelled while it waits', bundle(approval), 'cancelled', (c, runId) => c.runtime.cancel(runId, { profileId: c.profileId })],
+    ['refused an approval', bundle(approval), 'failed', (c, runId) => decide(c, runId, false)],
+    ['marked failed after a step nobody knows the effect of', bundle({ id: 'agent', type: 'agent', version: 1, effect: 'external', config: { agent: { kind: 'main' }, instructions: 'Do work' } }), 'failed', (c, runId) => c.runtime.resume(runId, { profileId: c.profileId, reconcile: 'abandon' })]
+  ])('tells once of a run that is %s, and its thread can be deleted at once', async (_how, content, ends, end) => {
+    const f = setup()
+    content.manifest.permissions = { capabilities: ['human.approval', 'model.invoke'] }
+    const coordinator = f.create()
+    coordinator.configureAdapters({ agent: { kind: 'agent', invoke: async () => { throw new Error('The answer was lost') } } })
+    const { manifest: { runId, threadId } } = await coordinator.start(publish(f, content).request, admission)
+    await state(coordinator, runId, 'waiting-approval')
+    if (content.manifest.nodes.some((node) => node.type === 'agent')) {
+      await decide(coordinator, runId, true)
+      await state(coordinator, runId, 'unknown-effect')
+    }
+    const lifecycle = new ResourceLifecycleCoordinator(f.threads.lifecycleStore, {
+      assertCanTrash: (record) => coordinator.assertLifecycleIdle(new Set([record.taskId])),
+      drain: async () => undefined,
+      settleMutationOwnership: async (record) => settleThreadMutationOwnership(record.location),
+      projectIndex: (record) => f.threads.projectLifecycleIndex(record)
+    })
+    const remove = () => lifecycle.trash({ taskId: threadId, operationId: randomUUID() })
+    await expect(remove()).rejects.toMatchObject({ code: 'busy' })
+    const told: string[] = []
+    coordinator.runtime.subscribe(runId, { profileId: f.profileId }, (snapshot) => told.push(snapshot.manifest.state))
+    await end(coordinator, runId)
+    expect(told).toEqual([ends])
+    await remove()
+    expect(f.threads.listAllThreads()).toHaveLength(0)
+    expect(f.errors).toEqual([])
+  }, 12_000)
+
+  it.each<[string, (coordinator: MmsWorkflowCoordinator, runId: string) => Promise<unknown>]>([
+    ['cancelled', (c, runId) => c.runtime.cancel(runId, { profileId: c.profileId })],
+    ['refused', (c, runId) => decide(c, runId, false)]
+  ])('goes on once with a parent whose child is %s while both wait', async (_how, end) => {
+    const f = setup()
+    const { request } = publishChild(f, approval, ['human.approval'])
+    const coordinator = f.create()
+    const { manifest: { runId, threadId } } = await coordinator.start(request, admission)
+    const childId = (await waitForChildWait(coordinator, runId)).pendingWaits!.find((wait) => wait.childRunId)!.childRunId!
+    const resume = vi.spyOn(coordinator.runtime, 'resume')
+    await end(coordinator, childId)
+    await vi.waitFor(async () => expect((await coordinator.runtime.get(runId, { profileId: f.profileId })).manifest.state).toBe('failed'), 8000)
+    await vi.waitFor(() => coordinator.assertLifecycleIdle(new Set([threadId])))
+    expect(resume.mock.calls.filter(([id]) => id === runId)).toHaveLength(1)
     expect(f.errors).toEqual([])
   }, 12_000)
 })

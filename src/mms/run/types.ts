@@ -2,6 +2,22 @@ import type { ExecutionBinding } from '../../shared/harness/types'
 import type { AgentAccessLevel } from '../../shared/settings'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { BotLook } from '../../shared/bots/personal/look'
+import type { ComputerId } from '../../shared/ref'
+import type { AgentOrigin, ThreadSentFrom } from '../../shared/types'
+
+export interface SteerTurnPayload {
+  runId: string
+  threadId: string
+  text: string
+  inboxIds?: string[]
+  origin?: AgentOrigin
+  permissionMode?: PermissionMode
+  deviceLimit?: PermissionMode
+  sentFrom?: ThreadSentFrom
+  localSender?: true
+  spoken?: true
+}
+
 export type RunStatus =
   | 'queued'
   | 'starting'
@@ -59,8 +75,6 @@ export interface RunPause {
 
 export interface RunOutcome {
   error?: string
-  /** The typed reason of `error`, when it has one (`binding_stale` for a run on the retired bare pi route). */
-  errorCode?: string
   /**
    * A scheduled run that failed on a provider usage limit (it is never paused): when the limit resets. The
    * scheduler records the occurrence as waiting and runs the job again then.
@@ -90,6 +104,19 @@ export interface RunOutcome {
    */
   sentByAgent?: true
   agentHops?: number
+  /** The run on this computer that sent it. */
+  sentByRun?: string
+  /**
+   * Whether a webhook request started this run's work. Kept as the run starts, from the runs it comes from
+   * (`webhookRootToKeep`), or as another computer said of its agent's message (`RoutedAgentMark`). Absent on a run that
+   * comes from no other, or whose origin could not be read then.
+   */
+  webhookRooted?: boolean
+  /**
+   * The runs that sent the messages its settle notices are about (notices that waited together may be of several), or
+   * that started the background tasks a provider's continuation reports on.
+   */
+  noticeRuns?: string[]
   /**
    * The person sent it from another device, verified as this profile's own user in the owner's signed roster (a linked
    * phone's send through the remote bridge, source `remote`): the run holds `person` (`startedByPerson`) and roots a
@@ -104,6 +131,11 @@ export interface RunOutcome {
   agentChain?: string
   /** SPEC §16.4: the interrupted run this send continues ("Continue" after a restart). */
   continuationOf?: string
+  /**
+   * On a cancelled run made for a message that joined a running reply (a person's Steer, an agent's `thread_send`): the
+   * run that read the message. This run never started; what follows the message goes on in that one.
+   */
+  joinedRunId?: string
   /** Set while the run is `paused`, and kept after the pause ended. */
   pause?: RunPause
   /** On the run that continues a paused one: whether the timer (`auto`) or a person (`user`) resumed it. */
@@ -145,14 +177,33 @@ export interface ProviderRef {
   /** `llmProvider` name of the turn (derived from the instance; see `TurnInput.llmProvider`). */
   provider: string
   /**
-   * Provider instance that owns the session (SPEC §13.8). A session is only resumed, interrupted
-   * or forked through this instance; refs recorded before instances existed lack it and are mapped
-   * from `provider`.
+   * The provider instance that owns the session. Refs used only to describe handoff history may omit it.
    */
   instanceId?: string
   model?: string
   sessionId?: string
   nativeTurnId?: string
+  /** Immutable `ChatMessage.id` of the last model-delivered entry held by this session (`null` = empty/cleared). */
+  headEntryId?: string | null
+  /** Adapter-owned runtime compatibility key (credential/account, workspace/sandbox, runtime config). */
+  runtimeKey?: string
+  /** Provider-native fork/undo cut point (Claude message UUID, Pi leaf entry ID). */
+  nativeCutId?: string
+  /** Hash of the last dynamic preamble delivered to this session (suppresses unchanged Running now / Mousse tools). */
+  preambleHash?: string
+}
+
+/** Explicit provider checkpoint published atomically by `RunEngine` for a turn or compaction attempt. */
+export interface ProviderCheckpoint {
+  provider: string
+  instanceId: string
+  sessionId: string
+  model?: string
+  /** `null` means cleared/empty; `undefined` preserves the prior head (e.g. compaction of unchanged head). */
+  headEntryId?: string | null
+  runtimeKey?: string
+  nativeCutId?: string
+  preambleHash?: string
 }
 
 export interface AttemptRecord {
@@ -201,7 +252,7 @@ export const LOCAL_ACTION_SOURCES: ReadonlySet<string> = new Set(['undo', 'rever
 /**
  * A Stop ended the run, whether a person pressed it, another thread's agent asked for it, or it reached the thread
  * from the thread that launched it (`interruptedBy` `user`, `agent` or `launcher`). Everything that treats "the user
- * stopped it" specially (no wake, no integration notice, no redelivery) asks this, so such a Stop is never taken for a
+ * stopped it" specially (no wake or redelivery) asks this, so such a Stop is never taken for a
  * failure. Who stopped it is `interruptedBy` itself: only `user` means a person stopped this thread.
  */
 export function stoppedByPerson(outcome: { interruptedBy?: string } | null | undefined): boolean {
@@ -353,10 +404,19 @@ export interface DaemonEpochRecord {
 }
 
 /**
- * Why a daemon (or a profile's run engine) went down: a stop someone asked for (the app quitting or updating, a stop
- * request, a signal), a crash (an uncaught failure, or dying with no shutdown at all), or the disk being full.
+ * Why a daemon (or a profile's run engine) went down: an update (`update`), a person quitting Mousse (`quit`: the
+ * tray's Quit, `mousse service stop`), another stop (`requested`: a restart, a signal, a stop request), a crash (an
+ * uncaught failure, or dying with no shutdown at all), or the disk being full. Every cause but `quit` lets the next boot
+ * carry on the work it cut off (SPEC §12.9).
  */
-export type DaemonEndCause = 'requested' | 'crash' | 'storage_full'
+export type DaemonEndCause = 'requested' | 'update' | 'quit' | 'crash' | 'storage_full'
+
+/** Every `DaemonEndCause`, for reading one back from storage. */
+export const DAEMON_END_CAUSES: readonly DaemonEndCause[] = ['requested', 'update', 'quit', 'crash', 'storage_full']
+
+export function isDaemonEndCause(value: unknown): value is DaemonEndCause {
+  return typeof value === 'string' && (DAEMON_END_CAUSES as readonly string[]).includes(value)
+}
 
 /**
  * Why a restart cut a run off (`RunOutcome.restartCause`, with `interruptedBy: 'daemon_restart'`): the daemon's
@@ -422,6 +482,7 @@ export interface DelegationRecord {
    */
   provider: string | null
   model: string | null
+  effort?: string
   promptDigest: string
   wake: DelegationWake
   status: DelegationStatus
@@ -479,6 +540,8 @@ export interface AgentActor {
   remote?: {
     node: string
     computer: string
+    /** Its public id, when it proved one: kept with its message (`AgentOriginFrom.computer`). */
+    computerId?: ComputerId
     title: string
     mode: PermissionMode
     /** The calling computer's personal bot that sent it (`ROUTED_AGENT_BOT_KEY`), cleaned: shown on its message, never trusted. */
@@ -489,20 +552,13 @@ export interface AgentActor {
      * chain here (`chain` stays unset), so it is never sent on as another computer's chain id.
      */
     chain?: string
+    /** Whether a webhook request started the sender's work, as that computer said (`RoutedAgentMark.webhookRooted`). */
+    webhookRooted: boolean
   }
 }
 
-/** `pr_update` is no longer written (see `isRetiredInboxRow`). */
-export type InboxKind = 'child_result' | 'restart_note' | 'reconcile_notice' | 'pr_update'
-
-/**
- * A row of a kind no longer written: `pr_update`, which an earlier pull request watch used to wake the agent to change
- * code and push. One an earlier version left is never delivered; it is acknowledged before the run engine's workers
- * start, and the wake and steer paths acknowledge any they still meet.
- */
-export function isRetiredInboxRow(row: Pick<InboxRecord, 'kind'>): boolean {
-  return row.kind === 'pr_update'
-}
+export const INBOX_KINDS = ['child_result', 'restart_note', 'reconcile_notice'] as const
+export type InboxKind = (typeof INBOX_KINDS)[number]
 
 export type InboxStatus = 'pending' | 'delivered' | 'acknowledged'
 
@@ -618,12 +674,16 @@ export interface MonitorEventPayload {
   events: string[]
   /** Events left out of this notice because it was full. */
   droppedEvents?: number
+  /** Its time is nearly up: about how many minutes until it is stopped, unless the agent gives it more. */
+  minutesLeft?: number
   /** Set on its last notice. */
   end?: MonitorEnd
-  /** A background command's last output, on its end notice. */
+  /** A background command's last output, when its time is nearly up and on its end notice. */
   tail?: string
   /** `needed` starts a notice turn on an idle thread; `none` waits for the thread's next turn (after a Stop). */
   attention: 'needed' | 'none'
+  /** The run that started it: the turn its notice starts carries that run's work on. */
+  setByRun?: string
 }
 
 export function isMonitorEventRow(row: Pick<InboxRecord, 'kind' | 'payload'>): boolean {
@@ -647,6 +707,8 @@ export interface ThreadWakePayload {
   brief: string
   text: string
   attention: 'needed' | 'none'
+  /** The run that set it: the turn it starts carries that run's work on. */
+  setByRun?: string
 }
 
 export function isThreadWakeRow(row: Pick<InboxRecord, 'kind' | 'payload'>): boolean {
@@ -720,7 +782,7 @@ export function hasUnknownTurnPayloadKind(payload: unknown, known: readonly stri
 
 /**
  * A `turn.start` payload that carries an ordinary send (its `input`), so a queued run whose effect
- * died can be started again from it (reconciler rule 5). Wake and integration payloads carry no
+ * died can be started again from it (reconciler rule 5). Wake payloads carry no
  * `input`; a queue item's payload (`queueItemId`) is restarted by the message queue's own recovery.
  */
 export interface SendTurnPayload {
@@ -736,34 +798,7 @@ export function isSendTurnPayload(payload: unknown): payload is SendTurnPayload 
   return typeof value.runId === 'string' && typeof value.threadId === 'string' && value.input !== undefined && value.input !== null
 }
 
-// Phase 6: context handoffs and thread transfers (docs/run-engine/SPEC.md §16).
-
-/**
- * How a turn learns what happened before it (SPEC §16.1): `native_resume` sends nothing (the
- * provider still holds its session); `delta` sends the runs since the target provider's last turn;
- * `full_summary` rebuilds the context; `fork_delta_summary` is what a fork did since its fork point
- * (merge-back, §16.2); `legacy_import` is reserved for threads imported without runs.
- */
-export type HandoffStrategy = 'native_resume' | 'delta' | 'full_summary' | 'fork_delta_summary' | 'legacy_import'
-
-export type HandoffStatus = 'pending' | 'delivered' | 'failed'
-
-export interface HandoffRecord {
-  handoffId: string
-  threadId: string
-  targetRunId: string
-  fromRef: ProviderRef | null
-  toRef: ProviderRef
-  strategy: HandoffStrategy
-  coveredFromOrdinal: number | null
-  coveredToOrdinal: number | null
-  budgetTokens: number
-  selectedItems: number
-  omittedItems: number
-  status: HandoffStatus
-  createdAt: string
-  deliveredAt: string | null
-}
+// Phase 6: thread transfers (docs/run-engine/SPEC.md §16.2).
 
 export type TransferType = 'fork' | 'merge_back'
 

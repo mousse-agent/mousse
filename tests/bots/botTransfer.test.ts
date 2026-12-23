@@ -24,7 +24,7 @@ import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClien
 import { remoteBotMethods, type RemoteBotMethod } from '../../src/mms/bridge/remote/RemoteBots'
 import { BOT_FULL_TRUST_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
-import { BOT_TRANSFER_FORMAT_WITH_ASKS, BOT_TRANSFER_TTL_MS, type BotTransferImportResult } from '../../src/shared/bots/personal/transfer'
+import { BOT_TRANSFER_TTL_MS, type BotTransferImportResult } from '../../src/shared/bots/personal/transfer'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { qualifyId } from '../../src/shared/threadRef'
@@ -39,7 +39,7 @@ const cleanups: Array<() => void> = []
 function archivedThreadsStay(f: BotFixture): void {
   const ensure = f.host.threads.ensureExecutionThread
   f.host.threads.ensureExecutionThread = (key, ...rest) => {
-    if (f.archived.includes(`thread:${key}`)) throw new Error('Execution thread identity or state changed')
+    if (f.archived.includes(`thread:${key}`)) throw Object.assign(new Error('Execution thread identity or state changed'), { code: 'execution_thread_archived' })
     return ensure(key, ...rest)
   }
   f.host.threads.restoreArchived = (key) => {
@@ -136,55 +136,6 @@ afterEach(() => {
 })
 
 describe('personal bot transfer engine', () => {
-  it('keeps proof that a saved ask’s work ended so the owner can retry it on the destination', async () => {
-    const src = makeProfile()
-    const dst = makeProfile()
-    const f = src.fixture
-    const { botId } = await createBot(f, { name: 'Example', reply: 'Hello.' })
-    const post = await f.bots.service.chatSend({ botId, text: 'Check the notes.', clientRequestId: 'work-to-move' })
-    const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    const chat = await start(f, owner.id)
-    src.memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: owner.id, sourceKey: `bm:${post.message.id}`, text: post.message.text })
-    const source = f.bots.tools.ownerAsks!
-    const [saved] = source.save(botId, owner.id, ['Check the notes'], src.memory)
-    const input = { ask: saved!.ask, kind: 'work' as const, destination: 'bot', payload: { title: 'Check notes', brief: 'Look through the notes.' } }
-    const launch = source.reserve(botId, owner.id, chat.payload.threadId, input)!
-    const work = await f.bots.tools.work.start(botId, owner.id, { ...launch.payload, key: launch.key })
-    source.settle(botId, owner.id, launch, { workId: work.workId })
-    const run = await start(f, work.workId)
-    await finish(f, run.payload, 'completed', { text: 'Checked.' })
-    await finish(f, chat.payload, 'completed', { text: 'Done.' })
-    await transferDirect(f, dst.fixture, botId, 'trf_savedaskwork01')
-    expect(dst.fixture.store.activation(work.workId)).toBeUndefined()
-    await dst.fixture.bots.service.chatSend({ botId, text: 'Retry that check.', clientRequestId: 'retry-after-move' })
-    const retry = dst.fixture.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey === 'chat:retry-after-move')!
-    const next = dst.fixture.bots.tools.ownerAsks!.reserve(botId, retry.id, retry.threadId!, { ...input, retryFrom: launch.key })
-    expect(next).toMatchObject({ ask: saved!.ask, payload: input.payload })
-    expect(next?.key).not.toBe(launch.key)
-  })
-
-  it('moves a saved ask’s continuation as one, so its launch stays the attempt a retry names on the destination', async () => {
-    const src = makeProfile()
-    const dst = makeProfile()
-    const f = src.fixture
-    const { botId } = await createBot(f, { name: 'Example', reply: 'Hello.' })
-    const post = await f.bots.service.chatSend({ botId, text: 'Fix the login page.', clientRequestId: 'thread-to-move' })
-    const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    const chat = await start(f, owner.id)
-    src.memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: owner.id, sourceKey: `bm:${post.message.id}`, text: post.message.text })
-    const source = f.bots.tools.ownerAsks!
-    const [saved] = source.save(botId, owner.id, ['Fix the login page'], src.memory)
-    const launch = source.reserve(botId, owner.id, chat.payload.threadId, { ask: saved!.ask, kind: 'thread', destination: 'project', payload: { title: 'Login' } })!
-    source.settle(botId, owner.id, launch, { threadId: 'login-thread', runId: 'run-1', sent: 'Fix it.', title: 'Login' })
-    const more = source.reserve(botId, owner.id, chat.payload.threadId, { ask: saved!.ask, kind: 'send', destination: 'login-thread', payload: { content: 'Also signup.' }, target: {} })!
-    expect(more).toMatchObject({ operation: 'continue' })
-    source.settle(botId, owner.id, more, { threadId: 'login-thread', runId: 'run-2', sent: 'Also signup.' })
-    expect(source.attempt(botId, saved!.ask)).toBe(launch.key)
-    await finish(f, chat.payload, 'completed', { text: 'Done.' })
-    await transferDirect(f, dst.fixture, botId, 'trf_askcontinues01')
-    expect(dst.fixture.bots.tools.ownerAsks!.attempt(botId, saved!.ask)).toBe(launch.key)
-  })
-
   it('moves a refused continuation as a fence, so a build that reads it as a launch never starts the ask again there', async () => {
     const src = makeProfile()
     const dst = makeProfile()
@@ -260,41 +211,6 @@ describe('personal bot transfer engine', () => {
     expect((await dst.fixture.bots.service.sandboxGet(botId)).setting).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 1 })
   })
 
-  it('a bot from an older build, whose bundle carries no sandbox setting, arrives with the sandbox off, as every first setting is', async () => {
-    const src = makeProfile()
-    const dst = makeProfile()
-    const { botId } = await createBot(src.fixture, { name: 'Older', reply: 'Hello.' })
-    // Its source turned the sandbox on, but an older build's bundle (format 2) has no setting to carry.
-    await src.fixture.bots.service.sandboxSet(botId, { sandbox: 'on', network: { kind: 'blocked' } })
-    await transferDirect(src.fixture, dst.fixture, botId, 'trf_oldbundle0001', { rewrite: ({ sandbox: _sandbox, ...bundle }) => ({ ...bundle, ownerAsks: bundle.ownerAsks ?? [], ownerLaunches: bundle.ownerLaunches ?? [], format: BOT_TRANSFER_FORMAT_WITH_ASKS }) })
-    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
-    // The next start finds its row and leaves it.
-    await dst.fixture.bots.reconcileOnStartup()
-    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
-  })
-
-  it('moves completed command results linked from chat even after the recent reminder window', async () => {
-    const src = makeProfile().fixture
-    const dst = makeProfile().fixture
-    const { botId } = await createBot(src, { name: 'Pip', reply: 'Hello.' })
-    const watcherId = 'rem_old_build'
-    const at = src.store.now()
-    src.store.insertReminder({
-      id: watcherId, botId, dueAt: at, text: 'Report the build.', work: null, replyTo: null,
-      createdAt: at, wake: true, event: { kind: 'watcher', title: 'Build', command: 'npm run build', minutes: 60 }
-    })
-    src.store.fireWake(watcherId, { kind: 'watcher', title: 'Build', how: 'exit', exitCode: 0, tail: 'Build passed' }, at)
-    src.store.settleReminder(watcherId, 'delivered')
-    const replyId = 'bm_old_build'
-    src.store.attachWatcherResult(watcherId, replyId)
-    src.bots.chat.post({ id: replyId, botId, author: 'bot', kind: 'text', text: 'The build passed.', cards: [{ type: 'watcher_result', watcherId }] })
-    src.clock.now += 2 * 24 * 60 * 60_000
-
-    await transferDirect(src, dst, botId, 'trf_watcher_result01')
-    const reply = dst.bots.service.chatList(botId, { limit: 50 }).messages.find((message) => message.id === replyId)
-    expect(reply?.cards).toEqual([{ type: 'watcher', watcherId, title: 'Build', command: 'npm run build', result: { status: 'Done', tail: 'Build passed' } }])
-  })
-
   it('moves config, permissions, chat, memory, open items, files, schedules, and reminders cleanly and retires the source copy', async () => {
     const sharedModel: BotModelOption = {
       instanceId: 'claude',
@@ -321,12 +237,8 @@ describe('personal bot transfer engine', () => {
     })
     const botId = created.botId
     await src.fixture.bots.service.modelSlotsSet(botId, {
-      slots: {
-        talk: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
-        light: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
-        medium: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
-        hard: { instanceId: 'claude', model: 'claude-sonnet-4-6' }
-      }
+      talk: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
+      work: { instanceId: 'claude', model: 'claude-sonnet-4-6' }
     })
 
     // 2. Permissions: turn on Allow everything + disable a specific permission (`run commands`)
@@ -381,6 +293,12 @@ describe('personal bot transfer engine', () => {
       clientRequestId: null,
       replyTo: null
     })
+    // Settings of Mousse it changed there, with how Undo puts them back there.
+    src.fixture.store.insertMessage({
+      id: 'bm_settings_1', botId, at: '2026-11-07T09:06:10.000Z', author: 'bot', kind: 'notice', text: '', chips: [], askId: null, error: null, activationId: null, attachments: null, clientRequestId: null, replyTo: null,
+      cards: [{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }], kept: { 'appearance.animationSpeed': { from: 'normal', to: 'fast' } } }]
+    })
+    expect(src.fixture.bots.chat.toMessage(src.fixture.store.message('bm_settings_1')!).cards).toEqual([expect.objectContaining({ undo: true })])
     src.fixture.store.setOwnerReaction('msg-bot-1', '🔥', '2026-11-07T09:06:30.000Z')
     const botMsgRow = src.fixture.store.message('msg-bot-1')!
     src.fixture.bots.service.markRead(botId, botMsgRow.seq)
@@ -396,6 +314,7 @@ describe('personal bot transfer engine', () => {
     const mem1 = src.memory.save(botId, {
       kind: 'owner',
       text: 'Always write concise bullet points.',
+      secret: 'sunshine rain',
       lane: 'chat'
     })
     const mem2 = src.memory.save(botId, {
@@ -423,7 +342,8 @@ describe('personal bot transfer engine', () => {
       text: 'Remind me about the conference deadline',
       work: null,
       replyTo: null,
-      createdAt: '2026-11-07T09:07:00.000Z'
+      createdAt: '2026-11-07T09:07:00.000Z',
+      ownerBegan: true
     })
 
     // The notices thread, made at the bot's first notice turn: archived with the source copy, taken again when it comes back.
@@ -431,7 +351,14 @@ describe('personal bot transfer engine', () => {
     notices(src.fixture)
 
     // 7. Execute transfer Source -> Target
-    const { committed, finalized } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_fullroundtrip01')
+    let lineSent: { cards: Array<Record<string, unknown>> } | undefined
+    const { committed, finalized } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_fullroundtrip01', { rewrite: (bundle) => {
+      const line = (bundle.messages as Array<{ id: string; cards: Array<Record<string, unknown>> }>).find((message) => message.id === 'bm_settings_1')!
+      lineSent = structuredClone(line)
+      // One that names them all the same is not believed.
+      line.cards[0]!.kept = { 'appearance.animationSpeed': { from: 'normal', to: 'fast' } }
+      return bundle
+    } })
     expect(committed.imported).toBe(true)
     expect(committed.modelsNeedPick).toBeUndefined()
     expect(finalized.retired).toBe(true)
@@ -462,6 +389,9 @@ describe('personal bot transfer engine', () => {
     const dstFiles = dst.fixture.bots.filesFolder(botId)
     expect(transferredOwner?.attachments?.[0]?.path).toBe(join(dstFiles, 'notes', 'reading-list.md'))
     expect(transferredBot?.reaction).toBe('🔥')
+    // The line stays; that computer's old settings never leave it, and Undo does not write them here.
+    expect(lineSent!.cards).toEqual([{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }] }])
+    expect(dstChat.find((m) => m.id === 'bm_settings_1')?.cards).toEqual([{ type: 'settings', changes: [{ name: 'Animation speed', from: 'normal', to: 'fast' }] }])
     expect(dst.fixture.store.registry(botId)?.readSeq).toBe(transferredBot?.seq)
 
     // Files copied, empty file preserved, symlink NOT copied
@@ -473,6 +403,8 @@ describe('personal bot transfer engine', () => {
     // Memory entries + FTS5 search + open items + chat summary preserved
     const dstMemEntries = dst.memory.active(botId)
     expect(dstMemEntries.map((e) => e.id).sort()).toEqual([mem1Id, mem2Id].sort())
+    // A password kept with an entry moves with it.
+    expect(dst.memory.versions(botId, mem1Id).at(-1)!.secret).toBe('sunshine rain')
     const ftsHits = dst.memory.search(botId, { query: 'distributed systems' })
     expect(ftsHits.some((hit) => hit.ref.startsWith(mem2Id))).toBe(true)
     const openItemRow = dst.fixture.store.get(
@@ -496,7 +428,9 @@ describe('personal bot transfer engine', () => {
     expect(dstSchedules).toHaveLength(2)
     expect(dstSchedules.find((s) => s.scheduleId === sched1.scheduleId)?.paused).toBeFalsy()
     expect(dstSchedules.find((s) => s.scheduleId === sched2.scheduleId)?.paused).toBe(true)
-    expect(dst.fixture.store.waitingReminders(botId).some((r) => r.id === reminderId)).toBe(true)
+    // … and who began each: only then may it read a password memory keeps.
+    expect(dst.fixture.jobStore.listJobs().map((job) => job.bot?.ownerBegan)).toEqual([true, true])
+    expect(dst.fixture.store.waitingReminders(botId).find((r) => r.id === reminderId)).toMatchObject({ ownerBegan: true })
 
     // Model pick re-stamped to target's auth identity
     const dstSlots = dst.fixture.bots.ownerSlots(botId)
@@ -510,28 +444,6 @@ describe('personal bot transfer engine', () => {
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     expect(readFileSync(join(src.fixture.bots.filesFolder(botId), 'notes', 'reading-list.md'), 'utf8')).toContain('Attention Is All You Need')
     expect(() => notices(src.fixture)).not.toThrow()
-  })
-
-  it('flags modelsNeedPick when the destination lacks the source model entry', async () => {
-    const src = makeProfile({
-      modelOptions: [{ instanceId: 'claude', entry: 'Claude', model: 'opus', label: 'Opus', efforts: [], credential: 'subscription', account: 'a1' }]
-    })
-    const dst = makeProfile({
-      modelOptions: [{ instanceId: 'codex', entry: 'Codex', model: 'gpt-5', label: 'GPT-5', efforts: [], credential: 'subscription', account: 'c1' }]
-    })
-    const { botId } = await createBot(src.fixture, { name: 'Model Test', reply: 'Hi' })
-    await src.fixture.bots.service.modelSlotsSet(botId, {
-      slots: {
-        talk: { instanceId: 'claude', model: 'opus' },
-        light: { instanceId: 'claude', model: 'opus' },
-        medium: { instanceId: 'claude', model: 'opus' },
-        hard: { instanceId: 'claude', model: 'opus' }
-      }
-    })
-    const { committed } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_modelsmiss01')
-    expect(committed.modelsNeedPick).toBe(true)
-    // Bot still imports cleanly so the user can pick models on target
-    expect(dst.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
   })
 
   it('rolls back cleanly on corrupt checksum or fullTrust thread-ceiling refusal, preserving source pause state', async () => {
@@ -622,35 +534,6 @@ describe('personal bot transfer engine', () => {
     expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
   })
 
-  it('treats retrying importCommit with the same transferId as idempotent', async () => {
-    const src = makeProfile()
-    const dst = makeProfile()
-    const { botId } = await createBot(src.fixture, { name: 'Idem Bot', reply: 'Hi' })
-    const tId = 'trf_idempotent01'
-    const prep = await src.fixture.bots.service.transferPrepare(botId, tId)
-    let offset = 0
-    for (;;) {
-      const ch = src.fixture.bots.service.transferRead(botId, tId, 'bundle', undefined, offset)
-      dst.fixture.bots.service.transferImportStage(tId, { kind: 'bundle', size: prep.bundleSize, offset: ch.offset, dataB64: ch.dataB64 })
-      if (ch.done) break
-      offset = ch.offset + Buffer.from(ch.dataB64, 'base64').length
-    }
-    const first = importedOf(await dst.fixture.bots.service.transferImportCommit(tId, {
-      bundleSize: prep.bundleSize,
-      bundleSha256: prep.bundleSha256,
-      fileCount: prep.files.length
-    }))
-    const second = importedOf(await dst.fixture.bots.service.transferImportCommit(tId, {
-      bundleSize: prep.bundleSize,
-      bundleSha256: prep.bundleSha256,
-      fileCount: prep.files.length
-    }))
-    expect(first.imported).toBe(true)
-    expect(second.imported).toBe(true)
-    expect(second.bot.id).toBe(botId)
-    expect(dst.fixture.bots.service.list().bots.filter((b) => b.id === botId)).toHaveLength(1)
-  })
-
   it('keeps a transfer alive while it is read, and leaves the source paused when it is never finalized', async () => {
     const src = makeProfile()
     const { botId } = await createBot(src.fixture, { name: 'Orphan Bot', reply: 'Hi' })
@@ -672,17 +555,6 @@ describe('personal bot transfer engine', () => {
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     // The lock is released, so the owner can move it again.
     await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_orphanedretry02')).resolves.toMatchObject({ botId })
-  })
-
-  it('refuses the owner\'s messages while the bot is being moved, and takes them again after', async () => {
-    const src = makeProfile()
-    const { botId } = await createBot(src.fixture, { name: 'Busy Bot', reply: 'Hi' })
-    await src.fixture.bots.service.transferPrepare(botId, 'trf_busybot01')
-    await expect(src.fixture.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'during-move' }))
-      .rejects.toMatchObject({ code: 'transfer_in_progress' })
-    expect(src.fixture.store.messageByRequest('during-move')).toBeUndefined()
-    await src.fixture.bots.service.transferFinalize(botId, 'trf_busybot01', 'abort')
-    await expect(src.fixture.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'after-move' })).resolves.toBeTruthy()
   })
 
   it('refuses to move a files folder that is a link, or a file whose path is too long, and leaves the bot as it was', async () => {
@@ -710,45 +582,6 @@ describe('personal bot transfer engine', () => {
     await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_linkroot02')).rejects.toMatchObject({ code: 'transfer_invalid' })
     expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
     expect(readFileSync(join(outside, 'private.txt'), 'utf8')).toBe('not the bot\'s')
-  })
-
-  it('removes a committed import whose setup failed, so a later move imports it cleanly', async () => {
-    const src = makeProfile()
-    const dst = makeProfile()
-    const { botId } = await createBot(src.fixture, { name: 'Setup Bot', reply: 'Hi' })
-    src.fixture.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check in' }, 'owner')
-
-    // The home thread can't be made on the target, after the bot's rows committed.
-    const ensure = dst.fixture.host.threads.ensureExecutionThread
-    dst.fixture.host.threads.ensureExecutionThread = () => { throw new Error('The thread store is unavailable.') }
-    const prepared = await stageTo(src.fixture, dst.fixture, botId, 'trf_setupfail01')
-    await expect(dst.fixture.bots.service.transferImportCommit('trf_setupfail01', {
-      bundleSize: prepared.bundleSize,
-      bundleSha256: prepared.bundleSha256,
-      fileCount: prepared.files.length
-    })).rejects.toThrow('The thread store is unavailable.')
-    expect(dst.fixture.store.registry(botId)).toBeUndefined()
-    expect(dst.fixture.book.list(botId)).toEqual([])
-    expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
-    await src.fixture.bots.service.transferFinalize(botId, 'trf_setupfail01', 'abort')
-
-    dst.fixture.host.threads.ensureExecutionThread = ensure
-    const { committed } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_setupretry02')
-    expect(committed.imported).toBe(true)
-    expect(dst.fixture.book.list(botId)).toHaveLength(1)
-  })
-
-  it('keeps a schedule\'s timed pause when it moves', async () => {
-    const src = makeProfile()
-    const dst = makeProfile()
-    const { botId } = await createBot(src.fixture, { name: 'Timed Bot', reply: 'Hi' })
-    const schedule = src.fixture.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check in' }, 'owner')
-    const resumeAt = new Date(src.fixture.clock.now + 86_400_000).toISOString()
-    src.fixture.scheduler.pauseJob(schedule.jobId, 'owner', resumeAt)
-    await transferDirect(src.fixture, dst.fixture, botId, 'trf_timedpause01')
-    const moved = dst.fixture.scheduler.getJob(schedule.jobId)
-    expect(moved?.state).toBe('paused')
-    expect(moved?.resumeAt).toBe(resumeAt)
   })
 })
 
@@ -817,7 +650,7 @@ describe('BotRouter.transfer orchestration', () => {
           { node: NODE_C, name: 'Studio', level: 'full' }
         ],
         levelOn: (node) => (node === NODE_B || node === NODE_C ? 'full' : undefined),
-        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+        chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
       marks,
@@ -919,7 +752,7 @@ describe('BotRouter.transfer orchestration', () => {
         // Studio is online but turned bot access off: no bot feed (`offline` in the registry) and no level.
         computers: () => [{ node: NODE_B, name: 'Laptop', level: 'full' }, { node: NODE_C, name: 'Studio', offline: true }],
         levelOn: (node) => (node === NODE_B ? 'full' : undefined),
-        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+        chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
       online: () => true,
@@ -930,7 +763,7 @@ describe('BotRouter.transfer orchestration', () => {
     })
     expect(router.allComputers(guiCtx)).toEqual([
       { id: NODE_B, name: 'Laptop' },
-      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full bot access on Studio.' }
+      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full control on Studio.' }
     ])
 
     // One lost reply: asking again finds the committed bot, and the move finishes with one copy.

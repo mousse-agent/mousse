@@ -58,13 +58,4 @@ describe('windows console executable', () => {
     // A folder that already has it, such as an installed one, keeps its copy.
     expect(ensureConsoleCliExe(packageDir).created).toBe(false)
   })
-
-  it('refuses a file without a PE signature', () => {
-    const exe = join(tempDir(), 'broken.exe')
-    const bytes = fakePe()
-    bytes.write('XX', PE_OFFSET, 'ascii')
-    writeFileSync(exe, bytes)
-
-    expect(() => setConsoleSubsystem(exe)).toThrow(/invalid PE signature/)
-  })
 })

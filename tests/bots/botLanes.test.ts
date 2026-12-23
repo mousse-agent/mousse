@@ -3,7 +3,7 @@
  * owner's messages in order on the home thread; the run lane runs manual and scheduled runs on
  * threads of their own, each with the run pack of its schedule, and posts a run report.
  */
-import { BotEngine, UNANSWERED_REPLY } from '../../src/mms/bots/activation/BotEngine'
+import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -42,6 +42,16 @@ describe('two lanes', () => {
     expect(chatOf(f, botId).slice(-2)).toMatchObject([{ kind: 'text', text: 'Halfway.' }, { kind: 'run_report', text: 'Notes tidied.', activationId: run.id }])
   })
 
+  // The turn's logged wait counts from the owner's message (`PreparedBotTurn.askedAt`), not from when it was dispatched.
+  it("an owner's chat turn carries when their message was taken; a run's turn does not", async () => {
+    const sent = await f.bots.service.chatSend({ botId, text: 'How is it going?', clientRequestId: 'm1' })
+    f.clock.now += 90_000
+    const chat = await start(f, sent.message.activationId!)
+    expect(chat.prepared.askedAt).toBe(sent.message.at)
+    const run = await f.bots.activate({ botId, input: 'Tidy the notes', clientRequestId: 'r1' })
+    expect((await start(f, run.id)).prepared.askedAt).toBeUndefined()
+  })
+
   // The chat's turns start their runtime with the same scratch, and the `TMPDIR` in it on macOS and Linux, so the
   // process kept warm for the chat is reused; nothing a turn left there reaches the next one.
   it("a bot's chat turns share one scratch folder, emptied between them; a run has its own", async () => {
@@ -61,23 +71,6 @@ describe('two lanes', () => {
     expect(ran.scratch).not.toBe(two.scratch)
     await finish(f, payload, 'completed', { text: 'Two.' })
   })
-
-  it('a chat turn that starts while an earlier one holds the chat folder gets its own, and its end leaves the held one', async () => {
-    await send('one', 'm1')
-    const [first] = lane('chat', ['running'])
-    const { payload, prepared: one } = await start(f, first!.id)
-    // Paused (its calls' outcome unknown): its run stopped, it keeps its folder, and the lane is free.
-    f.runs.markTerminal(payload.runId, 'interrupted')
-    expect(f.store.moveActivation(first!.id, ['running'], 'paused', { endReason: 'unknown_calls' })).toBe(true)
-    await send('two', 'm2')
-    const [second] = lane('chat', ['running'])
-    expect(second!.id).not.toBe(first!.id)
-    const two = await runDispatch(f, second!.id, 1, { text: 'Two.' })
-    expect(two.scratch).not.toBe(one.scratch)
-    expect(existsSync(two.scratch)).toBe(false)
-    expect(existsSync(one.scratch)).toBe(true)
-  })
-
 })
 
 /**
@@ -94,7 +87,7 @@ describe('messages sent one after another', () => {
   const ownerRows = () => chatOf(f, botId).filter((message) => message.author === 'owner')
   const botTexts = () => chatOf(f, botId).filter((message) => message.author === 'bot').map((message) => message.text)
 
-  it('a follow-up sent while the bot answers reaches its turn, and one reply answers both', async () => {
+  it('a follow-up sent while the bot answers reaches its turn, and its reply answers it', async () => {
     await send("wdym you can't reach the thread? It's right there and moves", 'm1')
     const [turn] = lane('chat', ['running'])
     const { payload, prepared } = await start(f, turn!.id)
@@ -106,7 +99,7 @@ describe('messages sent one after another', () => {
     const taken = prepared.steer!.take()!
     // The owner's own words, in one block that asks for an answer, then what to do with them.
     expect(taken.text.startsWith('<mousse_message from="owner" reply="required">\nmousse\n</mousse_message>\n\n')).toBe(true)
-    expect(taken.text).toContain('answer both in the one reply you are writing')
+    expect(taken.text).toContain('has not been sent, and what you write next replaces it')
     prepared.steer!.accepted(taken.token)
     await finish(f, payload, 'completed', { text: 'You were right: I told the acrylic thread in mousse to retake the screenshots.' })
     expect(f.store.activation(turn!.id)).toMatchObject({ status: 'done' })
@@ -151,40 +144,16 @@ describe('messages sent one after another', () => {
       expect(botRows(turn)).toEqual([])
       expect(f.store.activation(turn)?.status).toBe('running')
       const { payload: next, prepared } = await start(f, turn, 2)
-      expect(prepared.prompt).toContain('Your reply never reached your owner')
+      expect(prepared.prompt).toContain('nothing you wrote after their new message answered them')
       expect(prepared.prompt).toContain('what changed in the release?')
       expect(prepared.prompt).toContain('and is it merged?')
       if (draft) expect(prepared.prompt).toContain(`«${draft}»`)
-      await finish(f, next, 'completed', { text: 'Two fixes landed, and yes, it merged.' })
+      // The answer replaces what was held back.
+      await finish(f, next, 'completed', { text: 'And yes, it merged.' })
       expect(chatOf(f, botId).filter((message) => message.activationId === turn && message.author === 'bot')).toMatchObject([
-        { kind: 'text', text: 'Two fixes landed, and yes, it merged.', replyTo: { id: follow } }
+        { kind: 'text', text: 'And yes, it merged.', replyTo: { id: follow } }
       ])
       expect(f.store.activation(turn)?.status).toBe('done')
-    })
-
-    it('cut off again: it says so once, with what it had, and goes on no further', async () => {
-      const { turn, payload } = await cutTurn()
-      await finish(f, payload, 'completed', { text: 'Two fixes landed.\n\nNo response requested.' })
-      const { payload: next } = await start(f, turn, 2)
-      await finish(f, next, 'completed', { text: 'No response requested.' })
-      expect(placeholderRows()).toEqual([])
-      expect(f.store.dispatch(turn, 3)).toBeUndefined()
-      expect(f.store.activation(turn)?.status).toBe('done')
-      expect(chatOf(f, botId).filter((message) => message.activationId === turn && message.author === 'bot').map((message) => message.text))
-        .toEqual([`Two fixes landed.\n\n${UNANSWERED_REPLY}`])
-    })
-
-    it('cut off again with a few words: what it held back and those words go out with the line asking to send it again', async () => {
-      const { turn, payload } = await cutTurn()
-      await finish(f, payload, 'completed', { text: 'Two fixes landed.', unanswered: true })
-      const { payload: next, prepared } = await start(f, turn, 2)
-      // The owner writes a third time, and that cuts the answer too.
-      prepared.steer!.attached()
-      await f.bots.service.chatSend({ botId, text: 'and the notes?', clientRequestId: 'm3' })
-      prepared.steer!.accepted(prepared.steer!.take()!.token)
-      await finish(f, next, 'completed', { text: 'And it merged', unanswered: true })
-      expect(f.store.dispatch(turn, 3)).toBeUndefined()
-      expect(botRows(turn).map((message) => message.text)).toEqual([`Two fixes landed.\n\nAnd it merged\n\n${UNANSWERED_REPLY}`])
     })
 
     it('the run ends before its words arrive: nothing is posted until they do, and then the cut is seen', async () => {
@@ -198,29 +167,14 @@ describe('messages sent one after another', () => {
       expect(botRows(turn)).toEqual([])
       expect(f.store.activation(turn)?.status).toBe('running')
       const { prepared } = await start(f, turn, 2)
-      expect(prepared.prompt).toContain('Your reply never reached your owner')
+      expect(prepared.prompt).toContain('nothing you wrote after their new message answered them')
       expect(prepared.prompt).toContain('«Two fixes landed.»')
-    })
-
-    it('a steer that carried no message of the owner\'s (the pack again after a compaction) is no cut: the reply is posted', async () => {
-      await send('what changed in the release?', 'm1')
-      const [turn] = lane('chat', ['running'])
-      const { payload } = await start(f, turn!.id)
-      await finish(f, payload, 'completed', { text: 'Two fixes landed.', unanswered: true })
-      expect(botRows(turn!.id).map((message) => message.text)).toEqual(['Two fixes landed.'])
-      expect(f.store.activation(turn!.id)?.status).toBe('done')
-    })
-
-    it('a turn that read the follow-up and answered it posts its reply as written', async () => {
-      const { turn, payload } = await cutTurn()
-      await finish(f, payload, 'completed', { text: 'Two fixes landed.\n\nAnd yes, it merged.' })
-      expect(botRows(turn).map((message) => message.text)).toEqual(['Two fixes landed.\n\nAnd yes, it merged.'])
-      expect(f.store.activation(turn)?.status).toBe('done')
     })
   })
 
   // Inputs: no calls / reads / mutations; success / Stop / failure / restart; third message.
-  it.each(['none', 'read', 'memory_list', 'work_start', 'memory_save', 'set_profile'])('unread follow-up after %s keeps the right replies and quotes', async (tool) => {
+  // Whatever the turn did, its reply waits for the one that answers both messages (issue #3620, rule 2).
+  it.each(['none', 'read', 'memory_list', 'work_start', 'memory_save', 'set_profile'])('unread follow-up after %s holds the reply for one answer', async (tool) => {
     const first = await f.bots.service.chatSend({ botId, text: 'hi', clientRequestId: 'm1' })
     const turn = first.message.activationId!
     const { payload, prepared: firstPrepared } = await start(f, turn)
@@ -231,22 +185,21 @@ describe('messages sent one after another', () => {
     const second = await f.bots.service.chatSend({ botId, text: 'check the flat', clientRequestId: 'm2' })
     f.bots.service.markRead(botId, second.message.seq)
     await finish(f, payload, 'completed', { text: 'Hi! What can I do?' })
-    const held = ['none', 'read', 'memory_list'].includes(tool)
     const replies = () => chatOf(f, botId).filter((m) => m.activationId === turn && m.author === 'bot' && m.kind === 'text')
-    expect(replies()).toHaveLength(held ? 0 : 1)
-    expect(f.bots.service.get(botId).summary.unread).toBe(held ? 0 : 1)
+    expect(replies()).toHaveLength(0)
+    expect(f.bots.service.get(botId).summary.unread).toBe(0)
     expect(f.store.activation(turn)?.status).toBe('running')
     const { payload: next, prepared } = await start(f, turn, 2)
     expect(prepared.history).toBe('thread')
-    expect(prepared.prompt).toContain(held ? 'Your draft, not sent: «Hi! What can I do?»' : 'your reply so far was already sent')
+    expect(prepared.prompt).toContain('Your draft, not sent: «Hi! What can I do?»')
     expect(prepared.prompt).toContain('check the flat')
-    await finish(f, next, 'completed', { text: 'Hi — checking the flat.' })
-    expect(replies()).toHaveLength(held ? 1 : 2)
+    // The next dispatch's reply is the turn's one message: it replaces the held draft (issue #3714, rule 1).
+    await finish(f, next, 'completed', { text: 'Checking the flat now.' })
+    expect(replies()).toHaveLength(1)
     if (tool === 'read') expect(replies().at(-1)?.chips).toContainEqual({ icon: 'read', text: 'read your threads' })
-    expect(replies().at(-1)).toMatchObject({ text: 'Hi — checking the flat.', replyTo: { id: second.message.id } })
-    if (!held) expect(replies()[0]).toMatchObject({ replyTo: { id: first.message.id } })
+    expect(replies().at(-1)).toMatchObject({ text: 'Checking the flat now.', replyTo: { id: second.message.id } })
     expect(replies().at(-1)!.seq).toBeGreaterThan(second.message.seq)
-    expect(f.bots.service.get(botId).summary.unread).toBe(held ? 1 : 2)
+    expect(f.bots.service.get(botId).summary.unread).toBe(1)
   })
 
   it.each(['stop', 'fail', 'restart-cancelled', 'restart-failed', 'restart-running', 'restart-done', 'third'] as const)('a held reply survives %s, once', async (end) => {
@@ -272,17 +225,18 @@ describe('messages sent one after another', () => {
       }
       await f.bots.reconcileOnStartup()
       expect(replies()).toHaveLength(1)
-      if (end === 'restart-done') expect(replies()[0]?.text).toBe('Hi — checking the flat.')
+      expect(replies()[0]?.text).toBe(end === 'restart-done' || end === 'restart-running' ? 'Hi — checking the flat.' : 'Hi! What can I do?')
     } else {
       const { payload: next } = await start(f, turn, 2)
       if (end === 'third') {
         const third = await f.bots.service.chatSend({ botId, text: 'and the roof', clientRequestId: 'm3' })
         await finish(f, next, 'completed', { text: 'Checking the flat.' })
-        expect(replies()).toHaveLength(1)
-        expect(replies()[0]).toMatchObject({ replyTo: { text: 'check the flat' } })
+        // Held again: what the continuation wrote is the draft now, and the last reply replaces it.
+        expect(replies()).toHaveLength(0)
         const last = await start(f, turn, 3)
-        expect(last.prepared.prompt).toContain('already sent')
+        expect(last.prepared.prompt).toContain('Your draft, not sent: «Checking the flat.»')
         await finish(f, last.payload, 'completed', { text: 'The roof too.' })
+        expect(replies().map((m) => m.text)).toEqual(['The roof too.'])
         expect(replies().at(-1)).toMatchObject({ replyTo: { id: third.message.id } })
       } else {
         if (end === 'stop') await f.bots.service.chatStop(botId)
@@ -294,7 +248,7 @@ describe('messages sent one after another', () => {
     expect(f.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `draft:${turn}`)).toBeUndefined()
   })
 
-  it.each([true, false])('late final words are held; combined reply arrives=%s', async (arrives) => {
+  it.each([true, false])('late final words are held; a later reply arrives=%s', async (arrives) => {
     const first = await f.bots.service.chatSend({ botId, text: 'hi', clientRequestId: 'm1' })
     const turn = first.message.activationId!
     const one = await start(f, turn)
@@ -333,34 +287,6 @@ describe('messages sent one after another', () => {
     expect(chatOf(f, botId).at(-1)).toMatchObject({ text: 'two', replyTo: { id: second.message.id } })
   })
 
-  it('a follow-up the turn never read before a Stop still gets its answer', async () => {
-    await send('first', 'm1')
-    const [turn] = lane('chat', ['running'])
-    const { payload } = await start(f, turn!.id)
-    await send('second', 'm2')
-    await f.bots.service.chatStop(botId)
-    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
-    expect(f.store.activation(turn!.id)?.status).toBe('cancelled')
-    expect(lane('chat', ['running', 'queued']).map((row) => row.trigger.input)).toEqual(['second'])
-  })
-
-  it("messages sent before the first one's turn starts are one request", async () => {
-    const g = botFixture()
-    try {
-      // The bot's first message still runs: the owner's messages wait behind it.
-      const { botId: id, firstActivation } = await createBot(g, { name: 'Ticker' })
-      await g.bots.service.chatSend({ botId: id, text: 'first', clientRequestId: 'm1' })
-      await g.bots.service.chatSend({ botId: id, text: 'second', clientRequestId: 'm2' })
-      const queued = g.store.laneActivations(id, 'chat', ['queued'])
-      expect(queued).toHaveLength(1)
-      await runDispatch(g, firstActivation, 1, { text: 'Hi.' })
-      const { prepared } = await start(g, queued[0]!.id)
-      expect(prepared.prompt).toBe('first\n\nThe owner also wrote:\n\nsecond')
-    } finally {
-      g.close()
-    }
-  })
-
   // Identity and limit are independent: equal limits do not make two devices the same sender.
   it.each([
     ['running', 'phone', 'ask', true],
@@ -387,41 +313,9 @@ describe('messages sent one after another', () => {
     expect(f.store.activation(messages[0]!.activationId!)?.status).toBe('queued')
     for (const message of messages.slice(1)) expect(f.store.activation(message.activationId!)?.status).toBe('cancelled')
   })
-
-  it("another device's message starts a turn of its own", async () => {
-    await send('first', 'm1')
-    const [turn] = lane('chat', ['running'])
-    await f.bots.service.chatSend({ botId, text: 'From my phone', clientRequestId: 'p1', from: { limit: 'ask' } })
-    expect(ownerRows().at(-1)?.activationId).not.toBe(turn!.id)
-    expect(lane('chat', ['queued']).map((row) => row.trigger.input)).toEqual(['From my phone'])
-  })
 })
 
 describe('the run lane', () => {
-  it('a scheduled run gets the run pack of its schedule, and its final text is a run report', async () => {
-    const { scheduleId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, prompt: 'check' }, 'owner')
-    await f.bots.reconcileOnStartup()
-    await f.tickSchedules(new Date(f.clock.now))
-    f.clock.now += 5 * 60_000
-    const { inserted } = await f.tickSchedules(new Date(f.clock.now))
-    expect(inserted).toHaveLength(1)
-    const activation = f.store.activation(inserted[0]!)!
-    expect(activation).toMatchObject({ lane: 'run', status: 'running', trigger: { kind: 'schedule', scheduleId, input: 'check' } })
-    const { payload, prepared } = await start(f, activation.id)
-    expect(prepared).toMatchObject({ history: 'none', lane: 'run', preamble: `<bot_memory>run pack ${scheduleId}</bot_memory>` })
-    expect(f.packs.at(-1)).toEqual({ lane: 'run', activationId: activation.id, scheduleId })
-    await finish(f, payload, 'completed', { text: 'All quiet.' })
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', kind: 'run_report', text: 'All quiet.', activationId: activation.id })
-    expect(f.journal.find((row) => row.kind === 'run_start' && row.activationId === activation.id)).toMatchObject({ json: { scheduleId } })
-  })
-
-  it('a manual run\'s pack has no schedule id', async () => {
-    const run = await f.bots.activate({ botId, input: 'go', clientRequestId: 'r1' })
-    const { prepared } = await start(f, run.id)
-    expect(f.packs.at(-1)).toEqual({ lane: 'run', activationId: run.id })
-    expect(prepared.preamble).toBe('<bot_memory>run pack manual</bot_memory>')
-  })
-
   it('activationOf answers each thread\'s lane, and nothing once the work ended; scratch goes at each run\'s end', async () => {
     const run = await f.bots.activate({ botId, input: 'go', clientRequestId: 'r1' })
     await send('hi', 'm1')

@@ -7,20 +7,18 @@ import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/
  * Cursor runs its own agent loop and tools in the project workspace (weak containment) through
  * the Cursor SDK in a host process. It streams text, thinking and tool calls (rich events),
  * approves its tools itself, and keeps its own agent per thread, resumed while the history
- * fingerprint matches. Steers cancel the run and are sent as the next one.
+ * fingerprint matches. A steer's text goes into the running run (`Run.steer`, SDK 1.6); a steer
+ * with images goes as the next run.
  */
 export const CURSOR_CAPABILITIES: ProviderCapabilities = Object.freeze({
-  steer: 'interrupt_restart',
-  // Cursor reports a tool when it starts. Its gaps were never measured (it needs an account), so a held steer waits
-  // for the run to end, or Send now (strict release).
-  steerBoundary: 'start',
-  steerSettleMs: null,
+  humanSteerMode: 'native',
+  // An agent's note or a notice waits for a running tool to end before it goes in.
+  agentNoticeDelivery: 'tool_boundary',
   interrupt: true,
   rollback: 'none',
   fork: 'portable',
   events: 'rich',
   containment: 'weak',
-  historyInjection: 'prompt',
   mcp: true,
   // Cursor cannot hold a delegated child to read-only.
   childPolicy: 'isolated_only'
@@ -29,7 +27,7 @@ export const CURSOR_CAPABILITIES: ProviderCapabilities = Object.freeze({
 /** The slice of the Cursor runtime a turn drives. */
 export interface CursorTurnClient {
   chat(input: CursorChatInput): Promise<CursorChatResult>
-  commitConversation(threadId: string, history: string): void
+  commitConversation(threadId: string, headEntryId: string | null): void
   /** Per-thread private working directory when a chat has no project workspace. */
   standaloneWorkspace?(threadId: string): string
   configured(): boolean
@@ -80,34 +78,25 @@ export class CursorAdapter implements ProviderAdapter {
       ...(input.images ? { images: input.images } : {}),
       signal: input.signal,
       ...(host.bridge?.turnPreamble ? { turnPreamble: host.bridge.turnPreamble } : {}),
-      ...(input.nativeHistory !== undefined ? { history: input.nativeHistory } : {}),
+      headEntryId: input.headEntryId ?? null,
+      ...(input.priorHistory !== undefined ? { history: input.priorHistory } : {}),
       // SPEC §15.2: the Mousse MCP server over HTTP, and the shared guidance in the first prompt.
       mcp: host.bridge?.mcp ?? null,
       ...(host.bridge?.sessionInstructions ? { orchestrationInstructions: host.bridge.sessionInstructions } : {}),
       ...(host.bot ? { bot: true as const } : {}),
       ...(input.child && !host.bot ? { delegated: true as const } : {}),
-      drainSteer: () => ctl.drainSteer(),
-      // Per drain, with its token (docs/design/steer-and-interruptions.md §2.6, §2.7): read only once the run that
-      // carries it started, handed back otherwise.
-      ...(ctl.drainSteerEntry ? { drainSteerEntry: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => ctl.drainSteerEntry!(opts) } : {}),
+      // Queued messages: text into the running run (`Run.steer`), or the next run.
+      delivery: ctl.delivery,
       ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
-      // The hold: offered only for a turn on it.
-      ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
-      ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
-      steerTaken: (token) => ctl.steerTaken?.(token),
-      returnSteer: (text, token) => ctl.returnSteer?.(text, token),
-      onBoundary: () => sink.boundary?.(),
       onProviderTurn: () => {
-        sink.providerTurn?.()
         // The run was sent to the agent: the turn is no longer starting, and the model is next.
         sink.status?.('waiting')
       },
-      onSteer: (steer, token) => {
+      onSteerRead: () => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
         streams.text.break()
-        sink.steerAccepted(steer, token)
       },
       onText: (content) => {
         progress()
@@ -139,7 +128,7 @@ export class CursorAdapter implements ProviderAdapter {
     if (result.usage) sink.usage(usage)
     // The reply joins the transcript once, stopped or not. A turn whose host ended commits nothing:
     // its agent is gone, so the next turn hands the history over.
-    client.commitConversation(input.threadId, host.context.nativeHistoryAfterTurn(result.text))
+    client.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(result.text))
     const aborted = result.interrupted || input.signal.aborted
     // A stopped reply stays open: the orchestrator keeps it as the incomplete reply.
     if (!aborted) streams.text.complete(result.text)
@@ -154,7 +143,6 @@ export class CursorAdapter implements ProviderAdapter {
       usage,
       contextSignature: contextKey,
       contextModelKey: contextKey,
-      nativeMessages: [],
       providerRef,
       drain: { toolCalls: toolCalls.size, toolsSettled: [...toolCalls.values()].every((status) => status === 'completed') }
     }

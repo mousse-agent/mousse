@@ -7,7 +7,8 @@ import { RotateCcw } from '../../lib/icons'
 import { Select, type SelectOption } from '../ui/Select'
 import { asError, errorCode } from './integrationUi'
 import { createMcpPayload, draftFromMcp, updateMcpPayload, type McpDraft } from './mcpDraft'
-import { IntegrationDisclosure as Disclosure, IntegrationField as Field, IntegrationModal as Modal, useIntegrationBoundary, useIntegrationDirtyGuard } from './dialogSupport'
+import { Modal } from '../ui/Modal'
+import { IntegrationDisclosure as Disclosure, IntegrationField as Field, useIntegrationBoundary, useIntegrationDirtyGuard } from './dialogSupport'
 
 const MCP_AUTH_OPTIONS: SelectOption<McpAuthMode>[] = [
   { value: 'anonymous', label: 'None' },
@@ -148,7 +149,7 @@ export function McpConnectionDialog({ client, profileId, projectId, scope, serve
     }
   }
 
-  return <Modal title={editing ? `Edit ${server?.name ?? 'server'}` : 'Add MCP server'} onClose={close} wide>
+  return <Modal open title={editing ? `Edit ${server?.name ?? 'server'}` : 'Add MCP server'} className="integration-modal wide" onClose={close} closeDisabled={busy}>
     <form className="integration-form" data-mcp-form="" onSubmit={(event) => { event.preventDefault(); if (!busy && !authRunning) void save() }}>
       {loading ? <p role="status">Loading saved server…</p> : null}
       <fieldset disabled={busy || loading || authRunning} className="integration-fields">

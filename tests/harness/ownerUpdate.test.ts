@@ -1,9 +1,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { InstanceEnv } from '../../src/mms/harness/env'
-import { ownerUpdateLaunch, runOwnerUpdate, wingetHasNoUpgrade, wingetNotInstalled, withUpdateEnv } from '../../src/mms/harness/ownerUpdate'
+import { keepsRunningCopies, ownerUpdateLaunch, runOwnerUpdate, wingetHasNoUpgrade, wingetNotInstalled } from '../../src/mms/harness/ownerUpdate'
 
 const noPath = { env: { PATH: '' }, searchPath: [] }
 const dirs: string[] = []
@@ -17,11 +17,6 @@ describe('owner update command', () => {
     const resolved = ownerUpdateLaunch('node update --yes', { path: process.execPath }, noPath)
     expect(resolved?.launch.command).toBe(process.execPath)
     expect(resolved?.args).toEqual(['update', '--yes'])
-  })
-
-  it('finds nothing to run when the owner\'s program is not on PATH', () => {
-    expect(ownerUpdateLaunch('mousse-no-such-updater upgrade x', { path: process.execPath }, noPath)).toBeUndefined()
-    expect(ownerUpdateLaunch('  ', undefined, noPath)).toBeUndefined()
   })
 
   it('runs Scoop\'s own script with PowerShell, from the Scoop folder the executable sits in', () => {
@@ -43,18 +38,6 @@ describe('owner update command', () => {
     expect(ownerUpdateLaunch('scoop update codex', { path: join(dir, 'elsewhere', 'codex.exe') }, { ...env, env: { PATH: '', USERPROFILE: bin } }, 'win32')).toBeUndefined()
   })
 
-  it('sets the update\'s own variables over the entry\'s, also over those it enforces, whatever their case', () => {
-    const env = {
-      instanceId: 'codex:work', driver: 'codex', configRevision: 1, homeId: 'private:codex:work', searchPath: [],
-      env: { codex_home: '/private/work', PATH: '/bin' },
-      enforced: { CODEX_HOME: '/private/work', CODEX_SQLITE_HOME: '/private/work' }
-    } as unknown as InstanceEnv
-    const next = withUpdateEnv(env, { CODEX_HOME: '/Users/me/.codex' })
-    expect(next.env).toEqual({ PATH: '/bin', CODEX_HOME: '/Users/me/.codex' })
-    expect(next.enforced).toEqual({ CODEX_SQLITE_HOME: '/private/work' })
-    expect(withUpdateEnv(env, undefined)).toBe(env)
-  })
-
   it('tells WinGet having no newer package from a failed update', () => {
     const winget = 'winget upgrade --id OpenAI.Codex --exact'
     // APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE, as Node reports it either way, or WinGet's own words.
@@ -73,28 +56,6 @@ describe('owner update command', () => {
     expect(wingetNotInstalled(winget, 1, 'No installed package found matching input criteria.')).toBe(true)
     expect(wingetNotInstalled(winget, 0x8a15002b, 'No available upgrade found.')).toBe(false)
     expect(wingetNotInstalled('npm install -g @openai/codex@latest', 0x8a150014, '')).toBe(false)
-  })
-
-  it('a WinGet update of a package no longer installed fails in plain words', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'owner-update-'))
-    dirs.push(dir)
-    // A stand-in `winget`, run as the instance's own executable (its name is the command's first word): it answers as
-    // WinGet does for a package removed since Mousse checked.
-    const script = join(dir, 'node_modules', 'winget', 'cli.js')
-    mkdirSync(join(script, '..'), { recursive: true })
-    writeFileSync(join(dir, 'node_modules', 'winget', 'package.json'), JSON.stringify({ name: 'winget', bin: 'cli.js' }))
-    writeFileSync(script, `#!/usr/bin/env node\nprocess.stdout.write('No installed package found matching input criteria.'); process.exit(${0x8a150014 - 0x1_0000_0000} & 255)\n`)
-    let winget = join(dir, 'winget')
-    if (process.platform === 'win32') {
-      winget = join(dir, 'winget.cmd')
-      writeFileSync(winget, `@ECHO off\r\n"%~dp0\node_modules\winget\cli.js" %*\r\n`)
-    } else {
-      writeFileSync(winget, `#!/usr/bin/env node\nrequire(${JSON.stringify(script)})\n`)
-      chmodSync(winget, 0o755)
-    }
-    const env: InstanceEnv = { env: { ...process.env } as Record<string, string>, searchPath: [] }
-    const update = runOwnerUpdate({ command: 'winget upgrade --id OpenAI.Codex', binary: { path: winget, version: '0.171.0' }, env, signal: new AbortController().signal, onProgress: () => {}, label: 'Codex' })
-    await expect(update).rejects.toThrow('WinGet no longer has Codex installed. Check again to find the copy Mousse runs now.')
   })
 
   it('npm updates the copy under the Node beside its shim, not the first npm on PATH (fnm, nvm-windows)', () => {
@@ -211,5 +172,53 @@ describe('owner update command', () => {
     const env: InstanceEnv = { env: { ...process.env } as Record<string, string>, searchPath: [] }
     const update = runOwnerUpdate({ command: `node ${script}`, binary: { path: process.execPath, version: '2.0.20' }, env, signal: new AbortController().signal, onProgress: () => {}, label: 'OpenCode' })
     await expect(update).rejects.toThrow(`node ${script} failed (exit 1): T  Upgrade\n•  Using method: curl\nx  Upgrade failed\nx  The OpenCode installer failed\n|  /bin/bash: install: No such file`)
+  })
+
+  it.skipIf(process.platform === 'win32')('a hung updater is stopped at its deadline with the processes it started, and says so', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-update-'))
+    dirs.push(dir)
+    const pids = join(dir, 'pids.txt')
+    // An installer that starts a helper, then both hang.
+    const script = join(dir, 'hang.js')
+    writeFileSync(script, `const { spawn } = require('node:child_process'); const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); require('node:fs').writeFileSync(${JSON.stringify(pids)}, process.pid + ' ' + child.pid); setInterval(() => {}, 1000)`)
+    const env: InstanceEnv = { env: { ...process.env } as Record<string, string>, searchPath: [] }
+    const update = runOwnerUpdate({ command: `node ${script}`, binary: { path: process.execPath, version: '1.0.0' }, env, signal: new AbortController().signal, onProgress: () => {}, timeoutMs: 1_000 })
+    await expect(update).rejects.toThrow(`node ${script} did not finish in time. Run it in a terminal to see why.`)
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const started = readFileSync(pids, 'utf8').split(' ').map(Number)
+    expect(started).toHaveLength(2)
+    await vi.waitFor(() => expect(started.filter(alive)).toEqual([]), { timeout: 5_000 })
+  })
+})
+
+/**
+ * Which installs keep the copy a running chat uses when they update (no wait for chats). The policy: only a CLI's own
+ * installer that keeps each version in its own file, behind a link on PATH, on Linux or macOS.
+ */
+describe('an update that leaves running copies alone', () => {
+  const links: Record<string, string> = {
+    '/home/me/.local/bin/claude': '/home/me/.local/share/claude/versions/2.1.300',
+    '/usr/local/bin/claude': '/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js',
+    '/home/me/.opencode/bin/opencode': '/home/me/.opencode/bin/opencode'
+  }
+  const realpath = (path: string) => links[path]
+  it.each([
+    { name: "Claude Code's own installer: each version its own file", binary: { path: '/home/me/.local/bin/claude', version: '2.1.300', owner: 'standalone' as const }, platform: 'linux' as const, keeps: true },
+    { name: 'the same on macOS', binary: { path: '/home/me/.local/bin/claude', version: '2.1.300', owner: 'standalone' as const }, platform: 'darwin' as const, keeps: true },
+    { name: 'the same on Windows, where a running program cannot be replaced', binary: { path: '/home/me/.local/bin/claude', version: '2.1.300', owner: 'standalone' as const }, platform: 'win32' as const, keeps: false },
+    { name: 'a link to a file not named for the running version', binary: { path: '/home/me/.local/bin/claude', version: '2.1.301', owner: 'standalone' as const }, platform: 'linux' as const, keeps: false },
+    { name: 'an installer that replaces its one file', binary: { path: '/home/me/.opencode/bin/opencode', version: '1.0.0', owner: 'standalone' as const }, platform: 'linux' as const, keeps: false },
+    { name: "npm's folder, replaced in place", binary: { path: '/usr/local/bin/claude', version: '2.1.300', owner: 'npm' as const }, platform: 'linux' as const, keeps: false },
+    { name: 'a version Mousse could not read', binary: { path: '/home/me/.local/bin/claude', owner: 'standalone' as const }, platform: 'linux' as const, keeps: false },
+    { name: 'no executable found', binary: undefined, platform: 'linux' as const, keeps: false }
+  ])('$name: $keeps', ({ binary, platform, keeps }) => {
+    expect(keepsRunningCopies(binary, platform, realpath)).toBe(keeps)
   })
 })

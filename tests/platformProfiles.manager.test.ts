@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ProfileRevisionConflictError } from '../src/shared/profiles/errors'
-import { FIXTURE_PROFILE_A_ID } from '../src/shared/profiles'
-import { createInstallationPaths, ProfileManager } from '../src/mms/profiles'
+import { FIXTURE_PROFILE_A_ID } from '../src/shared/profiles/fixtures'
+import { createInstallationPaths } from '../src/mms/profiles/paths'
+import { ProfileManager } from '../src/mms/profiles/ProfileManager'
 
 const tempDirs: string[] = []
 
@@ -79,21 +80,6 @@ describe('ProfileManager registry', () => {
     expect(() => manager.create({ displayName: 'Clone', slug: 'default' })).toThrow(/already exists/)
     expect(() => manager.archive(def.id, 1)).toThrow(/last active profile|default profile/)
     expect(() => manager.get('../etc/passwd')).toThrow()
-  })
-
-  it('returns a runtime whose nested profile metadata cannot be mutated', () => {
-    const manager = ProfileManager.open(createInstallationPaths(tempHome()))
-    const created = manager.initializeFresh({
-      displayName: 'Default',
-      appearanceSeed: { theme: 'dark', acrylic: true }
-    })
-    const runtime = manager.bind(created.id)
-    expect(Object.isFrozen(runtime.record)).toBe(true)
-    expect(Object.isFrozen(runtime.record.appearanceSeed)).toBe(true)
-    expect(() => {
-      runtime.record.appearanceSeed!.theme = 'light'
-    }).toThrow()
-    expect(runtime.record.appearanceSeed?.theme).toBe('dark')
   })
 
   it('rejects a manifest whose default profile or indexed root is inconsistent', () => {

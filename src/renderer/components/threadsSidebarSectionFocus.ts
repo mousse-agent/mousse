@@ -8,7 +8,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
  * While the list is in use (the pointer on it, or with the pointer away the open thread in it), Working dims.
  *
  * Only a thread row counts, never empty space or the Working heading, and nothing switches in a band of `KEEP_OUT_PX`
- * above that heading, where a list row sits as the heading slides. The pointer must rest `HOVER_REST_MS`, nothing
+ * above that heading, where a list row sits as the heading slides. The pointer must stay `HOVER_DWELL_MS` on a
+ * section's rows, counted from when it reaches them (moving along them does not restart the wait), and Working does not
+ * grow while the pointer is still travelling fast (on its way elsewhere) until `HOVER_MAX_MS`, nothing
  * switches while a resize still slides (`SETTLE_MS`) or while a button is held, so a boundary moving under a still
  * pointer cannot flip the sections back and forth and a press never lands on a row that moved. A row reached with the
  * keyboard (focus-visible) brings its section forward at once.
@@ -16,8 +18,16 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 
 export type SidebarSection = 'working' | 'list'
 
-export const HOVER_REST_MS = 140
-export const SETTLE_MS = 320
+export const HOVER_DWELL_MS = 70
+/** Moving more than `TRAVEL_PX` within `TRAVEL_MS` is passing through, not pointing. */
+export const TRAVEL_PX = 25
+export const TRAVEL_MS = 50
+/** The longest a fast pointer that stays on Working's rows holds it back. */
+export const HOVER_MAX_MS = 300
+/** How soon a fast pointer is looked at again. */
+const RECHECK_MS = 30
+/** Longer than the slide in threads-sidebar.css. */
+export const SETTLE_MS = 220
 export const KEEP_OUT_PX = 28
 
 /** Whole rows the Working section shows at rest when the list leaves it the room. */
@@ -99,11 +109,15 @@ export function useWorkingRoom(asideRef: RefObject<HTMLElement | null>, open: bo
       setRoom((last) => (last.crowded === next.crowded && last.rest === next.rest && last.full === next.full && last.reach === next.reach ? last : next))
     if (!open || !aside || !section || !scroll) { keep(NO_ROOM); return }
     const measure = () => {
-      const chrome = section.offsetHeight - scroll.clientHeight
+      const box = section.getBoundingClientRect()
+      const scrollTop = scroll.getBoundingClientRect().top
+      // The heading above the rows, from the boxes: the rounded offsetHeight and clientHeight differ by 1px from frame
+      // to frame while the section slides, and a `full` that flips with them restarts the slide every frame.
+      const chrome = scrollTop - box.top
       const full = Math.ceil(chrome + scroll.scrollHeight)
-      const top = scroll.getBoundingClientRect().top - scroll.scrollTop
+      const top = scrollTop - scroll.scrollTop
       const rowBottoms = Array.from(scroll.querySelectorAll<HTMLElement>(ROW_BOX), (row) => row.getBoundingClientRect().bottom - top)
-      const shared = list ? section.getBoundingClientRect().bottom - list.getBoundingClientRect().top : Number.POSITIVE_INFINITY
+      const shared = list ? box.bottom - list.getBoundingClientRect().top : Number.POSITIVE_INFINITY
       // A list stretched past its rows (while Working is grown) reports its box, which is still no more than it can
       // spare, so the answer is the same as at rest.
       const listNeed = list ? list.scrollHeight : 0
@@ -187,14 +201,26 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
     let x = 0
     let y = 0
     let lastTarget: Element | null = null
+    let reached: SidebarSection | null = null
+    let reachedAt = 0
+    // Where the pointer has been: the last place before `TRAVEL_MS` ago, and every one since.
+    const trail: { at: number; x: number; y: number }[] = []
+    const travelled = () => {
+      const since = performance.now() - TRAVEL_MS
+      while (trail.length > 1 && trail[1]!.at <= since) trail.shift()
+      return trail[0] ? Math.hypot(x - trail[0].x, y - trail[0].y) : 0
+    }
     const under = (): Element | null => (typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null) ?? lastTarget
-    const schedule = () => {
+    const schedule = (dwell = HOVER_DWELL_MS) => {
       window.clearTimeout(timer)
-      const wait = Math.max(HOVER_REST_MS, settleUntil.current - performance.now() + 40)
+      const wait = Math.max(dwell, settleUntil.current - performance.now() + 40)
       timer = window.setTimeout(() => {
+        timer = 0
         if (pressed || performance.now() < settleUntil.current) { schedule(); return }
         const section = sectionAt(under(), y, aside.querySelector(HEADING))
-        if (section && section !== current.current) setPointed(section)
+        if (!section || section === current.current) return
+        if (section === 'working' && travelled() > TRAVEL_PX && performance.now() - reachedAt < HOVER_MAX_MS) { schedule(RECHECK_MS); return }
+        setPointed(section)
       }, wait)
     }
     const onMove = (event: PointerEvent) => {
@@ -202,11 +228,22 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
       x = event.clientX
       y = event.clientY
       lastTarget = event.target instanceof Element ? event.target : null
-      schedule()
+      trail.push({ at: performance.now(), x, y })
+      travelled()
+      // Off the section it had reached, coming back to its rows is reaching them anew.
+      if (reached && !lastTarget?.closest(reached === 'working' ? '.threads-sidebar-working' : '.threads-sidebar-scroll')) reached = null
+      // The wait restarts only on reaching the other section's rows, never for moving on along the same ones.
+      const section = sectionAt(lastTarget, y, aside.querySelector(HEADING))
+      const crossed = section !== null && section !== reached
+      if (crossed) { reached = section; reachedAt = performance.now() }
+      if (crossed || !timer) schedule()
     }
     const onLeave = () => {
       inside = false
+      reached = null
+      trail.length = 0
       window.clearTimeout(timer)
+      timer = 0
       // The keyboard's choice outlasts the pointer while a row of the sidebar keeps the focus.
       if (!aside.contains(document.activeElement) || !document.activeElement?.matches(':focus-visible')) setPointed(undefined)
     }
@@ -224,6 +261,7 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
       if (!section) return
       // The keyboard's choice stands: a hover still waiting from before must not undo it.
       window.clearTimeout(timer)
+      timer = 0
       setPointed(section)
     }
     // The keyboard leaving the sidebar puts Working back to rest, unless the pointer is still in it.

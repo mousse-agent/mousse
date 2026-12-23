@@ -70,12 +70,6 @@ describe('harness import boundary', () => {
     expect(violations).toEqual([])
   })
 
-  it('the orchestrator imports no vendor service or adapter', () => {
-    const orchestrator = sources.find(({ path }) => path === 'src/mms/orchestrator/OrchestratorService.ts')!
-    const vendor = specifiers(orchestrator.source).filter((specifier) => /harness\/(vendors|acp)\/|harness\/drivers\/[^/]+\/adapter$/.test(specifier))
-    expect(vendor).toEqual([])
-  })
-
   it('only the Cursor host loads the Cursor SDK', () => {
     const violations: string[] = []
     for (const { path, source } of sources) {

@@ -54,6 +54,11 @@ export interface RolloutRow {
   consentedTurns?: number
   /** Its update request there (`update.*`, or this computer's own). */
   job?: string
+  /**
+   * The version of an update that was already under way there when the rollout asked (`job` is that update). At or past
+   * the rollout's version it is only followed, never installed or cancelled from here; an older one failed the row.
+   */
+  updatingTo?: string
   /** The SSH setup that installed it. */
   sshId?: string
   /** When its install was asked for, for the reconnect deadline. */
@@ -149,6 +154,7 @@ export function parseRolloutRows(value: unknown): RolloutRow[] | null {
       runningTurns: count(row.runningTurns),
       consentedTurns: count(row.consentedTurns),
       job: text(row.job, 64),
+      updatingTo: text(row.updatingTo, 64),
       sshId: text(row.sshId, 128),
       installedAt: count(row.installedAt),
       installAt: row.phase === 'installing' && row.via === 'request' ? count(row.installAt) : undefined,

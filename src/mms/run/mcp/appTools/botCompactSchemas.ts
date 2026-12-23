@@ -66,8 +66,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     keep: {
       kind: { loose: { type: 'string' } },
       title: 'A few words the owner will recognise.',
-      brief: 'kind subagent: the whole task, standing on its own.',
-      level: { loose: { type: 'string', description: 'light, medium or hard.' } }
+      brief: 'kind subagent: the whole task, standing on its own.'
     }
   },
   thread_send: {
@@ -82,7 +81,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
   },
   memory_save: {
     description: () => `Save one fact or note to remember in every later turn, under 400 characters. kind owner: about the owner, from what they said; kind note: your own. ${lookUp('memory_save', 'merges and validFrom')}`,
-    keep: { text: '', kind: '', replaces: 'The ref of the entry this replaces (m12).', expiresAt: 'When it stops being true, like 2026-11-12.' }
+    keep: { text: '', secret: '', kind: '', replaces: 'The ref of the entry this replaces (m12).', expiresAt: 'When it stops being true, like 2026-11-12.' }
   },
   remind: {
     description: () => `Remind the owner once, inMinutes from now or at a local date and time. text is what you will say then; add work (title, brief) to do something at that time (from the chat only: a run's reminder only says its text). Confirm the time in words.`,

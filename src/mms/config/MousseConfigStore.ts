@@ -4,7 +4,6 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
-  statSync,
   unlinkSync,
   watch,
   writeFileSync,
@@ -13,10 +12,7 @@ import {
 import { basename, dirname, join } from 'path'
 import { quarantineUnreadableFileSync } from '../data/AtomicFs'
 import { trackFileWatcher } from '../diagnostics/liveCounts'
-import { upgradeSelection } from '../../shared/modelSelection'
 import { getDefaultSettings, type MousseSettings } from '../../shared/settings'
-import { DEFAULT_FEATURE_FLAGS, validateFeatureFlags } from '../../shared/featureFlags'
-import { getMousseHomeDir } from '../data/paths'
 import type {
   MmsConfigSection,
   MousseAgentsConfig,
@@ -98,7 +94,6 @@ function splitSettings(full: MousseSettings): {
       ...(full.pill ? { pill: full.pill } : {}),
       ...(full.speech ? { speech: full.speech } : {}),
       permissions: full.permissions,
-      context: full.context,
       agentAccess: full.agentAccess,
       runs: full.runs,
       guardrails: full.guardrails,
@@ -141,7 +136,7 @@ function jobToDefinition(job: ScheduledJob): ScheduledJobDefinition {
     ...(job.agent?.definitionId ? { agent: { definitionId: job.agent.definitionId } } : {}),
     // An automation's model by hand keeps its entry beside its name (#673); a build that writes only the name drops it.
     // One added for another device keeps that device (`ScheduledJobBot.device`): its runs are held to it.
-    ...(job.bot ? { bot: { botId: job.bot.botId, scheduleId: job.bot.scheduleId, createdBy: job.bot.createdBy, ...(job.bot.ownerAsked !== undefined ? { ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.say !== undefined ? { say: job.bot.say } : {}), ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick ? { pick: job.bot.pick } : {}), ...(job.bot.device ? { device: { ...job.bot.device } } : {}) } } : {}),
+    ...(job.bot ? { bot: { botId: job.bot.botId, scheduleId: job.bot.scheduleId, createdBy: job.bot.createdBy, ...(job.bot.ownerAsked !== undefined ? { ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(job.bot.say !== undefined ? { say: job.bot.say } : {}), ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick ? { pick: job.bot.pick } : {}), ...(job.bot.device ? { device: { ...job.bot.device } } : {}) } } : {}),
     // A job's `mode` is retired (Plan mode is gone): one saved with it runs as an agent's, and the field is dropped here.
     workspace: job.workspace,
     permissionMode: job.permissionMode,
@@ -174,16 +169,7 @@ function defaultConf(): MousseConf {
     providers: split.providers,
     agents: split.agents,
     scheduled: { enabled: true, jobs: [] },
-    mms: defaultMmsSection(),
-    features: { ...DEFAULT_FEATURE_FLAGS }
-  }
-}
-
-function writeMigratedMarker(originalPath: string): void {
-  try {
-    writeFileSync(`${originalPath}.migrated`, new Date().toISOString(), 'utf-8')
-  } catch {
-    /* best effort */
+    mms: defaultMmsSection()
   }
 }
 
@@ -246,78 +232,55 @@ function atomicWriteJson(path: string, data: unknown): void {
 
 export class MousseConfigStore {
   private conf: MousseConf
-  private confPath: string
   private watcher: FSWatcher | null = null
   private reloadListeners = new Set<() => void>()
-  private readonly autoPersist: boolean
-  private scope: 'legacy' | 'installation' | 'profile' = 'legacy'
-  private installation?: MousseConfigStore
 
-  private constructor(confPath: string, conf: MousseConf, autoPersist = true) {
-    this.confPath = confPath
+  private constructor(
+    private readonly confPath: string,
+    conf: MousseConf,
+    private readonly scope: 'installation' | 'profile',
+    private readonly installation?: MousseConfigStore,
+    private readonly writable = true
+  ) {
     this.conf = conf
-    this.autoPersist = autoPersist
   }
 
-  /**
-   * Load the shared mousse.conf. Ownership model: exactly ONE process (the MMS
-   * daemon) owns the file on disk. Presentation-only mirrors (e.g. the Electron
-   * main-process chrome store) must pass `{ persist: false }` so their whole-file
-   * persist() never stomps sections they loaded stale (scheduled, mms).
-   */
-  static load(homeDir?: string, opts?: { persist?: boolean }): MousseConfigStore {
-    const confPath = join(homeDir ?? getMousseHomeDir(), 'mousse.conf')
-    const autoPersist = opts?.persist ?? true
-    const conf = MousseConfigStore.readOrMigrate(confPath, { persist: autoPersist })
-    return new MousseConfigStore(confPath, conf, autoPersist)
-  }
-
-  /** One installation writer; normalizing defaults must never reintroduce personal data. */
   static loadInstallation(homeDir: string): MousseConfigStore {
-    const store = MousseConfigStore.load(homeDir)
-    store.scope = 'installation'
-    store.persist()
-    return store
+    return MousseConfigStore.open(homeDir, 'installation')
   }
 
-  /** Personal defaults and model selections, with live installation infrastructure reads. */
-  static loadProfile(homeDir: string, installation: MousseConfigStore): MousseConfigStore {
-    if (installation.scope !== 'installation') throw new Error('A profile requires an installation config store')
-    if (pathsEqual(homeDir, installation.getHomeDir())) {
-      throw new Error('Profile and installation config roots must be distinct')
+  static loadProfile(homeDir: string, installation?: MousseConfigStore): MousseConfigStore {
+    if (installation && (installation.scope !== 'installation' || pathsEqual(homeDir, installation.getHomeDir()))) {
+      throw new Error('A profile requires a distinct installation config root')
     }
-    const store = MousseConfigStore.load(homeDir)
-    store.scope = 'profile'
-    store.installation = installation
-    store.persist()
-    return store
+    return MousseConfigStore.open(homeDir, 'profile', installation)
   }
 
-  static readOrMigrate(confPath: string, opts?: { persist?: boolean }): MousseConf {
-    let persist = opts?.persist ?? true
-    if (existsSync(confPath)) {
+  /** Local chrome holds a memory-only settings view. The daemon owns the configuration files. */
+  static windowSettings(homeDir: string): MousseConfigStore {
+    return new MousseConfigStore(join(homeDir, 'mousse.conf'), defaultConf(), 'profile', undefined, false)
+  }
+
+  private static open(homeDir: string, scope: 'installation' | 'profile', installation?: MousseConfigStore): MousseConfigStore {
+    const path = join(homeDir, 'mousse.conf')
+    if (existsSync(path)) {
       try {
-        const raw = JSON.parse(readFileSync(confPath, 'utf-8')) as Partial<MousseConf>
-        return MousseConfigStore.normalize(raw)
-      } catch (err) {
-        console.error('[MousseConfigStore] Failed to parse mousse.conf, using defaults:', err)
-        // Never replace the only copy of the user's configuration.
-        if (persist && !quarantineUnreadableFileSync(confPath, err)) persist = false
+        const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<MousseConf>
+        return new MousseConfigStore(path, MousseConfigStore.normalize(raw, scope), scope, installation)
+      } catch (error) {
+        if (!quarantineUnreadableFileSync(path, error)) throw error
       }
     }
-
-    const migrated = MousseConfigStore.migrateLegacyConfig(dirname(confPath), persist)
-    if (persist) atomicWriteJson(confPath, migrated)
-    return migrated
+    const store = new MousseConfigStore(path, defaultConf(), scope, installation)
+    store.persist()
+    return store
   }
 
-  private static normalize(raw: Partial<MousseConf>): MousseConf {
+  private static normalize(raw: Partial<MousseConf>, scope: 'installation' | 'profile'): MousseConf {
     const base = defaultConf()
-    const normalized: MousseConf = {
-      // Keys this build does not read stay as they are and are written back unchanged, such as the
-      // `channels` section of the removed Channels feature.
-      ...raw,
-      version: raw.version ?? MOUSSE_CONF_VERSION,
+    if (scope === 'installation') return { ...base, mms: { ...base.mms, ...raw.mms } }
+    return {
+      version: MOUSSE_CONF_VERSION,
       settings: deepMerge(
         base.settings as unknown as Record<string, unknown>,
         (raw.settings ?? {}) as Partial<Record<string, unknown>>
@@ -329,60 +292,12 @@ export class MousseConfigStore {
       ) as unknown as MousseAgentsConfig,
       scheduled: {
         enabled: raw.scheduled?.enabled ?? base.scheduled.enabled,
-        // A job's model with a level packed into it (written before #490) is upgraded.
-        // A Tell me saved before levels is read as its level; one this version does not know is dropped (Worth a look).
-        jobs: (raw.scheduled?.jobs ?? base.scheduled.jobs).map((job) => {
-          if (!job) return job
-          const { tellMe, ...rest } = job.selection ? { ...job, selection: upgradeSelection(job.selection) } : job
-          const level = parseTellMe(tellMe)
-          return level ? { ...rest, tellMe: level } : rest
-        }),
+        jobs: raw.scheduled?.jobs ?? base.scheduled.jobs,
         ...(raw.scheduled?.webhooks ? { webhooks: raw.scheduled.webhooks } : {}),
         ...savedAgentJobLimits(raw.scheduled)
       },
-      mms: { ...base.mms, ...(raw.mms ?? {}) },
-      features: { ...base.features, ...(raw.features ?? {}) }
+      mms: base.mms
     }
-    // What bots may do here (removed): a `settings.bots` an unreleased build wrote into a profile's file is dropped. The
-    // installation's top-level `bots` stays as stored, like other leftover keys, and nothing reads it.
-    delete (normalized.settings as unknown as Record<string, unknown>).bots
-    validateFeatureFlags(normalized.features)
-    return normalized
-  }
-
-  private static migrateLegacyConfig(home: string, markMigrated = true): MousseConf {
-    const conf = defaultConf()
-    const settingsPath = join(home, 'settings.json')
-
-    if (existsSync(settingsPath) && !existsSync(`${settingsPath}.migrated`)) {
-      try {
-        const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8')) as Partial<MousseSettings>
-        const merged = deepMerge(
-          getDefaultSettings() as unknown as Record<string, unknown>,
-          parsed as Partial<Record<string, unknown>>
-        ) as unknown as MousseSettings
-        const split = splitSettings(merged)
-        conf.settings = split.settings
-        conf.providers = split.providers
-        conf.agents = split.agents
-        if (markMigrated) writeMigratedMarker(settingsPath)
-      } catch (err) {
-        console.error('[MousseConfigStore] settings.json migration failed:', err)
-      }
-    }
-
-    const jobsPath = join(home, 'scheduled', 'jobs.json')
-    if (existsSync(jobsPath) && !existsSync(`${jobsPath}.migrated`)) {
-      try {
-        const jobs = JSON.parse(readFileSync(jobsPath, 'utf-8')) as ScheduledJob[]
-        conf.scheduled.jobs = jobs.map(jobToDefinition)
-        if (markMigrated) writeMigratedMarker(jobsPath)
-      } catch (err) {
-        console.error('[MousseConfigStore] scheduled jobs migration failed:', err)
-      }
-    }
-
-    return conf
   }
 
   getPath(): string {
@@ -395,11 +310,7 @@ export class MousseConfigStore {
 
   getSnapshot(): MousseConf {
     const snapshot = structuredClone(this.conf)
-    if (this.installation) {
-      const shared = this.installation.getSnapshot()
-      snapshot.mms = shared.mms
-      snapshot.features = shared.features
-    }
+    if (this.installation) snapshot.mms = this.installation.getMmsSection()
     return snapshot
   }
 
@@ -440,14 +351,12 @@ export class MousseConfigStore {
     // Mirrors must never write: their in-memory conf is loaded once and can go
     // stale relative to daemon-owned sections (e.g. scheduled). A whole-file write
     // from a stale mirror silently reverts those sections on disk.
-    if (!this.autoPersist) return
+    if (!this.writable) return
     const payload = { ...conf } as Record<string, unknown>
     if (this.scope === 'installation') {
       for (const key of MOUSSE_CONF_PROFILE_KEYS) delete payload[key]
-    } else if (this.scope === 'profile') {
+    } else {
       delete payload.mms
-      delete payload.features
-      delete payload.bots
     }
     atomicWriteJson(this.confPath, payload)
   }
@@ -473,17 +382,6 @@ export class MousseConfigStore {
     this.persist()
   }
 
-  /** Removes a key an older build wrote under `settings.runs`, which a merge never removes. True when it was there. */
-  removeRunsKey(key: string): boolean {
-    const runs = this.conf.settings?.runs as unknown as Record<string, unknown> | undefined
-    if (!runs || !Object.hasOwn(runs, key)) return false
-    this.assertPersonalMutation('settings')
-    const { [key]: _removed, ...rest } = runs
-    this.conf.settings = { ...this.conf.settings, runs: rest as unknown as MousseSettingsSection['runs'] }
-    this.persist()
-    return true
-  }
-
   /** Dotted-path write access (CLI `config set`). Call save() to persist. */
   set(path: string, value: unknown): void {
     const segments = path.split('.').filter(Boolean)
@@ -493,11 +391,11 @@ export class MousseConfigStore {
     if (segments.length === 0) {
       throw new Error('config set requires a key path')
     }
-    const sections = ['settings', 'providers', 'agents', 'scheduled', 'mms', 'features']
+    const sections = ['settings', 'providers', 'agents', 'scheduled', 'mms']
     if (!sections.includes(segments[0])) {
       throw new Error(`Unknown config section '${segments[0]}'. Expected one of: ${sections.join(', ')}`)
     }
-    if ((segments[0] === 'mms' || segments[0] === 'features') && this.installation) {
+    if (segments[0] === 'mms' && this.installation) {
       this.installation.set(path, value)
       this.installation.save()
       return
@@ -528,7 +426,7 @@ export class MousseConfigStore {
     this.persist()
   }
 
-  /** Assemble full MousseSettings for SettingsStore compatibility. */
+  /** Assembles settings from the profile configuration sections. */
   assembleSettings(): MousseSettings {
     return mergeSettings(this.conf.settings, this.conf.providers, this.conf.agents)
   }
@@ -626,7 +524,6 @@ export class MousseConfigStore {
       partial.pill ||
       partial.speech ||
       partial.permissions ||
-      partial.context ||
       partial.agentAccess ||
       partial.runs ||
       partial.guardrails ||
@@ -641,7 +538,6 @@ export class MousseConfigStore {
       this.updateSettingsSection({
         ...(partial.pill ? { pill: partial.pill } : {}),
         ...(partial.speech ? { speech: partial.speech as MousseSettingsSection['speech'] } : {}),
-        ...(partial.context ? { context: partial.context as MousseSettingsSection['context'] } : {}),
         ...(partial.agentAccess ? { agentAccess: partial.agentAccess as MousseSettingsSection['agentAccess'] } : {}),
         ...(partial.runs ? { runs: partial.runs as MousseSettingsSection['runs'] } : {}),
         ...(partial.guardrails ? { guardrails: partial.guardrails as MousseSettingsSection['guardrails'] } : {}),
@@ -677,10 +573,8 @@ export class MousseConfigStore {
   reloadFromDisk(): boolean {
     if (!existsSync(this.confPath)) return false
     try {
-      const mtime = statSync(this.confPath).mtimeMs
       const raw = JSON.parse(readFileSync(this.confPath, 'utf-8')) as Partial<MousseConf>
-      this.conf = MousseConfigStore.normalize(raw)
-      void mtime
+      this.conf = MousseConfigStore.normalize(raw, this.scope)
       for (const listener of this.reloadListeners) {
         listener()
       }
@@ -746,4 +640,4 @@ function flattenInto(target: Record<string, unknown>, obj: Record<string, unknow
   }
 }
 
-export { jobToDefinition, mergeSettings, splitSettings }
+export { jobToDefinition }

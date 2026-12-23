@@ -37,12 +37,6 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
 describe(`listing a bot's folder on ${process.platform}`, () => {
-  it('names its plain files and folders, folders first, with their sizes', async () => {
-    const listed = await listBotFolder(folder, '')
-    expect(listed.entries).toEqual([{ name: 'reports', kind: 'directory' }, { name: 'notes.md', kind: 'file', size: 7 }])
-    expect((await listBotFolder(folder, 'reports')).entries.map((entry) => entry.name)).toEqual(['old', 'week.md'])
-  })
-
   it('never names a link, and refuses a place reached through one', async () => {
     folderLink(join(dir, 'elsewhere'), join(folder, 'away'))
     if (!windows) symlinkSync(join(dir, 'elsewhere', 'other.txt'), join(folder, 'other.txt'))

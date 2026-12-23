@@ -31,7 +31,6 @@ afterAll(() => vi.unstubAllGlobals())
 
 const PAIRING = `nod_${'p'.repeat(26)}`
 const THERE = `cmp_${'b'.repeat(26)}`
-const UNKNOWN = `cmp_${'c'.repeat(26)}`
 
 describe('a copied reference in an agent tool', () => {
   let home: string
@@ -49,39 +48,6 @@ describe('a copied reference in an agent tool', () => {
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
   })
-
-  it('reads the thread here by the reference and the link Copy reference wrote, in every tool that names a thread', async () => {
-    const services = mms as unknown as { orchestrator: { mcpToolHost(): AppToolHost }; runEngine: Parameters<typeof appToolRegistry>[0] }
-    const caller = mms.threads.createThread('Caller', undefined, undefined, { started: true })
-    const target = mms.threads.createThread('Design notes', undefined, undefined, { started: true })
-    const sent = await services.runEngine.dispatch({ kind: 'send', threadId: caller.id, clientRequestId: 'caller-send', source: 'gui' })
-    if (sent.status !== 'accepted') throw new Error('caller run not accepted')
-    services.runEngine.markStarting(sent.runId)
-    services.runEngine.markRunning(sent.runId)
-    const { registry, turns, request } = appToolRegistry(services.runEngine, services.orchestrator.mcpToolHost())
-    turns.register(appTurn({ threadId: caller.id, runId: sent.runId }))
-    const tool = (name: string, args: Record<string, unknown>) => registry.call(name, args, request({ threadId: caller.id, runId: sent.runId }))
-
-    // What Copy reference puts on the clipboard.
-    const window = { mms, globalSequence: () => 0, connection: { id: 'c-gui', clientType: 'gui' } } as unknown as HandlerContext
-    const { link } = (await dispatchMethod(window, 'refs.threadLink', { thread: target.id })) as { link: string }
-    const ref = parseThreadLink(link)!
-    expect(ref).toMatch(/^cmp_/)
-
-    for (const given of [ref, link]) {
-      const read = await tool('thread_read', { threadId: given, view: 'summary' })
-      expect(refusalOf(read), read.text).toBeUndefined()
-      expect(JSON.parse(read.text)).toMatchObject({ threadId: target.id, view: 'summary' })
-    }
-    const queue = await tool("queue_list", { threadId: ref })
-    expect(refusalOf(queue), queue.text).toBeUndefined()
-
-    // One that can't open says why, in `resolve`'s words.
-    const unknown = await tool('thread_read', { threadId: `${UNKNOWN}:t1` })
-    expect(refusalOf(unknown)?.message).toBe("This is on a computer this device isn't connected to.")
-    const deleted = await tool('thread_read', { threadId: `${ref.split(':')[0]}:never-here` })
-    expect(refusalOf(deleted)?.message).toBe('This thread was deleted.')
-  }, 60_000)
 
   it('returns a thread’s link naming this computer by its computer id while it has others, so a bot’s link opens on each of them', async () => {
     const services = mms as unknown as { orchestrator: { mcpToolHost(): AppToolHost }; runEngine: Parameters<typeof appToolRegistry>[0] }

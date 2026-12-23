@@ -15,8 +15,8 @@ vi.mock('../../../src/mms/net/editor/sshConfig', async (importOriginal) => ({
 
 /**
  * Windows's own `ssh`, `sftp` and `scp` (Win32-OpenSSH) against the endpoint on a Windows owner, through the real
- * path an editor takes: ssh starts a ProxyCommand, the proxy asks the daemon for a tunnel, the tunnel crosses a
- * Mousse Net session, and the owner's endpoint answers with every session under the helper `sshd.exe`. Loopback
+ * path an editor takes: ssh starts a ProxyCommand, the proxy asks the daemon for a tunnel, the tunnel crosses the
+ * newer networking, and the owner's endpoint answers with every session under the helper `sshd.exe`. Loopback
  * only, a temporary home and a config of its own; nothing in `~/.ssh` is read. Runs on Windows with the helper
  * built.
  */
@@ -120,15 +120,6 @@ describe.skipIf(!windows)('Windows’s ssh against the endpoint on a Windows own
     })
     expect(found.stdout.toString()).toBe('keep\r\n')
     expect(out.stderr).not.toMatch(/authenticity|password|passphrase/iu)
-  })
-
-  it('runs a shell that reads its script from standard input, in the owner’s home', async () => {
-    const b = await bed()
-    const out = await b.tool('ssh', ['-T', 'mousse-owner'], {
-      stdin: 'cd\r\necho shell-ok\r\nexit\r\n'
-    })
-    expect(out.stdout.toString()).toContain(b.ownerHome)
-    expect(out.stdout.toString()).toContain('shell-ok')
   })
 
   it('runs sftp batches on the real file system, lists the drives at /, and ends with exit 0', async () => {

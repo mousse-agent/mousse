@@ -1,16 +1,16 @@
 import { useState } from 'react'
-import type { AccessPresetFields } from '../../../shared/net/accessPresets'
+import { accessPreset, type AccessPresetFields } from '../../../shared/net/accessPresets'
 import { errorText } from '../devices/useDaemonCall'
 import { Modal } from '../ui/Modal'
 import { AllowPrompt } from './AllowPrompt'
-import { engineWay } from './engineRows'
+import { asksForWords } from './page/accessWords'
 import { useEngineStatus } from './useEngineStatus'
 import '../../styles/settings.css'
 import '../../styles/devices.css'
 import './engine.css'
 
 /**
- * A computer this one uses asks to use this one too (the other direction of a one-way pairing): the Allow prompt,
+ * Another computer of this owner asks for a level here: the Allow prompt, with that level picked first,
  * wherever this window is. Closed without an answer, it is set aside here and the request ends there on its own.
  */
 export function AccessAskHost() {
@@ -44,14 +44,16 @@ export function AccessAskHost() {
     }
   }
   return (
-    <Modal open hideTitle className="access-ask-prompt" title={`Let ${device.name} use this computer?`} onClose={close}>
+    <Modal open hideTitle className="access-ask-prompt" title={asksForWords(ask.level, device.access.here.level).question(device.name)} onClose={close}>
       {/* Outside Settings: its spacing and controls, as in Devices. */}
       <div className="settings-scope">
         <AllowPrompt
           key={ask.request}
           approval={device}
+          first={accessPreset(ask.level).fields}
+          question={asksForWords(ask.level, device.access.here.level).question(device.name)}
           busy={busy}
-          line={`Connects over ${engineWay(device)}, already in use.`}
+          line={asksForWords(ask.level, device.access.here.level).line}
           onAnswer={(yes, access) => void answer(yes, access)}
         />
         {error && (

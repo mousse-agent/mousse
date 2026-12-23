@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import { lstatSync } from 'node:fs'
-import { lstat, readFile, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, readFile, readlink, unlink } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { gitCancellationScope, type GitProcessObserver } from '../git/runGitProcess'
 import { anchoredTree, readProcessEntries } from '../git/stoppedGitTree'
@@ -76,19 +77,41 @@ async function removeStoppedWriterLocks(adminDir: string): Promise<void> {
   }
 }
 
+/** Git's id for a blob holding exactly these bytes, in the form (SHA-1 or SHA-256) of `like`. */
+function blobId(bytes: Buffer, like: string): string {
+  return createHash(like.length === 64 ? 'sha256' : 'sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
+}
+
 /**
- * A checkout stopped before Git wrote the worktree's index leaves the files it already wrote untracked, and Git
- * refuses to write over them. Removes those whose content Git reads as exactly the commit's, so the checkout can start
- * again. A file with other content stays, and the checkout keeps refusing.
+ * A checkout stopped before Git wrote the worktree's index leaves the files and links it already wrote untracked, and
+ * Git refuses to write over them. Removes those whose content Git reads as exactly the commit's, so the checkout can
+ * start again. Anything with other content stays, and the checkout keeps refusing; so does a file behind a folder that
+ * is a link, which Git did not write and which is not in the worktree.
  */
 export async function clearUnindexedCheckoutFiles(worktreePath: string, adminDir: string, git: (args: string[], input?: string) => Promise<string>): Promise<void> {
   if (await lstat(join(adminDir, 'index')).then(() => true, (error: NodeJS.ErrnoException) => error.code !== 'ENOENT')) return
+  const folders = new Map<string, Promise<boolean>>([['.', Promise.resolve(true)]])
+  const realFolder = (path: string): Promise<boolean> => {
+    let real = folders.get(path)
+    if (!real) {
+      real = realFolder(dirname(path)).then(async (above) => above && (await lstat(join(worktreePath, path)).catch(() => undefined))?.isDirectory() === true)
+      folders.set(path, real)
+    }
+    return real
+  }
   const written: Array<{ path: string; oid: string }> = []
   for (const entry of (await git(['ls-tree', '-r', '-z', '--full-tree', 'HEAD'])).split('\0')) {
-    const match = /^\d+ blob (\w+)\t([^\n]+)$/.exec(entry)
+    const match = /^(\d+) blob (\w+)\t([^\n]+)$/.exec(entry)
     if (!match) continue
-    const file = await lstat(join(worktreePath, match[2]!)).catch(() => undefined)
-    if (file?.isFile()) written.push({ path: match[2]!, oid: match[1]! })
+    const [, mode, oid, path] = match as unknown as [string, string, string, string]
+    if (!await realFolder(dirname(path))) continue
+    const full = join(worktreePath, path)
+    const file = await lstat(full).catch(() => undefined)
+    // A link's blob is its target, which no filter changes. Where links are off, Git writes the target as a plain file.
+    if (mode === '120000') {
+      const target = file?.isSymbolicLink() ? await readlink(full, 'buffer') : file?.isFile() ? await readFile(full) : undefined
+      if (target && blobId(target, oid) === oid) await unlink(full)
+    } else if (file?.isFile()) written.push({ path, oid })
   }
   if (!written.length) return
   const oids = (await git(['hash-object', '--stdin-paths'], written.map((file) => file.path).join('\n') + '\n')).split(/\r?\n/)

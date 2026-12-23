@@ -12,7 +12,6 @@ it('registers every concurrent child before readiness and drains all owners when
     import { join } from 'node:path'
     const home = process.argv[3]
     if (process.env.FAIL_BOOT === '1') process.exit(9)
-    writeFileSync(join(home, 'mms.runtime.json'), JSON.stringify({ pid: process.pid }))
     writeFileSync(join(home, 'mms.owner.json'), JSON.stringify({ pid: process.pid, token: 'fixture', endpoint: 'fixture' }))
     setInterval(() => {}, 1000)
   `)

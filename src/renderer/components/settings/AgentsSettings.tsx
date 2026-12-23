@@ -2,23 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import { findListedModel, modelLabel } from '../../../shared/modelChoice'
 import { TITLE_PROMPT_MAX } from '../../../shared/threadTitleText'
 import { resolveModelChoice } from '../../lib/modelChoice'
-import type { IdleCompactionSetting, LlmProviderOption, MousseSettings, MousseSettingsUpdate, SettingsOptions, TitleListing, TitleOptions } from '../../../shared/settings'
+import type { LlmProviderOption, MousseSettings, MousseSettingsUpdate, SettingsOptions, TitleListing, TitleOptions } from '../../../shared/settings'
 import type { UnavailableModelProvider } from '../ModelFamilyMenu'
-import { normalizeContextSettings, normalizeExperimentalSettings } from '../../../shared/settings'
+import { normalizeExperimentalSettings } from '../../../shared/settings'
 import { Select, type SelectOption } from '../ui/Select'
 import { AgentAccessSettings } from './AgentAccessSettings'
 import { SecretsSettings } from './SecretsSettings'
-import { compactionModelOf, ContextCompactionControl } from './ContextCompactionControl'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { SettingsModelPicker } from './SettingsModelPicker'
-import { Brain, Layers, RotateCcw } from '../../lib/icons'
+import { Brain, RotateCcw } from '../../lib/icons'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { DEVICE_SCOPE, useProviderSnapshots } from '../../lib/providerSnapshots'
-
-const IDLE_COMPACTION_OPTIONS: SelectOption<IdleCompactionSetting>[] = [
-  { value: 'suggest', label: 'Suggest compacting' },
-  { value: 'off', label: "Don't suggest" }
-]
 
 /**
  * The optional title prompt under Thread titles: a dimmed row with Add while empty; the text box shows
@@ -112,39 +106,37 @@ export function AgentsSettings({
   // Show the saved mode.
   const titleProvider = settings.title?.llmProvider ?? ''
   const titleModel = settings.title?.model ?? ''
-  const titleIsAutomatic = !titleProvider || !titleModel
+  const titleInstance = settings.title?.instanceId
+  const titleIsAutomatic = !titleInstance || !titleModel
   const titleIsOff = titleIsAutomatic && settings.title?.mode === 'off'
   // The saved choice as the daemon reads it, with its exact reason when it cannot name threads now; a computer that
   // does not send it is read from the picker's own listing.
-  const titleInstance = settings.title?.instanceId
   // Only the listing's saved row for the choice made now: one read before a new choice describes the old one.
   const listedSaved = titleIsAutomatic ? undefined : titleOptions?.titleListing?.saved
-  const saved = listedSaved && listedSaved.model === titleModel && (!titleInstance || listedSaved.instanceId === titleInstance) ? listedSaved : undefined
+  const saved = listedSaved && listedSaved.model === titleModel && listedSaved.instanceId === titleInstance ? listedSaved : undefined
   const titleUnavailable = !titleIsAutomatic && (saved
     ? saved.state === 'unavailable'
     : providers.length > 0 && !titleProviders.some((provider) =>
-      (titleInstance ? provider.instanceId === titleInstance : provider.id === titleProvider) &&
+      provider.instanceId === titleInstance &&
       Boolean(findListedModel(provider.models, titleModel))))
   // A best-effort route may name threads (chosen, or Automatic with one admitted): say so, with what it does not hold.
   const bestEffortTitles = titleIsOff || titleUnavailable
     ? undefined
     : titleIsAutomatic
       ? titleProviders.map((provider) => bestEffortNamer(provider)).find(Boolean)
-      : bestEffortNamer(titleProviders.find((provider) => titleInstance ? provider.instanceId === titleInstance : provider.id === titleProvider), titleModel)
+      : bestEffortNamer(titleProviders.find((provider) => provider.instanceId === titleInstance), titleModel)
 
   // The bots' default model: blank is Automatic (each bot picks by how deeply it works).
   const botProviders = options.botProviders ?? []
   const botProvider = settings.botModel?.llmProvider ?? ''
   const botModel = settings.botModel?.model ?? ''
   const botInstance = settings.botModel?.instanceId
-  const botIsAutomatic = !botProvider || !botModel
+  const botIsAutomatic = !botInstance || !botModel
   // A stored choice no ready entry can run a bot on now: bots pick automatically meanwhile.
   const botUnavailable = !botIsAutomatic && !botProviders.some((provider) =>
-    (botInstance ? provider.instanceId === botInstance : provider.id === botProvider) &&
+    provider.instanceId === botInstance &&
     Boolean(findListedModel(provider.models, botModel)))
 
-  const context = normalizeContextSettings(settings.context)
-  const compactionModel = compactionModelOf(providers, settings.provider)
   const experimental = normalizeExperimentalSettings(settings.experimental)
 
   return (
@@ -168,10 +160,9 @@ export function AgentsSettings({
               instanceId={settings.provider.instanceId}
               modelId={settings.provider.model}
               effort={settings.provider.effort}
-              onSelect={(llmProvider, pick, instanceId) =>
-                // Always the whole selection: a write without the instance or level clears it.
-                void updateSettings({ provider: { ...(instanceId ? { instanceId } : {}), llmProvider, model: pick.model, effort: pick.effort } })
-              }
+              onSelect={(llmProvider, pick, instanceId) => {
+                if (instanceId) void updateSettings({ provider: { instanceId, llmProvider, model: pick.model, effort: pick.effort } })
+              }}
             />
           )}
         />
@@ -192,7 +183,7 @@ export function AgentsSettings({
               className="settings-title-icon-btn"
               aria-label="Use automatic"
               title="Use automatic"
-              onClick={() => void updateSettings({ title: { llmProvider: '', model: '', mode: 'auto' } })}
+              onClick={() => void updateSettings({ title: { instanceId: '', llmProvider: '', model: '', mode: 'auto' } })}
             >
               <RotateCcw size={14} strokeWidth={1.8} aria-hidden="true" />
             </button>
@@ -208,15 +199,14 @@ export function AgentsSettings({
               instanceId={titleIsAutomatic ? undefined : settings.title?.instanceId}
               modelId={titleIsAutomatic ? '' : titleModel}
               selectEffort={false}
-              onSelect={(llmProvider, pick, instanceId) =>
-                // Always the whole selection; no effort is stored so naming runs at the model's lowest effort.
-                void updateSettings({ title: { ...(instanceId ? { instanceId } : {}), llmProvider, model: pick.model, mode: 'auto' } })
-              }
+              onSelect={(llmProvider, pick, instanceId) => {
+                if (instanceId) void updateSettings({ title: { instanceId, llmProvider, model: pick.model, mode: 'auto' } })
+              }}
               clear={{
                 label: 'First line only',
                 title: 'Name threads from their first line, without a model.',
                 active: titleIsOff,
-                onClear: () => void updateSettings({ title: { llmProvider: '', model: '', mode: 'off' } })
+                onClear: () => void updateSettings({ title: { instanceId: '', llmProvider: '', model: '', mode: 'off' } })
               }}
             />
           }
@@ -249,39 +239,9 @@ export function AgentsSettings({
               providerId={botIsAutomatic ? '' : botProvider}
               instanceId={botIsAutomatic ? undefined : botInstance}
               modelId={botIsAutomatic ? '' : botModel}
-              onSelect={(llmProvider, pick, instanceId) =>
-                // The bot's depth sets the reasoning level, so only the model is kept.
-                void updateSettings({ botModel: { llmProvider, model: pick.model, instanceId: instanceId ?? '' } })
-              }
-            />
-          }
-        />
-      </SettingsGroup>
-
-      <SettingsGroup title="Context" icon={Layers} anchor="agents-context">
-        <SettingsRow
-          title="Compact context"
-          anchor="agents-context-compaction"
-          htmlFor="agents-context-compaction"
-          description="Summarizes earlier messages when the active context reaches this size."
-          control={
-            <ContextCompactionControl
-              context={context}
-              model={compactionModel}
-              onSave={(next) => void updateSettings({ context: next })}
-            />
-          }
-        />
-        <SettingsRow
-          title="When the cache expires"
-          anchor="agents-idle-compaction"
-          description="After a pause, the next message re-reads the whole thread."
-          control={
-            <Select
-              ariaLabel="When the cache expires"
-              value={context.idleCompaction}
-              onChange={(idleCompaction) => void updateSettings({ context: { ...context, idleCompaction } })}
-              options={IDLE_COMPACTION_OPTIONS}
+              onSelect={(llmProvider, pick, instanceId) => {
+                if (instanceId) void updateSettings({ botModel: { instanceId, llmProvider, model: pick.model } })
+              }}
             />
           }
         />

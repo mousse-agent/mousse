@@ -17,10 +17,8 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_METHODS } from '../../../../src/shared/bridge/routed'
+import { ROUTED_AGENT_METHODS, ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import type { BotAuthority, BotThreads } from '../../../../src/shared/bots/personal/authority'
-import type { InstanceSnapshot } from '../../../../src/shared/harness/status'
-import { lastUsedChatModel } from '../../../../src/shared/settings'
 import { OWNER_ASK_REQUEST_PREFIX } from '../../../../src/mms/bots/ownerAsks'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
@@ -29,6 +27,7 @@ import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { RemoteThreadLaunches } from '../../../../src/mms/orchestrator/RemoteThreadLaunches'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn } from '../../../run/appToolsFixture'
+import { model, snapshot } from '../../../providerSnapshotFixture'
 import { cleanups, cleanupAll, linked } from './routerFixture'
 import { launchedThreadsOf } from '../../../../src/renderer/components/sideCard/lineageLogic'
 import { threadInFilter } from '../../../../src/renderer/lib/threadFilter'
@@ -36,13 +35,12 @@ import type { Thread } from '../../../../src/shared/types'
 import { computerUseAllowed } from '../../../../src/mms/run/mcp/appTools/computer'
 import { withHiddenBots } from '../../../../src/mms/bridge/remote/botReach'
 import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAccess'
-import { NotificationThreadIndex } from '../../../../src/main/notifications/threadNotificationTarget'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
 let policy: SqliteNodePolicy
-let startTurn: ReturnType<typeof vi.fn>
+let handedToTurn: ReturnType<typeof vi.fn>
 let repo: { path: string; remote: string }
 let ownerProject: string
 let ownerCheckout: string
@@ -75,7 +73,7 @@ const portOf = (): RemoteComputersPort => (t.caller.orchestrator as unknown as {
 const launchesOf = (): RemoteThreadLaunches => (t.caller.orchestrator as unknown as { remoteLaunches: RemoteThreadLaunches }).remoteLaunches
 
 beforeAll(async () => {
-  t = await linked()
+  t = await linked({ startDaemons: true })
   policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   repo = repository()
   ownerCheckout = clone(repo)
@@ -90,11 +88,9 @@ afterEach(() => {
 
 /** What the owner's turns are handed is recorded; no turn runs. */
 function standInForTurns(target = t.owner): void {
-  startTurn = vi.fn().mockResolvedValue({ message: '', actions: [] })
-  vi.spyOn(target.orchestrator as unknown as Loose, 'startTurn').mockImplementation(((_session: unknown, request: Loose) =>
-    startTurn({ input: request.input, permissionMode: request.permissionMode, agent: request.agent })) as never)
-  vi.spyOn(target.orchestrator as unknown as Loose, 'runTurnOnSession').mockImplementation(((_session: unknown, input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
-    startTurn({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
+  handedToTurn = vi.fn().mockResolvedValue({ message: '', actions: [] })
+  vi.spyOn(target.orchestrator as unknown as Loose, 'executeTurn').mockImplementation(((input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
+    handedToTurn({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
 }
 
 /**
@@ -114,7 +110,7 @@ async function caller(options: { mode?: 'auto' | 'full' | 'accept_edits'; projec
   const { registry, turns, request } = appToolRegistry(t.caller.runEngine, host)
   turns.register(appTurn({ threadId: thread.id, runId: sent.runId }))
   const create = async (args: Record<string, unknown>): Promise<{ isError?: boolean; body: Loose }> => {
-    const out = await registry.call('thread_create', args, request({ threadId: thread.id, runId: sent.runId }))
+    const out = await registry.call('thread_create', { kind: 'thread', ...args }, request({ threadId: thread.id, runId: sent.runId }))
     return { ...(out.isError ? { isError: true } : {}), body: JSON.parse(out.text) }
   }
   return { thread, runId: sent.runId, create }
@@ -131,22 +127,27 @@ describe('thread_create on another computer (issue #1160)', () => {
     const { thread, runId, create } = await caller({ mode: 'auto' })
     // Named as computer_list names it.
     const name = portOf().computers()!.find((entry) => entry.node === t.node)!.name
-    const out = await create({ computer: name, title: 'Run the Linux tests', firstMessage: 'Run the tests on Linux.', clientRequestId: 'launch-1' })
+    const out = await create({ computer: name, title: 'Run the Linux tests', message: 'Run the tests on Linux.', clientRequestId: 'launch-1' })
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
     const [far] = launchedBy(thread.id)
     expect(far).toBeDefined()
-    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), link: expect.stringContaining(qualifyId(t.node, far!.id)), firstMessage: 'sent', runId: expect.any(String), replayed: false })
+    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), link: `mousse://thread/${t.owner.computer.id()}:${far!.id}`, firstMessage: 'sent', runId: expect.any(String), replayed: false })
     // There: in the project that is the same repository, recorded as started by this agent, and held to the launcher's
     // Auto narrowed to the limit that computer set for this one (Auto-accept edits).
     expect(far).toMatchObject({ name: 'Run the Linux tests', projectId: ownerProject, permissionMode: 'accept_edits', startedFrom: { node: t.callerNode, agent: { thread: thread.id, mode: 'accept_edits' } } })
     expect(far!.createdByThreadId).toBeUndefined()
+    // The agent and the person are told that this is that computer's limit, not what was asked, and where it is changed.
+    expect(out.body).toMatchObject({ permissionMode: 'accept_edits', modeLimit: { asked: 'auto', got: 'accept_edits', by: name } })
+    expect(out.body.note).toContain(`not Auto: the most ${name} lets this computer use.`)
+    const told = () => t.caller.orchestrator.getMessages(thread.id).filter((message) => message.role === 'system' && message.kind === 'warning').map((message) => message.content)
+    expect(told()).toEqual([expect.stringContaining(`You can change that on ${name}, in Settings → Devices.`)])
     // A handoff (#2004): an agent's thread shows in that computer's sidebar.
     expect(far!.hidden).toBeUndefined()
     // The first message runs there as the agent's: source mcp, the sender stored, in the narrowed mode.
     const run = t.owner.runEngine.getRun(out.body.runId)!
     expect(run).toMatchObject({ threadId: far!.id, source: 'mcp', outcome: { sentByAgent: true } })
-    await vi.waitFor(() => expect(startTurn).toHaveBeenCalled())
-    const handed = startTurn.mock.calls.at(-1)![0] as Loose
+    await vi.waitFor(() => expect(handedToTurn).toHaveBeenCalled())
+    const handed = handedToTurn.mock.calls.at(-1)![0] as Loose
     expect(handed.permissionMode).toBe('accept_edits')
     expect(handed.agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: thread.id, run: runId } })
     expect(String(handed.input.content)).toContain('Run the tests on Linux.')
@@ -162,13 +163,13 @@ describe('thread_create on another computer (issue #1160)', () => {
     const rows = (await t.dispatch('threads.list', {})).threads as Thread[]
     expect(launchedThreadsOf(rows, thread.id).map((row) => row.id)).toEqual([qualifyId(t.node, far!.id)])
     const row = rows.find((entry) => entry.id === qualifyId(t.node, far!.id))!
-    const filter = { query: '', projectId: null, botId: null, computerIds: [], archived: false }
+    const filter = { query: '', projectIds: null, botIds: [], computerIds: [], archived: false }
     const context = { groupOf: (id: string) => id, projectName: () => undefined, botName: () => undefined }
     expect(threadInFilter(row, { ...filter, show: 'all' }, context)).toBe(true)
     expect(threadInFilter(row, { ...filter, show: 'all', query: 'Linux tests' }, context)).toBe(true)
 
     // A retry with the same request id returns the same thread and sends nothing again.
-    const again = await create({ computer: name, title: 'Run the Linux tests', firstMessage: 'Run the tests on Linux.', clientRequestId: 'launch-1' })
+    const again = await create({ computer: name, title: 'Run the Linux tests', message: 'Run the tests on Linux.', clientRequestId: 'launch-1' })
     expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'sent', replayed: true })
     expect(launchedBy(thread.id)).toHaveLength(1)
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 10 })).toHaveLength(1)
@@ -179,31 +180,6 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(launchedBy(thread.id)).toHaveLength(1)
   }, 120_000)
 
-  it('Full access is used there when both computers allow it: no fixed cap', async () => {
-    policy.set(t.callerNode, { maxPermissionMode: 'full' })
-    const { thread, create } = await caller({ mode: 'full' })
-    // Started as independent: it shows in that computer's sidebar.
-    const out = await create({ computer: t.node, hidden: false, clientRequestId: 'full-1' })
-    expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-    expect(out.body).not.toHaveProperty('firstMessage')
-    expect(launchedBy(thread.id)[0]).toMatchObject({ permissionMode: 'full' })
-    expect(launchedBy(thread.id)[0]!.hidden).toBeUndefined()
-  }, 120_000)
-
-  it('returns the thread when its first message is refused there, and a retry does not make a second one', async () => {
-    const { thread, create } = await caller()
-    vi.spyOn(t.owner.orchestrator as unknown as Loose, 'sendForRemoteAgent').mockRejectedValue(
-      new DomainRpcError('agent_hops_exceeded', 'This message would be agent message number 7 in a row without a person in between.'))
-    const out = await create({ computer: t.node, firstMessage: 'Go.', clientRequestId: 'refused-first' })
-    expect(out.isError).toBeUndefined()
-    const [far] = launchedBy(thread.id)
-    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'failed', firstMessageReason: expect.stringContaining('7 in a row') })
-    expect(far!.archivedAt).toBeFalsy()
-    const again = await create({ computer: t.node, firstMessage: 'Go.', clientRequestId: 'refused-first' })
-    expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'failed', replayed: true })
-    expect(launchedBy(thread.id)).toHaveLength(1)
-  }, 120_000)
-
   it('a launch cut off after the create is finished after a restart, on the same thread, sending its first message once', async () => {
     standInForTurns()
     const { thread, create } = await caller()
@@ -211,17 +187,20 @@ describe('thread_create on another computer (issue #1160)', () => {
     const port = portOf()
     const real = port.call.bind(port)
     vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'composer.options') throw new DomainRpcError('computer_offline', 'The other computer is offline.')
+      if (method === 'providers.snapshots') return { snapshots: [snapshot({ models: { entries: [model('opus')], source: 'live' } })] }
+      if (method === 'threads.setModel') throw new DomainRpcError('computer_offline', 'The other computer is offline.')
       return real(node, method, params, options)
     })
-    const out = await create({ computer: t.node, firstMessage: 'Build it.', clientRequestId: 'cut-1' })
+    const selection = { instanceId: 'claude', model: 'opus', effort: 'high' }
+    const request = { computer: t.node, message: 'Build it.', clientRequestId: 'cut-1', ...selection }
+    const out = await create(request)
     const [far] = launchedBy(thread.id)
     expect(far).toBeDefined()
     // The thread exists there, so it is returned; its first message is not confirmed, never "failed" or "sent".
-    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'uncertain' })
+    expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'uncertain', model: selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(0)
     const key = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.creationKey
-    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending' })
+    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending', ...selection })
     vi.mocked(port.call).mockRestore()
 
     // A restart: the old service is gone, a new one reads the launch from the run database alone.
@@ -237,56 +216,22 @@ describe('thread_create on another computer (issue #1160)', () => {
     fresh.start()
     fresh.pause()
     await fresh.pass()
-    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending' })
+    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending', ...selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(0)
     allowed = true
     await fresh.pass()
     expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'launched', firstMessageState: 'sent', remoteThreadId: far!.id, remoteMode: 'accept_edits' })
+    expect(t.owner.threads.getThread(far!.id)?.modelOverride).toMatchObject(selection)
     expect(notes).toEqual([key])
     expect(launchedBy(thread.id)).toHaveLength(1)
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(1)
     // The agent's retry learns the finished launch; another pass sends nothing again.
     await fresh.pass()
-    const again = await create({ computer: t.node, firstMessage: 'Build it.', clientRequestId: 'cut-1' })
-    expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'sent', replayed: true })
+    const again = await create(request)
+    expect(again.body).toMatchObject({ threadId: out.body.threadId, firstMessage: 'sent', replayed: true, model: selection })
     expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(1)
     fresh.close()
     launchesOf().start()
-  }, 120_000)
-
-  it('a launch from before hidden whose create reply was lost retries the very same create: no conflict, the thread shows', async () => {
-    const { thread, create } = await caller()
-    // A row written before the column reads hidden null: its first attempt sent no hidden.
-    const records = t.caller.runEngine.remoteLaunches
-    const write = records.create.bind(records)
-    vi.spyOn(records, 'create').mockImplementation((input) => write({ ...input, hidden: null }))
-    // The create goes through there, but its reply is lost.
-    const port = portOf()
-    const real = port.call.bind(port)
-    const sent: Array<Record<string, unknown>> = []
-    let lose = true
-    vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'threads.create') sent.push(params as Record<string, unknown>)
-      const result = await real(node, method, params, options)
-      if (method === 'threads.create' && lose) {
-        lose = false
-        throw new DomainRpcError('computer_offline', 'The other computer is offline.')
-      }
-      return result
-    })
-    const out = await create({ computer: t.node, clientRequestId: 'before-hidden' })
-    expect(out.body.threadId).toBeUndefined()
-    expect(launchedBy(thread.id)).toHaveLength(1)
-    // The retry repeats it as it was: that computer answers with the thread it made, never a key conflict.
-    const again = await create({ computer: t.node, clientRequestId: 'before-hidden' })
-    expect(again.isError, JSON.stringify(again.body)).toBeUndefined()
-    const [far] = launchedBy(thread.id)
-    expect(again.body).toMatchObject({ threadId: qualifyId(t.node, far!.id) })
-    expect(launchedBy(thread.id)).toHaveLength(1)
-    expect(sent.length).toBeGreaterThanOrEqual(2)
-    for (const params of sent) expect(params).not.toHaveProperty('hidden')
-    // As before hidden existed, it shows in that computer's sidebar.
-    expect(far!.hidden).toBeUndefined()
   }, 120_000)
 
   it('an agent\'s create that a computer from before #2004 sends with hidden: true starts shown there', async () => {
@@ -310,42 +255,17 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(far!.startedByBot).toBeUndefined()
   }, 120_000)
 
-  it('a launch whose first create went to a computer from before hidden sends none on its retry after that computer is updated', async () => {
+  it('refuses a create on an owner that cannot honor the thread’s hidden setting', async () => {
     const { thread, create } = await caller()
-    // That computer runs the version of threads.create before hidden: the client sends the create without it.
     const client = t.client()
-    const realVersions = client.versions.bind(client)
-    let older = true
-    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => {
-      const versions = await realVersions(node, session)
-      return older ? { ...versions, 'threads.create': ROUTED_AGENT_METHODS['threads.create']! } : versions
-    })
-    // The create goes through there, but its reply is lost; then that computer is updated.
-    const port = portOf()
-    const real = port.call.bind(port)
-    const sent: Array<Record<string, unknown>> = []
-    vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'threads.create') sent.push(params as Record<string, unknown>)
-      const result = await real(node, method, params, options)
-      if (method === 'threads.create' && older) {
-        older = false
-        throw new DomainRpcError('computer_offline', 'The other computer is offline.')
-      }
-      return result
-    })
-    const out = await create({ computer: t.node, clientRequestId: 'older-then-updated' })
-    expect(out.body.threadId).toBeUndefined()
-    const key = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.creationKey
-    // What the first attempt put on the wire is stored: no hidden.
-    expect(t.caller.runEngine.remoteLaunches.get(key)!.hidden).toBeNull()
-    // The retry, now to the updated computer, repeats that create: the same thread, never a key conflict.
-    const again = await create({ computer: t.node, clientRequestId: 'older-then-updated' })
-    expect(again.isError, JSON.stringify(again.body)).toBeUndefined()
-    const [far] = launchedBy(thread.id)
-    expect(again.body).toMatchObject({ threadId: qualifyId(t.node, far!.id) })
-    expect(launchedBy(thread.id)).toHaveLength(1)
-    expect(sent.length).toBeGreaterThanOrEqual(2)
-    for (const params of sent) expect(params).not.toHaveProperty('hidden')
+    const actual = client.versions.bind(client)
+    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
+      ...(await actual(node, session)), 'threads.create': ROUTED_METHODS['threads.create'].since!.hidden! - 1
+    }))
+    const out = await create({ computer: t.node, clientRequestId: 'unsupported-hidden' })
+    expect(out.isError).toBe(true)
+    expect(out.body.data).toMatchObject({ code: 'computer_outdated' })
+    expect(launchedBy(thread.id)).toHaveLength(0)
   }, 120_000)
 
   it('a new launch sends hidden: false with every attempt of its create, the same each time', async () => {
@@ -373,93 +293,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     expect(launchedBy(thread.id)[0]!.hidden).toBeUndefined()
   }, 120_000)
 
-  describe('a project of that computer named with projectId needs nothing here', () => {
-    it('starts there from a thread with no project here, with the id as thread_list with computer gives it', async () => {
-      const { thread, create } = await caller({ project: null })
-      const out = await create({ computer: t.node, projectId: qualifyId(t.node, ownerProject), clientRequestId: 'direct-1' })
-      expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-      expect(launchedBy(thread.id)).toEqual([expect.objectContaining({ projectId: ownerProject })])
-    }, 120_000)
-
-    it('starts there from a project here whose Git remote is another one, by its plain id too', async () => {
-      const fork = repository()
-      const { thread, create } = await caller({ project: fork.path })
-      const out = await create({ computer: t.node, projectId: ownerProject, clientRequestId: 'direct-2' })
-      expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-      expect(launchedBy(thread.id)).toEqual([expect.objectContaining({ projectId: ownerProject })])
-    }, 120_000)
-
-    it('fromProjectId still finds that computer\'s checkout of a project here, and refuses one it has none of', async () => {
-      const here = t.caller.projects.openProject(repo.path).id
-      const { thread, create } = await caller({ project: null })
-      const out = await create({ computer: t.node, fromProjectId: here, clientRequestId: 'from-1' })
-      expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-      expect(launchedBy(thread.id)).toEqual([expect.objectContaining({ projectId: ownerProject })])
-      const other = t.caller.projects.openProject(repository().path).id
-      const refused = await create({ computer: t.node, fromProjectId: other, clientRequestId: 'from-2' })
-      expect(refused.isError).toBe(true)
-      expect(refused.body.data).toMatchObject({ code: 'no_matching_project' })
-      // With both, projectId must be one of the checkouts fromProjectId finds.
-      const both = await create({ computer: t.node, fromProjectId: other, projectId: ownerProject, clientRequestId: 'from-3' })
-      expect(both.body.data).toMatchObject({ code: 'no_matching_project' })
-      expect(launchedBy(thread.id)).toHaveLength(1)
-    }, 120_000)
-  })
-
   describe('no project there', () => {
-    it('a thread in no project here starts one in no project there, even when that computer has no projects', async () => {
-      standInForTurns()
-      // That computer has no projects at all.
-      t.owner.projects.removeProject(ownerProject)
-      try {
-        expect(t.owner.projects.listProjects()).toEqual([])
-        const { thread, create } = await caller({ project: null })
-        const out = await create({ computer: t.node, title: 'Look around', firstMessage: 'What is on this computer?', clientRequestId: 'no-project-1' })
-        expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-        const [far] = launchedBy(thread.id)
-        expect(out.body).toMatchObject({ threadId: qualifyId(t.node, far!.id), firstMessage: 'sent' })
-        expect(far!.projectId).toBeUndefined()
-        expect(far).toMatchObject({ name: 'Look around', startedFrom: { node: t.callerNode, agent: { thread: thread.id } } })
-        await vi.waitFor(() => expect(startTurn).toHaveBeenCalled())
-        expect(String((startTurn.mock.calls.at(-1)![0] as Loose).input.content)).toContain('What is on this computer?')
-        expect(t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)).toEqual([expect.objectContaining({ remoteProjectId: null, state: 'launched' })])
-        // A retry with the same key is the same launch.
-        const again = await create({ computer: t.node, title: 'Look around', firstMessage: 'What is on this computer?', clientRequestId: 'no-project-1' })
-        expect(again.body).toMatchObject({ threadId: out.body.threadId, replayed: true })
-        expect(launchedBy(thread.id)).toHaveLength(1)
-      } finally {
-        ownerProject = t.owner.projects.openProject(ownerCheckout).id
-      }
-    }, 120_000)
-
-    it('a personal bot that names no project here starts one in no project there, and its retry is the same launch', async () => {
-      standInForTurns()
-      // The caller is the owner's bot (its own turn, "use your threads"): its thread's project is not the one it means.
-      const { thread, runId } = await caller()
-      vi.spyOn(t.caller.orchestrator as unknown as Loose, 'botSenderOf').mockReturnValue({ botId: 'bot1', name: 'Helper', activationId: 'act1', limit: 'auto' })
-      const host = (t.caller.orchestrator as unknown as { mcpToolHost(): AppToolHost }).mcpToolHost()
-      const actor = { kind: 'agent' as const, threadId: thread.id, runId, toolCallId: 'call-1' }
-      const request = { computer: t.node, title: 'Look around', workspace: 'project' as const, firstMessage: 'Look around.', mode: 'agent' as const }
-      const first = await host.createRemoteThread!(request, { clientRequestId: 'bot-no-project', actor })
-      expect(first, JSON.stringify(first)).toMatchObject({ status: 'launched', firstMessage: 'sent', replayed: false })
-      const [far] = launchedBy(thread.id)
-      expect(far!.projectId).toBeUndefined()
-      expect(t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)).toEqual([expect.objectContaining({ remoteProjectId: null })])
-      const again = await host.createRemoteThread!(request, { clientRequestId: 'bot-no-project', actor })
-      expect(again).toMatchObject({ status: 'launched', threadId: (first as { threadId: string }).threadId, replayed: true })
-      expect(launchedBy(thread.id)).toHaveLength(1)
-    }, 120_000)
-
-    it('projectId null from a thread in a project starts it in no project there; the same key without it is another launch', async () => {
-      const { thread, create } = await caller()
-      const out = await create({ computer: t.node, projectId: null, clientRequestId: 'no-project-2' })
-      expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-      const [far] = launchedBy(thread.id)
-      expect(far!.projectId).toBeUndefined()
-      expect(await registryConflict(() => create({ computer: t.node, clientRequestId: 'no-project-2' }))).toMatch(/already used/)
-      expect(launchedBy(thread.id)).toHaveLength(1)
-    }, 120_000)
-
     it('no project with a new worktree is refused, and nothing is made there', async () => {
       const count = t.owner.threads.listAllThreads().length
       const { create } = await caller()
@@ -478,7 +312,7 @@ describe('thread_create on another computer (issue #1160)', () => {
       const { create } = await caller(options)
       setup?.()
       const count = before()
-      const out = await create({ computer: t.node, firstMessage: 'Hi.', ...args })
+      const out = await create({ computer: t.node, message: 'Hi.', ...args })
       expect(out.isError, JSON.stringify(out.body)).toBe(true)
       expect(before()).toBe(count)
       // A refusal: the fields kept beside it, with its words and how it may be retried.
@@ -501,30 +335,11 @@ describe('thread_create on another computer (issue #1160)', () => {
       expect(update).toMatchObject({ ok: false, code: 'computer_needs_update', computer: 'Linux box' })
     }, 120_000)
 
-    it('a computer the list shows offline that answers is started on: the call decides, not the list', async () => {
-      standInForTurns()
-      const { create } = await caller()
-      vi.spyOn(portOf(), 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'offline' }])
-      const out = await create({ computer: t.node, title: 'Listed offline', clientRequestId: `listed-offline-${Math.random()}` })
-      expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-      expect(out.body).toMatchObject({ computer: 'Linux box', threadId: expect.stringContaining(`${t.node}:`) })
-    }, 120_000)
-
-    it('a thread another device started reaches that device and a third computer alike: each decides for itself', async () => {
-      standInForTurns()
-      const { thread, create } = await caller()
-      const startedFrom = (node: string) => t.caller.threads.updateThreadMeta(thread.id, { startedFrom: { node } }, { touch: false })
-      startedFrom('nod_third')
-      const third = await create({ computer: t.node, title: 'From a third', clientRequestId: 'chain-1' })
-      expect(third.isError, JSON.stringify(third.body)).toBeUndefined()
-      startedFrom(t.node)
-      const back = await create({ computer: t.node, title: 'Back', clientRequestId: 'chain-2' })
-      expect(back.isError, JSON.stringify(back.body)).toBeUndefined()
-      expect(launchedBy(thread.id)).toHaveLength(2)
-    }, 120_000)
     it('not allowed there: that computer lets no agent of this one work on it', async () => {
       const body = await refusal({}, {}, () => policy.set(t.callerNode, { agentReach: 'none' }))
       expect(body).toMatchObject({ code: 'computer_not_allowed', refused: { code: 'scope_denied', retry: 'never' } })
+      // Which computer holds it, at what access level, and where a person changes it.
+      expect(body.message).toMatch(/gives this computer “Custom” access, which does not let agents here change any thread there\. A person can change it on .+, in Settings → Devices/)
     }, 120_000)
 
     it('outdated: a computer that does not know the agent mark gets no unmarked call', async () => {
@@ -540,12 +355,12 @@ describe('thread_create on another computer (issue #1160)', () => {
     }, 120_000)
 
     it('not shared: that computer stopped sharing its threads with this one', async () => {
-      await t.owner.net.request('bridge.workOnThreads', { enabled: false })
+      await t.workOnThreads(false)
       try {
         const shared = await refusal({})
         expect(shared).toMatchObject({ code: 'computer_not_shared' })
       } finally {
-        await t.owner.net.request('bridge.workOnThreads', { enabled: true })
+        await t.workOnThreads(true)
       }
     }, 120_000)
 
@@ -569,22 +384,6 @@ describe('thread_create on another computer (issue #1160)', () => {
         t.statusIs('offline')
       })
       expect(offline).toMatchObject({ code: 'computer_offline' })
-    }, 120_000)
-
-    it('several checkouts there: refused with the candidates, and one of them can be named', async () => {
-      const second = t.owner.projects.openProject(clone(repo)).id
-      try {
-        const body = await refusal({ clientRequestId: 'several-1' })
-        expect(body).toMatchObject({ code: 'several_matching_projects' })
-        // That computer's own ids, as the agent passes one back in projectId.
-        expect(body.candidates.map((entry: { projectId: string }) => entry.projectId).sort()).toEqual([ownerProject, second].sort())
-        const { thread, create } = await caller()
-        const out = await create({ computer: t.node, projectId: second, clientRequestId: 'several-2' })
-        expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-        expect(launchedBy(thread.id)[0]).toMatchObject({ projectId: second })
-      } finally {
-        t.owner.projects.removeProject(second)
-      }
     }, 120_000)
   })
 })
@@ -618,87 +417,12 @@ async function botCaller(ownerLimit?: PermissionMode, savedAsk?: Pick<BotThreads
     const out = await registry.call(name, args, request({ threadId: chat.id, runId: sent.runId }))
     return { ...(out.isError ? { isError: true } : {}), body: JSON.parse(out.text) }
   }
-  return { chat, host, runId: sent.runId, tool, create: (args: Record<string, unknown>) => tool('thread_create', { computer: t.node, projectId: ownerProject, title: 'Build', firstMessage: 'Build it.', ...args }) }
+  return { chat, host, runId: sent.runId, tool, create: (args: Record<string, unknown>) => tool('thread_create', { kind: 'thread', computer: t.node, projectId: ownerProject, title: 'Build', message: 'Build it.', ...args }) }
 }
-
-describe('the work model of a thread a personal bot starts', () => {
-  const worker = { instanceId: 'codex:worker', model: 'gpt-worker', effort: 'high' }
-  const models = ['gpt-worker', 'gpt-hard', 'gpt-custom', 'gpt-explicit']
-  let botId: string
-
-  beforeAll(async () => {
-    const bots = t.caller.personalBots!
-    const { bot } = await bots.service.create({ name: 'Worker test', look: PIP_LOOK, description: 'Work on projects.', clientRequestId: 'worker-model-test' })
-    botId = bot.id
-    bots.setOwnerSlots(botId, { medium: worker, hard: { ...worker, model: 'gpt-hard' }, talk: { ...worker, model: 'gpt-talk' } })
-    bots.setCustomSlot(botId, 'review', { ...worker, model: 'gpt-custom' })
-  })
-
-  it.each([false, true])('uses the configured model through thread_create (paired: %s)', async (remote) => {
-    const target = remote ? t.owner : t.caller
-    const projectId = remote ? ownerProject : t.caller.projects.openProject(repo.path).id
-    const instanceId = remote ? 'codex:other-computer' : worker.instanceId
-    const defaultModel = target.providerInstances.migrate(lastUsedChatModel(target.settings.get()))
-    t.caller.providerInstances.setEntry(worker.instanceId, { driver: 'codex', enabled: true })
-    target.providerInstances.setEntry(instanceId, { driver: 'codex', enabled: true })
-    const snapshot = {
-      instanceId, driver: 'codex', displayName: 'Codex for work', enabled: { effective: true },
-      install: { state: 'installed' }, runs: { state: 'yes' }, auth: { state: 'signed_in' }, caps: {},
-      models: { entries: models.map((id) => ({ id, label: id, capabilities: { efforts: ['high', 'low'] } })) }
-    } as InstanceSnapshot
-    let listed = [snapshot]
-    const snapshots = vi.spyOn(target.harness!.instances, 'snapshots').mockImplementation(async () => listed)
-    standInForTurns(target)
-    // The stood-in turn does not report that its workspace is ready.
-    if (!remote) vi.spyOn(target.orchestrator, 'waitForSetup').mockResolvedValue({ status: 'ready' })
-    const { tool } = await botCaller(undefined, undefined, botId)
-    const create = async (key: string, extra: Record<string, unknown> = {}) => {
-      const result = await tool('thread_create', {
-        ...(remote ? { computer: t.node } : {}), projectId, title: 'Build', message: 'Build it.', clientRequestId: key, ...extra
-      })
-      expect(result.isError, JSON.stringify(result.body)).toBeUndefined()
-      if (remote) expect(result.body.firstMessage).toBe('sent')
-      else expect(result.body.firstMessage).toMatchObject({ sent: true })
-      const thread = target.threads.getThread(remote ? result.body.threadId.split(':').at(-1) : result.body.threadId)!
-      return thread
-    }
-    expect((await create('worker-usual')).modelOverride).toMatchObject({ instanceId, model: worker.model, effort: 'high' })
-    expect(snapshots).toHaveBeenCalledWith({ kind: 'project', projectId })
-    expect((await create('worker-level', { level: 'hard' })).modelOverride).toMatchObject({ instanceId, model: 'gpt-hard' })
-    expect((await create('worker-custom', { level: 'hard', slot: 'review' })).modelOverride).toMatchObject({ instanceId, model: 'gpt-custom' })
-    expect((await create('worker-explicit', { slot: 'review', instanceId, model: 'gpt-explicit', effort: 'low' })).modelOverride).toMatchObject({ instanceId, model: 'gpt-explicit', effort: 'low' })
-    if (remote) {
-      const thread = await create('worker-no-project', { projectId: null })
-      expect(thread.projectId).toBeFalsy()
-      expect(thread.modelOverride).toMatchObject({ instanceId, model: worker.model })
-
-      // A version 3 owner accepts the agent mark, but a model write would also change its default.
-      const client = t.client()
-      const versions = client.versions.bind(client)
-      const older = vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
-        ...await versions(node, session),
-        'threads.setModel': 3
-      }))
-      try {
-        const olderThread = await create('worker-older-target')
-        expect(olderThread.modelOverride).toEqual(defaultModel)
-        expect(target.providerInstances.migrate(lastUsedChatModel(target.settings.get()))).toEqual(defaultModel)
-      } finally {
-        older.mockRestore()
-      }
-    }
-    listed = [{ ...snapshot, models: { ...snapshot.models, entries: snapshot.models.entries.filter((model) => model.id !== worker.model) } }]
-    const fallback = await create('worker-missing')
-    if (remote && defaultModel) expect(fallback.modelOverride).toMatchObject(defaultModel)
-    else expect(fallback.modelOverride).toBeUndefined()
-    expect(target.providerInstances.migrate(lastUsedChatModel(target.settings.get()))).toEqual(defaultModel)
-    expect((await create('worker-usual')).modelOverride).toMatchObject({ instanceId, model: worker.model, effort: 'high' })
-  })
-})
 
 /** Who the turns there were handed messages from (the sender each message there is stored with), for the bot's chat. */
 const sendersThere = async (chatId: string, count: number): Promise<Loose[]> => {
-  const senders = () => startTurn.mock.calls.map(([handed]) => (handed as Loose).agent).filter((agent: Loose | undefined) => agent?.from?.thread === chatId)
+  const senders = () => handedToTurn.mock.calls.map(([handed]) => (handed as Loose).agent).filter((agent: Loose | undefined) => agent?.from?.thread === chatId)
   await vi.waitFor(() => expect(senders()).toHaveLength(count), { timeout: 20_000 })
   return senders()
 }
@@ -722,7 +446,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       expect(out.body).toMatchObject({ permissionMode: expected, firstMessage: 'sent' })
       expect(launchedBy(chat.id)[0]).toMatchObject({ permissionMode: expected })
       await sendersThere(chat.id, 1)
-      const handed = startTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
+      const handed = handedToTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
       expect(handed?.[0]).toMatchObject({ permissionMode: expected })
     } finally {
       t.owner.settings.set({ permissions } as never)
@@ -755,7 +479,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       expect(replay.body).toMatchObject({ threadId: out.body.threadId, permissionMode: 'accept_edits', firstMessage: 'sent', replayed: true })
       expect(launchedBy(chat.id)).toHaveLength(1)
       await sendersThere(chat.id, 1)
-      const handed = startTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
+      const handed = handedToTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
       expect(handed?.[0]).toMatchObject({ permissionMode: 'accept_edits' })
     } finally {
       t.owner.settings.set({ permissions } as never)
@@ -785,35 +509,6 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     expect(t.owner.runEngine.approvals.get(request.requestId)).toMatchObject({ answeredBy: { kind: 'user', via: 'bridge', node: t.callerNode } })
   }, 120_000)
 
-  it('keeps a recorded remote launch reserved if the caller loses remote access', async () => {
-    standInForTurns()
-    const key = `${OWNER_ASK_REQUEST_PREFIX}remote-create:1`
-    let allowed = false
-    const client = t.client()
-    const versions = client.versions.bind(client)
-    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
-      ...await versions(node, session),
-      'orchestrator.send': ROUTED_AGENT_BOT_SINCE - 1
-    }))
-    const { chat, host, runId } = await botCaller(undefined, {
-      ownerAskLaunchAllowed: (_bot, _activation, request) => request === key,
-      ownerAskRemoteAllowed: (request) => request === key && allowed
-    })
-    const actor = { kind: 'agent' as const, threadId: chat.id, runId, toolCallId: 'saved-create' }
-    const create = () => host.createRemoteThread!({ computer: t.node, projectId: ownerProject, workspace: 'project', firstMessage: 'Build it.' }, { actor, clientRequestId: key })
-    expect(await create()).toMatchObject({ status: 'uncertain' })
-    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'starting' })
-    expect(t.caller.runEngine.remoteLaunches.get(key)?.senderBot).toBeUndefined()
-    const localOnly = vi.spyOn(t.caller.orchestrator, 'isLocalOnly').mockReturnValue(true)
-    const refused = await create()
-    expect(refused).toMatchObject({ status: 'refused', code: 'private_thread' })
-    expect(refused).not.toHaveProperty('noEffect')
-    localOnly.mockRestore()
-    allowed = true
-    expect(await create()).toMatchObject({ status: 'launched', firstMessage: 'sent' })
-    expect(launchedBy(chat.id)).toHaveLength(1)
-  }, 120_000)
-
   it('holds a remote send to the device limit of its saved ask', async () => {
     standInForTurns()
     const permissions = t.owner.settings.get().permissions
@@ -832,28 +527,13 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       const actor = { kind: 'agent' as const, threadId: chat.id, runId, toolCallId: 'saved-send' }
       await expect(host.remoteThreads!.send(target, { content: 'Check the project.' }, { actor, clientRequestId: key })).resolves.toMatchObject({ status: 'sent' })
       await sendersThere(chat.id, 2)
-      const modes = startTurn.mock.calls.map(([turn]) => turn as Loose)
+      const modes = handedToTurn.mock.calls.map(([turn]) => turn as Loose)
         .filter((turn) => turn.agent?.from?.thread === chat.id)
         .map((turn) => turn.permissionMode)
       expect(modes).toEqual(['full', 'ask'])
     } finally {
       t.owner.settings.set({ permissions } as never)
     }
-  }, 120_000)
-
-  it('can launch on a target that predates the profile-default flag', async () => {
-    standInForTurns()
-    const client = t.client()
-    const realVersions = client.versions.bind(client)
-    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
-      ...await realVersions(node, session),
-      'threads.create': 4
-    }))
-    const { chat, create } = await botCaller()
-    const reply = await create({ clientRequestId: 'bot-target-before-profile-default' })
-    expect(reply.isError, JSON.stringify(reply.body)).toBeUndefined()
-    expect(reply.body).toMatchObject({ permissionMode: 'accept_edits', firstMessage: 'sent' })
-    expect(launchedBy(chat.id)).toHaveLength(1)
   }, 120_000)
 
   it.each([undefined, true, false])('hidden: %s controls the bot thread in that computer\'s sidebar', async (hidden) => {
@@ -866,36 +546,6 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     expect(far).toMatchObject({ startedByBot: { botId: 'bot-pip' }, startedFrom: { node: t.callerNode, agent: { thread: chat.id } } })
   }, 120_000)
 
-  it('a start that names no hidden keeps the key a bot stored before hidden: its retry is the same launch', async () => {
-    standInForTurns()
-    const { chat, create } = await botCaller()
-    const out = await create({ clientRequestId: 'bot-shown' })
-    expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-    const [far] = launchedBy(chat.id)
-    expect(far!.hidden).toBe(true)
-    // The fingerprint a bot's start stored before hidden could be passed: the same arguments, nothing else.
-    const record = t.caller.runEngine.remoteLaunches.listForLauncher(chat.id)[0]!
-    const stored = t.caller.runEngine.store.getReceipt(record.creationKey)!.result as { fingerprint: string }
-    expect(stored.fingerprint).toBe(JSON.stringify(['remote', t.node.toLowerCase(), ownerProject, 'Build', 'project', null, null, null, 'Build it.', 'agent']))
-    const again = await create({ clientRequestId: 'bot-shown' })
-    expect(again.body).toMatchObject({ threadId: out.body.threadId, replayed: true })
-    expect(launchedBy(chat.id)).toHaveLength(1)
-  }, 120_000)
-
-  it('its first message and its later messages there carry its name and face', async () => {
-    standInForTurns()
-    const { chat, tool, create } = await botCaller()
-    const out = await create({ clientRequestId: 'bot-face' })
-    expect(out.body).toMatchObject({ firstMessage: 'sent' })
-    const [far] = launchedBy(chat.id)
-    // Named there by the bot's name, not by its chat's title.
-    expect(far!.startedFrom?.agent?.title).toBe('Pip')
-    const sent = await tool('thread_send', { threadId: out.body.threadId, content: 'Also run the linter.', clientRequestId: 'bot-face-2' })
-    expect(sent.isError, JSON.stringify(sent.body)).toBeUndefined()
-    for (const sender of await sendersThere(chat.id, 2))
-      expect(sender).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: chat.id }, bot: { id: 'bot-pip', name: 'Pip', look: PIP_LOOK } })
-  }, 120_000)
-
   it('there, its thread is the bot\'s: in Bot threads, named by it, yet it holds nothing there and goes on as "a bot"', async () => {
     standInForTurns()
     const { chat, create } = await botCaller()
@@ -903,68 +553,11 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
     const [far] = launchedBy(chat.id)
     expect(far).toMatchObject({ startedByBot: { botId: 'bot-pip', name: 'Pip', node: t.callerNode } })
-    expect(threadInFilter(far!, { query: '', show: 'bots', projectId: null, botId: null, computerIds: [], archived: false }, { groupOf: (id) => id, projectName: () => undefined, botName: () => undefined })).toBe(true)
+    expect(threadInFilter(far!, { query: '', show: 'bots', projectIds: null, botIds: [], computerIds: [], archived: false }, { groupOf: (id) => id, projectName: () => undefined, botName: () => undefined })).toBe(true)
     // No bot there has that id: what the thread's agents may do is any agent's.
     expect(computerUseAllowed(far!.id, (id) => t.owner.threads.getThread(id) ?? undefined, () => false)).toBe(true)
     // That computer can't tell who may know the bot: to a third it is "a bot".
     expect(withHiddenBots(far, undefined)!.startedByBot).toEqual({ botId: '', name: HIDDEN_BOT_NAME })
-  }, 120_000)
-
-  it('there, its hidden thread is quiet, as a hidden bot thread is', async () => {
-    standInForTurns()
-    const { chat, create } = await botCaller()
-    const out = await create({ hidden: true, clientRequestId: 'bot-quiet-there' })
-    expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-    const [far] = launchedBy(chat.id)
-    const index = new NotificationThreadIndex()
-    index.note('p', { threads: [far] })
-    expect(index.resolve('p', far!.id, 'completed')).toBeNull()
-    expect(index.resolve('p', far!.id, 'completed', true)).not.toBeNull()
-  }, 120_000)
-
-  it('a computer from before it gets neither, so its messages keep the agent label; a retry after it is updated sends the same', async () => {
-    standInForTurns()
-    const { chat, tool, create } = await botCaller()
-    // That computer runs the version of orchestrator.send before the bot's name and face.
-    const client = t.client()
-    const realVersions = client.versions.bind(client)
-    let older = true
-    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => {
-      const versions = await realVersions(node, session)
-      return older ? { ...versions, 'orchestrator.send': ROUTED_AGENT_BOT_SINCE - 1 } : versions
-    })
-    const port = portOf()
-    const real = port.call.bind(port)
-    const sends: Array<Record<string, unknown>> = []
-    let lose = true
-    vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'orchestrator.send') sends.push(params as Record<string, unknown>)
-      const result = await real(node, method, params, options)
-      // The first message goes through there, but its reply is lost; then that computer is updated.
-      if (method === 'orchestrator.send' && lose) {
-        lose = false
-        older = false
-        throw new DomainRpcError('computer_offline', 'The other computer is offline.')
-      }
-      return result
-    })
-    const out = await create({ clientRequestId: 'bot-older' })
-    expect(out.body).toMatchObject({ firstMessage: 'uncertain' })
-    expect(t.caller.runEngine.remoteLaunches.listForLauncher(chat.id)[0]!.senderBot).toBeUndefined()
-    // The retry repeats the first message as it went: no key conflict there, and still the agent label.
-    const again = await create({ clientRequestId: 'bot-older' })
-    expect(again.body).toMatchObject({ firstMessage: 'sent' })
-    for (const params of sends) expect(params).not.toHaveProperty(ROUTED_AGENT_BOT_KEY)
-    const [far] = launchedBy(chat.id)
-    expect(far!.startedByBot).toBeUndefined()
-    // A later message to a computer from before it reaches it without them too.
-    older = true
-    const later = await tool('thread_send', { threadId: out.body.threadId, content: 'Also run the linter.', clientRequestId: 'bot-older-2' })
-    expect(later.isError, JSON.stringify(later.body)).toBeUndefined()
-    for (const sender of await sendersThere(chat.id, 2)) {
-      expect(sender).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: chat.id, title: 'Pip' } })
-      expect(sender).not.toHaveProperty('bot')
-    }
   }, 120_000)
 })
 

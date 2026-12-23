@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { hydrateMessageImages } from '../lib/messageImages'
 import { ipcErrorLine } from '../lib/errorText'
 import { useAppStore } from '../stores/appStore'
@@ -19,11 +19,21 @@ export function EarlierMessagesErrorView({ error, onRetry }: EarlierMessagesErro
   )
 }
 
+// The pages on their way, by thread and place: whoever asks for one of them meanwhile waits for the same answer.
+const onTheirWay = new Map<string, Promise<void>>()
+
 /** Loads the page of messages before `before` into the open thread. */
-export async function loadEarlierPage(threadId: string, before: string): Promise<void> {
-  const page = await window.mousse.threads.loadEarlier(threadId, before)
-  useAppStore.getState().applyEarlierMessages(threadId, page.messages, page.earlier)
-  void hydrateMessageImages(threadId)
+export function loadEarlierPage(threadId: string, before: string): Promise<void> {
+  const key = JSON.stringify([threadId, before])
+  const loading = onTheirWay.get(key)
+  if (loading) return loading
+  const page = (async () => {
+    const { messages, earlier } = await window.mousse.threads.loadEarlier(threadId, before)
+    useAppStore.getState().applyEarlierMessages(threadId, before, messages, earlier)
+    void hydrateMessageImages(threadId)
+  })().finally(() => onTheirWay.delete(key))
+  onTheirWay.set(key, page)
+  return page
 }
 
 /**
@@ -50,9 +60,12 @@ const LIST = '.an-message-list'
  */
 const nearTop = (list: HTMLElement): boolean => list.scrollTop <= 2 * list.clientHeight
 
-/** The loaded messages are shown and do not fill the view: there is nothing to scroll up, so the next page loads by itself. */
+/**
+ * The loaded messages are shown and do not fill the view: there is nothing to scroll up, so the next page loads by
+ * itself. A transcript behind another page (Usage) has no height, and fills nothing.
+ */
 const unfilled = (list: HTMLElement): boolean =>
-  list.querySelector('[data-turn-key]') !== null && list.scrollHeight - list.clientHeight < 1
+  list.clientHeight > 0 && list.querySelector('[data-turn-key]') !== null && list.scrollHeight - list.clientHeight < 1
 
 /**
  * The selected thread's older messages load as the reader scrolls its transcript up near the top, a page at a time;
@@ -67,40 +80,36 @@ export function EarlierMessagesBar() {
   const marker = useRef<HTMLSpanElement>(null)
   // A page that failed is not loaded again by scrolling; Retry still loads it.
   const failedAt = useRef<string | null>(null)
-  const loading = useRef(false)
   // The reader moved the transcript (wheel, keys, touch, a scrollbar drag) since the last page came in. The view moves
   // by itself when a page comes in, and a move nobody made asks for nothing: one turn of the wheel, one page at most.
   const readerMoved = useRef(false)
 
+  const before = earlier?.before
+  const load = useCallback((): void => {
+    if (!threadId || before === undefined || failedAt.current === before) return
+    void loadEarlierPage(threadId, before)
+      .catch((cause: unknown) => {
+        const now = useAppStore.getState()
+        if (now.activeThreadId !== threadId || now.earlierByThread[threadId]?.before !== before) return
+        failedAt.current = before
+        setError(ipcErrorLine(cause) || 'Could not load earlier messages.')
+      })
+  }, [threadId, before])
+
+  // The transcript begins elsewhere now (a page came in, a newer view, another thread): what failed was for the old place.
   useEffect(() => {
     setError('')
     failedAt.current = null
     readerMoved.current = false
-  }, [threadId])
+  }, [threadId, before])
 
   useEffect(() => {
     // The transcript this loads for: the one in this pane (a side chat's is not).
     const pane = marker.current?.parentElement
-    if (!threadId || !earlier || !pane) return
+    if (!earlier || !pane) return
     const paneList = (target: EventTarget | null): HTMLElement | null => {
       const list = target instanceof Element ? target.closest<HTMLElement>(LIST) : null
       return list && pane.contains(list) ? list : null
-    }
-    const load = (): void => {
-      if (loading.current || failedAt.current === earlier.before) return
-      loading.current = true
-      void loadEarlierPage(threadId, earlier.before)
-        .then(() => {
-          readerMoved.current = false
-          setError('')
-        })
-        .catch((cause: unknown) => {
-          failedAt.current = earlier.before
-          setError(ipcErrorLine(cause) || 'Could not load earlier messages.')
-        })
-        .finally(() => {
-          loading.current = false
-        })
     }
     let lastTop = pane.querySelector<HTMLElement>(LIST)?.scrollTop ?? Number.POSITIVE_INFINITY
     const onScroll = (event: Event): void => {
@@ -134,21 +143,12 @@ export function EarlierMessagesBar() {
       document.removeEventListener('wheel', onWheel, true)
       for (const type of ['keydown', 'pointerdown', 'touchmove']) document.removeEventListener(type, onInput, true)
     }
-  }, [threadId, earlier])
+  }, [load, earlier])
 
   const retry = () => {
-    if (loading.current || !threadId || !earlier) return
     failedAt.current = null
     setError('')
-    loading.current = true
-    void loadEarlierPage(threadId, earlier.before)
-      .catch((cause: unknown) => {
-        failedAt.current = earlier.before
-        setError(ipcErrorLine(cause) || 'Could not load earlier messages.')
-      })
-      .finally(() => {
-        loading.current = false
-      })
+    load()
   }
   return (
     <>

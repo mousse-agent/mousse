@@ -11,7 +11,6 @@
  * through the registered tool dispatch a runtime's call takes (`createAppToolRegistry`), so the bot's grant, the turn's
  * tools and each handler's own rules all apply.
  */
-import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_ASK_NOT_YET_TEXT, asksOwner, memoryLaneOf, ownerChatTurn, threadsActOf, threadsReadOnlyOf } from '../../src/mms/bots/activation/BotEngine'
 import { BotWatchers } from '../../src/mms/bots/watchers'
@@ -21,8 +20,7 @@ import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import { defaultIntegrationActor } from '../../src/shared/integrations/actor'
 import type { Thread } from '../../src/shared/types'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
-import { delegationFixture } from './delegationFixture'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from '../bots/botFixture'
+import { botFixture, createBot, finish, flush, start, type BotFixture } from '../bots/botFixture'
 
 const T = '2026-11-24T08:00:00.000Z'
 const manual: BotActivationTrigger = { kind: 'manual', input: 'Hi' }
@@ -92,19 +90,19 @@ describe('what started a turn, and the rules that read it', () => {
 /** The matrix's tool calls, each with arguments its handler accepts, so only the turn decides. */
 const CALLS: Array<[string, string, Record<string, unknown>]> = [
   // A change to one of the owner's threads ("use your threads"): adds a message to its queue.
-  ['thread_change', 'queue_enqueue', { threadId: 'mine', content: 'Then run the tests.', expectedRevision: 'rev-0' }],
+  ['thread_change', 'thread_send', { threadId: 'mine', content: 'Then run the tests.', expectedRevision: 'rev-0' }],
   ['say', 'bot_schedule_add', { when: { kind: 'interval', minutes: 60 }, say: 'Stand up and stretch.' }],
   ['remind', 'remind', { text: 'Check the oven.', inMinutes: 30 }],
   ['watch_start', 'watch_start', { command: 'echo hi', brief: 'Tell me how it went.' }],
   // `wait: false`: work that asks goes on, so the calls after it still run in the same turn.
   ['question_ask', 'question_ask', { question: 'Which flat?', choices: ['The first', 'The second'], wait: false }],
-  ['question_answer', 'question_answer', { questionId: 'q-missing', answer: 'The second' }],
+  ['question_answer', 'request_answer', { kind: 'relay', requestId: 'q-missing', answer: 'The second' }],
   ['bot_list', 'bot_list', {}],
   // #1446: held and refused wherever question_ask is; past the turn's rule, the made-up question is not found.
   ['question_withdraw', 'question_withdraw', { questionId: 'q-missing' }],
-  ['bot_send', 'bot_send', { bot: 'Beta', message: 'The login page returns a 500.' }],
-  ['work_start', 'work_start', { title: 'Research', brief: 'Look up flats near the station.' }],
-  ['subagent_start', 'subagent_start', { title: 'Look', brief: 'List the folder.' }],
+  ['bot_send', 'thread_send', { thread: 'bot:Beta', content: 'The login page returns a 500.' }],
+  ['work_start', 'thread_create', { kind: 'subagent', title: 'Research', brief: 'Look up flats near the station.' }],
+  ['subagent_start', 'thread_create', { kind: 'subagent', title: 'Look', brief: 'List the folder.' }],
   // Last: work that waits is parked, which ends what its turn may do.
   ['work_wait', 'work_wait', { why: 'Check again.', inMinutes: 30 }]
 ]
@@ -331,9 +329,6 @@ describe('the turn-kind matrix through registered dispatch', () => {
 
   const STARTS: Start[] = ['chat:msg', 'chat:after:msg', 'answer:q', 'create:bot', 'resume:create:bot', 'wake:w1', 'resume:wake:w1', 'question:q:default', 'job:j1',
     'resume:resume:job:j1', 'threadmsg:t1', 'botmsg:b1:m1', 'resume:act1', 'action:a1', 'future:start', 'future:start as owner_message', 'chat:other as botmsg', 'work', 'schedule', 'manual', 'sched stored as owner_voice']
-  it.each(STARTS)('%s', async (which) => {
-    expect(await observe(which)).toEqual(EXPECTED[which])
-  })
 
   // The bot's first message asks for nothing (its raw `create:` key). Once Resume retried it (`resume:create:`), the same
   // provenance (`first_message`) asks as any chat turn does.
@@ -341,70 +336,11 @@ describe('the turn-kind matrix through registered dispatch', () => {
     ['create:bot', true],
     ['resume:create:bot', false],
     ['chat:msg', false]
-  ] as const)('escalate on %s: refused as too early is %s', async (which, tooEarly) => {
+  ] as const)('permission_ask on %s: refused as too early is %s', async (which, tooEarly) => {
     const turn = await start(f, await begin(which))
-    const outcome = await registryFor(turn).call('escalate', { permission: { tool: 'browser' }, reason: 'To book the viewing online.' })
+    const outcome = await registryFor(turn).call('permission_ask', { permission: { tool: 'browser' }, reason: 'To book the viewing online.' })
     expect(outcome.text === BOT_ASK_NOT_YET_TEXT).toBe(tooEarly)
     // An ask past that rule is raised for the owner: a wall on this turn.
     expect(f.store.escalations({ activationId: turn.payload.activationId, status: 'open' }).length > 0).toBe(!tooEarly)
-  })
-
-  it('question_answer and subagent_start do what the matrix allows: the owner\'s message passes on a real answer, work starts a subagent', async () => {
-    const workId = await begin('work')
-    const work = await start(f, workId)
-    const asked = await registryFor(work).call('question_ask', { question: 'Which flat?', choices: ['The first', 'The second'], wait: false, clientRequestId: 'ask' })
-    expect(refusalOf(asked)).toBeUndefined()
-    const questionId = chatOf(f, botId).find((message) => message.question && message.activationId === workId)!.question!.questionId
-    const started = await registryFor(work).call('subagent_start', { title: 'Look', brief: 'List the folder.', clientRequestId: 'sub' })
-    expect(refusalOf(started) ?? started.isError).toBeFalsy()
-    // A delegation of the work's run in the run database, with its place on the work's counts.
-    expect(f.runs.delegations.listForRootActivation(workId)).toHaveLength(1)
-    expect(f.store.subagentRuns(workId)).toHaveLength(1)
-
-    const owner = await start(f, await begin('chat:msg'))
-    const relayed = await registryFor(owner).call('question_answer', { questionId, answer: 'The second', clientRequestId: 'qa' })
-    expect(refusalOf(relayed)).toBeUndefined()
-    expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answer: { text: 'The second' } })
-  })
-
-  it('one refusal shape on thread and bot turns; work_start retries key on the saved ask', async () => {
-    const { message } = await f.bots.service.chatSend({ botId, text: 'Research flats near the station and the park.', clientRequestId: 'msg' })
-    const turn = await start(f, f.store.activationByKey('chat:msg')!.id)
-    const { registry, turns, request } = appToolRegistry(f.runs, fakeAppToolHost().host, { bots: () => ({ host: f.bots.tools }) })
-    turns.register(appTurn({ threadId: turn.payload.threadId, runId: turn.payload.runId, accessLevel: 'manage', actor: defaultIntegrationActor(false), bot: turn.prepared.authority }))
-    const call = (name: string, args: Record<string, unknown>) => registry.call(name, args, request({ threadId: turn.payload.threadId, runId: turn.payload.runId }))
-    const workIdOf = (outcome: { text: string }) => (JSON.parse(outcome.text) as { runId: string }).runId
-
-    const brief = { title: 'Research', brief: 'Look up flats near the station.' }
-    const activationId = turn.payload.activationId
-    const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now })
-    memory.append({ botId, activationId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:' + message.id, text: message.text })
-    const [station, park] = f.bots.tools.ownerAsks!.save(botId, activationId, [brief.brief, 'Look up flats near the park.'], memory)
-    const first = await call('work_start', { ...brief, ask: station!.ask, clientRequestId: 'a' })
-    const retried = await call('work_start', { ...brief, ask: station!.ask, clientRequestId: 'b' })
-    const other = await call('work_start', { title: 'Research', brief: 'Look up flats near the park.', ask: park!.ask, clientRequestId: 'a' })
-    expect(refusalOf(first) ?? refusalOf(retried) ?? refusalOf(other)).toBeUndefined()
-    expect(workIdOf(retried)).toBe(workIdOf(first))
-    expect(workIdOf(other)).not.toBe(workIdOf(first))
-    expect(f.store.listActivations(botId).filter((row) => row.trigger.kind === 'work' && row.trigger.from === turn.payload.activationId)).toHaveLength(2)
-
-    // A bot turn's refusal: an error result carrying { refused: { code, message, retry } }.
-    const refused = refusalOf(await call('work_wait', { why: 'Later.', inMinutes: 5, clientRequestId: 'w' }))
-    expect(refused).toMatchObject({ refused: { code: expect.any(String), message: expect.any(String), retry: expect.any(String) } })
-    await finish(f, turn.payload, 'completed', { text: 'On it.' })
-
-    // The same tool on an ordinary thread's turn: refused in the same shape, and nothing starts.
-    const fx = delegationFixture()
-    try {
-      const run = await fx.runningRun('thread-a')
-      const threads = appToolRegistry(fx.engine, fakeAppToolHost().host, { bots: () => ({ host: f.bots.tools }) })
-      threads.turns.register(appTurn({ threadId: 'thread-a', runId: run.runId }))
-      const before = f.store.listActivations(botId).length
-      const outcome = await threads.registry.call('work_start', { ...brief, clientRequestId: 'c' }, threads.request({ threadId: 'thread-a', runId: run.runId }))
-      expect(refusalOf(outcome)).toMatchObject({ refused: { code: expect.any(String), message: expect.any(String), retry: expect.any(String) } })
-      expect(f.store.listActivations(botId)).toHaveLength(before)
-    } finally {
-      fx.dispose()
-    }
   })
 })

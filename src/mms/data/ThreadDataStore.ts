@@ -1,21 +1,18 @@
 import type { ModelOverride } from '../../shared/providerInstances'
-import { upgradeSelection } from '../../shared/modelSelection'
 import type { PermissionMode } from '../../shared/permissionMode'
 import { createErrorProvider } from '../../shared/errors'
 import type { AgentAccessLevel } from '../../shared/settings'
 import {
   copyFileSync,
   existsSync,
-  linkSync,
   mkdirSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync
 } from 'fs'
-import { basename, join } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import { cacheSignature } from './FileSignature'
 import { EventEmitter } from 'events'
 import { v4 as uuidv4, v5 as uuidv5, validate as uuidValidate, version as uuidVersion } from 'uuid'
@@ -23,12 +20,12 @@ import type {
   Agent,
   ChatMessage,
   MousseAgentSessionSnapshot,
-  NativeLlmContext,
   Project,
   QueuedMessage,
   SubagentWorkspaceBinding,
   Task,
   Thread,
+  ThreadContextState,
   ThreadSetupFailure,
   ThreadData,
   ThreadLineage,
@@ -39,51 +36,51 @@ import type {
   ThreadStartedFrom
 } from '../../shared/types'
 import type { ThreadArchiveKept } from '../../shared/archiveBlockers'
+import type { ComputerId } from '../../shared/ref'
+import { showChatOnly } from '../../shared/chatOnly'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
-import { normalizeQueuedMessages } from '../queue/ThreadMessageQueue'
-import { loadQueueImages, storeQueueImages, sweepQueueImages } from '../queue/queueImageFiles'
-import type { QueueJournal } from '../queue/queueJournal'
-import { holdThreadDataMutationLock, withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
+import { sweepOrphanQueueImages } from '../queue/queueImageFiles'
+import type { ConsumedWrite, MessageQueue } from '../run/MessageQueue'
+import { withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
 import { backgroundSaveAt, finishAllBackgroundSaves, finishBackgroundSaveAt, registerBackgroundSave, unregisterBackgroundSave } from './backgroundSaves'
 import type { ProjectManager } from './ProjectManager'
 import { getMousseHomeDir } from './paths'
-import { atomicWriteJsonSync, fsyncDirectorySync } from './AtomicFs'
-import { ThreadGenerationStore } from './ThreadGenerationStore'
-import { ThreadRecoveryService } from './ThreadRecoveryService'
+import { lineageForChild } from './subagentLineage'
+import { atomicWriteJsonAsync, atomicWriteJsonSync } from './AtomicFs'
 import { ThreadStorageLayout } from './ThreadStorageLayout'
-import { ThreadStorageMigration } from './ThreadStorageMigration'
-import { ThreadTrashService, type LegacyTrashDiagnostic } from './ThreadTrashService'
 import { ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
-import { currentLifecycleOperation, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { pullRequestSummaryFields, summaryOfLink, threadPullRequestsOf, withThreadPullRequest, type GitPullRequestInfo, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { ThreadGoal } from '../../shared/threadGoal'
 import { registerThreadLifecycleGate, withThreadLifecyclePath, withThreadLifecyclePaths } from '../queue/ThreadLifecycleAdmission'
 import { FileLockBusyError, withFileLock } from '../scheduled/fileLock'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { pathsEqual } from '../profiles/pathSafety'
-import {
-  legacyFingerprint,
-  readJsonFile,
-  readLegacyThreadData,
-  sameFingerprint,
-  hasUnsettledGenerations,
-  settleLegacyGenerations,
-  ThreadDataCorruptionError,
-  validateArray,
-  type FileStamp
-} from './legacyThreadData'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
 import { INDEX_FILE } from './threadDb/threadIndex'
-import type { MessageEstimate } from '../orchestrator/contextEstimate'
 import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
+import { withoutWords } from './threadDb/collections'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
 import { stampOf as threadDbStampOf } from './threadDb/threadIndex'
-import { publishStagedBlobs } from './threadDb/threadBlobs'
 import { forEachYielding } from '../startup/startupTiming'
-import { withArchivedAt } from '../../shared/archivedAt'
 
-export { ThreadDataCorruptionError } from './legacyThreadData'
+
+export class ThreadDataCorruptionError extends Error {
+  constructor(readonly filePath: string, cause?: unknown) {
+    super(`Corrupt thread data: ${filePath}${cause instanceof Error ? ` (${cause.message})` : ''}`)
+    this.name = 'ThreadDataCorruptionError'
+  }
+}
+
+function readJsonFile<T>(filePath: string, fallback: T): T {
+  if (!existsSync(filePath)) return fallback
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf-8')) as T
+  } catch (error) {
+    throw new ThreadDataCorruptionError(filePath, error)
+  }
+}
 
 interface ThreadMeta {
   id: string
@@ -106,6 +103,10 @@ interface ThreadMeta {
   answeredAsJournaled?: true
   /** See `Thread.hidden`. */
   hidden?: true
+  /** See `Thread.muted`. */
+  muted?: true
+  /** See `Thread.hide`. */
+  hide?: Thread['hide']
   startedFrom?: ThreadStartedFrom
   /** See `Thread.sentFrom`. */
   sentFrom?: ThreadSentFrom
@@ -117,6 +118,8 @@ interface ThreadMeta {
   localOnly?: true
   /** See `Thread.incognito`. Written only with the first `meta.json`, always with `localOnly`. */
   incognito?: true
+  /** See `Thread.unwritten`. Written only with the first `meta.json`. */
+  unwritten?: true
   /** See `Thread.botOwned`. */
   botOwned?: true
   /** See `Thread.automationManager`. */
@@ -163,16 +166,21 @@ export interface ThreadSearchResult {
   archived?: true
 }
 
-type ScoredSearchResult = ThreadSearchResult & { score: number }
+type ScoredSearchResult = ThreadSearchResult & { score: number; updatedAt: string }
+
+interface SearchCandidateGroup {
+  query: string
+  words: string[]
+  threads: Thread[]
+}
 
 interface SearchPlan {
   normalized: string
+  words: string[]
   projectNameById: Map<string, string>
   titles: ScoredSearchResult[]
-  /** Threads that may match, in the order transcripts are read. */
-  candidates: Thread[]
-  /** The candidates whose transcripts a bounded scan reads. */
-  scan: Thread[]
+  /** Candidate threads grouped by the words still needed from their transcripts. */
+  candidateGroups: SearchCandidateGroup[]
 }
 
 export interface MessagePageResult {
@@ -183,17 +191,12 @@ export interface MessagePageResult {
   epoch: number
 }
 
-export type ThreadImportOutcome =
-  | { status: 'imported'; messages: number }
-  | { status: 'already' }
-  | { status: 'failed'; reason: string }
-
 export interface ThreadDataPatch {
   messages?: ChatMessage[]
   agents?: Agent[]
   tasks?: Task[]
-  /** undefined preserves; null explicitly clears the durable context. */
-  llmContext?: NativeLlmContext | null
+  /** undefined preserves; null explicitly clears the durable context state. */
+  contextState?: ThreadContextState | null
   /** undefined preserves; null explicitly clears durable subagent sessions. */
   mousseAgentSessions?: MousseAgentSessionSnapshot[] | null
 }
@@ -304,6 +307,48 @@ function workStretch(): object {
 
 /** How long a changed standalone index entry may wait in memory before the file is written. */
 const STANDALONE_INDEX_WRITE_MS = 1_000
+
+/**
+ * The standalone index's writer: its entries as last read or written, the entry edits not yet written, the debounce
+ * timer and the flush on its way. One per `threads-index.json` in this process, shared by every store on that folder,
+ * so a flush is never stale against a write another store made: they bump one generation. A store never keeps the
+ * writer itself; it looks it up by path on each use (`standaloneIndexWriterAt`), so no store can write through an
+ * old one. The writer is dropped only when no store has it open and it has no work left (`dropIdleStandaloneIndexWriter`);
+ * a store that opens while a flush, retry or debounce is outstanding joins that same writer. Another process never
+ * writes the file meanwhile: one daemon owns an installation (the owner lease in `MousseMainService.create`).
+ */
+interface StandaloneIndexWriter {
+  entries: Thread[] | null
+  stamp: string | undefined
+  /** Thread id to the version of its newest unwritten edit; a flush clears only the versions it wrote. */
+  readonly pending: Map<string, number>
+  entrySeq: number
+  timer?: ReturnType<typeof setTimeout>
+  writeInFlight: Promise<void> | null
+  dirty: boolean
+  gen: number
+  /** Stores that have it open (constructed and not yet closed). */
+  users: number
+}
+
+const standaloneIndexWriters = new Map<string, StandaloneIndexWriter>()
+
+function standaloneIndexWriterAt(key: string): StandaloneIndexWriter {
+  let writer = standaloneIndexWriters.get(key)
+  if (!writer) {
+    writer = { entries: null, stamp: undefined, pending: new Map(), entrySeq: 0, writeInFlight: null, dirty: false, gen: 0, users: 0 }
+    standaloneIndexWriters.set(key, writer)
+  }
+  return writer
+}
+
+/** Drops the writer once nothing needs it: no open store, no flush on its way, no retry or debounce timer, no unwritten edit. */
+function dropIdleStandaloneIndexWriter(key: string): void {
+  const writer = standaloneIndexWriters.get(key)
+  if (!writer || writer.users > 0 || writer.writeInFlight || writer.timer || writer.pending.size || writer.dirty) return
+  standaloneIndexWriters.delete(key)
+}
+
 /** Ids `getThread` found nowhere, kept while the lists are as they were; dropped whole past this many. */
 const MISSING_THREADS_MAX = 1_000
 /** `freshGroups` key of the standalone index file itself (group keys are '' and project ids). */
@@ -352,28 +397,12 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
-/** Marks a thread exported back to JSON (`exportThreadToJson`); it is not imported again by itself. */
-const EXPORTED_MARKER = 'thread-db-exported.json'
-
-/** Import and create files a crashed process left behind; an hour old, so none belongs to an import still running. */
-function removeAbandonedImports(threadDir: string): void {
-  const cutoff = Date.now() - 60 * 60_000
-  for (const name of readdirSync(threadDir)) {
-    if (!/^thread\.db\.(import|create)-/.test(name)) continue
-    try {
-      if (statSync(join(threadDir, name)).mtimeMs < cutoff) rmSync(join(threadDir, name), { recursive: true, force: true })
-    } catch {
-      // Gone already.
-    }
-  }
-}
-
 export function executionThreadId(executionKey: string): string {
   if (!executionKey || executionKey.length > 1024) throw new Error('Invalid execution thread key')
   return uuidv5('mousse-execution-thread:' + executionKey, uuidv5.URL)
 }
 
-/** What `searchThreads` is asked to do for a caller that may see only part of the profile. */
+/** What `searchThreadsAsync` is asked to do for a caller that may see only part of the profile. */
 export interface ThreadSearchOptions {
   /** Subagent threads fold under their parent (see `visibleThreads`). */
   hideSubagents?: boolean
@@ -381,28 +410,33 @@ export interface ThreadSearchOptions {
   allow?: (thread: Thread) => boolean
   /** Match titles and project names only; no transcript is read. */
   titlesOnly?: boolean
-  /** Read transcripts of at most this many threads (the most recently updated first). */
+  /** Maximum transcript reads when the profile search index is unavailable. */
   maxMessageThreads?: number
   /** Archived threads are searched too; without it they are left out. */
   includeArchived?: boolean
   /**
    * One message match per thread (its first), so a word that many messages of one thread hold does not use up the
-   * limit: for a caller that asks which threads match, not where (`searchThreadsAsync` only).
+   * limit: for a caller that asks which threads match, not where.
    */
   perThread?: boolean
 }
 
 /**
- * A thread's `meta.json`, with a reasoning level packed into its model (written before #490) moved into its own field,
- * and an archive time written as `settledAt` (before archived threads were called archived) read as `archivedAt`.
+ * A thread's metadata and its settings revision.
  */
-function readThreadMeta<T extends { modelOverride?: ModelOverride; settingsRevision?: number }>(path: string): T {
-  const meta = withArchivedAt(JSON.parse(readFileSync(path, 'utf-8')) as T)
+function readThreadMeta<T extends { settingsRevision?: number }>(path: string): T {
+  return threadMetaOf<T>(readFileSync(path, 'utf-8'))
+}
+
+function threadMetaOf<T extends { settingsRevision?: number }>(text: string): T {
+  const meta = JSON.parse(text) as T
   if (!meta || typeof meta !== 'object') return meta
   // A thread saved before the settings revision existed is at 0: said, so no reader has to guess it.
-  const revised = typeof meta.settingsRevision === 'number' ? meta : { ...meta, settingsRevision: 0 }
-  return revised.modelOverride ? { ...revised, modelOverride: upgradeSelection(revised.modelOverride) } : revised
+  return typeof meta.settingsRevision === 'number' ? meta : { ...meta, settingsRevision: 0 }
 }
+
+/** Why `ensureExecutionThread` refuses a thread that is as asked for, but archived. */
+export const EXECUTION_THREAD_ARCHIVED = 'execution_thread_archived'
 
 export class ThreadDataStore extends EventEmitter {
   /**
@@ -420,55 +454,21 @@ export class ThreadDataStore extends EventEmitter {
   private standaloneListCache: Thread[] | null = null
   private projectListCache = new Map<string, Thread[]>()
   private readonly storageLayout: ThreadStorageLayout
-  private readonly storageMigration: ThreadStorageMigration
   readonly lifecycleStore: ResourceLifecycleStore
-  private lifecycleMigrationDiagnostics: LegacyTrashDiagnostic[] = []
 
-  constructor(private projectManager: ProjectManager, private readonly homeDir = getMousseHomeDir(), options: { allowLegacyProjectData?: boolean; profileId?: string } = {}) {
+  constructor(private projectManager: ProjectManager, private readonly homeDir = getMousseHomeDir(), private readonly options: {
+    profileId?: string
+    /** The public id of the computer behind a pairing (`EngineComputers.computerOf`), kept with who started or sent in a thread. */
+    computerOf?: (pairing: string) => ComputerId | undefined
+  } = {}) {
     super()
-    this.storageLayout = new ThreadStorageLayout(homeDir, options.allowLegacyProjectData ?? true)
-    this.storageMigration = new ThreadStorageMigration(this.storageLayout)
+    this.indexWriterKey = resolve(join(homeDir, 'threads-index.json'))
+    this.indexWriter.users += 1
+    this.storageLayout = new ThreadStorageLayout(homeDir)
     this.lifecycleStore = new ResourceLifecycleStore({ profileId: options.profileId ?? 'default', profileHome: homeDir })
     registerThreadLifecycleGate(homeDir, this.lifecycleStore)
-    this.refreshLegacyTrash()
   }
 
-  refreshLegacyTrash(): LegacyTrashDiagnostic[] {
-    const legacy = new ThreadTrashService(this.homeDir, { strictOwnedRoot: true }).inspectLegacy()
-    const diagnostics = [...legacy.diagnostics]
-    for (const record of legacy.records) {
-      try {
-        const managed = this.lifecycleStore.get(record.threadId)
-        // A registered lifecycle record supersedes the immutable legacy index, including after restore or purge.
-        if (managed?.locations.some((location) => pathsEqual(location, record.trashPath)) && pathsEqual(managed.originalLocation, record.originalPath)) continue
-        this.lifecycleStore.adoptTrashedTask({ taskId: record.threadId, originalLocation: record.originalPath, location: record.trashPath })
-      } catch (error) { diagnostics.push({ threadId: record.threadId, reason: (error as Error).message }) }
-    }
-    this.lifecycleMigrationDiagnostics = diagnostics
-    return diagnostics.map((entry) => ({ ...entry }))
-  }
-
-  assertLifecycleMutationAvailable(): void {
-    const diagnostics = this.refreshLegacyTrash()
-    if (diagnostics.length) throw new Error(`Lifecycle migration is blocked: ${diagnostics.map((entry) => entry.reason).join('; ')}`)
-  }
-
-  /**
-   * Threads kept in `thread.db` (`docs/thread-storage.md`). When on, new threads start in a database and older
-   * threads are imported from their JSON files when they are first read. A thread that has a database always uses
-   * it, whatever this says.
-   */
-  setSqliteStoreEnabled(enabled: boolean): void {
-    this.sqliteOverride = enabled
-  }
-
-  sqliteStoreEnabled(): boolean {
-    if (this.sqliteOverride !== undefined) return this.sqliteOverride
-    const value = process.env.MOUSSE_SQLITE_THREAD_STORE
-    return value === '1' || value === 'true'
-  }
-
-  private sqliteOverride?: boolean
   private threadDbStore?: ThreadDbStore
 
   /** Thread folders loaded whole, by the thread that owns them, for `setThreadsInUse`. */
@@ -480,12 +480,42 @@ export class ThreadDataStore extends EventEmitter {
     if (!this.threadDbStore) {
       this.threadDbStore = new ThreadDbStore(sharedThreadDbClient())
       if (this.threadDataClock) this.threadDbStore.now = this.threadDataClock
+      this.threadDbStore.unwritten = (dir) => this.unwrittenAt(dir)
       this.threadDbStore.pinned = (dir) => {
         const id = this.loadedDirs.get(dir)
         return id !== undefined && Boolean(this.threadsInUse?.(id))
       }
     }
     return this.threadDbStore
+  }
+
+  /** By thread folder, as `keepNoWords` or `meta.json` first said it: it never changes. */
+  private readonly unwrittenDirs = new Map<string, boolean>()
+
+  /**
+   * That thread keeps no words on disk, whatever its files say now or later: said for each bot's Groups thread before
+   * any turn goes on after a start, so a damaged file never decides it.
+   */
+  keepNoWords(threadId: string): void {
+    this.unwrittenDirs.set(this.lifecycleStore.get(threadId)?.location ?? this.storageLayout.standaloneThreadDir(threadId), true)
+  }
+
+  /** Whether the thread in `threadDir` keeps no words on disk (`Thread.unwritten`). */
+  private unwrittenAt(threadDir: string): boolean {
+    const known = this.unwrittenDirs.get(threadDir)
+    if (known !== undefined) return known
+    let unwritten: boolean
+    try {
+      const meta = readThreadMeta<ThreadMeta>(join(threadDir, 'meta.json'))
+      if (!meta.id) throw new Error('This thread has no details')
+      unwritten = meta.unwritten === true
+    } catch {
+      // A missing or damaged meta.json must not cost the thread its messages. What the index says counts then, and is
+      // not remembered, as the file may be repaired. A Group's thread is known by then (`keepNoWords`).
+      return this.standaloneIndexEntries().some((thread) => thread.unwritten === true && this.resolveThreadDir(thread) === threadDir)
+    }
+    this.unwrittenDirs.set(threadDir, unwritten)
+    return unwritten
   }
 
   /** The clock uses of cached threads are timed on (the idle sweep's), for `releaseIdleThreadData`. */
@@ -499,23 +529,18 @@ export class ThreadDataStore extends EventEmitter {
     this.threadsInUse = inUse
   }
 
-  /**
-   * Whether saving `change` would write anything to a thread kept in thread.db (a dry run; nothing is written). A JSON
-   * thread always reports true: it has no comparison to run.
-   */
+  /** Whether saving `change` would change the durable data. */
   threadDataUnsaved(id: string, change: ThreadDataChange): boolean {
     const threadDir = this.getThreadDir(id)
     // A timed save on its way is finished first: what it wrote is saved, and its lock is given back.
     finishBackgroundSaveAt(threadDir)
-    if (!ThreadDbStore.usesDb(threadDir)) return true
     return this.threadDb().unsaved(threadDir, change)
   }
 
-  /** Whether a thread kept in thread.db stores a model context (a JSON thread reports true). */
-  threadDataHasContext(id: string): boolean {
+  /** Whether a thread stores context measurement or cache state. */
+  threadDataHasContextState(id: string): boolean {
     const threadDir = this.getThreadDir(id)
-    if (!ThreadDbStore.usesDb(threadDir)) return true
-    return this.threadDb().hasState(threadDir, 'context')
+    return this.threadDb().hasState(threadDir, 'contextState')
   }
 
   /** Drops what this process holds in memory of a thread kept in thread.db; the next use reads it again. */
@@ -523,7 +548,7 @@ export class ThreadDataStore extends EventEmitter {
     const threadDir = this.getThreadDir(id)
     finishBackgroundSaveAt(threadDir)
     this.loadedDirs.delete(threadDir)
-    if (ThreadDbStore.usesDb(threadDir)) this.threadDb().forget(threadDir)
+    this.threadDbStore?.forget(threadDir)
   }
 
   /** True when this process holds a thread kept in thread.db in memory (its next read needs no load). */
@@ -560,15 +585,10 @@ export class ThreadDataStore extends EventEmitter {
     return store ? { ...store.cacheStats(), coldLoads: store.coldLoads, stateReads: store.stateReads } : { threads: 0, bytes: 0, coldLoads: 0, stateReads: 0 }
   }
 
-  /** True when the thread keeps its history in `thread.db`. */
-  usesThreadDb(id: string): boolean {
-    return ThreadDbStore.usesDb(this.getThreadDir(id))
-  }
-
   /**
    * A page of a thread's visible messages, read in the read worker without loading the thread: the newest, or those
-   * just before or after a message. `undefined` when the cursor message is not in the thread. `seq`/`epoch` are
-   * where `changesSince` continues from.
+   * just before or after a message. `undefined` when the cursor message is not in the thread. `seq`/`epoch`: the
+   * database position the page was read at.
    */
   async readMessagePage(id: string, request: { before?: string; after?: string; limit: number; maxBytes: number; images?: boolean; imageBudget?: number }): Promise<MessagePageResult | undefined> {
     const page = await this.threadDb().client.call('page', this.getThreadDir(id), request)
@@ -582,21 +602,6 @@ export class ThreadDataStore extends EventEmitter {
     }
   }
 
-  /**
-   * The visible messages that changed since `seq`, oldest first, and the ids of those removed. `reset` means the
-   * reader is too far behind (or the thread was renumbered) and starts again from a page.
-   */
-  async readMessageChanges(id: string, seq: number, epoch?: number): Promise<{ seq: number; epoch: number; reset: boolean; messages: ChatMessage[]; removed: string[] }> {
-    const changes = await this.threadDb().client.call('messageChanges', this.getThreadDir(id), seq, epoch)
-    return {
-      seq: changes.info.seq,
-      epoch: changes.info.epoch,
-      reset: changes.reset,
-      messages: changes.messages.map((row) => JSON.parse(row.payload) as ChatMessage),
-      removed: changes.removed
-    }
-  }
-
   /** One message whole, images included, read without loading the thread. */
   async readMessage(id: string, messageId: string): Promise<ChatMessage | undefined> {
     const payload = await this.threadDb().client.call('messageById', this.getThreadDir(id), messageId)
@@ -604,20 +609,21 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * What the context gauge measures, read in the read worker without loading the thread or keeping it: the model
-   * context's header with no messages, the estimate of each of its active messages (`estimates`, made in the worker
-   * so this loop only sums them), and as `messages` only the newest message that reports the tokens its turn used.
-   * Undefined for a JSON thread or one with no model context, which the gauge estimates from the whole transcript
-   * instead.
+   * What the context gauge measures, read in the read worker without loading the thread or keeping it:
+   * the lightweight `contextState`, the latest model-delivered `headEntryId`, and as `messages` only
+   * the newest message that reports the tokens its turn used. Undefined before the thread has stored
+   * context state.
    */
-  async readGaugeData(id: string): Promise<{ messages: ChatMessage[]; llmContext: NonNullable<ThreadData['llmContext']>; estimates: MessageEstimate[] } | undefined> {
+  async readGaugeData(id: string): Promise<{ messages: ChatMessage[]; contextState: ThreadContextState; headEntryId: string | null } | undefined> {
     const threadDir = this.getThreadDir(id)
-    if (!ThreadDbStore.usesDb(threadDir)) return undefined
     const gauge = await this.threadDb().client.call('gauge', threadDir)
-    if (gauge.context === undefined) return undefined
-    const { $retired: _retired, ...header } = JSON.parse(gauge.context) as Record<string, unknown>
-    const llmContext = { ...header, messages: [], activeStartIndex: 0 } as unknown as NonNullable<ThreadData['llmContext']>
-    return { messages: gauge.latest === undefined ? [] : [JSON.parse(gauge.latest) as ChatMessage], llmContext, estimates: gauge.estimates }
+    if (gauge.contextState === undefined) return undefined
+    const contextState = JSON.parse(gauge.contextState) as ThreadContextState
+    return {
+      messages: gauge.latest === undefined ? [] : [JSON.parse(gauge.latest) as ChatMessage],
+      contextState,
+      headEntryId: gauge.headEntryId ?? null
+    }
   }
 
   /**
@@ -628,23 +634,21 @@ export class ThreadDataStore extends EventEmitter {
     return this.threadDb().saveCount(this.getThreadDir(id))
   }
 
-  /** The thread database's change sequence and epoch, or undefined for a JSON thread. */
-  threadDbPosition(id: string): { seq: number; epoch: number } | undefined {
+  /** The thread database's change sequence and epoch. */
+  threadDbPosition(id: string): { seq: number; epoch: number } {
     const dir = this.getThreadDir(id)
-    if (!ThreadDbStore.usesDb(dir)) return undefined
     const info = this.threadDb().info(dir)
     return { seq: info.seq, epoch: info.epoch }
   }
 
   /** How many transcript messages a thread folder holds, without loading them. */
   private messageCountAt(threadDir: string): number {
-    if (ThreadDbStore.usesDb(threadDir)) return this.threadDb().messageCount(threadDir)
-    return this.readJsonFile<unknown[]>(join(threadDir, 'messages.json'), []).length
+    return this.threadDb().messageCount(threadDir)
   }
 
   /**
    * Closes this process's connections to a thread's database (checkpointing it) before its folder is moved or purged,
-   * and forgets what it held. Nothing to do for a JSON thread.
+   * and forgets what it held.
    */
   quiesceThreadStorage(location: string): void {
     if (!existsSync(join(location, THREAD_DB_FILE))) return
@@ -657,18 +661,22 @@ export class ThreadDataStore extends EventEmitter {
     const store = this.threadDbStore
     if (!store) return
     // What each thread holds in memory stays valid: every use checks the database's identity and sequence first.
-    store.client.callSync('closeAll')
+    store.client.quiesceAll()
   }
 
   /** Writes back and closes the thread databases at shutdown; the next use opens them again. */
   closeThreadStorage(): void {
-    this.stopBackgroundImport()
     this.flushMetaTouches()
     this.flushStandaloneIndex()
+    if (!this.indexWriterClosed) {
+      this.indexWriterClosed = true
+      this.indexWriter.users -= 1
+      dropIdleStandaloneIndexWriter(this.indexWriterKey)
+    }
     this.stopSearchIndexSweep()
     const store = this.threadDbStore
     if (!store) return
-    try { store.client.callSync('closeAll') } catch { /* the workers may be gone */ }
+    try { store.client.quiesceAll() } catch { /* the workers may be gone */ }
     store.forgetAll()
   }
 
@@ -678,249 +686,6 @@ export class ThreadDataStore extends EventEmitter {
    */
   async closeSearchIndex(): Promise<void> {
     await this.threadDbStore?.client.closeIndex()
-  }
-
-  private readonly importState = new Map<string, { running?: Promise<ThreadImportOutcome>; failures: number; retryAt: number }>()
-
-  /** Starts an import of a JSON thread in the background, unless one ran or failed recently. */
-  private scheduleImport(id: string): void {
-    if (!this.sqliteStoreEnabled()) return
-    const state = this.importState.get(id)
-    // A thread exported for an older version stays on JSON until someone imports it on purpose.
-    if (existsSync(join(this.getThreadDir(id), EXPORTED_MARKER))) return
-    if (state?.running || (state && Date.now() < state.retryAt)) return
-    // Never inside the read that noticed it: that read may hold the thread's lock.
-    this.importState.set(id, { failures: state?.failures ?? 0, retryAt: Date.now() + 1_000 })
-    setImmediate(() => { void this.importThreadStorage(id).catch(() => undefined) })
-  }
-
-  /**
-   * Moves a JSON thread into `thread.db`: the read worker builds the database from the files and checks every row
-   * against them; then, under the thread's lock, the files are checked unchanged and the database is published
-   * (never over an existing one). The JSON files stay as they were, as a frozen backup. A failure leaves the thread
-   * on JSON, writes the reason to `thread-db-import-error.json` and is retried later.
-   */
-  importThreadStorage(id: string): Promise<ThreadImportOutcome> {
-    const state = this.importState.get(id) ?? { failures: 0, retryAt: 0 }
-    if (state.running) return state.running
-    this.importState.set(id, state)
-    const running = this.runImport(id).then(
-      (outcome) => {
-        state.running = undefined
-        if (outcome.status === 'failed') {
-          state.failures += 1
-          state.retryAt = Date.now() + Math.min(60 * 60_000, 60_000 * 2 ** Math.min(state.failures, 6))
-        } else {
-          state.failures = 0
-        }
-        return outcome
-      },
-      (error: unknown) => {
-        state.running = undefined
-        throw error
-      }
-    )
-    state.running = running
-    return running
-  }
-
-  private async runImport(id: string): Promise<ThreadImportOutcome> {
-    const threadDir = this.getThreadDir(id)
-    const errorPath = join(threadDir, 'thread-db-import-error.json')
-    try {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (ThreadDbStore.usesDb(threadDir)) return { status: 'already' }
-        const fingerprint: FileStamp[] = withThreadDataMutationLock(threadDir, () => {
-          removeAbandonedImports(threadDir)
-          this.settleGenerations(threadDir, id)
-          return legacyFingerprint(threadDir)
-        })
-        const tmpName = `${THREAD_DB_FILE}.import-${process.pid}-${uuidv4()}`
-        const built = await this.threadDb().client.callImport('build', threadDir, { tmpName, fingerprint })
-        if (!built.ok) continue
-        const published = withThreadDataMutationLock(threadDir, () => {
-          const tmp = join(threadDir, tmpName)
-          try {
-            if (ThreadDbStore.usesDb(threadDir)) return 'already' as const
-            if (!sameFingerprint(legacyFingerprint(threadDir), fingerprint)) return 'stale' as const
-            // The import's blobs first, then the database that refers to them.
-            publishStagedBlobs(threadDir, `${tmp}.stage`)
-            linkSync(tmp, join(threadDir, THREAD_DB_FILE))
-            fsyncDirectorySync(threadDir)
-            return 'published' as const
-          } finally {
-            rmSync(tmp, { force: true })
-            rmSync(`${tmp}.stage`, { recursive: true, force: true })
-          }
-        })
-        if (published === 'stale') continue
-        rmSync(errorPath, { force: true })
-        rmSync(join(threadDir, EXPORTED_MARKER), { force: true })
-        if (published === 'already') return { status: 'already' }
-        this.noteIndexChange(id, threadDir)
-        this.emit('thread-storage-imported', { id, messages: built.messages })
-        return { status: 'imported', messages: built.messages }
-      }
-      throw new Error('The thread kept changing while it was imported')
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      try {
-        atomicWriteJsonSync(errorPath, { failedAt: new Date().toISOString(), reason })
-      } catch {
-        // The folder may be gone (trashed meanwhile); the log line below still says why.
-      }
-      console.warn('thread storage import failed; the thread keeps using its JSON files', { threadId: id, reason })
-      this.emit('thread-storage-import-failed', { id, reason })
-      return { status: 'failed', reason }
-    }
-  }
-
-  private readonly settledDirs = new Set<string>()
-
-  /**
-   * Ends a thread's use of the transactional store of earlier builds before anything reads or writes its JSON files
-   * (`settleLegacyGenerations`), under the thread's lock. One stat when there is nothing to settle.
-   */
-  private settleGenerations(threadDir: string, id: string): void {
-    if (this.settledDirs.has(threadDir)) return
-    if (!existsSync(join(threadDir, 'manifest.json')) && (!existsSync(join(threadDir, 'generations')) || !hasUnsettledGenerations(threadDir))) {
-      // Settled, or never used the transactional store; the folder is checked again only if a generation appears.
-      if (existsSync(join(threadDir, 'generations'))) this.settledDirs.add(threadDir)
-      return
-    }
-    withThreadDataMutationLock(threadDir, () => {
-      const outcome = settleLegacyGenerations(threadDir, (data) => this.writeJsonFiles(threadDir, { ...data, messageQueue: [] }))
-      if (outcome.kept === 'none') return
-      fsyncDirectorySync(threadDir)
-      if (outcome.ambiguous) {
-        console.warn('thread files and generation differed and their times could not tell which was newer', { threadId: id, kept: outcome.kept, setAside: outcome.backup })
-      }
-    })
-  }
-
-  private backgroundImport?: { stopped: boolean }
-
-  /**
-   * Imports every listed thread that is still on JSON files, one at a time in the background, starting after
-   * `delayMs`. Each import runs in a worker of its own. A thread whose import failed is tried again when its back-off
-   * ends, in a later pass; the passes stop when no thread is waiting for one.
-   */
-  startBackgroundImport(options: { delayMs?: number; pauseMs?: number; recheckMs?: number } = {}): void {
-    if (this.backgroundImport || !this.sqliteStoreEnabled()) return
-    const run = { stopped: false }
-    this.backgroundImport = run
-    const pause = (ms: number) => new Promise<void>((resolve) => { const timer = setTimeout(resolve, ms); timer.unref?.() })
-    const active = () => !run.stopped && this.sqliteStoreEnabled()
-    void (async () => {
-      await pause(options.delayMs ?? 10_000)
-      while (active()) {
-        let nextRetry = Number.POSITIVE_INFINITY
-        for (const thread of this.listAllThreads()) {
-          if (!active()) break
-          let threadDir: string
-          try { threadDir = this.listedThreadDir(thread.id) } catch { continue }
-          if (ThreadDbStore.usesDb(threadDir) || existsSync(join(threadDir, EXPORTED_MARKER))) continue
-          const state = this.importState.get(thread.id)
-          if (state?.running) {
-            // An import a read started: wait for it, so a failure is still retried by this pass.
-            await state.running.catch(() => undefined)
-            const after = this.importState.get(thread.id)
-            if (after && after.failures > 0 && !ThreadDbStore.usesDb(threadDir)) nextRetry = Math.min(nextRetry, after.retryAt)
-            continue
-          }
-          if (state && Date.now() < state.retryAt) {
-            if (state.failures > 0) nextRetry = Math.min(nextRetry, state.retryAt)
-            continue
-          }
-          await this.importThreadStorage(thread.id).catch(() => undefined)
-          const after = this.importState.get(thread.id)
-          if (after && after.failures > 0) nextRetry = Math.min(nextRetry, after.retryAt)
-          await pause(options.pauseMs ?? 50)
-        }
-        if (!Number.isFinite(nextRetry)) break
-        // Woken at least every `recheckMs`, so a back-off cut short is not overslept.
-        await pause(Math.min(Math.max(nextRetry - Date.now(), options.pauseMs ?? 50), options.recheckMs ?? 60_000))
-      }
-      if (this.backgroundImport === run) this.backgroundImport = undefined
-    })()
-  }
-
-  stopBackgroundImport(): void {
-    if (this.backgroundImport) this.backgroundImport.stopped = true
-    this.backgroundImport = undefined
-  }
-
-  /** How many listed threads use thread.db, are still on JSON, or failed to import (with the reason). */
-  threadStorageStatus(): { database: number; json: number; failed: Array<{ threadId: string; reason: string }> } {
-    const status = { database: 0, json: 0, failed: [] as Array<{ threadId: string; reason: string }> }
-    for (const thread of this.listAllThreads()) {
-      let threadDir: string
-      try { threadDir = this.listedThreadDir(thread.id) } catch { continue }
-      if (ThreadDbStore.usesDb(threadDir)) { status.database += 1; continue }
-      status.json += 1
-      const error = readJsonFile<{ reason?: string } | undefined>(join(threadDir, 'thread-db-import-error.json'), undefined)
-      if (error?.reason) status.failed.push({ threadId: thread.id, reason: error.reason })
-    }
-    return status
-  }
-
-  private readonly downgradeChecked = new Set<string>()
-
-  /**
-   * An older build that ran after the import wrote only the JSON files. Those writes are not merged (they could bring
-   * back messages removed on purpose): the changed files are kept under `legacy-json/after-downgrade-<time>/` and
-   * reported, and the database stays the thread's record.
-   */
-  private checkForDowngradeWrites(threadDir: string, id: string): void {
-    if (this.downgradeChecked.has(threadDir)) return
-    this.downgradeChecked.add(threadDir)
-    try {
-      const recorded = this.threadDb().client.callSync('getInfoValue', threadDir, 'jsonFingerprint')
-      if (!recorded) return
-      const current = legacyFingerprint(threadDir)
-      if (sameFingerprint(current, JSON.parse(recorded) as FileStamp[])) return
-      const target = join(threadDir, 'legacy-json', `after-downgrade-${new Date().toISOString().replace(/[:.]/g, '-')}`)
-      mkdirSync(target, { recursive: true })
-      for (const stamp of current) {
-        if (!stamp.exists || stamp.file.includes('/') || stamp.file.includes('\\')) continue
-        copyFileSync(join(threadDir, stamp.file), join(target, stamp.file))
-      }
-      withThreadDataMutationLock(threadDir, () => {
-        this.threadDb().save(threadDir, {}, { jsonFingerprint: JSON.stringify(current) })
-      })
-      console.warn('an older Mousse wrote this thread after it moved to thread.db; those writes are kept, not merged', { threadId: id, keptIn: target })
-      this.emit('thread-storage-downgrade-writes', { id, keptIn: target })
-    } catch (error) {
-      console.warn('could not check a thread for writes by an older Mousse', { threadId: id, error: error instanceof Error ? error.message : String(error) })
-    }
-  }
-
-  /**
-   * Writes a thread in `thread.db` back as the JSON files older builds read, for going back to one: the flat files
-   * and `conversation-state.json`, the generation pointer set aside so either store mode reads them, then the
-   * database renamed aside last. A crash before that rename leaves the database in charge, and exporting again
-   * repeats the export.
-   */
-  exportThreadToJson(id: string): { exported: boolean; databaseKeptAs?: string } {
-    const threadDir = this.getThreadDir(id)
-    return withThreadDataMutationLock(threadDir, () => {
-      if (!ThreadDbStore.usesDb(threadDir)) return { exported: false }
-      const data = this.threadDb().load(threadDir)
-      this.writeJsonFiles(threadDir, { ...data, messageQueue: undefined }, { conversationState: true })
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-      const manifest = join(threadDir, 'manifest.json')
-      if (existsSync(manifest)) renameSync(manifest, `${manifest}.before-export-${stamp}`)
-      this.quiesceThreadStorage(threadDir)
-      if (existsSync(join(threadDir, `${THREAD_DB_FILE}-wal`))) {
-        throw new Error('The thread database is still open in another process; try again when it is idle')
-      }
-      const kept = join(threadDir, `${THREAD_DB_FILE}.exported-${stamp}`)
-      atomicWriteJsonSync(join(threadDir, EXPORTED_MARKER), { exportedAt: new Date().toISOString(), database: kept })
-      renameSync(join(threadDir, THREAD_DB_FILE), kept)
-      fsyncDirectorySync(threadDir)
-      this.downgradeChecked.delete(threadDir)
-      return { exported: true, databaseKeptAs: kept }
-    })
   }
 
   private projectsCacheKey(): string {
@@ -1196,8 +961,9 @@ export class ThreadDataStore extends EventEmitter {
    * its project's list lock: from `known` while this store's list of the project is trusted, else from its `meta.json`
    * read again under the lock, so a change another process made since `known` was read (a mode, a rename) is kept and
    * the settings revision moves on from the one on disk. A standalone thread is written from `known`, as before.
+   * `strict`: always from its `meta.json`, and nothing is written when that can't be read (`metaOnDisk`).
    */
-  private writeThreadMeta<T extends Thread>(known: T, change: (base: T, cacheTrusted: boolean) => T): T {
+  private writeThreadMeta<T extends Thread>(known: T, change: (base: T, cacheTrusted: boolean) => T, strict = false): T {
     const threadDir = this.getThreadDir(known.id)
     const path = join(threadDir, 'meta.json')
     // A save's `updatedAt` that `touchAfterSave` held back from the file is newer than the file's: this write keeps it,
@@ -1208,12 +974,12 @@ export class ThreadDataStore extends EventEmitter {
     }
     const projectId = known.projectId
     if (!projectId) {
-      const updated = keepHeldTime(change(this.metaOnDisk(path, known), false))
+      const updated = keepHeldTime(change(this.metaOnDisk(path, known, strict), false))
       this.writeJsonAtomic(path, updated)
       return updated
     }
     return this.withPathGates([path], () => this.projectListWrite(projectId, (cacheTrusted) => {
-      const updated = keepHeldTime(change(cacheTrusted ? known : this.metaOnDisk(path, known), cacheTrusted))
+      const updated = keepHeldTime(change(cacheTrusted && !strict ? known : this.metaOnDisk(path, known, strict), cacheTrusted))
       atomicWriteJsonSync(path, updated)
       return updated
     }))
@@ -1241,8 +1007,18 @@ export class ThreadDataStore extends EventEmitter {
     return false
   }
 
-  /** A thread's `meta.json` as it is now, or `known` when it cannot be read as that thread. */
-  private metaOnDisk<T extends Thread>(path: string, known: T): T {
+  /**
+   * A thread's `meta.json` as it is now, or `known` when it cannot be read as that thread. `strict`: `known` only for
+   * damaged contents; a file that can't be read now, or is another thread's, throws.
+   */
+  private metaOnDisk<T extends Thread>(path: string, known: T, strict = false): T {
+    if (strict) {
+      const text = readFileSync(path, 'utf-8')
+      let meta: T | undefined
+      try { meta = threadMetaOf<T>(text) } catch { /* damaged */ }
+      if (meta?.id && meta.id !== known.id) throw new Error('These are the details of another thread')
+      return meta?.id ? meta : known
+    }
     try {
       const meta = readThreadMeta<T>(path)
       return meta.id === known.id ? meta : known
@@ -1430,7 +1206,7 @@ export class ThreadDataStore extends EventEmitter {
     if (typeof opts?.worktreeEnabled === 'boolean') meta.worktreeEnabled = opts.worktreeEnabled
     if (opts?.lineage) meta.lineage = structuredClone(opts.lineage)
     if (opts?.createdByThreadId) meta.createdByThreadId = opts.createdByThreadId
-    if (opts?.startedFrom) meta.startedFrom = structuredClone(opts.startedFrom)
+    if (opts?.startedFrom) meta.startedFrom = this.withComputer(structuredClone(opts.startedFrom))
     if (opts?.startedByBot) meta.startedByBot = { botId: opts.startedByBot.botId, name: opts.startedByBot.name }
     if (opts?.answeredAs) meta.answeredAs = structuredClone(opts.answeredAs)
     if (opts?.hidden === true) meta.hidden = true
@@ -1455,12 +1231,18 @@ export class ThreadDataStore extends EventEmitter {
     }
 
     try {
-      const threadDir = this.resolveThreadDir(meta, projectPath)
+      const threadDir = this.resolveThreadDir(meta)
       // An owner without a lifecycle record yet (an older thread) is registered first; the child's
       // registration requires an active owner.
       if (opts?.ownerThreadId) this.getThreadDir(opts.ownerThreadId)
       const register = (): void => {
         this.lifecycleStore.registerTask({ taskId: id, location: threadDir, parentTaskId: opts?.ownerThreadId, creating: true, ...(opts?.forkMessages ? { pendingFork: true } : {}) })
+      }
+
+      const prepareThreadDir = (): void => {
+        this.ensureThreadDir(threadDir)
+        this.threadDb().client.callSync('create', threadDir)
+        if (opts?.forkMessages) this.threadDb().save(threadDir, { messages: opts.forkMessages })
       }
 
       if (projectId) {
@@ -1471,25 +1253,16 @@ export class ThreadDataStore extends EventEmitter {
         this.withLifecycleGates(['_registry', ...this.lifecycleChain(opts?.ownerThreadId), id], () => {
           this.projectListWrite(projectId, (cacheTrusted) => {
             register()
-            this.ensureThreadDir(threadDir)
+            prepareThreadDir()
             meta.order = this.projectOrderUnderLock(projectId, cacheTrusted)
             atomicWriteJsonSync(join(threadDir, 'meta.json'), meta)
           }, { changesFolder: true })
         })
       } else {
         register()
-        this.ensureThreadDir(threadDir)
+        prepareThreadDir()
         this.writeJsonAtomic(join(threadDir, 'meta.json'), meta)
       }
-      if (this.sqliteStoreEnabled()) {
-        this.threadDb().client.callSync('create', threadDir)
-        if (opts?.forkMessages) this.threadDb().save(threadDir, { messages: opts.forkMessages })
-      } else {
-        this.writeJsonAtomic(join(threadDir, 'messages.json'), opts?.forkMessages ?? [])
-        this.writeJsonAtomic(join(threadDir, 'agents.json'), [])
-        this.writeJsonAtomic(join(threadDir, 'tasks.json'), [])
-      }
-      mkdirSync(join(threadDir, 'terminals'), { recursive: true })
 
       if (!projectId) {
         this.addToStandaloneIndex(meta)
@@ -1623,7 +1396,12 @@ export class ThreadDataStore extends EventEmitter {
           // Project threads are listed by scanning their directories, so only a standalone one can miss.
           if (meta.projectId || indexed.has(id)) continue
         }
-        if (this.messageCountAt(record.location)) continue
+        if (ThreadDbStore.usesDb(record.location)) {
+          if (this.messageCountAt(record.location)) continue
+        } else if (meta || (existsSync(record.location) && readdirSync(record.location).length > 0)) {
+          // Without a database, only a creation that left an empty directory is safe to discard.
+          continue
+        }
         this.quiesceThreadStorage(record.location)
         this.lifecycleStore.forgetCreatedTask(id, { ownedBy: record.parentTaskId })
         if (meta && !meta.projectId) this.removeFromStandaloneIndex(id)
@@ -1643,26 +1421,30 @@ export class ThreadDataStore extends EventEmitter {
   /**
    * Daemon-owned execution admission: retry/crash recovery keeps one thread and its data.
    * `botOwned` marks a personal bot's thread (`Thread.botOwned`), also one made before the mark existed.
+   * `subagentOf` is the thread that started this one as its subagent: a new thread gets its lineage from it.
    */
-  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean }): Thread {
+  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean; unwritten?: boolean }): Thread {
     const project = projectId ? this.projectManager.getProject(projectId) : undefined
     if (projectId && !project) throw new Error('Execution project is unavailable')
     const id = executionThreadId(executionKey)
-    if (this.lifecycleMigrationDiagnostics.some((entry) => !entry.threadId || entry.threadId === id)) {
-      throw new Error('Execution thread identity has unresolved legacy trash ownership')
-    }
     const now = new Date().toISOString()
     const initial: ThreadMeta = { id, name, projectId, createdAt: now, updatedAt: now, startedAt: now, order: this.nextThreadOrder(projectId) }
     if (opts?.localOnly === true) initial.localOnly = true
     if (opts?.botOwned === true) initial.botOwned = true
+    if (opts?.unwritten === true) initial.unwritten = true
+    if (ownership?.subagentOf) initial.lineage = lineageForChild(this.getThread(ownership.subagentOf) ?? { id: ownership.subagentOf })
     if (opts?.automationManager === true) initial.automationManager = true
-    const threadDir = this.resolveThreadDir(initial, project?.path)
+    const threadDir = this.resolveThreadDir(initial)
     this.lifecycleStore.registerTask({ taskId: id, location: threadDir, parentTaskId: ownership?.parentTaskId, creating: true })
     this.ensureThreadDir(threadDir)
     return withThreadLifecyclePath(threadDir, 'write', () => withFileLock(join(threadDir, '.execution-init.lock'), () => {
       const metaPath = join(threadDir, 'meta.json')
-      let meta = existsSync(metaPath) ? readThreadMeta<ThreadMeta>(metaPath) : initial
-      if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt) throw new Error('Execution thread identity or state changed')
+      let meta = existsSync(metaPath) ? this.executionMeta(metaPath, initial) : initial
+      if (meta.id !== id || meta.projectId !== projectId || meta.archivedAt)
+        throw Object.assign(new Error('Execution thread identity or state changed'), meta.id === id && meta.projectId === projectId ? { code: EXECUTION_THREAD_ARCHIVED } : {})
+      // Never a thread that keeps what is said on it, for one that must not.
+      if (opts?.unwritten === true && meta.unwritten !== true) throw new Error('This thread keeps what is said on it')
+      if (opts?.unwritten === true) this.unwrittenDirs.set(threadDir, true)
       let markedBot = false
       if (opts?.botOwned === true && !meta.botOwned && meta !== initial) {
         markedBot = true
@@ -1671,16 +1453,8 @@ export class ThreadDataStore extends EventEmitter {
         const entry = projectId ? undefined : this.standaloneIndexEntries().find((thread) => thread.id === id)
         if (entry) this.updateStandaloneIndexEntry({ ...entry, botOwned: true })
       }
-      // A previous process may have died between these writes. Preserve every
-      // file already present, including messages produced after admission.
-      if (this.sqliteStoreEnabled() && !existsSync(join(threadDir, 'messages.json'))) {
-        if (!ThreadDbStore.usesDb(threadDir)) this.threadDb().client.callSync('create', threadDir)
-      } else if (!ThreadDbStore.usesDb(threadDir)) {
-        for (const file of ['messages.json', 'agents.json', 'tasks.json']) {
-          const path = join(threadDir, file)
-          if (!existsSync(path)) this.writeJsonAtomic(path, [])
-        }
-      }
+      if (meta === initial && !ThreadDbStore.usesDb(threadDir)) this.threadDb().client.callSync('create', threadDir)
+      else this.threadDb().info(threadDir)
       if (!existsSync(metaPath)) this.writeJsonAtomic(metaPath, meta)
       const indexed = !projectId && this.standaloneIndexEntries().some((entry) => entry.id === id)
       if (!projectId && !indexed) this.addToStandaloneIndex(meta)
@@ -1698,28 +1472,43 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * Marks each of `threadIds` that is still listed as a personal bot's (`Thread.botOwned`), without
-   * touching it: a bot's thread made by an earlier build, or by a bot that never runs again, leaves the
-   * lists once its bots.db opens. Returns how many it marked.
-   *
-   * The lists are read once and the ids looked up in them: looking each id up on its own reads the whole
-   * standalone index again for every id, which at startup took seconds with a few hundred bot threads.
+   * The details of an execution thread. A bot's thread whose file is damaged gets it made again, else every later turn
+   * there would fail: from its place in the list of threads, or as for a thread whose file is gone. Only a bot's: what a
+   * bot runs on comes from the bot at each turn, and one archived with its bot is brought back when that needs it
+   * (`BotEngine.ensureBotThread`), so a list that is behind the file does no harm. Any other thread still fails.
+   * A file that can't be read is not damaged: that throws, and nothing is written. `thread.db` is not touched.
    */
-  markBotOwned(threadIds: Iterable<string>): number {
-    const wanted = new Set(threadIds)
-    if (!wanted.size) return 0
-    let marked = 0
-    for (const thread of [...this.listAllThreads()]) {
-      if (!wanted.has(thread.id) || thread.botOwned) continue
-      const updated = this.writeThreadMeta(thread, (base) => ({ ...base, botOwned: true }))
-      if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
-      this.patchListCache(updated)
-      this.emit('updated', updated)
-      // Windows listed it until now: they are told it left (`bot-owned`); a bot's other changes reach no window.
-      this.emit('bot-owned', { id: updated.id })
-      marked += 1
+  private executionMeta(metaPath: string, initial: ThreadMeta): ThreadMeta {
+    const text = readFileSync(metaPath, 'utf-8')
+    const known = this.unwrittenDirs.get(dirname(metaPath)) === true
+    let meta: ThreadMeta | undefined
+    let failure: unknown = new Error('This thread has no details')
+    try {
+      meta = threadMetaOf<ThreadMeta>(text)
+    } catch (error) {
+      failure = error
     }
-    return marked
+    if (meta?.id) {
+      // A Group's thread by the bots' own records (`keepNoWords`), whose file lost the mark: it gets it back.
+      if (!known || meta.unwritten === true || meta.id !== initial.id) return meta
+      meta = { ...meta, unwritten: true }
+    } else {
+      if (!initial.botOwned || initial.projectId) throw failure
+      const listed = this.standaloneIndexEntries().find((thread) => thread.id === initial.id)
+      const unwritten = known || (listed ? listed.unwritten === true : initial.unwritten === true)
+      meta = { ...(listed ?? initial), ...(unwritten ? { unwritten: true as const } : {}) }
+      // Not known as a Group's thread though one is asked for: refused as it was, with the file as it is.
+      if (initial.unwritten === true && !unwritten) return meta
+      // No copy of a Group's: nothing may be readable there.
+      if (!unwritten) copyFileSync(metaPath, `${metaPath}.damaged`)
+      // Refused too, and written by who brings it back.
+      if (meta.archivedAt) return meta
+      console.warn('[threads] damaged thread details were made again', { threadId: initial.id })
+    }
+    this.writeJsonAtomic(metaPath, meta)
+    const entry = this.standaloneIndexEntries().find((thread) => thread.id === initial.id)
+    if (entry && meta.unwritten === true && entry.unwritten !== true) this.updateStandaloneIndexEntry({ ...entry, unwritten: true })
+    return meta
   }
 
   /** Projects owning grouped threads, in the same order as the desktop sidebar. */
@@ -1777,9 +1566,9 @@ export class ThreadDataStore extends EventEmitter {
    * not listed. What windows are sent when only that thread changed, instead of the whole list.
    */
   listedThreadVersioned(id: string): { thread?: Thread; version: ThreadListVersion } {
-    const { version } = this.listAllThreadsVersioned()
+    this.listAllThreads()
     const thread = this.listedThread(id)
-    return { thread: thread ? this.withOpenSecrets(thread) : undefined, version }
+    return { thread: thread ? this.withOpenSecrets(thread) : undefined, version: { epoch: this.listEpoch, seq: this.listSeq } }
   }
 
   listAllThreads(): Thread[] {
@@ -1904,12 +1693,11 @@ export class ThreadDataStore extends EventEmitter {
     }
 
     for (const project of this.projectManager.listProjects()) {
-      const targetMetaPath = join(this.storageLayout.repositoryThreadDir(project.id, id), 'meta.json')
-      const legacyMetaPath = join(this.storageLayout.legacyRepositoryThreadDir(project.path, id), 'meta.json')
-      if (existsSync(targetMetaPath) || (this.storageLayout.allowLegacyProjectData && existsSync(legacyMetaPath))) {
-        const threadDir = this.storageMigration.migrateRepository(project.path, project.id, id)
+      const threadDir = this.storageLayout.repositoryThreadDir(project.id, id)
+      const metaPath = join(threadDir, 'meta.json')
+      if (existsSync(metaPath)) {
         if (!this.lifecycleStore.get(id)) this.lifecycleStore.registerTask({ taskId: id, location: threadDir })
-        return readThreadMeta<Thread>(join(threadDir, 'meta.json'))
+        return readThreadMeta<Thread>(metaPath)
       }
     }
     if (this.missingThreads.size >= MISSING_THREADS_MAX) this.missingThreads.clear()
@@ -1926,6 +1714,12 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   private nameGuard: ((thread: Thread, name: string) => void) | null = null
+
+  /** `from` with its computer's public id, by which that computer knows itself when it reads the thread (`qualifyFrom`). */
+  private withComputer<From extends ThreadSentFrom>(from: From): From {
+    const computer = this.options.computerOf?.(from.node)
+    return computer ? { ...from, computer } : from
+  }
 
   /** `touch: false` keeps `updatedAt`, for repairs that must not reorder the sidebar. */
   updateThreadMeta(
@@ -1947,6 +1741,8 @@ export class ThreadDataStore extends EventEmitter {
       return {
         ...base,
         ...partial,
+        ...(partial.startedFrom ? { startedFrom: this.withComputer(partial.startedFrom) } : {}),
+        ...(partial.sentFrom ? { sentFrom: this.withComputer(partial.sentFrom) } : {}),
         ...('pullRequest' in partial ? linkedPullRequests(base, partial.pullRequest, opts.pullRequestInfo) : {}),
         // Every write of the model or the permission mode, by any route, moves the revision on (`ifRevision`).
         ...('modelOverride' in partial || 'permissionMode' in partial ? { settingsRevision: (base.settingsRevision ?? 0) + 1 } : {}),
@@ -1969,7 +1765,7 @@ export class ThreadDataStore extends EventEmitter {
    */
   setThreadLastReply(id: string, lastReply: string | undefined): boolean {
     const thread = this.getThread(id)
-    if (!thread || thread.lastReply === lastReply) return false
+    if (!thread || thread.lastReply === lastReply || thread.unwritten || this.unwrittenAt(this.resolveThreadDir(thread))) return false
     const updated = this.writeThreadMeta(thread, (base) => {
       const next: Thread = { ...base }
       if (lastReply) next.lastReply = lastReply
@@ -2110,9 +1906,9 @@ export class ThreadDataStore extends EventEmitter {
 
   /**
    * Archives (`archived`) or unarchives a thread; an archived thread is unpinned, and an archive its agent asked for that
-   * was kept no longer stands (`Thread.archiveKept`).
+   * was kept no longer stands (`Thread.archiveKept`). `strict`: refused while its details can't be read (`writeThreadMeta`).
    */
-  setThreadArchived(id: string, archived: boolean): Thread {
+  setThreadArchived(id: string, archived: boolean, strict = false): Thread {
     const thread = this.getThread(id)
     if (!thread) {
       throw new Error(`Thread not found: ${id}`)
@@ -2129,7 +1925,7 @@ export class ThreadDataStore extends EventEmitter {
         delete next.archivedAt
       }
       return next
-    })
+    }, strict)
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
     this.patchListCache(updated)
     this.emit('list-changed', { id })
@@ -2173,6 +1969,58 @@ export class ThreadDataStore extends EventEmitter {
       const next: Thread = { ...base }
       if (hidden) next.hidden = true
       else delete next.hidden
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('list-changed', { id })
+    return updated
+  }
+
+  /**
+   * Mutes or unmutes a thread (`Thread.muted`). Keeps `updatedAt` so the sidebar order stays unchanged.
+   */
+  setThreadMuted(id: string, muted: boolean): Thread {
+    const thread = this.getThread(id)
+    if (!thread) {
+      throw new Error(`Thread not found: ${id}`)
+    }
+    if (Boolean(thread.muted) === muted) return thread
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (muted) next.muted = true
+      else delete next.muted
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('list-changed', { id })
+    return updated
+  }
+
+  /**
+   * Sets or clears a user hide (`Thread.hide`). When clearing, `clearBotHidden` also removes bot `Thread.hidden`.
+   * Keeps `updatedAt` so hiding does not reorder the sidebar.
+   */
+  setThreadHide(id: string, hide: Thread['hide'] | null, opts: { clearBotHidden?: boolean } = {}): Thread {
+    const thread = this.getThread(id)
+    if (!thread) {
+      throw new Error(`Thread not found: ${id}`)
+    }
+    const clearBot = hide === null && opts.clearBotHidden === true
+    const sameHide =
+      hide === null
+        ? thread.hide === undefined
+        : JSON.stringify(thread.hide) === JSON.stringify(hide)
+    if (sameHide && (!clearBot || !thread.hidden)) return thread
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (hide === null) {
+        delete next.hide
+        if (clearBot) delete next.hidden
+      } else {
+        next.hide = hide
+      }
       return next
     })
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
@@ -2252,21 +2100,26 @@ export class ThreadDataStore extends EventEmitter {
     throw new Error('Permanent purge is unavailable in lifecycle Phase 1')
   }
 
-  /** Coordinator post-move projection only. Keep a durable audit of cancelled inputs. */
+  /**
+   * Coordinator post-move projection only: the thread's queued messages are cancelled (their rows deleted) after a
+   * durable audit of them is written, and their image files go.
+   */
   cancelLifecycleQueue(record: TaskLifecycleRecord, operationId: string): void {
-    const queue = this.readMessageQueueFile(record.location, record.taskId)
-    if (!queue.length) return
-    const auditPath = join(record.location, 'lifecycle-cancelled-queue.json')
-    const audit = this.readJsonFile<Array<{ operationId: string; cancelledAt: string; queue: QueuedMessage[] }>>(auditPath, [])
-    if (!Array.isArray(audit)) throw new Error('Corrupt lifecycle queue cancellation audit')
-    if (!audit.some((entry) => entry.operationId === operationId)) {
-      // The audit names the cancelled messages' images; their data goes with the queue's image files.
-      const named = queue.map((item) => item.images?.length ? { ...item, images: item.images.map(({ name, mimeType }) => ({ name, mimeType })) } : item)
-      audit.push({ operationId, cancelledAt: new Date().toISOString(), queue: named as QueuedMessage[] })
-      this.writeJsonAtomic(auditPath, audit)
+    const queue = this.messageQueue?.list(record.taskId) ?? []
+    if (queue.length) {
+      const auditPath = join(record.location, 'lifecycle-cancelled-queue.json')
+      const audit = this.readJsonFile<Array<{ operationId: string; cancelledAt: string; queue: QueuedMessage[] }>>(auditPath, [])
+      if (!Array.isArray(audit)) throw new Error('Corrupt lifecycle queue cancellation audit')
+      if (!audit.some((entry) => entry.operationId === operationId)) {
+        // The audit names the cancelled messages' images; their data goes with the queue's image files.
+        const named = queue.map((item) => item.images?.length ? { ...item, images: item.images.map(({ name, mimeType }) => ({ name, mimeType })) } : item)
+        audit.push({ operationId, cancelledAt: new Date().toISOString(), queue: named as QueuedMessage[] })
+        this.writeJsonAtomic(auditPath, audit)
+      }
+      this.messageQueue!.deleteThread(record.taskId)
     }
-    this.writeJsonAtomic(join(record.location, 'queue.json'), [])
-    sweepQueueImages(record.location, new Set())
+    // Files the rows named, and any a crash left behind, go with them (the folder moved: no writer stages here now).
+    sweepOrphanQueueImages(record.location, this.messageQueue?.liveMessageIds(record.taskId) ?? [], Date.now(), 0)
   }
 
   /** Idempotent index projection; lifecycle location is the durable authority. */
@@ -2281,7 +2134,7 @@ export class ThreadDataStore extends EventEmitter {
     }
     if (projectId) this.projectListWrite(projectId, () => undefined)
     this.removeFromStandaloneIndex(record.taskId)
-    const restoring = record.chatDelete ? currentLifecycleOperation(record)?.kind === 'restore' : record.location === record.originalLocation
+    const restoring = record.location === record.originalLocation
     if (restoring) {
       const meta = readThreadMeta<ThreadMeta>(join(record.location, 'meta.json'))
       if (meta.id !== record.taskId) throw new Error('Lifecycle thread identity mismatch')
@@ -2312,16 +2165,18 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   loadThreadData(id: string): ThreadData {
-    return this.loadThreadDataFromDir(this.getThreadDir(id), id)
+    const threadDir = this.getThreadDir(id)
+    this.loadedDirs.set(threadDir, id)
+    return { ...this.threadDb().load(threadDir), messageQueue: this.queuedMessages(id) }
   }
 
   /**
    * A stamp of the files a thread's transcript is read from, without reading them: a different stamp means a write
-   * happened since. Undefined when the thread keeps its transcript in JSON files, which have no single stamp.
+   * happened since.
    */
   transcriptStamp(id: string): string | undefined {
     const threadDir = this.getThreadDir(id)
-    return ThreadDbStore.usesDb(threadDir) ? threadDbStampOf(threadDir) : undefined
+    return threadDbStampOf(threadDir)
   }
 
   /**
@@ -2333,10 +2188,10 @@ export class ThreadDataStore extends EventEmitter {
     return this.loadThreadData(id)
   }
 
-  /** Reads a thread in `thread.db` into memory off the event loop; JSON threads need nothing. */
+  /** Reads a thread into memory off the event loop. */
   async warmThread(id: string): Promise<void> {
     const threadDir = this.getThreadDir(id)
-    if (ThreadDbStore.usesDb(threadDir)) await this.threadDb().warm(threadDir)
+    await this.threadDb().warm(threadDir)
   }
 
   /**
@@ -2345,13 +2200,10 @@ export class ThreadDataStore extends EventEmitter {
    * thread's own saves are waited for first, from when each was made until its lock is given back, and what was
    * committed since the thread was last read is read too.
    *
-   * Undefined when the session should load the synchronous way, as before: a thread still on JSON files, one an older
-   * Mousse wrote after its import (that load keeps those writes aside, a write), or one whose place, lifecycle or
-   * cached copy changed while it was read (a move, an archive, a delete, a save, another load).
+   * Undefined when the thread's place, lifecycle or cached copy changed during the read.
    */
   async readSessionSnapshot(id: string): Promise<SessionSnapshot | undefined> {
     const threadDir = this.getThreadDir(id)
-    if (!ThreadDbStore.usesDb(threadDir)) return undefined
     const lifecycle = this.lifecycleStore.get(id)
     for (let pending = this.backgroundSaves.get(threadDir); pending; ) {
       await pending
@@ -2372,20 +2224,13 @@ export class ThreadDataStore extends EventEmitter {
     if (!revision) return undefined
     const read = { ...identity, databaseStamp, revision }
     if (!this.isSessionSnapshotCurrent(read)) return undefined
-    if (!this.downgradeChecked.has(threadDir)) {
-      const recorded = await db.client.call('getInfoValue', threadDir, 'jsonFingerprint')
-      if (!this.isSessionSnapshotCurrent(read)) return undefined
-      // An older build can write these files while the transcript is loading without changing SQLite.
-      if (recorded && !sameFingerprint(legacyFingerprint(threadDir), JSON.parse(recorded) as FileStamp[])) return undefined
-    }
     const stored = db.loadAt(revision)
     const state = db.stateAt(revision)
     if (!stored || !state) return undefined
-    this.downgradeChecked.add(threadDir)
     this.loadedDirs.set(threadDir, id)
     return {
       ...read,
-      data: { ...stored, messageQueue: this.readMessageQueueFile(threadDir, id) },
+      data: { ...stored, messageQueue: this.queuedMessages(id) },
       work: { agents: state.agents as Agent[], tasks: state.tasks as Task[] }
     }
   }
@@ -2403,25 +2248,13 @@ export class ThreadDataStore extends EventEmitter {
       return false
     }
     if (backgroundSaveAt(threadDir) || this.backgroundSaves.has(threadDir)) return false
-    return ThreadDbStore.usesDb(threadDir) && threadDbStampOf(threadDir, { ignoreEmptyWal: true }) === snapshot.databaseStamp &&
+    return threadDbStampOf(threadDir, { ignoreEmptyWal: true }) === snapshot.databaseStamp &&
       this.threadDb().isCurrent(snapshot.revision)
-  }
-
-  private loadThreadDataFromDir(threadDir: string, id: string): ThreadData {
-    if (ThreadDbStore.usesDb(threadDir)) {
-      this.checkForDowngradeWrites(threadDir, id)
-      this.loadedDirs.set(threadDir, id)
-      return { ...this.threadDb().load(threadDir), messageQueue: this.readMessageQueueFile(threadDir, id) }
-    }
-    this.settleGenerations(threadDir, id)
-    const data = readLegacyThreadData(threadDir)
-    this.scheduleImport(id)
-    return { ...data, mousseAgentSessions: data.mousseAgentSessions, messageQueue: this.readMessageQueueFile(threadDir, id) }
   }
 
   /**
    * Atomic read-modify-write for thread data fields (messages/agents/tasks/llm/mousse).
-   * Never writes messageQueue — queue remains exclusively via saveMessageQueue/mutateDurableQueue.
+   * Never writes messageQueue — the queue lives in the run database (`MessageQueue`).
    * Concurrent partial updaters must use this so transcript and agent/task writes cannot clobber.
    */
   mutateThreadData(
@@ -2430,53 +2263,27 @@ export class ThreadDataStore extends EventEmitter {
   ): ThreadData {
     const threadDir = this.getThreadDir(id)
     return withThreadDataMutationLock(threadDir, () => {
-      if (ThreadDbStore.usesDb(threadDir)) {
-        this.checkForDowngradeWrites(threadDir, id)
-        const stored = this.threadDb().loadLazy(threadDir)
-        const queue = this.readMessageQueueFile(threadDir, id)
-        const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
-        const patch = mutator(current)
-        const change: ThreadDataChange = {}
-        if (patch.messages !== undefined) change.messages = patch.messages
-        if (patch.agents !== undefined) change.agents = patch.agents
-        if (patch.tasks !== undefined) change.tasks = patch.tasks
-        if (patch.llmContext !== undefined) change.llmContext = patch.llmContext
-        if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
-        this.threadDb().save(threadDir, change)
-        if (change.messages !== undefined) this.noteIndexChange(id, threadDir)
-        this.touchAfterSave(threadDir, patch.messages ? patch.messages.length > 0 : this.threadDb().messageCount(threadDir) > 0, { throttle: true })
-        return {
-          messages: patch.messages ?? current.messages,
-          agents: patch.agents ?? current.agents,
-          tasks: patch.tasks ?? current.tasks,
-          llmContext: patch.llmContext === null ? undefined : patch.llmContext ?? current.llmContext,
-          mousseAgentSessions: patch.mousseAgentSessions === null ? undefined : patch.mousseAgentSessions ?? current.mousseAgentSessions,
-          messageQueue: current.messageQueue
-        }
-      }
-      const current = this.loadThreadDataFromDir(threadDir, id)
+      const stored = this.threadDb().loadLazy(threadDir)
+      const queue = this.queuedMessages(id)
+      const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
       const patch = mutator(current)
-      const next: ThreadData = {
+      const change: ThreadDataChange = {}
+      if (patch.messages !== undefined) change.messages = patch.messages
+      if (patch.agents !== undefined) change.agents = patch.agents
+      if (patch.tasks !== undefined) change.tasks = patch.tasks
+      if (patch.contextState !== undefined) change.contextState = patch.contextState
+      if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
+      this.threadDb().save(threadDir, change)
+      if (change.messages !== undefined) this.noteIndexChange(id, threadDir)
+      this.touchAfterSave(threadDir, patch.messages ? patch.messages.length > 0 : this.threadDb().messageCount(threadDir) > 0)
+      return {
         messages: patch.messages ?? current.messages,
         agents: patch.agents ?? current.agents,
         tasks: patch.tasks ?? current.tasks,
-        llmContext:
-          patch.llmContext === null
-            ? undefined
-            : patch.llmContext !== undefined
-              ? patch.llmContext
-              : current.llmContext,
-        mousseAgentSessions:
-          patch.mousseAgentSessions === null
-            ? undefined
-            : patch.mousseAgentSessions !== undefined
-              ? patch.mousseAgentSessions
-              : current.mousseAgentSessions,
-        // Preserve in-memory view of queue for callers; disk queue is not written here.
+        contextState: patch.contextState === null ? undefined : patch.contextState ?? current.contextState,
+        mousseAgentSessions: patch.mousseAgentSessions === null ? undefined : patch.mousseAgentSessions ?? current.mousseAgentSessions,
         messageQueue: current.messageQueue
       }
-      this.saveThreadDataUnlocked(id, next)
-      return next
     })
   }
 
@@ -2484,10 +2291,11 @@ export class ThreadDataStore extends EventEmitter {
   private readonly backgroundSaves = new Map<string, Promise<void>>()
 
   /**
-   * `mutateThreadData` for a save nothing waits on (a streaming thread's timed save). The read worker is asked whether
-   * another writer moved the thread; then the thread's data lock is taken, the change worked out from the thread as it
-   * is then and sent to the database worker, and the event loop runs on while the worker commits it with the same
-   * durability (SQLite `synchronous=FULL`). The lock file stays held until the worker answered and memory took the
+   * `mutateThreadData` without making the event loop wait: for a streaming thread's timed save, and for a save its caller
+   * awaits (`OrchestratorService.persistDurable`). The read worker reads the thread in when it is not in memory, or
+   * catches up with another writer's changes; then the thread's data lock is taken, the change worked out from the
+   * thread as it is then and sent to the database worker, and the event loop runs on while the worker commits it with
+   * the same durability (SQLite `synchronous=FULL`). The lock file stays held until the worker answered and memory took the
    * result. Saves of one thread run in the order they were made.
    *
    * The save is registered from the moment it is made (`backgroundSaves.ts`): anything else in this process that takes
@@ -2495,15 +2303,10 @@ export class ThreadDataStore extends EventEmitter {
    * delete, an idle release, shutdown) first finishes it synchronously, so it runs after it exactly as before. A save
    * not started yet is then made there, synchronously, as `mutateThreadData`. `skip`: asked when the save starts,
    * whether it is still owed (a thread deleted or released meanwhile is not). The returned promise settles when the
-   * save is done and rejects with the error the synchronous save would have thrown. A thread still on JSON files is
-   * saved synchronously.
+   * save is done and rejects with the error the synchronous save would have thrown.
    */
   mutateThreadDataInBackground(id: string, mutator: (current: ThreadData) => ThreadDataPatch, options: { skip?: () => boolean } = {}): Promise<void> {
     const threadDir = this.getThreadDir(id)
-    if (!ThreadDbStore.usesDb(threadDir)) {
-      if (!options.skip?.()) this.mutateThreadData(id, mutator)
-      return Promise.resolve()
-    }
     let resolve!: () => void
     let reject!: (error: Error) => void
     const result = new Promise<void>((res, rej) => { resolve = res; reject = rej })
@@ -2539,62 +2342,54 @@ export class ThreadDataStore extends EventEmitter {
     registerBackgroundSave(threadDir, finish)
     void (async () => {
       if (previous) await this.backgroundSaves.get(threadDir)
-      // Off the event loop: whether another writer moved the thread, so the save need not ask the busy write worker.
+      // Off the event loop: the thread read in when it is not in memory, or caught up with another writer's changes, so
+      // the save need not ask the write worker, which may be busy writing another thread.
       await this.threadDb().checkInBackground(threadDir).catch(() => undefined)
       if (stage !== 'waiting') return
       previous?.()
       if (options.skip?.()) return settle()
       stage = 'own'
       let sent: Promise<SaveStats>
-      let release: () => void = () => undefined
       let messagesSaved = false
       let hasMessages = false
       try {
         withThreadLifecyclePath(threadDir, 'write', () => {
-          release = holdThreadDataMutationLock(threadDir)
-          this.checkForDowngradeWrites(threadDir, id)
           const stored = this.threadDb().loadLazy(threadDir, { checked: true })
-          const queue = this.readMessageQueueFile(threadDir, id)
+          const queue = this.queuedMessages(id)
           const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
           const patch = mutator(current)
           const change: ThreadDataChange = {}
           if (patch.messages !== undefined) change.messages = patch.messages
           if (patch.agents !== undefined) change.agents = patch.agents
           if (patch.tasks !== undefined) change.tasks = patch.tasks
-          if (patch.llmContext !== undefined) change.llmContext = patch.llmContext
+          if (patch.contextState !== undefined) change.contextState = patch.contextState
           if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
           messagesSaved = change.messages !== undefined
           hasMessages = patch.messages ? patch.messages.length > 0 : false
           sent = this.threadDb().saveInBackground(threadDir, change)
         })
       } catch (error) {
-        release()
         return settle(error)
       }
       // Takes the worker's answer (waiting for it when it has not come), does what the synchronous save does after
-      // writing, then gives the lock back, all before anything that waited on this save runs.
+      // writing, all before anything that waited on this save runs.
       finishSent = () => {
         if (stage === 'done') return
         // Its own steps below take the gate and find the save here; they go on.
         stage = 'own'
-        let saved: SaveStats | Error | undefined
-        try {
-          saved = this.threadDb().settleBackgroundSave(threadDir)
-          if (!(saved instanceof Error)) {
-            if (messagesSaved) this.noteIndexChange(id, threadDir)
-            // `meta.json` is read and written again: under the thread's lifecycle gate and still under its data lock,
-            // as in the synchronous save, so a rename by another process never lands between the read and the write.
-            // A thread fenced meanwhile (going to the trash) keeps its metadata as it is; the save is on disk.
-            try {
-              withThreadLifecyclePath(threadDir, 'write', () => {
-                this.touchAfterSave(threadDir, messagesSaved ? hasMessages : this.threadDb().messageCount(threadDir) > 0, { throttle: true })
-              })
-            } catch { /* see above */ }
-          }
-        } finally {
-          release()
-        }
+        const saved = this.threadDb().settleBackgroundSave(threadDir)
         if (saved instanceof Error) return settle(saved)
+        if (messagesSaved) this.noteIndexChange(id, threadDir)
+        // `meta.json` is read and written again under the thread's lifecycle gate, as in the synchronous save. A thread
+        // fenced meanwhile (going to the trash) keeps its metadata as it is; the save is on disk.
+        try {
+          withThreadLifecyclePath(threadDir, 'write', () => {
+            // The save just left the thread in memory: its count needs no worker call (which would wait for
+            // other threads' writes still on their way).
+            const count = messagesSaved ? undefined : this.threadDb().cachedMessageCount(threadDir)
+            this.touchAfterSave(threadDir, messagesSaved ? hasMessages : (count ?? this.threadDb().messageCount(threadDir)) > 0)
+          })
+        } catch { /* see above */ }
         settle()
       }
       stage = 'sent'
@@ -2612,49 +2407,36 @@ export class ThreadDataStore extends EventEmitter {
     finishAllBackgroundSaves()
   }
 
-  private queueJournal: QueueJournal | undefined
+  private messageQueue: MessageQueue | undefined
 
   /**
-   * The journal of agent commands on queues, set once by the thread owner when the run engine is attached. Every
-   * durable queue change finishes the thread's unfinished commands first; a store without one behaves as before.
+   * The run database's queue (`MessageQueue`), set by the thread owner once the run engine is attached. Without one
+   * (a store opened outside the daemon) threads read as having no queued messages.
    */
-  setQueueJournal(journal: QueueJournal | undefined): void {
-    this.queueJournal = journal
+  setMessageQueue(queue: MessageQueue | undefined): void {
+    this.messageQueue = queue
   }
 
-  getQueueJournal(): QueueJournal | undefined {
-    return this.queueJournal
-  }
-
-  /** Load durable per-thread message queue (queue.json; empty for legacy threads). */
-  loadMessageQueue(id: string): QueuedMessage[] {
-    const threadDir = this.getThreadDir(id)
-    return this.readMessageQueueFile(threadDir, id)
-  }
-
-  private readMessageQueueFile(threadDir: string, threadId: string): QueuedMessage[] {
-    const raw = this.readJsonFile<unknown>(join(threadDir, 'queue.json'), [])
-    if (!Array.isArray(raw)) {
-      throw new ThreadDataCorruptionError(
-        join(threadDir, 'queue.json'),
-        new Error('queue must be an array')
-      )
-    }
-    // Images are kept in files beside queue.json (`queueImageFiles.ts`).
-    return loadQueueImages(threadDir, normalizeQueuedMessages(raw, threadId))
+  /** The thread's queued messages, from the run database. */
+  private queuedMessages(id: string): QueuedMessage[] {
+    return this.messageQueue?.list(id) ?? []
   }
 
   /**
-   * Atomically persist the message queue for a thread (queue.json). Its images go to files beside it, each written
-   * once, so a change to the queue writes only the small queue.json; files no message names are removed after.
+   * Writes a consumed queued message's transcript rows unless its transcript row (`write.msgId`) is
+   * there already: the second half of `MessageQueue.markConsumed`, finished after a crash. Returns whether it wrote.
+   * Throws when the thread's data cannot be read or written (the consumed row then stays, and nothing is repeated).
    */
-  saveMessageQueue(id: string, queue: QueuedMessage[]): void {
+  appendConsumed(id: string, write: ConsumedWrite): boolean {
     const threadDir = this.getThreadDir(id)
-    this.ensureThreadDir(threadDir)
-    const normalized = normalizeQueuedMessages(queue, id)
-    const stored = storeQueueImages(threadDir, normalized)
-    this.writeJsonAtomic(join(threadDir, 'queue.json'), stored.items)
-    sweepQueueImages(threadDir, stored.files)
+    return withThreadDataMutationLock(threadDir, () => {
+      const result = this.threadDb().client.callSync('appendConsumed', threadDir, { msgId: write.msgId, transcript: this.unwrittenAt(threadDir) ? write.transcript.map(withoutWords) : write.transcript })
+      if (result.written) {
+        this.threadDb().forget(threadDir)
+        this.noteIndexChange(id, threadDir)
+      }
+      return result.written
+    })
   }
 
   /**
@@ -2662,58 +2444,30 @@ export class ThreadDataStore extends EventEmitter {
    * Prefer {@link mutateThreadData} for partial updates (messages/agents/tasks/llm/mousse).
    * Callers must pass a complete ThreadData snapshot built under this lock or from live
    * registries at write time — never loadThreadData() outside the lock then save here.
-   * Never writes queue.json.
    */
-  saveThreadData(
-    id: string,
-    data: ThreadData,
-    terminalScrollbacks?: Record<string, string>
-  ): void {
+  saveThreadData(id: string, data: ThreadData): void {
     const threadDir = this.getThreadDir(id)
     withThreadDataMutationLock(threadDir, () => {
-      this.saveThreadDataUnlocked(id, data, terminalScrollbacks)
+      this.saveThreadDataUnlocked(id, data)
     })
   }
 
   /**
    * Write thread data files without acquiring the mutation lock.
    * Caller must hold withThreadDataMutationLock (or be the sole writer).
-   * Never writes queue.json.
    */
-  private saveThreadDataUnlocked(
-    id: string,
-    data: ThreadData,
-    terminalScrollbacks?: Record<string, string>
-  ): void {
+  private saveThreadDataUnlocked(id: string, data: ThreadData): void {
     const threadDir = this.getThreadDir(id)
     this.ensureThreadDir(threadDir)
-    if (ThreadDbStore.usesDb(threadDir)) {
-      this.threadDb().save(threadDir, {
-        messages: data.messages,
-        agents: data.agents,
-        tasks: data.tasks,
-        llmContext: data.llmContext ?? null,
-        mousseAgentSessions: data.mousseAgentSessions ?? null
-      })
-      this.noteIndexChange(id, threadDir)
-      this.writeTerminalScrollbacks(threadDir, terminalScrollbacks)
-      this.touchAfterSave(threadDir, data.messages.length > 0, { throttle: true })
-      return
-    }
-    // A thread still on JSON files (its import failed, or the store is off): only the plain files, written whole.
-    this.settleGenerations(threadDir, id)
-    this.writeJsonFiles(threadDir, data)
-    this.writeTerminalScrollbacks(threadDir, terminalScrollbacks)
+    this.threadDb().save(threadDir, {
+      messages: data.messages,
+      agents: data.agents,
+      tasks: data.tasks,
+      contextState: data.contextState ?? null,
+      mousseAgentSessions: data.mousseAgentSessions ?? null
+    })
+    this.noteIndexChange(id, threadDir)
     this.touchAfterSave(threadDir, data.messages.length > 0)
-  }
-
-  private writeTerminalScrollbacks(threadDir: string, terminalScrollbacks?: Record<string, string>): void {
-    if (!terminalScrollbacks) return
-    const terminalsDir = join(threadDir, 'terminals')
-    mkdirSync(terminalsDir, { recursive: true })
-    for (const [ptyId, scrollback] of Object.entries(terminalScrollbacks)) {
-      writeFileSync(join(terminalsDir, `${ptyId}.txt`), scrollback, 'utf-8')
-    }
   }
 
   /**
@@ -2722,7 +2476,7 @@ export class ThreadDataStore extends EventEmitter {
    * the lists in memory move on every save, while the files are written when the thread starts, when the last write
    * is `META_TOUCH_INTERVAL_MS` old, and at shutdown (`closeThreadStorage`).
    */
-  private touchAfterSave(threadDir: string, hasMessages: boolean, options: { throttle?: boolean } = {}): void {
+  private touchAfterSave(threadDir: string, hasMessages: boolean): void {
     const metaPath = join(threadDir, 'meta.json')
     if (!existsSync(metaPath)) return
     try {
@@ -2735,7 +2489,7 @@ export class ThreadDataStore extends EventEmitter {
       if (starting) meta.startedAt = now
       if (firstSent) delete meta.firstSendPending
       const lastWrite = this.metaTouchedAt.get(threadDir) ?? 0
-      if (options.throttle && !starting && !firstSent && Date.now() - lastWrite < META_TOUCH_INTERVAL_MS) {
+      if (!starting && !firstSent && Date.now() - lastWrite < META_TOUCH_INTERVAL_MS) {
         this.pendingMetaTouch.set(threadDir, now)
         this.patchListCache(meta)
         this.emitTouched(meta)
@@ -2789,42 +2543,74 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * A thread's data as the JSON files every earlier build read. `conversationState` also writes
-   * `conversation-state.json` (the export for going back to an older version); a plain save instead removes a
-   * leftover one, which would otherwise hold an older copy of the same messages.
-   */
-  private writeJsonFiles(threadDir: string, data: ThreadData, options: { conversationState?: boolean } = {}): void {
-    this.writeJsonAtomic(join(threadDir, 'messages.json'), data.messages)
-    this.writeJsonAtomic(join(threadDir, 'agents.json'), data.agents)
-    this.writeJsonAtomic(join(threadDir, 'tasks.json'), data.tasks)
-    const llmContextPath = join(threadDir, 'llm-context.json')
-    if (data.llmContext === undefined) rmSync(llmContextPath, { force: true })
-    else this.writeJsonAtomic(llmContextPath, data.llmContext)
-    const sessionsPath = join(threadDir, 'mousse-agent-sessions.json')
-    if (data.mousseAgentSessions === undefined) rmSync(sessionsPath, { force: true })
-    else this.writeJsonAtomic(sessionsPath, data.mousseAgentSessions)
-    const conversationState = join(threadDir, 'conversation-state.json')
-    if (options.conversationState) {
-      // Written last: older builds prefer it when it is at least as new as messages.json.
-      this.writeJsonAtomic(conversationState, { schemaVersion: 1, messages: data.messages, llmContext: data.llmContext })
-    } else {
-      rmSync(conversationState, { force: true })
-    }
-    // Intentionally do not write queue.json here.
-  }
-
-  /**
    * A thread's agents and tasks, and how many subagent sessions and queued messages it has, without loading its
-   * transcript (for runtime hydration and the restart pass over every thread).
+   * transcript (for the restart pass over every thread).
    */
   loadThreadWorkState(id: string): { agents: Agent[]; tasks: Task[]; sessions: number; queued: number } {
     const threadDir = this.getThreadDir(id)
-    if (ThreadDbStore.usesDb(threadDir)) {
-      const state = this.threadDb().readState(threadDir)
-      return { agents: state.agents as Agent[], tasks: state.tasks as Task[], sessions: state.sessions, queued: this.readMessageQueueFile(threadDir, id).length }
+    const state = this.threadDb().readState(threadDir)
+    return { agents: state.agents as Agent[], tasks: state.tasks as Task[], sessions: state.sessions, queued: this.queuedMessages(id).length }
+  }
+
+  /** A thread's agents and tasks without reading its transcript or message queue (for synchronous runtime hydration). */
+  loadThreadRegistries(id: string): { agents: Agent[]; tasks: Task[] } {
+    const state = this.threadDb().readState(this.getThreadDir(id))
+    return { agents: state.agents as Agent[], tasks: state.tasks as Task[] }
+  }
+
+  /**
+   * A thread's agents and tasks read off the event loop in the read worker (without blocking behind other threads'
+   * writes via `callSync`). Waits for this thread's own in-flight background saves first, and returns `undefined` if
+   * the thread moved, changed lifecycle, started a save, or changed on disk during the read.
+   */
+  async readThreadRegistriesAsync(id: string): Promise<{ agents: Agent[]; tasks: Task[]; seq: number; epoch: number } | undefined> {
+    if (!this.getThread(id)) return undefined
+    const threadDir = this.getThreadDir(id)
+    const lifecycle = lifecycleIdentity(this.lifecycleStore.get(id))
+    for (let pending = this.backgroundSaves.get(threadDir); pending; ) {
+      await pending
+      const next = this.backgroundSaves.get(threadDir)
+      pending = next === pending ? undefined : next
     }
-    const data = this.loadThreadData(id)
-    return { agents: data.agents, tasks: data.tasks, sessions: data.mousseAgentSessions?.length ?? 0, queued: data.messageQueue?.length ?? 0 }
+    const stillCurrent = (stamp: string | undefined): boolean => {
+      try {
+        if (!this.getThread(id) || this.getThreadDir(id) !== threadDir) return false
+        if (lifecycleIdentity(this.lifecycleStore.get(id)) !== lifecycle) return false
+      } catch {
+        return false
+      }
+      if (backgroundSaveAt(threadDir) || this.backgroundSaves.has(threadDir)) return false
+      return threadDbStampOf(threadDir, { ignoreEmptyWal: true }) === stamp
+    }
+    let databaseStamp = threadDbStampOf(threadDir, { ignoreEmptyWal: true })
+    const readOnce = async () => {
+      try {
+        return await this.threadDb().client.call('state', threadDir)
+      } catch {
+        return undefined
+      }
+    }
+    let result = await readOnce()
+    const afterRead = threadDbStampOf(threadDir, { ignoreEmptyWal: true })
+    if (result && afterRead !== databaseStamp) {
+      if (!stillCurrent(afterRead)) return undefined
+      databaseStamp = afterRead
+      result = await readOnce()
+    }
+    if (!result || !stillCurrent(databaseStamp)) return undefined
+    const rows = new Map(result.state.map((row) => [row.key, row.payload]))
+    const list = <T>(key: string): T[] => {
+      const payload = rows.get(key)
+      if (payload === undefined) return []
+      const parsed = JSON.parse(payload) as unknown
+      return Array.isArray(parsed) ? (parsed as T[]) : []
+    }
+    return {
+      agents: list<Agent>('agents'),
+      tasks: list<Task>('tasks'),
+      seq: result.info.seq,
+      epoch: result.info.epoch
+    }
   }
 
   /** True once the chat has content (and backfills startedAt for older threads). */
@@ -2911,19 +2697,18 @@ export class ThreadDataStore extends EventEmitter {
    * (or when the thread already has a real title).
    * Returns whether the thread is started after backfill.
    */
-  ensureStartedAt(thread: Thread, projectPath?: string): boolean {
+  ensureStartedAt(thread: Thread): boolean {
     if (thread.startedAt) return true
 
     let hasMessages = false
     let threadDir: string | null = null
     try {
-      threadDir = this.resolveThreadDir(thread, projectPath)
+      threadDir = this.resolveThreadDir(thread)
       hasMessages = this.messageCountAt(threadDir) > 0
     } catch {
       // Project path may be unavailable; fall through to title-based detection.
     }
 
-    // Legacy threads often have a generated title but no startedAt field yet.
     if (!hasMessages && isDefaultThreadName(thread.name)) return false
     if (!hasMessages && !thread.name) return false
 
@@ -2942,19 +2727,6 @@ export class ThreadDataStore extends EventEmitter {
     thread.startedAt = updated.startedAt
     this.patchListCache({ ...thread, ...updated })
     return true
-  }
-
-  loadTerminalScrollbacks(id: string): Record<string, string> {
-    const terminalsDir = join(this.getThreadDir(id), 'terminals')
-    if (!existsSync(terminalsDir)) return {}
-
-    const scrollbacks: Record<string, string> = {}
-    for (const file of readdirSync(terminalsDir)) {
-      if (!file.endsWith('.txt')) continue
-      const ptyId = file.slice(0, -4)
-      scrollbacks[ptyId] = readFileSync(join(terminalsDir, file), 'utf-8')
-    }
-    return scrollbacks
   }
 
   getActiveThreadId(): string | null {
@@ -2993,20 +2765,15 @@ export class ThreadDataStore extends EventEmitter {
     return location
   }
 
-  private resolveThreadDir(meta: ThreadMeta, projectPath?: string): string {
+  private resolveThreadDir(meta: ThreadMeta): string {
     const managed = this.lifecycleStore.get(meta.id)
     if (managed) {
       this.lifecycleStore.assertPathAdmission(managed.location, 'write')
       return managed.location
     }
-    if (meta.projectId) {
-      const path = projectPath ?? this.projectManager.getProject(meta.projectId)?.path
-      if (!path) throw new Error(`Project not found for thread: ${meta.id}`)
-      const location = this.storageMigration.migrateRepository(path, meta.projectId, meta.id)
-      if (existsSync(join(location, 'meta.json'))) this.lifecycleStore.registerTask({ taskId: meta.id, location })
-      return location
-    }
-    const location = this.storageMigration.migrateStandalone(meta.id)
+    const location = meta.projectId
+      ? this.storageLayout.repositoryThreadDir(meta.projectId, meta.id)
+      : this.storageLayout.standaloneThreadDir(meta.id)
     if (existsSync(join(location, 'meta.json'))) this.lifecycleStore.registerTask({ taskId: meta.id, location })
     return location
   }
@@ -3014,7 +2781,6 @@ export class ThreadDataStore extends EventEmitter {
   private ensureThreadDir(threadDir: string): void {
     withThreadLifecyclePath(threadDir, 'write', () => {
       mkdirSync(threadDir, { recursive: true })
-      mkdirSync(join(threadDir, 'terminals'), { recursive: true })
     })
   }
 
@@ -3023,43 +2789,43 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * The standalone index as this store has it: the file as last read or written, with the entry changes this store
-   * made since (`standaloneIndexPending`), which are written within STANDALONE_INDEX_WRITE_MS. A change to which threads
-   * it holds (a create, a trash, a restore) is written at once, so a crash can lose a second of list metadata but never
-   * a thread. Another process's write shows as a new stamp on the file, checked at most once per stretch of work; the
-   * file is then read again with this store's unwritten changes kept.
+   * The standalone index as the folder's writer has it (`StandaloneIndexWriter`, shared by every store of the folder in
+   * this process): the file as last read or written, with the entry changes made since (`pending`), which are written
+   * within STANDALONE_INDEX_WRITE_MS. A change to which threads it holds (a create, a trash, a restore) is written at
+   * once, so a crash can lose a second of list metadata but never a thread. A write from outside shows as a new stamp
+   * on the file, checked at most once per stretch of work; the file is then read again with the unwritten changes kept.
    */
-  private standaloneIndex: Thread[] | null = null
-  private standaloneIndexStamp: string | undefined
-  private readonly standaloneIndexPending = new Set<string>()
-  private standaloneIndexTimer?: ReturnType<typeof setTimeout>
+  private readonly indexWriterKey: string
+  private indexWriterClosed = false
+  /** Looked up on every use, never kept: see `StandaloneIndexWriter`. */
+  private get indexWriter(): StandaloneIndexWriter {
+    return standaloneIndexWriterAt(this.indexWriterKey)
+  }
 
   /** The index entries, every thread's, visible or not; never to be changed by the caller. `now`: compare with the file now. */
   private standaloneIndexEntries(now = false): Thread[] {
     const path = this.standaloneIndexPath()
     const fresh = this.checkedThisStretch()
-    if (this.standaloneIndex) {
-      if (!now && fresh.has(STANDALONE_INDEX_KEY)) return this.standaloneIndex
+    if (this.indexWriter.entries) {
+      if (!now && fresh.has(STANDALONE_INDEX_KEY)) return this.indexWriter.entries
       const stamp = this.stamp(path)
-      if (stamp !== undefined && stamp === this.standaloneIndexStamp) {
+      if (stamp !== undefined && stamp === this.indexWriter.stamp) {
         fresh.add(STANDALONE_INDEX_KEY)
-        return this.standaloneIndex
+        return this.indexWriter.entries
       }
     }
     const stamp = this.stamp(path)
     let entries = this.readJsonFile<Thread[]>(path, [])
-    // An entry written before archived threads were called archived carries its archive time as `settledAt`.
-    if (Array.isArray(entries)) entries = entries.map(withArchivedAt)
-    const kept = this.standaloneIndex
-    if (kept && this.standaloneIndexPending.size && Array.isArray(entries)) {
-      const mine = new Map(kept.filter((entry) => this.standaloneIndexPending.has(entry.id)).map((entry) => [entry.id, entry]))
+    const kept = this.indexWriter.entries
+    if (kept && this.indexWriter.pending.size && Array.isArray(entries)) {
+      const mine = new Map(kept.filter((entry) => this.indexWriter.pending.has(entry.id)).map((entry) => [entry.id, entry]))
       entries = entries.map((entry) => mine.get(entry.id) ?? entry)
       // An entry another process removed meanwhile stays removed.
       const listed = new Set(entries.map((entry) => entry.id))
-      for (const id of [...this.standaloneIndexPending]) if (!listed.has(id)) this.standaloneIndexPending.delete(id)
+      for (const id of [...this.indexWriter.pending.keys()]) if (!listed.has(id)) this.indexWriter.pending.delete(id)
     }
-    this.standaloneIndex = entries
-    this.standaloneIndexStamp = stamp
+    this.indexWriter.entries = entries
+    this.indexWriter.stamp = stamp
     if (stamp !== undefined) fresh.add(STANDALONE_INDEX_KEY)
     return entries
   }
@@ -3079,49 +2845,128 @@ export class ThreadDataStore extends EventEmitter {
 
   /** Writes the index now, as `change` makes it from the file as it is now, with this store's unwritten changes. */
   private writeStandaloneIndexNow(change: (entries: Thread[]) => Thread[]): void {
-    if (this.standaloneIndexTimer) clearTimeout(this.standaloneIndexTimer)
-    this.standaloneIndexTimer = undefined
+    if (this.indexWriter.timer) clearTimeout(this.indexWriter.timer)
+    this.indexWriter.timer = undefined
     const next = change(this.standaloneIndexEntries(true))
     mkdirSync(this.homeDir, { recursive: true })
+    // Bumping the generation cancels any in-flight async flush before its synchronous rename check.
+    this.indexWriter.gen += 1
     this.writeJsonAtomic(this.standaloneIndexPath(), next)
-    this.standaloneIndex = next
-    this.standaloneIndexPending.clear()
-    this.standaloneIndexStamp = this.stamp(this.standaloneIndexPath())
+    this.indexWriter.entries = next
+    this.indexWriter.pending.clear()
+    this.indexWriter.dirty = false
+    this.indexWriter.stamp = this.stamp(this.standaloneIndexPath())
   }
 
   private addToStandaloneIndex(meta: ThreadMeta): void {
     this.writeStandaloneIndexNow((entries) => [...entries, { ...meta }])
   }
 
-  /** Changes a thread's entry in memory; the file follows within STANDALONE_INDEX_WRITE_MS (`flushStandaloneIndex`). */
+  /** Changes a thread's entry in memory; the file follows off the main thread within STANDALONE_INDEX_WRITE_MS. */
   private updateStandaloneIndexEntry(thread: Thread): void {
     const entries = this.standaloneIndexEntries()
     const idx = entries.findIndex((t) => t.id === thread.id)
     if (idx < 0) return
     entries[idx] = { ...thread }
-    this.standaloneIndexPending.add(thread.id)
-    if (this.standaloneIndexTimer) return
-    this.standaloneIndexTimer = setTimeout(() => {
-      this.standaloneIndexTimer = undefined
-      this.flushStandaloneIndex()
+    this.indexWriter.entrySeq += 1
+    this.indexWriter.pending.set(thread.id, this.indexWriter.entrySeq)
+    if (this.indexWriter.timer) return
+    this.indexWriter.timer = setTimeout(() => {
+      this.indexWriter.timer = undefined
+      void this.flushStandaloneIndexAsync()
     }, STANDALONE_INDEX_WRITE_MS)
-    this.standaloneIndexTimer.unref?.()
+    this.indexWriter.timer.unref?.()
   }
 
-  /** Writes the entry changes still held in memory: when they are STANDALONE_INDEX_WRITE_MS old, and at shutdown. */
+  /**
+   * Flushes pending standalone index updates off the main thread using `atomicWriteJsonAsync`.
+   * File writes and fsyncs run off the event loop; the generation check and rename execute together
+   * synchronously via `shouldCommit` so a stale flush can never overwrite a newer structural write.
+   * Pending edit versions stay set until committed, so concurrent metadata edits are never dropped.
+   */
+  flushStandaloneIndexAsync(): Promise<void> {
+    if (this.indexWriter.timer) clearTimeout(this.indexWriter.timer)
+    this.indexWriter.timer = undefined
+    if (this.indexWriter.writeInFlight) {
+      this.indexWriter.dirty = true
+      return this.indexWriter.writeInFlight
+    }
+    if (!this.indexWriter.pending.size && !this.indexWriter.dirty) {
+      dropIdleStandaloneIndexWriter(this.indexWriterKey)
+      return Promise.resolve()
+    }
+    let snapshot: Thread[]
+    try {
+      snapshot = this.standaloneIndexEntries(true).map((entry) => ({ ...entry }))
+    } catch (error) {
+      console.warn('thread list index snapshot failed; trying again', { error: error instanceof Error ? error.message : String(error) })
+      this.scheduleStandaloneIndexFlush()
+      return Promise.resolve()
+    }
+    const flushedVersions = new Map(this.indexWriter.pending)
+    this.indexWriter.dirty = false
+    this.indexWriter.gen += 1
+    const gen = this.indexWriter.gen
+    const indexPath = this.standaloneIndexPath()
+    const recorded = this.groupSignatures.get('')
+    const inSync = recorded !== undefined && recorded === this.groupSignature()
+    let failed = false
+    const run = atomicWriteJsonAsync(indexPath, snapshot, {
+      shouldCommit: () => gen === this.indexWriter.gen
+    }).then(
+      () => {
+        if (gen !== this.indexWriter.gen) return
+        // Never overwrite `this.indexWriter.entries` with `snapshot`: newer in-memory edits may have arrived mid-flight.
+        for (const [id, version] of flushedVersions) {
+          if (this.indexWriter.pending.get(id) === version) this.indexWriter.pending.delete(id)
+        }
+        this.indexWriter.stamp = this.stamp(indexPath)
+        this.noteListWrite()
+        if (inSync) {
+          const signature = this.groupSignature()
+          if (signature !== undefined) this.groupSignatures.set('', signature)
+          else this.groupSignatures.delete('')
+        }
+      },
+      (error) => {
+        failed = true
+        console.warn('thread list index write failed; trying again', { error: error instanceof Error ? error.message : String(error) })
+        if (gen === this.indexWriter.gen) {
+          this.indexWriter.dirty = true
+          this.scheduleStandaloneIndexFlush()
+        }
+      }
+    ).finally(() => {
+      if (this.indexWriter.writeInFlight === run) this.indexWriter.writeInFlight = null
+      if (!failed && (this.indexWriter.dirty || this.indexWriter.pending.size)) {
+        void this.flushStandaloneIndexAsync()
+      }
+      dropIdleStandaloneIndexWriter(this.indexWriterKey)
+    })
+    this.indexWriter.writeInFlight = run
+    return run
+  }
+
+  private scheduleStandaloneIndexFlush(): void {
+    if (this.indexWriter.timer) return
+    this.indexWriter.timer = setTimeout(() => {
+      this.indexWriter.timer = undefined
+      void this.flushStandaloneIndexAsync()
+    }, STANDALONE_INDEX_WRITE_MS)
+    this.indexWriter.timer.unref?.()
+  }
+
+  /** Writes the entry changes still held in memory synchronously (used at shutdown and by explicit callers). */
   flushStandaloneIndex(): void {
-    if (this.standaloneIndexTimer) clearTimeout(this.standaloneIndexTimer)
-    this.standaloneIndexTimer = undefined
-    if (!this.standaloneIndexPending.size) return
+    if (this.indexWriter.timer) clearTimeout(this.indexWriter.timer)
+    this.indexWriter.timer = undefined
+    if (!this.indexWriter.pending.size && !this.indexWriter.dirty) return
     try {
       this.writeStandaloneIndexNow((entries) => entries)
     } catch (error) {
       // Kept in memory and tried again shortly; every thread's own meta.json already has the change.
       console.warn('thread list index write failed; trying again', { error: error instanceof Error ? error.message : String(error) })
-      if (!this.standaloneIndexTimer) {
-        this.standaloneIndexTimer = setTimeout(() => this.flushStandaloneIndex(), STANDALONE_INDEX_WRITE_MS)
-        this.standaloneIndexTimer.unref?.()
-      }
+      this.scheduleStandaloneIndexFlush()
     }
   }
 
@@ -3130,40 +2975,20 @@ export class ThreadDataStore extends EventEmitter {
     this.writeStandaloneIndexNow((entries) => entries.filter((t) => t.id !== id))
   }
 
-  /**
-   * A thread whose record names another folder was moved out of this old one already, and may since have been deleted:
-   * the copy the move left (one on another drive than the profile stays where it was) is never copied back.
-   */
-  private movedOutOfLegacy(legacyDir: string, threadId: string): boolean {
-    let record: ReturnType<ResourceLifecycleStore['get']>
-    try { record = this.lifecycleStore.get(threadId) } catch { return false }
-    return Boolean(record && !record.locations.some((location) => pathsEqual(location, legacyDir)))
-  }
-
   private scanProjectThreads(projectPath: string): Thread[] {
     const project = this.projectManager.listProjects().find((entry) => entry.path === projectPath)
     if (!project) return []
 
-    // Discover legacy directories first; each is atomically migrated before the
-    // home-scoped directory is scanned. This keeps reads available on failure.
-    const legacyRoot = this.storageLayout.legacyRepositoryRoot(projectPath)
-    if (this.storageLayout.allowLegacyProjectData && existsSync(legacyRoot)) {
-      for (const entry of readdirSync(legacyRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory() || this.movedOutOfLegacy(join(legacyRoot, entry.name), entry.name)) continue
-        this.storageMigration.migrateRepository(projectPath, project.id, entry.name)
-      }
-    }
-
     const dataDir = this.storageLayout.repositoryRoot(project.id)
-    const threads = this.scanThreadDirectory(dataDir, projectPath)
+    const threads = this.scanThreadDirectory(dataDir)
     return this.ensureThreadOrders(threads, (ordered) => {
       for (const thread of ordered) {
-        this.writeJsonAtomic(join(this.resolveThreadDir(thread, projectPath), 'meta.json'), thread, { repair: true })
+        this.writeJsonAtomic(join(this.resolveThreadDir(thread), 'meta.json'), thread, { repair: true })
       }
     })
   }
 
-  private scanThreadDirectory(dataDir: string, projectPath?: string): Thread[] {
+  private scanThreadDirectory(dataDir: string): Thread[] {
     if (!existsSync(dataDir)) return []
     const threads: Thread[] = []
     for (const entry of readdirSync(dataDir, { withFileTypes: true })) {
@@ -3174,7 +2999,7 @@ export class ThreadDataStore extends EventEmitter {
         const thread = readThreadMeta<Thread>(metaPath)
         if (!this.isLifecycleVisible(thread.id)) continue
         if (!this.lifecycleStore.get(thread.id)) this.lifecycleStore.registerTask({ taskId: thread.id, location: join(dataDir, entry.name) })
-        this.ensureStartedAt(thread, projectPath)
+        this.ensureStartedAt(thread)
         threads.push(thread)
       } catch {
         /* skip invalid */
@@ -3211,11 +3036,6 @@ export class ThreadDataStore extends EventEmitter {
     return readJsonFile(filePath, fallback)
   }
 
-  private validateArray<T>(value: unknown, collection: string, threadDir: string): T[] {
-    return validateArray<T>(value, collection, threadDir)
-  }
-
-  /** Same-directory durable replacement with file and parent-directory fsync. */
   private writeJsonAtomic(filePath: string, value: unknown, options: { repair?: boolean } = {}): void {
     // A thread's meta.json or the standalone index: a write to a group's list, which moves its signature. When
     // the cached list matched the disk before, it still does (every writer here patches or clears the cache).
@@ -3245,62 +3065,23 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * Matches over every thread by default. `hideSubagents` leaves out the threads a thread list would
-   * fold under their parent (see `visibleThreads`); it applies before `limit`, so hidden threads
-   * never use up result slots.
-   *
-   * Message matches of threads kept in `thread.db` come from the profile's search index in the read worker
-   * (`searchThreadsAsync`); this synchronous form, kept for callers that cannot wait, reads them from each
-   * thread's database instead.
-   */
-  searchThreads(query: string, limit = 50, options: ThreadSearchOptions = {}): ThreadSearchResult[] {
-    const plan = this.searchPlan(query, options)
-    if (!plan) return []
-    const messages: ScoredSearchResult[] = []
-    for (const thread of plan.scan) {
-      try {
-        const threadDir = this.listedThreadDir(thread.id)
-        const found = ThreadDbStore.usesDb(threadDir)
-          ? this.threadDb().client.callSync('searchTranscript', threadDir, plan.normalized, limit)
-          : this.readJsonFile<Array<{ id: string; content: string }>>(join(threadDir, 'messages.json'), [])
-        messages.push(...this.messageResults(thread, plan, found))
-      } catch {
-        /* skip invalid thread data */
-      }
-    }
-    return this.finishSearch([...plan.titles, ...messages], limit)
-  }
-
-  /**
-   * `searchThreads` off the event loop: threads kept in `thread.db` are matched by the profile's search index
-   * (every one of them, with no bound on how many), JSON threads as before. Saves made before the call are
-   * indexed before it is answered.
+   * Searches the profile's transcript index off the event loop. Saves made before the call are indexed first.
    */
   async searchThreadsAsync(query: string, limit = 50, options: ThreadSearchOptions = {}): Promise<ThreadSearchResult[]> {
     const plan = this.searchPlan(query, options)
     if (!plan) return []
     const messages: ScoredSearchResult[] = []
-    const indexed: Array<Thread & { dir: string }> = []
-    let budget = options.maxMessageThreads ?? Number.POSITIVE_INFINITY
-    if (!options.titlesOnly) {
-      for (const thread of plan.candidates) {
-        let threadDir: string
-        try { threadDir = this.listedThreadDir(thread.id) } catch { continue }
-        if (ThreadDbStore.usesDb(threadDir)) {
-          indexed.push({ ...thread, dir: threadDir })
-          continue
-        }
-        if (budget <= 0) continue
-        budget -= 1
-        try {
-          const found = this.messageResults(thread, plan, this.readJsonFile<Array<{ id: string; content: string }>>(join(threadDir, 'messages.json'), []))
-          messages.push(...(options.perThread ? found.slice(0, 1) : found))
-        } catch {
-          /* skip invalid thread data */
-        }
+    const fallbackBudget = options.maxMessageThreads === undefined ? undefined : { remaining: options.maxMessageThreads }
+    for (const group of plan.candidateGroups) {
+      const indexed: Array<Thread & { dir: string }> = []
+      for (const thread of group.threads) {
+        try { indexed.push({ ...thread, dir: this.listedThreadDir(thread.id) }) }
+        catch { /* The thread may have moved while the list was read. */ }
       }
+      if (!indexed.length) continue
+      const groupHits = await this.indexedMessageResults(indexed, plan, group, limit, options, fallbackBudget)
+      messages.push(...groupHits)
     }
-    if (indexed.length) messages.push(...(await this.indexedMessageResults(indexed, plan, limit, options.perThread === true)))
     return this.finishSearch([...plan.titles, ...messages], limit)
   }
 
@@ -3309,11 +3090,20 @@ export class ThreadDataStore extends EventEmitter {
    * are found or the matches run out (a result that repeats another's does not count). If the index cannot answer,
    * each thread's transcript is searched in the read worker instead, so a broken cache never breaks search.
    */
-  private async indexedMessageResults(indexed: Array<Thread & { dir: string }>, plan: SearchPlan, limit: number, perThread = false): Promise<ScoredSearchResult[]> {
+  private async indexedMessageResults(
+    indexed: Array<Thread & { dir: string }>,
+    plan: SearchPlan,
+    group: SearchCandidateGroup,
+    limit: number,
+    options: ThreadSearchOptions,
+    fallbackBudget?: { remaining: number }
+  ): Promise<ScoredSearchResult[]> {
+    const perThread = options.perThread === true
     const byId = new Map(indexed.map((thread) => [thread.id, thread]))
-    const ordered = [...indexed].sort((a, b) => a.name.localeCompare(b.name)).map((thread) => ({ id: thread.id, name: thread.name, dir: thread.dir }))
+    const ordered = [...indexed].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name))
     const out: ScoredSearchResult[] = []
     const distinct = new Set<string>()
+    const hitThreads = new Set<string>()
     const keyOf = (result: ScoredSearchResult) => perThread ? result.threadId : `${result.threadId}:${result.messageId}:${result.snippet}`
     try {
       // The index's first sweep is sent first, so the worker answers from a caught-up (or rebuilt) index.
@@ -3321,29 +3111,54 @@ export class ThreadDataStore extends EventEmitter {
       this.flushIndexNotices()
       const batch = Math.max(limit, 50)
       for (let offset = 0; distinct.size < limit; offset += batch) {
-        const hits = await this.threadDb().client.callIndex('indexSearch', this.homeDir, { query: plan.normalized, threads: ordered, limit: batch, offset, perThread })
+        const hits = await this.threadDb().client.callIndex('indexSearch', this.homeDir, { query: group.query, threads: ordered, limit: batch, offset, perThread })
         for (const hit of hits) {
           const thread = byId.get(hit.threadId)
           if (!thread) continue
-          for (const result of this.messageResults(thread, plan, [{ id: hit.messageId, content: hit.body }])) {
+          for (const result of this.messageResults(thread, plan, group.words, [{ id: hit.messageId, content: hit.body }], perThread)) {
             out.push(result)
             distinct.add(keyOf(result))
+            hitThreads.add(thread.id)
           }
         }
         if (hits.length < batch) break
+      }
+      // For multi-word queries in non-perThread mode, also match threads whose words are split across messages.
+      if (!perThread && group.words.length > 1 && distinct.size < limit) {
+        const remainingThreads = ordered.filter((thread) => !hitThreads.has(thread.id))
+        if (remainingThreads.length) {
+          const crossHits = await this.threadDb().client.callIndex('indexSearch', this.homeDir, {
+            query: group.query,
+            threads: remainingThreads,
+            limit: limit - distinct.size,
+            offset: 0,
+            perThread: true
+          })
+          for (const hit of crossHits) {
+            const thread = byId.get(hit.threadId)
+            if (!thread) continue
+            for (const result of this.messageResults(thread, plan, group.words, [{ id: hit.messageId, content: hit.body }], true)) {
+              out.push(result)
+              distinct.add(keyOf(result))
+            }
+          }
+        }
       }
       return out
     } catch (error) {
       console.warn('thread search index could not answer; searching transcripts instead', { error: error instanceof Error ? error.message : String(error) })
       out.length = 0
       distinct.clear()
-      // Each thread is read whole (a limit before removing repeats would lose results), and reading stops once
-      // enough distinct results are found.
-      for (const thread of ordered) {
+      // Share the fallback transcript scan allowance across candidate groups so request-wide work stays bounded.
+      const scans = fallbackBudget === undefined
+        ? ordered
+        : ordered.slice(0, Math.max(0, fallbackBudget.remaining))
+      for (const thread of scans) {
         if (distinct.size >= limit) break
+        if (fallbackBudget) fallbackBudget.remaining = Math.max(0, fallbackBudget.remaining - 1)
         try {
-          const found = await this.threadDb().client.call('searchTranscript', thread.dir, plan.normalized, perThread ? 1 : Number.MAX_SAFE_INTEGER)
-          for (const result of this.messageResults(byId.get(thread.id)!, plan, found)) {
+          const found = await this.threadDb().client.call('searchTranscript', thread.dir, group.query, perThread ? 1 : Number.MAX_SAFE_INTEGER, group.words.length > 1)
+          for (const result of this.messageResults(thread, plan, group.words, found, group.words.length > 1)) {
             out.push(result)
             distinct.add(keyOf(result))
           }
@@ -3358,46 +3173,117 @@ export class ThreadDataStore extends EventEmitter {
   /** Who may be matched (decided before anything is matched), and the title and project matches. */
   private searchPlan(query: string, options: ThreadSearchOptions): SearchPlan | undefined {
     const normalized = query.trim().toLowerCase()
-    if (!normalized) return undefined
+    const words = [...new Set(normalized.split(/\s+/).filter(Boolean))].slice(0, 12)
+    if (!words.length) return undefined
     const projectNameById = new Map(this.projectManager.listProjects().map((p) => [p.id, p.name]))
     const inventory = this.listAllThreads()
     let threads = options.hideSubagents ? visibleThreads(inventory) : inventory
     // Who may see a thread is decided before anything is matched, so excluded threads never use up
     // result slots or message scans.
     if (options.allow) threads = threads.filter((thread) => options.allow!(thread))
-    // Bounded scans read the transcripts of the most recently updated threads only.
-    const scanBudget = options.maxMessageThreads ?? Number.POSITIVE_INFINITY
-    if (Number.isFinite(scanBudget) && !options.titlesOnly) threads = [...threads].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     const titles: ScoredSearchResult[] = []
-    const candidates: Thread[] = []
+    const groupsByKey = new Map<string, SearchCandidateGroup>()
+    const addCandidate = (candidateWords: string[], thread: Thread) => {
+      const key = candidateWords.join(' ')
+      let group = groupsByKey.get(key)
+      if (!group) {
+        group = { query: key, words: candidateWords, threads: [] }
+        groupsByKey.set(key, group)
+      }
+      group.threads.push(thread)
+    }
     for (const thread of threads) {
       if (thread.archivedAt && !options.includeArchived) continue
       // Skip pure empty drafts; startedAt may be backfilled above via ensureStartedAt.
       if (!thread.startedAt && isDefaultThreadName(thread.name)) continue
       const projectName = thread.projectId ? projectNameById.get(thread.projectId) : undefined
-      const base = { threadId: thread.id, threadName: thread.name, projectId: thread.projectId, projectName, ...(thread.archivedAt ? { archived: true as const } : {}) }
-      if (thread.name.toLowerCase().includes(normalized)) titles.push({ ...base, matchType: 'thread', score: 0 })
-      if (projectName && projectName.toLowerCase().includes(normalized)) titles.push({ ...base, matchType: 'project', score: 1 })
-      candidates.push(thread)
+      const base = {
+        threadId: thread.id,
+        threadName: thread.name,
+        projectId: thread.projectId,
+        projectName,
+        updatedAt: thread.updatedAt ?? thread.createdAt ?? '',
+        ...(thread.archivedAt ? { archived: true as const } : {})
+      }
+      const titleLower = thread.name.toLowerCase()
+      const projectLower = (projectName ?? '').toLowerCase()
+      const botLower = [thread.startedByBot?.name, thread.answeredAs?.name].filter(Boolean).join(' ').toLowerCase()
+      const metaLower = [titleLower, projectLower, botLower].filter(Boolean).join(' ')
+
+      const exactTitle = titleLower.includes(normalized)
+      const allInTitle = !exactTitle && words.length > 1 && words.every((w) => titleLower.includes(w))
+      if (exactTitle) titles.push({ ...base, matchType: 'thread', score: 0 })
+      else if (allInTitle) titles.push({ ...base, matchType: 'thread', score: 0.5 })
+      if (projectName && projectLower.includes(normalized)) {
+        titles.push({ ...base, matchType: 'project', score: 1 })
+      } else if (!exactTitle && !allInTitle && words.length > 1 && words.every((w) => metaLower.includes(w))) {
+        titles.push({ ...base, matchType: 'thread', score: 1 })
+      }
+
+      if (options.titlesOnly) continue
+      const missing = words.length > 1 ? words.filter((w) => !metaLower.includes(w)) : words
+      if (missing.length === 0) {
+        // Metadata already matched every word; in non-perThread mode still surface snippets matching all words.
+        if (!options.perThread) addCandidate(words, thread)
+      } else {
+        addCandidate(missing, thread)
+      }
     }
-    const scan = options.titlesOnly ? [] : candidates.slice(0, Number.isFinite(scanBudget) ? scanBudget : undefined)
-    return { normalized, projectNameById, titles, candidates, scan }
+    return { normalized, words, projectNameById, titles, candidateGroups: [...groupsByKey.values()] }
   }
 
-  private messageResults(thread: Thread, plan: SearchPlan, messages: Array<{ id: string; content: string }>): ScoredSearchResult[] {
+  private messageResults(
+    thread: Thread,
+    plan: SearchPlan,
+    matchWords: readonly string[],
+    messages: Array<{ id: string; content: string }>,
+    allowPartial: boolean
+  ): ScoredSearchResult[] {
     const out: ScoredSearchResult[] = []
     const projectName = thread.projectId ? plan.projectNameById.get(thread.projectId) : undefined
+    const updatedAt = thread.updatedAt ?? thread.createdAt ?? ''
     for (const message of messages) {
-      const content = message.content ?? ''
-      const index = content.toLowerCase().indexOf(plan.normalized)
-      if (index === -1) continue
+      const content = showChatOnly(message.content ?? '')
+      const lower = content.toLowerCase()
+      const exactIndex = lower.indexOf(plan.normalized)
+      let index = exactIndex
+      let length = plan.normalized.length
+      let score = 1.8
+      if (index === -1) {
+        const allPresent = matchWords.every((w) => lower.includes(w))
+        if (!allPresent && !allowPartial) continue
+        let firstAt = -1
+        let firstLen = 0
+        for (const word of matchWords) {
+          const at = lower.indexOf(word)
+          if (at !== -1 && (firstAt === -1 || at < firstAt)) {
+            firstAt = at
+            firstLen = word.length
+          }
+        }
+        if (firstAt === -1) continue
+        index = firstAt
+        length = firstLen
+        score = allPresent ? 2 : 2.5
+      }
       const start = Math.max(0, index - 40)
-      const end = Math.min(content.length, index + plan.normalized.length + 40)
+      const end = Math.min(content.length, index + length + 40)
       const snippet =
         (start > 0 ? '…' : '') +
         content.slice(start, end).replace(/\s+/g, ' ').trim() +
         (end < content.length ? '…' : '')
-      out.push({ threadId: thread.id, threadName: thread.name, projectId: thread.projectId, projectName, matchType: 'message', snippet, messageId: message.id, score: 2 })
+      out.push({
+        threadId: thread.id,
+        threadName: thread.name,
+        projectId: thread.projectId,
+        projectName,
+        ...(thread.archivedAt ? { archived: true as const } : {}),
+        matchType: 'message',
+        snippet,
+        messageId: message.id,
+        score,
+        updatedAt
+      })
     }
     return out
   }
@@ -3405,7 +3291,7 @@ export class ThreadDataStore extends EventEmitter {
   private finishSearch(results: ScoredSearchResult[], limit: number): ThreadSearchResult[] {
     const seen = new Set<string>()
     return results
-      .sort((a, b) => a.score - b.score || a.threadName.localeCompare(b.threadName))
+      .sort((a, b) => a.score - b.score || b.updatedAt.localeCompare(a.updatedAt) || a.threadName.localeCompare(b.threadName))
       .filter((result) => {
         const key = `${result.threadId}:${result.matchType}:${result.messageId ?? ''}:${result.snippet ?? ''}`
         if (seen.has(key)) return false
@@ -3413,7 +3299,7 @@ export class ThreadDataStore extends EventEmitter {
         return true
       })
       .slice(0, limit)
-      .map(({ score: _score, ...rest }) => rest)
+      .map(({ score: _score, updatedAt: _updatedAt, ...rest }) => rest)
   }
 
   /**

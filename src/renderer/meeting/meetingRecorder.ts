@@ -7,7 +7,7 @@ import { LIVE_CHUNKS, LiveChunker } from '../dictation/liveChunker'
 import { createLocalEngine } from '../dictation/localEngine'
 import { openMicrophone } from '../dictation/microphone'
 import { capturePcm, type PcmCapture } from '../dictation/pcmCapture'
-import { transcribeWithProvider } from '../dictation/providerEngine'
+import { listen } from '../dictation/listen'
 import { encodeWav } from '../speechRelay/audioEncoding'
 import { openSystemAudio, systemAudioAvailability } from './systemAudio'
 
@@ -422,8 +422,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     try {
       const work = selection.source === 'local'
         ? this.localEngine!.transcribeLocalSamples(selection.modelId, audio)
-        : transcribeWithProvider(selection.providerId, selection.modelId,
-            new Blob([encodeWav(audio, MEETING_SAMPLE_RATE)], { type: 'audio/wav' }))
+        : listen(selection, new Blob([encodeWav(audio, MEETING_SAMPLE_RATE)], { type: 'audio/wav' }))
       return await Promise.race([work, deadline])
     } finally {
       clearTimeout(timer)

@@ -8,7 +8,7 @@ import { findUnstartedThread, isThreadStarted } from '../../shared/threadTitle'
 import { isTurnActivePhase, type NewThreadChoice, type Project, type Thread } from '../../shared/types'
 import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from '../stores/appStore'
-import { useChatsStore } from '../stores/chatsStore'
+import type { ThreadListTab } from '../stores/sidebarTabFollow'
 import { orderedThreadIds, threadAfterArchive } from './threadOrder'
 import { afterNextPaint, newChatHeld, newChatReleased, startingThreadIds } from './pendingThreadRows'
 import { runWithToast } from './actionToast'
@@ -21,6 +21,8 @@ import { loadProviderSnapshots, pickerListsModel, pickerProviders, projectScope,
 import { holdModelPick, isSupersededModelPick, modelPickSaved, settleModelPick, withSavedModel } from './modelPicks'
 import { errorMessage } from './errorText'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
+import { lastUsedChatModel } from '../../shared/settings'
+import type { ModelOverride } from '../../shared/providerInstances'
 
 /**
  * How long a thread being opened waits for its view before it is shown without it. The service answers a thread's
@@ -99,14 +101,19 @@ export function saveThreadModel(threadId: string, override: NonNullable<Thread['
   return saved
 }
 
-/** Opens a thread in the main workspace after the navigation guards agree. */
-export async function selectThread(threadId: string): Promise<void> {
+/**
+ * Opens a thread in the main workspace after the navigation guards agree. `reveal` shows that thread list in the sidebar
+ * for now, in the same update as the switch out of Chats, so the saved list view (`lastThreadListView`) stays as it is.
+ */
+export async function selectThread(threadId: string, options?: { reveal?: ThreadListTab }): Promise<void> {
   if (!await confirmNavigation()) return
-  const store = useAppStore.getState()
-  store.setSidebarMode('projects')
   // A page opened from the rail covers the workspace; the thread has to be visible.
-  store.setScheduledOpen(false)
-  store.setUsageOpen(false)
+  useAppStore.setState({
+    sidebarMode: 'projects',
+    scheduledOpen: false,
+    usageOpen: false,
+    ...(options?.reveal ? { threadsSidebarView: options.reveal } : {})
+  })
   await openAndSelect(threadId)
 }
 
@@ -140,7 +147,7 @@ export async function selectOrSettle(threadId: string, opening: 'cached' | 'held
     const hold = isQualifiedId(threadId) ? OPENING_CUE_MS : OPEN_THREAD_HOLD_MS
     setTimeout(() => { if (current()) useAppStore.getState().showOpeningThread(threadId) }, hold)
   }
-  if (opening === 'cached') void afterNextPaint().then(() => { if (current()) useAppStore.getState().showOpeningThread(threadId) })
+  if (opening === 'cached') void afterNextPaint().then(() => { if (current()) useAppStore.getState().showOpeningThread(threadId, true) })
   // Set only while it is still opening then: a thread that showed sooner gets no cue.
   else setTimeout(() => { if (current()) useAppStore.getState().showOpeningCue(threadId) }, OPENING_CUE_MS)
   const { profileId } = useAppStore.getState()
@@ -201,9 +208,32 @@ async function openRemoteNoProjectDraft(node: NodeId): Promise<void> {
   await selectThread(thread.id)
 }
 
-async function openNoProjectThread(): Promise<void> {
+/**
+ * Quick chat: a thread with no project, so no Git, on the model the person used last. It is an ordinary thread (it can
+ * read and message other threads), and it leaves where the next New thread goes as it was. An empty thread with no
+ * project is opened again only while it is on that model; otherwise a new one is made, which the service starts on it.
+ */
+export async function createAndSelectQuickChat(): Promise<void> {
+  const { profileId } = useAppStore.getState()
+  const settings = await window.mousse.settings.get().catch(() => null)
+  if (useAppStore.getState().profileId !== profileId) return
+  const lastUsed = settings ? lastUsedChatModel(settings) : undefined
+  // The model its composer would send on (a pick not yet saved wins), and only a draft still set to run here with no
+  // project: one whose composer picked a project or another computer is left as it is.
+  const { composerWorkspaceDrafts } = useAppStore.getState()
+  await openNoProjectThread((thread) => {
+    const staged = composerWorkspaceDrafts[thread.id]
+    return !staged?.projectId && !staged?.node && sameModel(staged?.model ?? thread.modelOverride, lastUsed)
+  })
+}
+
+function sameModel(a: ModelOverride | undefined, b: ModelOverride | undefined): boolean {
+  return (a?.instanceId ?? '') === (b?.instanceId ?? '') && (a?.model ?? '') === (b?.model ?? '') && (a?.effort ?? '') === (b?.effort ?? '')
+}
+
+async function openNoProjectThread(reusable: (thread: Thread) => boolean = () => true): Promise<void> {
   const store = useAppStore.getState()
-  const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly))
+  const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly && reusable(entry)))
   if (thread) {
     // An empty thread whose new chat was set to run on another computer, or in a project, runs here with none again.
     const draft = store.composerWorkspaceDrafts[thread.id]
@@ -562,8 +592,7 @@ export function showArchiveBusyToast(threadId: string, blockers: readonly Archiv
 export async function archiveThread(threadId: string, options: { force?: boolean } = {}): Promise<void> {
   const { projects, threads, activeThreadId } = useAppStore.getState()
   const openRow = activeThreadId ? (openSubagentParentRow(activeThreadId, threads) ?? activeThreadId) : null
-  const excluded = new Set(useChatsStore.getState().snapshot.chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : [])))
-  const next = openRow === threadId ? threadAfterArchive({ projects, threads, threadId, excluded }) : null
+  const next = openRow === threadId ? threadAfterArchive({ projects, threads, threadId }) : null
   try {
     await setThreadArchived(threadId, true, options)
   } catch (error) {
@@ -593,10 +622,9 @@ export async function openThreadFromPullRequest(input: StartPullRequestThreadInp
 /** Moves to the next (1) or previous (-1) thread in the sidebar's order, wrapping at the ends. */
 export async function selectAdjacentThread(direction: 1 | -1): Promise<void> {
   const { projects, threads, threadsSidebarView, lastThreadListView, threadFeedOrder, activeThreadId } = useAppStore.getState()
-  const excluded = new Set(useChatsStore.getState().snapshot.chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : [])))
   // The sidebar on Chats (looked at from a thread, or with a bot open) goes in the order of the thread list used last.
   const view = threadsSidebarView === 'chats' ? lastThreadListView : threadsSidebarView
-  const ids = orderedThreadIds({ projects, threads, view, excluded, arranged: threadFeedOrder })
+  const ids = orderedThreadIds({ projects, threads, view, arranged: threadFeedOrder })
   if (ids.length === 0) return
   // A subagent thread has no row of its own; its parent's row is the one that is highlighted.
   const current = activeThreadId ? (openSubagentParentRow(activeThreadId, threads) ?? activeThreadId) : null

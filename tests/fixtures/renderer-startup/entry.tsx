@@ -53,12 +53,7 @@ function api(path: string[] = []): unknown {
       if (method === 'providers.catalog.addOptions') return Promise.resolve([])
       if (method === 'threads.initialize') return hydration
       if (method === 'platformRequest.request') {
-        const [name, params] = args
-        if (name === 'chats.snapshot') return Promise.resolve({ chats: [], agents: [], devices: [] })
-        if (name === 'browser.tabRequests') {
-          if (params.profileId !== profile.id) return Promise.reject(new Error('profile_mismatch'))
-          return Promise.resolve({ tabRequests: [] })
-        }
+        const [name] = args
         return Promise.reject(new Error(`Unexpected platform method: ${name}`))
       }
       return Promise.resolve(undefined)
@@ -78,10 +73,6 @@ function api(path: string[] = []): unknown {
     finishStatus({ binding: { profileId: profile.id } })
   },
   ready: () => useAppStore.getState().profileReady,
-  openBrowser: () => {
-    useAppStore.getState().addBrowserTab(null)
-    useAppStore.getState().openSurfaceKind('browser')
-  },
   profile: () => useAppStore.getState().profileId,
   workspaceReady: () => useAppStore.getState().workspaceReady,
   acrylic: (theme: 'blacksphere-plus' | 'github-dark' | 'light', intensity: number) => {

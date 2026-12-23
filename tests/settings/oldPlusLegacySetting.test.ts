@@ -16,7 +16,7 @@ it('loads a mousse.conf from an older build that still holds experimental.plusLe
   writeFileSync(join(home, 'mousse.conf'), JSON.stringify({ version: 1, settings: { experimental: { plusLegacy: true, subagentWorktrees: true } } }))
   const error = vi.spyOn(console, 'error')
   const warn = vi.spyOn(console, 'warn')
-  const settings = new SettingsStore(MousseConfigStore.load(home)).get()
+  const settings = new SettingsStore(MousseConfigStore.loadProfile(home)).get()
   expect(settings.experimental.subagentWorktrees).toBe(true)
   expect('plusLegacy' in settings.experimental).toBe(false)
   expect(error).not.toHaveBeenCalled()

@@ -13,12 +13,13 @@ import {
 } from 'node:fs'
 import { flagString } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
+import { bindDaemonProfile } from '../profileBinding'
 import { failureJson, writeOutput } from '../output'
 import { NODE_CAPABILITIES, type NodeCapability } from '../../shared/net/capabilities'
 import { NET_ERRORS, isNetErrorCode, type NetErrorCode } from '../../shared/net/errors'
 import { isId } from '../../shared/net/ids'
 import { isJoinVia } from '../../shared/net/via'
-import { isAgentReach, isBotLevel } from '../../shared/net/local'
+import { isAgentReach } from '../../shared/net/local'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { NET_HELP, BRIDGE_HELP } from '../help'
 
@@ -236,9 +237,7 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
     'bridge.setCaps': ['caps'],
     'bridge.setKind': [],
     'bridge.policy':
-      args.subcommand === 'limits'
-        ? ['max-mode', 'terminal', 'editor', 'bots', 'agent-reach', 'work']
-        : [],
+      args.subcommand === 'limits' ? ['max-mode', 'terminal', 'editor', 'agent-reach', 'work'] : [],
     'bridge.connect': [],
     'bridge.disconnect': [],
     'bridge.allow': [],
@@ -487,19 +486,17 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
       const mode = stringFlag(args, 'max-mode'),
         terminal = stringFlag(args, 'terminal'),
         editor = stringFlag(args, 'editor'),
-        bots = stringFlag(args, 'bots'),
         reach = stringFlag(args, 'agent-reach'),
         work = stringFlag(args, 'work')
       if (
         mode === undefined &&
         terminal === undefined &&
         editor === undefined &&
-        bots === undefined &&
         reach === undefined &&
         work === undefined
       )
         invalid(
-          'bridge limits requires --max-mode ask|accept_edits|auto|full, --terminal on|off, --editor on|off, --bots off|use|full, --agent-reach none|launched|all and/or --work on|off.'
+          'bridge limits requires --max-mode ask|accept_edits|auto|full, --terminal on|off, --editor on|off, --agent-reach none|launched|all and/or --work on|off.'
         )
       if (mode !== undefined) {
         if (!isPermissionMode(mode)) invalid('--max-mode requires ask, accept_edits, auto or full.')
@@ -512,10 +509,6 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
       if (editor !== undefined) {
         if (editor !== 'on' && editor !== 'off') invalid('--editor requires on or off.')
         params.editor = editor === 'on'
-      }
-      if (bots !== undefined) {
-        if (!isBotLevel(bots)) invalid('--bots requires off, use or full.')
-        params.bots = bots
       }
       if (reach !== undefined) {
         if (!isAgentReach(reach)) invalid('--agent-reach requires none, launched or all.')
@@ -692,7 +685,6 @@ const LINK_REASONS: Record<string, string> = {
     'This computer is in another list. Two lists can’t be merged; start over on one of them first.',
   live_devices:
     'This computer keeps other devices connected. Make the link here and paste it on the other computer.',
-  space_host: 'This computer hosts a Space, so it can’t start over.',
   stale: 'This link was used or replaced. Make a new link.',
   link_unreachable:
     'The computer that made the link didn’t answer. Allow Mousse through its firewall, or connect both computers with Tailscale or SSH.',
@@ -915,14 +907,7 @@ export async function runNet(args: ParsedArgs): Promise<void> {
       homeDir: args.globals.homeDir || undefined,
       requestTimeoutMs: 60_000
     })
-    if (args.globals.profile)
-      await client.request('profiles.bind', { profile: args.globals.profile })
-    else {
-      const status = await client.request<{ defaultProfileId: string }>('profiles.status')
-      await client.request('profiles.bind', {
-        profile: status.defaultProfileId
-      })
-    }
+    await bindDaemonProfile(client, args.globals.profile)
     process.exitCode = await executeNetCommand(request, client, {
       emit: (value, text) => writeOutput(args.globals.mode, value, () => text)
     })

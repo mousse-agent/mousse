@@ -43,7 +43,7 @@ export function collectNeedingInput(
           via,
           under: under ?? subagent.childThreadId,
           ...(subagent.provider ? { provider: subagent.provider } : {}),
-          ...(subagent.computer ? { computer: subagent.computer.name } : {})
+          ...(subagent.computer && !subagent.computer.local ? { computer: subagent.computer.name } : {})
         })
       }
       if (depth < maxDepth && isRunningSubagent(subagent) && !visited.has(subagent.childThreadId)) {
@@ -54,10 +54,4 @@ export function collectNeedingInput(
   }
   walk(rootThreadId, 1, null, null)
   return found
-}
-
-/** What a subagent that asks says: its name, and which subagent of the thread it hangs under. */
-export function needingInputLabel(entry: NeedingInput): string {
-  const where = entry.computer ? ` on ${entry.computer}` : ''
-  return entry.via ? `${entry.title} has a question${where}, via ${entry.via}` : `${entry.title} has a question${where}`
 }

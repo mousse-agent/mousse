@@ -349,7 +349,7 @@ export interface PullRequestPushTarget {
  * - `notify`: the thread gets a passive notice line (never wakes the agent).
  * - `event`: an automation wakes on the changes and the thread gets no notice (`notify` and `wake` serve it too).
  * - `wake`: started by the thread's agent (`watch_pull_request`); wakes the thread via its inbox (`thread_wake`) on
- *   checks, new or edited reviews/comments, merge conflicts, and merge/close, with a consecutive remark-only cap.
+ *   checks, new or edited reviews/comments, merge conflicts, and merge/close.
  */
 export type PullRequestWatchMode = 'off' | 'notify' | 'event' | 'wake'
 
@@ -365,20 +365,12 @@ export interface LineCommentRead {
 }
 
 /** Why a watch ended; the thread gets a line that names it. */
-export type PullRequestWatchEnd =
-  | 'merged'
-  | 'closed'
-  | 'wake_limit'
-  | 'id_cap'
-  | 'read_failures'
-  | 'not_found'
-  | 'signed_out'
-  | 'stopped'
-  | 'unlinked'
-  | 'project_missing'
-  /** The thread was archived. A watch saved by an older Mousse says `settled`; it is read as this. */
-  | 'archived'
-  | 'trashed'
+export const PULL_REQUEST_WATCH_ENDS = [
+  'merged', 'closed', 'id_cap', 'read_failures', 'not_found', 'signed_out', 'stopped', 'unlinked',
+  'project_missing', 'archived', 'trashed'
+] as const
+
+export type PullRequestWatchEnd = (typeof PULL_REQUEST_WATCH_ENDS)[number]
 
 /** What a thread's watch is doing now, for the side card. */
 export interface PullRequestWatchStatus {
@@ -407,23 +399,12 @@ export interface ThreadPullRequestLink {
   linkedAt: string
   /** The thread was started from this pull request, so its worktree begins at the pull request's head and Push may go to its branch. */
   startedFromPullRequest?: true
-  watch?: PullRequestWatchMode
 }
 
 /** Whether `link` is the same pull request as `other` (host, repository and number, ignoring case). */
 export function sameLinkedPullRequest(link: Pick<ThreadPullRequestLink, 'host' | 'nameWithOwner' | 'number'> | undefined, other: Pick<ThreadPullRequestLink, 'host' | 'nameWithOwner' | 'number'> | undefined): boolean {
   if (!link || !other) return false
   return link.number === other.number && link.host.toLowerCase() === other.host.toLowerCase() && link.nameWithOwner.toLowerCase() === other.nameWithOwner.toLowerCase()
-}
-
-/**
- * The link a thread keeps when `next` replaces `previous`. A new record always carries no watch, so a link written again
- * for the same pull request (a re-link, the create form finding the pull request it made) keeps the thread's watch; a
- * different pull request starts unwatched, because what was watched is no longer what the thread is linked to.
- */
-export function relinked(previous: ThreadPullRequestLink | undefined, next: ThreadPullRequestLink): ThreadPullRequestLink {
-  if (next.watch !== undefined || !previous?.watch || !sameLinkedPullRequest(previous, next)) return next
-  return { ...next, watch: previous.watch }
 }
 
 /**

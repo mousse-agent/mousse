@@ -1,5 +1,5 @@
 import { logMeasurement } from '../../../log/diag'
-import { turnTimingMark } from '../../../diagnostics/turnTiming'
+import { turnBoundaryMark } from '../../../diagnostics/turnBoundary'
 
 /**
  * Where a Codex turn spends its time once Mousse hands it to Codex, logged once per chat in the daemon log as
@@ -19,11 +19,11 @@ export class CodexTurnTiming {
 
   constructor(private readonly threadId: string, private readonly log: (line: string) => void = logMeasurement) {}
 
-  /** A step was reached; the first of each label counts. Bot turns also see it in their `[turn-timing]` line. */
+  /** A step was reached; the first of each label counts. It is a phase of the turn's boundary too (`turnBoundary.ts`). */
   mark(label: string): void {
     if (this.marks.some(([seen]) => seen === label)) return
     this.marks.push([label, performance.now() - this.start])
-    turnTimingMark(this.threadId, `codex:${label}`)
+    turnBoundaryMark(this.threadId, `codex:${label}`)
   }
 
   /** The process the turn runs on: started for it (with its spawn and initialize times) or already warm. */

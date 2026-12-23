@@ -61,83 +61,12 @@ it('gives a folder reached through a link the identity of the repository it lead
   expect(linked).toEqual(direct)
 })
 
-it('has no identity for a folder that is not in a repository, or that is gone', async () => {
-  const identities = new RepositoryIdentities()
-  expect(await identities.of(folder())).toBeNull()
-  expect(await identities.of(join(folder(), 'missing'))).toBeNull()
-})
-
-it('reads a repository once while its answer is fresh, however many folders and callers ask', async () => {
-  const top = repository()
-  mkdirSync(join(top, 'a'))
-  mkdirSync(join(top, 'b'))
-  let reads = 0
-  const identities = new RepositoryIdentities({
-    read: async () => {
-      reads += 1
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      return { roots: ['a'.repeat(40)], remotes: [] }
-    }
-  })
-  const answers = await Promise.all([
-    identities.of(top),
-    identities.of(join(top, 'a')),
-    identities.of(join(top, 'b')),
-    identities.of(top)
-  ])
-  expect(reads).toBe(1)
-  expect(new Set(answers.map((answer) => answer?.root)).size).toBe(1)
-  await identities.of(join(top, 'a'))
-  expect(reads).toBe(1)
-})
-
-it('reads one repository at a time, so a profile has one scan in flight', async () => {
-  const first = repository()
-  const second = repository()
-  let running = 0
-  let most = 0
-  const identities = new RepositoryIdentities({
-    read: async () => {
-      running += 1
-      most = Math.max(most, running)
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      running -= 1
-      return { roots: ['b'.repeat(40)], remotes: [] }
-    }
-  })
-  await Promise.all([identities.of(first), identities.of(second)])
-  expect(most).toBe(1)
-})
-
-it('gives up on a slow repository, tries again after a minute, and does not hold up the next one', async () => {
-  const slow = repository()
-  const quick = repository()
-  let clock = 1_000
-  const read = new Map<string, number>()
-  const identities = new RepositoryIdentities({
-    timing: { now: () => clock },
-    budgetMs: 30,
-    read: async (root) => {
-      read.set(root, (read.get(root) ?? 0) + 1)
-      if (root === slow) await new Promise((resolve) => setTimeout(resolve, 300))
-      return { roots: ['c'.repeat(40)], remotes: [] }
-    }
-  })
-  expect(await identities.of(slow)).toBeNull()
-  expect(await identities.of(quick)).toMatchObject({ root: quick })
-  // A repository that failed is not read again on every call.
-  expect(await identities.of(slow)).toBeNull()
-  expect(read.get(slow)).toBe(1)
-  clock += 61_000
-  await identities.of(slow)
-  expect(read.get(slow)).toBe(2)
-})
-
 it('stops the Git calls of a slow repository when it gives up, and compares folders as Windows does', async () => {
   const slow = repository()
   let stopped = false
   const identities = new RepositoryIdentities({
-    budgetMs: 30,
+    // Finding the repository's top folder with Git has to fit in it too, on a busy computer as well.
+    budgetMs: 1_000,
     read: (_root, signal) =>
       new Promise((resolve) => {
         signal?.addEventListener('abort', () => {

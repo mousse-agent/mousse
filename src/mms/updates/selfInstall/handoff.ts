@@ -2,8 +2,8 @@ import { spawn, type SpawnOptions } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve, win32 } from 'node:path'
-import { resolveRuntimeStatus } from '../../../cli/mmsRuntime'
 import { stopRunningDaemon } from '../../../cli/daemonShutdown'
+import { readyService, runningService } from '../../ownership/MmsOwnerLease'
 import { installFolderLockPath, takeOverInstallFolderLock } from '../../../main/updates/installFolderLock'
 import { runCommand } from '../../startup/run'
 import { WINDOWS_TASK_NAME } from '../../startup/windows'
@@ -25,13 +25,6 @@ const LAUNCHD_LABEL = /^[A-Za-z0-9._-]{1,200}$/u
 
 // ---------------------------------------------------------------------------- the service now
 
-/** The pid of the ready service of `home` and its version; undefined while none is ready. */
-export function readyService(home: string): { pid: number; version?: string } | undefined {
-  const status = resolveRuntimeStatus(home)
-  if (!status.running || !status.record) return undefined
-  return { pid: status.record.pid, version: status.owner?.record?.version ?? status.record.version }
-}
-
 /**
  * Waits until the service of `home` is ready on `version`; undefined when it is not by `timeoutMs`, or once `until`
  * says there is nothing more to wait for.
@@ -40,13 +33,13 @@ export async function waitForVersion(
   home: string,
   version: string,
   timeoutMs: number,
-  options: { until?: () => boolean; sleep?: (ms: number) => Promise<void> } = {}
+  options: { until?: () => Promise<boolean>; sleep?: (ms: number) => Promise<void> } = {}
 ): Promise<number | undefined> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const ready = readyService(home)
+    const ready = await readyService(home)
     if (ready?.version === version) return ready.pid
-    if (Date.now() >= deadline || options.until?.()) return undefined
+    if (Date.now() >= deadline || (await options.until?.())) return undefined
     await (options.sleep ?? defaultSleep)(POLL_MS)
   }
 }
@@ -117,14 +110,23 @@ function samePath(a: string, b: string): boolean {
 }
 
 /**
- * The launchd job `label` of this user, when it starts this install's CLI (`Contents/Resources/mousse-cli` of
- * `target.app`) and runs `pid` now: only then does `launchctl kickstart` start this service again.
+ * The launchd job `label` of this user, when it starts this install's executable (`Contents/MacOS/Mousse` or the old
+ * `Contents/Resources/mousse-cli` shim of `target.app`) and runs `pid` now: only then does `launchctl kickstart`
+ * start this service again.
  */
-export async function launchdJobRuns(label: string, target: Extract<InstallTarget, { platform: 'darwin' }>, pid?: number): Promise<boolean> {
+export async function launchdJobRuns(
+  label: string,
+  target: Extract<InstallTarget, { platform: 'darwin' }>,
+  pid?: number,
+  run: typeof runCommand = runCommand
+): Promise<boolean> {
   if (!LAUNCHD_LABEL.test(label)) return false
-  const printed = await runCommand('launchctl', ['print', `gui/${userInfo().uid}/${label}`]).catch(() => undefined)
+  const printed = await run('launchctl', ['print', `gui/${userInfo().uid}/${label}`]).catch(() => undefined)
   if (printed?.code !== 0) return false
-  return launchdPrintMatches(printed.stdout, join(target.app, 'Contents', 'Resources', 'mousse-cli'), pid)
+  return (
+    launchdPrintMatches(printed.stdout, join(target.app, 'Contents', 'MacOS', 'Mousse'), pid) ||
+    launchdPrintMatches(printed.stdout, join(target.app, 'Contents', 'Resources', 'mousse-cli'), pid)
+  )
 }
 
 /** Whether `launchctl print` shows a job whose program is `cli` (and, when given, whose pid is `pid`). */
@@ -243,9 +245,8 @@ export async function ownSupervisor(home: string, target: InstallTarget, env: No
  * rewrites what `/proc/<pid>/cmdline` shows.
  */
 export async function detectSupervisor(home: string, target?: InstallTarget): Promise<Supervisor> {
-  const status = resolveRuntimeStatus(home)
-  const pid = status.record?.pid ?? status.owner?.record?.pid
-  if (!status.running || !pid) return { kind: 'none' }
+  const pid = runningService(home)?.pid
+  if (!pid) return { kind: 'none' }
   const again: Supervisor = { kind: 'process', args: ['service', 'run', '--home', home] }
   if (process.platform === 'linux') {
     const unit = await systemdUnitByMainPid(pid)
@@ -345,7 +346,6 @@ export function startDetached(command: string, args: string[], options: { env: N
 export async function stopService(home: string): Promise<void> {
   const stopped = await stopRunningDaemon(home, { reason: 'self-update', timeoutMs: STOP_TIMEOUT_MS, intervalMs: POLL_MS })
   if (stopped.kind === 'timeout') throw new Error(`The service (pid ${stopped.pid}) did not stop within ${STOP_TIMEOUT_MS / 1000} s.`)
-  if (stopped.kind === 'unreadable') throw new Error('The service holds the home but its owner cannot be read.')
 }
 
 /** Starts the service of `home` again the way it ran. */
@@ -602,7 +602,7 @@ export async function runHandoff(input: HandoffInput & { switched: boolean; log?
         log(running ? `Mousse ${input.to} is ready (pid ${pid}).` : `Mousse ${input.to} is installed; the service starts on it next time.`)
         return { ok: true }
       }
-      const seen = readyService(input.home)
+      const seen = await readyService(input.home)
       reason = !running
         ? `What starts is not Mousse ${input.to} after the switch.`
         : seen

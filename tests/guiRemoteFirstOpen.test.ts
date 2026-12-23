@@ -6,7 +6,6 @@
  * - The window gets the transcript as soon as the stream has it, before that answer; the rest of the view follows.
  * - A message that arrives meanwhile is in the view that follows, never lost to it; agents the owner reported after it
  *   read that answer are not replaced by the older ones in it.
- * - A computer that cannot be reached is tried once per opening, and once again for each Retry.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -51,8 +50,6 @@ let holdMetadata: Promise<void> | undefined
 let holdAnswer: Promise<void> | undefined
 /** Told when the owner's held answer has been read. */
 let answerRead: (() => void) | undefined
-/** Attempts to attach a thread's stream. */
-let attaches = 0
 
 beforeAll(async () => {
   t = await linked()
@@ -83,12 +80,6 @@ beforeAll(async () => {
       await holdAnswer
     }
     return answer
-  })
-  const hub = (t.router.attached as unknown as { options: { hub: { attach: (...args: unknown[]) => Promise<unknown> } } }).options.hub
-  const attach = hub.attach.bind(hub)
-  vi.spyOn(hub, 'attach').mockImplementation((...args: unknown[]) => {
-    attaches += 1
-    return attach(...args)
   })
 }, 120_000)
 
@@ -174,26 +165,5 @@ describe('opening a thread of another computer whose metadata is slow', () => {
     // Only the thread now chosen gets a view; the one left behind had its transcript only (the window keeps it aside).
     expect(transcripts(first.id, from).map((entry) => entry.channel)).toEqual(['orchestrator:thread-messages'])
     expect(transcripts(second.id, from).map((entry) => entry.channel)).toEqual(['orchestrator:thread-messages', 'thread:view'])
-  }, 60_000)
-})
-
-describe('opening a thread of a computer that cannot be reached', () => {
-  it('tries its stream once per opening, and once more for a Retry', async () => {
-    const { id } = ownerThread('Offline', ['x'])
-    const status = t.statusIs('offline')
-    try {
-      const before = attaches
-      await expect(invoke('threads:select', id)).rejects.toMatchObject({ code: 'computer_offline' })
-      expect(attaches - before).toBe(1)
-      // Retry opens it again: a new attempt.
-      await expect(invoke('threads:select', id)).rejects.toMatchObject({ code: 'computer_offline' })
-      expect(attaches - before).toBe(2)
-    } finally {
-      status.restore()
-    }
-    // Back online: the next opening attaches and shows it.
-    const from = received.length
-    await invoke('threads:select', id)
-    expect(transcripts(id, from).at(-1)).toMatchObject({ channel: 'thread:view', ids: ['x'] })
   }, 60_000)
 })

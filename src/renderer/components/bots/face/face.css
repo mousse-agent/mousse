@@ -48,6 +48,7 @@
   /* In steps, as the z beside it: a few frames a second, never every frame. */
   animation: bot-face-moon 5.2s steps(20, jump-none) 3;
 }
+.bot-face-canvas[data-offscreen] ~ :is(.bot-face-z, .bot-face-moon) { animation-play-state: paused; }
 @keyframes bot-face-moon {
   0%, 100% { transform: translateY(0) rotate(0deg); opacity: 0.9; }
   50% { transform: translateY(-1.5px) rotate(-10deg); opacity: 0.6; }

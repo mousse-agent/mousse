@@ -4,6 +4,7 @@ import type { HeldMessage } from '../../AgentChains'
 import type { SteerStrategy } from '../../CommandPolicy'
 import type { RunEngine } from '../../RunEngine'
 import type { AgentNotePayload, InboxRecord, MonitorEventPayload, ThreadEvent, ThreadWakePayload } from '../../types'
+import { waitUntil } from '../../waitUntil'
 import type { FamilyRelation } from './types'
 
 /**
@@ -25,6 +26,31 @@ export function heldResult(threadId: string, intent: 'work' | 'note', error: Err
 
 /** What a sender is told when its message joined the same message it sent before, which still waits (issue #2044). */
 export const JOINED_NOTE = 'You already sent this same message, and it still waits there, so this call joined it: one message, one result, which is the one shown here. Do not send it again.'
+
+/** What the sender of work is told when it goes into the reply the thread is writing (`AgentSendResult.joinedRunId`). */
+export const JOINS_REPLY_NOTE = 'The thread is working, so your message goes into the reply it is writing now (joinedRunId), at its next safe point; nothing it runs is stopped. If that reply ends before it reads the message, the message runs as the thread\'s next turn.'
+
+/** Why work waits in the thread's queue instead of joining its running reply (`AgentSendResult.notJoined`), in words. */
+const NOT_JOINED: Readonly<Record<string, string>> = {
+  questions_pending: 'the thread waits for the person to answer a question or an approval, which your message never answers',
+  run_paused: 'a usage limit paused the thread',
+  ceiling_exceeded: 'the running reply has a looser permission mode than yours, and a running reply cannot be narrowed',
+  steer_target_not_ready: 'the reply there is still starting or has just ended',
+  run_not_active: 'the reply there has just ended',
+  run_input_closed: 'the reply there has just ended',
+  run_stopping: 'the reply there is being stopped',
+  compacting: 'the thread is compacting its context',
+  started_by_webhook: 'a webhook started your work, which stays in turns of its own',
+  bot_reach_required: 'the running reply answers as a bot this thread may not message',
+  computer_outdated: 'that computer has an older version of Mousse, which queues messages'
+}
+
+/** What the sender of queued work is told: where and why it waits, or undefined when it asked to queue (`queue: true`). */
+export function notJoinedNote(reason: string | undefined): string | undefined {
+  // A computer from before `agentJoin` puts it at the back of its queue.
+  const place = reason === 'computer_outdated' ? 'in' : 'first in'
+  return reason && `Your message waits ${place} the thread's queue and runs as a turn of its own${NOT_JOINED[reason] ? `: ${NOT_JOINED[reason]}` : ''}.`
+}
 
 /** How long a note's sender waits to see the note reach a running turn, or start a notice turn, before it is told where the note waits. */
 export const NOTE_PRESENT_WAIT_MS = 1_500
@@ -98,31 +124,19 @@ export async function noteDelivery(
 
 /** `check` until it decides, re-read on each event of the thread and every 100 ms, for at most `waitMs`. */
 async function waitFor<T>(engine: Pick<RunEngine, 'on' | 'off'>, threadId: string, check: () => T | undefined, waitMs: number, signal: AbortSignal): Promise<T | undefined> {
-  const first = check()
-  if (first !== undefined || waitMs <= 0 || signal.aborted) return first
-  return new Promise<T | undefined>((resolve) => {
-    let done = false
-    const finish = (value: T | undefined): void => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      clearInterval(poll)
-      engine.off('event', onEvent)
-      signal.removeEventListener('abort', onAbort)
-      resolve(value)
-    }
-    const again = (): void => {
-      const value = check()
-      if (value !== undefined) finish(value)
-    }
-    const onEvent = (event: ThreadEvent): void => {
-      if (event.threadId === threadId) again()
-    }
-    const onAbort = (): void => finish(check())
-    const timer = setTimeout(() => finish(check()), waitMs)
-    const poll = setInterval(again, 100)
-    engine.on('event', onEvent)
-    signal.addEventListener('abort', onAbort, { once: true })
+  return waitUntil<T | undefined>({
+    look: check,
+    last: check,
+    subscribe: (again) => {
+      const onEvent = (event: ThreadEvent): void => {
+        if (event.threadId === threadId) again()
+      }
+      engine.on('event', onEvent)
+      return () => engine.off('event', onEvent)
+    },
+    pollMs: 100,
+    timeoutMs: waitMs,
+    signal
   })
 }
 

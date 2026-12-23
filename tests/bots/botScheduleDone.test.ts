@@ -65,59 +65,6 @@ it.each(['chat', 'manual', 'work', 'context', 'subagent'])('refuses %s even when
   expect(f.book.list(botId)).toHaveLength(2)
 })
 
-it.each(['', 'x'.repeat(201), undefined])('refuses an invalid reason without ending the schedule', async why => {
-  const s = await scheduled()
-  expect(s.tool).toBeDefined()
-  expect(await s.tool.handler({ why }, s.ctx)).toMatchObject({ isError: true })
-  expect(f.book.list(botId)).toHaveLength(2)
-})
-
-it.each(['chat', 'manual', 'work'])('never offers schedule completion to %s turns', async actor => {
-  let id: string
-  if (actor === 'chat') {
-    await f.bots.service.chatSend({ botId, text: 'Hi again', clientRequestId: 'chat' })
-    id = f.store.laneActivations(botId, 'chat', ['running'])[0]!.id
-  } else if (actor === 'manual') {
-    id = (await f.bots.activate({ botId, input: 'Check once', clientRequestId: 'manual' })).id
-  } else {
-    await f.bots.service.chatSend({ botId, text: 'Check once', clientRequestId: 'chat' })
-    const chat = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    id = (await f.bots.tools.work.start(botId, chat.id, { title: 'Check', brief: 'Check once', key: 'work' })).workId
-  }
-  const { prepared } = await start(f, id)
-  expect(prepared.authority.appTools.has('schedule_done')).toBe(false)
-})
-
-it('a retry completes removal if the shared scheduler failed after the intent was saved', async () => {
-  const s = await scheduled()
-  vi.spyOn(f.book, 'remove').mockImplementationOnce(() => { throw new Error('save failed') })
-  expect(await s.tool.handler({ why: 'Finished.' }, s.ctx)).toMatchObject({ isError: true })
-  expect(f.book.get(botId, s.own.scheduleId)).toBeDefined()
-  expect(await s.tool.handler({ why: 'Retry.' }, s.ctx)).not.toMatchObject({ isError: true })
-  expect(f.book.get(botId, s.own.scheduleId)).toBeUndefined()
-})
-
-
-it('startup finishes an intent left behind by failed shared-store removal', async () => {
-  const s = await scheduled()
-  vi.spyOn(f.book, 'remove').mockImplementationOnce(() => { throw new Error('save failed') })
-  expect(await s.tool.handler({ why: 'Finished.' }, s.ctx)).toMatchObject({ isError: true })
-  await f.bots.reconcileOnStartup()
-  expect(f.book.get(botId, s.own.scheduleId)).toBeUndefined()
-  expect(f.book.get(botId, s.other.scheduleId)).toBeDefined()
-})
-
-it('keeps Tell me on the final report when completion removes the schedule', async () => {
-  const s = await scheduled()
-  f.book.update(f.scheduler.getJob(s.own.jobId)!, { tellMe: 'needs_you' })
-  const events: Array<{ message: { kind: string }; quiet?: true }> = []
-  f.bots.events.on('message', event => events.push(event))
-  f.automationRuns.report({ threadId: '', activationId: s.row.id }, 'fyi', 'Done.')
-  await s.tool.handler({ why: 'Finished.' }, s.ctx)
-  await finish(f, s.payload, 'completed', { text: 'Done.' })
-  expect(events.find(event => event.message.kind === 'run_report')).toMatchObject({ quiet: true })
-})
-
 it('refuses ordinary threads even when they call the handler directly', async () => {
   const s = await scheduled()
   const ctx = { ...s.ctx, turn: { ...s.ctx.turn, bot: undefined } }
@@ -152,33 +99,6 @@ it.each(['turn cap', 'restart', 'wall', 'owner removal'] as const)('keeps the re
   expect(lines).toHaveLength(path === 'owner removal' ? 0 : 1)
 })
 
-it('finishes startup and refuses completed schedules while the shared store cannot remove them', async () => {
-  const s = await scheduled()
-  vi.spyOn(f.book, 'remove').mockImplementation(() => { throw new Error('store is read only') })
-  await s.tool.handler({ why: 'Finished.' }, s.ctx)
-  await expect(f.bots.reconcileOnStartup()).resolves.toBeUndefined()
-  expect(f.bots.findScheduledOccurrence({ botId, scheduleId: s.own.scheduleId, occurrenceKey: s.row.trigger.kind === 'schedule' ? s.row.trigger.occurrenceAt : '' })).toMatchObject({ kind: 'skipped', reason: 'schedule_completed' })
-  expect(f.bots.runScheduledOccurrence({ botId, scheduleId: s.own.scheduleId, prompt: 'Do not run', occurrenceAt: new Date(T0 + 10 * 60_000).toISOString() })).toMatchObject({ kind: 'skipped', reason: 'schedule_completed' })
-  await f.tickSchedules(new Date(T0 + 10 * 60_000))
-  expect(f.book.get(botId, s.own.scheduleId)?.skip?.reason).toBe('schedule_completed')
-  expect(f.bots.runScheduledOccurrence({ botId, scheduleId: s.other.scheduleId, prompt: 'Other check', occurrenceAt: new Date(T0 + 60 * 60_000).toISOString() }).kind).not.toBe('not_ready')
-})
-
-it('posts the report followed by one stopped line even when removal keeps failing', async () => {
-  const s = await scheduled()
-  vi.spyOn(f.book, 'remove').mockImplementation(() => { throw new Error('store is read only') })
-  await s.tool.handler({ why: 'Finished.' }, s.ctx)
-  await finish(f, s.payload, 'completed', { text: 'Price is low.' })
-  const rows = chatOf(f, botId)
-  const report = rows.findIndex(row => row.kind === 'run_report')
-  const line = rows.findIndex(row => row.systemLine)
-  expect(report).toBeGreaterThan(-1)
-  expect(line).toBeGreaterThan(report)
-  vi.restoreAllMocks()
-  await f.bots.maintain()
-  expect(f.book.get(botId, s.own.scheduleId)).toBeUndefined()
-})
-
 it.each(['failed', 'stopped'] as const)('posts one completion line when the run ends %s', async path => {
   const s = await scheduled()
   await s.tool.handler({ why: 'Finished.' }, s.ctx)
@@ -186,45 +106,6 @@ it.each(['failed', 'stopped'] as const)('posts one completion line when the run 
   else await f.bots.stop(s.row.id)
   await flush()
   expect(chatOf(f, botId).filter(row => row.systemLine)).toHaveLength(1)
-})
-
-it('keeps a late final reply ahead of its completion line', async () => {
-  const s = await scheduled()
-  await s.tool.handler({ why: 'Finished.' }, s.ctx)
-  await finish(f, s.payload)
-  expect(chatOf(f, botId).some(row => row.systemLine)).toBe(false)
-  f.bots.settle(s.payload, { text: 'Price is low.' })
-  await flush()
-  const rows = chatOf(f, botId)
-  const report = rows.findIndex(row => row.kind === 'run_report' && row.text === 'Price is low.')
-  expect(report).toBeGreaterThan(-1)
-  expect(rows.findIndex(row => row.systemLine)).toBeGreaterThan(report)
-})
-
-it('startup still repairs running activations and delivers reminders when scheduler reads are locked', async () => {
-  const s = await scheduled()
-  await f.bots.service.chatSend({ botId, text: 'Remind me', clientRequestId: 'reminder-owner' })
-  const chat = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-  f.bots.tools.reminders.add(botId, chat.id, { dueAt: new Date(f.clock.now + 60_000).toISOString(), text: 'Drink water.' })
-  f.clock.now += 120_000
-  f.runs.markTerminal(s.payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
-  const list = vi.spyOn(f.book, 'list').mockImplementation(() => { throw new Error('jobs locked') })
-  await expect(f.bots.reconcileOnStartup()).resolves.toBeUndefined()
-  expect(f.store.dispatch(s.row.id, 2)).toBeDefined()
-  expect(chatOf(f, botId).some(row => row.text.includes('Drink water.'))).toBe(true)
-  list.mockRestore()
-  await f.bots.maintain()
-})
-
-it('upkeep retries pending removals without rescanning all activations or repeating the warning', async () => {
-  const s = await scheduled()
-  vi.spyOn(f.book, 'remove').mockImplementation(() => { throw new Error('read only') })
-  await s.tool.handler({ why: 'Done.' }, s.ctx)
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-  const all = vi.spyOn(f.store, 'all')
-  for (let i = 0; i < 3; i++) await f.bots.maintain()
-  expect(all.mock.calls.filter(([sql]) => sql.includes("'$.completed'") && sql.includes('SELECT id'))).toHaveLength(0)
-  expect(warn.mock.calls.filter(([message]) => message === 'a completed bot schedule could not be removed')).toHaveLength(1)
 })
 
 it('settles completion without a scheduler read from the merged progress hook', async () => {

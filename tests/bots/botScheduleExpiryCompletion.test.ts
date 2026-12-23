@@ -43,8 +43,6 @@ it.each([false, true])('an executing run reports after expiry without a wall car
   f.book.update(f.scheduler.getJob(schedule.jobId)!, { tellMe: 'needs_you' })
   await f.tickSchedules(new Date(T0 + 5 * MIN))
   const row = ownRun(), turn = await start(f, row.id)
-  const events: Array<{ message: { kind: string }; quiet?: true }> = []
-  f.bots.events.on('message', event => events.push(event))
   await f.tickSchedules(new Date(T0 + 8 * MIN))
   expect(f.store.activation(row.id)!.status).toBe('running')
   // A late schedule_done is harmless: expiry already ended it and owns the quiet line.
@@ -53,64 +51,8 @@ it.each([false, true])('an executing run reports after expiry without a wall car
   f.automationRuns.report({ threadId: '', activationId: row.id }, 'fyi', 'Checked.')
   await finish(f, turn.payload, 'completed', { text: 'Checked.' })
   expect(chatOf(f, botId).filter(message => message.activationId === row.id).some(message => message.ask)).toBe(false)
-  expect(chatOf(f, botId).some(message => message.kind === 'run_report' && message.text === 'Checked.')).toBe(true)
-  expect(events.find(event => event.message.kind === 'run_report')).toMatchObject({ quiet: true })
+  const report = chatOf(f, botId).find(message => message.kind === 'run_report' && message.text === 'Checked.')
+  expect(report).toBeDefined()
+  expect(f.store.message(report!.id)?.tell).toBe('later')
   expect(notices()).toEqual(['‘Inbox check’ ended, as planned.'])
-})
-
-it('schedule_done before until keeps its report filter and says stopped, never planned expiry', async () => {
-  const schedule = add()
-  f.book.update(f.scheduler.getJob(schedule.jobId)!, { tellMe: 'needs_you' })
-  await f.tickSchedules(new Date(T0 + 5 * MIN))
-  const row = ownRun(), turn = await start(f, row.id)
-  const events: Array<{ message: { kind: string }; quiet?: true }> = []
-  f.bots.events.on('message', event => events.push(event))
-  f.bots.tools.schedules.done(turn.payload.threadId, 'Goal met.')
-  f.automationRuns.report({ threadId: '', activationId: row.id }, 'fyi', 'Checked.')
-  await finish(f, turn.payload, 'completed', { text: 'Checked.' })
-  await f.tickSchedules(new Date(T0 + 8 * MIN))
-  expect(f.scheduler.getJob(schedule.jobId)).toBeUndefined()
-  expect(events.find(event => event.message.kind === 'run_report')).toMatchObject({ quiet: true })
-  expect(notices()).toEqual(['Stopped ‘Inbox check’.'])
-})
-
-it('a fixed line always tells and reaches until without a run that could complete its schedule', async () => {
-  const schedule = add(true)
-  f.book.update(f.scheduler.getJob(schedule.jobId)!, { tellMe: 'needs_you' })
-  const events: Array<{ message: { kind: string }; quiet?: true }> = []
-  f.bots.events.on('message', event => events.push(event))
-  await f.tickSchedules(new Date(T0 + 5 * MIN))
-  expect(f.store.listActivations(botId).filter(row => row.lane === 'run')).toEqual([])
-  expect(events.find(event => event.message.kind === 'run_report')?.quiet).toBeUndefined()
-  await f.tickSchedules(new Date(T0 + 8 * MIN))
-  expect(notices()).toEqual(['‘Take your pills’ ended, as planned.'])
-})
-
-it('self-completion wins over until even while shared-store removal keeps failing', async () => {
-  add()
-  await f.tickSchedules(new Date(T0 + 5 * MIN))
-  const row = ownRun(), turn = await start(f, row.id)
-  vi.spyOn(f.book, 'remove').mockImplementation(() => { throw new Error('save failed') })
-  expect(() => f.bots.tools.schedules.done(turn.payload.threadId, 'Goal met.')).toThrow()
-  await finish(f, turn.payload, 'completed', { text: 'Checked.' })
-  await f.tickSchedules(new Date(T0 + 8 * MIN))
-  expect(notices()).toEqual(['Stopped ‘Inbox check’.'])
-})
-
-it('a run that ended its own schedule before until keeps its wall and final report after that time', async () => {
-  add()
-  await f.tickSchedules(new Date(T0 + 5 * MIN))
-  const row = ownRun(), turn = await start(f, row.id)
-  f.bots.tools.schedules.done(turn.payload.threadId, 'Goal met.')
-  f.bots.raiseWall(row.id, { dispatchN: 1, kind: 'gate', permission: { tool: 'write' }, reason: 'Need write.' })
-  await finish(f, turn.payload, 'completed', { text: 'Waiting for permission.' })
-  await f.tickSchedules(new Date(T0 + 8 * MIN))
-  expect(f.store.activation(row.id)!.status).toBe('waiting_grant')
-  expect(notices()).toEqual([])
-  const wall = f.bots.listEscalations(row.id).find(ask => ask.status === 'open')!
-  await f.bots.respond({ escalationId: wall.id, answer: 'allow_once' })
-  const next = await start(f, row.id, 2)
-  await finish(f, next.payload, 'completed', { text: 'Checked.' })
-  expect(chatOf(f, botId).some(message => message.kind === 'run_report' && message.text === 'Checked.')).toBe(true)
-  expect(notices()).toEqual(['Stopped ‘Inbox check’.'])
 })

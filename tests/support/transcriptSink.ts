@@ -48,7 +48,6 @@ export function transcriptSink(): { sink: TurnSink; messages: ChatMessage[]; row
     progress: vi.fn(),
     usage: vi.fn(),
     providerMetrics: vi.fn(),
-    steerAccepted: vi.fn(),
     status: vi.fn(),
     retry: vi.fn(),
     compaction: vi.fn(),

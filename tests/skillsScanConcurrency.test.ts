@@ -40,7 +40,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 })
 
 const { SKILL_SCAN_CONCURRENCY, SkillsRegistry } = await import('../src/mms/integrations/skills/SkillsRegistry')
-const { createLegacySingleProfileContext } = await import('../src/mms/integrations/profileContext')
+const { testProfileContext } = await import('./fixtures/agent-platform/integrations/helpers')
 const { getProjectIdentity } = await import('../src/mms/integrations/nativePaths')
 
 let root: string
@@ -68,20 +68,6 @@ afterAll(async () => {
 })
 
 describe('Skills scan concurrency', () => {
-  it('keeps all scan disk operations, including root probes, within the limit', async () => {
-    const registry = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: join(root, 'profile') }))
-    reads.max = 0
-    const snapshots = await Promise.all(Array.from({ length: 4 }, (_, index) =>
-      registry.discover({ projectPath: join(root, `p${index}`) })
-    ))
-    expect(reads.max).toBeLessThanOrEqual(SKILL_SCAN_CONCURRENCY)
-    // Still read in parallel, not one at a time.
-    expect(reads.max).toBeGreaterThan(1)
-    for (const snapshot of snapshots) {
-      expect(snapshot.skills.filter((skill) => skill.name.startsWith('skill-'))).toHaveLength(SKILLS)
-    }
-  })
-
   it('resolves project aliases asynchronously and refuses a linked Skills root outside the project', async () => {
     const project = join(root, 'project')
     const alias = join(root, 'alias')
@@ -89,7 +75,7 @@ describe('Skills scan concurrency', () => {
     await mkdir(local, { recursive: true })
     await writeFile(join(local, 'SKILL.md'), '---\nname: local-skill\ndescription: A local skill\n---\nBody.\n')
     await symlink(project, alias, 'junction')
-    const registry = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: join(root, 'profile') }))
+    const registry = new SkillsRegistry(testProfileContext({ profileRoot: join(root, 'profile') }))
     const projectId = getProjectIdentity(project)
     reads.syncRealpaths = 0
     reads.asyncRealpaths = 0

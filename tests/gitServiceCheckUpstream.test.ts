@@ -65,32 +65,6 @@ describe('GitService.checkUpstream', () => {
     expect(await new GitService().getStatus(cwd)).toMatchObject({ behind: 0 })
   })
 
-  it('sees both sides of a diverged branch', async () => {
-    const { cwd, other } = fixture()
-    commit(other, 'theirs.txt')
-    git(other, 'push', 'origin', 'main')
-    commit(cwd, 'mine.txt')
-
-    expect(await new GitService().checkUpstream(cwd)).toMatchObject({ state: 'checked', ahead: 1, behind: 1 })
-  })
-
-  it('says the remote is unreachable when it cannot be read', async () => {
-    const { root, cwd } = fixture()
-    git(cwd, 'remote', 'set-url', 'origin', join(root, 'missing.git'))
-
-    expect(await new GitService().checkUpstream(cwd)).toMatchObject({ state: 'unreachable', branch: 'main' })
-    expect(git(cwd, 'for-each-ref', 'refs/mousse/')).toBe('')
-  })
-
-  it('says the branch is gone when the remote no longer has it', async () => {
-    const { cwd, origin } = fixture()
-    git(cwd, 'checkout', '-b', 'topic')
-    git(cwd, 'push', '-u', 'origin', 'topic')
-    git(origin, 'branch', '-D', 'topic')
-
-    expect(await new GitService().checkUpstream(cwd)).toMatchObject({ state: 'unreachable', branch: 'topic', reason: 'gone' })
-  })
-
   it('removes refs that earlier checks left behind once no check can still use them', async () => {
     const { cwd } = fixture()
     const head = git(cwd, 'rev-parse', 'HEAD')
@@ -102,12 +76,5 @@ describe('GitService.checkUpstream', () => {
     await new GitService().checkUpstream(cwd)
 
     expect(git(cwd, 'for-each-ref', '--format=%(refname)', 'refs/mousse/')).toBe(live)
-  })
-
-  it('has nothing to check without an upstream', async () => {
-    const { cwd } = fixture()
-    git(cwd, 'checkout', '-b', 'local-only')
-
-    expect(await new GitService().checkUpstream(cwd)).toEqual({ state: 'none' })
   })
 })

@@ -84,11 +84,11 @@ export const INHERITED_CREDENTIALS: Partial<Record<HarnessDriverKind, readonly s
   codex: ['CODEX_API_KEY', 'OPENAI_API_KEY', 'ACCESS_TOKEN', 'CODEX_ACCESS_TOKEN', 'OPENAI_BASE_URL'],
   pi: PI_ENV_KEYS,
   // Cursor has no home of its own: its host always runs with the instance's key and never sees this.
-  cursor: ['CURSOR_API_KEY'],
-  // The Grok CLI's key and sign-in variables. Mousse no longer runs it, but they stay credentials: nothing Mousse
-  // installs or starts inherits them. A trailing `*` matches the prefix.
-  grok: ['XAI_API_KEY', 'GROK_AUTH*', 'GROK_OAUTH2_*', 'GROK_OIDC_*', 'GROK_LOCAL_AUTH']
+  cursor: ['CURSOR_API_KEY']
 }
+
+// Credentials used by external Grok tools must be stripped from registry installs and launches.
+const GROK_CREDENTIALS = ['XAI_API_KEY', 'GROK_AUTH*', 'GROK_OAUTH2_*', 'GROK_OIDC_*', 'GROK_LOCAL_AUTH']
 
 /** True when `name` is one of `names` (a trailing `*` matches a prefix), case-insensitively. */
 export function matchesVariable(names: readonly string[], name: string): boolean {
@@ -101,7 +101,7 @@ export function matchesVariable(names: readonly string[], name: string): boolean
 
 /** A credential any driver reads from the environment (`INHERITED_CREDENTIALS`). */
 export function isInheritedCredential(name: string): boolean {
-  return Object.values(INHERITED_CREDENTIALS).some((names) => matchesVariable(names!, name))
+  return matchesVariable(GROK_CREDENTIALS, name) || Object.values(INHERITED_CREDENTIALS).some((names) => matchesVariable(names!, name))
 }
 
 /** The Windows standalone installer's exposed bin directory, even before PATH is updated here. */

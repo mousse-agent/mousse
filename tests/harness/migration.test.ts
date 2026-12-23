@@ -3,7 +3,7 @@
  * are (no seed bump), built-in instances keep their ids, and the vendor launch settings are copied
  * into the instance config once, leaving the vendor files as they were.
  */
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -52,12 +52,12 @@ function legacyProfile(claudeSettings: Record<string, unknown>, instances: Recor
   }
 }
 
-describe('legacy profiles', () => {
+describe('stored provider instances', () => {
   it('a stored Claude binaryPath is the override the snapshot reports, and a toggled instance stays off', async () => {
     const binary = fakeClaude()
     const profile = legacyProfile(
-      { loginPolicy: 'cli', binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } },
-      { antigravity: { driver: 'antigravity', enabled: true }, claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: false } }
+      { loginPolicy: 'cli' },
+      { antigravity: { driver: 'antigravity', enabled: true }, claude: { driver: 'claude', enabled: true, config: { binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } } }, codex: { driver: 'codex', enabled: false } }
     )
     try {
       const snapshots = await profile.harness.instances.snapshots({ kind: 'device' })
@@ -67,24 +67,22 @@ describe('legacy profiles', () => {
         builtIn: true,
         binary: { path: binary.endsWith('.cmd') ? expect.stringMatching(/cli\.js$/) : binary, source: 'override', version: '2.1.300' },
         config: { home: 'default', binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } },
-        auth: { state: 'signed_in', account: { id: expect.any(String), label: 'Claude Max' }, canSignOut: false },
-        compatibility: { state: 'tested' }
+        auth: { state: 'signed_in', account: { id: expect.any(String), label: 'Claude Max' }, canSignOut: false }
       })
       expect(describeStatus(claude).headline).toBe('Signed in · Claude Max')
       const codex = snapshots.find((entry) => entry.instanceId === 'codex')!
       expect(codex.enabled).toEqual({ device: false, effective: false, setBy: 'device' })
       expect(describeStatus(codex).headline).toBe('Disabled')
-      // No seed bump and no toggle changed; the launch settings were copied into the instance once.
+      // No seed bump or write was needed to resolve the current configuration.
       expect(profile.section()).toMatchObject({
         instances: {
           antigravity: { driver: 'antigravity', enabled: true },
-          claude: { driver: 'claude', enabled: true, config: { binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' }, signedOutInMousse: false, vendorMirror: expect.any(String) } },
-          codex: { driver: 'codex', enabled: false, config: { signedOutInMousse: false, vendorMirror: expect.any(String) } }
+          claude: { driver: 'claude', enabled: true, config: { binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } } },
+          codex: { driver: 'codex', enabled: false }
         },
         instancesSeedVersion: 1
       })
-      // The vendor settings file is untouched: an older build still reads its own settings.
-      expect(JSON.parse(readFileSync(join(profile.home, 'providers', 'claude-subscription', 'settings.json'), 'utf8'))).toMatchObject({ loginPolicy: 'cli', binaryPath: binary, args: ['--verbose'], env: { FOO: 'bar' } })
+      expect(profile.writes).toEqual([])
     } finally {
       profile.stop()
     }
@@ -92,7 +90,7 @@ describe('legacy profiles', () => {
 
   it('a stored binaryPath that no longer exists is "Override not found", never a PATH fallback', async () => {
     const missing = join(tempDir('mousse-gone-'), process.platform === 'win32' ? 'claude.exe' : 'claude')
-    const profile = legacyProfile({ loginPolicy: 'cli', binaryPath: missing }, { claude: { driver: 'claude', enabled: true } })
+    const profile = legacyProfile({ loginPolicy: 'cli' }, { claude: { driver: 'claude', enabled: true, config: { binaryPath: missing } } })
     try {
       const claude = (await profile.harness.instances.snapshots({ kind: 'device' })).find((entry) => entry.instanceId === 'claude')!
       expect(claude).toMatchObject({ runs: { state: 'no', failure: 'override_not_found' }, binary: { path: missing, source: 'override' } })
@@ -123,32 +121,6 @@ describe('legacy profiles', () => {
       // An older reader routes nothing of a new driver to the pi loop: there is no legacy name.
       const binding = { instanceId: 'acp:agent', driver: 'acp' as const, accountGeneration: 0, homeId: 'default', configRevision: 0, model: 'default', policy: { mode: 'default' as const, approvals: 'ask' as const } }
       expect(profile.harness.selectionOf(binding)).toEqual({ instanceId: 'acp:agent', llmProvider: '', model: 'default' })
-    } finally {
-      profile.stop()
-    }
-  })
-
-  it('keeps a Cursor record untouched, and a Cursor selection names no legacy provider (never the pi:cursor loop)', async () => {
-    const cursor = { driver: 'cursor', enabled: true, config: { displayName: 'Work' } }
-    const profile = legacyProfile({ loginPolicy: 'cli' }, { claude: { driver: 'claude', enabled: true }, 'cursor:work': cursor })
-    try {
-      await profile.harness.instances.setEnabled('claude', false)
-      expect(profile.section().instances).toMatchObject({ 'cursor:work': cursor })
-      const binding = { instanceId: 'cursor:work', driver: 'cursor' as const, accountGeneration: 0, homeId: 'default', configRevision: 0, model: 'default', policy: { mode: 'default' as const, approvals: 'ask' as const } }
-      expect(profile.harness.selectionOf(binding)).toEqual({ instanceId: 'cursor:work', llmProvider: '', model: 'default' })
-    } finally {
-      profile.stop()
-    }
-  })
-
-  it('keeps a Grok record untouched, and a Grok selection names no legacy provider (never the pi:xai loop)', async () => {
-    const grok = { driver: 'grok', enabled: true, config: { displayName: 'Work', home: 'private' } }
-    const profile = legacyProfile({ loginPolicy: 'cli' }, { claude: { driver: 'claude', enabled: true }, 'grok:work': grok })
-    try {
-      await profile.harness.instances.setEnabled('claude', false)
-      expect(profile.section().instances).toMatchObject({ 'grok:work': grok })
-      const binding = { instanceId: 'grok:work', driver: 'grok' as const, accountGeneration: 0, homeId: 'private:grok:work', configRevision: 0, model: 'default', policy: { mode: 'default' as const, approvals: 'ask' as const } }
-      expect(profile.harness.selectionOf(binding)).toEqual({ instanceId: 'grok:work', llmProvider: '', model: 'default' })
     } finally {
       profile.stop()
     }

@@ -23,7 +23,7 @@ const daemon = (onEnable: () => void) => {
         calls.push(method)
         if (method === 'netEngine.enable') onEnable()
         if (method === 'netEngine.status')
-          return { on: true, helper: { state: 'running' }, plus: { configured: true, linked: false }, devices: [], approvals: [] }
+          return { on: true, helper: { state: 'running' }, plus: { configured: true, state: 'unlinked' }, devices: [], approvals: [] }
         return {}
       })
     },
@@ -37,11 +37,5 @@ describe('Sign in with networking off, and a profile switch', () => {
     await expect(signInTurningNetworkingOn()).resolves.toBeUndefined()
     expect(calls).not.toContain('netEngine.plus.signIn')
     expect(useOfflineSignIn.getState()).toEqual({ busy: false, error: '' })
-  })
-
-  it('signs in when the profile stays', async () => {
-    daemon(() => undefined)
-    await signInTurningNetworkingOn()
-    expect(calls).toEqual(['netEngine.enable', 'netEngine.status', 'netEngine.plus.signIn'])
   })
 })

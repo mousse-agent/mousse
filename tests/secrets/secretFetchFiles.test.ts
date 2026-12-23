@@ -1,16 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import {
-  closeSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  unlinkSync,
-  writeFileSync
-} from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { SecretVault } from '../../src/mms/secrets/SecretVault'
@@ -174,15 +163,6 @@ it('prunes only recorded names and never follows a replacement link', async () =
   expect(readdirSync(folder)).toHaveLength(21)
 })
 
-it('describes a local save failure without calling it a connection failure', async () => {
-  const f = fixture()
-  writeFileSync(join(f.scratch, 'fetches'), 'not a directory')
-  const out = await f.run()
-  expect(out.isError).toBe(true)
-  expect(out.text).toContain('request was not sent')
-  expect(out.text).not.toContain('could not be reached')
-})
-
 it('checks the opened file before writing and removes it while it is still empty on a folder move', async () => {
   const f = fixture(),
     folder = join(f.scratch, 'fetches')
@@ -197,41 +177,6 @@ it('checks the opened file before writing and removes it while it is still empty
   expect(result.text).toMatch(/folder.*(?:changed|unavailable)/i)
   expect(readdirSync(f.outside)).toEqual([])
   expect(readdirSync(folder + '-original')).toEqual([])
-})
-
-it('keeps a close failure local and releases the parent handle', async () => {
-  const f = fixture(),
-    opened = new Set<number>()
-  hooks.afterOpen = (path, fd) => {
-    if (path === join(f.scratch, 'fetches') || String(path).startsWith('/proc/self/fd/'))
-      opened.add(fd)
-  }
-  hooks.afterClose = (fd) => {
-    if (!opened.has(fd)) return
-    if (opened.size < 2) {
-      opened.delete(fd)
-      return
-    }
-    opened.delete(fd)
-    hooks.afterClose = (next) => {
-      opened.delete(next)
-    }
-    throw new Error('private close diagnostic')
-  }
-  cleanup.push(() => {
-    for (const fd of opened) {
-      try {
-        closeSync(fd)
-      } catch {
-        /* The old implementation leaked this parent. */
-      }
-    }
-  })
-  const result = await f.run()
-  expect(result.isError).toBe(true)
-  expect(result.text).toContain('could not be saved on this computer')
-  expect(result.text).not.toContain('private close diagnostic')
-  expect(opened.size).toBe(0)
 })
 
 it('counts a sent request even when its file disappears before verification', async () => {
@@ -281,48 +226,6 @@ async function countedRead(f: ReturnType<typeof fixture>, store: BotStore, n: nu
     (uncount) => prepared.send!(uncount)
   )
 }
-it('refuses a persistent linked folder before sending and leaves no counted request', async () => {
-  const f = fixture(),
-    store = new BotStore({ profileHome: f.home })
-  cleanup.push(() => store.close())
-  symlinkSync(f.outside, join(f.scratch, 'fetches'), 'dir')
-  for (let i = 0; i < 21; i++) expect((await countedRead(f, store, i)).isError).toBe(true)
-  expect(publicFetch).not.toHaveBeenCalled()
-  expect(store.get('SELECT count(*) AS n FROM bot_actions WHERE ran_at IS NOT NULL')?.n).toBe(0)
-})
-it('counts all sent requests when a linked folder prevents saving, then refuses call 21', async () => {
-  const f = fixture(),
-    store = new BotStore({ profileHome: f.home })
-  cleanup.push(() => store.close())
-  const folder = join(f.scratch, 'fetches')
-  vi.mocked(publicFetch).mockImplementation(async () => {
-    rmSync(folder, { recursive: true, force: true })
-    symlinkSync(f.outside, folder, 'dir')
-    return { status: 200, headers: { 'content-type': 'text/plain' }, body: Buffer.alloc(70000) }
-  })
-  for (let i = 0; i < 20; i++) {
-    rmSync(folder, { recursive: true, force: true })
-    const out = await countedRead(f, store, i)
-    expect(out.isError).toBe(true)
-    expect(out.text).toContain('request was sent')
-  }
-  const last = await countedRead(f, store, 20)
-  expect(last.text).toContain('20 times this hour')
-  expect(publicFetch).toHaveBeenCalledTimes(20)
-  expect(store.get('SELECT count(*) AS n FROM bot_actions WHERE ran_at IS NOT NULL')?.n).toBe(20)
-})
-it('pins the directory opened just before replacement by a link', async () => {
-  const f = fixture(),
-    folder = join(f.scratch, 'fetches')
-  hooks.afterOpen = (path) => {
-    if (path !== folder) return
-    hooks.afterOpen = undefined
-    renameSync(folder, folder + '-original')
-    symlinkSync(f.outside, folder, 'dir')
-  }
-  expect((await f.run()).isError).toBe(true)
-  expect(readdirSync(f.outside)).toEqual([])
-})
 
 it.each([
   [

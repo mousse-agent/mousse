@@ -8,10 +8,13 @@ import type {
   NetEngineAccountNotice,
   NetEngineAccountPhone
 } from '../../shared/netEngine/local'
+import { isStandIn, kindName } from '../../shared/netEngine/deviceNames'
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { shortDeviceId } from './pairing'
+import { grantRole, sharedRole } from './roles'
+import { DeviceRegistry } from './store'
 
 type Json = Record<string, unknown>
 
@@ -27,29 +30,11 @@ export const SHARED_ALLOW_FEATURE: EngineFeature = 'account-shared-allow'
 /** How many notices about phones wait for a window at most (the oldest go first). */
 const NOTICES_KEPT = 20
 
-/**
- * What happens when a phone joins this computer's Plus account: `ask`, it waits for Allow on the approval card (the
- * helper raises it); `notify`, it was let in without asking (`autoAllow` on) and the window only tells.
- */
-export type AccountPhoneAction = { kind: 'ask' } | { kind: 'notify' }
-
-/**
- * The one place that decides what a phone new on the account leads to (account trust §15): the approval card,
- * unless "Let phones on my Plus account in without asking" is on.
- */
-export function newAccountPhoneAction(_phone: NetEngineAccountPhone, autoAllow: string | null | undefined): AccountPhoneAction {
-  return autoAllow ? { kind: 'notify' } : { kind: 'ask' }
-}
-
 /** The request id of an account phone's approval (`account-<identity>-<endpoint>`). */
 export const ACCOUNT_REQUEST_PREFIX = 'account-'
 
-/** The key the level picked for the phone `identity` is kept under until its row exists. */
-export const accountReservation = (identity: string): string => `account:${identity}`
-
-/** What Remove on an account phone reads as (the helper answers `managed_by_account`). */
-export const MANAGED_BY_ACCOUNT_TEXT =
-  'This phone is on your Mousse ID account. Remove it from your account in the dashboard.'
+/** What Remove on a device of the Mousse ID reads as (the helper answers `managed_by_account`). */
+export const MANAGED_BY_ACCOUNT_TEXT = 'This device is on your Mousse ID. Unlink it from there on the website.'
 
 /** What `account.unblock` fails with, in plain words. */
 const UNBLOCK_TEXT: Record<string, string> = {
@@ -67,13 +52,13 @@ const ANSWER_TEXT: Record<string, string> = {
   account_off: 'Phones on your Mousse ID account are off on this computer.'
 }
 
-/** What turning "Let phones in without asking" on or off fails with, where it differs from an answer. */
-export const AUTO_ALLOW_TEXT: Record<string, string> = {
+/** What an account setting fails with, where it differs from an answer. */
+const SETTING_TEXT: Record<string, string> = {
   store_failed: "This computer couldn't save that setting. Try again."
 }
 
 /** The level a grant's role gives: `owner` is Full control. */
-export function levelOfRole(role: unknown): NetEngineAccountPhone['level'] {
+export function levelOfRole(role: unknown): 'view' | 'work' | 'full' | undefined {
   if (role === 'owner') return 'full'
   if (role === 'work') return 'work'
   if (role === 'view') return 'view'
@@ -85,14 +70,20 @@ export const presetOfRole = (role: unknown): 'view' | 'work' | 'full' => levelOf
 
 /** What the account module asks of the rest of the daemon. */
 export interface AccountPort {
-  /** The grant role a level gives. */
-  role(access: AccessPresetFields | undefined): string
-  /** Saves the level picked for the phone `identity` before it is let in, under the id its row will take. */
-  saveLevel(identity: string, access: AccessPresetFields): void
-  /** A phone was let in: its row is written. */
-  allowed(): void
+  /**
+   * Saves the level picked for the phone `identity` before it is let in, under the id its row will take. An Allow here
+   * ends a block kept for it; one on another computer of the account (`elsewhere`) leaves it blocked as it was.
+   */
+  saveLevel(identity: string, access: AccessPresetFields, elsewhere?: boolean): void
+  reset?(identity: string): void
+  /** Whether `identity` is a computer this one is paired with by hand. */
+  paired?(identity: string): boolean
+  /** The name the device `identity` gave itself while it was here, now or before. */
+  saidName?(identity: string): string | undefined
   /** This computer's name, as the account's other computers and phones show it (`account.label`). */
   label?(): string
+  /** Called when `account.devices` reports display labels (`account.label`) for other computers on the account. */
+  computerLabels?(labels: ReadonlyArray<{ identity: string; label: string }>): void
 }
 
 /**
@@ -106,15 +97,6 @@ export function accountLabel(name: string): string {
     label += char
   }
   return label.trim()
-}
-
-/** A computer's name from its platform, as the phone app names it: `Mac`, `Windows PC`, `Linux computer`. */
-export function accountComputerName(platform: string): string {
-  const p = platform.trim().toLowerCase()
-  if (p.startsWith('mac') || p.startsWith('darwin')) return 'Mac'
-  if (p.startsWith('win')) return 'Windows PC'
-  if (p.startsWith('linux')) return 'Linux computer'
-  return 'Computer'
 }
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
@@ -133,16 +115,6 @@ function cardOf(value: unknown): NetEngineAccountApproval | undefined {
     endpoint: text(v.endpoint),
     since: typeof v.since === 'number' ? v.since : 0
   }
-}
-
-const PLATFORM_NAMES = new Map([
-  ['android', 'Android phone'],
-  ['ios', 'iPhone']
-])
-
-/** What a phone's row calls it, from its platform. */
-export function accountPhoneName(platform: string): string {
-  return PLATFORM_NAMES.get(platform.trim().toLowerCase()) ?? 'Phone'
 }
 
 /** An account computer as the last `account.devices` read named it. */
@@ -207,7 +179,8 @@ function clientsOf(reply: Json): Array<{ id: string; platform: string; blocked?:
 export class EngineAccount {
   private helper?: EngineHelper
   private state?: string
-  private phones: NetEngineAccountPhone[] = []
+  /** The account's phones, as last read. Each is named when it is shown: it may say its name after the read. */
+  private phones: Array<Omit<NetEngineAccountPhone, 'name'>> = []
   /** Every client app seen in this daemon's life, with when it joined if it joined while the daemon ran. */
   private known = new Map<string, number | undefined>()
   /** Whether an active read has set the baseline of phones already there. */
@@ -218,19 +191,15 @@ export class EngineAccount {
   private cards = new Map<string, NetEngineAccountApproval>()
   /** Phones waiting for Allow here (`account.pending`), "Not now" ones included. */
   private waiting: NetEngineAccountApproval[] = []
-  /** Allowed phones' roles, by identity (`grants.list` rows of source `account`). */
-  private roles = new Map<string, string>()
-  /** `account.status`'s `autoAllow`, when it says. */
-  private autoAllow?: string | null
   /** Answers on their way, by request: a second window's answer is refused. */
   private answering = new Set<string>()
   /** Phones being unblocked now, by identity. */
   private unblocking = new Set<string>()
   /** Requests `approval.ended` closed in this helper's run: a start's stale pending list never shows them again. */
-  private ended = new Set<string>()
+  private ended = new Map<string, string>()
   /** A start's cards of waiting phones are still owed: shown by the first `account.pending` read that succeeds. */
   private restoreOwed = false
-  /** Reads of `account.pending` or `grants.list` that failed in a row (their cached answer stands meanwhile). */
+  /** Reads of `account.pending` that failed in a row (their cached answer stands meanwhile). */
   private failedReads = 0
   private retryTimer?: ReturnType<typeof setTimeout>
   private port?: AccountPort
@@ -262,11 +231,7 @@ export class EngineAccount {
     this.port = port
   }
 
-  constructor(
-    private readonly changed: () => void,
-    /** Where a phone that joined is announced (the window turns it into a notice). */
-    private readonly notify: (phone: NetEngineAccountPhone) => void = () => undefined
-  ) {}
+  constructor(private readonly changed: () => void) {}
 
   private off?: () => void
 
@@ -275,12 +240,12 @@ export class EngineAccount {
     this.off?.()
     this.helper = helper
     this.off = helper.onEvent((event) => this.event(event))
+    this.reading = undefined
+    this.readAgain = false
     this.state = undefined
     this.phones = []
     this.cards = new Map()
     this.waiting = []
-    this.roles = new Map()
-    this.autoAllow = undefined
     this.computers = []
     this.acceptShared = undefined
     this.labelled = undefined
@@ -288,11 +253,11 @@ export class EngineAccount {
     this.labelRefused = undefined
     this.sharedRefused = false
     this.sharedAllow = undefined
-    this.ended = new Set()
+    this.ended = new Map()
     this.restoreOwed = true
     this.failedReads = 0
     clearTimeout(this.retryTimer)
-    void this.readAtHello(helper)
+    void this.reread()
   }
 
   /** What `netEngine.status` carries. */
@@ -304,8 +269,7 @@ export class EngineAccount {
     return {
       account: {
         state: this.state,
-        phones: this.phones,
-        ...(this.autoAllow !== undefined ? { autoAllow: this.autoAllow } : {}),
+        phones: this.phones.map((phone) => ({ ...phone, name: this.phoneName(phone.id, phone.platform) })),
         ...(computers.length ? { computers } : {}),
         ...(this.acceptShared !== undefined ? { acceptShared: this.acceptShared } : {}),
         ...(this.notices.length ? { notices: this.notices } : {})
@@ -323,15 +287,23 @@ export class EngineAccount {
     return this.helper?.features?.().includes(SHARED_ALLOW_FEATURE) === true
   }
 
-  /** The account phones' cards showing, for `netEngine.status`'s `approvals`. */
+  awaiting(identity: string): boolean {
+    return this.waiting.some((card) => card.identity === identity) ||
+      [...this.cards.values()].some((card) => card.identity === identity)
+  }
+
+  /**
+   * The account phones' cards showing, for `netEngine.status`'s `approvals`. A computer paired by hand asks nothing by
+   * signing in: its helper only tries whether it may come in, and the pairing says already which of the two uses which.
+   */
   approvals(): NetEngineAccountApproval[] {
-    return [...this.cards.values()]
+    return [...this.cards.values()].filter((card) => !this.port?.paired?.(card.identity))
   }
 
   /**
    * The owner's answer on a phone's card: `allow` lets it in at `access` (Work on threads when none is given),
    * saving the level first under the id its row will take, as an invitation's Allow does; `not_now` leaves it
-   * waiting (it is listed in Phones on your account, with Allow… to open the card again); `block` blocks it here.
+   * waiting (its row can open the card again); `block` blocks it here.
    * `computers`, with `allow`: the other computers ticked under "Also allow on" (memberships), which let the phone in
    * at the same level once the helper's approval reaches them (account trust §16); sent only to a helper that takes it.
    */
@@ -351,10 +323,11 @@ export class EngineAccount {
       let fields: Json
       const shared = choice === 'allow' && !!computers?.length && this.shares()
       if (choice === 'allow') {
-        const role = this.port?.role(access) ?? 'work'
         if (access) this.port?.saveLevel(card.identity, access)
-        fields = { request, yes: true, role, ...(shared ? { computers } : {}) }
-      } else fields = choice === 'block' ? { request, yes: false, deny: true } : { request, yes: false }
+        fields = { request, yes: true, ...(shared ? { role: sharedRole(access), computers } : { role: grantRole(access) }) }
+      } else {
+        fields = choice === 'block' ? { request, yes: false, deny: true } : { request, yes: false }
+      }
       let sharedSent = shared
       try {
         try {
@@ -365,8 +338,7 @@ export class EngineAccount {
           // for this helper's run, and say calmly that they still ask.
           this.sharedRefused = true
           sharedSent = false
-          const { computers: _computers, ...alone } = fields
-          await helper.request('approval.answer', alone)
+          await helper.request('approval.answer', { request, yes: true, role: grantRole(access) })
           this.addNotice({
             id: `shared-${request}`,
             kind: 'shared_failed',
@@ -378,23 +350,20 @@ export class EngineAccount {
         const code = helperCode(error)
         // Gone for good: its card goes. Done but not saved: it goes too, and the owner is told.
         if (code === 'stale' || code === 'no_request' || code === 'store_failed') this.cards.delete(request)
+        if (choice === 'block' && code === 'store_failed') this.port?.reset?.(card.identity)
         this.changed()
         void this.reread()
         throw accountError(error)
       }
+      if (choice === 'block') this.port?.reset?.(card.identity)
       this.cards.delete(request)
-      if (sharedSent) this.sharing.set(request, this.phoneName(card.identity, card.platform))
-      if (choice === 'allow') this.port?.allowed()
+      this.ended.set(request, choice)
+      if (sharedSent && !this.notices.some((notice) => notice.id === `shared-${request}`)) this.sharing.set(request, this.phoneName(card.identity, card.platform))
       this.changed()
       void this.reread()
     } finally {
       this.answering.delete(request)
     }
-  }
-
-  /** Whether `identity` holds a grant from the account (an allowed phone), as the last read said. */
-  isAccountGrant(identity: string): boolean {
-    return this.roles.has(identity) || this.roles.has(identity.toLowerCase())
   }
 
   /**
@@ -427,30 +396,11 @@ export class EngineAccount {
 
   /** Allow… on a waiting phone's row: its card shows again. */
   reopen(request: string): void {
-    const card = this.waiting.find((item) => item.request === request)
+    const ended = this.ended.get(request)
+    const card = ended && ended !== 'not_now' ? undefined : this.waiting.find((item) => item.request === request)
     if (!card) throw new NetError('bad_request', ANSWER_TEXT.no_request!, { details: { reason: 'no_request' } })
     this.cards.set(request, { ...card, opened: Date.now() })
     this.changed()
-  }
-
-  /**
-   * "Let phones on my Plus account in without asking": on with the level every account phone then gets here, off
-   * with null (ask for each, the default).
-   */
-  async setAutoAllow(access: AccessPresetFields | null): Promise<void> {
-    const helper = this.require()
-    const role = access ? (this.port?.role(access) ?? 'work') : null
-    try {
-      const reply = await helper.request('account.auto_allow', { role })
-      this.autoAllow = typeof reply.autoAllow === 'string' ? reply.autoAllow : null
-    } catch (error) {
-      // Account access is off here: no setting to show.
-      if (helperCode(error) === 'account_off') this.autoAllow = undefined
-      this.changed()
-      throw accountError(error, AUTO_ALLOW_TEXT)
-    }
-    this.changed()
-    void this.reread()
   }
 
   /**
@@ -464,7 +414,7 @@ export class EngineAccount {
       this.acceptShared = typeof reply.acceptShared === 'boolean' ? reply.acceptShared : on
     } catch (error) {
       this.changed()
-      throw accountError(error, AUTO_ALLOW_TEXT)
+      throw accountError(error, SETTING_TEXT)
     }
     this.changed()
     void this.reread()
@@ -496,9 +446,15 @@ export class EngineAccount {
     }
   }
 
-  /** The name a phone's row and notices use: its row's, else its platform's. */
-  private phoneName(identity: string, platform = ''): string {
-    return this.phones.find((phone) => phone.id === identity)?.name ?? accountPhoneName(platform)
+  /** The name a phone's row and notices use: the one it said when it was here, else what it is. */
+  private phoneName(identity: string, platform = this.phones.find((phone) => phone.id === identity)?.platform ?? ''): string {
+    return this.port?.saidName?.(identity) ?? kindName(platform, true)
+  }
+
+  /** A waiting phone as its question shows it: under the name it said before, never the system text Plus lists. */
+  private card(value: unknown): NetEngineAccountApproval | undefined {
+    const card = cardOf(value)
+    return card && { ...card, name: card.name && !isStandIn(card.name) ? card.name : this.phoneName(card.identity, card.platform) }
   }
 
   /** Keeps a notice for a window to show (`claimNotice`), the newest `NOTICES_KEPT` at most. */
@@ -514,8 +470,7 @@ export class EngineAccount {
     const request = event.request as string
     const identity = card?.identity || identityOfRequest(request)
     if (!identity) return
-    if (typeof event.role === 'string') this.port?.saveLevel(identity, { ...accessPreset(presetOfRole(event.role)).fields })
-    this.port?.allowed()
+    if (typeof event.role === 'string') this.port?.saveLevel(identity, { ...accessPreset(presetOfRole(event.role)).fields }, true)
     const by = this.computers.find((computer) => computer.endpoint === event.by)?.label
     this.addNotice({
       id: `allowed-${request}`,
@@ -552,18 +507,16 @@ export class EngineAccount {
   }
 
   private event(event: Json): void {
-    // A grant's role changed or it closed: an allowed phone's level is read from `grants.list`, so it is read again
-    // now, not at the account's next list (seconds later).
-    if (event.ev === 'account' || event.ev === 'account.joined' || event.ev === 'grant.role_changed' || event.ev === 'grant.closed')
+    if (event.ev === 'account' || event.ev === 'account.joined')
       void this.reread()
     // An Allow here that named other computers: `failed` means its approval never reached Plus, so they still ask.
     if (event.ev === 'account.shared' && typeof event.request === 'string') {
       const name = this.sharing.get(event.request)
       if (event.state === 'sent' || event.state === 'failed') this.sharing.delete(event.request)
-      if (event.state === 'failed') {
+      if (event.state === 'failed' || event.state === 'sent') {
         this.addNotice({
           id: `shared-${event.request}`,
-          kind: 'shared_failed',
+          kind: event.state === 'sent' ? 'shared_sent' : 'shared_failed',
           name: name ?? this.phoneName(identityOfRequest(event.request)),
           at: Date.now()
         })
@@ -573,18 +526,40 @@ export class EngineAccount {
     }
     if (event.kind !== 'account') return
     if (event.ev === 'approval') {
-      const card = cardOf(event)
+      const card = this.card(event)
       if (!card) return
       this.ended.delete(card.request)
       this.cards.set(card.request, card)
       this.changed()
       void this.reread()
+    } else if (event.ev === 'approval.asked_again' && typeof event.request === 'string') {
+      const request = event.request
+      const ended = this.ended.get(request)
+      if (ended && ended !== 'not_now') return
+      // A phone repeats its request when its owner asks again; a computer dials again by itself, which asks nothing.
+      if (this.computers.some((computer) => computer.identity === identityOfRequest(request))) return
+      const card = this.cards.get(request) ?? this.waiting.find((item) => item.request === request)
+      if (card) {
+        this.cards.set(request, { ...card, opened: Math.max(Date.now(), (card.opened ?? 0) + 1) })
+        this.changed()
+      } else {
+        const helper = this.helper
+        void this.refresh().then(() => {
+          const ended = this.ended.get(request)
+          if (this.helper === helper && (!ended || ended === 'not_now') &&
+              this.waiting.some((item) => item.request === request)) this.reopen(request)
+        })
+      }
     } else if (event.ev === 'approval.ended' && typeof event.request === 'string') {
       // allowed, denied, not_now or left: the card goes; a phone still waiting shows on its row.
       const card = this.cards.get(event.request) ?? this.waiting.find((item) => item.request === event.request)
       if (event.reason === 'allowed' && typeof event.by === 'string' && event.by) this.allowedBy(event, card)
+      if (event.reason === 'denied') {
+        const identity = card?.identity || identityOfRequest(event.request)
+        if (identity) this.port?.reset?.(identity)
+      }
       this.cards.delete(event.request)
-      this.ended.add(event.request)
+      this.ended.set(event.request, text(event.reason))
       this.changed()
       void this.reread()
     }
@@ -601,21 +576,6 @@ export class EngineAccount {
     void this.reread()
   }
 
-  /** The first read: retried while the helper starts, stopped by `unknown_op` (a helper without account access). */
-  private async readAtHello(helper: EngineHelper): Promise<void> {
-    const { plusReadTries, plusReadRetryMs } = engineLimits()
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await this.readOnce(helper)
-        return
-      } catch (error) {
-        if (this.helper !== helper || helperCode(error) === 'unknown_op' || attempt >= plusReadTries) return
-        await new Promise((resolve) => setTimeout(resolve, plusReadRetryMs))
-        if (this.helper !== helper) return
-      }
-    }
-  }
-
   /** Reads again; reads asked for while one runs share one more read after it. */
   private reread(): Promise<void> {
     if (this.reading) {
@@ -627,13 +587,15 @@ export class EngineAccount {
     this.reading = (async () => {
       try {
         await this.readOnce(helper)
-      } catch {
-        // Read again on the next event.
+      } catch (error) {
+        if (this.helper === helper && helperCode(error) !== 'unknown_op') this.retryLater(helper, true)
       } finally {
-        this.reading = undefined
-        if (this.readAgain) {
-          this.readAgain = false
-          void this.reread()
+        if (this.helper === helper) {
+          this.reading = undefined
+          if (this.readAgain) {
+            this.readAgain = false
+            void this.reread()
+          }
         }
       }
     })()
@@ -661,16 +623,19 @@ export class EngineAccount {
       }
     }
     const pending = await optional('account.pending')
-    const grants = await optional('grants.list')
     if (this.helper !== helper) return
-    this.autoAllow = 'autoAllow' in status ? (typeof status.autoAllow === 'string' ? status.autoAllow : null) : undefined
     this.acceptShared = typeof status.acceptShared === 'boolean' ? status.acceptShared : undefined
     this.sharedAllow = typeof status.sharedAllow === 'string' ? status.sharedAllow : undefined
     // The helper says now that Plus takes approvals (a newer Plus since an Allow was refused): offer them again.
     if (this.sharedAllow === 'supported') this.sharedRefused = false
     this.computers = computersOf(devices)
+    const labelled = this.computers.flatMap((computer) => {
+      const label = computer.label ? accountLabel(computer.label) : ''
+      return computer.identity && label ? [{ identity: computer.identity, label }] : []
+    })
+    if (labelled.length) this.port?.computerLabels?.(labelled)
     if (pending) {
-      this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
+      this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => this.card(item) ?? [])
       // A start shows the card of every phone still waiting, "Not now" ones included (§8.2), once a pending read
       // succeeds (the first, or a retry after it failed); never one `approval.ended` closed meanwhile.
       if (this.restoreOwed && reading) {
@@ -678,12 +643,6 @@ export class EngineAccount {
         for (const card of this.waiting)
           if (!this.cards.has(card.request) && !this.ended.has(card.request)) this.cards.set(card.request, card)
       }
-    }
-    if (grants) {
-      this.roles = new Map()
-      for (const grant of Array.isArray(grants.grants) ? grants.grants : [])
-        if (grant && grant.source === 'account' && typeof grant.identity === 'string')
-          this.roles.set(grant.identity, String(grant.role))
     }
     this.apply(state, clientsOf(devices))
     this.retryLater(helper, failed)
@@ -707,53 +666,37 @@ export class EngineAccount {
 
   private apply(state: string, clients: Array<{ id: string; platform: string; blocked?: true }>): void {
     const baseline = !this.baselined && state === 'active'
-    const joined: NetEngineAccountPhone[] = []
     const now = Date.now()
     for (const client of clients) {
       if (this.known.has(client.id)) continue
       const isNew = this.baselined
       this.known.set(client.id, isNew ? now : undefined)
-      if (isNew) joined.push({ id: client.id, name: accountPhoneName(client.platform), platform: client.platform, joinedAt: now })
     }
     if (baseline) this.baselined = true
     this.state = state
     this.phones = clients.map((client) => {
       const joinedAt = this.known.get(client.id)
-      const level = levelOfRole(this.roles.get(client.id))
+      const deviceId = DeviceRegistry.keyOf(client.id)
       const waiting = this.waiting.find((item) => item.identity === client.id)?.request
       return {
         id: client.id,
-        name: accountPhoneName(client.platform),
         platform: client.platform,
         ...(joinedAt !== undefined ? { joinedAt } : {}),
-        ...(level && !waiting ? { level } : {}),
+        ...(deviceId ? { deviceId } : {}),
         ...(waiting ? { waiting } : {}),
         ...(client.blocked ? { blocked: true as const } : {})
       }
     })
-    for (const phone of joined) this.joined(phone)
     this.changed()
   }
 
-  /** Applies what `newAccountPhoneAction` decided for a phone that joined. */
-  private joined(phone: NetEngineAccountPhone): void {
-    const action = newAccountPhoneAction(phone, this.autoAllow)
-    switch (action.kind) {
-      case 'ask':
-        // The helper raises its card (`approval`, kind `account`); the window's notice says it waits for Allow.
-        return
-      case 'notify':
-        this.notify(phone)
-        return
-    }
-  }
 }
 
 /** What a card shows of another account computer: its name (or its platform's) and short device id. */
 function computerView(computer: AccountComputer): NetEngineAccountComputer {
   return {
     endpoint: computer.endpoint,
-    name: computer.label ?? accountComputerName(computer.platform),
+    name: computer.label ?? kindName(computer.platform, false),
     device: computer.identity ? shortDeviceId(computer.identity) : ''
   }
 }

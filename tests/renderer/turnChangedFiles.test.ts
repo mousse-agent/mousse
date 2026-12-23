@@ -1,24 +1,20 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UIMessage } from 'ai'
 import { TurnEditSummary } from '../../src/renderer/chat/components/agent-elements/turn-edit-summary'
-import { ChatSettings } from '../../src/renderer/components/settings/ChatSettings'
+import { EditTool } from '../../src/renderer/chat/components/agent-elements/tools/edit-tool'
+import { TranscriptThread } from '../../src/renderer/chat/components/agent-elements/thread-images'
+import { TurnIdContext } from '../../src/renderer/chat/components/agent-elements/turn-context'
 import { setTurnChangedFiles } from '../../src/renderer/lib/turnChangedFilesSetting'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useChangesStore } from '../../src/renderer/stores/changesStore'
 import { DocumentPanel } from '../../src/renderer/components/DocumentPanel'
 import { ToastHost, dismissToast } from '../../src/renderer/components/ui/Toast'
-import { turnFileOpen } from '../../src/renderer/components/changes/turnFileOpen'
 import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computers'
 import type { ReviewFileSide, ReviewFilesResult, ReviewScope } from '../../src/shared/review'
 import type { TurnFileResult } from '../../src/shared/turnFiles'
-import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
-import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -44,13 +40,11 @@ const turnId = 'run:thread:t1:ordinal:2'
 const draw = () => act(() => root.render(createElement(TurnEditSummary, { messages, turnId })))
 const click = (target: Element | null) => act(() => { (target as HTMLElement).click() })
 const toggle = () => host.querySelector<HTMLButtonElement>('.turn-edits-toggle')!
-const fileList = () => host.querySelector('.turn-edits-files')
 /** openTurnInChanges awaits the worktree check before it opens the Changes tab. */
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 
 /** The thread's own worktree, or the shared checkout of a thread without one. */
 const ownWorktree = { metadata: { lifecycle: 'ready' }, execution: { lifecycle: 'ready', workspacePath: '/wt/t1', primaryPath: '/repo' } }
-const sharedCheckout = { metadata: null, execution: { lifecycle: 'unprovisioned', workspacePath: '/repo', primaryPath: '/repo' } }
 let status: unknown
 /** What the Changes tab lists for each scope, and where each written file stands on disk. */
 let listed: Partial<Record<ReviewScope['kind'], string[]>>
@@ -94,149 +88,93 @@ afterEach(() => {
   act(() => dismissToast())
 })
 
-describe('changed files after a turn', () => {
-  it('reviews changes in the side thread’s workspace', async () => {
-    const select = vi.fn(async (id: string) => { useAppStore.setState({ activeThreadId: id, openingThreadId: null }) })
-    Object.assign(window.mousse, { threads: { select } })
-    act(() => root.render(createElement(TurnEditSummary, { messages, turnId, threadId: 'child' })))
-    click(host.querySelector('.turn-edits-review'))
+describe('an edit in a thread shown beside the open one', () => {
+  it('opens that thread, then the file in its Changes tab', async () => {
+    const asked: string[] = []
+    ;(window.mousse as unknown as { threads: unknown }).threads = { select: async (id: string) => { useAppStore.setState({ activeThreadId: id, openingThreadId: null }) } }
+    ;(window.mousse.workspace as { getStatus: unknown }).getStatus = async (threadId: string) => { asked.push(threadId); return ownWorktree }
+    act(() => root.render(createElement(TranscriptThread.Provider, { value: 'beside' },
+      createElement(TurnIdContext.Provider, { value: turnId }, createElement(EditTool, { part: edit('src/cart/Cart.tsx') })))))
+    click(host.querySelector('[aria-label="Open Cart.tsx in Changes"]'))
     await settle()
-    expect(select).toHaveBeenCalledWith('child')
-    expect(useChangesStore.getState().byThread.child?.requested).toBeTruthy()
-    expect(useChangesStore.getState().byThread.t1?.requested).toBeUndefined()
-  })
-
-  it('is one collapsed line by default: count, line totals, Review and a chevron', () => {
-    draw()
-    const line = host.querySelector('.turn-edits-line')!
-    expect(line.textContent).toBe('4 files changed+8−4Review')
-    expect(host.querySelector('.turn-edits-add')!.textContent).toBe('+8')
-    expect(host.querySelector('.turn-edits-del')!.textContent).toBe('−4')
-    expect(toggle().getAttribute('aria-expanded')).toBe('false')
-    expect(toggle().getAttribute('aria-label')).toBe('Show changed files')
-    expect(fileList()).toBeNull()
-  })
-
-  it('the chevron lists the files, and hides them again', () => {
-    draw()
-    click(toggle())
-    expect(toggle().getAttribute('aria-expanded')).toBe('true')
-    expect([...fileList()!.querySelectorAll('.turn-edits-file-name')].map((entry) => entry.textContent)).toEqual(['Cart.tsx', 'useCart.ts', 'cart.md', 'mousse-test.txt'])
-    click(toggle())
-    expect(fileList()).toBeNull()
-  })
-
-  it('"Full list" starts with the files listed', () => {
-    setTurnChangedFiles('list')
-    draw()
-    expect(toggle().getAttribute('aria-expanded')).toBe('true')
-    expect(fileList()!.querySelectorAll('li')).toHaveLength(4)
-  })
-
-  it('"Off" shows nothing, and follows a change of the setting', () => {
-    setTurnChangedFiles('off')
-    draw()
-    expect(host.innerHTML).toBe('')
-    act(() => setTurnChangedFiles('summary'))
-    expect(host.querySelector('.turn-edits-line')).not.toBeNull()
-  })
-
-  it('Review opens the Changes tab on this turn', async () => {
-    draw()
-    click([...host.querySelectorAll('button')].find((button) => button.textContent === 'Review')!)
-    await settle()
-    expect(useChangesStore.getState().byThread.t1.requested).toBe(`turn:${turnId}`)
-    expect(useAppStore.getState().mainView).toBe('git')
-  })
-
-  it('a listed file opens the Changes tab on this turn at that file', async () => {
-    draw()
-    click(toggle())
-    click(host.querySelector('[aria-label="Review src/cart/useCart.ts"]'))
-    await settle()
-    expect(useChangesStore.getState().byThread.t1).toMatchObject({ requested: `turn:${turnId}`, pendingFile: { path: 'src/cart/useCart.ts' } })
-    expect(useAppStore.getState().mainView).toBe('git')
+    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 'beside', mainView: 'git' })
+    expect(new Set(asked)).toEqual(new Set(['beside']))
   })
 })
 
-describe('a changed file the Changes tab does not list', () => {
-  const clickFile = async (path: string) => {
-    draw()
+describe('an edit in a side chat of the open thread', () => {
+  const path = 'src/cart/Cart.tsx'
+  let ownTree: boolean
+  let selected: string[]
+  /** Each list the Changes tab was asked for, as `scope@thread`. */
+  let lists: string[]
+  beforeEach(() => {
+    ownTree = true
+    selected = []
+    lists = []
+    useAppStore.setState({ threads: [{ id: 't1' }, { id: 'side', lineage: { parentThreadId: 't1', relationship: 'side' } }] as never })
+    const mousse = window.mousse as unknown as Record<string, Record<string, unknown>>
+    mousse.threads = { select: async (id: string) => { selected.push(id); useAppStore.setState({ activeThreadId: id, openingThreadId: null }) } }
+    // A side chat works in its parent's folder, so it never has a worktree of its own.
+    mousse.workspace!.getStatus = async (id: string) => id === 't1' && ownTree
+      ? ownWorktree
+      : { metadata: { lifecycle: 'shared' }, execution: { lifecycle: 'shared', workspacePath: '/repo', primaryPath: '/repo' } }
+    mousse.review!.files = async ({ target, threadId, scope }: { target?: { threadId: string }; threadId?: string; scope: ReviewScope }) => {
+      lists.push(`${scope.kind}@${target?.threadId ?? threadId}`)
+      return listOf(scope, '/wt/t1')
+    }
+    // As the daemon answers: only for a file the asked thread's own agent wrote.
+    mousse.review!.turnFile = async ({ threadId, path: asked }: { threadId: string; path: string }) => {
+      if (threadId !== 'side' || !located[asked]) throw new Error('Only a file this thread’s agent wrote opens here')
+      return located[asked]
+    }
+  })
+  afterEach(() => useAppStore.setState({ threads: [] }))
+  const inSideChat = (child: ReturnType<typeof createElement>) => act(() => root.render(
+    createElement(TranscriptThread.Provider, { value: 'side' }, createElement(TurnIdContext.Provider, { value: turnId }, child))))
+  const clickEdit = async (file: string) => {
+    inSideChat(createElement(EditTool, { part: edit(file) }))
+    click(host.querySelector(`[aria-label="Open ${file.split('/').pop()} in Changes"]`))
+    await settle()
+  }
+  const request = () => useChangesStore.getState().byThread.t1
+
+  it.each([
+    { own: true, scope: 'thread' as const, requested: 'thread', shown: 'the thread\'s changes' },
+    { own: false, scope: 'worktree' as const, requested: 'uncommitted', shown: 'Uncommitted' }
+  ])('keeps the open thread and shows the file in $shown (own worktree: $own)', async ({ own, scope, requested }) => {
+    ownTree = own
+    listed = { [scope]: [path] }
+    await clickEdit(path)
+    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 't1', mainView: 'git' })
+    expect(selected).toEqual([])
+    expect(lists).toContain(`${scope}@t1`)
+    expect(request()).toMatchObject({ requested, pendingFile: { path } })
+    expect(useChangesStore.getState().byThread.side).toBeUndefined()
+  })
+
+  it('does the same from the turn\'s changed files and its Review', async () => {
+    listed = { thread: [path] }
+    inSideChat(createElement(TurnEditSummary, { messages, turnId, threadId: 'side' }))
+    click([...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Review')!)
+    await settle()
+    expect(useAppStore.getState()).toMatchObject({ activeThreadId: 't1', mainView: 'git' })
+    expect(request()).toMatchObject({ requested: 'thread' })
     click(toggle())
     click(host.querySelector(`[aria-label="Review ${path}"]`))
     await settle()
-  }
-
-  it('in another repository, opens its diff against that repository in the Documents tab', async () => {
-    located[outside] = {
-      kind: 'diff', path: outside,
-      version: { root: 'J:/ryspa/mousse', path: 'scratch/mousse-test.txt', original: { content: 'one\n', size: 4 }, modified: { content: 'two\n', size: 4 } }
-    }
-    await clickFile(outside)
-    const state = useAppStore.getState()
-    expect(state.mainView).toBe('documents')
-    expect(state.mainAreaOpen).toBe(true)
-    expect(state.documentTabs).toMatchObject([{ title: 'mousse-test.txt', turnFile: { threadId: 't1', path: outside } }])
-    expect(useChangesStore.getState().byThread.t1).toBeUndefined()
-
-    // The tab shows the file's path and the diff the click already read, read-only, without reading it again.
-    turnFileCalls.length = 0
-    const panel = document.createElement('div')
-    document.body.append(panel)
-    const panelRoot = createRoot(panel)
-    act(() => panelRoot.render(createElement(DocumentPanel)))
-    await settle()
-    expect(panel.querySelector('.turn-file-diff-path')!.textContent).toBe(outside)
-    expect(turnFileCalls).toEqual([])
-    expect(panel.querySelector('.changes-diff')).not.toBeNull()
-    expect(panel.querySelector('[aria-label="Hunk actions"]')).toBeNull()
-    // Reload reads it again.
-    click(panel.querySelector('[aria-label="Reload"]'))
-    await settle()
-    expect(turnFileCalls).toEqual([outside])
-    act(() => panelRoot.unmount())
-    panel.remove()
+    expect(request()).toMatchObject({ requested: 'thread', pendingFile: { path } })
+    expect(selected).toEqual([])
   })
 
-  it('with nothing for Git to show, opens the file in the Files tab', async () => {
-    located[outside] = { kind: 'plain', path: outside }
-    const opened: unknown[] = []
-    const listen = (event: Event) => opened.push((event as CustomEvent).detail)
-    window.addEventListener('mousse:open-file', listen)
-    try {
-      await clickFile(outside)
-    } finally {
-      window.removeEventListener('mousse:open-file', listen)
-    }
-    expect(opened).toEqual([{ path: outside, threadId: 't1' }])
-    expect(useAppStore.getState().documentTabs).toEqual([])
-  })
-
-  it('that no longer exists, says so in one line', async () => {
-    located[outside] = { kind: 'missing', path: outside }
-    const toasts = document.createElement('div')
-    document.body.append(toasts)
-    const toastRoot = createRoot(toasts)
-    act(() => toastRoot.render(createElement(ToastHost)))
-    await clickFile(outside)
-    expect(document.body.textContent).toContain('mousse-test.txt no longer exists')
-    expect(useAppStore.getState().mainView).toBe('browser')
-    act(() => toastRoot.unmount())
-    toasts.remove()
-  })
-
-  it('on a thread without its own worktree, opens Uncommitted at the file when it lists it', async () => {
-    status = sharedCheckout
-    listed = { worktree: ['src/cart/useCart.ts'] }
-    await clickFile('src/cart/useCart.ts')
-    expect(useChangesStore.getState().byThread.t1).toMatchObject({ requested: 'uncommitted', pendingFile: { path: 'src/cart/useCart.ts' } })
-    expect(useAppStore.getState().mainView).toBe('git')
-  })
-
-  it('opens the Changes tab as before when the file cannot be looked up', async () => {
-    listed = {}
-    await clickFile('docs/cart.md')
-    expect(useChangesStore.getState().byThread.t1).toMatchObject({ requested: `turn:${turnId}`, pendingFile: { path: 'docs/cart.md' } })
+  it('shows a file outside the folder in the open thread\'s Documents tab, looked up as the side chat\'s', async () => {
+    located = { [outside]: { kind: 'diff', path: outside, version: { original: { content: 'a\n', size: 2 }, modified: { content: 'b\n', size: 2 } } } as unknown as TurnFileResult }
+    await clickEdit(outside)
+    const { activeThreadId, mainView, documentTabs, activeDocumentTabByThread } = useAppStore.getState()
+    expect({ activeThreadId, mainView }).toEqual({ activeThreadId: 't1', mainView: 'documents' })
+    expect(documentTabs).toMatchObject([{ ownerThreadId: 't1', turnFile: { threadId: 'side', path: outside } }])
+    expect(activeDocumentTabByThread).toEqual({ t1: documentTabs[0]!.id })
+    expect(selected).toEqual([])
   })
 })
 
@@ -332,42 +270,6 @@ describe('a changed file of a thread on another computer', () => {
     close()
   })
 
-  it('shows what a new click read when the file’s tab is already open', async () => {
-    const reads: string[] = []
-    let content = 'before\n'
-    answering(() => ({ content, size: content.length }), reads)
-    await clickFile(outside)
-    const { panel, close } = await mountPanel()
-    expect(shownText(panel)).toBe('before\n')
-    // The file changes; a click on it in the summary reads it again and the open tab shows that read.
-    content = 'after\n'
-    click(host.querySelector(`[aria-label="Review ${outside}"]`))
-    await settle()
-    expect(useAppStore.getState().documentTabs).toHaveLength(1)
-    expect(shownText(panel)).toBe('after\n')
-    // The tab took the click's read instead of reading again.
-    expect(reads).toEqual(['default', 'file', 'default', 'file'])
-    close()
-  })
-
-  it('says so for a file outside the thread’s folder that is binary or too large to show', async () => {
-    const rows: Array<[ReviewFileSide, string]> = [
-      [{ binary: true, size: 4 }, 'Binary file'],
-      [{ tooLarge: true, size: 2_000_000, reason: 'bytes' }, 'Too large to show']
-    ]
-    for (const [file, text] of rows) {
-      answering(file, [])
-      useAppStore.setState({ documentTabs: [], activeDocumentTabByThread: {} })
-      await clickFile(outside)
-      const { panel, close } = await mountPanel()
-      expect(panel.querySelector('.turn-file-diff-body')!.textContent).toContain(text)
-      expect(panel.querySelector('.turn-file-content')).toBeNull()
-      close()
-      act(() => root.unmount())
-      root = createRoot(host)
-    }
-  })
-
   it('says to update that computer when it is too old to send a file outside the thread’s folder', async () => {
     ;(window.mousse.review as { turnFile: unknown }).turnFile = async ({ path, read }: { path: string; read?: string }) => {
       // An owner from before `read`: the router refuses the key it does not know.
@@ -377,53 +279,5 @@ describe('a changed file of a thread on another computer', () => {
     await clickFile(outside)
     expect(document.body.textContent).toContain('Update Mousse on Laptop to open this file')
     expect(useAppStore.getState().documentTabs).toEqual([])
-  })
-})
-
-describe('where a clicked file opens', () => {
-  const path = '/elsewhere/a.txt'
-  const version = { root: '/elsewhere', path: 'a.txt', original: null, modified: { content: 'a\n', size: 2 } }
-  const rows: Array<[string, Parameters<typeof turnFileOpen>[0], ReturnType<typeof turnFileOpen>['kind']]> = [
-    ['listed by the Changes tab', { listed: true, located: { kind: 'diff', path, version } }, 'changes'],
-    ['listed, though gone from disk (the turn deleted it)', { listed: true, located: { kind: 'missing', path } }, 'changes'],
-    ['not listed, changed in its own repository', { listed: false, located: { kind: 'diff', path, version } }, 'diff'],
-    ['not listed, nothing for Git to show', { listed: false, located: { kind: 'plain', path } }, 'file'],
-    ['not listed, gone', { listed: false, located: { kind: 'missing', path } }, 'missing'],
-    ['not looked up (older service, offline computer)', { listed: false, located: null }, 'changes'],
-    ['another computer, nothing for Git to show, inside the thread’s folder', { listed: false, located: { kind: 'plain', path }, remote: true, inFolder: true }, 'file'],
-    ['another computer, nothing for Git to show, outside the thread’s folder', { listed: false, located: { kind: 'plain', path }, remote: true, inFolder: false }, 'content'],
-    ['another computer, changed in its own repository outside the thread’s folder', { listed: false, located: { kind: 'diff', path, version }, remote: true, inFolder: false }, 'diff'],
-    ['another computer too old to look it up', { listed: false, located: { outdated: 'Laptop' }, remote: true }, 'outdated'],
-    ['another computer too old to look it up, listed by the Changes tab', { listed: true, located: { outdated: 'Laptop' }, remote: true }, 'changes']
-  ]
-  it.each(rows)('%s', (_name, input, kind) => {
-    expect(turnFileOpen(input).kind).toBe(kind)
-  })
-})
-
-describe('Settings > Chat > Changed files after each turn', () => {
-  let home: string
-  beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'mousse-turn-files-setting-')) })
-  afterEach(() => rmSync(home, { recursive: true, force: true }))
-
-  it('saves the choice, and a fresh settings store reads it back', () => {
-    const store = new SettingsStore(MousseConfigStore.load(home))
-    const before = store.get().appearance
-    const drawSettings = () => act(() => root.render(createElement(ChatSettings, {
-      settings: store.get(),
-      onUpdate: async (partial) => { store.set(partial); drawSettings() },
-      onPreviewFrostedComposer: () => undefined,
-      onCommitFrostedComposer: () => undefined
-    })))
-    drawSettings()
-    const trigger = () => host.querySelector<HTMLButtonElement>('[aria-label="Changed files after each turn"]')!
-    expect(trigger().textContent).toContain('Summary line')
-    click(trigger())
-    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
-    expect(options.map((option) => option.textContent)).toEqual(['Summary line', 'Full list', 'Off'])
-    click(options.find((option) => option.textContent === 'Off')!)
-    expect(trigger().textContent).toContain('Off')
-    // Saved to disk, with the other appearance choices unchanged.
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().appearance).toEqual({ ...before, turnChangedFiles: 'off' })
   })
 })

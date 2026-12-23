@@ -14,7 +14,7 @@ import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 const T0 = Date.parse('2026-10-12T00:00:00.000Z')
 
 /** Steer only by queueing: rule 4 must leave rows pending for such a parent. */
-export const QUEUE_ONLY_CAPABILITIES: ProviderCapabilities = { ...PI_TEST_CAPABILITIES, steer: 'queue_only' }
+export const QUEUE_ONLY_CAPABILITIES: ProviderCapabilities = { ...PI_TEST_CAPABILITIES, humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary' }
 
 /**
  * One run database, engine and reconciler on a fake clock, with a delegation host that names child
@@ -74,8 +74,8 @@ export function delegationFixture(
   })
 
   /** A parent run in `running` on `threadId`. */
-  const runningRun = async (threadId = 'parent', clientRequestId = `send:${threadId}:${Date.now()}:${Math.random()}`) => {
-    const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId, source: 'gui' })
+  const runningRun = async (threadId = 'parent', clientRequestId = `send:${threadId}:${Date.now()}:${Math.random()}`, source = 'gui') => {
+    const sent = await engine.dispatch({ kind: 'send', threadId, clientRequestId, source })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     engine.markStarting(sent.runId)
     return engine.markRunning(sent.runId)

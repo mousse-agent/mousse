@@ -36,5 +36,11 @@ export function subagentParentsOfEvent(
   }
   if (event.type === 'run.created' || event.type === 'run.status' || event.type === 'inbox.status')
     return subagentAncestorsOf(delegations, event.threadId)
+  // A subagent's takeaway attached, replaced, removed or taken: the parent's row shows it while it waits.
+  if (event.type === 'transfer.status') {
+    const transfer = event.payload as { type?: unknown; targetThreadId?: unknown; payload?: { kind?: unknown } }
+    if (transfer.type === 'merge_back' && transfer.payload?.kind === 'takeaway' && typeof transfer.targetThreadId === 'string' && event.threadId === transfer.targetThreadId)
+      return [transfer.targetThreadId]
+  }
   return []
 }

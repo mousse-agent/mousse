@@ -1,9 +1,8 @@
-import { tryAcquireExecutionLease, releaseExecutionLeaseHandle, heartbeatExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
-import { assertHeldThreadLease } from '../src/mms/actions/GitOperationCoordinator'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as nodePty from 'node-pty'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PtyManager } from '../src/mms/terminals/PtyManager'
 import { WorkerHandle } from '../src/mms/terminals/WorkerHandle'
@@ -65,6 +64,17 @@ function heartbeatEnv(dir: string, extra: Record<string, string> = {}): Record<s
   }
 }
 
+/** A terminal manager whose shell runs `command` and ends with it, with `env()` added when each one starts. */
+function terminalsRunning(command: string, env: () => Record<string, string> = () => ({})): PtyManager {
+  return trackRunner(new PtyManager({
+    spawnPty: (shell, _args, options) => nodePty.spawn(
+      shell,
+      process.platform === 'win32' ? ['-NoLogo', '-NoProfile', '-Command', command] : ['-c', command],
+      { ...options, env: { ...options.env, ...env() } } as nodePty.IPtyForkOptions
+    )
+  }))
+}
+
 beforeEach(() => {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), 'mousse-process-lifecycle-home-'))
   trackRoot(home)
@@ -111,6 +121,26 @@ describe('WorkerHandle exit/close publication', () => {
     expect(handle.closed).toBe(true)
     await expect(handle.waitForExit()).resolves.toBe(first)
     await expect(handle.waitForClose()).resolves.toBeUndefined()
+  })
+})
+
+describe.runIf(process.platform !== 'win32')('what a terminal runs besides its shell', () => {
+  it.each([
+    ['a pipeline whose first program is done', 'true | sleep 20', 'sleep'],
+    ['a shell in the shell', 'sh -c "sleep 20; true"', 'sh']
+  ])('is told right for %s', async (_name, command, program) => {
+    vi.stubEnv('SHELL', '/bin/sh')
+    try {
+      const manager = trackRunner(new PtyManager({ spawnPty: (shell, _args, options) => nodePty.spawn(shell, ['-i'], options as nodePty.IPtyForkOptions) }))
+      const id = manager.create('shell', tempRoots[0]!)
+      await vi.waitFor(() => expect(manager.getScrollback(id)).not.toBe(''), { timeout: 5_000 })
+      const shown = async () => (await manager.shownIn()).get(id)
+      await vi.waitFor(async () => expect(await shown()).toMatchObject({ program: 'sh', busy: false }), { timeout: 5_000 })
+      manager.write(id, `${command}\r`)
+      await vi.waitFor(async () => expect(await shown()).toMatchObject({ program, busy: true }), { timeout: 5_000 })
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })
 
@@ -346,18 +376,8 @@ describe('PtyManager real process lifecycle', () => {
   it('shutdown waits for onExit of an owned PTY running a heartbeat child', async () => {
     const root = trackRoot(makeLifecycleTempRoot())
     const beats = join(root, 'beats')
-    const manager = trackRunner(new PtyManager())
-    const taskLease = tryAcquireExecutionLease(root)!
-    let released = false
-    const ptyId = manager.create('agent-pty', root, heartbeatCommand(), {
-      threadId: 'thread-a',
-      env: heartbeatEnv(beats, { LIFECYCLE_SPAWN_GRANDCHILD: '1' }),
-      ownership: { assert: () => assertHeldThreadLease(root, taskLease), heartbeat: () => { heartbeatExecutionLease(taskLease) }, settled: async () => {
-        await waitUntilPidGone(readOwnedPidFile(pidPath(beats, 'child')), 'leased pty child')
-        await waitUntilPidGone(readOwnedPidFile(pidPath(beats, 'grandchild')), 'leased pty grandchild')
-        releaseExecutionLeaseHandle(taskLease); released = true
-      } }
-    })
+    const manager = terminalsRunning(heartbeatCommand(), () => heartbeatEnv(beats, { LIFECYCLE_SPAWN_GRANDCHILD: '1' }))
+    const ptyId = manager.create('agent-pty', root, { threadId: 'thread-a' })
     await waitForHeartbeat(heartbeatPath(beats, 'child'), 2, 20_000)
     await waitForHeartbeat(heartbeatPath(beats, 'grandchild'), 2, 20_000)
     const childPid = readOwnedPidFile(pidPath(beats, 'child'))
@@ -366,15 +386,12 @@ describe('PtyManager real process lifecycle', () => {
     expect(manager.getActiveCount()).toBe(1)
 
     manager.beginShutdown()
-    expect(released).toBe(false)
-    expect(tryAcquireExecutionLease(root)).toBeNull()
     expect(() => manager.write(ptyId, 'echo still-open\r')).toThrow(ProcessAdmissionError)
-    expect(() => manager.create('agent-pty', root, heartbeatCommand())).toThrow(ProcessAdmissionError)
+    expect(() => manager.create('agent-pty', root)).toThrow(ProcessAdmissionError)
     await manager.shutdown({ timeoutMs: 25_000 })
     await manager.shutdown({ timeoutMs: 500 })
 
     expect(manager.getActiveCount()).toBe(0)
-    expect(released).toBe(true)
     expect(manager.isAlive(ptyId)).toBe(false)
     await waitUntilPidGone(childPid, 'pty child')
     await waitUntilPidGone(grandchildPid, 'pty grandchild')
@@ -388,31 +405,27 @@ describe('PtyManager real process lifecycle', () => {
     const root = trackRoot(makeLifecycleTempRoot())
     const beatsA = join(root, 'a')
     const beatsB = join(root, 'b')
-    const manager = trackRunner(new PtyManager())
-    const ptyA = manager.create('agent-a', root, heartbeatCommand(), {
-      threadId: 'thread-a',
-      env: heartbeatEnv(beatsA)
-    })
-    const ptyB = manager.create('agent-b', root, heartbeatCommand(), {
-      threadId: 'thread-b',
-      env: heartbeatEnv(beatsB)
-    })
+    let beats = beatsA
+    const manager = terminalsRunning(heartbeatCommand(), () => heartbeatEnv(beats))
+    const ptyA = manager.create('agent-a', root, { threadId: 'thread-a' })
+    beats = beatsB
+    const ptyB = manager.create('agent-b', root, { threadId: 'thread-b' })
     await waitForHeartbeat(heartbeatPath(beatsA, 'child'), 2, 20_000)
     await waitForHeartbeat(heartbeatPath(beatsB, 'child'), 2, 20_000)
     manager.killByThreadId('thread-a')
     // A requested stop is not evidence that the process has exited.
-    expect(manager.has(ptyA)).toBe(true)
-    expect(manager.has(ptyB)).toBe(true)
+    expect(manager.isAlive(ptyA)).toBe(true)
+    expect(manager.isAlive(ptyB)).toBe(true)
     expect(manager.list('thread-b')).toHaveLength(1)
     expect(manager.getActiveCount()).toBe(2)
     await manager.killAndWait(ptyA)
-    expect(manager.has(ptyA)).toBe(false)
-    expect(manager.has(ptyB)).toBe(true)
+    expect(manager.isAlive(ptyA)).toBe(false)
+    expect(manager.isAlive(ptyB)).toBe(true)
     expect(manager.getActiveCount()).toBe(1)
     await waitUntilPidGone(readOwnedPidFile(pidPath(beatsA, 'child')), 'stopped thread PTY child')
     await manager.shutdown({ timeoutMs: 25_000 })
     expect(manager.getActiveCount()).toBe(0)
-    expect(manager.has(ptyB)).toBe(false)
+    expect(manager.isAlive(ptyB)).toBe(false)
   }, 45_000)
 })
 
@@ -421,11 +434,9 @@ it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('closes intera
   const manager = trackRunner(new PtyManager())
   const prompt = once(manager, 'data')
   const exit = once(manager, 'exit')
-  vi.stubEnv('SHELL', '/bin/bash')
+  for (const [name, value] of Object.entries({ SHELL: '/bin/bash', HOME: root, HISTFILE: '/dev/null' })) vi.stubEnv(name, value)
   try {
-    const id = manager.create('shell', root, undefined, {
-      env: { HOME: root, PS1: 'ready> ', HISTFILE: '/dev/null' }
-    })
+    const id = manager.create('shell', root)
     await prompt
     await manager.killAndWait(id)
     expect(manager.isAlive(id)).toBe(false)
@@ -436,17 +447,47 @@ it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('closes intera
   }
 }, 20_000)
 
-it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets command terminal cleanup finish on SIGTERM', async () => {
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets what a closed terminal runs clean up', async () => {
   const root = trackRoot(makeLifecycleTempRoot())
-  const manager = trackRunner(new PtyManager())
+  const manager = terminalsRunning("trap 'read -t 0.1; echo done > cleaned; exit 0' HUP TERM; echo ready; read -r")
   const ready = once(manager, 'data')
   vi.stubEnv('SHELL', '/bin/bash')
   try {
-    const id = manager.create(
-      'command', root,
-      "trap 'read -t 0.1; echo done > cleaned; exit 0' TERM; echo ready; read -r"
-    )
+    const id = manager.create('command', root)
     await ready
+    await manager.killAndWait(id)
+    expect(existsSync(join(root, 'cleaned'))).toBe(true)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 20_000)
+
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('asks a shell that missed the first request to close again, long before it is forced', async () => {
+  const root = trackRoot(makeLifecycleTempRoot())
+  const manager = terminalsRunning("trap '' TERM; trap 'if [ $asked ]; then exit 0; fi; asked=1' HUP; echo ready; while :; do read -t 0.1 -r; done")
+  const ready = once(manager, 'data')
+  const exit = once(manager, 'exit')
+  vi.stubEnv('SHELL', '/bin/bash')
+  try {
+    const id = manager.create('command', root)
+    await ready
+    await manager.killAndWait(id)
+    expect((await exit)[0].signal).not.toBe(String(constants.signals.SIGKILL))
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 20_000)
+
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets a shell finish what it does on exit', async () => {
+  const root = trackRoot(makeLifecycleTempRoot())
+  // macOS opens a login shell, which reads the profile instead.
+  for (const file of ['.bashrc', '.bash_profile']) writeFileSync(join(root, file), `trap 'sleep 1; echo done > "${root}/cleaned"' EXIT\n`)
+  const manager = trackRunner(new PtyManager())
+  const prompt = once(manager, 'data')
+  for (const [name, value] of Object.entries({ SHELL: '/bin/bash', HOME: root, HISTFILE: '/dev/null' })) vi.stubEnv(name, value)
+  try {
+    const id = manager.create('shell', root)
+    await prompt
     await manager.killAndWait(id)
     expect(existsSync(join(root, 'cleaned'))).toBe(true)
   } finally {
@@ -458,7 +499,7 @@ describe.runIf(process.platform === 'win32')('Windows terminal close', () => {
   it('closes an idle PowerShell terminal well before the forced-stop point of a 15 s stop', async () => {
     const root = trackRoot(makeLifecycleTempRoot())
     const manager = trackRunner(new PtyManager())
-    const ptyId = manager.create('agent-idle', root, undefined, { threadId: 'thread-idle' })
+    const ptyId = manager.create('agent-idle', root, { threadId: 'thread-idle' })
     let output = ''
     manager.on('data', (event: { ptyId: string; data: string }) => { if (event.ptyId === ptyId) output += event.data })
     // The typed line echoes back as written; only the shell running it prints the joined word.

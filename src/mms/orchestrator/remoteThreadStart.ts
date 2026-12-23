@@ -1,6 +1,7 @@
 import { outgoingMessageText, type QualifyContext } from '../../shared/bridge/routedIds'
 import { ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, ROUTED_METHODS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { deviceModeLimit, type DeviceModeLimit } from '../../shared/bridge/deviceLimit'
 import { DomainRpcError } from '../protocol/domainRegistry'
 
 /**
@@ -53,15 +54,9 @@ export interface RemoteThreadStart {
   /** The far project that is the same repository; null for a thread with no project. */
   projectId: string | null
   worktree: boolean
-  /**
-   * Whether that computer keeps the thread out of its sidebar; sent only when given (none shows it, as before) and
-   * dropped for a computer from before it (`ROUTED_DROPPABLE_KEYS`).
-   */
+  /** Whether that computer keeps the thread out of its sidebar. */
   hidden?: boolean
-  /**
-   * The thread is the marking agent's subagent (`ThreadStartedFrom.agent.subagent` there); sent only when true and with
-   * the mark, and dropped for a computer from before it (`ROUTED_DROPPABLE_KEYS`).
-   */
+  /** The thread is the marking agent’s subagent. */
   subagent?: true
   /**
    * The subagent is held read-only there (`threads.create` version 7): sent only with `subagent` and the mark. The caller
@@ -71,6 +66,7 @@ export interface RemoteThreadStart {
   /** The model chosen with the thread (both, or neither: that computer's default). */
   instanceId: string | null
   model: string | null
+  effort?: string
   /** The most the work may run in there, before that computer's limit for this one narrows it. */
   permissionMode: PermissionMode
   /** Older launch records still ask the receiving computer to apply its profile default. */
@@ -114,6 +110,8 @@ export interface RemoteThreadStarted {
   remoteThreadId: string
   /** The mode the thread was set to there. */
   mode: PermissionMode
+  /** Set when that computer's limit for this one made the mode stricter than the start asked for. */
+  modeLimit?: DeviceModeLimit
   /** `orchestrator.send`'s answer as it came: the caller reads `runId`, `queued` or a refusal from it. */
   sent?: unknown
 }
@@ -132,36 +130,6 @@ export function sendRefusal(sent: unknown, name: string, what = 'the task'): { c
 }
 
 /**
- * The `hidden` a create of a new thread on `node` sends, from what is stored (`stored`; null sends none). A computer from
- * before `hidden` on `threads.create` is sent the create without it (`routedParamsForOwner`), so the choice becomes none
- * and `drop` stores that before anything goes out: every retry then sends what the first attempt put on the wire, even
- * after that computer is updated, and is never taken as another request under the same key. Asked only before the
- * thread exists there; a port that cannot tell the versions keeps the stored choice.
- */
-export async function hiddenOnTheWire(
-  port: VersionsPort,
-  node: string,
-  stored: boolean | null,
-  created: boolean,
-  drop: () => void,
-  signal?: AbortSignal
-): Promise<boolean | null> {
-  return createKeyOnTheWire('hidden', port, node, stored, created, drop, signal)
-}
-
-/** The same as `hiddenOnTheWire`, for `subagent`: the create of a remote subagent's thread says it is one. */
-export async function subagentOnTheWire(
-  port: VersionsPort,
-  node: string,
-  stored: boolean | null,
-  created: boolean,
-  drop: () => void,
-  signal?: AbortSignal
-): Promise<boolean | null> {
-  return createKeyOnTheWire('subagent', port, node, stored, created, drop, signal)
-}
-
-/**
  * Whether `node` holds a subagent read-only (`threads.create` from version 7, `readOnly`). A computer that does not would
  * run it as an ordinary subagent, so the caller refuses the task instead. Undefined while its versions can't be read.
  */
@@ -173,22 +141,6 @@ export async function readOnlyOnTheWire(port: VersionsPort, node: string, signal
 }
 
 type VersionsPort = { versions?(node: string, signal?: AbortSignal): Promise<Record<string, number> | undefined> }
-
-async function createKeyOnTheWire(
-  key: 'hidden' | 'subagent',
-  port: VersionsPort,
-  node: string,
-  stored: boolean | null,
-  created: boolean,
-  drop: () => void,
-  signal?: AbortSignal
-): Promise<boolean | null> {
-  if (stored === null || created || !port.versions) return stored
-  const versions = await port.versions(node, signal)
-  if ((versions?.['threads.create'] ?? 0) >= (ROUTED_METHODS['threads.create']?.since?.[key] ?? 1)) return stored
-  drop()
-  return null
-}
 
 /**
  * Runs the steps not yet done. `setModel` runs with the create that made the thread, or while `modelPending`; the mode is
@@ -221,17 +173,21 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
     io.created(remoteThreadId, createdMode)
   }
   if (start.instanceId && (made || start.modelPending))
-    await io.call('threads.setModel', { threadId: remoteThreadId, model: { instanceId: start.instanceId, model: start.model ?? '' }, ...start.mark }, keys.model)
+    await io.call('threads.setModel', { threadId: remoteThreadId, model: { instanceId: start.instanceId, model: start.model ?? '', ...(start.effort ? { effort: start.effort } : {}) }, ...start.mark }, keys.model)
   let mode = createdMode
+  let modeLimit: DeviceModeLimit | undefined
   if (!start.inheritDefault) {
     // That computer refuses a mode above the limit it set for this one, so the mode is first narrowed to that limit.
     const options = await io.call('composer.options', {})
     const permission = isRecord(options) && isRecord(options.permission) ? options.permission : undefined
-    mode = narrowPermissionMode(start.permissionMode, mode, isPermissionMode(permission?.limit) ? permission.limit : undefined)
+    const limit = isPermissionMode(permission?.limit) ? permission.limit : undefined
+    mode = narrowPermissionMode(start.permissionMode, mode, limit)
+    if (mode === limit) modeLimit = deviceModeLimit(start.permissionMode, mode)
     await io.call('threads.setPermissionMode', { threadId: remoteThreadId, mode, ...start.mark }, remoteStartKeys(start.key, mode).mode)
   }
   if (!mode) throw new DomainRpcError('bad_reply', `${io.computerName}'s selected permission mode was not recorded.`)
-  if (!start.message) return { remoteThreadId, mode }
+  const started = { remoteThreadId, mode, ...(modeLimit ? { modeLimit } : {}) }
+  if (!start.message) return started
   const agent = start.mark[ROUTED_AGENT_KEY]
   // Keep the mark fixed across retries. The receiver checks the current device limit when the message arrives.
   const sendMark = agent && createdMode
@@ -246,5 +202,5 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
     ...(start.message.bot && Object.keys(start.mark).length > 0 ? { [ROUTED_AGENT_BOT_KEY]: start.message.bot } : {}),
     ...sendMark
   }, keys.send)
-  return { remoteThreadId, mode, sent }
+  return { ...started, sent }
 }

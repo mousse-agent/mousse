@@ -190,8 +190,6 @@ export function boundedResetIso(epochSecondsOrIso: number | string | undefined, 
   return new Date(at > nowMs ? at : nowMs + USAGE_LIMIT_RESET_GRACE_MS).toISOString()
 }
 
-// The labels live with the pause wording the app shares; the failure text uses the same ones.
-export { PROVIDER_LABELS }
 const LIMIT_KIND_LABELS: Record<string, string> = {
   five_hour: '5-hour',
   seven_day: 'weekly',

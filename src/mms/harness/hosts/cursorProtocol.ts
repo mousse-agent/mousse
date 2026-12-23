@@ -39,6 +39,12 @@ export interface CursorHostMethods {
     result: { runId: string }
   }
   cancel: { params: { runId: string }; result: { cancelled: boolean } }
+  /**
+   * `Run.steer` (SDK 1.6): text into the running run. `complete_delivered`: the turn has it; `queued`: the server queued
+   * it as a follow-up run (`runId`, when it names it, whose updates and end arrive as for `send`); `revert_to_followup`:
+   * the caller sends it as an ordinary follow-up; `unsupported`: the run cannot be steered.
+   */
+  steer: { params: { runId: string; text: string }; result: { outcome: 'complete_delivered' | 'revert_to_followup' | 'queued' | 'unsupported'; runId?: string } }
   listRuns: { params: CursorLocal & { agentId: string; limit?: number }; result: { runs: Array<{ id: string; status: string }> } }
   cancelRun: { params: CursorLocal & { runId: string }; result: Record<string, never> }
   messages: { params: CursorLocal & { agentId: string }; result: { messages: unknown[] } }

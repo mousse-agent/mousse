@@ -32,7 +32,7 @@ function scratch(): string {
 
 /** This build starting on a profile home: its config store, instance map and gateway, as `MmsProfileServices` wires them. */
 function start(home: string, credentials: PiInstallationCredentials) {
-  const config = MousseConfigStore.load(home)
+  const config = MousseConfigStore.loadProfile(home)
   const store = configInstanceStore(config)
   let writes = 0
   const instances = new ProviderInstanceService({ store: { read: store.read, write: (state) => { writes += 1; store.write(state) } }, providerAuth: credentials })
@@ -70,7 +70,7 @@ describe('a tombstone across a downgrade', () => {
     // An older build runs on A and writes its seed the way it always did. Simulated: the fixture is
     // the instance entry a pre-5a-1 build seeds, written through `updateProvidersSection`'s shallow
     // merge, which this PR does not change.
-    const older = MousseConfigStore.load(homeA)
+    const older = MousseConfigStore.loadProfile(homeA)
     const section = older.getProvidersSection()
     older.updateProvidersSection({
       instances: { ...(section.instances ?? {}), ...olderBuildWrite.instances },

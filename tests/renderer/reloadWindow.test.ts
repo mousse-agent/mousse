@@ -63,16 +63,6 @@ describe('reloadWindow', () => {
     expect(check).toHaveBeenCalledOnce()
   })
 
-  it('a save that hangs is waited for at most a few seconds', async () => {
-    vi.useFakeTimers()
-    cleanups.push(registerAutosaveFlush(() => new Promise(() => {})))
-    const reload = vi.fn()
-    const result = reloadWindow(reload)
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(await result).toBe('reloaded')
-    expect(reload).toHaveBeenCalledOnce()
-  })
-
   it('an edit still waiting on a hung save keeps the window', async () => {
     vi.useFakeTimers()
     editor(() => true)

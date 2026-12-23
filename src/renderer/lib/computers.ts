@@ -38,7 +38,7 @@ export interface ComputersState {
   selfNode?: NodeId
   /** This computer's id (`cmp_…`) from net.status: a reference to it names a thread here. */
   selfComputer?: ComputerId
-  /** Threads of other computers are listed and routed (`netBridge` and `netBridgeThreads`). */
+  /** Threads of other computers are listed and routed. */
   routed: boolean
   byNode: Readonly<Record<string, Computer>>
   /**
@@ -74,25 +74,22 @@ export const NO_COMPUTERS: ComputersState = {
 
 export const useComputersStore = create<ComputersState>(() => NO_COMPUTERS)
 
-/** Threads of other computers come in this computer's lists when Bridge is on and so is the routing flag. */
-export function routedThreadsOn(status: Pick<NetStatus, 'features'> | undefined): boolean {
-  return status?.features?.netBridge === true && status.features.netBridgeThreads === true
+/**
+ * Whether a device is one of the user's other computers: not this one, not revoked, not a phone, and not a device whose
+ * kind was never recorded. A device from a daemon that predates `kind` counts as a computer. Run on lists each of them,
+ * with why nothing can run there where that is so (`cannotRun`).
+ */
+export function isKnownComputer(device: Pick<Device, 'self' | 'revoked' | 'kind'>): boolean {
+  return !device.self && !device.revoked && device.kind !== 'phone' && device.kind !== 'unknown'
 }
 
 /**
- * Whether a device is one of the user's other computers, the one rule every picker of computers uses (Run on, the side
- * card's menu, Add to machine and its Clone into): not this one, not revoked, not a phone, not a device whose kind was
- * never recorded, and not a computer paired one way that this one never uses (status `not_used`; Settings → Devices
- * still shows it). A device from a daemon that predates `kind` counts as a computer.
+ * Whether a device is one of the user's other computers that this one uses, the rule of every picker of what is on them
+ * (Add to machine and its Clone into, a bot's terminal, project settings): one that only uses this computer (status
+ * `not_used`) has nothing to pick from here.
  */
 export function isOtherComputer(device: Pick<Device, 'self' | 'revoked' | 'kind' | 'computerStatus'>): boolean {
-  return (
-    !device.self &&
-    !device.revoked &&
-    device.kind !== 'phone' &&
-    device.kind !== 'unknown' &&
-    device.computerStatus?.kind !== 'not_used'
-  )
+  return isKnownComputer(device) && device.computerStatus?.kind !== 'not_used'
 }
 
 /**
@@ -137,7 +134,7 @@ function viewOf(
   statuses: Readonly<Record<string, ComputerStatus>>,
   routed: boolean
 ): Pick<ComputersState, 'devices' | 'reachable' | 'byNode'> {
-  const reachable = withStatuses(listed, statuses)
+  const reachable = withStatuses(listed.filter(row => !row.alternateRoute), statuses)
   const devices = routed ? reachable : []
   return { devices, reachable, byNode: computersFrom(devices) }
 }
@@ -209,6 +206,31 @@ export function threadComputerState(
   return 'online'
 }
 
+/**
+ * The name of the other computer `thread` is on while that computer is offline, else undefined. What such a thread last
+ * said it was doing (Working) may be over by now, so nothing shows it as still going on.
+ */
+export function useOfflineComputerName(thread: Pick<Thread, 'node' | 'offline' | 'notShared'> | undefined): string | undefined {
+  const computer = useComputer(thread?.node)
+  return thread?.node && threadComputerState(thread, computer) === 'offline' ? computer?.name ?? UNKNOWN_COMPUTER_NAME : undefined
+}
+
+/** What a thread that runs on the computer the person is at says, where one on another computer names it. */
+export const THIS_COMPUTER_NAME = 'This computer'
+
+/**
+ * The other computer a thread's turns run on, and what it was called: a subagent's stand-in runs where its real thread
+ * is (`Thread.runsOn`), whichever computer lists it. No `node`: they run on this computer. `offline` and `notShared` are
+ * the thread's marks (`threadComputerState`), which on a stand-in are about the computer that lists it, so it has none.
+ */
+export function computerOfTurns(
+  thread: Pick<Thread, 'node' | 'runsOn' | 'offline' | 'notShared'>
+): { node?: string; name?: string } & Pick<Thread, 'offline' | 'notShared'> {
+  const { node, runsOn, offline, notShared } = thread
+  if (!runsOn) return node ? { node, offline, notShared } : {}
+  return runsOn.local ? {} : { node: runsOn.node, name: runsOn.computerName }
+}
+
 /** "Offline · last seen 5m ago"; without a last-seen time just "Offline". */
 export function offlineLabel(computer: Pick<Computer, 'lastSeenAt'> | undefined, now: number): string {
   const seen = lastSeenLabel(computer?.lastSeenAt, now)
@@ -246,11 +268,14 @@ export function refreshComputers(): Promise<void> {
       // A roster read can fail independently of the profile's own identity.
       useComputersStore.setState({ selfNode: status.self?.node, selfComputer: status.computer })
       const engineOn = engine?.on === true
-      const routed = routedThreadsOn(status) || engineOn
-      // v1's computers come while Bridge is on, whether threads are routed or not (`reachable`).
+      const routed = status.enabled || engineOn
+      // v1's computers need a local node and an unlocked keystore.
       const listed =
-        (status.features?.netBridge === true && status.enabled && status.self && status.keystore === 'unlocked') || engineOn
-      const nodes = listed ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes : []
+        (status.enabled && status.self && status.keystore === 'unlocked') || engineOn
+      const nodes = (listed ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes : []).map((row) => {
+        const there = engine?.devices?.find((device) => device.node === row.node)?.access?.there
+        return there ? { ...row, there } : row
+      })
       // A profile switch during the read: the answer is for the other profile.
       if (useAppStore.getState().profileId !== profile) return
       const statuses = statusesAfterRead(nodes, useComputersStore.getState().statuses)
@@ -404,12 +429,13 @@ export function useSelfComputerKnown(): void {
 }
 
 /**
- * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until the
- * devices are read, and while threads of other computers are not routed. A view re-renders only when the node changes.
+ * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until it is
+ * read. The new networking lists no device for this computer, so it is the one `net.status` names. A view re-renders only
+ * when the node changes.
  */
 export function useSelfNode(enabled: boolean): string | undefined {
   useComputersKeptCurrent(enabled)
-  return useComputersStore((state) => state.devices.find((device) => device.self)?.node)
+  return useComputersStore((state) => state.selfNode ?? state.devices.find((device) => device.self)?.node)
 }
 
 /**
@@ -451,10 +477,11 @@ export function unplacedNode(
 }
 
 /**
- * The thread a link names, as this window reads it (`threadIdOfHere`). An older link that names its computer by an id
- * this window doesn't know (`unplacedNode`) is read by its thread's id: the one thread this window lists with that id
- * there, on whichever computer (or this one), since thread ids are unique. With none, or more than one, it stays as
- * written, and its chip says that its computer can't be told.
+ * The thread a link names, as this window reads it (`threadIdOfHere`). Two kinds of link name their computer by an id
+ * this window can't place: a reference to another computer (`cmp_<computer>:<id>`, as Copy reference writes it), whose
+ * id only the service matches with the one threads are listed by, and an older link (`unplacedNode`). Both are read by
+ * their thread's id: the one thread this window lists with that id there, on whichever computer (or this one), since
+ * thread ids are unique. With none, or more than one, it stays as written.
  */
 export function linkedThreadIdHere(
   linked: string,
@@ -462,8 +489,8 @@ export function linkedThreadIdHere(
   threads: readonly Pick<Thread, 'id' | 'node'>[]
 ): string {
   const threadId = threadIdOfHere(linked, computers)
-  if (!unplacedNode(threadId, computers, threads)) return threadId
-  const id = parseQualifiedId(threadId)!.id
+  const id = parseRef(threadId)?.id ?? (unplacedNode(threadId, computers, threads) ? parseQualifiedId(threadId)!.id : undefined)
+  if (id === undefined) return threadId
   const found = threads.filter((thread) => (parseQualifiedId(thread.id)?.id ?? thread.id) === id)
   return found.length === 1 ? found[0]!.id : threadId
 }

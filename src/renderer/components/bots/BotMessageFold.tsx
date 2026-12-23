@@ -1,6 +1,7 @@
 import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown } from '../../lib/icons'
 import { useRevealFoldOnFind, useTallEnoughToFold } from '../../chat/components/agent-elements/message-fold'
+import { botTranscriptScroll } from './useBotTranscriptScroll'
 
 /** Clamped rendered height (px) for a collapsed long message in a bot chat (~14 lines). */
 export const BOT_MESSAGE_FOLD_HEIGHT = 320
@@ -54,8 +55,16 @@ export function BotMessageFold({ id, measureKey, expanded: controlled, onToggle,
 
   const toggle = () => {
     const next = !expanded
+    // In a bot chat its scroll controller keeps the reader's place as the message opens, and brings a message folded
+    // from below back into view (useBotTranscriptScroll.ts).
+    const target = bodyRef.current?.closest<HTMLElement>('article') ?? bodyRef.current
+    const scroll = botTranscriptScroll(target?.closest('.chat-transcript'))
+    if (scroll && target) {
+      if (next) scroll.holdPlace()
+      else scroll.foldAt(target)
+    }
     setExpanded(next)
-    if (next) return
+    if (next || scroll) return
     // Collapsing a long message after reading past its top brings the message back into view.
     requestAnimationFrame(() => {
       const target = bodyRef.current?.closest<HTMLElement>('article') ?? bodyRef.current

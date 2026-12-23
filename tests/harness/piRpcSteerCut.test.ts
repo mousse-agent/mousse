@@ -1,7 +1,7 @@
 import type { ServerResponse } from 'node:http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
-import { SteerHold } from '../../src/mms/orchestrator/steerHold'
+import { deliveryControl } from '../support/deliveryControl'
 import type { PermissionPrompter } from '../../src/mms/harness/acp/permissions'
 import type { RecordedRequest } from './piRpcFixture'
 import { harness, setup } from './piRpcEngineFixture'
@@ -46,46 +46,15 @@ describe('Pi RPC engine with the real Pi child: a steer cuts in', () => {
     const { engine, recorder, project } = await setup(cleanups)
     recorder.respond(slowThenQuick('Using pnpm.'))
     const turn = harness(project)
-    // The orchestrator's hold, on the tool events the engine reports.
-    const open = new Set<string>()
-    const hold = new SteerHold({ caps: PI_RPC_CAPS, strict: false, foreground: () => [...open].map((callId) => ({ callId, toolName: 'tool' })) })
-    const pending: string[] = []
-    const accepted: string[] = []
-    const returned: string[] = []
-    const shown: string[] = []
-    const facts = () => (pending.length ? { person: true, keys: [...pending], itemIds: [] } : undefined)
-    turn.sink.tool = (event) => {
-      if (event.phase === 'start' && event.callId) open.add(event.callId)
-      if (event.phase === 'complete' && event.callId) open.delete(event.callId)
-      hold.toolEvent()
-    }
-    turn.sink.text = (event) => {
-      hold.modelOutput(event.phase)
-      if (event.phase === 'delta') shown.push(event.content)
-    }
-    turn.sink.boundary = (at) => hold.boundary(at)
-    turn.ctl.peekSteer = () => {
-      const decision = hold.decide(facts())
-      return decision && { delivery: decision.delivery }
-    }
-    turn.ctl.drainSteerEntry = (opts) => {
-      const decision = hold.decide(facts())
-      const expected = opts?.expect === undefined ? undefined : [opts.expect].flat()
-      if (!decision || (expected && !expected.includes(decision.delivery))) return undefined
-      const text = pending.splice(0).join('\n')
-      hold.drained('drain-1', false)
-      return { text, token: 'drain-1', cut: true }
-    }
-    turn.ctl.mayCut = (token) => hold.mayCut(token)
-    turn.ctl.returnSteer = (text) => void returned.push(text)
-    turn.sink.steerAccepted = (text) => void accepted.push(text)
+    const record = onHold(turn)
+    const shown = record.shown
     const running = engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
     await vi.waitFor(() => expect(shown.at(-1) ?? '').toMatch(/word3/), { timeout: 20_000, interval: 20 })
-    pending.push('use pnpm')
+    record.steer('use pnpm')
     const result = await running
     expect(result.aborted).toBeFalsy()
-    expect(accepted).toEqual(['use pnpm'])
-    expect(returned).toEqual([])
+    expect(record.accepted).toEqual(['use pnpm'])
+    expect(record.returned).toEqual([])
     // The words shown stay; the answer follows them.
     expect(result.text).toMatch(/^word0 word1 word2 word3[\s\S]*\n\nUsing pnpm\.$/)
     // Two requests in one session: the second carries the steer as the person's latest message.
@@ -106,16 +75,9 @@ describe('Pi RPC engine with the real Pi child: a steer’s image', () => {
     recorder.respond(slowThenQuick('Looked.'))
     const turn = harness(project)
     const record = onHold(turn)
-    let images: Array<{ name: string; mimeType: string; data: string }> = []
-    const drain = turn.ctl.drainSteerEntry!
-    turn.ctl.drainSteerEntry = (opts) => {
-      const entry = drain(opts)
-      return entry && { ...entry, images: images.splice(0) }
-    }
     const running = engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
     await vi.waitFor(() => expect(record.shown.at(-1) ?? '').toMatch(/word3/), { timeout: 20_000, interval: 20 })
-    images = [{ name: 'shot.png', mimeType: 'image/png', data: PNG_1X1 }]
-    record.pending.push('see the screenshot')
+    record.steer('see the screenshot', [{ name: 'shot.png', mimeType: 'image/png', data: PNG_1X1 }])
     expect((await running).aborted).toBeFalsy()
     expect(recorder.requests).toHaveLength(2)
     const messages = (JSON.parse(recorder.requests[1].body) as { messages: Array<{ role: string; content: unknown }> }).messages
@@ -163,114 +125,60 @@ describe('Pi RPC engine with the real Pi child: a steer and a call waiting for a
       })
     }
     turn.host.bridge = { mcp: null, turnToken: 'turn-token', sessionInstructions: '', turnPreamble: '', userMcp: 'proxy', permission }
-    // The orchestrator's hold, on the tool events the engine reports; a call the person is asked about is not running.
-    const open = new Map<string, string>()
-    const hold = new SteerHold({ caps: PI_RPC_CAPS, strict: false, foreground: (asking) => [...open].filter(([callId]) => !asking.has(callId)).map(([callId, toolName]) => ({ callId, toolName })) })
-    const pending: string[] = []
-    const accepted: string[] = []
-    const returned: string[] = []
-    const held: string[] = []
-    const opened: string[] = []
-    const closed = new Map<string, string>()
-    const shown: string[] = []
-    let drains = 0
-    const facts = () => (pending.length ? { person: true, keys: [...pending], itemIds: [] } : undefined)
-    const decide = () => {
-      const current = facts()
-      if (!current) return hold.clear(), undefined
-      let decision = hold.decide(current)!
-      if (decision.delivery === 'hold') held.push(hold.hold(current, decision.tools, 'r').waitsFor)
-      if (hold.settleForces().applied.length) decision = hold.decide(current)!
-      return decision
-    }
-    turn.sink.tool = (event) => {
-      if (event.phase === 'start' && event.callId) {
-        if (!open.has(event.callId)) opened.push(event.callId)
-        open.set(event.callId, String(event.title).replace(/^Tool /, ''))
-      }
-      if (event.phase === 'complete' && event.callId) {
-        closed.set(event.callId, String(event.summary))
-        open.delete(event.callId)
-      }
-      hold.toolEvent()
-    }
-    turn.sink.toolAwaiting = (callId, isWaiting) => hold.awaiting(callId, isWaiting)
-    turn.sink.text = (event) => {
-      hold.modelOutput(event.phase)
-      if (event.phase === 'delta') shown.push(event.content)
-    }
-    turn.sink.boundary = (at) => hold.boundary(at)
-    turn.sink.compaction = (phase) => hold.compacting(phase === 'start')
-    turn.ctl.peekSteer = () => {
-      const decision = decide()
-      return decision && { delivery: decision.delivery }
-    }
-    turn.ctl.drainSteerEntry = (opts) => {
-      const decision = decide()
-      const expected = opts?.expect === undefined ? undefined : [opts.expect].flat()
-      if (!decision || (expected && !expected.includes(decision.delivery))) return undefined
-      const token = `drain-${++drains}`
-      hold.drained(token, decision.forced)
-      return { text: pending.splice(0).join('\n'), token, cut: true, ...(decision.forced ? { forced: true } : {}) }
-    }
-    turn.ctl.mayCut = (token) => hold.mayCut(token)
-    turn.ctl.returnSteer = (text) => void returned.push(text)
-    turn.sink.steerAccepted = (text) => void accepted.push(text)
+    const record = onHold(turn)
     const running = engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
     await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 20_000, interval: 20 })
     // The first call waits for the person: the steer waits for their answer, whatever it says.
-    pending.push('no, use pnpm')
+    record.steer('no, use pnpm')
     await new Promise((resolve) => setTimeout(resolve, 2000))
     expect(recorder.requests).toHaveLength(1)
-    expect(held).toContain('answer')
+    expect(record.control.waits.some((wait) => wait?.reason.kind === 'approval')).toBe(true)
     // Each call is allowed on its card and runs; the steer goes in once both have their results.
     await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 20_000, interval: 20 })
     const result = await running
     expect(result.aborted).toBeFalsy()
-    expect(accepted).toEqual(['no, use pnpm'])
-    expect(returned).toEqual([])
+    expect(record.accepted).toEqual(['no, use pnpm'])
+    expect(record.returned).toEqual([])
     expect(sent(recorder.requests[recorder.requests.length - 1]!).at(-1)).toBe('user: no, use pnpm')
     expect(result.text).toMatch(/Done\.$/)
-    expect(opened.every((callId) => closed.has(callId))).toBe(true)
-    expect([...closed.values()].some((summary) => /^Not run/.test(summary))).toBe(false)
+    expect(record.opened.every((callId) => record.closed.has(callId))).toBe(true)
+    expect([...record.closed.values()].some((summary) => /^Not run/.test(summary))).toBe(false)
   }, 90_000)
 })
 
-/** The orchestrator's hold and steer bookkeeping around one real-Pi turn, as the hold tests above wire it. */
+/** The orchestrator's delivery around one real-Pi turn (`DeliveryController`), recording what reaches the turn. */
 function onHold(turn: ReturnType<typeof harness>) {
-  const open = new Map<string, string>()
-  const hold = new SteerHold({ caps: PI_RPC_CAPS, strict: false, foreground: (asking) => [...open].filter(([callId]) => !asking.has(callId)).map(([callId, toolName]) => ({ callId, toolName })) })
-  const record = { pending: [] as string[], accepted: [] as string[], returned: [] as string[], shown: [] as string[] }
-  let drains = 0
-  const facts = () => (record.pending.length ? { person: true, keys: [...record.pending], itemIds: [] } : undefined)
-  turn.sink.tool = (event) => {
-    if (event.phase === 'start' && event.callId) open.set(event.callId, String(event.title).replace(/^Tool /, ''))
-    if (event.phase === 'complete' && event.callId) open.delete(event.callId)
-    hold.toolEvent()
+  const control = deliveryControl(PI_RPC_CAPS)
+  cleanups.push(() => control.close())
+  const shown: string[] = []
+  const opened: string[] = []
+  const closed = new Map<string, string>()
+  const wrapped = control.wrap({
+    ...turn.sink,
+    tool: (event) => {
+      if (event.phase === 'start' && event.callId && !opened.includes(event.callId)) opened.push(event.callId)
+      if (event.phase === 'complete' && event.callId) closed.set(event.callId, String(event.summary))
+    },
+    text: (event) => {
+      if (event.phase === 'delta') shown.push(event.content)
+    }
+  })
+  Object.assign(turn.sink, wrapped)
+  turn.ctl.delivery = control.ctl.delivery
+  const textOf = (token: string) => control.offers.find((offer) => offer.token === token)?.text ?? ''
+  const owned = () => new Set(control.log.filter(([event]) => event === 'providerOwned').map(([, token]) => token))
+  return {
+    control,
+    shown,
+    opened,
+    closed,
+    steer: (text: string, images?: Array<{ name: string; mimeType: string; data: string }>) => void control.steer(text, images ? { images } : {}),
+    get accepted() { return control.log.filter(([event]) => event === 'consumed').map(([, token]) => textOf(token)) },
+    get returned() {
+      const taken = owned()
+      return control.log.filter(([event, token]) => ['rejected', 'held', 'uncertain'].includes(event) && taken.has(token)).map(([, token]) => textOf(token))
+    }
   }
-  turn.sink.toolAwaiting = (callId, isWaiting) => hold.awaiting(callId, isWaiting)
-  turn.sink.text = (event) => {
-    hold.modelOutput(event.phase)
-    if (event.phase === 'delta') record.shown.push(event.content)
-  }
-  turn.sink.boundary = (at) => hold.boundary(at)
-  turn.sink.compaction = (phase) => hold.compacting(phase === 'start')
-  turn.ctl.peekSteer = () => {
-    const decision = hold.decide(facts())
-    return decision && { delivery: decision.delivery }
-  }
-  turn.ctl.drainSteerEntry = (opts) => {
-    const decision = hold.decide(facts())
-    const expected = opts?.expect === undefined ? undefined : [opts.expect].flat()
-    if (!decision || (expected && !expected.includes(decision.delivery))) return undefined
-    const token = `drain-${++drains}`
-    hold.drained(token, decision.forced)
-    return { text: record.pending.splice(0).join('\n'), token, cut: true }
-  }
-  turn.ctl.mayCut = (token) => hold.mayCut(token)
-  turn.ctl.returnSteer = (text) => void record.returned.push(text)
-  turn.sink.steerAccepted = (text) => void record.accepted.push(text)
-  return record
 }
 
 /** How many of a request's user messages carry `text`. */
@@ -296,11 +204,11 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
       recorder.respond(slowThenQuick('Done.'))
       const turn = harness(project)
       // As the orchestrator does after a Stop: the thread's history then, which the session is saved against.
-      turn.host.context.nativeHistoryNow = () => 'user: Say hello\nassistant: (stopped)'
+      turn.host.context.headEntryIdNow = () => 'user: Say hello\nassistant: (stopped)'
       const record = onHold(turn)
       const running = engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
       await vi.waitFor(() => expect(record.shown.at(-1) ?? '').toMatch(/word3/), { timeout: 20_000, interval: 20 })
-      record.pending.push('use pnpm')
+      record.steer('use pnpm')
       // The cut aborted the reply and sent its continuation, whose preflight is now held.
       await vi.waitFor(() => expect(turnCalls).toBe(2), { timeout: 10_000, interval: 10 })
       turn.controller.abort()
@@ -311,7 +219,7 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
         expect(record.accepted).toEqual(['use pnpm'])
         expect(record.returned).toEqual([])
       } else {
-        // Back by the time the turn ends, not after it.
+        // Back by the time the turn ends, not after it: Pi never answered its continuation, so whether it read it is unknown.
         expect(record.returned).toEqual(['use pnpm'])
         expect(record.accepted).toEqual([])
         release()
@@ -319,7 +227,7 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
       // The stopped continuation sent no request.
       expect(recorder.requests).toHaveLength(1)
       // The next turn resumes Pi's session when it was kept (same history), or hands the history over when it was not.
-      const next = harness(project, { nativeHistory: 'user: Say hello\nassistant: (stopped)', prompt: answered ? 'Carry on' : 'use pnpm' })
+      const next = harness(project, { headEntryId: 'user: Say hello\nassistant: (stopped)', priorHistory: 'user: Say hello\nassistant: (stopped)', prompt: answered ? 'Carry on' : 'use pnpm' })
       expect((await engine.startTurn(next.input, next.sink, next.ctl, next.host)).aborted).toBe(false)
       expect(userMessagesWith(recorder.requests.at(-1), 'use pnpm')).toBe(1)
       if (!answered) expect(spawned).toHaveLength(2)

@@ -5,12 +5,8 @@ import { ThreadJournal } from '../data/ThreadJournal'
 import { FolderNotAnsweringError, waitForFolderAccess } from '../files/folderAccess'
 import { resolveRepositoryIdentityAsync, type RepositoryIdentity } from '../git/RepositoryIdentity'
 import { acquireRepositoryLease, RepositoryLeaseBusyError } from '../git/RepositoryLease'
-import { rereadRepositoryFacts, type OwnershipFacts } from '../lifecycle/ResourceInventory'
-import { captureOwnershipVerdict, ownershipVerdictFromFacts, repositoryTargetAsync, unverifiedOwnerOver, type OwnershipVerdict } from '../lifecycle/LifecycleClaims'
-import { discoverOwnershipFacts } from '../lifecycle/ownershipDiscovery'
-import { readDirectLifecycleRefAsync } from '../lifecycle/WorktreeRetirementService'
-import { readDirectRefsAsync } from '../lifecycle/worktreeFacts'
-import { assertLifecyclePath, LIFECYCLE_READ_RACY_MS, type ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
+import { readDirectLifecycleRefAsync, readDirectRefsAsync } from '../lifecycle/lifecycleGit'
+import { assertLifecyclePath, type ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
 import type { ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
 import { readThreadWorkspaceRecord, ThreadWorkspaceManager } from '../workspace/ThreadWorkspaceManager'
 import { ChangeReceiptService } from './ChangeReceiptService'
@@ -22,9 +18,9 @@ import { withScopedGitConfig } from '../git/gitEnv'
 import { gitRunError, runGitProcess } from '../git/runGitProcess'
 import { settlesItself } from '../../shared/resourceLifecycle'
 import { cancelUndoRefRelease, finishUndoRefRelease, pendingUndoRefRelease, prepareUndoRefRelease } from './undoRefClaims'
-
-/** The ownership inventory showed a blocker: the whole release stops, as when it shows one before the first receipt. */
-class OwnershipBlocked extends Error {}
+import { AgentEpisodeStore } from '../agents/AgentEpisodeStore'
+import { namedEpisodeClaims } from '../agents/namedEpisodeClaims'
+import { readThreadRecordSync } from '../data/threadRecords'
 
 interface ReleaseIntent { version: 1; receiptId: string; repositoryId: string; refs: Array<{ name: string; sha: string }> }
 export interface ReceiptRefReleaseResult { releasedRefs: string[]; retained: Array<{ receiptId: string; reason: string }>; reclaimedGitBytes: null; oldestPendingReleaseAgeMs: number | null }
@@ -40,13 +36,33 @@ const NO_REF_LOCK_RETRY = [
   ['core.packedRefsTimeout', '0'],
   ['reftable.lockTimeout', '0']
 ] as const
-/** How many times a release discovers ownership again after a record changed while it waited for the lease. */
-export const RELEASE_EVIDENCE_RETRIES = 3
 
 type Candidate = { receipt: ChangeReceipt | undefined; operationId: string; intent: ReleaseIntent | undefined }
 /** How one hold of the repository lease ended. */
-type HoldEnd = 'finished' | 'yield' | { changed: string }
+type HoldEnd = 'finished' | 'yield'
 type ReleaseHooks = { afterPrepared?: () => void; afterGit?: () => void; afterCheck?: () => void }
+
+/**
+ * The receipt refs the thread itself still holds past their Undo window: a saved conversation branch's exact code
+ * boundary, and a named agent's episode it may still recall or has not integrated. Read from the thread's own records
+ * only, synchronously, so it can run right before Git starts. A record that cannot be read holds every receipt ref.
+ */
+function refsTheThreadHolds(location: string, receipts: readonly ChangeReceipt[]): Set<string> | 'all' {
+  try {
+    const held = new Set<string>()
+    const branches = readThreadRecordSync(join(location, 'conversation-branches.json'))?.data as Array<{ id?: string; retainedRef?: string }> | undefined
+    for (const branch of Array.isArray(branches) ? branches : []) if (typeof branch?.retainedRef === 'string') held.add(branch.retainedRef)
+    const episodes = new AgentEpisodeStore(location)
+    assertLifecyclePath(location, episodes.path)
+    const byId = new Map(receipts.map((receipt) => [receipt.id, receipt]))
+    const context = (agentId: string, episodeId: string): unknown => readThreadRecordSync(join(location, 'agent-contexts', agentId, `${episodeId}.json`))?.data
+    for (const { episode, recall, pending } of namedEpisodeClaims(episodes.read(), [...receipts], context)) {
+      const receipt = (recall || pending) && episode.result?.receiptId ? byId.get(episode.result.receiptId) : undefined
+      for (const ref of receipt?.retainedRefs ?? []) held.add(ref)
+    }
+    return held
+  } catch { return 'all' }
+}
 
 async function preparedReceiptRefReleaseCleanup(location: string) {
   assertLifecyclePath(location, join(location, 'journal'))
@@ -101,7 +117,7 @@ export class ReceiptRefReleaseService {
 
   /**
    * Whether a release would find receipts to release now: expired and not released, or a release left prepared. Reads
-   * the thread's own records only, without a lease, so a cleanup batch knows whether to discover ownership first.
+   * the thread's own records only, without a lease.
    */
   hasWork(): boolean {
     try {
@@ -139,20 +155,14 @@ export class ReceiptRefReleaseService {
   /**
    * Releases the thread's expired receipt refs, in batches, each under a short hold of the repository lease.
    *
-   * Who claims what across every profile is discovered before the lease (`discovery`, shared by a cleanup batch and
-   * read before any thread's lease, or read here). Under the lease, for each batch: what the facts say about this
-   * repository is read again (its worktrees, every real path, the repository's own identity), the refs are read in one
-   * listing, ownership is read from the records themselves without blocking, and then, with nothing awaited until the
-   * Git transaction starts, the records are checked to be unchanged since (one `lstat` each), the intents are recorded,
-   * and one transaction deletes every eligible ref by its expected commit. The
-   * refs are checked individually for absence before the intents complete. Each lease hold runs one transaction of
-   * at most `RELEASE_BATCH_SIZE` receipts, with a deadline for starting Git. A running writer finishes so Git can
-   * clear its locks. A failed transaction is retried one receipt per hold so a busy ref cannot hold up other receipts.
-   * A record that changed while the release waited lets go, discovers again and
-   * retries, at most `RELEASE_EVIDENCE_RETRIES` times; the rest waits for the next run. The facts discovered again are
-   * passed to `onDiscovery`, so a cleanup batch's later threads start from them instead of the older ones.
+   * A receipt's refs (`refs/mousse/changes/<receipt>/`) belong to the thread whose journal holds the receipt, and to it
+   * alone: no other thread or profile is read. Under the lease, for each batch: the refs are read in one listing, the
+   * intents are recorded, and one transaction deletes every eligible ref by its expected commit. The refs are checked
+   * individually for absence before the intents complete. Each lease hold runs one transaction of at most
+   * `RELEASE_BATCH_SIZE` receipts, with a deadline for starting Git. A running writer finishes so Git can clear its locks.
+   * A failed transaction is retried one receipt per hold so a busy ref cannot hold up other receipts.
    */
-  async release(workspacePath: string, options: ReleaseHooks & { limit?: number; signal?: AbortSignal; heldThreadLease?: ThreadLeaseHandle; discovery?: OwnershipFacts; onDiscovery?: (facts: OwnershipFacts) => void } = {}): Promise<ReceiptRefReleaseResult> {
+  async release(workspacePath: string, options: ReleaseHooks & { limit?: number; signal?: AbortSignal; heldThreadLease?: ThreadLeaseHandle } = {}): Promise<ReceiptRefReleaseResult> {
     const task = this.store.require(this.taskId)
     if (task.state !== 'active') throw new Error('Receipt release requires an active task owner.')
     const admission = this.store.captureAdmission(task.taskId, task.location)
@@ -160,11 +170,8 @@ export class ReceiptRefReleaseService {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid receipt release batch size.')
     const result: ReceiptRefReleaseResult = { releasedRefs: [], retained: [], reclaimedGitBytes: null, oldestPendingReleaseAgeMs: null }
     if (!this.hasWork()) return result
-    // Before the repository lease: what every other profile and thread claims, and this thread's own checkouts.
-    let facts = options.discovery ? options.discovery.copy() : await discoverOwnershipFacts(this.store)
     const handled = new Set<string>()
     const isolate = new Set<string>()
-    let retries = 0
     for (;;) {
       let end: HoldEnd
       let timeout: AbortSignal | undefined
@@ -178,7 +185,7 @@ export class ReceiptRefReleaseService {
       const bounded = <T>(work: Promise<T>) => untilAborted(work, workSignal)
       try {
         end = await withGitMutationLocks(task.location, workspacePath, 'undo-ref-release', (leasedRepository) =>
-          this.hold(task.location, workspacePath, leasedRepository, admission, facts.copy(), limit, handled, isolate, result, options, check, bounded),
+          this.hold(task.location, workspacePath, leasedRepository, admission, limit, handled, isolate, result, options, check, bounded),
         options.signal, options.heldThreadLease, () => {
           deadline = performance.now() + this.holdMs
           timeout = AbortSignal.timeout(this.holdMs)
@@ -192,23 +199,15 @@ export class ReceiptRefReleaseService {
         break
       }
       if (end === 'finished' || handled.size >= limit) break
-      if (end !== 'yield') {
-        if (++retries > RELEASE_EVIDENCE_RETRIES) {
-          result.retained.push({ receiptId: '', reason: `Ownership kept changing while it was checked (${end.changed}); the release tries again on a later run.` })
-          break
-        }
-        facts = await discoverOwnershipFacts(this.store, { newerThan: facts.generation })
-        options.onDiscovery?.(facts.copy())
-      }
     }
     result.oldestPendingReleaseAgeMs = this.oldestPendingReleaseAgeMs()
     return result
   }
 
   /** One hold of the repository lease, with at most one delete transaction. */
-  private async hold(location: string, workspacePath: string, leasedRepository: RepositoryIdentity, admission: ReturnType<ResourceLifecycleStore['captureAdmission']>, facts: OwnershipFacts, limit: number, handled: Set<string>, isolate: Set<string>, result: ReceiptRefReleaseResult, options: ReleaseHooks, check: () => void, bounded: <T>(work: Promise<T>) => Promise<T>): Promise<HoldEnd> {
+  private async hold(location: string, workspacePath: string, leasedRepository: RepositoryIdentity, admission: ReturnType<ResourceLifecycleStore['captureAdmission']>, limit: number, handled: Set<string>, isolate: Set<string>, result: ReceiptRefReleaseResult, options: ReleaseHooks, check: () => void, bounded: <T>(work: Promise<T>) => Promise<T>): Promise<HoldEnd> {
     check()
-    const task = this.store.require(this.taskId)
+    this.store.require(this.taskId)
     this.store.assertAdmission(admission)
     const identity = await bounded(resolveRepositoryIdentityAsync(workspacePath, { requireMutationCapability: true }))
     if (identity.key !== leasedRepository.key || identity.metadataDir !== leasedRepository.metadataDir) throw new Error('Receipt release repository changed while waiting for its lease.')
@@ -239,13 +238,12 @@ export class ReceiptRefReleaseService {
       if (candidates.length >= room) break
     }
     if (!candidates.length) return 'finished'
-    const repository = await bounded(repositoryTargetAsync(identity.commonDir, identity.key))
-    const end = await this.batch(task, journal, workspacePath, identity, repository, facts, expired, candidates, handled, isolate, result, options, check, bounded)
+    const end = await this.batch(location, journal, workspacePath, identity, expired, candidates, handled, isolate, result, options, check, bounded)
     if (end !== 'next') return end
     return eligible.some((id) => !handled.has(id)) ? 'yield' : 'finished'
   }
 
-  private async batch(task: ReturnType<ResourceLifecycleStore['require']>, journal: ThreadJournal, workspacePath: string, identity: Awaited<ReturnType<typeof resolveRepositoryIdentityAsync>>, repository: Awaited<ReturnType<typeof repositoryTargetAsync>>, facts: OwnershipFacts, expired: ReadonlySet<string>, candidates: Candidate[], handled: Set<string>, isolate: Set<string>, result: ReceiptRefReleaseResult, options: ReleaseHooks, check: () => void, bounded: <T>(work: Promise<T>) => Promise<T>): Promise<'next' | 'finished' | { changed: string }> {
+  private async batch(location: string, journal: ThreadJournal, workspacePath: string, identity: Awaited<ReturnType<typeof resolveRepositoryIdentityAsync>>, expired: ReadonlySet<string>, candidates: Candidate[], handled: Set<string>, isolate: Set<string>, result: ReceiptRefReleaseResult, options: ReleaseHooks, check: () => void, bounded: <T>(work: Promise<T>) => Promise<T>): Promise<'next' | 'finished'> {
     const retain = (candidate: Candidate, reason: string): void => {
       handled.add(candidate.intent?.receiptId ?? candidate.receipt?.id ?? candidate.operationId)
       result.retained.push({ receiptId: candidate.receipt?.id ?? candidate.intent?.receiptId ?? '', reason })
@@ -291,64 +289,25 @@ export class ReceiptRefReleaseService {
     if (!ready.length) return 'next'
     const transaction = (items: typeof ready): string => ['start', ...items.flatMap(({ present }) => present.map((ref) => `delete ${ref.name} ${ref.sha}`)), 'prepare', 'commit', ''].join('\n')
     const deletes = ready.some(({ present }) => present.length)
-    // Checked (by the central Git check) before ownership is read, so that from there to the start of the transaction nothing waits.
+    // Checked (by the central Git check) before the transaction, so that from there to its start nothing waits.
     const argv = deletes ? await bounded(withoutRepoProgramsAsync(workspacePath, ['update-ref', '--no-deref', '--stdin'], { stdin: transaction(ready) })) : undefined
-    await bounded(rereadRepositoryFacts(facts, repository))
     check()
-    // Who claims what, read from the records without blocking (`captureOwnershipVerdict`), from the facts just read
-    // again; reading every thread's records synchronously held the main thread for seconds. A record noted so soon after
-    // it changed that its signature can't prove a later write changed it is read again, once, a moment later.
-    let captured = await bounded(captureOwnershipVerdict(this.store, task, facts, check))
-    if (captured.reads.racy !== undefined) {
-      await bounded(new Promise<void>((resume) => setTimeout(resume, LIFECYCLE_READ_RACY_MS)))
-      check()
-      captured = await bounded(captureOwnershipVerdict(this.store, task, facts, check))
-    }
-    check()
-    // The verdict decides before Git: a blocker or a refusal never starts it. Right before Git starts (`runGitProcess`'s
-    // `beforeStart`, after any wait for its disk), with nothing awaited in between, the records are checked to read as
-    // they did when the verdict was read (`LifecycleReadLog.check`): one `lstat` each, nothing parsed. A record that
-    // changed since (another thread copying the receipt, a thread registered, a process writing) means the verdict is
-    // not used: the release lets go, discovers again and retries. Other processes that publish claims share this lease.
-    // The transaction names every ready receipt's refs, so it starts only when all of them pass: a receipt refused is
-    // retained, and the others are released by the next hold. With no ref left to delete, the check runs here.
-    let end: 'next' | { changed: string } | undefined
+    // The receipts are this thread's own (its journal holds them), so their refs are its alone: no other thread or profile
+    // is read. Right before Git starts (`runGitProcess`'s `beforeStart`), with nothing awaited in between, what the thread
+    // itself still holds is read (a saved conversation branch, a named agent's episode), and the intents are recorded.
+    let end: 'next' | undefined
     const approved: typeof ready = []
     const notAdmitted = new Error('Receipt release was not admitted.')
-    // What the ownership check throws ends the release, as before Git; from the first prepared receipt on, it retains them.
+    // From the first prepared receipt on, a failure retains them.
     let preparing = false
-    const decide = ({ inventory, ownError, external, externalError, missed, ownMissed }: OwnershipVerdict): void => {
-      if (ownError !== undefined) throw ownError
-      if (externalError !== undefined) {
-        if (missed.length > ownMissed) { end = { changed: missed[ownMissed]! }; throw notAdmitted }
-        throw externalError
-      }
-      if (missed.length) { end = { changed: missed[0]! }; throw notAdmitted }
-      if (!inventory || !external) throw new Error('Receipt release ownership was not read.')
-      if (inventory.blockers.length) throw new OwnershipBlocked(`Receipt ref release needs unambiguous ownership: ${inventory.blockers.join('; ')}`)
-      const refused: Array<{ candidate: Candidate; reason: string }> = []
-      for (const { candidate, intent } of ready) {
-        // Retained by an earlier decision of this batch (one read again at the last moment): not decided twice.
-        if (handled.has(intent.receiptId)) continue
-        for (const ref of intent.refs) {
-          const resources = inventory.resources.filter((resource) => resource.kind === 'git-ref' && resource.identity === ref.name)
-          // Receipt refs are named by their receipt's id, so a claim on the same name is on this ref whatever repository the
-          // claim records: a record written before the repository moved still names the old one.
-          if (external.some((resource) => resource.kind === 'git-ref' && resource.identity === ref.name)) { refused.push({ candidate, reason: `Reference is associated with another task or profile: ${ref.name}` }); break }
-          // A thread whose checkout can't be verified holds what its records may name, and its repositories (recorded or real).
-          const unverified = unverifiedOwnerOver(external, { ...repository, ref: ref.name })
-          if (unverified) { refused.push({ candidate, reason: `${unverified.reason} ${ref.name} is kept.` }); break }
-          if (!resources.length || resources.some((resource) => resource.ownerTaskId !== task.taskId || resource.repositoryId !== identity.key || resource.claims.length > 0 || resource.ownership === 'unknown')) { refused.push({ candidate, reason: `Reference has an active, shared or unknown claim: ${ref.name}` }); break }
-        }
-      }
-      for (const { candidate, reason } of refused) retain(candidate, reason)
-      if (refused.length && deletes) { end = 'next'; throw notAdmitted }
-    }
     const admit = (): void => {
-      const freshness = captured.reads.check()
-      // A file system whose signatures can't be trusted: every record is read again now, synchronously, as before.
-      if (freshness === 'unverifiable') decide(ownershipVerdictFromFacts(this.store, task, facts))
-      else if (freshness !== 'fresh') { end = { changed: freshness.changed }; throw notAdmitted }
+      const held = refsTheThreadHolds(location, journal.receipts())
+      const refused = ready.filter(({ intent }) => !handled.has(intent.receiptId) && intent.refs.some((ref) => held === 'all' || held.has(ref.name)))
+      for (const { candidate, intent } of refused) {
+        const ref = intent.refs.find((entry) => held === 'all' || held.has(entry.name))!
+        retain(candidate, held === 'all' ? `The thread's records could not be read, so its claims on ${ref.name} are kept` : `Reference has an active claim of this thread: ${ref.name}`)
+      }
+      if (refused.length && deletes) { end = 'next'; throw notAdmitted }
       options.afterCheck?.()
       preparing = true
       for (const item of ready) {
@@ -367,7 +326,6 @@ export class ReceiptRefReleaseService {
       check()
     }
     try {
-      decide(captured.verdict)
       if (argv) {
         const ran = await withScopedGitConfig(NO_REF_LOCK_RETRY, () =>
           runGitProcess(argv, { cwd: workspacePath, env: repoProgramEnv(), input: transaction(ready), beforeStart: admit }))

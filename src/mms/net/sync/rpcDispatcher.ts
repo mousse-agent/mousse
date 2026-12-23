@@ -176,11 +176,12 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     peer: SyncSession['peer'],
     signal: AbortSignal,
     progress: (data: unknown) => void | Promise<void>,
-    session?: { carrier?: string }
+    session?: { carrier?: string; connection?: AbortSignal }
   ): Promise<unknown> {
     return this.dispatch(message.method, message.params, message.idem, {
       id: message.id,
       caller: peer,
+      connection: session?.connection,
       ...(session?.carrier ? { carrier: session.carrier } : {}),
       signal,
       deadlineAt: this.options.clock.now() + message.deadlineMs,
@@ -234,7 +235,13 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       this.options.db.charge(1)
       return outcome
     })
-    if (outcome.kind === 'duplicate') return this.terminal(outcome.record)
+    const recovering = outcome.kind === 'duplicate' && outcome.record.state === 'uncertain' &&
+      method.recover !== undefined && !this.running.has(outcome.record.id)
+    if (outcome.kind === 'duplicate' && !recovering) {
+      if (method.recover && outcome.record.state === 'completed')
+        method.authorizeResult?.(outcome.record.id, context.caller, outcome.record.result)
+      return this.terminal(outcome.record)
+    }
     const id = outcome.record.id,
       controller = new AbortController()
     const terminalEffects: Array<() => void> = []
@@ -246,20 +253,26 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     try {
       this.authorize(name, context.caller, capability)
       method.authorize?.(params, context)
-      await method.authorizeNew?.(params, context)
-      if (context.signal.aborted) throw new NetError('cancelled')
-      this.options.executions.transition(id, 'running', this.options.clock.now())
-      const returned = await method.handle(params, {
-        ...context,
-        execution: id,
-        signal: controller.signal,
-        onTerminalCommit: (work) => terminalEffects.push(work)
-      })
+      let returned = recovering ? await method.recover!(params, { ...context, signal: controller.signal }) : undefined
+      if (controller.signal.aborted || context.signal.aborted) throw new NetError('cancelled')
+      if (returned === undefined) {
+        await method.authorizeNew?.(params, context)
+        if (controller.signal.aborted || context.signal.aborted) throw new NetError('cancelled')
+        this.authorize(name, context.caller, capability)
+        this.options.executions.transition(id, 'running', this.options.clock.now())
+        returned = await method.handle(params, {
+          ...context,
+          execution: id,
+          signal: controller.signal,
+          onTerminalCommit: (work) => terminalEffects.push(work)
+        })
+      }
       let result: unknown = returned === undefined ? null : returned
       // A result for the owner's own devices (a long thread, a big list) may have more nodes than a wire message
       // carries; it then goes out as an artifact, like one with too many bytes.
       const bytes = canonicalJson(result, MAX_DISPLAY_JSON_NODES)
-      if (controller.signal.aborted && !method.finishesOnCancel) {
+      const finishesOnCancel = method.finishesOnCancel
+      if (controller.signal.aborted && !(typeof finishesOnCancel === 'function' ? finishesOnCancel(result) : finishesOnCancel)) {
         this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
           error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
         })
@@ -313,7 +326,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
             message: 'Handler did not start.'
           }
         })
-      else if (record.state === 'running' && error instanceof RpcRefusal) {
+      else if ((record.state === 'running' || (recovering && record.state === 'uncertain')) && error instanceof RpcRefusal) {
         this.options.executions.transition(id, 'failed', this.options.clock.now(), {
           error: { code: error.code, message: error.message, reason: error.reason }
         })
@@ -332,7 +345,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
           error: { code: 'outcome_uncertain', message: 'Handler outcome is not durably proven.' }
         })
       }
-      throw record.state === 'accepted'
+      throw record.state === 'accepted' || (recovering && record.state === 'uncertain' && error instanceof NetError)
         ? error
         : new NetError('outcome_uncertain', undefined, { cause: error })
     } finally {
@@ -356,16 +369,17 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     if (!alias) throw new NetError('outcome_uncertain')
     this.authorize(alias.method, peer, alias.capability)
     // The method's own test of who may still have the result: the parameters it checked at the call are not kept.
-    this.registry.get(alias.method)?.authorizeResult?.(alias.execution as ExecutionRecord['id'], peer)
+    const execution = alias.execution as ExecutionRecord['id']
+    const method = this.registry.get(alias.method)
+    let record = this.options.executions.get(execution)
+    method?.authorizeResult?.(execution, peer, record?.result)
     const live = this.running.get(alias.execution)
     if (live && wait && isEngineCaller(peer)) {
       await waitFor(live.done, wait.deadlineAt - this.options.clock.now(), wait.signal)
       this.authorize(alias.method, peer, alias.capability)
-      this.registry
-        .get(alias.method)
-        ?.authorizeResult?.(alias.execution as ExecutionRecord['id'], peer)
+      record = this.options.executions.get(execution)
+      method?.authorizeResult?.(execution, peer, record?.result)
     }
-    const record = this.options.executions.get(alias.execution as ExecutionRecord['id'])
     if (!record) throw new NetError('outcome_uncertain')
     return this.terminal(record)
   }

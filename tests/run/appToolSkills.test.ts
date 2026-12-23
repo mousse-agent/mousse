@@ -2,13 +2,12 @@
  * Skills for runtimes with their own loop (PR 2 §2): `skill_list` and `skill_load` over MCP, an
  * explicit `/skill` loaded into the turn preamble, and resumed vendor sessions that keep getting it.
  */
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getManagedSkillStatePath } from '../../src/mms/integrations/nativePaths'
-import { createLegacySingleProfileContext } from '../../src/mms/integrations/profileContext'
+import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { SkillLifecycleService } from '../../src/mms/integrations/skills/SkillLifecycleService'
 import { SkillsRegistry } from '../../src/mms/integrations/skills/SkillsRegistry'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -26,8 +25,9 @@ import { definitionActor } from '../../src/mms/agentDefinitions/definitionTurnRe
 import { getDefaultSettings } from '../../src/shared/settings'
 import type { SkillDescriptor } from '../../src/shared/integrations'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
-import { callTool, VendorAdapter, vendorDaemon, type ToolCallResult, type VendorDaemon } from './appToolVendorFixture'
+import { callTool } from './appToolVendorFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const skill = (name: string, extra: Partial<SkillDescriptor> = {}): SkillDescriptor => ({
   id: name,
@@ -112,9 +112,9 @@ describe('skill_list and skill_load over MCP', () => {
   it('revokes an inherited Settings selection during a definition turn and keeps its explicit grant', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mousse-app-skill-grant-'))
     try {
-      const context = createLegacySingleProfileContext({ profileRoot: root })
+      const context = testProfileContext({ profileRoot: root })
       const skills = new SkillsRegistry(context)
-      const lifecycle = new SkillLifecycleService(skills, context)
+      const lifecycle = new SkillLifecycleService(skills)
       const install = (name: string) => lifecycle.create({ name, description: name, scope: 'global', instructions: 'Granted instructions.' })
       const inherited = await install('inherited-review')
       const source = join(root, 'source.md')
@@ -172,128 +172,6 @@ describe('skill_list and skill_load over MCP', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
-
-  it('are not listed when the host has no skills registry', async () => {
-    fx = delegationFixture()
-    await fx.runningRun('thread-a')
-    const { registry } = appToolRegistry(fx.engine, fakeAppToolHost().host)
-    const names = registry.listForThread('thread-a').map((tool) => tool.name)
-    expect(names).not.toContain('skill_list')
-    expect(names).not.toContain('skill_load')
-  })
-})
-
-describe('an explicit /skill in a vendor turn', () => {
-  let d: VendorDaemon | undefined
-  afterEach(async () => {
-    await d?.dispose()
-    d = undefined
-  })
-
-  it('loads the skill into the turn preamble on every turn that names it, and skill_list reports it', async () => {
-    const skills = fakeSkills([REVIEW, GATED])
-    let listed: ToolCallResult | undefined
-    const vendor = new VendorAdapter(async ({ mcp }) => {
-      listed ??= await callTool(mcp!, 'skill_list')
-      return 'Reviewed.'
-    })
-    d = await vendorDaemon([vendor])
-    ;(d.orch as any).skillsRegistry = skills.registry
-    d.settings().integrations.skills.enabledSkills = ['inst-review', 'inst-deploy']
-
-    await d.send('/review the run engine')
-    await d.send('/review the adapters too')
-    await d.send('Thanks, that is all')
-    const section = `## Loaded Skill Instructions\n### review\n${BODY.review}`
-    expect(vendor.bridges[0].turnPreamble).toContain(section)
-    expect(vendor.bridges[0].skillsSnapshot?.skills).toContainEqual(REVIEW)
-    expect(vendor.bridges[1].turnPreamble).toContain(section)
-    expect(vendor.bridges[2].turnPreamble).not.toContain('## Loaded Skill Instructions')
-    // The prompt itself is the user's text; the skill travels in the preamble.
-    expect(vendor.inputs[1].prompt).toBe('/review the adapters too')
-    expect(JSON.parse(listed!.text!).map((entry: { name: string }) => entry.name)).toEqual(['review', 'deploy'])
-  }, 30_000)
-
-  it('refuses live Settings, installation and frontmatter changes through MCP on the same turn', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-app-skill-policy-'))
-    const context = createLegacySingleProfileContext({ profileRoot: home })
-    const skills = new SkillsRegistry(context)
-    const lifecycle = new SkillLifecycleService(skills, context)
-    const installed = await lifecycle.create({ name: 'live-review', description: 'Review changes', scope: 'global', instructions: 'Original instructions.', enable: true })
-    const { content: original, skill: { skillPath } } = await skills.readSkill(installed.installationId)
-    const statePath = getManagedSkillStatePath(home)
-    const state = readFileSync(statePath)
-    const refused: Array<{ case: string; result: ToolCallResult }> = []
-    let allowed: ToolCallResult | undefined
-    try {
-      d = await vendorDaemon([new VendorAdapter(async ({ mcp }) => {
-        const load = () => callTool(mcp!, 'skill_load', { skill: 'live-review' })
-        const check = async (label: string) => refused.push({ case: label, result: await load() })
-        allowed = await load()
-
-        d!.settings().integrations.skills.enabledSkills = []
-        await check('removed from Settings')
-        d!.settings().integrations.skills.enabledSkills = [installed.installationId]
-        d!.settings().integrations.skills.enableForMainAgent = false
-        await check('main agent disabled in Settings')
-        d!.settings().integrations.skills.enableForMainAgent = true
-
-        await lifecycle.enable(installed.installationId, false)
-        await check('managed installation disabled')
-        await lifecycle.enable(installed.installationId, true)
-        writeFileSync(statePath, JSON.stringify({ version: 1, installations: {} }))
-        await check('managed installation removed while the file remains')
-        // The same running turn still holds the original descriptor.
-        writeFileSync(statePath, state)
-
-        for (const [label, policy] of [
-          ['explicit user only', 'true'],
-          ['invalid policy type', '"true"'],
-          ['unparseable YAML', '[']
-        ]) {
-          writeFileSync(skillPath, `---\nname: live-review\ndescription: Review changes\ndisable-model-invocation: ${policy}\n---\nDo not return this body.\n`)
-          await check(label)
-        }
-        writeFileSync(skillPath, original)
-        return 'Done.'
-      })])
-      ;(d.orch as any).skillsRegistry = skills
-      d.settings().integrations.skills.enabledSkills = [installed.installationId]
-      await d.send('Review the changes.')
-      expect(allowed?.text).toContain('Original instructions.')
-      expect(refused).toHaveLength(7)
-      for (const { case: label, result } of refused) {
-        expect(refusalOf(result), label).toBeDefined()
-        expect(result.text, label).not.toContain('instructions.')
-        expect(result.text, label).not.toContain('Do not return this body.')
-      }
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-    }
-  }, 30_000)
-
-  it("an ordinary thread's turn starts on the last scan of the Skills folders, not after a new one", async () => {
-    const skills = fakeSkills([REVIEW])
-    // A scan that has not finished: only a caller that takes the last scan is answered.
-    let finishScan = (): void => undefined
-    const scanning = new Promise<void>((resolve) => { finishScan = resolve })
-    const discover = vi.fn(async (options?: { stale?: boolean }) => {
-      if (!options?.stale) await scanning
-      return { skills: [REVIEW], sources: [], diagnostics: [] }
-    })
-    ;(skills.registry as unknown as { discover: typeof discover }).discover = discover
-    const vendor = new VendorAdapter(async () => 'Hello back.')
-    d = await vendorDaemon([vendor])
-    ;(d.orch as any).skillsRegistry = skills.registry
-    d.settings().integrations.skills.enabledSkills = ['inst-review']
-    try {
-      const reply = await Promise.race([d.send('Hello'), new Promise<'waited'>((resolve) => setTimeout(() => resolve('waited'), 15_000))])
-      expect(reply).not.toBe('waited')
-      expect(vendor.inputs).toHaveLength(1)
-    } finally {
-      finishScan()
-    }
-  }, 30_000)
 })
 
 // ----- Codex: a loaded (continued) thread ------------------------------------------------------
@@ -345,14 +223,14 @@ function transport(frames: TranscriptFrame[]): ReplayTransport {
 }
 
 const sink = (): TurnSink => new Proxy({} as TurnSink, { get: () => () => undefined })
-const control = { drainSteer: () => undefined, heartbeat: () => undefined }
+const control = { delivery: noDelivery(), heartbeat: () => undefined }
 
 /** A host whose bridge carries `preamble` and `instructions`, with no MCP attachment. */
 function bridged(preamble: string, instructions: string, mcp: { url: string; token: string } | null = null): AdapterHost {
   return {
     tools: {},
     bridge: { mcp, turnToken: 'turn-1', sessionInstructions: instructions, turnPreamble: preamble, userMcp: 'native' },
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (reply) => `history+${reply}` }
+    context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (reply) => `history+${reply}` }
   }
 }
 
@@ -396,9 +274,9 @@ describe('resumed runtimes keep getting the turn preamble', () => {
     const codex: CodexProviderService = createCodexProviderService(home, questions, { launch: replayCodexAppServer(replay) }, { env: replayCodexEnv(home), launch: () => ({ binaryPath: binary }) })
     services.push(codex, { stop: () => questions.shutdown() })
     const adapter = new CodexAdapter(() => codex)
-    const input = (prompt: string, nativeHistory?: string): TurnInput => ({
+    const input = (prompt: string, headEntryId?: string): TurnInput => ({
       runId: 'run-1', attemptId: 'attempt-1', threadId: 'thread-1', cwd: work, instanceId: 'codex', model: 'gpt-x', llmProvider: 'codex',
-      modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt, messages: [], signal: new AbortController().signal, ...(nativeHistory ? { nativeHistory } : {})
+      modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt, messages: [], signal: new AbortController().signal, ...(headEntryId ? { headEntryId } : {})
     })
     expect((await adapter.startTurn(input('/review the engine'), sink(), control, bridged(preamble, 'GUIDE'))).text).toBe('one')
     expect((await adapter.startTurn(input('/review the adapters', 'history+one'), sink(), control, bridged(preamble, 'GUIDE'))).text).toBe('two')
@@ -438,9 +316,9 @@ describe('resumed runtimes keep getting the turn preamble', () => {
     services.push(antigravity, { stop: () => questions.shutdown() })
     Object.assign(antigravity as unknown as Record<string, unknown>, { configured: () => true })
     const adapter = antigravityAdapter(() => antigravity)
-    const input = (prompt: string, nativeHistory?: string): TurnInput => ({
+    const input = (prompt: string, headEntryId?: string): TurnInput => ({
       runId: 'run-1', attemptId: 'a-1', threadId: 'thread-1', cwd: workspace, instanceId: 'antigravity', model: 'm1', llmProvider: 'antigravity',
-      modelPinned: true, mode: 'agent', prompt, messages: [], signal: new AbortController().signal, ...(nativeHistory ? { nativeHistory } : {})
+      modelPinned: true, mode: 'agent', prompt, messages: [], signal: new AbortController().signal, ...(headEntryId ? { headEntryId } : {})
     })
     const mcp = (token: string) => ({ url: 'http://127.0.0.1:4567/mcp', token })
     await adapter.startTurn(input('review the engine'), sink(), control, bridged(preamble, 'GUIDE', mcp('tok-1')))

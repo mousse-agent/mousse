@@ -3,12 +3,7 @@ import { cp, mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { randomUUID } from 'crypto'
 import { assertOwnedPath } from '../../profiles/pathSafety'
-import type {
-  IntegrationDiagnostic,
-  IntegrationScope,
-  SkillDescriptor,
-  SkillPackageFile
-} from '../../../shared/integrations'
+import type { IntegrationScope, SkillPackageFile } from '../../../shared/integrations'
 import type {
   ManagedSkillRecord,
   SkillCreateInput,
@@ -26,10 +21,7 @@ import {
   getManagedProjectSkillRoot,
   getProjectIdentity
 } from '../nativePaths'
-import {
-  createLegacySingleProfileContext,
-  type IntegrationRuntimeContext
-} from '../profileContext'
+import type { IntegrationRuntimeContext } from '../profileContext'
 import { sha256Bytes } from '../revision'
 import { inspectRelativePath } from '../pathSafety'
 import { exportSkillDirectory, exportSkillMarkdown } from './skillExport'
@@ -59,14 +51,11 @@ interface SkillStateEntry {
 }
 
 export class SkillLifecycleService {
-  private readonly context: IntegrationRuntimeContext
-
   constructor(
-    private readonly registry: SkillsRegistry,
-    context?: IntegrationRuntimeContext
-  ) {
-    this.context = context ?? createLegacySingleProfileContext()
-  }
+    private readonly registry: SkillsRegistry
+  ) {}
+
+  private get context(): IntegrationRuntimeContext { return this.registry.context }
 
   async create(input: SkillCreateInput): Promise<ManagedSkillRecord> {
     await this.readState()
@@ -426,8 +415,4 @@ export class SkillLifecycleService {
     }
     return entry
   }
-}
-
-export function skillDiagnosticsSummary(diagnostics: IntegrationDiagnostic[]): string {
-  return diagnostics.map((item) => item.message).join('; ')
 }

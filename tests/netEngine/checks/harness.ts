@@ -41,6 +41,7 @@ import type { EngineHelper } from '../../../src/mms/netEngine/helper/connections
 import { fingerprintOf } from '../../../src/mms/netEngine/pairing'
 import type { EnginePeerRow, EnginePeerStore } from '../../../src/mms/netEngine/store'
 import type { NodeId } from '../../../src/shared/net'
+import type { AccessPresetFields } from '../../../src/shared/net/accessPresets'
 import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
@@ -113,6 +114,16 @@ export function relayTestLinks(text: string | undefined): Array<{ link: string; 
     if (match) out.push({ link: word, destination: `relay://${match[1]!.toLowerCase()}:${Number(match[2])}` })
   }
   return out
+}
+
+/**
+ * The way an invitation of this run names: in a routes run, the one way each computer is reached by (`tcp` mapped to
+ * its class, `ws` a tunnel); otherwise, and to set up a relay run, the same network.
+ */
+export function inviteWay(): 'lan' | 'tailnet' | 'public' | 'tunnel' {
+  if (CHECK_ROUTE === 'tcp') return CHECK_CLASS
+  if (CHECK_ROUTE === 'ws') return 'tunnel'
+  return 'lan'
 }
 
 /** The route kind and class every connection of a routes run must report. */
@@ -356,14 +367,20 @@ export class Fabric {
     this.tap.hold = hold
   }
 
-  /** A fresh profile with its engine on; `prepare` runs on its service before the engine starts (test hooks). */
-  async computer(name: string, prepare?: (mms: MousseMainService) => void): Promise<Computer> {
+  /**
+   * A fresh profile with its engine on; `prepare` runs on its service before the engine starts (test hooks). Its fake
+   * helper's `identity` follows from its name when none is given.
+   */
+  async computer(
+    name: string,
+    prepare?: (mms: MousseMainService) => void,
+    identity = Buffer.from(`endpoint-${name}`).toString('hex')
+  ): Promise<Computer> {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'engine-check-')))
     const mms = await MousseMainService.create({
       homeDir: home,
       repoRoot: home,
       headless: true,
-      requireOwnership: false
     })
     this.cleanups.push(
       () => {
@@ -405,7 +422,6 @@ export class Fabric {
         return { ...launched, pipe: tapPipe(launched.pipe, () => endpoint, this.tap) }
       }
     } else {
-      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
       this.routeFor(identity, ++this.made)
       mms.netEngine.launcher = async () => {
         // Hex, as a real identity is: tickets carry it as bytes.
@@ -471,6 +487,15 @@ export class Fabric {
       const before = engine
       const { restarted } = await mms.netEngine.setReach({ lan: false, tunnels: [tunnel.route] })
       if (restarted) engine = await running(mms, before)
+    }
+    // Over tcp of the public class with the real helper, the mapped address is an Internet way only once it is a port
+    // forward, as an owner sets one up in Reach first. Set with `routes.config` itself: Settings takes no loopback
+    // address.
+    if (REAL_HELPER && CHECK_ROUTE === 'tcp' && CHECK_CLASS === 'public' && !CROSS_ROLE) {
+      await engine.request('routes.config', { public: [`tcp://127.0.0.1:${computer.port}`], forward_to: '127.0.0.1' })
+      const before = engine
+      await mms.netEngine.restartHelper()
+      engine = await running(mms, before)
     }
     // Over ssh with the real helper: this computer advertises no route, and answers SSH on its own test server.
     let ssh: SshHost | undefined
@@ -631,7 +656,8 @@ export class Fabric {
   async fixtureGrant(computer: Computer, endpoint: string, name: string): Promise<NodeId> {
     // The helper running now: an invitation may have restarted it (the `route-leak` control turns LAN on).
     computer.engine = computer.mms.netEngine.currentHelper() ?? computer.engine
-    const answer = await computer.engine.request('grant.add', { identity: endpoint, name })
+    // Over whichever route the cell runs.
+    const answer = await computer.engine.request('grant.add', { identity: endpoint, name, ways: ['lan', 'tailnet', 'public', 'quic', 'tunnel', 'ssh', 'relay'] })
     const row = fixtureRow(computer, { endpoint, name, grant: String(answer.grant) })
     computer.engine.claim(endpoint)
     return row.localId
@@ -812,8 +838,9 @@ export class Fabric {
    * The grants the helper of `identity` holds, as the fake network lists them: a computer's default profile or a
    * profile an SSH add made there.
    */
-  async grantsAt(identity: string): Promise<Array<{ caller: string; grant: number | string }>> {
-    if (!REAL_HELPER) return this.network.grantsAt(identity)
+  async grantsAt(identity: string): Promise<Array<{ caller: string; grant: number | string; ways: string[] }>> {
+    if (!REAL_HELPER)
+      return this.network.grantsAt(identity).map((one) => ({ ...one, ways: this.network.waysOf(one.grant) }))
     for (const computer of this.all) {
       const host = computer.mms.getInstallationHost()
       const ids = host ? host.manager.list().map((record) => record.id) : [computer.mms.profileId]
@@ -821,10 +848,11 @@ export class Fabric {
         const helper = (await computer.mms.getProfileServices(id)).netEngine.currentHelper()
         if (String(helper?.info.identity ?? '') !== identity) continue
         const answer = await helper!.request('grants.list')
-        return (answer.grants as Array<{ identity: string; grant: number | string }>).map(
+        return (answer.grants as Array<{ identity: string; grant: number | string; ways: string[] }>).map(
           (one) => ({
             caller: one.identity,
-            grant: one.grant
+            grant: one.grant,
+            ways: one.ways
           })
         )
       }
@@ -848,8 +876,9 @@ export class Fabric {
   }
 
   /**
-   * The end of a check's setup. In a relay run (Phase 3), once every pairing knows the other's relay (the host lists
-   * the caller's key, the caller allowed the host's relay), each computer turns LAN and tailnet off and moves to a
+   * The end of a check's setup. In a relay run (Phase 3), each pairing's owner lets its device in over Relay too, and
+   * once every pairing knows the other's relay (the host lists the caller's key, the caller allowed the host's relay),
+   * each computer turns LAN and tailnet off and moves to a
    * new port, so no direct route is left; then every helper restarts at once and every pairing must come back,
    * both ways, through a relay. Every connection from here on is judged. Nothing in other runs.
    */
@@ -879,7 +908,8 @@ export class Fabric {
         }, 60_000)
       )
     for (const computer of this.all) {
-      if (!computer.mms.netEngine.status().reach) continue
+      // A 1.0 fake keeps no routes config.
+      if (!REAL_HELPER && this.network.minor < 1) continue
       const before = computer.engine
       const port = await freePort()
       computer.port = port
@@ -908,23 +938,40 @@ export class Fabric {
   }
 
   /**
-   * Pairs two computers both ways through their windows: the owner's shows an invitation, the caller's joins it,
-   * the owner's says Yes; then each waits until its row reads Connected. Answers each one's local id for the other.
+   * Pairs two computers through their windows and waits for both rows to read Connected. By default the caller
+   * also pairs back. The owner's window allows `access` (Work on threads when none is named). Answers each computer's
+   * local id for the other.
    */
   async pair(
     owner: Computer,
-    caller: Computer
+    caller: Computer,
+    { back = true, access }: { back?: boolean; access?: AccessPresetFields } = {}
   ): Promise<{ callerOnOwner: NodeId; ownerOnCaller: NodeId; grant: string }> {
     if (ONE_WAY) return this.sshPair(owner, caller)
-    const invite = await owner.dispatch('netEngine.invite', {}, true)
-    const stopApproving = approveAll(owner)
+    const invite = await owner.dispatch('netEngine.invite', { way: inviteWay() }, true)
+    const stopApproving = approveAll(owner, access)
     let joined: { node: NodeId }
     try {
-      joined = await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
+      joined = await caller.dispatch(
+        'netEngine.join',
+        { ticket: invite.uri, ...(back ? {} : { back, share: [] }) },
+        true
+      )
     } finally {
       stopApproving()
     }
-    const callerOnOwner = await connectedBothWays(owner, caller)
+    let callerOnOwner: NodeId
+    if (back) {
+      callerOnOwner = await connectedBothWays(owner, caller)
+    } else {
+      await eventually(() => {
+        const row = rowFor(owner, caller)
+        expect(row).toBeDefined()
+        expect(deviceState(owner, row!.localId)).toBe('connected')
+        expect(deviceState(caller, joined.node)).toBe('connected')
+      })
+      callerOnOwner = rowFor(owner, caller)!.localId
+    }
     const grant = owner.mms.netEngine.peerRows().find((row) => row.localId === callerOnOwner)!.grant
     this.pairs.push({ owner, caller, callerOnOwner, ownerOnCaller: joined.node })
     return { callerOnOwner, ownerOnCaller: joined.node, grant }
@@ -1040,8 +1087,8 @@ function fakeNetwork(): FakeNetwork {
   return network
 }
 
-/** Says Yes to every computer asking to join `owner`, as its window would, until stopped. */
-export function approveAll(owner: Computer): () => void {
+/** Says Yes to every computer asking to join `owner`, as its window would, until stopped; `access` is what it allows. */
+export function approveAll(owner: Computer, access?: AccessPresetFields): () => void {
   const answered = new Set<string>()
   const timer = setInterval(() => {
     let approvals: Array<{ request: string }> = []
@@ -1054,7 +1101,7 @@ export function approveAll(owner: Computer): () => void {
       if (!answered.has(approval.request)) {
         answered.add(approval.request)
         void owner
-          .dispatch('netEngine.approve', { request: approval.request, yes: true }, true)
+          .dispatch('netEngine.approve', { request: approval.request, yes: true, ...(access ? { access } : {}) }, true)
           .catch(() => undefined)
       }
   }, 25)
@@ -1207,7 +1254,7 @@ export function allowRelays(computer: Pick<Computer, 'mms' | 'dispatch'>): () =>
 
 /** A port nothing listens on now. */
 async function freePort(): Promise<number> {
-  const server = createServer()
+  const server = createNetServer()
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as { port: number }).port
   await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -1459,11 +1506,11 @@ export interface Pair {
   close(): Promise<void>
 }
 
-export async function pairProfiles(): Promise<Pair> {
+export async function pairProfiles(options?: { back?: boolean }): Promise<Pair> {
   const fabric = new Fabric()
   const owner = await fabric.computer('owner'),
     caller = await fabric.computer('caller')
-  const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
+  const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, options)
   const shells = fabric.shells(owner)
   await fabric.connect(caller, ownerOnCaller)
   return {

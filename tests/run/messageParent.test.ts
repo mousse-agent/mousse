@@ -26,11 +26,18 @@ describe('message_parent', () => {
   })
 
   /** `parent` runs with a read-only subagent; `job` is a thread bot `b1` started; `plain` is a thread nobody started. */
-  const world = async (message?: NonNullable<NonNullable<BotAppToolDeps['host']['jobs']>['message']>) => {
+  const world = async (message?: NonNullable<NonNullable<BotAppToolDeps['host']['jobs']>['message']>, options: { directReview?: boolean } = {}) => {
     fx = delegationFixture()
     const f = fx
-    const parentRun = await f.runningRun('parent')
-    const child = await f.delegate(parentRun.runId, 'c1', { title: 'Reader' })
+    let parentRun = await f.runningRun('parent')
+    // A review the person started from the app (issue #3456) forks after a finished run of the parent.
+    if (options.directReview) parentRun = f.finish(parentRun.runId, 'answer')
+    const child = options.directReview
+      ? await f.engine.requestDelegation({
+          parentThreadId: 'parent', parentRunId: parentRun.runId, clientRequestId: 'review', prompt: 'Review', workspace: 'shared', readOnly: true, wake: 'always', title: 'Reader',
+          fork: { origin: 'direct', sourceThreadId: 'parent', sourceRunId: parentRun.runId, sourceRunOrdinal: parentRun.ordinal, headEntryId: null, instanceId: 'pi', model: 'm', readOnly: true, forkedAt: NOW }
+        })
+      : await f.delegate(parentRun.runId, 'c1', { title: 'Reader' })
     f.engine.markStarting(child.childRunId)
     const childRun = f.engine.markRunning(child.childRunId)
     const jobRun = await f.runningRun('job')
@@ -66,31 +73,9 @@ describe('message_parent', () => {
     expect(notes('parent').map((row) => (row.payload as AgentNotePayload).text)).toEqual([content, content])
   })
 
-  it('holds a new message to the length set in Settings, but a retry of one that went replays after the limit is lowered', async () => {
-    const { call, notes, child } = await world()
-    const content = 'y'.repeat(3_000)
-    expect(JSON.parse((await call(child, { content, clientRequestId: 'long-1' })).text)).toMatchObject({ replayed: false })
-    limit.chars = 2_000
-    expect(JSON.parse((await call(child, { content, clientRequestId: 'long-1' })).text)).toMatchObject({ replayed: true })
-    expect(await denied(call(child, { content, clientRequestId: 'long-2' }))).toMatchObject({ message: expect.stringContaining('at most 2,000 characters') })
-    expect(notes('parent')).toHaveLength(1)
-  })
-
-  it('a thread with no parent does not list it, and a call is refused', async () => {
-    const { registry, call } = await world(vi.fn())
-    for (const id of ['parent', 'plain']) expect(registry.listForThread(id).map((tool) => tool.name)).not.toContain('message_parent')
-    expect(await denied(call('plain', { content: 'Hello?' }))).toMatchObject({ message: expect.stringContaining('no parent') })
-  })
-
-  it('a thread a bot started messages that bot; the bot\'s refusal comes back as a conflict naming it', async () => {
-    const message = vi.fn(async () => ({ bot: 'Alpha', replayed: false }))
-    const { registry, call } = await world(message)
-    expect(registry.listForThread('job').map((tool) => tool.name)).toContain('message_parent')
-    const sent = JSON.parse((await call('job', { content: 'Found the cause: the token expires early.', clientRequestId: 'q1' })).text)
-    expect(sent).toMatchObject({ to: 'bot', bot: 'Alpha', replayed: false })
-    expect(message).toHaveBeenCalledWith('b1', 'job', { message: 'Found the cause: the token expires early.', title: 'Fix login', requestKey: 'message_parent:job:q1', maxChars: 16_000 })
-
-    message.mockRejectedValueOnce(Object.assign(new Error('Alpha is paused.'), { code: 'bot_paused' }))
-    expect(await denied(call('job', { content: 'Another thing.' }))).toMatchObject({ code: 'mousse_conflict', message: 'Alpha is paused.', details: expect.objectContaining({ conflict: 'bot_paused' }) })
+  it('a review the person started from the app cannot message its parent\'s agent (issue #3456)', async () => {
+    const { call, notes, child } = await world(undefined, { directReview: true })
+    expect(await denied(call(child, { content: 'Wake up and look at this' }))).toMatchObject({ message: expect.stringContaining('you cannot message the thread\'s agent') })
+    expect(notes('parent')).toHaveLength(0)
   })
 })

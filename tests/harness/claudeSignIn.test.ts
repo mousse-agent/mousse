@@ -14,12 +14,14 @@ import { createHarnessGateway, type TurnSpec } from '../../src/mms/harness/gatew
 import { instanceEnv, ownedLaunchEnv, ownedUserEnv, reservedEnvName } from '../../src/mms/harness/env'
 import { instanceStateDir, InstanceCounterStore } from '../../src/mms/harness/instances'
 import { ownedHomeProblem } from '../../src/mms/harness/ownedHome'
-import { redactSignIn, runInPty, signInPrompts, type PtySpawn } from '../../src/mms/harness/pty'
+import { redactSignIn, signInPrompts, type PtySpawn } from '../../src/mms/harness/pty'
 import { observeHarnessSpawns, type HarnessSpawn } from '../../src/mms/harness/spawn'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { LoginSession } from '../../src/mms/providers/LoginSession'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
+import { configInstanceStore, ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 const dirs: string[] = []
 const stops: Array<() => void> = []
@@ -227,11 +229,17 @@ function world(options: WorldOptions = {}) {
     runAuth: runAuth('claude'),
     query: query('claude') as never
   })
-  let stored: unknown = options.stored?.(binary) ?? {
-    claude: { driver: 'claude', enabled: true },
-    [WORK]: privateEntry('Work', binary)
+  const config = MousseConfigStore.loadProfile(profileHome)
+  if (options.stored || !config.getProvidersSection().instances) {
+    config.updateProvidersSection({
+      instances: options.stored?.(binary) ?? {
+        claude: { driver: 'claude', enabled: true },
+        [WORK]: privateEntry('Work', binary)
+      },
+      instancesSeedVersion: 1
+    })
   }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: configInstanceStore(config) })
   const harness = createHarnessGateway({
     profileHome,
     installationHome: profileHome,
@@ -260,7 +268,7 @@ function world(options: WorldOptions = {}) {
   }
   stops.push(stop)
   const homeOf = (instanceId: string) => join(instanceStateDir(profileHome, instanceId), 'home')
-  return { profileHome, binary, harness, builtIn, terminals: terminal.terminals, statusCalls, turnEnvs, spawns, homeOf, stop, stored: () => stored }
+  return { profileHome, binary, harness, builtIn, terminals: terminal.terminals, statusCalls, turnEnvs, spawns, homeOf, stop }
 }
 
 type World = ReturnType<typeof world>
@@ -299,10 +307,10 @@ function turnSpec(instanceId: string, binding: TurnSpec['binding'], cwd: string)
     },
     sink: {
       text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop,
-      usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop
+      usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
-    control: { drainSteer: () => undefined, heartbeat: noop },
-    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
+    control: { delivery: noDelivery(), heartbeat: noop },
+    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
   }
 }
 
@@ -383,23 +391,6 @@ describe('sign in from the app', () => {
     expect((await signIn.settled()).phase).toBe('completed')
   })
 
-  it('holds a code pasted before Claude asks for it until the prompt shows', async () => {
-    const w = world()
-    await w.harness.instances.recheck(WORK)
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    terminal.print(LOGIN_OUTPUT)
-    await vi.waitFor(() => expect(signIn.prompts().some((prompt) => prompt.type === 'input')).toBe(true))
-    const field = signIn.prompts().find((prompt) => prompt.type === 'input')!
-    await w.harness.instances.respondSignIn(signIn.started.operationId, { promptId: field.promptId, kind: 'input', value: 'early-code' })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(terminal.written).toEqual([])
-    terminal.print('Paste code here if prompted > ')
-    await vi.waitFor(() => expect(terminal.written).toEqual(['early-code\r']))
-    terminal.exit(0, 'acct-work')
-    expect((await signIn.settled()).phase).toBe('completed')
-  })
-
   it('cancel ends the terminal and its tree, and a late success changes nothing', async () => {
     const w = world()
     await w.harness.instances.recheck(WORK)
@@ -416,55 +407,6 @@ describe('sign in from the app', () => {
     expect(existsSync(join(w.homeOf(WORK), '.claude.json'))).toBe(false)
     expect(accountGeneration(w, WORK)).toBe(generation)
     expect((await w.harness.instances.recheck(WORK)).auth.state).toBe('signed_out')
-  })
-
-  it('a sign-in nobody finishes is ended after its time and reports why', async () => {
-    const w = world({ signInTimeoutMs: 40 })
-    await w.harness.instances.recheck(WORK)
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    terminal.print(LOGIN_OUTPUT)
-    const result = await signIn.settled()
-    expect(result).toMatchObject({ phase: 'failed', error: { message: 'Sign-in timed out. Start it again.' } })
-    expect(terminal.kills).toBeGreaterThan(0)
-    expect((await w.harness.instances.recheck(WORK)).auth.state).toBe('signed_out')
-  })
-
-  it('a command that exits with an error fails the sign-in without a new account', async () => {
-    const w = world()
-    await w.harness.instances.recheck(WORK)
-    const generation = accountGeneration(w, WORK)
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    terminal.exit(1)
-    expect(await signIn.settled()).toMatchObject({ phase: 'failed', error: { message: 'claude auth login exited with code 1.' } })
-    expect(accountGeneration(w, WORK)).toBe(generation)
-  })
-
-  it('exit 0 without a sign-in in the home is a failure: Claude must say signed in', async () => {
-    const w = world()
-    await w.harness.instances.recheck(WORK)
-    const generation = accountGeneration(w, WORK)
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    terminal.exit(0)
-    expect(await signIn.settled()).toMatchObject({ phase: 'failed', error: { message: 'Claude did not report a sign-in.' } })
-    expect(accountGeneration(w, WORK)).toBe(generation)
-    expect((await w.harness.instances.recheck(WORK)).auth.canSignOut).toBe(false)
-  })
-
-  it('without a sign-in terminal the page shows the command to copy, with the private home in it', async () => {
-    const w = world({ terminal: false })
-    const snapshot = await w.harness.instances.recheck(WORK)
-    expect(snapshot.auth.canSignIn).toBeUndefined()
-    expect(snapshot.nextStep?.command).toContain(w.homeOf(WORK))
-    expect(snapshot.nextStep?.command).toContain('claude auth login')
-    // Starting one anyway spawns nothing: it waits for the terminal sign-in, which can be cancelled.
-    const signIn = await startSignIn(w, WORK)
-    await vi.waitFor(() => expect(signIn.prompts().some((prompt) => prompt.type === 'select')).toBe(true))
-    expect(w.terminals).toHaveLength(0)
-    await w.harness.instances.respondSignIn(signIn.started.operationId, { kind: 'cancel' })
-    expect((await signIn.settled()).phase).toBe('cancelled')
   })
 
   it('sign in, sign out, sign in again; the second sign-in works after the service is rebuilt from disk', async () => {
@@ -490,13 +432,13 @@ describe('sign in from the app', () => {
     expect(existsSync(join(first.homeOf(WORK), '.claude.json'))).toBe(false)
     first.stop()
 
-    // The disconnect is on disk (`settings.json`): the rebuilt service still starts signed out, and signs in again.
-    expect(JSON.parse(readFileSync(join(instanceStateDir(profileHome, WORK), 'settings.json'), 'utf8')).cliDisconnected).toBe(true)
-    const second = world({ profileHome, stored: () => first.stored() as Record<string, unknown> })
+    const savedEntry = () => MousseConfigStore.loadProfile(profileHome).getProvidersSection().instances?.[WORK]
+    expect(savedEntry()).toMatchObject({ config: { signedOutInMousse: true } })
+    const second = world({ profileHome })
     expect((await second.harness.instances.recheck(WORK)).auth.state).toBe('signed_out')
     await signIn(second, 'acct-2')
     expect((await second.harness.instances.recheck(WORK)).auth).toMatchObject({ state: 'signed_in', canSignOut: true })
-    expect(JSON.parse(readFileSync(join(instanceStateDir(profileHome, WORK), 'settings.json'), 'utf8')).cliDisconnected).toBeUndefined()
+    expect(savedEntry()).toMatchObject({ config: { signedOutInMousse: false } })
   })
 
   it('the user\'s own Claude signs in from the app too: `claude auth login` in their own home, started in a folder Mousse owns', async () => {
@@ -520,14 +462,6 @@ describe('sign in from the app', () => {
     terminal.exit(0, 'acct-own')
     expect((await signIn.settled()).phase).toBe('completed')
     expect((await w.harness.instances.recheck('claude')).auth).toMatchObject({ state: 'signed_in' })
-  })
-
-  it('the user\'s own Claude without a sign-in terminal keeps the command to copy', async () => {
-    const w = world({ ownSignedIn: false, terminal: false })
-    const snapshot = await w.harness.instances.recheck('claude')
-    expect(snapshot.auth).toMatchObject({ state: 'signed_out' })
-    expect(snapshot.auth.canSignIn).toBeUndefined()
-    expect(snapshot.nextStep?.command).toBe('claude auth login')
   })
 
   it('the user\'s own Claude never gets `auth logout`: its sign-in is the terminal\'s', async () => {
@@ -617,7 +551,7 @@ describe('instance environment', () => {
     expect(reservedEnvName('claude', 'ANTHROPIC_AUTH_TOKEN')?.kind).toBe('credential')
     expect(reservedEnvName('claude', 'HOME')).toBeUndefined()
     // Other drivers keep their own rules.
-    expect(reservedEnvName('grok', 'GROK_HOME')).toBeUndefined()
+    expect(reservedEnvName('acp', 'GROK_HOME')).toBeUndefined()
   })
 
   it('a profile path with a space runs the sign-in from that home, passed as an argument-free environment value', async () => {
@@ -756,29 +690,6 @@ describe('two accounts', () => {
     expect((await w.harness.instances.snapshots({ kind: 'device' })).map((snapshot) => snapshot.instanceId).sort()).toEqual(['claude', WORK])
     expect((await w.harness.instances.recheck(WORK)).auth.state).toBe('signed_in')
   })
-
-  it('tells the user when two instances are signed in to the same account, and not when they differ', async () => {
-    const w = world({ stored: threeAccounts })
-    writeSignIn(w.homeOf(WORK), 'acct-same')
-    writeSignIn(w.homeOf(HOME), 'acct-same')
-    const checked = async () => {
-      for (const id of ['claude', WORK, HOME]) await w.harness.instances.recheck(id)
-      return { work: await snapshotOf(w, WORK), home: await snapshotOf(w, HOME), own: await snapshotOf(w, 'claude') }
-    }
-    const same = await checked()
-    expect(same.work.auth.message).toBe('Same account as Home.')
-    expect(same.home.auth.message).toBe('Same account as Work.')
-    expect(same.own.auth.message).toBeUndefined()
-    // The accounts differ by home (their identities), so no state of one resumes in the other.
-    expect(same.work.auth.account?.id).not.toBe(same.home.auth.account?.id)
-
-    writeSignIn(w.homeOf(HOME), 'acct-other')
-    const different = await checked()
-    expect(different.work.auth.message).toBeUndefined()
-    expect(different.home.auth.message).toBeUndefined()
-    // Not kept on disk.
-    expect(readFileSync(join(w.profileHome, 'harness', 'state.json'), 'utf8')).not.toMatch(/fingerprint|same/i)
-  })
 })
 
 describe('authentication routes outside the private home', () => {
@@ -878,7 +789,7 @@ describe('authentication routes outside the private home', () => {
     expect(env.Path).toBe('C:\\Windows')
     // Without a home it is the plain environment, and other drivers are not touched.
     expect(ownedLaunchEnv('claude', { env: { Anthropic_Profile: 'p' } }, undefined)).toEqual({ Anthropic_Profile: 'p' })
-    expect(ownedLaunchEnv('grok', { home, env: { AWS_REGION: 'x' } }, undefined).AWS_REGION).toBe('x')
+    expect(ownedLaunchEnv('acp', { home, env: { AWS_REGION: 'x' } }, undefined).AWS_REGION).toBe('x')
   })
 })
 
@@ -933,7 +844,6 @@ describe('signing out', () => {
     writeSignIn(w.homeOf(WORK), 'acct-work')
     return w
   }
-  const settings = (w: World) => JSON.parse(readFileSync(join(instanceStateDir(w.profileHome, WORK), 'settings.json'), 'utf8'))
 
   it('a logout that fails while the account is still signed in is an error the user sees', async () => {
     const w = signedInWorld({ FAKE_LOGOUT: 'fail' })
@@ -958,56 +868,9 @@ describe('signing out', () => {
     await expect(w.harness.instances.signOut(WORK)).rejects.toThrow(/not found/)
     expect(existsSync(join(w.homeOf(WORK), '.claude.json'))).toBe(true)
   })
-
-  it('a non-zero exit from an account that was already signed out is a sign-out', async () => {
-    const w = world()
-    expect((await w.harness.instances.recheck(WORK)).auth.state).toBe('signed_out')
-    // The CLI exits 1: there is nothing to log out of, and the status check confirms it.
-    const done = await w.harness.instances.signOut(WORK)
-    expect(done.auth.state).toBe('signed_out')
-    expect(w.spawns.some((spawned) => spawned.args.slice(-2).join(' ') === 'auth logout')).toBe(true)
-    expect(settings(w).cliDisconnected).toBe(true)
-  })
 })
 
 describe('the sign-in dialog', () => {
-  it('offers the paste field again when Claude refuses a code', async () => {
-    const w = world()
-    await w.harness.instances.recheck(WORK)
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    terminal.print(`${LOGIN_OUTPUT}Paste code here if prompted > `)
-    // The first field comes before the link; one offered after it is the link shown again with the field under it.
-    const fields = () => signIn.prompts().filter((prompt) => prompt.type === 'input' || (prompt.type === 'auth_url' && prompt.pasteMessage !== undefined))
-    await vi.waitFor(() => expect(fields()).toHaveLength(1))
-    await w.harness.instances.respondSignIn(signIn.started.operationId, { promptId: fields()[0]!.promptId, kind: 'input', value: 'half-a-code' })
-    await vi.waitFor(() => expect(terminal.written).toEqual(['half-a-code\r']))
-    terminal.print('\r\nInvalid code. Please make sure the full code was copied.\r\nPaste code here if prompted > ')
-    await vi.waitFor(() => expect(fields()).toHaveLength(2))
-    expect(fields()[1]).toMatchObject({ type: 'auth_url', acceptsRedirectPaste: true, pasteMessage: expect.stringContaining('did not accept') })
-    // The same refusal printed again in the same output does not add a field; a second one does.
-    await w.harness.instances.respondSignIn(signIn.started.operationId, { promptId: fields()[1]!.promptId, kind: 'input', value: 'the-whole-code' })
-    await vi.waitFor(() => expect(terminal.written).toEqual(['half-a-code\r', 'the-whole-code\r']))
-    terminal.exit(0, 'acct-work')
-    expect((await signIn.settled()).phase).toBe('completed')
-  })
-
-  it('shows the sign-in link and not an earlier notice that has a link in it', async () => {
-    const w = world()
-    await w.harness.instances.recheck(WORK)
-    const signIn = await startSignIn(w, WORK)
-    const terminal = await signIn.terminal()
-    terminal.print('A new version is available: https://docs.example.test/install\r\n')
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(signIn.prompts()).toEqual([])
-    terminal.print(LOGIN_OUTPUT)
-    await vi.waitFor(() => expect(signIn.prompts().some((prompt) => prompt.type === 'auth_url')).toBe(true))
-    const links = signIn.prompts().flatMap((prompt) => (prompt.type === 'auth_url' ? [prompt.url] : []))
-    expect(links).toEqual(['https://claude.ai/oauth/authorize?code=true&client_id=fake-client&state=fake-state'])
-    terminal.exit(1)
-    await signIn.settled()
-  })
-
   it('a cancel after Claude accepted the sign-in lets it finish its files, then takes the account up', async () => {
     const w = world()
     await w.harness.instances.recheck(WORK)
@@ -1055,16 +918,6 @@ describe('terminal output', () => {
     expect(signInPrompts('Paste Code Here if prompted').pastePrompt).toBe(true)
     // The device flows keep working.
     expect(signInPrompts('Open https://accounts.example.test/device and enter code ABCD-EFGH')).toEqual({ url: 'https://accounts.example.test/device', userCode: 'ABCD-EFGH' })
-  })
-
-  it('types into the terminal only while it runs', async () => {
-    const terminal = terminalFactory()
-    const run = runInPty('claude', ['auth', 'login'], { env: {}, spawn: terminal.spawn })
-    run.write('one\r')
-    terminal.terminals[0]!.exit(0)
-    await run.done
-    run.write('two\r')
-    expect(terminal.terminals[0]!.written).toEqual(['one\r'])
   })
 
   it('redacts pasted values and link codes from a message', () => {

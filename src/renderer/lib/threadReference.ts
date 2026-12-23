@@ -72,11 +72,6 @@ export function threadRefusal(linked: string, from: { privateThread: boolean }):
   return null
 }
 
-/** `threadRefusal`'s line for a refused paste. */
-export function threadReferenceRefusal(linked: string, from: { privateThread: boolean }): string | null {
-  return threadRefusal(linked, from)?.full ?? null
-}
-
 /**
  * Why a bot cannot be given `threadId`, else null: a bot never reads a private thread. A thread this
  * window does not list (another computer's) is left to the bot's tools, which say why when it is out of reach.

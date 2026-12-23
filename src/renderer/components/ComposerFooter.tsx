@@ -14,12 +14,12 @@ import type { PermissionControl } from './ComposerPermissionPicker'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { motionScale, scaleMotionMs } from '../lib/motion'
 import { getGroupedModelButtonParts, ModelFamilyMenu } from './ModelFamilyMenu'
+import { modelIdWithEffort, type ModelPick } from '../../shared/modelSelection'
 import { ProviderIcon } from '../lib/providerIcons'
-import { contextCompaction, ContextUsagePopover, ContextUsageRing, contextUsageKnown, type ContextCacheLine } from './ContextUsagePopover'
+import { ContextUsagePopover, ContextUsageRing, contextUsageKnown, type ContextCacheLine } from './ContextUsagePopover'
 import { IdleCompactionChip } from './IdleCompactionChip'
 import { useContextRingInComposer } from '../lib/contextRingSetting'
 import { cacheGoneCold, historyTokens, idleCompactionChip, promptCacheState, promptCacheText, suggestsCompaction, uncachedCostText, useMinuteClock } from '../lib/promptCache'
-import type { ContextSettings } from '../../shared/settings'
 import { formatBinding } from '../../shared/commands'
 import { shortcutTitle, useCommandBindings } from '../commands/commandRegistry'
 import { useAppStore } from '../stores/appStore'
@@ -74,7 +74,7 @@ export interface ComposerRunProps {
   selectedProviderId: string
   /** The selection's instance, when it names one: two accounts of one provider read apart. */
   selectedInstanceId?: string
-  selectedModelId: string
+  selectedModel: ModelPick
   modelMenuOpen: boolean
   onModelMenuOpenChange: (open: boolean) => void
   /** The instance names which account was picked when a provider has several (they share `providerId` on another computer). */
@@ -82,8 +82,6 @@ export interface ComposerRunProps {
   modelReadOnly?: boolean
   onOpenSettings: () => void
   contextUsage: ContextUsageSnapshot
-  /** The Compact context setting; the ring marks where it compacts once it is read. */
-  contextCompactionSetting?: ContextSettings
   contextOpen: boolean
   onContextOpenChange: (open: boolean) => void
   /** Compacts the thread's context now (`threads.compact`); absent where the composer cannot (a new chat). */
@@ -185,6 +183,7 @@ const VOICE_STATE_TEXT: Record<VoiceSessionState, string> = {
   hearing: 'Listening',
   thinking: 'Thinking…',
   speaking: 'Speaking',
+  'needs-you': 'Needs you',
   muted: 'Muted',
   ended: 'Ended'
 }
@@ -270,7 +269,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
     providers,
     selectedProviderId,
     selectedInstanceId,
-    selectedModelId,
+    selectedModel,
     modelMenuOpen,
     onModelMenuOpenChange,
     onModelSelect,
@@ -294,7 +293,8 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
     return () => window.clearTimeout(timer)
   }, [modelMenuLeaving])
   const handleMenuScroll = useMenuScrollFade()
-  const namedParts = getGroupedModelButtonParts(selectedProviderId, selectedModelId, providers, false, selectedInstanceId)
+  const namedParts = getGroupedModelButtonParts(selectedProviderId, selectedModel, providers, false, selectedInstanceId)
+  const selectedModelId = modelIdWithEffort(selectedModel)
   const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
   const selectedBadge = selectedProvider ? providerInstanceBadges(providers).get(listingKey(selectedProvider)) : undefined
   // With two accounts of the selected provider listed, the button names the one picked ("Antigravity 2").
@@ -458,18 +458,13 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
  */
 function ComposerContextRing({ run, runActive }: { run: ComposerRunProps; runActive: boolean }) {
   const ringOn = useContextRingInComposer()
-  const { providers, selectedProviderId, selectedInstanceId, contextUsage, contextCompactionSetting, contextOpen, onContextOpenChange, onCompactNow, compacting = false } = run
+  const { providers, selectedProviderId, selectedInstanceId, contextUsage, contextOpen, onContextOpenChange, onCompactNow, compacting = false } = run
   const cache = contextUsage.promptCache
   const now = useMinuteClock(Boolean(cache), cache?.lastRequestAt)
-  const idleSetting = contextCompactionSetting?.idleCompaction ?? 'suggest'
   const contextBtnRef = useRef<HTMLButtonElement>(null)
   const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
   // No ring while the context's fill is unknown: a new chat, a provider that reports none, no capacity.
   const contextShown = showsContextGauge(selectedProvider) && contextUsageKnown(contextUsage)
-  // Mousse does not compact a runtime that reports only its window's fill: its popover names no compaction point.
-  const compaction = contextCompactionSetting && !contextUsage.providerContext
-    ? contextCompaction(contextCompactionSetting, contextUsage)
-    : undefined
   // The popover goes with the ring, so it does not reopen by itself when the ring comes back.
   useEffect(() => {
     if (!(contextShown && ringOn) && contextOpen) onContextOpenChange(false)
@@ -478,13 +473,13 @@ function ComposerContextRing({ run, runActive }: { run: ComposerRunProps; runAct
   const estimatedHistory = contextUsage.historyEstimate !== undefined
   if (!contextShown && !estimatedHistory) return null
   const cacheState = cache ? promptCacheState(cache, now) : undefined
-  const canCompact = Boolean(onCompactNow)
-  const chip = idleCompactionChip({ usage: contextUsage, now, setting: idleSetting, canCompact, runActive, compacting })
+  const canCompact = Boolean(onCompactNow) && contextUsage.canCompact === true
+  const chip = idleCompactionChip({ usage: contextUsage, now, canCompact, runActive, compacting })
   const history = historyTokens(contextUsage)
   const cacheLine: ContextCacheLine | undefined = cacheState && {
     text: promptCacheText(cacheState),
     tone: cacheState.kind === 'warm' ? 'warm' : cacheGoneCold(cacheState) ? 'cold' : 'unknown',
-    ...(canCompact && !runActive && !compacting && suggestsCompaction(contextUsage, now, idleSetting) ? { onCompactNow } : {})
+    ...(canCompact && !runActive && !compacting && suggestsCompaction(contextUsage, now) ? { onCompactNow } : {})
   }
   return (<>
     {chip && cache && cacheLine ? (
@@ -509,7 +504,6 @@ function ComposerContextRing({ run, runActive }: { run: ComposerRunProps; runAct
           open={contextOpen}
           onClose={() => onContextOpenChange(false)}
           usage={contextUsage}
-          compaction={compaction}
           providerId={selectedProviderId}
           anchorRef={contextBtnRef}
           cache={cacheLine}
@@ -556,12 +550,12 @@ export function ComposerFooter({
   const steerKey = formatBinding(STEER_BINDING, platform)
   // In Steer mode the send button steers, as Enter does.
   const steers = sendMode?.mode === 'steer'
-  const runningTitle = steers ? `Steer · ${enterKey} — Queue · ${steerKey}` : `Queue · ${enterKey} — Steer · ${steerKey}`
+  const runningTitle = steers ? `Send now, into this reply · ${enterKey}\nSend after this reply · ${steerKey}` : `Send after this reply · ${enterKey}\nSend now, into this reply · ${steerKey}`
   const switchBinding = bindings['composer.switchSendMode']
   const dictateBinding = bindings['composer.dictate']
   const modeTitle = [
-    steers ? 'Steer' : 'Queue',
-    `${steerKey} ${steers ? 'queues' : 'steers'}`,
+    steers ? 'Steer: messages go into this reply now' : 'Queue: messages wait for this reply to end',
+    `${steerKey} does the other`,
     ...(switchBinding ? [`${formatBinding(switchBinding, platform)} switches`] : [])
   ].join(' · ')
 

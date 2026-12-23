@@ -822,7 +822,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
    at rest takes part. Only the Working section's cap moves; the list takes what is left. */
 /* The slides are set on the plain sections, not only on a focused sidebar, so they also run on the way back to rest. */
 .threads-sidebar-working {
-  transition: max-height 0.28s ease;
+  transition: max-height 0.18s ease-out;
 }
 
 /* Grown only as far as its rows end or the list's peek begins (useWorkingRoom), so the slide aims where it will stop
@@ -843,7 +843,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 .threads-sidebar-working-scroll,
 .threads-sidebar-scroll {
-  transition: opacity 0.28s ease;
+  transition: opacity 0.18s ease-out;
 }
 
 .threads-sidebar[data-section-focus='list'] .threads-sidebar-working-scroll,
@@ -947,7 +947,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 /* A private thread's lock and the clock of one that archives itself: inline before the title's first word (the base
    stylesheet makes every svg a block, which put each icon on a line of its own). */
-.threads-sidebar-card-title :is(.thread-private-icon, .thread-expiry-icon > svg) {
+.threads-sidebar-card-title :is(.thread-private-icon, .thread-expiry-icon > svg, .thread-muted-icon > svg) {
   display: inline-block;
   margin-right: 4px;
   vertical-align: -0.1em;
@@ -1219,24 +1219,33 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   opacity: 0.7;
 }
 
-/* No projects yet: one muted line, and the one place the words "Add project" appear. */
+/* No projects yet: direct ghost rows to open a folder or clone a repository. */
 .threads-sidebar-empty-projects {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  opacity: 1;
+  gap: 2px;
+  padding: 2px 4px;
 }
 
 .threads-sidebar-inline-action {
-  padding: 2px 0;
-  border-radius: 4px;
-  color: var(--text-primary);
-  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .threads-sidebar-inline-action:hover {
-  text-decoration: underline;
+  background: var(--ui-hover);
+  color: var(--text-primary);
 }
 
 /* A project with no threads: one muted "No threads" line; the header's New thread starts one. */
@@ -2128,4 +2137,73 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
 .threads-sidebar-pr-popover-line:hover .threads-sidebar-pr-popover-open,
 .threads-sidebar-pr-popover-line:focus-visible .threads-sidebar-pr-popover-open {
   opacity: 1;
+}
+
+/* Bot chats matched while searching in the Threads sidebar. */
+.threads-sidebar-bot-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px var(--ui-gutter, 12px) 10px;
+}
+
+.threads-sidebar-bot-hits-heading {
+  padding: 2px 8px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.threads-sidebar-bot-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--ui-row-radius, 7px);
+  text-align: left;
+  color: var(--text-primary);
+  transition: background 0.12s;
+}
+
+.threads-sidebar-bot-hit:hover {
+  background: color-mix(in srgb, var(--text-secondary) 11%, transparent);
+}
+
+.threads-sidebar-bot-hit:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.threads-sidebar-bot-hit-face {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.threads-sidebar-bot-hit-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.threads-sidebar-bot-hit-name,
+.threads-sidebar-bot-hit-snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.threads-sidebar-bot-hit-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.threads-sidebar-bot-hit-snippet {
+  font-size: 11.5px;
+  color: var(--text-secondary);
 }

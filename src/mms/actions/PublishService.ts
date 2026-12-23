@@ -156,7 +156,7 @@ export class PublishService {
     signal?: AbortSignal,
     options: PublishOptions = {}
   ): Promise<PublishResult> {
-    return withGitMutationLocks(this.threadDirectory, primaryCheckout, 'publish', async () => {
+    return withGitMutationLocks(this.threadDirectory, primaryCheckout, { change: 'publish' }, async () => {
       const previous = options.operationId ? this.journal.latestByOperation().get(options.operationId) : undefined
       if (previous?.state === 'completed') {
         const result = previous.details as PublishResult
@@ -174,7 +174,7 @@ export class PublishService {
       }
       // Another publish that did not finish is settled first; one that cannot be settled yet stops only this publish.
       for (const entry of this.journal.latestByOperation().values()) {
-        if (entry.operationId === options.operationId || !['publish', 'change-publish'].includes(entry.operationType) || !PENDING_STATES.includes(entry.state)) continue
+        if (entry.operationId === options.operationId || entry.operationType !== 'publish' || !PENDING_STATES.includes(entry.state)) continue
         const intent = this.intentOf(entry.operationId)
         const recorded = intent?.paths.primaryCheckout
         const checkout = recorded && await exists(recorded) ? recorded : primaryCheckout
@@ -185,11 +185,13 @@ export class PublishService {
       new ThreadActionService(this.threadDirectory).assertExpectedRevision(options.expectedJournalRevision)
       if ((await resolveRepositoryIdentityAsync(threadWorkspace)).key !== (await resolveRepositoryIdentityAsync(primaryCheckout)).key) throw new Error('Publish destination belongs to a different repository.')
       const metadata = new ThreadWorkspaceManager(this.threadDirectory).load()
-      // The thread's files as they are now. Edits made outside Mousse since the last action are recorded first, so a
-      // refused publish still leaves the next review looking at the files that would be published.
-      const source = metadata && await gitAsync(metadata.worktreePath, ['rev-parse', '--show-toplevel']) === await gitAsync(threadWorkspace, ['rev-parse', '--show-toplevel'])
-        ? (await new ThreadActionService(this.threadDirectory).recordOutsideChangesHeld({ threadId: metadata.threadId, conversationBranchId: metadata.conversationBranchId, workspacePath: threadWorkspace })).startSha
-        : (await takeSnapshotAsync(threadWorkspace, { reason: 'publish', operationId: options.operationId })).sha
+      // The thread's files as they are now, made its latest snapshot, so a refused publish still leaves the next review
+      // looking at the files that would be published. Files that could not be read are never published.
+      const own = metadata && await gitAsync(metadata.worktreePath, ['rev-parse', '--show-toplevel']) === await gitAsync(threadWorkspace, ['rev-parse', '--show-toplevel'])
+        ? await new ThreadActionService(this.threadDirectory).snapshotStartHeld({ threadId: metadata.threadId, workspacePath: threadWorkspace })
+        : undefined
+      if (own?.uncaptured) throw new Error(`The thread's files could not be read: ${own.uncaptured}`)
+      const source = own?.startSha ?? (await takeSnapshotAsync(threadWorkspace, { reason: 'publish', operationId: options.operationId })).sha
       if (await this.differs(threadWorkspace, options.expectedSourceSha, source)) throw new Error('Publish source revision changed; refresh review.')
       const prePublishSha = await gitAsync(primaryCheckout, ['rev-parse', 'HEAD'])
       if (options.expectedTargetSha && prePublishSha !== options.expectedTargetSha) throw new Error('Publish destination revision changed; refresh review.')
@@ -362,7 +364,7 @@ export class PublishService {
   async recoverPending(_threadWorkspace: string, primaryCheckout: string, heldThreadLease?: ThreadLeaseHandle, signal?: AbortSignal): Promise<PublishRecovery[]> {
     // Recovery only records what an interrupted publish did; it never runs under the user's request.
     return withoutUserRequest(async () => {
-      const pending = [...this.journal.latestByOperation().values()].filter((entry) => ['publish', 'change-publish'].includes(entry.operationType) && PENDING_STATES.includes(entry.state))
+      const pending = [...this.journal.latestByOperation().values()].filter((entry) => entry.operationType === 'publish' && PENDING_STATES.includes(entry.state))
       if (!pending.length) return []
       // The primary cannot even be locked when it cannot be read: nothing is decided, and the next recovery tries again.
       if (!await exists(primaryCheckout) || !(await tryGitAsync(primaryCheckout, ['rev-parse', '--git-dir'])).ok) return pending.map((entry) => ({ operationId: entry.operationId, state: 'pending' as const, reason: `${primaryCheckout} could not be read` }))

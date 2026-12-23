@@ -1,14 +1,18 @@
 import type { Thread } from '../../shared/types'
 import { qualifyId } from '../../shared/threadRef'
+import { isThreadHiddenAny, isThreadUserHidden } from '../../shared/threadHide'
+import { foldText } from '../commands/paletteRank'
 
 /**
  * The sidebar's thread filter (`ThreadFilterBar`): which threads its Projects and Threads tabs list.
  *
  * - `show`: My threads (not kept out of the sidebar by the agent or bot that started them, `Thread.hidden`), Bot threads
  *   (those one of the owner's bots started, hidden or not), or All (hidden threads too).
- * - `botId`: only the threads that bot started, hidden or not, whatever `show` says, and those answered as it
- *   (`Thread.answeredAs`: a Quick chat, Meeting notes). These are the owner's own threads, so Bot threads leaves them out.
- * - `projectId`: only the threads of that project group (`groupProjects`).
+ * - `botIds`: only the threads those bots started, hidden or not, whatever `show` says, and those answered as one of them
+ *   (`Thread.answeredAs`: a Quick chat, Meeting notes); empty keeps all. These are the owner's own threads, so Bot
+ *   threads leaves them out.
+ * - `projectIds`: only the threads of those project groups (`groupProjects`); `null` keeps all, threads in no project too,
+ *   and an empty list keeps none.
  * - `computerIds`: only the threads running on those computers (`LOCAL_COMPUTER_ID` for this computer, or node ids); empty keeps all.
  * - `archived`: the list holds archived threads instead of the others.
  * - `query`: each word must be in the thread's title, its project's name, the name of the bot that started it or that it
@@ -23,10 +27,11 @@ export const LOCAL_COMPUTER_ID = 'local'
 export interface ThreadFilter {
   query: string
   show: ThreadShow
-  projectId: string | null
-  botId: string | null
+  projectIds: readonly string[] | null
+  botIds: string[]
   computerIds: string[]
   archived: boolean
+  hidden: boolean
 }
 
 export const SHOW_LABELS: Record<ThreadShow, string> = { mine: 'My threads', bots: 'Bot threads', all: 'All' }
@@ -45,9 +50,9 @@ export interface ThreadFilterContext {
   messageMatches?: ReadonlySet<string>
 }
 
-/** The query's words, lower case. */
+/** The query's words, folded (lower case, accents removed). */
 export function queryWords(query: string): string[] {
-  return query.toLowerCase().split(/\s+/).filter(Boolean)
+  return foldText(query).split(/\s+/).filter(Boolean)
 }
 
 /**
@@ -83,34 +88,76 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
   const answered = thread.answeredAs
   const botId = startedBotIdHere(thread, context.self)
   const answeredBotId = answeredBotIdHere(thread, context.self)
-  if (filter.botId !== null) {
-    if (botId !== filter.botId && answeredBotId !== filter.botId) return false
-  } else if (filter.show === 'mine') {
-    // A thread an agent or a bot keeps out of the sidebar is not listed, unless it is archived.
+  const words = queryWords(filter.query)
+  if (filter.hidden) {
+    if (!isThreadHiddenAny(thread)) return false
+  } else if (!words.length && !thread.archivedAt && isThreadUserHidden(thread)) {
+    return false
+  }
+  if (filter.botIds.length > 0) {
+    if (!(botId && filter.botIds.includes(botId)) && !(answeredBotId && filter.botIds.includes(answeredBotId))) return false
+  } else if (filter.show === 'mine' && !filter.hidden && !words.length) {
+    // A thread an agent or a bot keeps out of the sidebar is not listed, unless it is archived, hidden view is on, or searching.
     if (thread.hidden && !thread.archivedAt) return false
   } else if (filter.show === 'bots' && !bot) {
     return false
   }
-  if (filter.projectId !== null && (!thread.projectId || context.groupOf(thread.projectId) !== filter.projectId)) return false
+  if (filter.projectIds !== null && (!thread.projectId || !filter.projectIds.includes(context.groupOf(thread.projectId)))) return false
   if (filter.computerIds.length > 0) {
     const computer = thread.node ?? LOCAL_COMPUTER_ID
     if (!filter.computerIds.includes(computer)) return false
   }
-  const words = queryWords(filter.query)
   if (!words.length) return true
-  const haystack = [
+  const haystack = foldText([
     thread.name,
     thread.projectId ? context.projectName(thread.projectId) : undefined,
     bot ? ((botId && context.botName(botId)) || bot.name) : undefined,
     answered ? ((answeredBotId && context.botName(answeredBotId)) || answered.name) : undefined,
     context.computerName?.(thread.node)
-  ].filter(Boolean).join('\n').toLowerCase()
+  ].filter(Boolean).join('\n'))
   return words.every((word) => haystack.includes(word)) || context.messageMatches?.has(thread.id) === true
+}
+
+/**
+ * The Threads tab's projects after a pick, worked out from `projectIds` as the menu shows them (by group, so a project
+ * whose group changed still unticks): a project ticks or unticks (`add`, a search suggestion, only ticks), and `null`
+ * ("All projects") unticks them all when all are kept, else keeps them all. Keeping every one of `allProjectIds` is all
+ * projects (`null`), so threads in no project show again; with no project at all, never none.
+ */
+export function pickProjects(
+  projectIds: readonly string[] | null,
+  picked: string | null,
+  allProjectIds: readonly string[],
+  add = false
+): readonly string[] | null {
+  const allKept = projectIds === null || allProjectIds.every((id) => projectIds.includes(id))
+  if (picked === null) return allKept && allProjectIds.length > 0 ? [] : null
+  if (add && projectIds === null) return [picked]
+  const current = projectIds ?? allProjectIds
+  if (add && current.includes(picked)) return projectIds
+  const next = current.includes(picked) ? current.filter((id) => id !== picked) : [...current, picked]
+  return allProjectIds.length > 0 && allProjectIds.every((id) => next.includes(id)) ? null : next
+}
+
+/**
+ * `picked` (groups, from `pickProjects`) as the ids to keep: a group that stays picked keeps the ids it was picked by, so
+ * a project of another computer is still picked when the checkout here that named its group goes again.
+ */
+export function keepPickedIds(
+  picked: readonly string[] | null,
+  stored: readonly string[] | null,
+  groupOf: (projectId: string) => string
+): readonly string[] | null {
+  if (picked === null || stored === null) return picked
+  return picked.flatMap((group) => {
+    const kept = stored.filter((id) => groupOf(id) === group)
+    return kept.length ? kept : [group]
+  })
 }
 
 /** Whether anything narrows the list beyond the default (My threads, nothing typed). */
 export function filterNarrows(filter: ThreadFilter): boolean {
-  return filter.show !== 'mine' || filter.botId !== null || filter.projectId !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
+  return filter.show !== 'mine' || filter.botIds.length > 0 || filter.projectIds !== null || filter.computerIds.length > 0 || filter.archived || filter.hidden || queryWords(filter.query).length > 0
 }
 
 export interface FilterOption {
@@ -152,7 +199,7 @@ export const SUGGESTIONS_PER_KIND = 2
 
 /**
  * The projects, bots and computers whose names hold the typed text, suggested above the list: picking one makes it a
- * filter. Not the one already filtered on.
+ * filter. Not those already filtered on.
  */
 export function filterSuggestions(
   query: string,
@@ -167,8 +214,8 @@ export function filterSuggestions(
       .slice(0, SUGGESTIONS_PER_KIND)
       .map((option): FilterSuggestion => ({ kind, id: option.id, name: option.name }))
   return [
-    ...pick('project', projects, new Set(filter.projectId ? [filter.projectId] : [])),
-    ...pick('bot', bots, new Set(filter.botId ? [filter.botId] : [])),
+    ...pick('project', projects, new Set(filter.projectIds ?? [])),
+    ...pick('bot', bots, new Set(filter.botIds)),
     ...pick('computer', computers, new Set(filter.computerIds))
   ]
 }

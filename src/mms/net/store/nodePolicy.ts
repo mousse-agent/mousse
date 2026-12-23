@@ -1,9 +1,10 @@
+import type { StatementSync } from 'node:sqlite'
 import { NetError, isId } from '../../../shared/net'
 import type { NodeId } from '../../../shared/net'
 import { isPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import type { Clock } from '../contracts'
 import type { NetDatabase } from './database'
-import { AGENT_REACHES, isAgentReach, isBotLevel, type AgentReach, type BotLevel } from '../../../shared/net/local'
+import { AGENT_REACHES, botLevelOf, isAgentReach, type AgentReach, type BotLevel } from '../../../shared/net/local'
 
 /**
  * What this computer lets one other device do here, set on this computer alone. It never travels
@@ -20,11 +21,10 @@ export interface NodePolicy {
   /** The device may open its editor on a folder of this computer, over SSH to this computer's own SSH server. */
   editor: boolean
   /**
-   * What the device may do with this computer's personal bots (`BotLevel`; each bot's own Devices choice still
-   * applies). Off, it reaches none of them: they are in none of its lists and every bot call from it is refused. Apart
-   * from thread access: neither changes the other.
+   * What the device may do with the bots it reaches here. Never set by itself: it follows the settings above
+   * (`botLevelOf`), and which bots it reaches is each bot's own Devices choice.
    */
-  bots: BotLevel
+  readonly bots: BotLevel
   /**
    * Which threads here the device's agents may change with calls marked as an agent's (`ROUTED_AGENT_KEY`): `none`,
    * the threads its agents started here (`launched`, the default), or `all`. Decided at each call from this computer's
@@ -35,7 +35,7 @@ export interface NodePolicy {
   /**
    * A person or an agent on the device may work on threads here: start, send, steer, stop, queue, change settings and
    * files, and run Git (the `work` class of `shared/net/accessClasses.ts`). Off, it still reads threads, every family
-   * alike, checked on every call and every saved result. Bots follow `bots` alone.
+   * alike, checked on every call and every saved result, and chats with the bots it reaches.
    */
   work: boolean
   createdAt: number
@@ -43,7 +43,7 @@ export interface NodePolicy {
 export type NodePolicyChange = Partial<
   Pick<
     NodePolicy,
-    'blocked' | 'maxPermissionMode' | 'terminal' | 'editor' | 'bots' | 'agentReach' | 'work'
+    'blocked' | 'maxPermissionMode' | 'terminal' | 'editor' | 'agentReach' | 'work'
   >
 >
 
@@ -54,24 +54,19 @@ export const DEFAULT_AGENT_REACH: AgentReach = 'launched'
 /** A new computer starts at Auto-accept edits; the owner raises it to Full access per device. */
 export const DEFAULT_MAX_PERMISSION_MODE: PermissionMode = 'accept_edits'
 /**
- * A new phone starts at Full access: it is the owner's own, and Devices has no control to raise it. A phone of the
- * account with no saved policy reads so, from the authority's record of it (`SqliteNodePolicy`'s `kindOf`); one let in
- * with "Let a device in" is raised to it once, the first time it says it is a phone (`EnginePairing.heard`).
+ * A phone with no saved policy has Full access: it is the owner's own. A phone of the
+ * legacy account with no saved policy reads so only when the authority recorded it as a phone. An engine
+ * pairing's hello descriptor has no effect on its permission mode.
  */
 export const DEFAULT_PHONE_MAX_PERMISSION_MODE: PermissionMode = 'full'
 /** Terminals from another device are off until the owner turns them on for that device. */
 export const DEFAULT_TERMINAL_ACCESS = false
 /** Editor connections from another device are off until the owner turns them on for that device. */
 export const DEFAULT_EDITOR_ACCESS = false
-/**
- * A new device uses this computer's bots until the owner changes its level. Each bot's Devices starts at this computer
- * alone, so a computer still reaches no bot until the owner adds it to one; a phone is put on every bot once when it
- * joins with bot access on (`offerBotsToPhones`).
- */
-export const DEFAULT_BOT_LEVEL: BotLevel = 'use'
 /** Every device works on threads here until the owner makes it view only (as before the switch existed). */
 export const DEFAULT_WORK_ACCESS = true
 
+/** The saved settings before and after a change; a block shows in `blocked` alone. */
 export interface NodePolicyEvent {
   node: NodeId
   before: NodePolicy
@@ -90,6 +85,17 @@ interface Row {
   created_at: number
 }
 
+/**
+ * What a policy gives the device now: its settings, or the narrowest of every field while it is blocked. The one place
+ * a block is turned into a level. The settings stay stored as they were, so the block's end gives back exactly them.
+ */
+export const levelNow = (policy: NodePolicy): NodePolicy =>
+  policy.blocked
+    ? { ...policy, maxPermissionMode: 'ask', terminal: false, editor: false, agentReach: 'none', work: false, bots: 'off' }
+    : policy
+
+const withBots = (policy: Omit<NodePolicy, 'bots'>): NodePolicy => ({ ...policy, bots: botLevelOf(policy) })
+
 const COLUMNS = 'node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at'
 
 /** `net_node_policy`, in the Net database. A node without a row has the defaults. */
@@ -107,22 +113,32 @@ export class SqliteNodePolicy {
     /** What the account's authority recorded each device is, for the defaults of a device with no saved policy. */
     private readonly kindOf?: (node: NodeId) => 'computer' | 'phone' | undefined
   ) {
-    for (const row of this.db.database
-      .prepare('SELECT node FROM net_node_policy WHERE blocked=1')
-      .all())
-      this.blocked.add(String(row.node))
+    this.reread()
   }
 
+  /** What `node` may do here now (`levelNow`): what every check reads. Never saved back: that is `saved`. */
   get(node: NodeId): NodePolicy {
-    const row = this.db.database
-      .prepare(`SELECT ${COLUMNS} FROM net_node_policy WHERE node=?`)
-      .get(node) as Row | undefined
+    return levelNow(this.saved(node))
+  }
+  /** Asked for every call and every batch of a live view, so it is prepared once. */
+  private byNode?: StatementSync
+  /** The settings kept for `node`, a blocked one's too: what the owner sees, changes and gets back. */
+  saved(node: NodeId): NodePolicy {
+    this.byNode ??= this.db.database.prepare(`SELECT ${COLUMNS} FROM net_node_policy WHERE node=?`)
+    const row = this.byNode.get(node) as Row | undefined
     return row ? this.read(row) : this.defaults(node)
   }
   /** Read on every Bridge call and record push; answered from memory. */
   isBlocked(node: NodeId): boolean {
     return this.blocked.has(node)
   }
+  /** Reads the blocked nodes again, after a policy moved to another id outside `set` (`EnginePeerStore.prune`). */
+  reread(): void {
+    this.blocked.clear()
+    for (const row of this.db.database.prepare('SELECT node FROM net_node_policy WHERE blocked=1').all())
+      this.blocked.add(String(row.node))
+  }
+  /** Every saved policy, as `saved` gives it. */
   list(): NodePolicy[] {
     return (
       this.db.database
@@ -130,13 +146,22 @@ export class SqliteNodePolicy {
         .all() as unknown as Row[]
     ).map((row) => this.read(row))
   }
+  /**
+   * The devices an earlier version's own switch for bots kept from every bot. That switch is gone: each is taken out of
+   * every bot's Devices once (`BridgeProfileService`), then `botsMoved`. Until then it still reaches none.
+   */
+  botsOff(): NodeId[] {
+    return this.db.database.prepare("SELECT node FROM net_node_policy WHERE bots='off'").all().map((row) => row.node as NodeId)
+  }
+  botsMoved(node: NodeId): void {
+    this.db.database.prepare("UPDATE net_node_policy SET bots='use' WHERE node=?").run(node)
+  }
   set(node: NodeId, change: NodePolicyChange): NodePolicy {
     if (!isId('node', node)) throw new NetError('bad_request')
     if (
       (change.blocked !== undefined && typeof change.blocked !== 'boolean') ||
       (change.terminal !== undefined && typeof change.terminal !== 'boolean') ||
       (change.editor !== undefined && typeof change.editor !== 'boolean') ||
-      (change.bots !== undefined && !isBotLevel(change.bots)) ||
       (change.work !== undefined && typeof change.work !== 'boolean') ||
       (change.maxPermissionMode !== undefined && !isPermissionMode(change.maxPermissionMode)) ||
       (change.agentReach !== undefined && !isAgentReach(change.agentReach))
@@ -144,13 +169,12 @@ export class SqliteNodePolicy {
       throw new NetError('bad_request')
     let event: NodePolicyEvent | undefined
     this.db.transaction(() => {
-      const before = this.get(node),
+      const before = this.saved(node),
         after: NodePolicy = {
           ...before,
           ...(change.blocked === undefined ? {} : { blocked: change.blocked }),
           ...(change.terminal === undefined ? {} : { terminal: change.terminal }),
           ...(change.editor === undefined ? {} : { editor: change.editor }),
-          ...(change.bots === undefined ? {} : { bots: change.bots }),
           ...(change.work === undefined ? {} : { work: change.work }),
           ...(change.agentReach === undefined ? {} : { agentReach: change.agentReach }),
           ...(change.maxPermissionMode === undefined
@@ -160,8 +184,8 @@ export class SqliteNodePolicy {
       this.db.charge(1)
       this.db.database
         .prepare(
-          'INSERT INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at) VALUES(?,?,?,?,?,?,?,?,?) ' +
-            'ON CONFLICT(node) DO UPDATE SET blocked=excluded.blocked,max_permission_mode=excluded.max_permission_mode,terminal=excluded.terminal,editor=excluded.editor,bots=excluded.bots,agent_reach=excluded.agent_reach,work=excluded.work'
+          'INSERT INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,agent_reach,work,created_at) VALUES(?,?,?,?,?,?,?,?) ' +
+            'ON CONFLICT(node) DO UPDATE SET blocked=excluded.blocked,max_permission_mode=excluded.max_permission_mode,terminal=excluded.terminal,editor=excluded.editor,agent_reach=excluded.agent_reach,work=excluded.work'
         )
         .run(
           node,
@@ -169,12 +193,11 @@ export class SqliteNodePolicy {
           after.maxPermissionMode,
           after.terminal ? 1 : 0,
           after.editor ? 1 : 0,
-          after.bots,
           after.agentReach,
           after.work ? 1 : 0,
           after.createdAt || this.clock.now()
         )
-      event = { node, before, after: this.get(node) }
+      event = { node, before, after: this.saved(node) }
       // Listeners end live work, so they run only once the row is durable.
       this.db.afterCommit(() => {
         if (event!.after.blocked) this.blocked.add(node)
@@ -207,20 +230,19 @@ export class SqliteNodePolicy {
     }
   }
   private defaults(node: NodeId): NodePolicy {
-    return {
+    return withBots({
       node,
       blocked: false,
       maxPermissionMode: this.isPhone(node) ? DEFAULT_PHONE_MAX_PERMISSION_MODE : DEFAULT_MAX_PERMISSION_MODE,
       terminal: DEFAULT_TERMINAL_ACCESS,
       editor: DEFAULT_EDITOR_ACCESS,
-      bots: DEFAULT_BOT_LEVEL,
       agentReach: DEFAULT_AGENT_REACH,
       work: DEFAULT_WORK_ACCESS,
       createdAt: 0
-    }
+    })
   }
   private read(row: Row): NodePolicy {
-    return {
+    const policy = withBots({
       node: row.node as NodeId,
       blocked: row.blocked === 1,
       // A mode this version does not know reads as the strictest one.
@@ -230,13 +252,12 @@ export class SqliteNodePolicy {
       terminal: row.terminal === 1,
       // Anything but a stored 1 reads as off, so a value this version does not know never grants shell access.
       editor: row.editor === 1,
-      // A value this version does not know never lets a device reach a bot.
-      bots: isBotLevel(row.bots) ? row.bots : 'off',
       // A value this version does not know reaches nothing.
       agentReach: isAgentReach(row.agent_reach) ? row.agent_reach : 'none',
       // Only a stored 1 is on: a value this version does not know leaves the device to view threads.
       work: row.work === 1,
       createdAt: row.created_at
-    }
+    })
+    return row.bots === 'off' ? { ...policy, bots: 'off' } : policy
   }
 }

@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { repoProgramEnv, withoutRepoProgramsAsync } from '../git/repoPrograms'
 import { withGitDiskAdmission } from '../git/gitSpawn'
-import { gitRunError, runGitProcess, type GitProcessObserver } from '../git/runGitProcess'
+import { gitRunError, LISTING_MAX_BUFFER, runGitProcess, type GitProcessObserver } from '../git/runGitProcess'
 
 import { withCheckoutSlot } from './checkoutSlots'
 export { CHECKOUTS_PER_DISK_DEFAULT, withCheckoutSlot } from './checkoutSlots'
@@ -88,7 +88,7 @@ export async function checkoutInputsKey(cwd: string): Promise<string> {
 /** Git for these commands: the repository's own programs never run (`withoutRepoProgramsAsync`). */
 export const worktreeGit: WorktreeGit = (cwd, args, input, observer) => withGitDiskAdmission(cwd, async () => {
   const argv = await withoutRepoProgramsAsync(cwd, args, input === undefined ? undefined : { stdin: input })
-  const ran = await runGitProcess(argv, { cwd, env: repoProgramEnv(), observer, ...(input === undefined ? {} : { input }) })
+  const ran = await runGitProcess(argv, { cwd, env: repoProgramEnv(), observer, maxBuffer: LISTING_MAX_BUFFER, ...(input === undefined ? {} : { input }) })
   if (ran.error || ran.status !== 0) throw gitRunError(argv, ran)
   return ran.stdout
 })

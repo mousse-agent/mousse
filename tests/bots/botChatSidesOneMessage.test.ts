@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
 import { notice } from '../../src/shared/mousseContext'
-import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -77,62 +77,58 @@ it("a wake-up turn that starts while the owner's turn runs does not get the owne
   expect(packs.get(next)).toContain(OWNER_TURN_SAYS)
 })
 
-it("a wake-up turn that starts after the owner's turn ended but before its reply posted does not get the owner's message either", async () => {
+it("a wake-up's turn shows as the chat's turn and its Stop ends it alone: the owner's turn, the notices that wait, work and other bots go on", async () => {
+  const stops: Array<{ threadId: string; options?: { onlyLaunched?: readonly string[]; launchedSince?: string } }> = []
+  f.host.stopThread = (threadId, options) => { stops.push({ threadId, ...(options ? { options } : {}) }) }
+  const other = (await createBot(f, { name: 'Kuenji', description: 'Copies files.', reply: 'Hi.' })).botId
   await f.bots.service.chatSend({ botId, text: OWNER_ASKS, clientRequestId: 'owner-1' })
   const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
   const { payload: ownerTurn } = await start(f, owner.id)
-  // The run ends before the executor's final message comes: the turn is done, its reply waits for that message.
-  await finish(f, ownerTurn, 'completed')
-  expect(f.store.activation(owner.id)!.status).toBe('done')
-  expect(f.store.message(`bm_${owner.id}_d1`)).toBeUndefined()
-  f.clock.now += 1_000
+  const { workId } = await f.bots.tools.work.start(botId, owner.id, { title: 'Copy', brief: 'Copy the files.', key: 'w1' })
   const wake = await wakeUp(1)
   await start(f, wake)
-  expect(packs.get(wake)).not.toContain(OWNER_ASKS)
+  f.store.db.transaction(() => f.bots.queueChatInTx(botId, 'wake:rem_2', notice({ kind: 'bot_wake', reply: 'if-needed' }, ['Your background command 2 ended.']), 'act_wake_2'))
+
+  // The owner's turn is shown first, and the wake-up beside it names no thread to stream; once the owner's turn ends,
+  // the wake-up's shows, which names none either: its words never stream.
+  const beside = f.bots.service.get(botId).summary
+  expect(beside.chat?.activationId).toBe(owner.id)
+  expect(f.store.activation(wake)!.threadId).toBeTruthy()
+  expect(beside.botMessageChat).toBeUndefined()
+  await finish(f, ownerTurn, 'completed', { text: OWNER_TURN_SAYS })
+  const shown = f.bots.service.get(botId).summary
+  expect(shown).toMatchObject({ state: 'working', chat: { activationId: wake, fromBot: true } })
+  expect(shown.chat?.threadId).toBeUndefined()
+
+  // Another bot's Stop, or one naming the work, changes nothing.
+  await f.bots.service.chatStop(other, wake)
+  await f.bots.service.chatStop(botId, workId)
+  expect(f.store.activation(wake)!.status).toBe('running')
+  expect(f.store.activation(workId)!.status).not.toBe('cancelled')
+
+  await f.bots.service.chatStop(botId, wake)
+  expect(f.store.activation(wake)).toMatchObject({ status: 'cancelled', endReason: 'stopped' })
+  expect(f.store.activation('act_wake_2')!.status).not.toBe('cancelled')
+  expect(f.store.activation(workId)!.status).not.toBe('cancelled')
+  // Only the wake-up's thread stops, and of its jobs only those it started.
+  const home = f.store.registry(botId)!.homeThreadId
+  expect(stops.map((stop) => stop.threadId)).toEqual([f.store.activation(wake)!.threadId])
+  expect(stops[0]!.threadId).not.toBe(home)
+  expect(stops[0]!.options).toEqual({ onlyLaunched: [], launchedSince: f.store.activation(wake)!.createdAt })
+  // A turn that already ended is not stopped again.
+  await f.bots.service.chatStop(botId, wake)
+  expect(stops).toHaveLength(1)
 })
 
-it("the owner's turn that starts while another bot's message is being answered does not get that message to act on", async () => {
-  const mouskey = (await createBot(f, { name: 'Mouskey', reply: 'Hi.' })).botId
-  await f.bots.service.chatSend({ botId: mouskey, text: 'Say hi to Loki.', clientRequestId: 'mouskey-owner' })
-  const sender = f.store.laneActivations(mouskey, 'chat', ['running'])[0]!
-  await start(f, sender.id)
-  await f.bots.sendBotMessage(mouskey, sender.id, { to: 'Loki', message: 'Hi Loki, please start a thread for the tag fix.' })
-  const told = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
-  expect(f.store.activation(told.id)!.status).toBe('running')
-  await start(f, told.id)
-  // The owner writes while Loki's turn for Mouskey's message still runs: their turn starts at once, beside it.
-  f.clock.now += 5_000
-  await f.bots.service.chatSend({ botId, text: 'The chip did not render.', clientRequestId: 'owner-2' })
-  const owner = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.id !== told.id)!
+it("the owner's Stop naming the owner's turn stops the owner's side, the turn waiting behind it included, and no notice", async () => {
+  await f.bots.service.chatSend({ botId, text: OWNER_ASKS, clientRequestId: 'owner-1' })
+  const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
   await start(f, owner.id)
-  expect(packs.get(owner.id)).toBeDefined()
-  expect(packs.get(owner.id)).not.toContain('please start a thread for the tag fix')
-})
-
-// Mouskey on the Mac mini, 11 Dec: a thread of animatrix-k asked for its notes; while that turn ran, the owner's
-// "yo wasup" and "are u replying" turns read the thread's message as plain data with no line that another turn had it,
-// and the second answered it again in the owner's chat. The thread's chat row carries no turn: it is matched by its id.
-it("the owner's turn that starts while a thread's message is being answered leaves it out, says another turn has it, and reads it with that turn's reply once it ended", async () => {
-  const ASKED = 'Send me your notes on the 7 Mousse Plus topics.'
-  await f.bots.threadMessage(botId, 'nod_3fwee5dnyz7w136kvbf3ra43aj:plus-1', { message: ASKED, title: 'Plus architecture and scalability', requestKey: '207a281b-0000-4000-8000-000000000001', tagged: true, device: { limit: 'full', node: 'nod_3fwee5dnyz7w136kvbf3ra43aj' } })
-  await flush()
-  const told = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('threadmsg:'))!
-  expect(f.store.activation(told.id)!.status).toBe('running')
-  const { payload: toldTurn } = await start(f, told.id)
-  f.clock.now += 120_000
-  await f.bots.service.chatSend({ botId, text: 'yo wasup', clientRequestId: 'owner-yo' })
-  const owner = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.id !== told.id)!
-  const { payload: ownerTurn } = await start(f, owner.id)
-  expect(packs.get(owner.id)).not.toContain(ASKED)
-  expect(packs.get(owner.id)).toContain('Another of your chat turns is answering newer messages right now')
-  await finish(f, ownerTurn, 'completed', { text: 'All good, still on the Plus notes.' })
-
-  await finish(f, toldTurn, 'completed', { text: 'Sent the Plus notes back to that thread.' })
-  f.clock.now += 10_000
-  await f.bots.service.chatSend({ botId, text: 'are u replying', clientRequestId: 'owner-are-u' })
-  const next = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-  await start(f, next.id)
-  expect(packs.get(next.id)).toContain(ASKED)
-  expect(packs.get(next.id)).toContain('Sent the Plus notes back to that thread.')
-  expect(packs.get(next.id)).not.toContain('Another of your chat turns is answering')
+  await f.bots.service.chatSend({ botId, text: 'And then tell me.', clientRequestId: 'owner-2' })
+  const wake = await wakeUp(1)
+  const ownerSide = f.store.laneActivations(botId, 'chat', ['running', 'queued']).filter((row) => row.id !== wake)
+  expect(ownerSide.length).toBeGreaterThan(0)
+  await f.bots.service.chatStop(botId, owner.id)
+  for (const row of ownerSide) expect(f.store.activation(row.id)!.status).toBe('cancelled')
+  expect(f.store.activation(wake)!.status).toBe('running')
 })

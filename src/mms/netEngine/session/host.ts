@@ -1,18 +1,12 @@
+import { isBotLiveKind, readPosition, readSubject, type LivePosition, type LiveSubject } from '../../../shared/bridge/live'
 import { NetError } from '../../../shared/net/errors'
-import type {
-  BlobId,
-  EventId,
-  RpcId,
-  StoredRecord,
-  StreamHead,
-  StreamId
-} from '../../../shared/net'
-import type { AppendOutcome, BlobStore, EngineCaller, StreamStore } from '../../net/contracts'
+import type { BlobId, EventId, RpcId, StreamId } from '../../../shared/net'
+import type { AppendOutcome, BlobStore, EngineCaller } from '../../net/contracts'
 import type { DurableRpcDispatcher } from '../../net/sync/rpcDispatcher'
-import { engineControl, engineLimits } from '../limits'
+import { engineLimits } from '../limits'
 import { helloAbout, type HelloAbout } from './about'
 import type { HelloProofPort } from '../computerProof'
-import { HelloGate, type HeldStream } from './helloGate'
+import { HelloGate, type HeldStream, notGreeted } from './helloGate'
 import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
 import type { EngineMessage } from './frame'
 import {
@@ -26,10 +20,6 @@ import {
 /** What a message waiting for the hello weighs against the gate's byte bound. */
 const sizeOf = (message: EngineMessage): number =>
   JSON.stringify(message.header).length + message.parts.reduce((sum, part) => sum + part.byteLength, 0)
-
-/** The bytes of records one message may carry: the rest of it is the header's. */
-const recordsBudget = (): number =>
-  engineLimits().maxMessageBytes - engineLimits().headerReserveBytes
 
 /** One read of a held reply (`EngineHostPort.heldReply`), released when its stream ends. */
 export interface HeldReplyRead {
@@ -57,18 +47,23 @@ export interface BotFileRead {
 /** What the host side of an engine session needs from the profile. */
 export interface EngineHostPort {
   rpc: Pick<DurableRpcDispatcher, 'dispatch' | 'result' | 'cancel'>
-  store: StreamStore
   blobs: BlobStore
   now(): number
   /** The caller behind an inbound connection now: a serving pairing whose grant matches, or a refusal. */
   caller(connection: EngineConnection): EngineCaller
   /** Aborted when the pairing is revoked or removed (`teardown`); a lost connection does not abort handlers. */
   revoked(caller: EngineCaller): AbortSignal
-  /** §4.4: throws `forbidden` unless the caller may read `stream` now. Checked for every batch. */
-  assertReadable(stream: StreamId, caller: EngineCaller): void
-  /** The latest delta of each reply in progress on a stream, sent right after its `caughtUp`. */
-  latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
-  canFetchBlob(stream: StreamId, blob: BlobId, caller: EngineCaller): boolean
+  /**
+   * Serves a live view (`docs/plans/live-views.md`) on `channel`, or throws. `current` throws once the connection may no
+   * longer speak for the caller. Without this port a `view` is `bad_request`.
+   */
+  view?(
+    caller: EngineCaller,
+    channel: Channel,
+    subject: LiveSubject,
+    after: LivePosition | undefined,
+    current: () => void
+  ): Promise<void>
   /**
    * The whole of a paged routed reply held for `caller` (`ReplyPages.read`), read on `mousse.blob` with
    * `{ t: 'reply', id }`: absent when it is no longer held or is another caller's. Throws when the caller may not read
@@ -82,7 +77,7 @@ export interface EngineHostPort {
    * may. Without this port the read is `bad_request`, as from an older computer.
    */
   botFile?(caller: EngineCaller, request: { botId: string; path: string }): Promise<BotFileRead>
-  /** Request artifacts: the only streams a caller writes into (its own input artifacts). */
+  /** Request artifacts: the only streams a caller writes into (its own input artifacts) or reads a blob of. */
   artifacts: {
     acceptBlob(
       stream: StreamId,
@@ -105,6 +100,8 @@ export interface EngineHostPort {
       sig: Uint8Array,
       caller: EngineCaller
     ): AppendOutcome
+    /** §4.4: whether the caller may read `blob` of the request artifact `stream` now. */
+    canFetchBlob(stream: StreamId, blob: BlobId, caller: EngineCaller): boolean
   }
   name(): string
   /**
@@ -124,19 +121,14 @@ export interface EngineHostPort {
   pairback?(caller: EngineCaller, request: { routes: string[]; receipt?: string }): Promise<void>
   /** A `mousse.tunnel` stream from a caller this connection serves: one editor tunnel (Phase 1b §9.2). */
   tunnel?(connection: EngineConnection, stream: EngineStream): void
-  /**
-   * Whether `stream` is a bot stream (the bots feed, a bot's chat): those are served on `mousse.botsub` alone, and every
-   * other on `mousse.sub` alone. Absent: no stream is a bot's.
-   */
-  botStream?(stream: StreamId): boolean
   /** The method of an earlier call of `caller`'s, by its id, so its result is asked for on the label it rode on. */
   callMethod?(id: RpcId, caller: EngineCaller): string | undefined
   /** A `mousse.botview` stream from a caller this connection serves: one live view of a bot's browser. */
   botview?(connection: EngineConnection, stream: EngineStream): void
   /**
-   * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread agent's browser, on the
-   * thread's own lane (`RemoteThreadBrowsers`). Answers the listener for the stream's messages, its first included;
-   * the caller is checked for each watch there. Without it the watch is `bad_request`, as from an older app.
+   * A `mousse.rpc` stream whose first message is a `browser.watch`: one live view of a thread's browser, on the thread's
+   * own lane (`LegacyThreadBrowsers`). Answers the listener for the stream's messages, its first included; the caller is
+   * checked for each watch there. Without it the watch is `bad_request`, as from an older app.
    */
   threadview?(caller: EngineCaller, channel: Channel): (message: EngineMessage) => void
   /**
@@ -192,14 +184,15 @@ export interface StagedWrite {
 const STAGED_BACKLOG_BYTES = 4 * 1024 * 1024
 
 /**
- * Serves one inbound engine connection: the calls, subscriptions, blob reads and staged writes of the pairing
+ * Serves one inbound engine connection: the calls, live views, blob reads and staged writes of the pairing
  * it belongs to. Nothing is served to a caller whose pairing is not serving or whose grant does not match, and
  * every delivered batch is checked again (§4.4).
  */
 export class EngineHost {
-  private readonly subscriptions = new Set<HostSubscription>()
   /** The caller's `access.*` exchanges on this connection (opened with `access.open`). */
   private readonly accessChannels = new WeakSet<Channel>()
+  private accessWatch?: Channel
+  private readonly lifetime = new AbortController()
   private closed = false
   /** The connection's handshake (`HelloGate`): nothing but the hello is served until it opens. */
   private readonly gate: HelloGate
@@ -207,7 +200,7 @@ export class EngineHost {
     readonly connection: EngineConnection,
     private readonly port: EngineHostPort,
     /** `closed`: the gate closed for good (a refused proof, no hello in time); the connection serves nothing more. */
-    private readonly hooks: { closed?(reason: string): void } = {}
+    private readonly hooks: { opened?(): void; closed?(reason: string): void } = {}
   ) {
     this.gate = new HelloGate(connection, {
       caller: () => {
@@ -217,10 +210,10 @@ export class EngineHost {
       ...(port.proof ? { proof: port.proof } : {}),
       calledBy: (caller, h) => this.calledByHello(caller, h),
       reply: (role) => this.helloReply(role),
+      opened: () => this.hooks.opened?.(),
       closed: (reason) => {
         // The connection itself closing needs no word: its own close listeners hear it.
         if (this.closed) return
-        this.endSubscriptions()
         this.hooks.closed?.(reason)
       }
     })
@@ -228,35 +221,22 @@ export class EngineHost {
     connection.onClose(() => this.close())
   }
 
-  /** Sends what was added to a stream to each subscription that is caught up on it. */
-  notify(stream: StreamId): void {
-    for (const sub of this.subscriptions) if (sub.stream === stream) sub.pump()
+  accessChanged(): void {
+    const watch = this.accessWatch
+    if (!watch?.isOpen()) return
+    try {
+      watch.send({ t: 'access.changed' })
+    } catch {
+      watch.reset('closed')
+    }
   }
-  publishDelta(stream: StreamId, data: unknown, key?: string): void {
-    for (const sub of this.subscriptions) if (sub.stream === stream) sub.delta(data, key)
-  }
-  fail(stream: StreamId, code: import('../../../shared/net').NetErrorCode): void {
-    for (const sub of [...this.subscriptions])
-      if (sub.stream === stream) sub.end(new NetError(code))
-  }
-  serves(stream: StreamId): boolean {
-    for (const sub of this.subscriptions) if (sub.stream === stream && sub.live) return true
-    return false
-  }
-  /** Whether a subscription to the stream has not ended, including one still replaying or receiving a snapshot. */
-  reads(stream: StreamId): boolean {
-    for (const sub of this.subscriptions) if (sub.stream === stream) return true
-    return false
-  }
-  /** Ends every subscription this connection serves (a revocation, or a stream closed for its reader). */
-  endSubscriptions(filter?: (stream: StreamId) => boolean): void {
-    for (const sub of [...this.subscriptions])
-      if (!filter || filter(sub.stream)) sub.end(new NetError('forbidden'))
-  }
+
   close(): void {
     if (this.closed) return
     this.closed = true
-    for (const sub of [...this.subscriptions]) sub.drop()
+    this.lifetime.abort()
+    this.accessWatch?.end()
+    this.accessWatch = undefined
     this.gate.close('closed')
   }
 
@@ -268,6 +248,11 @@ export class EngineHost {
   /** Whether the connection's hello is done, so its other streams are served. */
   ready(): boolean {
     return this.gate.state === 'open'
+  }
+
+  /** Opens a relay's bulk companion on the hello of the connection it belongs to (`HelloGate.follow`). */
+  follow(): void {
+    this.gate.follow()
   }
 
   /** Whether the connection's caller is served now (`EngineHostPort.caller`). */
@@ -289,7 +274,7 @@ export class EngineHost {
     this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features, deviceKind, helloAbout(h))
   }
 
-  /** Today's hello reply. The caller's role here now (§8.4): it records it; this side enforces from its own grant. */
+  /** Today's hello reply. It names the role of the caller's grant (§8.4); what the caller may do is its access here. */
   private helloReply(role: string | undefined): EngineMessage['header'] {
     return {
       t: 'hello',
@@ -309,8 +294,8 @@ export class EngineHost {
       return
     }
     if (stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') {
-      // The tunnels and the browser views read their own stream; the caller is checked here first, and each one's own
-      // refusal as it opens (the editor's; the bot level and the bot's Devices).
+      // The tunnels and the bot browser views read their own stream; the caller is checked here first, and each one's
+      // own refusal as it opens (the editor's; the bot level and the bot's Devices).
       try {
         if (this.closed) throw new NetError('peer_offline')
         this.port.caller(this.connection)
@@ -326,15 +311,15 @@ export class EngineHost {
     const channel = new Channel(stream)
     const botLane = stream.label === 'mousse.botrpc' || stream.label === 'mousse.botsub'
     let count = 0
-    let sub: HostSubscription | undefined
-    /** A thread browser view's stream reads its own messages once its first one named it. */
+    /** A stream a view took over (a thread's browser, a live view) reads its own messages. */
     let view: ((message: EngineMessage) => void) | undefined
     const refuse = (error: unknown, phone = false): void => {
       // Once this side has answered (an upload refused at its first message, whose chunks were already on the
       // way), what follows is read and dropped: a reset now could discard the answer before it leaves.
       if (!channel.isOpen()) return
       try {
-        channel.send({ t: 'error', error: this.wireError(stream.label, error, phone) })
+        // A live view reads why it ended from its `end`.
+        channel.send({ t: isViewLabel(stream.label) ? 'end' : 'error', error: this.wireError(stream.label, error, phone) })
         channel.end()
       } catch {
         channel.reset('internal')
@@ -358,7 +343,12 @@ export class EngineHost {
       // `access.open`, access messages and pairback before the gate opens: refused.
       if (stream.label === 'mousse.hello') return this.gate.message(channel, stream.role, message, (error) => refuse(error))
       // A caller refused now is refused at once, not held for a hello.
-      if (this.gate.state === 'closed' || !this.callerNow()) return refuse(new NetError('forbidden'))
+      if (this.gate.state === 'closed') return refuse(notGreeted())
+      try {
+        this.port.caller(this.connection)
+      } catch (error) {
+        return refuse(error)
+      }
       let paused = false
       const entry: HeldStream = {
         bytes: sizeOf(message),
@@ -400,47 +390,45 @@ export class EngineHost {
         // Read for every message: a pairing removed or a grant replaced serves nothing more.
         const caller = this.port.caller(this.connection)
         phone = botLane && this.port.isPhone?.(caller) === true
-        if (
-          first &&
-          stream.label === 'mousse.rpc' &&
-          message.header.t === 'browser.watch' &&
-          this.port.threadview
-        ) {
+        if (first && stream.label === 'mousse.rpc' && message.header.t === 'browser.watch' && this.port.threadview) {
           view = this.port.threadview(caller, channel)
           return view(message)
         }
-        if (stream.label === 'mousse.sub' || stream.label === 'mousse.botsub') {
-          if (first) {
-            if (message.header.t !== 'subscribe') throw new NetError('bad_request')
-            // A bot stream only on the bot label, and every other stream only on the thread one.
-            const bot = this.port.botStream?.(message.header.stream as StreamId) === true
-            if (bot !== (stream.label === 'mousse.botsub')) throw new NetError('forbidden')
-            const created = new HostSubscription(
-              message.header.stream as StreamId,
-              channel,
-              caller,
-              this.port,
-              () => this.subscriptions.delete(created)
-            )
-            sub = created
-            this.subscriptions.add(created)
-            channel.onEnd(() => created.drop())
-          }
-          sub?.request(message.header)
+        if (isViewLabel(stream.label)) {
+          view = () => refuse(new NetError('bad_request'))
+          void this.serveView(channel, message.header, caller, stream.label).catch((error) => endView(channel, error))
           return
         }
         void this.route(stream.label, channel, message, first, caller, stream.role).catch((error) =>
           refuse(error, phone)
         )
       } catch (error) {
-        if (sub) sub.end(error)
-        else refuse(error, phone)
+        refuse(error, phone)
       }
     }
   }
 
+  /** A live view, on the label of its kind: a bot's on the bot one, every other on the thread one. */
+  private async serveView(
+    channel: Channel,
+    header: EngineMessage['header'],
+    caller: EngineCaller,
+    label: EngineStream['label']
+  ): Promise<void> {
+    if (header.t !== 'view') throw new NetError('bad_request')
+    const subject = readSubject(header)
+    if (isBotLiveKind(subject.kind) !== (label === 'mousse.botsub')) throw new NetError('forbidden')
+    if (!this.port.view) throw new NetError('bad_request')
+    await this.port.view(caller, channel, subject, readPosition(header.after), () => {
+      if (this.port.caller(this.connection).grant !== caller.grant) throw new NetError('stale_generation')
+    })
+  }
+
   private wireError(label: EngineStream['label'], error: unknown, phone: boolean) {
     const wire = toWireError(error)
+    // The connection was never set up here, which says nothing of what the caller may read: a live view asks again, and
+    // what the caller keeps of it stays.
+    if (isViewLabel(label) && wire.reason === 'not_greeted') return toWireError(new NetError('peer_offline'))
     // A refused bot and an unknown bot stay indistinguishable.
     return phone &&
       !wire.reason &&
@@ -464,6 +452,23 @@ export class EngineHost {
       case 'mousse.hello':
         if (this.accessChannels.has(channel)) {
           this.port.access!.message(caller, channel, h)
+          return
+        }
+        // A phone has no exchange: it says once, on a stream of its own, that it forgot this computer.
+        if (h.t === 'access.state' && first && this.port.access && this.port.isPhone?.(caller)) {
+          channel.onEnd(() => channel.end())
+          this.port.access.message(caller, channel, h)
+          return
+        }
+        if (h.t === 'access.watch') {
+          if (!first || Object.keys(h).length !== 1) throw new NetError('bad_request')
+          this.accessWatch?.end()
+          this.accessWatch = channel
+          channel.onEnd(() => {
+            if (this.accessWatch === channel) this.accessWatch = undefined
+            channel.end()
+          })
+          this.accessChanged()
           return
         }
         if (h.t === 'access.open') {
@@ -545,14 +550,7 @@ export class EngineHost {
     // A handler runs to its deadline: a lost connection does not stop it (the caller asks for its result on the
     // next one); only a revocation does.
     const deadline = AbortSignal.timeout(deadlineMs)
-    const signals = [deadline, this.port.revoked(caller)]
-    // The path-switch check's control: the old path closing (PATH_REPLACED) aborts what still runs on it.
-    if (engineControl('abort-on-path-replaced')) {
-      const replaced = new AbortController()
-      this.connection.onClose(() => replaced.abort(new NetError('peer_offline')))
-      signals.push(replaced.signal)
-    }
-    const signal = AbortSignal.any(signals)
+    const signal = AbortSignal.any([deadline, this.port.revoked(caller)])
     try {
       const result = await this.port.rpc.dispatch(
         h.method,
@@ -562,9 +560,12 @@ export class EngineHost {
           id,
           caller,
           signal,
+          connection: this.lifetime.signal,
           deadlineAt: this.port.now() + deadlineMs,
           progress: (data) => {
-            if (channel.isOpen()) channel.send({ t: 'progress', data })
+            if (!channel.isOpen()) return
+            channel.send({ t: 'progress', data })
+            return channel.drained()
           }
         }
       )
@@ -591,14 +592,14 @@ export class EngineHost {
     blob: BlobId,
     caller: EngineCaller
   ): Promise<void> {
-    if (!this.port.canFetchBlob(stream, blob, caller)) throw new NetError('forbidden')
+    if (!this.port.artifacts.canFetchBlob(stream, blob, caller)) throw new NetError('forbidden')
     const size = this.port.blobs.size(blob)
     const { maxBlobBytes, blobChunkBytes } = engineLimits()
     if (size === undefined || size > maxBlobBytes) throw new NetError('bad_request')
     channel.send({ t: 'blob', bytes: size })
     for (let at = 0; at < size; at += blobChunkBytes) {
       if (!channel.isOpen()) return
-      if (!this.port.canFetchBlob(stream, blob, caller)) throw new NetError('forbidden')
+      if (!this.port.artifacts.canFetchBlob(stream, blob, caller)) throw new NetError('forbidden')
       channel.send({ t: 'bytes' }, [
         this.port.blobs.read(blob, at, Math.min(blobChunkBytes, size - at))
       ])
@@ -888,202 +889,15 @@ export class EngineHost {
   }
 }
 
-/**
- * One subscription served to a caller: replay from its cursor, then live records as they are stored, each
- * batch checked again. A cursor the store cannot serve gets `snapshotRequired`, and the caller asks for the
- * snapshot on the same stream.
- */
-class HostSubscription {
-  live = false
-  private cursor?: StreamHead
-  private pumping = false
-  private ended = false
-  /** Counts each `subscribe` and `snapshot.get`: a replay or snapshot that waited for room stops if a newer one began. */
-  private run = 0
-  constructor(
-    readonly stream: StreamId,
-    private readonly channel: Channel,
-    private readonly caller: EngineCaller,
-    private readonly port: EngineHostPort,
-    private readonly forget: () => void
-  ) {}
+/** The streams of live views: a bot's, and every other. */
+const isViewLabel = (label: EngineStream['label']): boolean => label === 'mousse.sub' || label === 'mousse.botsub'
 
-  request(h: EngineMessage['header']): void {
-    if (this.ended) return
-    const run = ++this.run
-    const done = (work: Promise<void>): void =>
-      void work.catch((error) => {
-        if (this.run === run) this.end(error)
-      })
-    try {
-      if (h.t === 'subscribe') done(this.serve(h.after as StreamHead, run))
-      else if (h.t === 'snapshot.get') done(this.snapshot(run))
-      else if (h.t === 'unsubscribe') this.drop()
-      else throw new NetError('bad_request')
-    } catch (error) {
-      this.end(error)
-    }
-  }
-
-  /** Waits for room on the stream; answers whether this run still goes on. */
-  private async room(run: number): Promise<boolean> {
-    await this.channel.drained()
-    return this.run === run && !this.ended && this.channel.isOpen()
-  }
-
-  private async serve(after: StreamHead, run: number): Promise<void> {
-    if (
-      !after ||
-      !Number.isSafeInteger(after.epoch) ||
-      !Number.isSafeInteger(after.seq) ||
-      after.epoch < 0 ||
-      after.seq < 0
-    )
-      throw new NetError('bad_request')
-    this.live = false
-    this.port.assertReadable(this.stream, this.caller)
-    const store = this.port.store
-    if (store.snapshotReason(this.stream, after)) return this.requireSnapshot()
-    const head = store.head(this.stream)
-    this.channel.send({ t: 'subscribed', head, replayThrough: head.seq })
-    let cursor = { ...after }
-    while (cursor.seq < head.seq) {
-      const page = this.page(cursor, head.seq)
-      if (!page) return this.requireSnapshot()
-      cursor = this.send(page)
-      if (!(await this.room(run))) return
-    }
-    this.port.assertReadable(this.stream, this.caller)
-    this.channel.send({ t: 'caughtUp' })
-    this.cursor = cursor
-    this.live = true
-    // What was stored while the replay drained goes first: a snapshot stored meanwhile is older than the reply's
-    // latest text and would overwrite it if it came after.
-    await this.pumpPages()
-    // A reply in progress is shown at once, not only with its next update.
-    if (this.run === run && this.live && !this.ended)
-      for (const delta of this.port.latestDeltas?.(this.stream) ?? [])
-        this.delta(delta.data, delta.key)
-  }
-
-  /**
-   * Sends what was stored after the cursor. Runs on every notification; a batch is checked before it goes, and the
-   * next waits for room on the stream (a notification meanwhile finds the pump running, which reads to the head).
-   */
-  pump(): void {
-    void this.pumpPages()
-  }
-  private async pumpPages(): Promise<void> {
-    if (!this.live || this.pumping || this.ended || !this.cursor) return
-    this.pumping = true
-    const run = this.run
-    try {
-      for (;;) {
-        const head = this.port.store.head(this.stream)
-        if (head.epoch !== this.cursor.epoch) {
-          this.live = false
-          return this.requireSnapshot()
-        }
-        if (head.seq <= this.cursor.seq) return
-        const page = this.page(this.cursor, head.seq)
-        if (!page) {
-          this.live = false
-          return this.requireSnapshot()
-        }
-        this.cursor = this.send(page)
-        if (!(await this.room(run)) || !this.live || !this.cursor) return
-      }
-    } catch (error) {
-      this.end(error)
-    } finally {
-      this.pumping = false
-    }
-  }
-
-  delta(data: unknown, key?: string): void {
-    if (!this.live || this.ended) return
-    try {
-      this.port.assertReadable(this.stream, this.caller)
-      this.channel.send({ t: 'delta', data, ...(key === undefined ? {} : { key }) })
-    } catch (error) {
-      this.end(error)
-    }
-  }
-
-  private async snapshot(run: number): Promise<void> {
-    this.live = false
-    const reader = this.port.store.openSnapshot(this.stream)
-    try {
-      let done = false
-      while (!done) {
-        this.port.assertReadable(this.stream, this.caller)
-        const page = reader.next(recordsBudget(), engineLimits().recordsPerMessage)
-        done = page.done
-        if (!done && !page.records.length) throw new NetError('storage_corrupt')
-        this.channel.send(
-          { t: 'snapshot', target: reader.target, done, records: page.records.map(meta) },
-          parts(page.records)
-        )
-        if (!done && !(await this.room(run))) return
-      }
-    } finally {
-      reader.close()
-    }
-  }
-
-  private requireSnapshot(): void {
-    this.channel.send({ t: 'snapshotRequired', head: this.port.store.head(this.stream) })
-  }
-
-  private page(cursor: StreamHead, through: number): StoredRecord[] | undefined {
-    try {
-      const page = this.port.store.read(this.stream, cursor, through, recordsBudget())
-      if (!page.records.length) throw new NetError('storage_corrupt')
-      return page.records
-    } catch (error) {
-      if (error instanceof NetError && error.code === 'snapshot_required') return undefined
-      throw error
-    }
-  }
-
-  private send(records: StoredRecord[]): StreamHead {
-    this.port.assertReadable(this.stream, this.caller)
-    this.channel.send({ t: 'records', records: records.map(meta) }, parts(records))
-    const last = records.at(-1)!
-    return { epoch: last.epoch, seq: last.seq }
-  }
-
-  end(error: unknown): void {
-    if (this.ended) return
-    try {
-      if (this.channel.isOpen()) {
-        this.channel.send({ t: 'end', error: toWireError(error) })
-        this.channel.end()
-      }
-    } catch {
-      this.channel.reset('internal')
-    }
-    this.drop()
-  }
-
-  drop(): void {
-    if (this.ended) return
-    this.ended = true
-    this.live = false
-    this.forget()
-    // End this computer's half of the stream so neither side's helper keeps a half-closed stream open.
-    try {
-      this.channel.end()
-    } catch {
-      this.channel.reset('cancelled')
-    }
+/** Says why a view is not served, and ends its stream. */
+function endView(channel: Channel, error: unknown): void {
+  try {
+    if (channel.isOpen()) channel.send({ t: 'end', error: toWireError(error) })
+    channel.end()
+  } catch {
+    channel.reset('internal')
   }
 }
-
-const meta = (record: StoredRecord) => ({
-  epoch: record.epoch,
-  seq: record.seq,
-  recvTs: record.recvTs
-})
-const parts = (records: StoredRecord[]): Uint8Array[] =>
-  records.flatMap((record) => [record.envelope, record.sig])

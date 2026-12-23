@@ -9,7 +9,7 @@ from the engine commit in `native/net-helper/ENGINE_COMMIT`. This is what the ow
 | windows-x64 | `x86_64-pc-windows-msvc` | `windows-latest` | `win-unpacked` |
 | windows-arm64 | `aarch64-pc-windows-msvc` | `windows-11-arm` (GitHub-hosted) | `win-arm64-unpacked` |
 | macos-arm64 | `aarch64-apple-darwin` | `macos-15` | `mac-arm64/Mousse.app` |
-| macos-x64 | `x86_64-apple-darwin` | `macos-15-intel` | `mac/Mousse.app` |
+| macos-x64 | `x86_64-apple-darwin` | an Intel Mac, by hand (not released) | `mac/Mousse.app` |
 | linux-x64 | `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `linux-unpacked` |
 | linux-arm64 | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | `linux-arm64-unpacked` |
 
@@ -36,7 +36,7 @@ computer's architecture; electron-builder's targets follow it too, or `--x64` / 
   the commit it was built from. The script does not pass `MOUSSE_BUILD_ID` to the build, and stops when a helper it
   can run here names anything else.
 - Next to the helper, the package has `ENGINE_COMMIT` and `TARGET`.
-- `.github/workflows/package.yml` packages all six and checks each app's helper.
+- `.github/workflows/package.yml` packages all but macos-x64 and checks each app's helper.
 
 ## For the build smoke
 
@@ -121,7 +121,7 @@ v1.4.1 refuses to start with the kill switch set.
 
 ## Native phones
 
-Pair a phone through **Settings → Devices → Let a device in**. The phone sends
+Pair a phone through **Settings → Devices → Add a device**. The phone sends
 `deviceKind: "phone"` in its `mousse.hello` request after the host allows the
 pairing. This is an optional app-session field. Missing or unfamiliar values
 keep the existing computer behavior. Phones use the host's services over
@@ -134,9 +134,9 @@ Devices, `computer_list`, `bot_list` and the notice a bot reads for a message
 from another computer. A phone's version is the phone app's own and is never
 compared with the desktop's. An app that says nothing shows "Version unknown".
 
-After hello, the host offers **Use my bots on this phone**, on by default.
-Saving adds the phone to the current bots' Devices choices. Each bot's
-choice can be changed later. A bot call held while the owner picks returns
+After hello, the host asks **Let this phone use your bots?** once, with
+**Don't allow** and **Allow**, each saved at once. Allow adds the phone to
+the current bots' Devices choices. Each bot's choice can be changed later. A bot call held while the owner picks returns
 `forbidden` with reason `bots_off`. A denied or unknown bot returns
 `stream_unknown` with reason `bot_unavailable`. An empty `mousse.bots` feed
 includes `emptyReason: "no_bots_shared"`.

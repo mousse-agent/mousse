@@ -1,10 +1,11 @@
-import { createECDH } from 'node:crypto'
+import { createECDH, createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { GroupBotBridge, memoryBridgeStore } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
 import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
@@ -21,7 +22,25 @@ const PASS = 'ab'.repeat(40)
 const ISSUER = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
 const GROUP = '8'.repeat(32)
 const CHANNEL = '6'.repeat(32)
-const CAPS = ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.create', 'groups.create.status', 'groups.pass.supply', 'groups.issuers.set']
+const CAPS = [
+  'groups.list',
+  'groups.info',
+  'groups.channels.info',
+  'groups.open',
+  'groups.send',
+  'groups.join',
+  'groups.create',
+  'groups.create.status',
+  'groups.pass.supply',
+  'groups.issuers.set',
+  'groups.bots.register',
+  'groups.bots.remove',
+  'groups.bots.list',
+  'groups.bots.pending',
+  'groups.bots.mentions',
+  'groups.bots.reply',
+  'groups.bots.reply.status'
+]
 
 type Req = { id: number; op: string; input: Record<string, unknown> }
 type Frame = Record<string, unknown>
@@ -29,7 +48,12 @@ type Frame = Record<string, unknown>
 /** A child that answers each request from a script: events first, then the reply. */
 class Child extends EventEmitter {
   requests: Req[] = []
-  constructor(private readonly answer: (req: Req) => { events?: Frame[]; result?: unknown; error?: string }) {
+  constructor(
+    private readonly answer: (req: Req) => { events?: Frame[]; result?: unknown; error?: string },
+    private readonly capabilities = CAPS,
+    /** What an answer waits for, if anything: a promise that never settles is a request never answered. */
+    private readonly before: (op: string) => Promise<unknown> | undefined = () => undefined
+  ) {
     super()
   }
   stdin = new Writable({
@@ -37,8 +61,10 @@ class Child extends EventEmitter {
       const req = JSON.parse(bytes.subarray(5).toString()) as Req
       this.requests.push(req)
       done()
-      queueMicrotask(() => {
-        if (req.op === 'hello') return this.out({ re: req.id, result: { version: req.input.version, capabilities: CAPS } })
+      queueMicrotask(async () => {
+        const wait = this.before(req.op)
+        if (wait) await wait
+        if (req.op === 'hello') return this.out({ re: req.id, result: { version: req.input.version, capabilities: this.capabilities } })
         const { events = [], result, error } = this.answer(req)
         for (const event of events) this.out(event)
         this.out(error ? { re: req.id, error } : { re: req.id, result })
@@ -56,7 +82,6 @@ class Child extends EventEmitter {
 type Posted = { route: SpacesRoute; body: CborMap }
 function helper(
   options: {
-    features?: string[]
     reserve?: () => never | void
     status?: () => 'missing' | 'proxy' | 'active' | void
     resolve?: (purpose: CborValue | undefined) => number
@@ -70,7 +95,6 @@ function helper(
       available: async () => true,
       linked: () => true,
       account: () => 'acct',
-      features: () => options.features ?? ['plus-spaces-resolve', 'plus-spaces-issuers'],
       async post(route: SpacesRoute, body: Uint8Array) {
         posted.push({ route, body: decodeCbor(body) as CborMap })
         if (route === 'reserve') {
@@ -155,6 +179,55 @@ function creationChild() {
 }
 
 describe('hosted Groups through the chat Group client (D3)', () => {
+  it('reports account quota independently of the membership limit', async () => {
+    const { managed, plus } = setup(creationChild())
+    vi.spyOn(plus.transport, 'post').mockResolvedValueOnce({status:200, body:encodeCbor(new Map([[1,2],[2,60]]))})
+    expect(await managed.usage()).toEqual({used:2,limit:60})
+  })
+
+  it('keeps the same reservation while staging and waits for confirmed cancellation', async () => {
+    const { managed, plus } = setup(creationChild(), {resolve: () => 409})
+    const request = {target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'} as const
+    vi.useFakeTimers()
+    try {
+      const started = managed.create(request)
+      await vi.runAllTimersAsync()
+      expect(await started).toEqual({state:'pending'})
+    } finally { vi.useRealTimers() }
+    const reply = (state:string) => ({status:200,body:encodeCbor(new Map<number,CborValue>([[1,Buffer.from(SPACE,'hex')],[2,state]]))})
+    const post = vi.spyOn(plus.transport,'post').mockResolvedValueOnce(reply('cancelling')).mockResolvedValueOnce(reply('cancelled'))
+    expect(await managed.cancel(OP)).toEqual({state:'cancelling'})
+    expect(await managed.create(request)).toEqual({state:'failed',errorCode:'cancelled'})
+    expect(post.mock.calls.map(([,body]) => (decodeCbor(body) as CborMap).get(2))).toEqual(['cancel','cancel'])
+  })
+
+  it('replays only cancellation after both reserve and cancel lose their replies', async () => {
+    const { managed, plus, groups, dir } = setup(creationChild(), {
+      reserve: () => { throw new Error('offline') }, status: () => 'proxy'
+    })
+    const request = {target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'} as const
+    expect(await managed.create(request)).toEqual({state:'pending'})
+    expect(await managed.cancel(OP)).toEqual({state:'cancelling'})
+    const reopened = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups, dir)
+    const post = vi.spyOn(plus.transport, 'post').mockResolvedValueOnce({status:404,body:encodeCbor(new Map([[1,'not_found']]))})
+    expect(await reopened.create(request)).toEqual({state:'failed',errorCode:'cancelled'})
+    expect((decodeCbor(post.mock.calls[0][1]) as CborMap).get(2)).toBe('cancel')
+  })
+
+  it('continues past an inaccessible Group', async () => {
+    const { groups } = setup(() => ({ events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }))
+    await expect(groups.call('groups.list', {})).resolves.toEqual({groups: [], next: GROUP})
+  })
+
+  it('retries initialization when the node has not loaded its assignment', async () => {
+    const child = creationChild()
+    let attempts = 0
+    const { managed } = setup(req => req.op === 'groups.create' && ++attempts === 2
+      ? {error:'pass_required'} : child(req))
+    const result = await managed.create({target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'})
+    expect(result.state).toBe('created')
+  })
+
   it('maps the Plus wss origin to the https origin the child takes', () => {
     expect(childOrigin('wss://node.example:8443')).toBe('https://node.example:8443')
     expect(childOrigin('wss://node.example')).toBe('https://node.example')
@@ -210,14 +283,18 @@ describe('hosted Groups through the chat Group client (D3)', () => {
   })
 
   it('a lost create reply is read back with groups.create.status', async () => {
+    let first = true
     const { child, managed } = setup((req) =>
-      req.op === 'groups.create.status'
+      req.op === 'groups.create' && first
+        ? (first = false, { result: { opId: OP, state: 'reserving', devicePublicKey: DEVICE } })
+        : req.op === 'groups.pass.supply' ? { result: { state: 'ready' } }
+        : req.op === 'groups.create.status'
         ? { result: { opId: OP, state: 'created', groupId: GROUP, spaceId: SPACE, memberId: '7'.repeat(32), channelId: CHANNEL } }
         : { error: 'unavailable' }
     )
     expect(await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({ state: 'pending' })
     expect(await managed.status(OP)).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
-    expect(child.ops().filter((op) => op === 'groups.create')).toHaveLength(1)
+    expect(child.ops().filter((op) => op === 'groups.create')).toHaveLength(2)
   })
 
   it('supplies an open pass on pass_required and retries the request once', async () => {
@@ -248,37 +325,109 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await vi.waitFor(() => expect(child.ops()).toContain('groups.pass.supply'))
   })
 
+  it('joins a hosted Group: a join pass bound to the child key and invitation, supplied under the join operation', async () => {
+    const JOIN = 'e'.repeat(32)
+    const INVITE = 'f'.repeat(32)
+    const APPLICANT = '04' + '4'.repeat(128)
+    let supplied = false
+    const { child, plus, groups } = setup((req) => {
+      if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
+      if (req.op !== 'groups.join') return { error: 'unsupported' }
+      if (!supplied)
+        return {
+          events: [{ ev: 'pass.needed', purpose: 'join', joinOpId: JOIN, spaceId: SPACE, devicePublicKey: APPLICANT, inviteId: INVITE }],
+          error: 'pass_required'
+        }
+      return { result: { operationId: JOIN, state: 'pending', comparison: 'ab12', expires: 42 } }
+    })
+    const result = await groups.call('groups.join', { operationId: JOIN, locator: 'mousse://join', displayName: 'Mina' })
+    expect(result).toEqual({ operationId: JOIN, state: 'pending', comparison: 'ab12', expires: 42 })
+    const resolve = plus.posted.find((p) => p.route === 'resolve')!.body
+    expect(resolve.get(4)).toBe('join')
+    expect(Buffer.from(resolve.get(3) as Uint8Array).toString('hex')).toBe(APPLICANT)
+    expect(Buffer.from(resolve.get(7) as Uint8Array).toString('hex')).toBe(INVITE)
+    expect(resolve.has(5)).toBe(false)
+    const supply = child.requests.find((r) => r.op === 'groups.pass.supply')!.input
+    expect(supply).toMatchObject({ spaceId: SPACE, purpose: 'join', joinOpId: JOIN, pass: PASS })
+    expect(supply).not.toHaveProperty('creationOpId')
+  })
+
+  it('recovers an approved hosted join with an open pass when Plus answers conflict to the join pass', async () => {
+    const JOIN = 'e'.repeat(32)
+    const INVITE = 'f'.repeat(32)
+    const APPLICANT = '04' + '4'.repeat(128)
+    let supplied = false
+    const { child, plus, groups } = setup(
+      (req) => {
+        if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
+        if (req.op !== 'groups.join') return { error: 'unsupported' }
+        if (!supplied)
+          return {
+            events: [{ ev: 'pass.needed', purpose: 'join', joinOpId: JOIN, spaceId: SPACE, devicePublicKey: APPLICANT, inviteId: INVITE }],
+            error: 'pass_required'
+          }
+        return { result: { operationId: JOIN, state: 'joined', groupId: GROUP, memberId: '7'.repeat(32), channelId: CHANNEL } }
+      },
+      { resolve: (purpose) => (purpose === 'join' ? 409 : 200) }
+    )
+    const result = await groups.call('groups.join', { operationId: JOIN, locator: 'mousse://join', displayName: 'Mina' })
+    expect(result).toEqual({ operationId: JOIN, state: 'joined', groupId: GROUP, memberId: '7'.repeat(32), channelId: CHANNEL })
+    const resolves = plus.posted.filter((p) => p.route === 'resolve')
+    expect(resolves.map((p) => p.body.get(4))).toEqual(['join', 'open'])
+    expect(resolves[1].body.has(7)).toBe(false)
+    expect(Buffer.from(resolves[1].body.get(3) as Uint8Array).toString('hex')).toBe(APPLICANT)
+    expect(child.requests.find((r) => r.op === 'groups.pass.supply')!.input).toMatchObject({
+      spaceId: SPACE,
+      purpose: 'open',
+      joinOpId: JOIN,
+      pass: PASS
+    })
+  })
+
+  it('opens a joined Group with an open pass for the key the child names, with no creation in the journal', async () => {
+    const MEMBER = '04' + '4'.repeat(128)
+    let supplied = false
+    const { child, plus, groups } = setup((req) => {
+      if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
+      if (!supplied)
+        return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: MEMBER }], error: 'pass_required' }
+      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+    })
+    await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).resolves.toMatchObject({ head: '0' })
+    const resolve = plus.posted.find((p) => p.route === 'resolve')!.body
+    expect(resolve.get(4)).toBe('open')
+    expect(Buffer.from(resolve.get(3) as Uint8Array).toString('hex')).toBe(MEMBER)
+    expect(resolve.has(7)).toBe(false)
+    expect(child.requests.find((r) => r.op === 'groups.pass.supply')!.input).not.toHaveProperty('joinOpId')
+  })
+
+  it.each([
+    ['a join without its invitation', { purpose: 'join', joinOpId: 'e'.repeat(32), spaceId: SPACE, devicePublicKey: DEVICE }],
+    ['a join without its key', { purpose: 'join', joinOpId: 'e'.repeat(32), spaceId: SPACE, inviteId: 'f'.repeat(32) }],
+    ['a join open without its key', { purpose: 'open', joinOpId: 'e'.repeat(32), spaceId: SPACE }],
+    ['an open with an invitation', { purpose: 'open', spaceId: SPACE, devicePublicKey: DEVICE, inviteId: 'f'.repeat(32) }],
+    ['a creation open with a member key', { purpose: 'open', creationOpId: OP, spaceId: SPACE, devicePublicKey: DEVICE }]
+  ])('asks Plus for nothing on %s', async (_name, event) => {
+    const { plus, groups } = setup(() => ({ events: [{ ev: 'pass.needed', ...event }], error: 'pass_required' }))
+    await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).rejects.toMatchObject({ code: 'pass_required' })
+    expect(plus.posted.filter((p) => p.route === 'resolve')).toEqual([])
+  })
+
   it('a pass_required with no pass to give fails with that code and no event details', async () => {
     const { groups } = setup(() => ({ events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }))
     await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).rejects.toMatchObject({ code: 'pass_required' })
   })
 
-  it('an older helper without plus-spaces-issuers keeps the HTTPS hosted client', async () => {
-    const { dir, child, plus, groups } = setup(creationChild(), { features: ['plus-spaces-resolve'] })
-    const managed = new ManagedHosted(join(dir, 'managed.json'), plus.transport, groups)
-    expect(await managed.on()).toBe(false)
-    const vault = new Map<string, string>()
-    const legacy = new HostedGroups('p', join(dir, 'hosted.json'), { get: (k) => vault.get(k), set: (k, v) => (v ? vault.set(k, v) : vault.delete(k)) }, plus.transport)
-    legacy.useManaged(managed)
-    await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)
-    expect(plus.posted.map((p) => p.route)).toEqual(['group'])
-    expect(child.ops()).not.toContain('groups.create')
-  })
-
-  it('with both features and the managed ops, a new hosted create goes to the child', async () => {
+  it('with the managed ops, a new hosted create goes to the child', async () => {
     const { dir, child, plus, managed } = setup(creationChild())
     expect(await managed.on()).toBe(true)
-    const vault = new Map<string, string>()
-    const legacy = new HostedGroups('p', join(dir, 'hosted.json'), { get: (k) => vault.get(k), set: (k, v) => (v ? vault.set(k, v) : vault.delete(k)) }, plus.transport)
-    legacy.useManaged(managed)
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
     expect(await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
       state: 'created',
       groupId: GROUP,
       channelId: CHANNEL
     })
-    expect(plus.posted.map((p) => p.route)).not.toContain('group')
     expect(child.ops()).toContain('groups.create')
-    expect(vault.size).toBe(0)
   })
 
   it('writes a hosted-only chat profile once, with only the issuer keys', () => {
@@ -400,18 +549,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     vi.useRealTimers()
   })
 
-  it('a passed-through helper hello keeps both Spaces features (real feature filter)', async () => {
-    const { EngineHelper } = await import('../../../src/mms/netEngine/helper/connections')
-    const { engineSpacesTransport } = await import('../../../src/mms/groups/hosted/engineTransport')
-    const channel = { onEvent: () => undefined, onClose: () => undefined } as never
-    const real = new EngineHelper(channel, { peers: {} as never, attach: async () => undefined, name: () => 'x' })
-    real.info = { proto: [1, 2], features: ['account-access', 'plus-spaces-resolve', 'plus-spaces-issuers', 'unknown-x'] }
-    const transport = engineSpacesTransport({ currentHelper: () => real as never, plus: { linked: () => true, view: () => ({}) } })
-    expect(transport.features?.()).toEqual(expect.arrayContaining(['plus-spaces-resolve', 'plus-spaces-issuers']))
-    expect(transport.features?.()).not.toContain('unknown-x')
-  })
-
-  it('recovers an initialize that may have committed: Plus refuses open while reserved, so initialize is supplied', async () => {
+  it('uses reservation status to choose the pass when recovering a lost initialize', async () => {
     const supplied: unknown[] = []
     const { dir, plus, groups } = setup((req) => {
       if (req.op === 'groups.pass.supply') {
@@ -423,12 +561,12 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       return { events: [{ ev: 'pass.needed', purpose: 'open', creationOpId: OP, spaceId: SPACE }], error: 'pass_required' }
     }, { resolve: (purpose) => (purpose === 'open' ? 409 : 200) })
     const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
-    atomicWriteFileSync(join(dir, 'r.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, state: 'reserving' } } }))
+    atomicWriteFileSync(join(dir, 'r.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, state: 'reserved' } } }))
     const managed = new ManagedHosted(join(dir, 'r.json'), plus.transport, groups)
     // The child's `open` event for the creation arrives on a status read after a restart.
     expect(await managed.status(OP)).toMatchObject({ state: 'created' })
     expect(supplied).toEqual(['initialize'])
-    expect(plus.posted.filter((p) => p.route === 'resolve').map((p) => p.body.get(4))).toEqual(['open', 'initialize'])
+    expect(plus.posted.filter((p) => p.route === 'resolve').map((p) => p.body.get(4))).toEqual(['initialize'])
   })
 
   it('a repeated create after a lost reserve and a lost status asks status before resending reserve', async () => {
@@ -510,7 +648,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       { status: () => 'active', resolve: (purpose) => (purpose === 'initialize' ? 409 : 200) }
     )
     const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
-    atomicWriteFileSync(join(dir, 'a.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, reserveSent: true, state: 'reserving' } } }))
+    atomicWriteFileSync(join(dir, 'a.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'Atlas', displayName: 'Mina', devicePublicKey: DEVICE, spaceId: SPACE, state: 'reserved' } } }))
     const managed = new ManagedHosted(join(dir, 'a.json'), plus.transport, groups)
     expect(await managed.status(OP)).toEqual({ state: 'retry' })
     expect(await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
@@ -539,15 +677,16 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(plus.posted.filter((p) => p.route === 'reserve')).toHaveLength(1)
   })
 
-  it('a private profile with no Plus issuer pins keeps new hosted creates on HTTPS, before claiming the opId', async () => {
+  it('a private profile with no Plus issuer pins fails a new hosted create as not ready, before claiming the opId', async () => {
     const { dir, child, plus, managed } = setup(creationChild())
     pinned(dir) // a private-server profile: no plusIssuers
     expect(await managed.on()).toBe(false)
-    const vault = new Map<string, string>()
-    const legacy = new HostedGroups('p', join(dir, 'hosted.json'), { get: (k) => vault.get(k), set: (k, v) => (v ? vault.set(k, v) : vault.delete(k)) }, plus.transport)
-    legacy.useManaged(managed)
-    await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)
-    expect(plus.posted.map((p) => p.route)).toEqual(['group'])
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
+    expect(await legacy.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({
+      state: 'failed',
+      errorCode: 'hosted_not_ready'
+    })
+    expect(plus.posted).toEqual([])
     expect(child.ops()).not.toContain('groups.create')
     expect(managed.owns(OP)).toBe(false)
   })
@@ -555,13 +694,10 @@ describe('hosted Groups through the chat Group client (D3)', () => {
   it('an opId the child path already holds stays there even when the pins go away (Rule 4)', async () => {
     const { dir, plus, managed } = setup(creationChild())
     const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never
-    const vault = new Map<string, string>()
-    const legacy = new HostedGroups('p', join(dir, 'hosted.json'), { get: (k) => vault.get(k), set: (k, v) => (v ? vault.set(k, v) : vault.delete(k)) }, plus.transport)
-    legacy.useManaged(managed)
+    const legacy = new HostedGroups('p', plus.transport, () => 'Mina', managed)
     expect(await legacy.create(request)).toMatchObject({ state: 'created' })
     pinned(dir)
     expect(await legacy.create(request)).toMatchObject({ state: 'created' })
-    expect(plus.posted.map((p) => p.route)).not.toContain('group')
   })
 
   const issuersReply = (entries: CborValue[], generation: CborValue = 2) => ({
@@ -743,5 +879,1242 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(await second.on()).toBe(false)
     expect(JSON.parse(readFileSync(journal, 'utf8'))).toMatchObject({ issuerGeneration: 4, reportedGeneration: 5 })
     second.dispose()
+  })
+
+  it('resolves and supplies a bot pass with the bot public key, and runs GroupBotBridge on a hosted Group', async () => {
+    const botId = 'b'.repeat(32)
+    const memberId = 'e'.repeat(32)
+    const messageId = 'd'.repeat(32)
+    const botPub = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
+    const botHash = createHash('sha256').update(Buffer.from(botPub, 'hex')).digest('hex')
+    let botPasses = 0
+    let replied: Record<string, unknown> | undefined
+    const { child, plus, groups, managed } = setup((req) => {
+      if (req.op === 'groups.pass.supply') {
+        if (req.input.purpose === 'bot') botPasses++
+        return { result: {} }
+      }
+      if (req.op === 'groups.bots.mentions') {
+        if (botPasses === 0) {
+          return {
+            events: [
+              {
+                ev: 'pass.needed',
+                purpose: 'bot',
+                groupId: GROUP,
+                spaceId: SPACE,
+                botKeyHash: botHash,
+                botPublicKey: botPub
+              }
+            ],
+            error: 'pass_required'
+          }
+        }
+        return {
+          // Simulate early renewal alongside the first successful mentions read.
+          events:
+            botPasses === 1
+              ? [
+                  {
+                    ev: 'pass.needed',
+                    purpose: 'bot',
+                    groupId: GROUP,
+                    spaceId: SPACE,
+                    botKeyHash: botHash,
+                    botPublicKey: botPub
+                  }
+                ]
+              : [],
+          result: {
+            groupId: GROUP,
+            botId,
+            start: '0',
+            head: '1',
+            mentions: [
+              {
+                cursor: '1',
+                channelId: CHANNEL,
+                messageId,
+                memberId,
+                sequence: '1',
+                text: 'hello hosted bot'
+              }
+            ]
+          }
+        }
+      }
+      if (req.op === 'groups.bots.reply') {
+        replied = req.input
+        return { result: { messageId: 'f'.repeat(32), sequence: '2' } }
+      }
+      if (req.op === 'groups.channels.info')
+        return {
+          result: {
+            groupId: GROUP, channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, revision: '1',
+            memberIds: [memberId], botIds: [], canManage: false, adminsOnly: false, muted: false
+          }
+        }
+      if (req.op === 'groups.info')
+        return {
+          result: {
+            groupId: GROUP, name: 'Atlas', revision: '1', myMemberId: memberId, role: 'owner', membersCanAddChannels: false,
+            membersCanInvite: false, retentionDays: 0, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }],
+            members: [{ memberId, name: 'Mina', role: 'owner' }], bots: [{ botId, name: 'Helper', ownerMemberId: memberId, online: false }]
+          }
+        }
+      return { error: 'unsupported' }
+    })
+
+    const turns = { mention: vi.fn(async () => ({ reply: 'hosted reply' })) }
+    const bridge = new GroupBotBridge(groups, turns, memoryBridgeStore())
+    const outcome = await bridge.poll({ groupId: GROUP, botId, mousseBotId: 'local-bot', allowed: [memberId] })
+    expect(outcome).toBe('ok')
+    expect(turns.mention).toHaveBeenCalledWith({
+      mousseBotId: 'local-bot',
+      groupBotId: botId,
+      groupId: GROUP,
+      channelId: CHANNEL,
+      messageId,
+      memberId,
+      text: 'hello hosted bot'
+    })
+    expect(replied).toEqual({
+      groupId: GROUP,
+      botId,
+      opId: `group-reply-${messageId}`,
+      channelId: CHANNEL,
+      text: 'hosted reply'
+    })
+
+    // Plus /v1/spaces/resolve received the bot's public key in key 3 and purpose "bot" in key 4.
+    const resolve = plus.posted.find((p) => p.route === 'resolve')!
+    expect(Buffer.from(resolve.body.get(2) as Uint8Array).toString('hex')).toBe(SPACE)
+    expect(Buffer.from(resolve.body.get(3) as Uint8Array).toString('hex')).toBe(botPub)
+    expect(resolve.body.get(4)).toBe('bot')
+    expect(resolve.body.has(5)).toBe(false)
+
+    // Child received groups.pass.supply with purpose "bot" and botKeyHash (no key leaked to reply).
+    const supply = child.requests.find((r) => r.op === 'groups.pass.supply')!
+    expect(supply.input).toEqual({
+      spaceId: SPACE,
+      purpose: 'bot',
+      botKeyHash: botHash,
+      origin: 'https://node.example:8443',
+      serverKey: SERVER,
+      pass: PASS,
+      expires: 1_900_000_000_000
+    })
+
+    // Early renewal beside the mentions result supplies a second bot pass in the background.
+    await vi.waitFor(() => expect(botPasses).toBe(2))
+    managed.dispose()
+  })
+
+  it('refuses a bot pass.needed whose botPublicKey hash does not match botKeyHash', async () => {
+    const botPub = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
+    const wrongHash = '0'.repeat(64)
+    const { plus, groups, managed } = setup(() => ({
+      events: [
+        {
+          ev: 'pass.needed',
+          purpose: 'bot',
+          groupId: GROUP,
+          spaceId: SPACE,
+          botKeyHash: wrongHash,
+          botPublicKey: botPub
+        }
+      ],
+      error: 'pass_required'
+    }))
+    await expect(groups.call('groups.bots.mentions', { groupId: GROUP, botId: 'b'.repeat(32) })).rejects.toMatchObject({
+      code: 'pass_required'
+    })
+    expect(plus.posted).toHaveLength(0)
+    managed.dispose()
+  })
+
+  it('retries reserve once with the same bytes when a lost reserve is confirmed missing by status, logs safe failure info, and maps unlinked', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      let first = true
+      const { plus, managed } = setup(creationChild(), {
+        reserve: () => {
+          if (first) {
+            first = false
+            throw new SpacesTransportError('unavailable')
+          }
+        },
+        status: () => 'missing'
+      })
+      const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as const
+      expect(await managed.create(request)).toEqual({
+        state: 'created',
+        groupId: GROUP,
+        channelId: CHANNEL
+      })
+      expect(plus.posted.map((p) => p.route).slice(0, 3)).toEqual(['reserve', 'status', 'reserve'])
+      const [a, b] = plus.posted
+        .filter((p) => p.route === 'reserve')
+        .map((p) => Buffer.from(encodeCbor(p.body)).toString('hex'))
+      expect(b).toBe(a)
+      expect(warn).toHaveBeenCalled()
+      for (const call of warn.mock.calls) {
+        const text = JSON.stringify(call)
+        expect(text).not.toContain(OP)
+        expect(text).not.toContain(DEVICE)
+        expect(text).not.toContain(PASS)
+        expect(text).not.toContain('Atlas')
+      }
+
+      // A 401 `unlinked` answer finishes with `unauthorized` instead of stalling at `pending`.
+      const secondOp = '9'.repeat(32)
+      const second = setup(creationChild())
+      vi.spyOn(second.plus.transport, 'post').mockResolvedValueOnce({
+        status: 401,
+        body: encodeCbor(new Map([[1, 'unlinked']]))
+      })
+      expect(
+        await second.managed.create({ target: 'hosted', opId: secondOp, name: 'Beta', displayName: 'Mina' })
+      ).toEqual({ state: 'failed', errorCode: 'unauthorized' })
+      managed.dispose()
+      second.managed.dispose()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('syncs active spaces across paged /v1/spaces/list, stops on cursor cycles, discards stale linkGeneration, and clears on unlink/account switch', async () => {
+    const spaceA = 'a'.repeat(32)
+    const spaceB = 'b'.repeat(32)
+    const spaceC = 'c'.repeat(32)
+    const syncedInputs: Record<string, unknown>[] = []
+    let cleared = 0
+    let gen = 1
+    let linked = true
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-sync-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.hosted.sync') {
+            syncedInputs.push(req.input)
+            return out({ re: req.id, result: { active: (req.input.spaces as unknown[]).length, pruned: 0 } })
+          }
+          if (req.op === 'groups.hosted.clear') {
+            cleared++
+            return out({ re: req.id, result: { cleared: 1 } })
+          }
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    let pageCalls = 0
+    let cycle = false
+    let hold = false
+    let heldResolve: ((reply: { status: number; body: Uint8Array }) => void) | undefined
+    const transport = {
+      available: async () => true,
+      linked: () => linked,
+      account: () => 'acc',
+      features: () => ['plus-spaces-resolve', 'plus-spaces-issuers'] as const,
+      linkGeneration: () => gen,
+      post: async (route: SpacesRoute, body: Uint8Array) => {
+        if (route !== 'list') throw new SpacesTransportError('unsupported')
+        const decoded = decodeCbor(body) as CborMap
+        pageCalls++
+        if (hold) {
+          return new Promise<{ status: number; body: Uint8Array }>((resolve) => {
+            heldResolve = resolve
+          })
+        }
+        if (cycle) {
+          // Always return cursor = spaceA to trigger cycle detection.
+          return {
+            status: 200,
+            body: encodeCbor(
+              new Map<number, CborValue>([
+                [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
+                [2, Buffer.from(spaceA, 'hex')],
+                [3, 1]
+              ])
+            )
+          }
+        }
+        if (!decoded.has(1)) {
+          return {
+            status: 200,
+            body: encodeCbor(
+              new Map<number, CborValue>([
+                [
+                  1,
+                  [
+                    new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']]),
+                    new Map<number, CborValue>([[1, Buffer.from(spaceB, 'hex')], [2, 'reserved'], [3, 'owner']])
+                  ]
+                ],
+                [2, Buffer.from(spaceA, 'hex')],
+                [3, 1]
+              ])
+            )
+          }
+        }
+        return {
+          status: 200,
+          body: encodeCbor(
+            new Map<number, CborValue>([
+              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceC, 'hex')], [2, 'active'], [3, 'member']])]]
+            ])
+          )
+        }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+      generation: 1,
+      issuers: [ISSUER]
+    }))
+    try {
+      // 1. Full paged scan: filters to active only (spaceA + spaceC), complete = true.
+      expect(await managed.sync()).toEqual({ synced: true, active: 2, pruned: 0 })
+      expect(pageCalls).toBe(2)
+      expect(syncedInputs[0]).toEqual({
+        complete: true,
+        spaces: [
+          { spaceId: spaceA, state: 'active', epoch: 0, owned: true },
+          { spaceId: spaceC, state: 'active', epoch: 0, owned: false }
+        ]
+      })
+
+      // 2. Cursor cycle guard: stops and sends complete = false.
+      cycle = true
+      await managed.sync()
+      expect(syncedInputs[1]).toMatchObject({ complete: false })
+
+      // 3. Stale linkGeneration discards result without calling groups.hosted.sync.
+      cycle = false
+      const syncsBefore = syncedInputs.length
+      hold = true
+      heldResolve = undefined
+      const pending = managed.sync()
+      await vi.waitFor(() => expect(heldResolve).toBeTypeOf('function'))
+      const finish = heldResolve!
+      gen++
+      finish({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, []]])) })
+      expect(await pending).toMatchObject({ synced: false, stale: true })
+      expect(syncedInputs).toHaveLength(syncsBefore)
+      hold = false
+      heldResolve = undefined
+
+      // 4. Account switch clears before syncing; unlink clears without syncing.
+      await managed.onLinkChanged(gen, true, 'account-a')
+      expect(cleared).toBe(0)
+      await managed.onLinkChanged(++gen, true, 'account-b')
+      expect(cleared).toBe(1)
+      linked = false
+      await managed.onLinkChanged(++gen, false, undefined)
+      expect(cleared).toBe(2)
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('maps terminal Plus denial codes in pass broker to access_denied instead of pass_required', async () => {
+    const { groups, managed } = setup(() => ({
+      events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }],
+      error: 'pass_required'
+    }))
+    groups.setPassBroker(async () => {
+      throw new SpacesTransportError('unlinked')
+    })
+    await expect(groups.call('groups.info', { groupId: GROUP })).rejects.toMatchObject({ code: 'access_denied' })
+    managed.dispose()
+  })
+
+  it('retries hosted discovery after a failed sign-in attempt, stops on unlink/dispose/gen change, and avoids overlapping syncs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(1_000_000)
+    const spaceA = 'a'.repeat(32)
+    const syncedInputs: Record<string, unknown>[] = []
+    let gen = 1
+    let linked = true
+    let listCalls = 0
+    let failList: 'ok' | 'http503' | 'throw' = 'http503'
+    let failIssuers = false
+    let holdList: ((reply: { status: number; body: Uint8Array }) => void) | undefined
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-retry-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.hosted.sync') {
+            syncedInputs.push(req.input)
+            return out({ re: req.id, result: { active: (req.input.spaces as unknown[]).length, pruned: 0 } })
+          }
+          if (req.op === 'groups.hosted.clear') return out({ re: req.id, result: { cleared: 0 } })
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    const okList = () => ({
+      status: 200,
+      body: encodeCbor(
+        new Map<number, CborValue>([
+          [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
+          [3, 1]
+        ])
+      )
+    })
+    const transport = {
+      available: async () => true,
+      linked: () => linked,
+      account: () => 'acc',
+      linkGeneration: () => gen,
+      post: async (route: SpacesRoute) => {
+        if (route !== 'list') throw new SpacesTransportError('unsupported')
+        listCalls++
+        if (holdList) {
+          return new Promise<{ status: number; body: Uint8Array }>((resolve) => {
+            holdList = resolve
+          })
+        }
+        if (failList === 'throw') throw new SpacesTransportError('unavailable')
+        if (failList === 'http503') return { status: 503, body: encodeCbor(new Map([[1, 'unavailable']])) }
+        return okList()
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => {
+      if (failIssuers) throw new SpacesTransportError('unavailable')
+      return { generation: 1, issuers: [ISSUER] }
+    })
+    try {
+      // 1. Sign in while list returns 503 → retries with backoff and succeeds without restart.
+      await managed.onLinkChanged(gen, true, 'account-a')
+      expect(listCalls).toBe(1)
+      expect(syncedInputs).toHaveLength(0)
+
+      // Fails again on first retry (30 s), then succeeds on doubled backoff (60 s).
+      failList = 'throw'
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(listCalls).toBe(2)
+      expect(syncedInputs).toHaveLength(0)
+
+      failList = 'ok'
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(listCalls).toBe(3)
+      expect(syncedInputs).toHaveLength(1)
+      expect(syncedInputs[0]).toMatchObject({
+        complete: true,
+        spaces: [{ spaceId: spaceA, state: 'active', epoch: 0, owned: true }]
+      })
+
+      // 2. Unlink stops any pending retry timer immediately.
+      failList = 'http503'
+      await managed.onLinkChanged(++gen, true, 'account-b')
+      expect(listCalls).toBe(4)
+      linked = false
+      await managed.onLinkChanged(++gen, false, undefined)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(listCalls).toBe(4)
+
+      // 3. Stale generation mid-flight does not arm a retry; issuer failure while linked does retry.
+      linked = true
+      holdList = () => undefined
+      const stale = managed.sync()
+      await vi.waitFor(() => expect(listCalls).toBe(5))
+      const finishStale = holdList!
+      gen++
+      finishStale({ status: 503, body: encodeCbor(new Map([[1, 'unavailable']])) })
+      expect(await stale).toMatchObject({ synced: false, stale: true })
+      holdList = undefined
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(listCalls).toBe(5)
+
+      // 4. Concurrent sync() calls for the same generation share one in-flight request.
+      failList = 'ok'
+      holdList = () => undefined
+      const first = managed.sync()
+      const second = managed.sync()
+      await vi.waitFor(() => expect(listCalls).toBe(6))
+      const finishOverlap = holdList!
+      holdList = undefined
+      finishOverlap(okList())
+      expect(await Promise.all([first, second])).toEqual([
+        { synced: true, active: 1, pruned: 0 },
+        { synced: true, active: 1, pruned: 0 }
+      ])
+      expect(listCalls).toBe(6)
+
+      // 5. Issuer failure on a new profile retries when issuers recover.
+      failIssuers = true
+      const dir2 = mkdtempSync(join(tmpdir(), 'hosted-retry-issuers-'))
+      dirs.push(dir2)
+      const child2 = new EventEmitter() as EventEmitter & {
+        requests: Req[]
+        stdin: Writable
+        stdout: PassThrough
+        kill: () => void
+      }
+      child2.requests = []
+      child2.stdout = new PassThrough()
+      child2.kill = vi.fn(() => child2.emit('close'))
+      child2.stdin = new Writable({
+        write: (bytes: Buffer, _encoding, done) => {
+          const req = JSON.parse(bytes.subarray(5).toString()) as Req
+          child2.requests.push(req)
+          done()
+          queueMicrotask(() => {
+            const out = (v: unknown) => child2.stdout.emit('data', Buffer.from(jsonFrame(v)))
+            if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+            if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+            if (req.op === 'groups.hosted.sync') {
+              syncedInputs.push(req.input)
+              return out({ re: req.id, result: { active: (req.input.spaces as unknown[]).length, pruned: 0 } })
+            }
+            if (req.op === 'groups.hosted.clear') return out({ re: req.id, result: { cleared: 0 } })
+            out({ re: req.id, error: 'unsupported' })
+          })
+        }
+      })
+      const groups2 = new GroupService('p2', dir2, vi.fn(), () => child2 as never, () => true, () => true)
+      const managed2 = new ManagedHosted(join(dir2, 'managed.json'), transport, groups2, dir2, async () => {
+        if (failIssuers) throw new SpacesTransportError('unavailable')
+        return { generation: 1, issuers: [ISSUER] }
+      })
+      try {
+        await managed2.onLinkChanged(gen, true, 'account-b')
+        expect(listCalls).toBe(6)
+        failIssuers = false
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(listCalls).toBe(7)
+        expect(syncedInputs).toHaveLength(3)
+      } finally {
+        managed2.dispose()
+        await groups2.close()
+      }
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
+      vi.useRealTimers()
+    }
+  })
+
+  it('debounces directory-refresh discovery triggers without overlapping an in-flight sync', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(2_000_000)
+    const spaceA = 'a'.repeat(32)
+    let listCalls = 0
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-debounce-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.hosted.sync') {
+            return out({ re: req.id, result: { active: (req.input.spaces as unknown[]).length, pruned: 0 } })
+          }
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => 1,
+      post: async (route: SpacesRoute) => {
+        if (route !== 'list') throw new SpacesTransportError('unsupported')
+        listCalls++
+        return {
+          status: 200,
+          body: encodeCbor(
+            new Map<number, CborValue>([
+              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
+              [3, 1]
+            ])
+          )
+        }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+      generation: 1,
+      issuers: [ISSUER]
+    }))
+    try {
+      managed.requestSync()
+      managed.requestSync()
+      await vi.waitFor(() => expect(listCalls).toBe(1))
+      // Inside debounce window: ignored.
+      await vi.advanceTimersByTimeAsync(5_000)
+      managed.requestSync()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(listCalls).toBe(1)
+      // Past debounce window: runs again.
+      await vi.advanceTimersByTimeAsync(10_000)
+      managed.requestSync()
+      await vi.waitFor(() => expect(listCalls).toBe(2))
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
+      vi.useRealTimers()
+    }
+  })
+
+  it('gates hosted discovery on top-level CBOR key 3 === 1 and prunes discovered-only rows otherwise', async () => {
+    const spaceA = 'a'.repeat(32)
+    const spaceB = 'b'.repeat(32)
+    const syncedInputs: Record<string, unknown>[] = []
+    let discoveredCount = 0
+    let pageCalls = 0
+    let enrollment: CborValue | undefined = undefined
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-enroll-gate-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.hosted.sync') {
+            syncedInputs.push(req.input)
+            const next = (req.input.spaces as unknown[]).length
+            const pruned = req.input.complete ? Math.max(0, discoveredCount - next) : 0
+            discoveredCount = next
+            return out({ re: req.id, result: { active: next, pruned } })
+          }
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => 1,
+      post: async (route: SpacesRoute, body: Uint8Array) => {
+        if (route !== 'list') throw new SpacesTransportError('unsupported')
+        const decoded = decodeCbor(body) as CborMap
+        pageCalls++
+        if (!decoded.has(1)) {
+          const reply = new Map<number, CborValue>([
+            [1, [new Map<number, CborValue>([[1, Buffer.from(spaceA, 'hex')], [2, 'active'], [3, 'owner']])]],
+            [2, Buffer.from(spaceA, 'hex')]
+          ])
+          if (enrollment !== undefined) reply.set(3, enrollment)
+          return { status: 200, body: encodeCbor(reply) }
+        }
+        return {
+          status: 200,
+          body: encodeCbor(
+            new Map<number, CborValue>([
+              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceB, 'hex')], [2, 'active'], [3, 'member']])]]
+            ])
+          )
+        }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+      generation: 1,
+      issuers: [ISSUER]
+    }))
+    try {
+      // Seed discovered rows with enrollment enabled (key 3 === 1).
+      enrollment = 1
+      expect(await managed.sync()).toEqual({ synced: true, active: 2, pruned: 0 })
+      expect(pageCalls).toBe(2)
+      expect(syncedInputs[0]).toEqual({
+        complete: true,
+        spaces: [
+          { spaceId: spaceA, state: 'active', epoch: 0, owned: true },
+          { spaceId: spaceB, state: 'active', epoch: 0, owned: false }
+        ]
+      })
+
+      // Key 3 absent, 0, 2, or "1": do not store discovered Spaces, do not paginate, prune old rows.
+      for (const value of [undefined, 0, 2, '1'] as const) {
+        const callsBefore = pageCalls
+        enrollment = value
+        const res = await managed.sync()
+        expect(res).toEqual({ synced: true, active: 0, pruned: value === undefined ? 2 : 0 })
+        expect(pageCalls).toBe(callsBefore + 1)
+        expect(syncedInputs.at(-1)).toEqual({ spaces: [], complete: true })
+      }
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  // Nightly 368 listed Groups with no enrollment gate, and opening one saved a device key the node never bound. The
+  // client keeps that key and lists the Group as discovered each time the node refuses it.
+  it('hides a refused Group until Plus has let devices enroll on this account, and never hides a joined one', async () => {
+    const joined = {
+      groupId: GROUP,
+      name: 'testmaxx',
+      revision: '1',
+      myMemberId: '7'.repeat(32),
+      role: 'owner',
+      membersCanAddChannels: true,
+      membersCanInvite: true,
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    }
+    const refused = {
+      groupId: 'd'.repeat(32),
+      spaceId: SPACE,
+      name: 'Group 222222',
+      discovered: true,
+      owned: true,
+      epoch: 0,
+      channels: []
+    }
+    const caps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    let enrollment: CborValue | undefined
+    let reachable = true
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-refused-'))
+    dirs.push(dir)
+    const start = () => {
+      const child = new Child((req) => {
+        if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+        if (req.op === 'groups.hosted.sync') return { result: { active: 0, pruned: 0 } }
+        if (req.op === 'groups.list')
+          return req.input.cursor ? { result: { groups: [refused] } } : { result: { groups: [joined], next: GROUP } }
+        return { error: 'unsupported' }
+      }, caps)
+      const groups = new GroupService('p', dir, () => undefined, () => child, () => true, () => true)
+      const transport = {
+        available: async () => true,
+        linked: () => true,
+        account: () => 'acc',
+        post: async () => {
+          if (!reachable) throw new SpacesTransportError('unavailable')
+          const reply = new Map<number, CborValue>([[1, []]])
+          if (enrollment !== undefined) reply.set(3, enrollment)
+          return { status: 200, body: encodeCbor(reply) }
+        }
+      }
+      const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+        generation: 1,
+        issuers: [ISSUER]
+      }))
+      const names = async () => [
+        ...(await groups.call('groups.list', {})).groups,
+        ...(await groups.call('groups.list', { cursor: GROUP })).groups
+      ].map((group) => group.name)
+      const stop = async () => {
+        managed.dispose()
+        await groups.close()
+      }
+      return { child, managed, names, stop }
+    }
+
+    let run = start()
+    // Before Plus has answered, and when it answers without enrollment, only the joined Group is listed.
+    expect(await run.names()).toEqual(['testmaxx'])
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx'])
+    // Nothing is erased: the saved key is what lets this device join later.
+    expect(run.child.ops()).not.toContain('groups.hosted.clear')
+    // Plus lets devices enroll: the Group is offered again.
+    enrollment = 1
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    await run.stop()
+    // That holds across a restart while Plus can't be reached.
+    reachable = false
+    run = start()
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    // Enrollment turned off again: this device may have joined it meanwhile, and a joined Group the node refuses for a
+    // moment looks the same, so it stays listed.
+    reachable = true
+    enrollment = undefined
+    await run.managed.sync()
+    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    await run.stop()
+  })
+
+  /** A client process holding the account's Groups on `disk`, which outlives it as `client.sqlite` does. */
+  function accountWorld() {
+    const row = (name: string) => ({
+      groupId: createHash('sha256').update(name).digest('hex').slice(0, 32),
+      name,
+      revision: '1',
+      myMemberId: '7'.repeat(32),
+      role: 'owner',
+      membersCanAddChannels: true,
+      membersCanInvite: true,
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    })
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-account-'))
+    dirs.push(dir)
+    pinned(dir, [ISSUER])
+    const world = {
+      disk: ['Private', 'Account A plans'],
+      clear: 'ok' as 'ok' | 'storage_unavailable',
+      /** What each operation's answer waits for. */
+      holds: new Map<string, Promise<unknown>>(),
+      /** How many of the next client processes end at once. */
+      crashes: 0,
+      heads: '0',
+      passes: false,
+      ops: [] as string[],
+      gen: 1,
+      linked: true,
+      row,
+      path: join(dir, 'managed.json'),
+      journal: () => JSON.parse(readFileSync(join(dir, 'managed.json'), 'utf8')) as Record<string, unknown>,
+      start() {
+        const spawn = () => {
+          let killed = false
+          const child = new Child((req) => {
+            if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+            if (req.op === 'groups.hosted.sync') return { result: { active: 0, pruned: 0 } }
+            if (req.op === 'groups.hosted.clear') {
+              if (world.clear !== 'ok') return { error: world.clear }
+              const cleared = world.disk.length - 1
+              world.disk = ['Private']
+              return { result: { cleared } }
+            }
+            if (req.op === 'groups.list') return { result: { groups: world.disk.map(row) } }
+            if (req.op === 'groups.watch')
+              return { result: { groupId: req.input.groupId, channels: [{ channelId: CHANNEL, head: world.heads }] } }
+            if (req.op === 'groups.open' && world.passes)
+              return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
+            return { error: 'unsupported' }
+          }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear', 'groups.watch'], (op) => {
+            if (op !== 'hello') world.ops.push(op)
+            return world.holds.get(op)
+          })
+          if (world.crashes > 0) {
+            world.crashes--
+            queueMicrotask(() => child.emit('close'))
+          }
+          child.kill = vi.fn(() => {
+            if (!killed) queueMicrotask(() => child.emit('close'))
+            return (killed = true)
+          })
+          return child
+        }
+        const groups = new GroupService('p', dir, () => undefined, spawn, () => true, () => true)
+        const transport = {
+          available: async () => true,
+          linked: () => world.linked,
+          account: () => 'acc',
+          linkGeneration: () => world.gen,
+          post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, []]])) })
+        }
+        const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+          generation: 1,
+          issuers: [ISSUER]
+        }))
+        const names = () =>
+          groups.call('groups.list', {}).then(
+            (page) => page.groups.map((group) => group.name),
+            (error: { code?: string }) => error.code
+          )
+        const account = (name?: string) => {
+          world.linked = !!name
+          return managed.onLinkChanged(++world.gen, !!name, name)
+        }
+        const stop = async () => {
+          managed.dispose()
+          await groups.close()
+        }
+        return { groups, managed, names, account, stop }
+      }
+    }
+    return world
+  }
+
+  it.each([
+    ['client', 'account-b'],
+    ['client', undefined],
+    ['Plus', 'account-b']
+  ] as const)(
+    'with every slot waiting on the %s, nothing of the last account is answered once the account is %s',
+    async (held, next) => {
+      const world = accountWorld()
+      const run = world.start()
+      await run.account('account-a')
+      expect(await run.names()).toEqual(['Private', 'Account A plans'])
+      // Eight reads that never end, the most the client takes at once: one it never answers, or a pass Plus never gives.
+      if (held === 'client') world.holds.set('groups.open', new Promise(() => undefined))
+      else {
+        world.passes = true
+        run.groups.setPassBroker(() => new Promise(() => undefined))
+      }
+      const old = Array.from({ length: 8 }, () =>
+        run.groups
+          .call('groups.open', { groupId: world.row('Account A plans').groupId, channelId: CHANNEL })
+          .then(() => 'answered', (error: { code?: string }) => error.code)
+      )
+      await vi.waitFor(() => expect(world.ops.at(-1)).toBe('groups.open'))
+      const changed = run.account(next)
+      // Asked at the very moment of the change, before the clear has run.
+      expect(await run.names()).toEqual(['Private'])
+      await changed
+      if (held === 'client') expect(await Promise.all(old)).toEqual(Array(8).fill('unavailable'))
+      expect(world.disk).toEqual(['Private'])
+      expect(world.journal().clearing).toBeUndefined()
+      await run.stop()
+    }
+  )
+
+  it('answers no Group until a refused clear succeeds, also after a restart', async () => {
+    const world = accountWorld()
+    let run = world.start()
+    await run.account('account-a')
+    world.clear = 'storage_unavailable'
+    await run.account('account-b')
+    expect(await run.names()).toBe('unavailable')
+    expect(await run.managed.sync()).toMatchObject({ synced: false })
+    await run.stop()
+    run = world.start()
+    expect(await run.names()).toBe('unavailable')
+    world.clear = 'ok'
+    expect(await run.names()).toEqual(['Private'])
+    // Done once: what the new account adds is never cleared.
+    world.disk.push('Account B plans')
+    await run.stop()
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private', 'Account B plans'])
+    await run.stop()
+  })
+
+  it('a client that ends before it answers has not cleared anything', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    await run.names()
+    // The process ends, and the next two end too: the clear, and its retry when the new account syncs.
+    ;(run.groups as unknown as { session?: { stop(): void } }).session?.stop()
+    await vi.waitFor(() => expect((run.groups as unknown as { session?: unknown }).session).toBeUndefined())
+    world.crashes = 2
+    await run.account('account-b')
+    expect(world.disk).toContain('Account A plans')
+    expect(await run.names()).toEqual(['Private'])
+    await run.stop()
+  })
+
+  it('clears for another account that is the first one seen after a restart', async () => {
+    const world = accountWorld()
+    let run = world.start()
+    await run.account('account-a')
+    await run.stop()
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private'])
+    world.disk.push('Account B plans')
+    await run.stop()
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private', 'Account B plans'])
+    await run.stop()
+  })
+
+  it('saves whose Groups these are as soon as it can, when it could not at first', async () => {
+    const world = accountWorld()
+    let run = world.start()
+    const block = () => {
+      rmSync(world.path, { recursive: true, force: true })
+      mkdirSync(join(world.path, 'x'), { recursive: true })
+    }
+    await run.names()
+    block()
+    await run.account('account-a')
+    rmSync(world.path, { recursive: true })
+    expect(await run.names()).toEqual(['Private', 'Account A plans'])
+    const saved = readFileSync(world.path)
+    // The switch leaves nothing on disk: the clear fails, and its note can't be saved.
+    block()
+    world.clear = 'storage_unavailable'
+    await run.account('account-b')
+    await run.stop()
+    rmSync(world.path, { recursive: true })
+    writeFileSync(world.path, saved)
+    world.clear = 'ok'
+    run = world.start()
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private'])
+    await run.stop()
+  })
+
+  it('after two quick changes, answers only once the last clear is done', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    const clears = () => world.ops.filter((op) => op === 'groups.hosted.clear').length
+    let first!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (first = resolve)))
+    const b = run.account('account-b')
+    let answered = false
+    const list = run.names().then((names) => ((answered = true), names))
+    await new Promise((resolve) => setImmediate(resolve))
+    const c = run.account('account-c')
+    let second!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (second = resolve)))
+    first()
+    await vi.waitFor(() => expect(clears()).toBe(2))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(answered).toBe(false)
+    expect(world.journal().clearing).toBe(true)
+    second()
+    await Promise.all([b, c])
+    expect(await list).toEqual(['Private'])
+    expect(world.journal().clearing).toBeUndefined()
+    await run.stop()
+  })
+
+  it('a watch that was still starting when the account changed is refused', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    world.heads = '123'
+    let hello!: () => void
+    ;(run.groups as unknown as { session?: { stop(): void } }).session?.stop()
+    await vi.waitFor(() => expect((run.groups as unknown as { session?: unknown }).session).toBeUndefined())
+    world.holds.set('hello', new Promise<void>((resolve) => (hello = resolve)))
+    const watch = run.groups
+      .watch({ groupId: world.row('Account A plans').groupId, channelIds: [CHANNEL] }, 'window', () => undefined)
+      .then((reply) => reply.channels[0].head, (error: { code?: string }) => error.code)
+    const changed = run.account('account-b')
+    hello()
+    expect(await watch).toBe('unavailable')
+    await changed
+    await run.stop()
+  })
+
+  it('a clear that could not be noted as done is not run again, and nothing is answered until it is noted', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    let cleared!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (cleared = resolve)))
+    const changed = run.account('account-b')
+    // A folder in the journal's place: it can't be written.
+    rmSync(world.path)
+    mkdirSync(join(world.path, 'x'), { recursive: true })
+    cleared()
+    await changed
+    expect(await run.names()).toBe('unavailable')
+    // The same account is reported again, by name and without.
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    await run.account('account-b')
+    rmSync(world.path, { recursive: true })
+    expect(await run.names()).toEqual(['Private'])
+    expect(world.ops.filter((op) => op === 'groups.hosted.clear')).toHaveLength(1)
+    await run.stop()
+  })
+
+  it('clears for another account also when Mousse ID named none in between', async () => {
+    const world = accountWorld()
+    const run = world.start()
+    await run.account('account-a')
+    world.linked = true
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    await run.account('account-a')
+    expect(await run.names()).toEqual(['Private', 'Account A plans'])
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    await run.account('account-b')
+    expect(await run.names()).toEqual(['Private'])
+    await run.stop()
+  })
+
+  it("names whose Groups these are for a bot's notes: the same for one account, never another's, and nobody while unsure", async () => {
+    const world = accountWorld()
+    world.linked = false
+    let run = world.start()
+    expect(run.managed.groupsOwner()).toBe('local')
+    // Signed in, and Mousse ID has not named the account yet.
+    world.linked = true
+    expect(run.managed.groupsOwner()).toBeUndefined()
+    await run.account('account-a')
+    const a = run.managed.groupsOwner()
+    expect(a).toMatch(/^[0-9a-f]{32}$/)
+    await run.managed.onLinkChanged(++world.gen, true, undefined)
+    expect(run.managed.groupsOwner()).toBe(a)
+    await run.stop()
+    // Known again after a restart, before Mousse ID answers.
+    run = world.start()
+    expect(run.managed.groupsOwner()).toBe(a)
+    let cleared!: () => void
+    world.holds.set('groups.hosted.clear', new Promise<void>((resolve) => (cleared = resolve)))
+    const changed = run.account('account-b')
+    expect(run.managed.groupsOwner()).toBeUndefined()
+    cleared()
+    await changed
+    const b = run.managed.groupsOwner()
+    expect(b).toMatch(/^[0-9a-f]{32}$/)
+    expect(b).not.toBe(a)
+    world.holds.clear()
+    await run.account('account-a')
+    expect(run.managed.groupsOwner()).toBe(a)
+    await run.account(undefined)
+    expect(run.managed.groupsOwner()).toBe('local')
+    await run.stop()
+  })
+
+  it('keeps the Groups and their keys while the same account stays signed in across restarts', async () => {
+    const world = accountWorld()
+    for (let i = 0; i < 2; i++) {
+      const run = world.start()
+      await run.account('account-a')
+      await run.account('account-a')
+      expect(await run.names()).toEqual(['Private', 'Account A plans'])
+      await run.stop()
+    }
+    expect(world.ops).not.toContain('groups.hosted.clear')
+  })
+
+  // Builds before this one let a device join while enrollment was on and kept no note of it.
+  it('after an upgrade, a joined Group the node refuses for a moment comes back by itself, and then is never hidden', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-upgrade-'))
+    dirs.push(dir)
+    pinned(dir, [ISSUER])
+    writeFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations: {}, issuerGeneration: 1 }))
+    const own = {
+      groupId: GROUP,
+      name: 'Plans',
+      revision: '1',
+      myMemberId: '7'.repeat(32),
+      role: 'member',
+      membersCanAddChannels: false,
+      membersCanInvite: false,
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+    }
+    const placeholder = { groupId: 'd'.repeat(32), spaceId: SPACE, name: 'Group 222222', discovered: true, owned: false, epoch: 0, channels: [] }
+    let refused = true
+    let omitted = false
+    let lists = 0
+    const changed = vi.fn()
+    const start = () => {
+      const child = new Child((req) => {
+        if (req.op !== 'groups.list') return { result: {} }
+        lists++
+        if (omitted) return { result: { groups: [] } }
+        return refused
+          ? { result: { groups: [placeholder] } }
+          : { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }], result: { groups: [own] } }
+      })
+      const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+      const managed = new ManagedHosted(join(dir, 'managed.json'), helper().transport, groups, dir)
+      return { groups, managed, names: async () => (await groups.call('groups.list', {})).groups.map((g) => g.name) }
+    }
+    try {
+      let run = start()
+      expect(await run.names()).toEqual([])
+      // Still refused at the first look: nothing to show, so the window is left alone.
+      await vi.advanceTimersByTimeAsync(65_000)
+      expect(lists).toBe(2)
+      expect(changed).not.toHaveBeenCalled()
+      // Left out of one list altogether, as the client does when access changes while it reads the Group.
+      omitted = true
+      await vi.advanceTimersByTimeAsync(260_000)
+      expect(lists).toBe(3)
+      omitted = refused = false
+      await vi.advanceTimersByTimeAsync(1_040_000)
+      expect(changed).toHaveBeenCalledTimes(1)
+      expect(await run.names()).toEqual(['Plans'])
+      // From now on it stays, whatever Plus says about enrollment, and after a restart.
+      refused = true
+      expect(await run.names()).toEqual(['Group 222222'])
+      run.managed.dispose()
+      await run.groups.close()
+      run = start()
+      expect(await run.names()).toEqual(['Group 222222'])
+      run.managed.dispose()
+      await run.groups.close()
+      // One that stays refused is looked at ever less often, down to once an hour.
+      writeFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations: {}, issuerGeneration: 1 }))
+      changed.mockClear()
+      run = start()
+      expect(await run.names()).toEqual([])
+      lists = 0
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+      expect(lists).toBeGreaterThan(20)
+      expect(lists).toBeLessThan(30)
+      expect(changed).not.toHaveBeenCalled()
+      run.managed.dispose()
+      await run.groups.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a profile that never used Groups untouched when nobody is signed in', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-unused-'))
+    dirs.push(dir)
+    const start = vi.fn(() => undefined)
+    const groups = new GroupService('p', dir, () => undefined, start, () => true, () => false)
+    const managed = new ManagedHosted(join(dir, 'groups', 'managed.json'), { ...helper().transport, linked: () => false }, groups, dir)
+    await managed.onLinkChanged(0, false, undefined)
+    expect(readdirSync(dir)).toEqual([])
+    expect(start).not.toHaveBeenCalled()
+    managed.dispose()
   })
 })

@@ -2,7 +2,6 @@ import * as ort from 'onnxruntime-web'
 import type { PhononTtsModel } from '../../shared/readAloud'
 import { runLocalTtsWorker } from './localTtsWorker'
 import { createPhononSynthesizer } from './phononTts'
-import { spokenEnglish } from './spokenEnglish'
 import { stretchSpeech } from './timeStretch'
 
 /**
@@ -26,7 +25,7 @@ runLocalTtsWorker<PhononTtsModel>({
     })
     return {
       synthesize: async (segment, voice, speed, cut) => {
-        const audio = await phonon.synthesize(spokenEnglish(segment), voice, cut)
+        const audio = await phonon.synthesize(segment, voice, cut)
         return { samples: stretchSpeech(audio, phonon.sampleRate, speed), sampleRate: phonon.sampleRate }
       }
     }

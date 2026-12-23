@@ -165,10 +165,12 @@ let cutMessages: UIMessage[] = []
 let turnCount = 0
 let epoch = 0
 let streaming = false
+/** The transcript's width; a panel opening beside it in the app makes it narrower. */
+let width = 1000
 
 function Fixture({ list, version, status }: { list: UIMessage[]; version: number; status: 'ready' | 'streaming' }) {
   return (
-    <div style={{ height: 800, width: 1000, display: 'flex', flexDirection: 'column' }}>
+    <div style={{ height: 800, width, display: 'flex', flexDirection: 'column' }}>
       <MessageList key={version} messages={list} status={status} enableFind />
     </div>
   )
@@ -651,6 +653,13 @@ const qa = {
   },
   findFocused: () => document.activeElement === document.querySelector('input[aria-label="Find in thread"]'),
   errors: () => errors,
+  /** Whether the transcript is still on the page: an error while rendering takes the whole tree down. */
+  alive: () => Boolean(document.querySelector('.an-message-list')),
+  async setWidth(px: number): Promise<void> {
+    width = px
+    render()
+    await frames(3)
+  },
   unmount: () => root.unmount(),
 }
 

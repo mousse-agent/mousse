@@ -13,7 +13,12 @@ type Helper = {
 }
 export type SpacesEngine = {
   currentHelper(): Helper | undefined
-  plus: { linked(): boolean; view(): { plus?: { linkedAccount?: string } } }
+  plus: {
+    linked(): boolean
+    view(): { plus?: { linkedAccount?: string } }
+    generation?(): number
+    onLinkChange?(listener: (gen: number, linked: boolean, account?: string) => void): () => void
+  }
 }
 
 /**
@@ -50,7 +55,8 @@ export function engineSpacesTransport(engine: SpacesEngine): SpacesTransport {
       return probe
     },
     linked: () => engine.plus.linked(),
-    features: () => engine.currentHelper()?.features?.() ?? [],
+    linkGeneration: () => engine.plus.generation?.() ?? 0,
+    onLinkChange: (listener) => engine.plus.onLinkChange?.(listener) ?? (() => undefined),
     account() {
       const email = engine.plus.view().plus?.linkedAccount
       return email ? createHash('sha256').update(email).digest('hex').slice(0, 32) : undefined

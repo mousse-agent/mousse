@@ -1,6 +1,7 @@
 import { dirname, join } from 'path'
-import type { ApiKeyCredential, Credential, MutableModels, Provider } from '@earendil-works/pi-ai'
+import type { ApiKeyCredential, MutableModels } from '@earendil-works/pi-ai'
 import { readVercelGatewayCredits } from './vercelGatewayCredits'
+import { readOpenRouterCredits } from './openRouterCredits'
 import { planReplyProblem, UsageProblemError, usageProblemOf } from './planReplies'
 import { getEnvApiKey, getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { getModelEffortLevels } from '../../shared/modelEfforts'
@@ -16,15 +17,11 @@ import type {
   ProviderUsageWindow
 } from '../../shared/providerAuth'
 import { usageText } from './usageText'
-import {
-  isSttModelId,
-  providerSupportsStt,
-  type ProviderTranscriptionRequest,
-  type ProviderTranscriptionResult
-} from '../../shared/dictation'
-import { isTtsModelId, resolveProviderTtsVoice, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
+import type { ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../../shared/dictation'
+import type { ProviderSpeechRequest, ProviderSpeechResult } from '../../shared/readAloud'
+import { voiceOf, type VoiceModel } from '../../shared/voiceModels'
 import { getMousseHomeDir } from '../data/paths'
-import { piRetiredOf, PI_RETIRED } from '../harness/drivers/pi/retired'
+import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
 import {
   CLAUDE_PROVIDER_ID,
   isClaudeSubscriptionToken,
@@ -38,8 +35,8 @@ import { LOCAL_THINKING_DEFAULT_EFFORT } from '../../shared/localServers'
 import { enhanceProvidersWithOpenAiCompatibleFetch } from './openAiCompatibleModelFetch'
 import { PiCatalogOverlay } from './piCatalogOverlay'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
-import { requestOpenAiSpeech } from './providerSpeech'
-import { requestOpenAiTranscription } from './providerTranscription'
+import { openAiVoicePlug } from './voice/openAiVoicePlug'
+import type { VoiceConnection, VoicePlug } from './voice/voicePlug'
 import { fetchGrokCreditsViaGrpc, grokCliBillingHeaders } from './xaiBilling'
 
 const AMBIENT_PROVIDERS: Record<string, AmbientProviderInfo> = {
@@ -65,30 +62,9 @@ const AMBIENT_PROVIDERS: Record<string, AmbientProviderInfo> = {
 
 /**
  * Subscription sign-ins Mousse does not offer: Claude's belongs to the Claude Code agent, and
- * ChatGPT's (pi-ai's Sign in with ChatGPT on `openai`) to the Codex agent. The retired providers
- * (`PI_RETIRED`) offer no sign-in at all.
+ * ChatGPT's (pi-ai's Sign in with ChatGPT on `openai`) to the Codex agent.
  */
 const RETIRED_OAUTH: ReadonlySet<string> = new Set(['anthropic', 'openai'])
-
-/**
- * A provider a Mousse update retired (`PI_RETIRED`): its bundled catalog for display, and no auth.
- * The stored credential stays until a Move deletes it, but nothing resolves it: no request carries
- * it and no token is refreshed (`Models.getAuth` reads the provider as not configured).
- */
-function retiredProvider(provider: Provider): Provider {
-  const refuse = (): never => {
-    throw new Error(`${provider.name} was retired by a Mousse update. Move it in Settings → Providers.`)
-  }
-  return {
-    id: provider.id,
-    name: provider.name,
-    ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
-    auth: {},
-    getModels: () => provider.getModels(),
-    stream: refuse,
-    streamSimple: refuse
-  }
-}
 
 /** Providers whose apiKey.login needs multiple prompts (not a single secret field). */
 const GUIDED_API_KEY_PROVIDERS = new Set([
@@ -113,7 +89,8 @@ export class ProviderAuthService {
   private static readonly PI_USAGE_READERS: Readonly<Record<string, (service: ProviderAuthService, provider: ConfiguredProvider) => Promise<ProviderUsage>>> = {
     xai: (service, provider) => service.fetchXaiUsage(provider),
     'opencode-go': (service, provider) => service.fetchOpenCodeGoUsage(provider),
-    'vercel-ai-gateway': (service, provider) => service.fetchVercelGatewayUsage(provider)
+    'vercel-ai-gateway': (service, provider) => service.fetchVercelGatewayUsage(provider),
+    openrouter: (service, provider) => service.fetchOpenRouterUsage(provider)
   }
 
   private static usageReaderFor(providerId: string): ((service: ProviderAuthService, provider: ConfiguredProvider) => Promise<ProviderUsage>) | undefined {
@@ -127,6 +104,7 @@ export class ProviderAuthService {
   private readonly modelsStore: FileModelsStore
   private readonly catalogOverlay: PiCatalogOverlay
   private readonly catalogListeners = new Set<() => void>()
+  private readonly credentialListeners = new Set<(providerId: string) => void>()
   private catalogSignature = ''
   private activeSessions = new Map<string, LoginSession>()
   private initPromise: Promise<void> | null = null
@@ -138,18 +116,19 @@ export class ProviderAuthService {
 
   constructor(authPath = join(getMousseHomeDir(), 'auth.json')) {
     const home = dirname(authPath)
-    this.credentials = new FileCredentialStore(authPath)
+    this.credentials = new FileCredentialStore(authPath, undefined, (providerId) => {
+      for (const listener of this.credentialListeners) {
+        try { listener(providerId) } catch { /* a listener must not break credential persistence */ }
+      }
+    })
     this.modelsStore = new FileModelsStore(join(home, 'models-cache.json'))
     this.models = builtinModels({ credentials: this.credentials, modelsStore: this.modelsStore })
-    for (const id of Object.keys(PI_RETIRED)) {
-      const provider = this.models.getProvider(id)
-      if (provider) this.models.setProvider(retiredProvider(provider))
-    }
+    for (const id of EXCLUDED_PI_PROVIDER_IDS) this.models.deleteProvider(id)
     enhanceProvidersWithOpenAiCompatibleFetch(this.models.getProviders())
     this.catalogOverlay = new PiCatalogOverlay(join(home, 'pi-catalog-cache.json'))
     for (const provider of this.models.getProviders()) {
-      // Anthropic is replaced by the Claude SDK provider, whose catalog is live; a retired one fetches nothing.
-      if (provider.id !== CLAUDE_PROVIDER_ID && !piRetiredOf(provider.id)) this.catalogOverlay.attach(provider)
+      // Anthropic's Claude SDK provider supplies its own live catalog.
+      if (provider.id !== CLAUDE_PROVIDER_ID) this.catalogOverlay.attach(provider)
     }
     // Registered after the overlay: a local server's list is its own, never the published catalog's.
     this.local = new LocalConnections(join(home, 'local-connections.json'), this.models, this.credentials)
@@ -293,6 +272,7 @@ export class ProviderAuthService {
   }
 
   has(providerId: string): boolean {
+    if (EXCLUDED_PI_PROVIDER_IDS.has(providerId)) return false
     if (this.local.has(providerId)) return true
     if (providerId === 'anthropic') {
       const credential = this.credentials.get(providerId)
@@ -384,8 +364,6 @@ export class ProviderAuthService {
     this.ensureCatalogInitialized()
     return this.models
       .getProviders()
-      // A retired provider offers no model to choose (its entry keeps its Move prompt).
-      .filter((provider) => !piRetiredOf(provider.id))
       .map((provider) => this.toLlmProviderOption(provider.id))
       .filter((provider): provider is LlmProviderOption => provider !== null)
       .sort((a, b) => a.label.localeCompare(b.label))
@@ -393,13 +371,12 @@ export class ProviderAuthService {
 
   /** Every provider with a saved credential, and every local connection (a keyless one has none). */
   private configuredIds(): string[] {
-    const ids = this.credentials.listProviderIds()
+    const ids = this.credentials.listProviderIds().filter((id) => !EXCLUDED_PI_PROVIDER_IDS.has(id))
     return [...ids, ...this.local.ids().filter((id) => !ids.includes(id))]
   }
 
   getConfiguredLlmProviders(): LlmProviderOption[] {
-    // A retired provider stays configured (Settings, Move) but offers no model to choose.
-    const configuredIds = this.configuredIds().filter((id) => this.has(id) && !piRetiredOf(id))
+    const configuredIds = this.configuredIds().filter((id) => this.has(id))
     if (configuredIds.length === 0) return []
 
     this.ensureCatalogInitialized()
@@ -490,8 +467,6 @@ export class ProviderAuthService {
     if (RETIRED_OAUTH.has(providerId)) {
       return { success: false, error: 'Sign in with ChatGPT belongs to the Codex agent, not the OpenAI API provider.' }
     }
-    const retired = this.retiredLoginError(providerId)
-    if (retired) return { success: false, error: retired }
     const provider = this.models.getProvider(providerId)
     const oauthProvider = provider?.auth.oauth
 
@@ -511,8 +486,7 @@ export class ProviderAuthService {
   }
 
   async runApiKeyLogin(session: LoginSession, providerId: string): Promise<ProviderLoginResult> {
-    const retired = this.retiredLoginError(providerId)
-    if (retired) return { success: false, error: retired }
+    if (EXCLUDED_PI_PROVIDER_IDS.has(providerId)) return { success: false, error: `Unknown model API provider: ${providerId}` }
     if (providerId in AMBIENT_PROVIDERS) {
       return this.verifyAmbientProvider(providerId)
     }
@@ -547,8 +521,7 @@ export class ProviderAuthService {
   }
 
   async setApiKey(providerId: string, apiKey: string, env?: Record<string, string>): Promise<void> {
-    const retired = this.retiredLoginError(providerId)
-    if (retired) throw new Error(retired)
+    if (EXCLUDED_PI_PROVIDER_IDS.has(providerId)) throw new Error(`Unknown model API provider: ${providerId}`)
     const trimmed = apiKey.trim()
     if (!trimmed) {
       throw new Error('API key cannot be empty')
@@ -561,15 +534,6 @@ export class ProviderAuthService {
       key: trimmed,
       ...(env && Object.keys(env).length > 0 ? { env } : {})
     }))
-  }
-
-  /**
-   * A retired provider takes no sign-in: a new one would overwrite the device's stored credential,
-   * which another profile may still use, for an entry that cannot run.
-   */
-  private retiredLoginError(providerId: string): string | undefined {
-    const retired = piRetiredOf(providerId)
-    return retired ? `${this.getProviderDisplayName(providerId)} was retired by a Mousse update. Move it to ${retired.target} in Settings → Providers.` : undefined
   }
 
   async verifyAmbientProvider(providerId: string): Promise<ProviderLoginResult> {
@@ -594,6 +558,12 @@ export class ProviderAuthService {
     await this.credentials.delete(providerId)
   }
 
+  /** Fires when a stored provider credential identity/key changes or is deleted. */
+  onCredentialsChanged(listener: (providerId: string) => void): () => void {
+    this.credentialListeners.add(listener)
+    return () => { this.credentialListeners.delete(listener) }
+  }
+
   /**
    * Fetch subscription limits daemon-side; credentials never cross the protocol boundary. `include`
    * leaves providers out before anything is fetched (a profile's removed providers: `providerAccess`).
@@ -604,17 +574,18 @@ export class ProviderAuthService {
     const configuredProviders = this.getConfiguredProviders().filter((provider) => include(provider.id))
     const providers = await Promise.all(
       configuredProviders.map(async (provider) => {
+        if (this.local.has(provider.id) || provider.id.startsWith('local-')) return {
+          ...provider,
+          status: 'unavailable' as const,
+          windows: [],
+          problem: 'local' as const,
+          message: 'Local server (no quota).'
+        }
         if (provider.id === 'anthropic') return {
           ...provider,
           status: 'unavailable' as const,
           windows: [],
           message: 'Anthropic API key usage is billed through Claude Console; quota data is unavailable here.'
-        }
-        if (piRetiredOf(provider.id)) return {
-          ...provider,
-          status: 'unavailable' as const,
-          windows: [],
-          message: 'This connection was retired by a Mousse update. Move it in Settings → Providers.'
         }
         const reader = ProviderAuthService.usageReaderFor(provider.id)
         if (reader) return reader(this, provider)
@@ -647,33 +618,41 @@ export class ProviderAuthService {
     return usage ? usageText(label, usage) : undefined
   }
 
-  /** Speaks text with a provider's OpenAI-compatible text-to-speech model. */
-  async synthesizeSpeech(request: ProviderSpeechRequest, fetchImpl?: typeof fetch): Promise<ProviderSpeechResult> {
-    const { providerId, modelId, text } = request
-    const label = this.getProviderDisplayName(providerId)
-    const voice = isTtsModelId(modelId) ? resolveProviderTtsVoice(providerId, modelId, request.voice) : undefined
-    if (!voice) throw new Error(`${label} has no supported text-to-speech voice for ${modelId}`)
-    const models = this.models.getModels(providerId)
-    const baseUrl = (models.find((model) => model.id === modelId) ?? models[0])?.baseUrl
-    if (!baseUrl) throw new Error(`${label} has no known API address for text-to-speech`)
-    const apiKey = this.getStoredApiKey(providerId)
-    if (!apiKey) throw new Error(`${label} is not signed in. Add its API key in Settings.`)
-    return requestOpenAiSpeech({ baseUrl, apiKey, model: modelId, voice, text, providerLabel: label, fetchImpl })
+  /** The plug that runs a provider's voice models. */
+  private voicePlug(providerId: string): VoicePlug {
+    return openAiVoicePlug(providerId)
   }
 
-  /** Transcribes a recording with a provider's OpenAI-compatible speech-to-text model. */
-  async transcribeAudio(request: ProviderTranscriptionRequest, fetchImpl?: typeof fetch): Promise<ProviderTranscriptionResult> {
-    const { providerId, modelId, audio, mimeType } = request
+  /** The voice models among the models `providers` list, in their order. */
+  voiceModels(providers: readonly LlmProviderOption[]): VoiceModel[] {
+    return providers.flatMap((provider) => this.voicePlug(provider.id).list(provider))
+  }
+
+  private voiceConnection(providerId: string, modelId: string, use: string, fetchImpl: typeof fetch): VoiceConnection {
     const label = this.getProviderDisplayName(providerId)
-    if (!providerSupportsStt(providerId) || !isSttModelId(modelId)) {
-      throw new Error(`${label} has no supported speech-to-text model named ${modelId}`)
-    }
     const models = this.models.getModels(providerId)
     const baseUrl = (models.find((model) => model.id === modelId) ?? models[0])?.baseUrl
-    if (!baseUrl) throw new Error(`${label} has no known API address for speech-to-text`)
+    if (!baseUrl) throw new Error(`${label} has no known API address for ${use}`)
     const apiKey = this.getStoredApiKey(providerId)
     if (!apiKey) throw new Error(`${label} is not signed in. Add its API key in Settings.`)
-    return requestOpenAiTranscription({ baseUrl, apiKey, model: modelId, audio, mimeType, providerLabel: label, fetchImpl })
+    return { label, baseUrl, headers: { Authorization: `Bearer ${apiKey}` }, fetch: fetchImpl }
+  }
+
+  /** Speaks text with a provider's voice model. */
+  async synthesizeSpeech(request: ProviderSpeechRequest, fetchImpl: typeof fetch = fetch): Promise<ProviderSpeechResult> {
+    const { providerId, modelId, text } = request
+    const plug = this.voicePlug(providerId)
+    const { speak } = plug.can(modelId)
+    if (!speak) throw new Error(`${this.getProviderDisplayName(providerId)} has no supported text-to-speech voice for ${modelId}`)
+    return plug.speak(this.voiceConnection(providerId, modelId, 'text-to-speech', fetchImpl), { modelId, text, voice: voiceOf(speak, request.voice) })
+  }
+
+  /** Transcribes a recording with a provider's voice model. */
+  async transcribeAudio(request: ProviderTranscriptionRequest, fetchImpl: typeof fetch = fetch): Promise<ProviderTranscriptionResult> {
+    const { providerId, modelId, audio, mimeType } = request
+    const plug = this.voicePlug(providerId)
+    if (!plug.can(modelId).listen) throw new Error(`${this.getProviderDisplayName(providerId)} has no supported speech-to-text model named ${modelId}`)
+    return plug.listen(this.voiceConnection(providerId, modelId, 'speech-to-text', fetchImpl), { modelId, audio, mimeType })
   }
 
   /** Stored API key with env fallback (e.g. OPENCODE_API_KEY for OpenCode Go). */
@@ -697,8 +676,8 @@ export class ProviderAuthService {
       try {
         await this.models.getAuth(model)
       } catch (error) {
-        // The sign-in could not be renewed (an `invalid_grant`, an expired refresh token): it has to be redone.
-        throw new UsageProblemError('session_expired', friendlyOAuthError(this.getProviderDisplayName(providerId), error))
+        // Refused (an `invalid_grant`, an expired refresh token): it has to be redone. Anything else may work next time.
+        throw new UsageProblemError(signInEnded(error) ? 'session_expired' : 'unavailable', friendlyOAuthError(this.getProviderDisplayName(providerId), error))
       }
     }
     const credential = this.credentials.get(providerId) as unknown as Record<string, unknown> | undefined
@@ -788,6 +767,13 @@ export class ProviderAuthService {
     return { ...provider, ...(await readVercelGatewayCredits(apiKey)) }
   }
 
+  /** OpenRouter's account balance (or per-key cap when configured), read with the stored API key. */
+  private async fetchOpenRouterUsage(provider: ConfiguredProvider): Promise<ProviderUsage> {
+    const apiKey = this.getStoredApiKey(provider.id)
+    if (!apiKey) return { ...provider, status: 'error', windows: [], message: 'No API key' }
+    return { ...provider, ...(await readOpenRouterCredits(apiKey)) }
+  }
+
   private async fetchOpenCodeGoUsage(provider: ConfiguredProvider) {
     try {
       const apiKey = this.getStoredApiKey(provider.id)
@@ -839,20 +825,17 @@ export class ProviderAuthService {
   }
 }
 
+/** Whether a sign-in that could not be renewed was refused, not merely out of reach: only a new sign-in helps then. */
+function signInEnded(error: unknown): boolean {
+  return /invalid_grant|invalid_token|refresh token|expired|HTTP 40[01]\b/i.test(error instanceof Error ? error.message : String(error))
+}
+
 /** Collapse verbose OAuth/stack traces into a short reconnect prompt. */
 export function friendlyOAuthError(providerLabel: string, error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error)
-  const lower = detail.toLowerCase()
-  if (
-    lower.includes('invalid_grant') ||
-    lower.includes('refresh token') ||
-    lower.includes('token refresh') ||
-    lower.includes('oauth refresh failed') ||
-    lower.includes('expired')
-  ) {
-    return `${providerLabel} session expired. Reconnect it in Settings.`
-  }
-  if (lower.includes('network') || lower.includes('enotfound') || lower.includes('fetch failed')) {
+  if (signInEnded(error)) return `${providerLabel} session expired. Reconnect it in Settings.`
+  // A renewal that runs out of time ends as "Login cancelled".
+  if (/network|enotfound|fetch failed|timed? ?out|login cancelled|HTTP (?:429|5\d\d)\b/i.test(detail)) {
     return `Could not reach ${providerLabel}. Check your connection and try again.`
   }
   return `Could not refresh ${providerLabel} login. Reconnect it in Settings.`
@@ -888,46 +871,6 @@ function object(value: unknown): Record<string, unknown> | undefined {
 function percentRemainingFromUsedPercent(used: unknown): number | undefined {
   if (typeof used !== 'number' || !Number.isFinite(used)) return undefined
   return Math.max(0, Math.min(100, 100 - used))
-}
-
-/**
- * Anthropic OAuth `utilization` is a 0–1 fraction (Claude Code multiplies by 100).
- * Some payloads may already send 0–100; accept both.
- */
-export function percentRemainingFromUtilization(used: unknown): number | undefined {
-  if (typeof used !== 'number' || !Number.isFinite(used)) return undefined
-  const usedPercent = used >= 0 && used <= 1 ? used * 100 : used
-  return Math.max(0, Math.min(100, 100 - usedPercent))
-}
-
-const ANTHROPIC_USAGE_WINDOWS = [
-  ['five_hour', '5-hour'],
-  ['seven_day', 'Weekly'],
-  ['seven_day_opus', 'Weekly (Opus)'],
-  ['seven_day_sonnet', 'Weekly (Sonnet)']
-] as const
-
-export function parseAnthropicUsage(value: unknown): ProviderUsageWindow[] {
-  const root = object(value)
-  if (!root) return []
-  const rateLimits = object(root.rate_limits ?? root.rateLimits) ?? root
-
-  return ANTHROPIC_USAGE_WINDOWS.flatMap(([id, label]) => {
-    const window = object(rateLimits[id])
-    if (!window) return []
-    const remainingPercent =
-      percentRemainingFromUtilization(window.utilization) ??
-      percentRemainingFromUsedPercent(window.used_percentage ?? window.usedPercentage)
-    if (remainingPercent === undefined) return []
-    return [
-      {
-        id,
-        label,
-        remainingPercent,
-        resetsAt: readString(window, 'resets_at', 'resetsAt')
-      }
-    ]
-  })
 }
 
 function readNestedNumber(value: unknown, ...keys: string[]): number | undefined {

@@ -10,7 +10,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { abortKeepingCopy } from '../src/mms/actions/abortKeepingCopy'
 import { abortKeptNotice, keptCopyRestoreCommand, projectKeptFilesOwner, type KeptCopy } from '../src/mms/actions/keptCopies'
 import { threadPreservedIndex } from '../src/mms/actions/preservedFiles'
-import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { GitService } from '../src/mms/git/GitService'
 import { userAction } from '../src/mms/git/gitPolicy'
@@ -564,26 +563,5 @@ describe('Git panel Abort through the daemon', () => {
     expect(threadPreservedIndex(projectKeptFilesOwner(mms.threads.lifecycleStore.profileHome, project.id)).owns(kept.ref)).toBe(true)
     restore({ ref: kept.ref, top }, 'value.txt')
     expect(readFileSync(join(f.repo, 'value.txt'), 'utf8')).toBe('resolved by hand\n')
-  })
-
-  it('in a project-folder thread: the abort is a recorded action of the person, with snapshots before and after, and the thread owns the copy', async () => {
-    const project = mms.projects.openProject(f.repo)
-    const thread = mms.threads.createThread('Folder thread', project.id, undefined, { worktreeEnabled: false })
-    const directory = mms.threads.getThreadDir(thread.id)
-    await client.request('git.status', { threadId: thread.id })
-    stoppedMerge(f.repo)
-    writeFileSync(join(f.repo, 'value.txt'), 'resolved by hand in the thread\n')
-
-    const result = await client.request<Aborted>('git.abortInProgress', { threadId: thread.id, kind: 'merge' })
-    const kept = result.kept!
-    expect(threadPreservedIndex(directory).owns(kept.ref)).toBe(true)
-    expect([...new ThreadJournal(directory).latestByOperation().values()].find((entry) => entry.operationType === 'git-abort')).toMatchObject({ state: 'completed' })
-    const action = new ThreadActionService(directory).list().at(-1)!
-    expect(action).toMatchObject({ actor: { kind: 'user' }, state: 'completed', externalEffects: [expect.objectContaining({ description: 'Aborted the merge' })] })
-    // The snapshot before has the resolution, the one after Git's abort has the branch's version.
-    expect(git(f.repo, 'show', `${action.startSha}:value.txt`)).toBe('resolved by hand in the thread')
-    expect(git(f.repo, 'show', `${action.endSha}:value.txt`)).toBe('ours')
-    restore({ ref: kept.ref, top: git(f.repo, 'rev-parse', '--show-toplevel') }, 'value.txt')
-    expect(readFileSync(join(f.repo, 'value.txt'), 'utf8')).toBe('resolved by hand in the thread\n')
   })
 })

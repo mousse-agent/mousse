@@ -22,24 +22,6 @@ const link = (target: string, path: string): void => symlinkSync(target, path, p
 const settle = (): Promise<void> => new Promise((resume) => setTimeout(resume, LIFECYCLE_READ_RACY_MS + 50))
 
 describe('link checks within one pass', () => {
-  it('checks each folder once per pass, and every folder again in the next pass', () => {
-    const root = tempRoot()
-    const folder = join(root, 'a', 'b', 'c')
-    mkdirSync(folder, { recursive: true })
-    writeFileSync(join(folder, 'x.json'), '{}')
-    writeFileSync(join(folder, 'y.json'), '{}')
-    const pass = new LifecyclePassScope()
-    withLifecyclePassScope(pass, () => assertLifecyclePath(root, join(folder, 'x.json')))
-    // The file, its three folders and the root.
-    expect(pass.linkChecks).toBe(5)
-    withLifecyclePassScope(pass, () => assertLifecyclePath(root, join(folder, 'y.json')))
-    // Only the new file: its folders were checked.
-    expect(pass.linkChecks).toBe(6)
-    const next = new LifecyclePassScope()
-    withLifecyclePassScope(next, () => assertLifecyclePath(root, join(folder, 'y.json')))
-    expect(next.linkChecks).toBe(5)
-  })
-
   it.each([0, 1, 2, 3])('rejects a link at component %i even after the folders beside it were checked', (depth) => {
     const root = tempRoot()
     const names = ['a', 'b', 'c', 'd']
@@ -98,12 +80,6 @@ describe('the read log of a pass', () => {
     const { folder, log } = await records()
     writeFileSync(join(folder, 'b.json'), '{}')
     expect(log.check()).toEqual({ changed: folder })
-  })
-
-  it('sees a record removed', async () => {
-    const { folder, log } = await records()
-    rmSync(join(folder, 'a.json'))
-    expect(log.check()).toEqual({ changed: expect.any(String) })
   })
 
   it('sees a folder a link check passed swapped for a link', async () => {

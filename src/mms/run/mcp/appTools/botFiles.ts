@@ -1,5 +1,6 @@
 import { StringDecoder } from 'node:string_decoder'
-import { Type, type Tool } from '@earendil-works/pi-ai'
+import type { Tool } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { fileWall, pathFormWall, runtimeExpandedPath } from '../../../bots/authority/botAuthority'
 import { BotFileAccessError, NO_FILE_SCOPE, listChecked, openReadChecked, withOwnFolders, writeChecked, type BotFileRefusal, type BotFileUnusable } from '../../../bots/files/BotFileAccess'
 import { localPathOf } from '../../../data/closedPlaces'
@@ -65,6 +66,7 @@ const error = (text: string): ToolOutcome => ({ text, isError: true })
 /** The file check of a bot's turn with its own folders open: its files folder and the turn's scratch folder. */
 export function scopeOf(bot: BotAuthority): BotFileScope | undefined {
   if (!bot.workspace) return undefined
+  if (bot.workspace.sharedOnly) return bot.files ?? NO_FILE_SCOPE
   const own = [bot.workspace.files, bot.workspace.scratch].filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
   return withOwnFolders(own, bot.files ?? NO_FILE_SCOPE)
 }

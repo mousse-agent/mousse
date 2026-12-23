@@ -14,7 +14,7 @@ import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import { ThreadRuntime } from './ThreadRuntime'
 import type { UnseenDoneStore } from './UnseenDoneStore'
 import { hasLiveWork, type LiveWorkMarks } from './LiveWorkMarks'
-import type { Agent, AgentStatus, Task, ThreadActivityState } from '../../shared/types'
+import { isThreadActivityActive, type Agent, type AgentStatus, type PendingUserQuestions, type Task, type ThreadActivityState } from '../../shared/types'
 import { forEachYielding } from '../startup/startupTiming'
 
 const BUSY_AGENT_STATUSES: ReadonlySet<AgentStatus> = new Set([
@@ -35,8 +35,11 @@ export function deriveThreadActivity(
   agents: ReadonlyArray<Pick<Agent, 'status'>>,
   hasPendingDelegations = false,
   hasBackgroundWork = false,
-  hasPendingQuestions = false
+  hasPendingQuestions = false,
+  /** Its agent asked a person for a step in its browser and has not gone on to other work since. */
+  waitsInBrowser = false
 ): ThreadActivityState {
+  if (waitsInBrowser && turnActivity !== 'paused') return 'awaiting_input'
   if (hasPendingQuestions && (turnActivity === 'processing' || turnActivity === 'waiting')) return 'awaiting_input'
   if (turnActivity !== 'idle' && turnActivity !== 'completed') return turnActivity
   return hasPendingDelegations || hasBackgroundWork || agents.some((agent) => BUSY_AGENT_STATUSES.has(agent.status))
@@ -121,6 +124,16 @@ export class ThreadRuntimeManager extends EventEmitter {
     this.unseenDone = deps.unseenDone ?? null
     this.liveWork = deps.liveWork ?? null
 
+    // A step in the browser waits on the person although no turn does. Before the question itself is announced, so a
+    // window hears of it once.
+    deps.questions.on('pending', ({ threadId, questions }: PendingUserQuestions & { threadId: string }) => {
+      if (questions[0]?.browser) this.publishDerivedActivity(threadId, this.getOrHydrate(threadId))
+    })
+    deps.questions.on('cleared', ({ threadId }: { threadId: string }) => {
+      const rt = this.runtimes.get(threadId)
+      if (rt) this.publishDerivedActivity(threadId, rt)
+    })
+
     // Wire per-session agent/task registries from orchestrator hydration.
     deps.orchestrator.setRuntimeManager(this)
   }
@@ -155,7 +168,7 @@ export class ThreadRuntimeManager extends EventEmitter {
       this.attachRegistryListeners(threadId, rt)
     }
     if (this.threadStore?.getThread(threadId)) {
-      const data = saved ?? this.threadStore.loadThreadWorkState(threadId)
+      const data = saved ?? this.threadStore.loadThreadRegistries(threadId)
       rt.loadAgents(data.agents)
       rt.loadTasks(data.tasks)
     }
@@ -210,7 +223,7 @@ export class ThreadRuntimeManager extends EventEmitter {
   }
 
   /**
-   * Persist agents+tasks only — never messageQueue / messages / llmContext here.
+   * Persist agents+tasks only — never messageQueue / messages / contextState here.
    * Merges with existing thread data so concurrent turn persistence cannot clobber.
    */
   persistAgentsTasks(threadId: string): void {
@@ -323,12 +336,17 @@ export class ThreadRuntimeManager extends EventEmitter {
     force = false
   ): void {
     const hasPendingQuestions = rt.pendingQuestionIds.size > 0 || (this.questions?.listPendingForThread(threadId).length ?? 0) > 0
+    const turnActivity = this.turnActivity.get(threadId) ?? rt.activity
+    // A later turn that runs while the request is open shows as the work it is.
+    const laterTurn = isThreadActivityActive(turnActivity) ? this.orchestrator?.getTurnState(threadId).turnId : undefined
+    const waitsInBrowser = this.questions?.browserAsks(threadId).some((ask) => !laterTurn || ask.runId === laterTurn) ?? false
     const state = this.settling(threadId, rt, deriveThreadActivity(
-      this.turnActivity.get(threadId) ?? rt.activity,
+      turnActivity,
       rt.agents.list(),
       this.pendingDelegations.has(threadId),
       this.pendingBackgroundWork.has(threadId) || this.pendingMonitors.has(threadId) || this.pendingWakes.has(threadId),
-      hasPendingQuestions
+      hasPendingQuestions,
+      waitsInBrowser
     ))
     if (!force && state === rt.activity) return
     if (state !== rt.activity) rt.setActivity(state)
@@ -421,6 +439,11 @@ export class ThreadRuntimeManager extends EventEmitter {
 
   getActivity(threadId: string): ThreadActivityState {
     return this.getOrHydrate(threadId).activity
+  }
+
+  /** What a thread does now, without reading one nobody opened yet: undefined for it. */
+  knownActivity(threadId: string): ThreadActivityState | undefined {
+    return this.runtimes.get(threadId)?.activity
   }
 
   getActivitySnapshot(): Record<string, ThreadActivityState> {
@@ -667,7 +690,7 @@ export class ThreadRuntimeManager extends EventEmitter {
       }
       for (const task of rt.tasks.list()) {
         if (task.status === 'in_progress') {
-          rt.tasks.updateStatus(task.id, 'interrupted')
+          rt.tasks.update(task.id, { status: 'interrupted' })
         }
       }
       // An agent still running across the restart (a terminal that lives on) keeps the thread listed for the next one.

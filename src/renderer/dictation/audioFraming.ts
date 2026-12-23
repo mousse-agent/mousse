@@ -7,8 +7,13 @@ import type { LocalSttModel } from '../../shared/dictation'
 
 /** Leading audio kept before the first sound, so the opening phoneme stays whole. */
 export const LEAD_IN_SECONDS = 0.1
-/** Parakeet models decode clips shorter than this poorly; shorter clips get trailing silence. */
-export const NEMO_MIN_SECONDS = 1.5
+/**
+ * Parakeet clips shorter than this go to the model as recorded. Parakeet normalises its features
+ * over the whole clip, so trimming or padding a short clip shifts that normalisation enough to lose
+ * the word: on 200 one-word recordings (Google Speech Commands, 1 s each) trimming and padding to
+ * 1.5 s returned no text for 19, and the clips as recorded for none.
+ */
+export const NEMO_SHORT_CLIP_SECONDS = 1.5
 /** Silence after the speech, so Parakeet Unified keeps the last word and closing punctuation. */
 export const UNIFIED_TAIL_SECONDS = 0.4
 
@@ -35,16 +40,16 @@ export function trimLeadingSilence(samples: Float32Array, sampleRate: number, ke
 }
 
 /**
- * Returns a fresh copy of the segment framed for the model: leading silence trimmed to 100 ms,
- * 400 ms of trailing silence for Parakeet Unified English, and Parakeet clips padded with trailing
- * silence to 1.5 s. Padding never makes the clip longer than the model's longest segment.
+ * Returns a fresh copy of the segment framed for the model: leading silence trimmed to 100 ms and
+ * 400 ms of trailing silence for Parakeet Unified English. A Parakeet clip shorter than 1.5 s is
+ * copied as recorded. Padding never makes the clip longer than the model's longest segment.
  */
 export function frameAudioForModel(model: LocalSttModel, samples: Float32Array): Float32Array {
   const rate = model.sampleRate
+  if (model.runtime === 'nemo-transducer' && samples.length < NEMO_SHORT_CLIP_SECONDS * rate) return samples.slice()
   const speech = trimLeadingSilence(samples, rate)
   let length = speech.length
   if (model.id === 'parakeet-unified-en-0.6b') length += Math.round(UNIFIED_TAIL_SECONDS * rate)
-  if (model.runtime === 'nemo-transducer') length = Math.max(length, Math.ceil(NEMO_MIN_SECONDS * rate))
   length = Math.max(speech.length, Math.min(length, Math.floor(model.maxSegmentSeconds * rate)))
   const framed = new Float32Array(length)
   framed.set(speech)

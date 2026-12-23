@@ -79,7 +79,8 @@ it('puts a bubble\'s time on its last line or under it, never over words; remind
     expect(evidence.rest.map((row) => row.state), all).toEqual(['on', 'on', 'paused', 'on'])
     expect(soon!.soon, all).toBe(true)
     expect(soon!.rest, all).toMatch(/^in \d{1,2}:\d\d$/)
-    expect(soon!.hover, all).toMatch(/^Today /)
+    // Tomorrow when the test runs just before midnight.
+    expect(soon!.hover, all).toMatch(/^(Today|Tomorrow) /)
     expect(long!.text, all).toContain('so the skin can settle.')
     expect(long!.text, all).not.toContain('…')
     expect(long!.rest, all).toMatch(/^Thu /)

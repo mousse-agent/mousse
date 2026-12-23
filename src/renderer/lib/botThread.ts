@@ -30,7 +30,7 @@ export async function openBotThread(botId: string, threadId: string): Promise<vo
   app.setSidebarMode('chats')
   const chats = useChatsStore.getState()
   if (botId !== chats.activeBotId) useBotsStore.setState({ aboutOpen: false, error: null })
-  useChatsStore.setState({ activeBotId: botId, openingBotId: null, botThread: { botId, threadId }, activeChatId: null, conversation: null, error: null, errorSource: null, loading: false })
+  useChatsStore.setState({ activeBotId: botId, openingBotId: null, botThread: { botId, threadId } })
   if (app.activeThreadId === threadId && !app.openingThreadId) return
   // A select that fails is settled by selectOrSettle (the chat stops waiting for its view); a row click has nothing to add.
   await openAndSelect(threadId, { keepWorkspace: true }).catch(() => undefined)

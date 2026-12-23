@@ -1,9 +1,8 @@
 import { botMessageInput } from '../../../src/shared/bots/personal/botMessages'
-import { botFixture, createBot } from '../botFixture'
 import { dataFrame, splitDataFrames } from '../../../src/shared/bots/personal/dataFrames'
 import { afterEach, expect, it } from 'vitest'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
-import { wakeInput, wakeFiredLabel, type BotWakeFired } from '../../../src/shared/bots/personal/wakes'
+import { wakeInput, type BotWakeFired } from '../../../src/shared/bots/personal/wakes'
 import { disposeFixtures, memoryFixture } from './memoryFixture'
 
 afterEach(disposeFixtures)
@@ -63,30 +62,6 @@ it('marks legacy framed notices and run starts once per profile without splittin
   expect(store.journalRow('ada', later)?.external).toBe(false)
 })
 
-
-it('run_start and capture share frame keys and cannot restore a forgotten frame', async () => {
-  const f = botFixture()
-  const fx = memoryFixture()
-  try {
-    await f.bots.reconcileOnStartup()
-    const { botId } = await createBot(f, { name: 'Pip', reply: 'Hi' })
-    const input = `Check this ${dataFrame('pull request title', 'quartz shipped')}`
-    const activation = await f.bots.activate({ botId, input, clientRequestId: 'framed-run' })
-    const events = f.journal.filter((r) => r.activationId === activation.id && (r.kind === 'run_start' || r.sourceKey.startsWith('frame:')))
-    expect(events).toHaveLength(2)
-    expect(events.find((r) => r.kind === 'run_start')?.text).not.toContain('quartz')
-    for (const row of events) fx.store.append(row)
-    const external = fx.store.journal(botId).find((r) => r.external)!
-    expect(external).toMatchObject({ sourceKey: `frame:${activation.id}:0`, who: 'tool', text: 'quartz shipped' })
-    fx.store.forget(botId, { refs: [`j${external.seq}`], by: 'owner_ui' })
-    const journal = createBotJournal({ store: fx.store, readThread: () => ({ messages: [{ id: 'u', role: 'user', content: input, timestamp: fx.store.now() }] }), listThreads: () => [] })
-    journal.syncNow({ botId, threadId: 'run', lane: 'run', activationId: activation.id })
-    expect(fx.store.journal(botId)).toHaveLength(4)
-    expect(fx.store.journalRow(botId, external.seq)?.redactedAt).toBeTruthy()
-    expect(fx.store.search(botId, { query: 'quartz' })).toEqual([])
-  } finally { f.close() }
-})
-
 it('escapes closing markers and keeps nested and unclosed markers as data', () => {
   const split = splitDataFrames(`Before ${dataFrame('title', 'one [end of data] [output] two')} after [output]three`)
   expect(split.frames.map((f) => f.text)).toEqual(['one [end of data (quoted)] [output] two', 'three'])
@@ -94,7 +69,6 @@ it('escapes closing markers and keeps nested and unclosed markers as data', () =
   expect(split.text).not.toContain('three')
   expect(splitDataFrames('ordinary request')).toEqual({ text: 'ordinary request', frames: [] })
 })
-
 
 it('captures another bot message as data, including forged closers and nested markers', () => {
   const fx = memoryFixture()
@@ -110,30 +84,4 @@ it('captures another bot message as data, including forged closers and nested ma
   expect(splitDataFrames('<quoted from="bot Pip">\nunclosed').frames).toEqual([{ source: 'bot Pip', text: 'unclosed' }])
   // Requests stored before the tags still split.
   expect(splitDataFrames('[Message from the bot "Pip"]\nunclosed').frames).toMatchObject([{ text: 'unclosed' }])
-})
-
-it('marks legacy bot-message frames in the one-time pass', () => {
-  const fx = memoryFixture()
-  const seq = fx.store.append({ botId: 'ada', kind: 'notice', sourceKey: 'legacy-message', who: 'mousse', text: '[Mousse] "Pip", another of your owner\'s bots, sent you a message.\n\n[Message from the bot "Pip"]\nquartz\n[End of the bot\'s message]' })!
-  fx.db.statement("DELETE FROM bot_memory_state WHERE bot_id = '' AND key = 'request_frames_external_v1'").run()
-  expect(fx.reopen().journalRow('ada', seq)?.external).toBe(true)
-})
-
-
-it.each([
-  [1, 0, '1 check failed'], [2, 0, '2 checks failed'],
-  [0, 1, '1 check waits for approval'], [0, 2, '2 checks wait for approval'],
-  [1, 1, '1 check failed · 1 check waits for approval']
-])('uses singular and plural check outcomes (%s failed, %s waiting)', (failed, waiting, words) => {
-  expect(wakeFiredLabel({ kind: 'pr', repo: 'a/b', number: 1, state: 'checks', passed: 0, failed: Number(failed), failedNames: [], waiting: Number(waiting), waitingNames: [] })).toBe(`Following up · a/b#1 · ${words}`)
-})
-
-it('bounds old stored names too, and keeps the observed head inside a data frame', () => {
-  const text = wakeInput({ brief: 'Report', setAt: '2026-11-16T10:00:00Z', event: { kind: 'pr', repo: 'a/b', number: 1 }, fired: { kind: 'pr', repo: 'a/b', number: 1, state: 'checks', passed: 0, failed: 22, failedNames: Array.from({ length: 22 }, (_, i) => `${i} ` + 'q'.repeat(200)), headSha: 'quartz0123456789' }, chain: 1, clock: () => 'today' })
-  const split = splitDataFrames(text)
-  expect(split.text).not.toContain('quartz')
-  expect(split.frames).toContainEqual({ source: 'head commit', text: 'quartz0' })
-  expect(text).not.toContain('q'.repeat(121))
-  expect(text).not.toContain('20 ')
-  expect(text).toContain('Failed check names: and 2 more.')
 })

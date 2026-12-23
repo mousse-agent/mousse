@@ -67,7 +67,6 @@ export class ThreadResidency {
   private readonly watchedLifetimes = new WeakSet<AbortSignal>()
   private readonly viewListeners = new Set<ViewChangeListener>()
   private timer: ReturnType<typeof setInterval> | null = null
-  private enabled: () => boolean = () => true
   now: () => number
   idleReleaseMs: number
   maxIdleLoaded: number
@@ -82,19 +81,6 @@ export class ThreadResidency {
     this.maxIdleLoaded = options.maxIdleLoaded ?? MAX_IDLE_LOADED
     this.lruMinIdleMs = options.lruMinIdleMs ?? LRU_MIN_IDLE_MS
     this.sweepMs = options.sweepMs ?? IDLE_SWEEP_MS
-  }
-
-  /** The kill switch: when it returns false, nothing is released. Read at every sweep. */
-  setEnabled(enabled: () => boolean): void {
-    this.enabled = enabled
-  }
-
-  isEnabled(): boolean {
-    try {
-      return this.enabled()
-    } catch {
-      return false
-    }
   }
 
   /** Starts the sweep (an unref'd timer). */
@@ -225,7 +211,6 @@ export class ThreadResidency {
 
   /** Releases what is due now; returns the threads released. Tests call it directly. */
   sweepNow(): string[] {
-    if (!this.isEnabled()) return []
     const now = this.now()
     const out: string[] = []
     const idle: Array<{ threadId: string; since: number }> = []

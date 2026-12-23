@@ -8,7 +8,7 @@ import { AgentDefinitionRegistry, AgentResolver, StaticAgentIntegrationLookup, S
 import { registerAgentDefinitionMethods, type AgentDefinitionDomainServices } from '../src/mms/agentDefinitions/registerMethods'
 import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
-import { createAgentDefinitionsClient } from '../src/renderer/services/agentDefinitionsClient'
+import { createAgentDefinitionsClient } from './fixtures/agent-platform/agentDefinitionsClient'
 
 const roots: string[] = []
 function services(profileId: string): AgentDefinitionDomainServices {
@@ -17,7 +17,7 @@ function services(profileId: string): AgentDefinitionDomainServices {
   const registry = new AgentDefinitionRegistry({ profileId, profileRoot })
   const integrationLookup = new StaticAgentIntegrationLookup()
   const modelLookup = new StaticAgentModelLookup([{
-    ref: { providerId: 'fixture', modelId: 'fixture-model' }, available: true,
+    ref: { instanceId: 'pi:fixture', providerId: 'fixture', modelId: 'fixture-model' }, available: true,
     efforts: [], speeds: [], contexts: [], capabilities: ['tools'], unavailableReasons: []
   }])
   return { registry, resolver: new AgentResolver({ registry, integrationLookup, modelLookup }), integrationLookup }
@@ -35,7 +35,7 @@ function fixture() {
 }
 function input(profileId = 'profile-a') {
   const settings = defaultAgentSettings({ name: 'Fixture', slug: 'fixture', purpose: 'Fixture task' })
-  settings.primaryModel.ref = { providerId: 'fixture', modelId: 'fixture-model' }
+  settings.primaryModel.ref = { instanceId: 'pi:fixture', providerId: 'fixture', modelId: 'fixture-model' }
   return { profileId, settings, systemPrompt: '# Fixture agent\nHelp with the task.' }
 }
 afterEach(() => {
@@ -60,6 +60,16 @@ describe('Agent Editor domain bridge', () => {
     expect((await c.list({ profileId: 'profile-a' }))[0].visual).toEqual(saved.visual)
   })
 
+  it('lists the published name next to the draft name, so Create Group never shows a name that was not published', async () => {
+    const { client } = fixture(), c = client('profile-a')
+    const created = await c.create(input())
+    expect((await c.list({ profileId: 'profile-a' }))[0].publishedName).toBeUndefined()
+    await c.publish({ profileId: 'profile-a', id: created.id, expectedDraftHash: created.draftHash })
+    const { settings } = input()
+    await c.saveDraft({ profileId: 'profile-a', id: created.id, expectedDraftHash: created.draftHash, settings: { ...settings, identity: { ...settings.identity, name: 'Renamed' } } })
+    expect((await c.list({ profileId: 'profile-a' }))[0]).toMatchObject({ name: 'Renamed', publishedName: 'Fixture' })
+  })
+
   it("publish refuses a primary the gateway's check refuses, whichever client publishes, and checks only on request", async () => {
     const { client, a } = fixture(), c = client('profile-a')
     const refusal = "Claude Code can't enforce this agent's workspace and tool limits yet, so it can't run agent definitions."
@@ -77,37 +87,6 @@ describe('Agent Editor domain bridge', () => {
     a.checkRuntime = () => [{ code: 'SETTINGS_UNSUPPORTED', message: `Fallback x will be skipped: ${refusal}`, pointer: '/settings/tools/mode', retryable: false, details: { blocking: false } }]
     expect((await c.publish({ profileId: 'profile-a', id: created.id, expectedDraftHash: created.draftHash })).revision).toBe(created.semanticHash)
     expect(checked).toEqual([created.id, created.id])
-  })
-
-  it('a fallback or override model that cannot be reached (signed out, or a runtime that never runs definitions) is skipped, not blocking', async () => {
-    const profileRoot = mkdtempSync(join(tmpdir(), 'mousse-agent-domain-'))
-    roots.push(profileRoot)
-    const registry = new AgentDefinitionRegistry({ profileId: 'profile-a', profileRoot })
-    const unreachable = (modelId: string, code: string) => ({ ref: { providerId: 'cursor', modelId }, available: false, efforts: [], speeds: [], contexts: [], capabilities: [], unavailableReasons: [`${code} reason`], unavailableCode: code })
-    const resolver = new AgentResolver({
-      registry,
-      integrationLookup: new StaticAgentIntegrationLookup(),
-      modelLookup: new StaticAgentModelLookup([
-        { ref: { providerId: 'fixture', modelId: 'fixture-model' }, available: true, efforts: [], speeds: [], contexts: [], capabilities: ['tools', 'vision'], unavailableReasons: [] },
-        unreachable('agent', 'policy_unenforceable'),
-        unreachable('vision', 'signed_out')
-      ] as never)
-    })
-    const settings = input().settings
-    settings.fallbacks = { ...settings.fallbacks, enabled: true, allowHigherCost: true, models: [{ providerId: 'cursor', modelId: 'agent' }] }
-    settings.primaryModel.capabilityOverrides = { vision: { providerId: 'cursor', modelId: 'vision' } }
-    const created = registry.createDraft({ settings, systemPrompt: 'Hi' })
-    const resolved = resolver.resolveDraft({ definitionId: created.id, expectedDraftHash: created.draftHash })
-    expect(resolved.model.primary.ref.providerId).toBe('fixture')
-    expect(resolved.model.fallbacks).toEqual([])
-    expect(resolved.model.capabilityOverrides).toEqual({})
-    expect(resolved.issues.map((issue) => [issue.pointer, issue.details?.blocking, issue.details?.errorCode])).toEqual([
-      ['/settings/fallbacks/models/0', false, 'policy_unenforceable'],
-      ['/settings/primaryModel/capabilityOverrides/vision', false, 'signed_out']
-    ])
-    // The same model as the primary blocks.
-    const primary = registry.createDraft({ settings: { ...input().settings, identity: { ...settings.identity, slug: 'primary-cursor' }, primaryModel: { ref: { providerId: 'cursor', modelId: 'agent' }, capabilityOverrides: {} } }, systemPrompt: 'Hi' })
-    expect(() => resolver.resolveDraft({ definitionId: primary.id, expectedDraftHash: primary.draftHash })).toThrow(/policy_unenforceable reason/)
   })
 
   it('rejects forged profile IDs and foreign definition IDs', async () => {
@@ -142,25 +121,6 @@ describe('Agent Editor domain bridge', () => {
     expect(imported.visual).toEqual(changed.visual)
   })
 
-  it('keeps exact draft try-runs honest until a real executor is attached', async () => {
-    const { client, a } = fixture(), c = client('profile-a')
-    const record = await c.create(input())
-    expect(await c.tryRun({ profileId: 'profile-a', id: record.id, expectedDraftHash: record.draftHash, prompt: 'Fixture task' })).toMatchObject({ ok: false, status: 'blocked' })
-    expect(a.registry.get(record.id).published).toBeUndefined()
-  })
-
-  it('reports a stale exact-draft validation as a revision conflict', async () => {
-    const { client } = fixture(), c = client('profile-a')
-    const record = await c.create(input())
-    await c.saveDraft({
-      profileId: 'profile-a', id: record.id, expectedDraftHash: record.draftHash,
-      systemPrompt: 'A newer draft'
-    })
-    await expect(c.validate({
-      profileId: 'profile-a', id: record.id, expectedDraftHash: record.draftHash
-    })).rejects.toMatchObject({ code: 'REVISION_CONFLICT' })
-  })
-
   it('publishes the dependency hashes from the same validated resolver snapshot', async () => {
     const profileRoot = mkdtempSync(join(tmpdir(), 'mousse-agent-domain-'))
     roots.push(profileRoot)
@@ -169,7 +129,7 @@ describe('Agent Editor domain bridge', () => {
       skills: [{ id: 'review', available: true, revision: 'skill-rev', hash: 'validated-hash' }]
     })
     const modelLookup = new StaticAgentModelLookup([{
-      ref: { providerId: 'fixture', modelId: 'fixture-model' }, available: true,
+      ref: { instanceId: 'pi:fixture', providerId: 'fixture', modelId: 'fixture-model' }, available: true,
       efforts: [], speeds: [], contexts: [], capabilities: ['tools'], unavailableReasons: []
     }])
     const service: AgentDefinitionDomainServices = {

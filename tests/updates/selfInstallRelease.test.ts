@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { downloadVerified, DownloadError, fetchText } from '../../src/mms/updates/selfInstall/download'
-import { allowedUrl, checksumFor, linuxAssetName, newestRelease, refuseTarget, releaseFeed } from '../../src/mms/updates/selfInstall/releaseAssets'
+import { allowedUrl, checksumFor, linuxAssetName, newestRelease, releaseFeed } from '../../src/mms/updates/selfInstall/releaseAssets'
 
 const HASH = 'a'.repeat(64)
 const OTHER = 'b'.repeat(64)
@@ -36,21 +36,6 @@ describe('release files', () => {
     expect(checksumFor(sums, 'f.AppImage')).toBe(expected)
   })
 
-  it.each([
-    ['0.1.4', '0.1.5', undefined],
-    ['0.1.5-nightly.20261130.189', '0.1.5-nightly.20261130.195', undefined],
-    ['0.1.5-nightly.20261130.189', '0.1.5', undefined],
-    ['0.1.5', '0.1.5', 'not older'],
-    ['0.1.5', '0.1.4', 'not older'],
-    ['0.1.4', '0.1.5-nightly.20261130.195', 'follows stable'],
-    ['0.0.0', '0.1.5', 'development build'],
-    ['0.1.4', 'latest', 'not a release']
-  ])('from %s, update to %s: %s', (current, target, refusal) => {
-    const reason = refuseTarget(current, target)
-    if (refusal === undefined) expect(reason).toBeUndefined()
-    else expect(reason).toContain(refusal)
-  })
-
   it('finds the newest release on the channel, never a draft or a release candidate', () => {
     const list = [
       { tag_name: 'v0.1.6-nightly.20261201.1', prerelease: true },
@@ -62,6 +47,16 @@ describe('release files', () => {
     expect(newestRelease(list, 'stable')).toBe('0.1.5')
     expect(newestRelease(list, 'nightly')).toBe('0.1.6-nightly.20261201.1')
     expect(newestRelease({}, 'stable')).toBeUndefined()
+  })
+
+  it('passes over a release without the file this computer needs', () => {
+    const mac = (version: string) => `Mousse-${version}-arm64-mac.zip`
+    const release = (version: string, files: string[]) => ({ tag_name: `v${version}`, prerelease: true, assets: files.map((name) => ({ name })) })
+    const [older, newer] = ['0.1.6-nightly.20261201.1', '0.1.6-nightly.20261202.2']
+    const list = [release(newer, [linuxAssetName(newer, 'full', 'x64')]), release(older, [linuxAssetName(older, 'full', 'x64'), mac(older)])]
+    expect(newestRelease(list, 'nightly', mac)).toBe(older)
+    expect(newestRelease(list, 'nightly', (version) => linuxAssetName(version, 'full', 'x64'))).toBe(newer)
+    expect(newestRelease(list, 'nightly', (version) => `Mousse.Setup.${version}.exe`)).toBeUndefined()
   })
 
   it('downloads over HTTPS only, or plain HTTP from this computer', () => {

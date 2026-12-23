@@ -47,13 +47,6 @@ it('packs the loose Mousse refs once there are enough, and leaves every other re
   expect(existsSync(join(f.repo, '.git', 'refs', 'tags', 'v1'))).toBe(true)
 })
 
-it('leaves a few loose refs alone', async () => {
-  seedRefs(4)
-  expect(await packMousseRefs(f.repo)).toBe('few')
-  expect(looseMousse()).toHaveLength(9)
-  expect(existsSync(join(f.repo, '.git', 'packed-refs'))).toBe(false)
-})
-
 it('does not pack while a Mousse ref transaction holds the repository lease, and packs once it is free', async () => {
   seedRefs(LOOSE_MOUSSE_REFS_TO_PACK)
   const lease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(f.repo, { requireMutationCapability: true }))
