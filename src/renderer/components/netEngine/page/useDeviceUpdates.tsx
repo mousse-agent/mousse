@@ -5,8 +5,8 @@ import { versionTag, type Device } from '../../../lib/netDevices'
 import { RemoteUpdateDialog } from '../../devices/RemoteUpdateDialog'
 import { UpdateRemoteDialog } from '../../devices/SshRecordDialogs'
 import { computerUpdateWay } from '../computerUpdate'
+import type { VersionAction } from './DetailsBox'
 import type { DeviceView } from './deviceView'
-import type { VersionAction } from './PairPanels'
 import { shortVersion } from './versions'
 
 /** What can be done about a device's version from here. */

@@ -1,18 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { AlertTriangle, ExternalLink, Logout, RefreshCw, Settings } from '../../lib/icons'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { ExternalLink } from '../../lib/icons'
 import { formatCountdown, secondsLeft } from '../../lib/countdown'
 import { plusLinked, type NetEngineStatus } from '../../../shared/netEngine/local'
 import { PLUS_CODE_REJECTED, plusSignInUrl } from '../../../shared/netEngine/plusLink'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
-import { Switch } from '../settings/SettingsRow'
-import { clearOfflineSignInError, openPlusDashboard, openPlusPage, signInTurningNetworkingOn, useOfflineSignIn } from './usePlusAccount'
-import { HiddenEmail } from '../ui/HiddenEmail'
-import { PlusAvatar, retryPlusPictures } from '../profiles/PlusAvatar'
-import { linkResultText, mousseRelayLine, planLine, plusNotices, plusStateWord } from './plusRows'
-import { PlusPicturePicker } from './PlusPicturePicker'
+import { clearOfflineSignInError, openPlusPage, signInTurningNetworkingOn, useOfflineSignIn } from './usePlusAccount'
+import { linkResultText, plusStateWord } from './plusRows'
+import { PlusAccount } from './PlusAccount'
 import { MousseMark } from './page/marks'
-import { IconButton, PanelRow } from './page/parts'
+import { IconButton } from './page/parts'
 import './page/devices-page.css'
 import './plus-sign-in.css'
 
@@ -50,17 +47,13 @@ const SIGNED_OUT = 'Your devices find each other, without codes'
 /**
  * The Mousse ID, one row above the devices. Signed out it offers Sign in, which opens the page Plus answers in the
  * browser: the person approves there, and the page hands the code back to the helper on its own, or the person uses
- * Paste code. Signed in it shows the account and what is left of the Mousse relay, with its settings, the dashboard and
- * Sign out behind one icon each.
+ * Paste code. Signed in it is the account's bar, which opens as a window (`PlusAccount`).
  */
 export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; read: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [pasting, setPasting] = useState(false)
   const [code, setCode] = useState('')
-  const [open, setOpen] = useState<'settings' | 'sign_out'>()
-  const [picking, setPicking] = useState(false)
-  const pictureButton = useRef<HTMLButtonElement>(null)
   const plus = status.plus
   const expiresAt = plus?.link?.expiresAt ? plus.link.expiresAt * 1000 : undefined
   const now = useNow(expiresAt !== undefined)
@@ -70,14 +63,6 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   useEffect(() => {
     if (!pending || linked) setError('')
   }, [pending, linked])
-  useEffect(() => {
-    if (!linked) setOpen(undefined)
-  }, [linked])
-  // Signing out, or a profile that goes away, closes the picture picker, so it does not open again by itself.
-  const hasProfile = linked && !!plus?.profile
-  useEffect(() => {
-    if (!hasProfile) setPicking(false)
-  }, [hasProfile])
   if (!status.on || !plus?.configured) return null
   // The code stops working at its expiry: the card turns back to sign-in then, without waiting for the helper.
   const expired = expiresAt !== undefined && expiresAt <= now
@@ -211,143 +196,11 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     )
   }
 
-  const relay = mousseRelayLine(plus)
-  const byId = status.devices.filter((device) => device.fromAccount || device.automaticComputer).length
-  const toggle = (id: 'settings' | 'sign_out') => {
-    setPicking(false)
-    setOpen(open === id ? undefined : id)
-  }
   return (
-    <IdCard
-      text={
-        <>
-          {plus.linkedAccount && (
-            <span data-plus-account="">
-              <HiddenEmail key={plus.linkedAccount} email={plus.linkedAccount} />
-              {' · '}
-            </span>
-          )}
-          {!stateWord.ok || !relay ? (
-            <span data-plus-state={plus.state} className={stateWord.ok ? undefined : 'dp-warn'} title={stateWord.detail}>
-              {stateWord.ok ? planLine(plus) : stateWord.text}
-            </span>
-          ) : (
-            <span data-plus-state={plus.state} data-plus-relay="" className={relay.warn ? 'dp-warn' : undefined} title={planLine(plus)}>
-              Mousse relay: {relay.line}
-            </span>
-          )}
-        </>
-      }
-      actions={
-        <span className="dp-icons">
-          <IconButton label="Mousse ID settings" open={open === 'settings'} onClick={() => toggle('settings')}>
-            <Settings size={15} />
-          </IconButton>
-          <IconButton label="Open the dashboard" onClick={() => openPlusDashboard(plus)}>
-            <ExternalLink size={15} />
-          </IconButton>
-          <IconButton label="Sign out" open={open === 'sign_out'} onClick={() => toggle('sign_out')}>
-            <Logout size={15} />
-          </IconButton>
-        </span>
-      }
-    >
-      {open === 'sign_out' && (
-        <div className="dp-id-ask">
-          <p>
-            Sign out?{' '}
-            <span className="dp-muted">
-              {byId > 0
-                ? `${byId === 1 ? 'The device' : `The ${byId} devices`} your Mousse ID linked ${byId === 1 ? 'goes' : 'go'} from here until you sign in again.`
-                : 'Devices you paired yourself stay.'}
-            </span>
-          </p>
-          <span className="dp-actions">
-            <button type="button" className="settings-btn" onClick={() => setOpen(undefined)}>
-              Cancel
-            </button>
-            <button type="button" className="settings-btn danger" disabled={busy} onClick={() => void call('netEngine.plus.signOut')}>
-              Sign out
-            </button>
-          </span>
-        </div>
-      )}
-      {open === 'settings' && (
-        <div className="dp-id-settings">
-          <div className="dp-panel-grid">
-            {status.automaticComputers !== undefined && (
-              <PanelRow title="My computers connect by themselves" text={status.automaticComputers ? 'New ones can work on threads here' : 'Only threads of computers you pair yourself show here'}>
-                <Switch
-                  checked={status.automaticComputers}
-                  label="My computers connect by themselves"
-                  disabled={busy}
-                  onChange={(on) => void call('netEngine.account.automaticComputers', { on })}
-                />
-              </PanelRow>
-            )}
-            {status.account?.acceptShared !== undefined && (
-              <PanelRow title="One yes for a phone counts everywhere" text="Say yes on one computer, the rest accept it too">
-                <Switch
-                  checked={status.account.acceptShared}
-                  label="One yes for a phone counts everywhere"
-                  disabled={busy}
-                  onChange={(on) => void call('netEngine.account.acceptShared', { on })}
-                />
-              </PanelRow>
-            )}
-            {plus.profile && (
-              <PanelRow title={plus.profile.username || 'Your picture'} text="Shown beside your account">
-                <button
-                  ref={pictureButton}
-                  type="button"
-                  className="dp-id-picture"
-                  title="Change picture"
-                  aria-label="Change picture"
-                  aria-expanded={picking}
-                  onClick={() => setPicking(!picking)}
-                  onKeyDown={(event) => {
-                    if (event.key !== 'Escape' || !picking) return
-                    event.stopPropagation()
-                    setPicking(false)
-                  }}
-                >
-                  <PlusAvatar plus={plus} />
-                </button>
-              </PanelRow>
-            )}
-            <PanelRow title="Plan" text={planLine(plus)}>
-              <IconButton
-                label="Refresh"
-                disabled={busy}
-                onClick={() => {
-                  // A picture that failed to load tries again too, here and in the footer.
-                  retryPlusPictures()
-                  void call('netEngine.plus.refresh')
-                }}
-              >
-                <RefreshCw size={14} />
-              </IconButton>
-            </PanelRow>
-          </div>
-          {picking && plus.profile && (
-            <PlusPicturePicker
-              profile={plus.profile}
-              onClose={() => {
-                setPicking(false)
-                pictureButton.current?.focus()
-              }}
-              read={read}
-            />
-          )}
-        </div>
-      )}
-      {plusNotices(plus).map((notice) => (
-        <p key={notice.line} className="dp-id-note dp-warn" role="status" title={notice.detail}>
-          <AlertTriangle size={12} aria-hidden="true" /> {notice.line}
-        </p>
-      ))}
+    <>
+      <PlusAccount status={status} plus={plus} state={stateWord} busy={busy} call={call} read={read} />
       {errorLine}
-    </IdCard>
+    </>
   )
 }
 

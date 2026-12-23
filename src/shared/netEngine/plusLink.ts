@@ -5,7 +5,7 @@ export const DEFAULT_PLUS_DASHBOARD = 'https://dash.mousse.work'
  * A dashboard page (`/`, or `/devices` where a device is removed from the account) on `origin`, the Plus website this
  * computer uses (`NetEnginePlus.dashboard`), or on the default website when none is given.
  */
-export function plusDashboardUrl(origin: string | undefined, page: '/' | '/devices' = '/'): string {
+export function plusDashboardUrl(origin: string | undefined, page: '/' | '/devices' | '/plan' | '/account' = '/'): string {
   return new URL(page, origin || DEFAULT_PLUS_DASHBOARD).toString()
 }
 

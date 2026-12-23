@@ -2,7 +2,7 @@
 /**
  * Allow for phones on the Mousse ID account, in the window (account trust §15): the existing approval card, app-wide,
  * for an approval of kind `account` ("Let <name> (<platform>) use this computer?", its short device id, the level
- * picker starting at Work on threads, Allow, Not now, Block), and the switches in Mousse ID settings that let devices of
+ * picker starting at Work on threads, Allow, Not now, Block), and the switches in the Mousse ID window that let devices of
  * the account in without asking. The daemon is stubbed at `platformRequest`, answering a fake `netEngine.status`.
  */
 import { act, createElement } from 'react'
@@ -167,7 +167,7 @@ describe('Also allow on (account trust §16)', () => {
   })
 })
 
-describe('the two switches in Mousse ID settings', () => {
+describe('the two switches in the Mousse ID window', () => {
   const ON = { ...status({}, { state: 'active', phones: [], acceptShared: true }), automaticComputers: true }
   const toggle = (name: string) => document.querySelector<HTMLElement>(`[role="switch"][aria-label="${name}"]`)
 
@@ -178,7 +178,9 @@ describe('the two switches in Mousse ID settings', () => {
   ])('%s: off is sent for that one alone', async (name, method) => {
     current = ON
     await mount(createElement(EnginePlusGroup, { status: current, read: () => undefined }))
-    await click(button('Mousse ID settings'))
+    await click(button('Manage Mousse ID'))
+    await click([...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent === 'Devices'))
+    await click(button('Advanced'))
     expect(toggle(name)?.getAttribute('aria-checked')).toBe('true')
     await click(toggle(name))
     expect(calls).toEqual([[method, { on: false }]])

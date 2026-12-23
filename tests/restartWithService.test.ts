@@ -52,7 +52,7 @@ import type { QuitWindow } from '../src/main/trayQuit'
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
-import { scriptTurns } from './net/bridge/hub/fixture'
+import { scriptTurns } from './run/scriptTurns'
 
 const homes: string[] = []
 const cleanup: Array<() => Promise<unknown>> = []

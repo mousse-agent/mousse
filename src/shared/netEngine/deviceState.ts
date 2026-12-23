@@ -65,7 +65,7 @@ export function linkState(device: LinkFacts, noWay = false): LinkState {
   return { kind: 'offline' }
 }
 
-/** Whether this computer can use the device, and if not, why: the "You can use it" side of a link. */
+/** Whether this computer can use the device, and if not, why. */
 export type OutSide = 'on' | 'asking' | 'stopped' | 'refused' | 'never'
 
 export function outSide(device: Pick<NetEngineDevice, 'direction' | 'outEnded' | 'other' | 'deviceKind'>): OutSide {

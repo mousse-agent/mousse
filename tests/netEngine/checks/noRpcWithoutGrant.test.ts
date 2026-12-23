@@ -189,10 +189,11 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
     const { outbound, attached } = link(onOwner, row.grant)
     await attached
     // The caller's proven hello first: the owner serves nothing else before it, and this pairing was proven already.
+    const quiet = authorized()
     await provenHello(outbound)
-    // The owner's own reaction to the device saying hello (its bots' feed checks the device's grant again) settles
-    // first: the count is of what the probe reaches, from here on.
-    await new Promise((resolve) => setTimeout(resolve, 250))
+    // The owner's own reaction to the device saying hello (its bots' feed checks the device's grant again, about half a
+    // second later) comes first: the count is of what the probe reaches, from here on.
+    await eventually(() => expect(authorized()).toBe(quiet + 1))
     const before = authorized()
     const answer = await step('wire_accepted', async () => {
       const heard = await probe(outbound, 'mousse.tunnel', tunnelOpen())
