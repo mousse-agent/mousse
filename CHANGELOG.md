@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send stops showing the small clock as soon as Mousse has it. Before, the clock stayed until the thread's folder was ready, which could take seconds.
 - An open Group stays open when its server refuses access for a moment, for example just after you took a screenshot. Its messages come back by themselves, and what you were writing stays.
 - Switching between devices and opening your Mousse ID on the Devices page is now quicker and calmer: old and new words no longer overlap, everything moves together, and all cards have the same color.
+- Opening something on another computer just as the two are paired again no longer hangs for 30 seconds. It now tells you right away that the two were paired again.
 - A computer you let use this one later can now reach it from anywhere, also through your relay. Before, that only worked once the two had connected directly.
 - A computer that another one of your Mousse ID turned away too early now tries again by itself. Before, it stayed offline until Mousse restarted.
 - When another computer allows this one to use it after you asked, this one can now reach it by itself on the same network. Before, it went offline as soon as that computer stopped using this one.
@@ -292,6 +293,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Type /sidechat in a thread to open a new side chat, and add a question to send it there right away.
 - The phone app lists archived threads under Archived again, not with the open ones.
 - Group settings now show message retention of 0 as Forever instead of 0 days, and let admins set it back to Forever.
+- When making a new thread's worktree was stopped halfway, trying again now also works in projects with symbolic links or very many files. Before, it failed every time.
 
 - Group settings now lay out your bots with full-width names and descriptions, clear mention summaries, themed Add and Who can mention dialogs, and a confirmation before removing a bot.
 

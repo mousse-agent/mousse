@@ -8,11 +8,16 @@ const FEATURES = ['invite-way', 'route-readiness', 'join-probe', 'grant-revoke-l
 
 let made = 0
 
-export function computer(fabric: Fabric, name: string): Promise<Computer> {
-  const identity = Buffer.from(`endpoint-${name}`).toString('hex')
-  fabric.network.routes.set(identity, [`tcp://192.168.64.${++made}:47100`])
+/**
+ * A new computer each time, a test's second try included: nothing the network holds for one of that name is its own.
+ * `before` runs with its identity before it starts.
+ */
+export function computer(fabric: Fabric, name: string, before?: (identity: string) => void): Promise<Computer> {
+  const identity = Buffer.from(`endpoint-${name}-${++made}`).toString('hex')
+  fabric.network.routes.set(identity, [`tcp://192.168.64.${made}:47100`])
   fabric.network.ports.set(identity, 47100)
-  return fabric.computer(name)
+  before?.(identity)
+  return fabric.computer(name, undefined, identity)
 }
 
 export function fabricOf(): Fabric {

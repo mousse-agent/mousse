@@ -176,6 +176,24 @@ export function mayHaveHappened(computer: ComputerRef, method: string): DomainRp
   )
 }
 
+/** Why a pairing can never serve again: the computer was paired again, under a new pairing id, or the pairing ended. */
+export type PairingGone = 'paired_again' | 'ended'
+
+/**
+ * The pairing a call was on is gone, so its link never comes back: the call ends with it. The codes are those of a
+ * computer that went away; the words are not, as it may well be connected under its new pairing.
+ */
+export function pairingGone(computer: ComputerRef, why: PairingGone, durable: boolean): DomainRpcError {
+  const what = why === 'paired_again' ? `${computer.name} was paired again` : `The pairing with ${computer.name} ended`
+  return new DomainRpcError(
+    durable ? 'outcome_uncertain' : 'computer_offline',
+    durable
+      ? `${what} before it confirmed this. It may have happened; check it there.`
+      : `${what} before it answered.${why === 'paired_again' ? ' Try again.' : ''}`,
+    { node: computer.node, name: computer.name, pairing: why }
+  )
+}
+
 /** The owner's refusal, rethrown as the error its own window would have shown. */
 export function refusalError(
   refusal: RoutedRefusal,
