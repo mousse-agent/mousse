@@ -62,6 +62,11 @@ A pairing that is only the other computer's way in here becomes a whole one, wit
 
 So a pairing an earlier version left one-sided comes right when Mousse starts. It raises no level: each call is still held to what the other computer allows.
 
+What a computer of the Mousse ID may do here when it is linked again:
+
+- One the Mousse ID linked before has the access it had. A version up to 387 let such a computer work on threads with nothing saved, so that is saved once, when the update first opens the list.
+- One paired by hand before, whose pairing ended, may do nothing. What it had is kept, and turning its access on gives that back.
+
 ## 5. Lowering one's own access
 
 `bridge.access.lower` runs on the computer whose level changes, in turn with its owner's own changes. It is held to less than the present level in every setting right before the save, so two changes that cross can't add up to more.

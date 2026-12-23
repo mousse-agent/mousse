@@ -25,7 +25,7 @@ export function cannotRun({ name, state, computerStatus: status, there }: Device
       : fix('Needs pairing', `${name} needs pairing with this computer`)
   if (status?.kind === 'offline' || (!status && state === 'closed') || (status?.kind === 'not_used' && there?.kind === 'offline'))
     return { note: 'Offline', reason: `${name} is offline` }
-  if (there?.kind === 'off') return fix('Turned off', `No other computer can work on ${name} now`)
+  if (there?.kind === 'off') return fix('Turned off', `“Let my other devices work here” is off on ${name}`)
   const level = there?.kind === 'level' ? there.level : there?.last
   const only = level === 'none' || level === 'view' || (there?.kind === 'level' && there.noWork)
   if (only && there?.ask.state === 'waiting') return fix('Asked', `You asked ${name} for access, and someone has to say yes there`)

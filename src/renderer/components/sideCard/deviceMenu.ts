@@ -74,9 +74,9 @@ export function thisComputerLacksGrant(localName: string): string {
   return `${localName} cannot work on threads on other computers yet. Turn on Works on threads for ${localName} in Settings, Devices, on the computer that manages your devices.`
 }
 
-/** Why a computer that stopped sharing cannot be picked: its owner switch is off, or it blocked this computer. */
+/** Why a computer that refuses its lists cannot be picked, until it has said what this one may do there (`cannotRun`). */
 export function notSharingReason(name: string): string {
-  return `${name} is not sharing its threads with this computer. Turn on "Let my other devices work here" on ${name}, in Settings, Devices, or unblock this computer there.`
+  return `You have no access to ${name} yet. Ask for it in Settings, Devices.`
 }
 
 /**

@@ -3,6 +3,7 @@
  * other one's owner gives it, and the one that has it may lower it itself, never raise it. Two engines.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { accessPreset, type AccessPresetId } from '../../src/shared/net/accessPresets'
 import type { AccessLevel } from '../../src/shared/netEngine/deviceAccess'
 import { eventually as waitFor, rowFor, type Computer } from './checks/harness'
@@ -184,6 +185,59 @@ describe('two computers of one Mousse ID', { timeout: 60_000 }, () => {
       expect(desk.mms.netEngine.online(node)).toBe(false)
       expect(fabric.network.peersOf(desk.endpoint)).not.toContain(attic.endpoint)
     })
+  })
+
+  it.each([
+    ['Full control', 'full'],
+    ['the default', 'work']
+  ] as const)('paired by hand before with %s and ended by the other one, comes back with nothing until its owner lets it', async (_, level) => {
+    const desk = await computer(fabric, `hand-${level}-desk`), attic = await computer(fabric, `hand-${level}-attic`)
+    await fabric.pair(attic, desk)
+    const set = (change: Record<string, unknown>) => desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), ...change }, true)
+    if (level === 'full') await set(accessPreset('full').fields)
+    expect(await opens(attic, desk)).toBeTruthy()
+    await attic.dispatch('netEngine.remove', { node: nodeOf(attic, desk) }, true)
+    await eventually(() => expect(desk.mms.netEngine.status().ended).toHaveLength(1))
+    accounts.push(new Account(fabric.network, [desk, attic]))
+    await eventually(() => expect(rowFor(desk, attic)).toMatchObject({ source: 'account', state: 'connected' }))
+    await has(attic, desk, 'none')
+    expect(here(desk, attic)).toEqual({ level: 'none', kept: level, change: 'now' })
+    await expect(opens(attic, desk)).rejects.toBeDefined()
+    await set({ blocked: false })
+    await has(attic, desk, level)
+    expect(await opens(attic, desk)).toBeTruthy()
+  })
+
+  /** `attic` signs out and in again, and is linked at `desk` as before. */
+  async function signsInAgain(desk: Computer, attic: Computer, account: Account) {
+    const row = () => peersOf(desk).all().find(({ endpoint }) => endpoint === attic.endpoint)
+    account.signOut(attic)
+    await eventually(() => expect(row()).toMatchObject({ state: 'ended' }))
+    account.signIn(attic)
+    await eventually(() => expect(row()).toMatchObject({ source: 'account', state: 'connected' }))
+  }
+
+  it('that an earlier version let work with nothing saved, still works after the update and another sign-in', async () => {
+    const { desk, attic, account } = await linked('unsaved')
+    const { db } = desk.mms.net.runtime()
+    const workWithNothingSaved = async () => {
+      await desk.dispatch('bridge.policy', { node: nodeOf(desk, attic), blocked: false }, true)
+      db.database.prepare('DELETE FROM net_node_policy WHERE node=?').run(nodeOf(desk, attic))
+      await has(attic, desk, 'work')
+    }
+    await workWithNothingSaved()
+    db.database.exec('ALTER TABLE net_engine_peers ADD COLUMN kept_out TEXT')
+    // The updated app opens the list of that version.
+    new EnginePeerStore(db)
+    await signsInAgain(desk, attic, account)
+    await has(attic, desk, 'work')
+    expect(await opens(attic, desk)).toBeTruthy()
+    // Only once: no later start gives a level to one that has none.
+    await workWithNothingSaved()
+    new EnginePeerStore(db)
+    await signsInAgain(desk, attic, account)
+    await has(attic, desk, 'none')
+    await expect(opens(attic, desk)).rejects.toBeDefined()
   })
 
   it('let in by a yes of its owner before computers were linked by themselves, is used from here too', async () => {

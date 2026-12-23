@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { DraftProjectPlaces, ProjectOnComputer } from '../../src/renderer/lib/addToMachine'
 import { addTargets } from '../../src/renderer/lib/addToMachine'
 import type { Device } from '../../src/renderer/lib/netDevices'
+import { editorConnectionHelp } from '../../src/renderer/lib/editorConnection'
 import { buildRunOnOptions, canMoveTo, canPickComputer, runOnWithProject } from '../../src/renderer/components/sideCard/deviceMenu'
 import type { NodeId } from '../../src/shared/net'
 import { deviceStateOf, type ComputerStatus, type ComputerStatusKind } from '../../src/shared/netEngine/computerStatus'
@@ -77,6 +78,20 @@ describe('Run on, for a computer this one knows', () => {
           expect(['work', 'full', 'custom', undefined]).toContain(now)
         }
       }
+  })
+
+  it('says to ask for access, and names the switch there only when that is what is off', () => {
+    const refusing = buildRunOnOptions({ localName: 'Studio', devices: [mini('online', { kind: 'reading', ask: none })], notSharing: new Set([MINI]) })
+    const reasons = [
+      refusing.find(({ id }) => id === MINI)?.reason,
+      row(mini('online', level('none')))?.reason,
+      editorConnectionHelp({ failure: 'blocked', computer: 'Mac mini' }).tip
+    ]
+    for (const reason of reasons) {
+      expect(reason).toContain('Settings, Devices')
+      expect(reason).not.toMatch(/let my other devices|block/iu)
+    }
+    expect(row(mini('online', { kind: 'off', ask: none }))?.reason).toContain('Let my other devices work here')
   })
 
   it('lists the ones to run on first, then those that need something, then those to wait for', () => {

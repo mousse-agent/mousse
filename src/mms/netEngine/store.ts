@@ -536,6 +536,11 @@ export class DeviceRegistry {
       db.database.exec(
         'UPDATE net_engine_peers SET ways=NULL,in_unused=NULL,forgetting=NULL,telling=NULL WHERE computer_binding IS NOT NULL'
       )
+      // An earlier build let such a computer work on threads here with nothing saved, and there is no such default any
+      // more: what it may do is saved, once. The table of that build has `kept_out`, or no `in_unused` yet.
+      if (columns.has('kept_out') || !columns.has('in_unused')) this.saveLinkedLevels()
+      for (const column of ['kept_out', 'out_ended'])
+        if (columns.has(column)) db.database.exec(`ALTER TABLE net_engine_peers DROP COLUMN ${column}`)
       if (!columns.has('device_key')) {
         const write = db.database.prepare('UPDATE net_engine_peers SET device_key=? WHERE local_id=?')
         for (const row of db.database.prepare('SELECT endpoint,local_id FROM net_engine_peers').all()) {
@@ -685,6 +690,17 @@ export class DeviceRegistry {
       )
       .all()
     for (const { node } of kept) this.capLevel(node as NodeId)
+  }
+
+  /** Saves the default for each computer the Mousse ID links that has no level saved, so a sign-out keeps it. */
+  private saveLinkedLevels(): void {
+    if (!this.hasPolicies()) return
+    const { fields } = accessPreset('work')
+    this.db.database
+      .prepare(
+        `INSERT OR IGNORE INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,agent_reach,work,created_at) SELECT local_id,0,?,0,0,?,1,paired_at FROM net_engine_peers WHERE computer_binding IS NOT NULL AND state NOT IN (${NOT_SERVING})`
+      )
+      .run(fields.maxPermissionMode, fields.agentReach)
   }
 
   /** The access saved for `node` gets no more than the default. What its owner gave less stays at that, and a block stays. */

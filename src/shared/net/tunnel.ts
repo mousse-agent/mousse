@@ -97,7 +97,7 @@ export const TUNNEL_REASON_TEXT: Readonly<Record<TunnelFailure, string>> = {
   cancelled: 'The editor connection was cancelled.',
   closed: 'The editor connection ended.',
   net_off: 'Mousse Net is turned off on the other computer.',
-  blocked: 'The other computer blocked this computer.',
+  blocked: 'This computer has no access to the other computer yet. Ask for it in Settings, Devices.',
   capability: 'This computer is not allowed to work on the other computer.',
   setting_off: 'The other computer is not letting its other computers work on its threads.',
   editor_off: 'Editor connections from this computer are off on the other computer.',

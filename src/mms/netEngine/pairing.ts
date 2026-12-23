@@ -2121,11 +2121,14 @@ export class EnginePairing {
     // access this device had is kept (`add`) and allows no more than that role.
     const held = reservedFor ? peers.reserved(reservedFor) : undefined
     const before = account && !binding ? undefined : this.accessBefore(identity)
-    const keeps = !!before && (projection?.role !== 'view' || !before.work || !!binding)
-    if (access && reservedFor && !keeps && !(held && this.port.levelSaved?.(held))) {
+    // Linked by the Mousse ID with nobody asked here, one paired by hand before may do nothing until this owner lets it
+    // again: then it has what it had.
+    const off = !!binding && this.pairedByHandBefore(identity)
+    const keeps = !!before && !off && (projection?.role !== 'view' || !before.work || !!binding)
+    if (access && reservedFor && !keeps && (off || !(held && this.port.levelSaved?.(held)))) {
       if (!this.port.applyAccess) return
       try {
-        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), access)
+        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), off && before ? { ...before, blocked: true } : access)
       } catch {
         return
       }
@@ -2228,6 +2231,13 @@ export class EnginePairing {
   private accessBefore(identity: string): AccessPresetFields | undefined {
     const node = this.port.peers.earlierAccess(identity)
     return node && this.port.peers.savedAccess(node)
+  }
+
+  /** Whether what is kept here of the device `identity` is a pairing its owner made, not one of the Mousse ID. */
+  private pairedByHandBefore(identity: string): boolean {
+    const { peers } = this.port
+    const earlier = peers.earlierAccess(identity)
+    return [peers.endedRow(identity), earlier && peers.get(earlier)].some((row) => !!row && row.source !== 'account')
   }
 
   /** The role of a grant made now: for `access` when the owner picked it, else for what `node` may do here already. */
