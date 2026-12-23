@@ -15,7 +15,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
-import { scriptTurns } from './net/bridge/hub/fixture'
+import { scriptTurns } from './run/scriptTurns'
 
 describe('GuiMmsController lifecycle', () => {
   let home: string

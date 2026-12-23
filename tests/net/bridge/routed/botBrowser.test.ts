@@ -80,7 +80,7 @@ it('binds takeover to a live connection and rejects old frames after reconnect o
   await expect(send(held.epoch)).resolves.toEqual(held)
   expect(input).toHaveBeenCalledWith('home', 'a', 1, { kind: 'text', text: 'hello' }, expect.any(AbortSignal))
   await expect(act('release', initial.epoch)).rejects.toMatchObject({ code: 'conflict' })
-  await f.restartCaller()
+  await f.reconnect()
   const fresh = await view()
   expect(fresh.held).toBe(false)
   await expect(send(held.epoch)).rejects.toMatchObject({ code: 'conflict' })

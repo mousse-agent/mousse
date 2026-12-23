@@ -1,3 +1,8 @@
+/**
+ * What only the older networking has of a computer's requests to another (`BridgeHub`): a dispatch that carries its Git
+ * bundle, which opens an artifact stream there first, and a device's capabilities on the user's signed list. This file
+ * goes with it.
+ */
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -5,8 +10,10 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { newId, type NodeDelegation, type Roster } from '../../../../src/shared/net'
 import { canonicalJson } from '../../../../src/mms/net/sync/codec'
+import { executeBridgeHubLocal } from '../../../../src/mms/bridge/hub'
 import { validateHubParams } from '../../../../src/mms/bridge/hub/validation'
-import { fixture, cleanup } from './fixture'
+import { cleanup } from './fixture'
+import { oldNetFixture } from './oldNetFixture'
 import type { BridgeDispatchInput } from '../../../../src/shared/bridge'
 afterEach(cleanup)
 const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex')
@@ -19,7 +26,7 @@ const input: BridgeDispatchInput = {
 }
 
 it('journals bundle identifiers before disk/network, uploads an actual Git bundle, and verifies the signed exact dispatch result', async () => {
-  const f = await fixture()
+  const f = await oldNetFixture()
   const repo = join(f.callerPath, 'repository')
   mkdirSync(repo)
   const git = (...args: string[]) =>
@@ -152,7 +159,7 @@ it('journals bundle identifiers before disk/network, uploads an actual Git bundl
 })
 
 it('keeps a dispatch input cancelled when the cancel comes while its bundle is being published', async () => {
-  const f = await fixture()
+  const f = await oldNetFixture()
   let effects = 0
   f.targetRpc.register({
     method: 'bridge.dispatch',
@@ -194,4 +201,21 @@ it('keeps a dispatch input cancelled when the cancel comes while its bundle is b
   expect(plan.phase).toBe('cancelled')
   await expect(hub.resumeDispatchWithBundle(id)).rejects.toMatchObject({ code: 'cancelled' })
   expect(effects).toBe(0)
+})
+
+it('holds a request to the capabilities signed for the device, and gives no held result once it is revoked', async () => {
+  const f = await oldNetFixture(['read'])
+  await f.connect()
+  await expect(
+    executeBridgeHubLocal(f.hub(), 'bridge.hub.send', {
+      ref: { nodeId: f.targetNode, entityId: 'thread' },
+      content: 'deny',
+      options: { id: newId('rpc') }
+    })
+  ).rejects.toMatchObject({ code: 'forbidden' })
+  const id = f.hub().prepare(f.targetNode, 'projects.list', {})
+  await f.hub().submit(id)
+  f.targetIdentity.revoke(f.callerNode)
+  f.callerIdentity().acceptRoster(f.targetIdentity.roster()!, f.targetKeys.rootKey()!)
+  await expect(f.hub().query(id)).rejects.toMatchObject({ code: 'revoked' })
 })

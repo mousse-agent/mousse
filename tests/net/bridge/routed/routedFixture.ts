@@ -9,7 +9,6 @@ import { reassemblePagedReply } from '../../../../src/mms/bridge/routed/pages'
 import { RoutedStaging } from '../../../../src/mms/bridge/routed/staging'
 import type { Clock } from '../../../../src/mms/net/contracts'
 import { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
-import { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { systemClock } from '../../../../src/mms/net/clock'
 import {
   ROUTED_METHODS,
@@ -21,18 +20,12 @@ import {
   type RoutedPagedReply,
   type RoutedReply
 } from '../../../../src/shared/bridge/routed'
-import {
-  newId,
-  type NodeCapability,
-  type NodeId
-} from '../../../../src/shared/net'
+import { newId, type NodeId } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { fixture, resources } from '../hub/fixture'
 import type { BotBrowserSource } from '../../../../src/mms/bridge/remote/botBrowser'
 import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { botFixture, createBot, type BotFixture } from '../../../bots/botFixture'
-
-export const COMPUTER: NodeCapability[] = ['read', 'chat', 'write', 'settings']
 
 /** A throwaway folder for values sent a part at a time, removed with the fixture. */
 function stagingFolder(): string {
@@ -58,7 +51,7 @@ export function repo(): string {
 
 /** The wall clock, moved by hand: timers are the real ones, only what `now()` says is the test's. */
 export function testClock(
-  // A minute ahead of the real clock: a clock made before the fixture would be older than the delegations it signs with.
+  // A minute ahead of the real clock: a clock made before the fixture would be older than what the fixture writes.
   start = Date.now() + 60_000
 ): Clock & { advance(ms: number): void } {
   let offset = 0
@@ -73,7 +66,6 @@ export function testClock(
 }
 
 export interface RoutedOwnerOptions {
-  caps?: NodeCapability[]
   maxMode?: PermissionMode
   /** Offers staged uploads, with these limits (bytes); `freeBytes` stands for the disk's free space. */
   staging?: { item?: number; caller?: number; total?: number; ttlMs?: number; diskReserve?: number; freeBytes?: () => number | undefined }
@@ -95,12 +87,12 @@ export interface RoutedOwnerOptions {
 
 /**
  * The computer that runs the threads, with the routed API registered and one other computer
- * connected to it. `read` makes a routed call and follows a paged reply to the end, as a caller does.
+ * connected to it over the newer networking. `read` makes a routed call and follows a paged reply to the end, as a caller does.
  */
 export async function routedOwner(options: RoutedOwnerOptions = {}) {
-  const f = await fixture(options.caps ?? COMPUTER)
+  const f = await fixture()
   const clock = options.clock ?? systemClock
-  const policy = new SqliteNodePolicy(f.targetDb, systemClock)
+  const { policy } = f
   const audit = new SqliteBridgeAudit(f.targetDb, systemClock)
   if (options.maxMode) policy.set(f.callerNode, { maxPermissionMode: options.maxMode })
   const folder = options.staging ? stagingFolder() : undefined
@@ -147,7 +139,6 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
       f.targetRpc.register(method)
     bots = { f: owned, botId: (await createBot(owned, { name: 'Penny', reply: 'Hello.' })).botId }
   }
-  await f.connect()
 
   const raw = async (
     method: string,

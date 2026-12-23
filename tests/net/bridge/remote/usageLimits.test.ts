@@ -1,11 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { BRIDGE_REMOTE_METHODS, validateRemoteParams } from '../../../../src/mms/bridge/remote'
 import { deviceAccountKey, deviceUsageLimits, deviceUsageOf } from '../../../../src/mms/bridge/remote/deviceUsageLimits'
 import { METHOD_ACCESS } from '../../../../src/shared/net/accessClasses'
 import type { ProviderUsage } from '../../../../src/shared/providerAuth'
-import { cleanup } from '../hub/fixture'
-
-afterEach(cleanup)
 
 // Synthetic accounts only: example.com addresses that belong to no one.
 const NOW = Date.parse('2026-12-13T10:00:00.000Z')

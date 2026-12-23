@@ -9,12 +9,11 @@ import {
   validateRoutedParams
 } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
-import { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { systemClock } from '../../../../src/mms/net/clock'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { CommandRejection, RunStoreError } from '../../../../src/mms/run/db/RunStoreError'
 import { ROUTED_AGENT_KEY, ROUTED_METHODS, isRoutedReply, routedKeysAt, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
-import { newId, type NodeCapability } from '../../../../src/shared/net'
+import { newId } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { ThreadActionService } from '../../../../src/mms/actions/ThreadActionService'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
@@ -22,8 +21,6 @@ import { cleanup, fixture, resources } from '../hub/fixture'
 import { holdTurn, scriptTurns } from './routerFixture'
 
 afterEach(cleanup)
-
-const COMPUTER: NodeCapability[] = ['read', 'chat', 'write', 'settings']
 
 function repo(): string {
   const path = realpathSync(mkdtempSync(join(tmpdir(), 'routed-repo-')))
@@ -42,12 +39,11 @@ function repo(): string {
 /** The computer that runs the threads, with every routed row registered and one other computer connected. */
 async function owner(
   options: {
-    caps?: NodeCapability[]
     maxMode?: PermissionMode
   } = {}
 ) {
-  const f = await fixture(options.caps ?? COMPUTER)
-  const policy = new SqliteNodePolicy(f.targetDb, systemClock)
+  const f = await fixture()
+  const { policy } = f
   const audit = new SqliteBridgeAudit(f.targetDb, systemClock)
   if (options.maxMode) policy.set(f.callerNode, { maxPermissionMode: options.maxMode })
   new OwnerRoutes({
@@ -57,7 +53,6 @@ async function owner(
     audit,
     track: (work) => work
   }).register()
-  await f.connect()
   const protocolEvents: Array<{ type: string; data: unknown; threadId?: string }> = []
   const listen = (data: unknown) => protocolEvents.push(data as never)
   f.mms.events.on('protocol:event', listen)

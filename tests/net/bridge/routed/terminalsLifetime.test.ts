@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
+import { routedNetMethod } from '../../../../src/shared/bridge/routed'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { cleanup, resources } from '../hub/fixture'
 import { cleanupAll } from './routerFixture'
@@ -90,8 +91,10 @@ describe('a block that lands while a shell is starting', () => {
     })
     o.policy.set(o.f.callerNode, { terminal: true })
     const t = folderThread(o)
-    const reply = await create(o, t.id)
-    expect(reply).toMatchObject({ ok: false, error: { code: 'terminal_ended' } })
+    const handle = vi.spyOn(o.f.targetRpc.methodInfo(routedNetMethod('pty.create'))!, 'handle')
+    // A blocked device gets no answer, not even this refusal: only that the outcome is not known.
+    await expect(create(o, t.id)).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(await handle.mock.results[0].value).toMatchObject({ ok: false, error: { code: 'terminal_ended' } })
     expect(spawned[0].pty.killed).toBe(true)
     expect(closes(o)).toEqual([expect.objectContaining({ outcome: expect.stringMatching(/^blocked;/) })])
     expect(o.routes.terminals.count(o.f.callerNode)).toBe(0)

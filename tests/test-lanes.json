@@ -90,7 +90,7 @@
     "tests/undoRetention.test.ts"
   ],
   "serviceTls": [
-    "tests/net/bridge/hub/artifacts.test.ts",
+    "tests/net/bridge/hub/oldNetOnly.test.ts",
     "tests/net/transports/lan-offline.test.ts",
     "tests/net/transports/lan-phone.test.ts"
   ],

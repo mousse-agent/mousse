@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { newId } from '../../../../src/shared/net'
 import { executeBridgeHubLocal } from '../../../../src/mms/bridge/hub'
-import { fixture, cleanup, resources } from './fixture'
+import { routedOwner } from '../routed/routedFixture'
+import { callerHub, cleanup, resources } from './fixture'
 afterEach(cleanup)
 
 const A = 'a'.repeat(40)
@@ -39,16 +40,16 @@ function repository(remote?: string, from?: string): { path: string; root: strin
 }
 
 it('matches a project of the target by a shared root commit, and answers an id, never a path', async () => {
-  const f = await fixture(),
+  const { f } = await routedOwner(),
+    { hub } = await callerHub({ engine: { isEngine: (node) => node === f.targetNode }, client: () => f.caller() }),
     mine = repository('https://example.com/org/app.git'),
     theirs = repository('git@example.com:org/app.git', mine.path),
     other = repository(),
     plain = folder()
   for (const path of [other.path, plain, theirs.path]) f.mms.projects.openProject(path)
   const project = f.mms.projects.listProjects().find((entry) => entry.path === theirs.path)!
-  await f.connect()
   const ask = (roots: string[], remotes: string[] = []) =>
-    executeBridgeHubLocal(f.hub(), 'bridge.hub.matchProject', {
+    executeBridgeHubLocal(hub(), 'bridge.hub.matchProject', {
       target: f.targetNode,
       roots,
       remotes,
