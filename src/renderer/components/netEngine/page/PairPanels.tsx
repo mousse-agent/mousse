@@ -14,7 +14,7 @@ import { useAppStore } from '../../../stores/appStore'
 import { reportError, useBugReportStore } from '../../../stores/bugReportStore'
 import { Switch } from '../../settings/SettingsRow'
 import type { DeviceView } from './deviceView'
-import { connectionReport, diagnosis } from './diagnostics'
+import { connectionReport, diagnosis, publicReport } from './diagnostics'
 import { usePage } from './pageApi'
 import { IconButton, TextButton } from './parts'
 
@@ -170,7 +170,7 @@ export function DiagnosticsPanel({ view, onClose }: { view: DeviceView; onClose:
         </label>
         <span className="dp-actions">
           {reports && (
-            <button type="button" className="settings-btn" onClick={() => reportError({ title: 'Connection problem between two devices', message: report, surface: 'settings-devices' })}>
+            <button type="button" className="settings-btn" onClick={() => reportError({ title: 'Connection problem between two devices', message: publicReport(view, page, Date.now()), surface: 'settings-devices' })}>
               Report a bug
             </button>
           )}
