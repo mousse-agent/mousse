@@ -48,7 +48,22 @@ Each of your bots starts with no tools in a Group. **Group info > Your bots here
 - **Folders**: read the folders you allowed the bot one by one. Never its own files folder, which holds files from your private chat with it, and not offered to a bot that may use the whole computer.
 - **A connected app**: read it. Only tools the app itself marks as read-only work there. Any other, and any that asks you first, is refused, and an app that marks none is not listed.
 
-Only what the bot may already use is listed, and only on the computer it lives on. The choice is kept in `groups/bot-bindings.json` and read again at every call (`BotEngine.groupHolds`), so switching a tool off, taking a person off, or removing the bot stops the next call of an answer already being written. Threads, memory, secrets, jobs, commands, the browser and asking you for permission are never available in a Group.
+Only what the bot may already use is listed, and only on the computer it lives on. The choice is kept in `groups/bot-bindings.json` and read again at every call (`BotEngine.groupHolds`), so switching a tool off, taking a person off, or removing the bot stops the next call of an answer already being written. Threads, secrets, jobs, commands, the browser and asking you for permission are never available in a Group.
+
+What people ask the bot in a Group, and what it answers, stays in that Group: it is not in your private chat with the bot, its search, its history or its summaries.
+
+## A bot's memory in a Group
+
+**Group info > Your bots here > Memory** lets a bot use its memory when it answers in that Group. It is off until you switch it on, for each bot in each Group. Everyone in the channel reads its answers, so what it saved from your private chats can appear in them. While it is on, the bot:
+
+- **reads its saved memory**, facts about you and its own notes, with `group_memory_read`. It can't change it. Your private chats, their history, what its jobs noted and saved passwords are left out.
+- **keeps notes of that Group**, with `group_memory_save` and `group_memory_forget`: at most 60, of 400 characters each. They are used in every channel of that Group the bot answers in, and nowhere else. No private chat, job or other Group has a tool that reads them.
+
+The notes are on the bot's computer, in `bots/group-notes/<bot>/<account>/<Group>/notes.sealed` of the profile, encrypted by the OS vault (Windows data protection, the Mac keychain or the Linux keyring) together with whose they are, so a file copied elsewhere does not open. Without a vault, as in a Mac build without a stable signature or on Linux without a keyring, the bot keeps no notes and still reads its saved memory. While the vault does not answer, the notes stay as they are and are back once it does. A readable `notes.json` of an earlier build is encrypted when Mousse starts and then removed. The account is a hash of the Mousse ID whose Groups these are, so notes and the switch are kept apart when someone else signs in.
+
+A bot that runs commands with its sandbox off can read any file you can on that computer, so its private work could open the notes through the same vault, as it could the rest of Mousse's data (see "sandbox" in `docs/bots.md`).
+
+The switch is read again at every call (`BotEngine.groupMemoryTurn`). Once it is off, the person is taken off, or the bot is removed, the next call is refused, and an answer that used memory and is not posted yet is dropped. An answer already posted stays in the Group. Switching memory off, or taking the bot out of the Group, keeps the notes; **Delete** in the same window deletes them. Deleting the bot for good, or moving it to another computer, deletes its notes of every Group.
 
 ## Messages kept on this computer
 

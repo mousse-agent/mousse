@@ -75,6 +75,8 @@ export interface ThreadWake {
   /** A time wake's time; a wake on an event gives up then. */
   dueAt: string
   event: Extract<BotWakeEvent, { kind: 'thread' | 'pr' }> | null
+  /** The run that set it (`ThreadWakePayload.setByRun`). */
+  setByRun?: string
 }
 
 /** One wake as the tools and the app show it. */
@@ -162,7 +164,7 @@ export class ThreadWakes {
    * `wake`: thread `threadId`'s agent carries on later, at `dueAt` or once `event` happens (giving up after `hours`).
    * Throws `ThreadWakeError`, in words for the agent, when it can't be set.
    */
-  async add(threadId: string, input: { brief: string; dueAt?: string; event?: { kind: 'thread'; threadId: string; on?: ThreadWakeOn } | { kind: 'pr'; repo: string; number: number; on?: PullRequestWakeOn }; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }> {
+  async add(threadId: string, input: { brief: string; setByRun?: string; dueAt?: string; event?: { kind: 'thread'; threadId: string; on?: ThreadWakeOn } | { kind: 'pr'; repo: string; number: number; on?: PullRequestWakeOn }; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }> {
     const brief = input.brief.trim()
     if (!brief) throw new ThreadWakeError('A wake-up needs a brief: what you will do then.')
     if (brief.length > MAX_WAKE_BRIEF_CHARS) throw new ThreadWakeError(`Keep the brief to ${MAX_WAKE_BRIEF_CHARS.toLocaleString('en-US')} characters: say what to do more briefly, then try again.`)
@@ -194,7 +196,7 @@ export class ThreadWakes {
     const key = pendingWakeKey(brief, event, dueAt, setAt)
     const pending = this.record.wakes.find((wake) => wake.threadId === threadId && pendingWakeKey(wake.brief, wake.event, wake.dueAt, wake.setAt) === key)
     if (pending) throw new ThreadWakeError(`This same wake-up is already pending (${pending.id}).`)
-    const wake: ThreadWake = { id: `wake-${randomUUID().slice(0, 8)}`, threadId, brief, setAt, dueAt, event }
+    const wake: ThreadWake = { id: `wake-${randomUUID().slice(0, 8)}`, threadId, brief, setAt, dueAt, event, ...(input.setByRun ? { setByRun: input.setByRun } : {}) }
     this.record.wakes.push(wake)
     this.persist()
     this.arm()
@@ -344,7 +346,7 @@ export class ThreadWakes {
     const text = wakeInput({ thread: true, brief: wake.brief, setAt: wake.setAt, event: wake.event, fired, ...(late ? { late } : {}), clock: clockTime, wakeId: wake.id })
     // A time wake fired late says so on its row too ("Wake-up · was for 19:21").
     const label = !fired && late ? `${wakeFiredLabel(fired)} · was for ${late}` : wakeFiredLabel(fired)
-    const payload: ThreadWakePayload = { kind: 'thread_wake', wakeId: wake.id, label, brief: wake.brief, text, attention: 'needed' }
+    const payload: ThreadWakePayload = { kind: 'thread_wake', wakeId: wake.id, label, brief: wake.brief, text, attention: 'needed', ...(wake.setByRun ? { setByRun: wake.setByRun } : {}) }
     try {
       this.deps.post(wake.threadId, payload, `thread-wake:${wake.id}`)
     } catch (error) {
