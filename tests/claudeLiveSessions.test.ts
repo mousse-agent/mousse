@@ -807,6 +807,53 @@ describe('a live Claude query', () => {
     expect(cli.processes).toHaveLength(2)
   })
 
+  it('asks in a kept process that says it does not bypass permissions, and stops asking once it does', async () => {
+    const f = fixture()
+    const cards: string[] = []
+    f.questions.on('pending', ({ requestId, questions }) => {
+      cards.push(questions[0].prompt.split('\n')[0]!)
+      f.questions.submitAnswers(requestId, { permission: 'reject' }, { kind: 'user' })
+    })
+    const decisions: string[] = []
+    /** The mode the process says it is in when a turn starts; every turn then makes the call its own check stops. */
+    let says: string | undefined
+    f.cli.reply = (message, process) => {
+      process.emit({ type: 'system', subtype: 'init', session_id: SESSION, ...(says ? { permissionMode: says } : {}) })
+      setTimeout(() => void process.options.canUseTool!('Bash', { command: 'rm -f $S/*.png' }, {
+        signal: new AbortController().signal, toolUseID: 'use', decisionReason: 'Dangerous rm operation on possibly-empty variable path: $S/*.png', decisionReasonType: 'safetyCheck', decisionReasonCode: 'wide_removal'
+      } as never).then((decision) => {
+        decisions.push(decision.behavior)
+        process.answer(String(message.uuid), 'done')
+      }), 5)
+    }
+    const go = async (permissionMode: 'ask' | 'full', mode?: string) => {
+      cards.length = decisions.length = 0
+      says = mode
+      await f.turn({ permissionMode })
+      return { decisions: [...decisions], cards: [...cards] }
+    }
+    const refused = { decisions: ['deny'], cards: [expect.stringMatching(/^Claude Code does not allow Full access here/)] }
+    const asked = { decisions: ['deny'], cards: ['Allow Claude Code to run a command (Bash)?'] }
+    const runs = { decisions: ['allow'], cards: [] }
+    // A setting Mousse does not see forbids bypassing: the process starts in another mode, and stays there.
+    expect(await go('full', 'default')).toEqual(refused)
+    expect(await go('full', 'default')).toEqual(refused)
+    // The setting is gone.
+    expect(await go('full', 'bypassPermissions')).toEqual(runs)
+    // The thread goes down to Ask and up again: the last mode said was the earlier turn's, and the switch's answer replaces it.
+    f.cli.last.permissionModeApplied = (mode) => mode
+    expect(await go('ask', 'default')).toEqual(asked)
+    expect(await go('full')).toEqual(runs)
+    // The same with a Claude Code that does not name the mode it switched to.
+    f.cli.last.permissionModeApplied = undefined
+    expect(await go('ask', 'default')).toEqual(asked)
+    expect(await go('full')).toEqual(runs)
+    expect(f.cli.processes).toHaveLength(1)
+    // A setting added while a turn runs is reported as a change.
+    f.cli.last.emit({ type: 'system', subtype: 'status', status: null, session_id: SESSION, permissionMode: 'default' })
+    expect(await go('full')).toEqual(refused)
+  })
+
   it('never lets a live query bypass when Claude Code\'s settings forbid it', async () => {
     const f = fixture()
     mkdirSync(join(f.home, '.claude'), { recursive: true })
