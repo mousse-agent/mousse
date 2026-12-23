@@ -14,7 +14,12 @@ import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
 import { systemClock } from '../../src/mms/net/clock'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import type { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
+import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
+import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
+import { UnseenDoneStore } from '../../src/mms/runtime/UnseenDoneStore'
+import { PtyManager } from '../../src/mms/terminals/PtyManager'
 import { newId, type NodeId } from '../../src/shared/net/ids'
+import type { TurnState } from '../../src/shared/types'
 import type { WorkflowChatRun } from '../../src/shared/workflowChat'
 import { queueWaitOf } from '../../src/renderer/components/QueuedMessages'
 import { piAdapter, waitFor, type ScriptedAdapter } from './phase6Fixture'
@@ -427,6 +432,32 @@ describe('the queue once a turn has ended', () => {
       await waitFor(idle, 'the turn to end')
       expect(ran).toEqual([])
     }
+  })
+
+  it.each(['finished', 'stopped'])('a turn stopped before it started leaves the %s turn before it as it was', async (earlier) => {
+    const before = orch.send('before', false, { threadId })
+    await waitFor(() => ran.length === 1, 'the turn before')
+    if (earlier === 'stopped') await orch.stopThread(threadId, 'user')
+    else finish!.resolve()
+    await before
+    await waitFor(idle, 'the turn before to end')
+    const { turnId } = orch.getTurnState(threadId)
+    const drive = vi.spyOn(orch, 'waitForThreadFolders').mockImplementation(async () => { await quiet(); return 'stopped' })
+    const seen: unknown[] = []
+    orch.on('turn-state', (state: TurnState) => seen.push([state.phase, state.turnId]))
+    const announced: boolean[] = []
+    const runtimes = new ThreadRuntimeManager()
+    runtimes.attach({ threadStore: store, orchestrator: orch, ptyManager: new PtyManager(), questions: new UserQuestionService(), unseenDone: new UnseenDoneStore(home) })
+    runtimes.on('activity', ({ state }: { state: string }) => { if (state === 'idle') announced.push(!orch.stoppedByPerson(threadId)) })
+    const sent = orch.send('new', false, { threadId }).catch(() => undefined)
+    await waitFor(() => drive.mock.calls.length > 0, 'the turn to be set up')
+    const started = seen.length
+    await orch.stopThread(threadId, 'user')
+    await sent
+    await waitFor(idle, 'the turn to end')
+    expect(seen.slice(started)).toEqual([earlier === 'stopped' ? ['stopped', turnId] : ['idle', null]])
+    // The person did it: no notification says that the thread stopped.
+    expect(announced).toEqual([false])
   })
 
   describe.each(['new', WORKFLOW])('%s from the queue, stopped while its turn is set up', (content) => {

@@ -5187,7 +5187,8 @@ export class OrchestratorService extends EventEmitter {
   /**
    * A person's Stop ended the thread's turn: the thread shows stopped now, before the provider has let go and before the
    * turn's checkpoint and cleanup, which go on behind it. Until the turn has ended its late phases are not shown, and a
-   * message sent meanwhile goes first and runs once it has ended (`ThreadSession.stopping`).
+   * message sent meanwhile goes first and runs once it has ended (`ThreadSession.stopping`). The chat has nothing of a
+   * turn that has not started, so the turn before it shows as it did.
    */
   private showStopped(threadId: string, by: 'person' | 'agent'): void {
     const session = this.loadedSession(threadId)
@@ -5195,7 +5196,11 @@ export class OrchestratorService extends EventEmitter {
     session.stopping = true
     // Set before the phase: the activity the phase publishes reads it (`stoppedByPerson`).
     session.stoppedBy = by
-    if (isTurnStoppable(this.turnStates.get(threadId))) this.setTurnPhase(threadId, 'stopped')
+    if (!isTurnStoppable(this.turnStates.get(threadId))) return
+    const before = session.stoppedTurnBefore
+    if (session.activeTurn) this.setTurnPhase(threadId, 'stopped')
+    else if (before) this.setTurnPhase(threadId, 'stopped', { turnId: before.turnId, uncertain: before.uncertain })
+    else this.setTurnPhase(threadId, 'idle')
   }
 
   /**
@@ -13912,6 +13917,8 @@ export class OrchestratorService extends EventEmitter {
   private publishTurnAdmission(session: ThreadSession, runId: string, opensTurn = false): void {
     if (session.admissionRunId === runId) return
     session.admissionRunId = runId
+    const shown = this.turnStates.get(session.threadId)
+    session.stoppedTurnBefore = shown?.phase === 'stopped' ? shown : undefined
     this.setTurnPhase(session.threadId, 'queued', { turnId: runId, ...(opensTurn ? { opensTurn: true } : {}) })
   }
 
@@ -20234,11 +20241,12 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether the thread shows stopped because a person stopped it (their Stop, or the Stop of the thread that launched
-   * it). Its end is not announced: the person did it.
+   * Whether a person stopped the thread's last turn (their Stop, or the Stop of the thread that launched it), also one
+   * that had not started. Its end is not announced: the person did it.
    */
   stoppedByPerson(threadId: string): boolean {
-    return this.turnStates.get(threadId)?.phase === 'stopped' && this.loadedSession(threadId)?.stoppedBy === 'person'
+    const phase = this.turnStates.get(threadId)?.phase
+    return (phase === 'stopped' || phase === 'idle') && this.loadedSession(threadId)?.stoppedBy === 'person'
   }
 
   /** Whether a thread has a turn admitted or running. */

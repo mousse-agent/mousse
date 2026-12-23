@@ -348,7 +348,7 @@ export class MmsListsSource {
     const threads = own ? inventory : visibleThreads(inventory).filter(listed)
     const built = this.build(s, inventory, threads, own, activity, turns, bots)
     if (!own) return built
-    const marks = this.turnMarks.of(s, threads, activity, turns)
+    const marks = this.turnMarks.of(s, threads, activity)
     return this.trimmed(Object.keys(marks).length ? { ...built, marks } : built, inventory)
   }
 
