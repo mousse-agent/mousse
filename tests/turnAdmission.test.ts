@@ -141,28 +141,6 @@ describe('per-thread turn admission', () => {
     expect(maxInFlight).toBe(1)
   }, 30_000)
 
-  it('queues a phone message when the thread still works after the wait, and runs it once the thread is free', async () => {
-    const thread = store.createThread('H')
-    ;(orch as any).remoteWaitMs = 50
-    const gate = deferred()
-    chatGate = gate.promise
-    const first = orch.send('msg-a', false, { threadId: thread.id })
-    await waitFor(() => chatCalls.length === 1)
-    expect(await orch.runRemoteTurn(thread.id, 'from-the-phone', store)).toMatchObject({ status: 'queued' })
-    expect(orch.listQueue(thread.id).map((item) => item.content)).toEqual(['from-the-phone'])
-    gate.resolve()
-    await first
-    await waitFor(() => chatCalls.length === 2 && settled(thread.id))
-    expect(chatCalls[1]).toContain('from-the-phone')
-
-    // Something other than a turn holds the thread.
-    const lease = executionLease.tryAcquireExecutionLease(store.getThreadDir(thread.id), { source: 'git-operation' })!
-    expect(await orch.runRemoteTurn(thread.id, 'during-git', store)).toMatchObject({ status: 'queued' })
-    executionLease.releaseExecutionLeaseHandle(lease)
-    await waitFor(() => chatCalls.length === 3 && settled(thread.id))
-    expect(chatCalls[2]).toContain('during-git')
-  })
-
   it('queues a phone message that gets the thread as a queued message starts', async () => {
     const thread = store.createThread('G')
     const running = deferred()

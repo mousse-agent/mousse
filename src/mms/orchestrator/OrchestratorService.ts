@@ -5149,8 +5149,6 @@ export class OrchestratorService extends EventEmitter {
    */
   /** Waits for a folder's volume, per thread, that a Stop of the thread ends (`waitForThreadFolders`). */
   private readonly folderWaits = new Map<string, Set<AbortController>>()
-  /** {@link REMOTE_WAIT_MS}; tests shorten it. */
-  private remoteWaitMs = REMOTE_WAIT_MS
   /** {@link STOPPED_TURN_CHECKPOINT_WAIT_MS}; tests shorten it. */
   private stoppedTurnCheckpointWaitMs = STOPPED_TURN_CHECKPOINT_WAIT_MS
   /** {@link TURN_STALL_MS} and how often it is checked; tests shorten them. */
@@ -20609,24 +20607,16 @@ export class OrchestratorService extends EventEmitter {
       // The person's message from their phone brings an archived thread back, as one from a window does.
       await this.unarchiveOnSend(threadId)
 
-      const input: OrchestratorSendRequest = {
-        content,
-        mode: opts?.mode ?? 'agent',
-        ...(opts?.images?.length ? { images: opts.images } : {}),
-        ...(opts?.spoken ? { spoken: true } : {})
-      }
       try {
         lease = await waitAcquireExecutionLease(threadStore.getThreadDir(threadId), {
           source: 'remote',
           signal,
-          waitMs: this.remoteWaitMs
+          waitMs: REMOTE_WAIT_MS
         })
       } catch (err) {
         if (signal.aborted) {
           return { text: '', silent: true, aborted: true }
         }
-        // The thread still works: the message waits in its queue, as one from a window does.
-        if (err instanceof LeaseBusyError) return await this.queueRemoteSend(threadId, input, signal, opts)
         return {
           text: '',
           silent: false,
@@ -20656,6 +20646,12 @@ export class OrchestratorService extends EventEmitter {
       }
       this.emitThreadMessages(threadId, session.messages)
 
+      const input: OrchestratorSendRequest = {
+        content,
+        mode: opts?.mode ?? 'agent',
+        ...(opts?.images?.length ? { images: opts.images } : {}),
+        ...(opts?.spoken ? { spoken: true } : {})
+      }
       // Another turn was admitted while this waited (a queued message's, as the last turn ended): the message goes
       // behind it, as one from a window does. A card left by a restart has no turn to hold the message: it takes the
       // same path, and if the answer lands meanwhile, it still waits behind the continuation.
