@@ -2369,7 +2369,10 @@ export class WorkflowRunService implements WorkflowRuntimePort {
     return compileFromRunBundle(this.store.runDir(runId))
   }
 
-  /** Whether what a step waits for has come: a decision, its time, or the end of the run it started. */
+  /**
+   * Whether what a step waits for has come: a decision, its time, or the end of the run it started. That run goes on by
+   * itself from a decision of its own, which the wait here only copies.
+   */
   private waitOver(wait: WorkflowPendingWait): boolean {
     if (wait.childRunId) {
       if (wait.childState === 'unknown-effect') return true
@@ -2377,7 +2380,7 @@ export class WorkflowRunService implements WorkflowRuntimePort {
         if (['succeeded', 'failed', 'cancelled', 'unknown-effect'].includes(this.store.readManifest(wait.childRunId).state)) return true
       } catch { /* Its record is gone: only its own request or time can end the wait. */ }
     }
-    if (wait.state === 'waiting-approval') return Boolean(wait.approvalId && this.approvals.get(wait.approvalId, this.profileId)?.decision)
+    if (wait.state === 'waiting-approval') return Boolean(!wait.childRunId && wait.approvalId && this.approvals.get(wait.approvalId, this.profileId)?.decision)
     return wait.state === 'waiting-condition' && wait.wakeAt !== undefined && Date.parse(wait.wakeAt) <= this.nowFn().getTime()
   }
 

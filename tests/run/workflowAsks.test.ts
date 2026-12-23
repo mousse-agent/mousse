@@ -339,6 +339,29 @@ describe('a workflow step that waits for a person', () => {
     expect(w.errors).toEqual([])
   })
 
+  it('a workflow that goes on to a question leaves one it runs at its long step', async () => {
+    const w = world()
+    let finish!: () => void
+    const child = w.publish([OPEN], 'Send invoices')
+    const { runId } = await w.run([{ id: 'child', type: 'subworkflow', version: 1, config: { workflow: { id: child.definitionId, revision: child.head!.revisionId } } }, quick('open-two'), ask()], { edges: [['start', 'next', 'child'], ['start', 'next', 'open-two'], ['open-two', 'success', 'which'], ['child', 'success', 'end'], ['which', 'success', 'end']] })
+    await waitFor(() => w.cards().length === 2, 'both cards')
+    const by = (text: string) => w.cards().find((card) => card.questions[0]!.prompt.includes(text))!
+    await w.answer(by('(step child)').requestId, 'allow')
+    await waitFor(() => Boolean(by('(step open-invoices)')), 'the card of the other workflow')
+    w.held.step = new Promise((resolve) => { finish = resolve })
+    await w.answer(by('(step open-invoices)').requestId, 'allow')
+    await waitFor(() => w.opened.length === 1, 'the long step')
+    await w.answer(by('(step open-two)').requestId, 'allow')
+    // Longer than a run waits for another to let go.
+    await new Promise((resolve) => setTimeout(resolve, 6_000))
+    expect((await w.get(runId)).manifest.state).toBe('waiting-input')
+    expect(by('Which month?')).toBeDefined()
+    finish()
+    await w.ends(runId, 'succeeded')
+    expect(w.opened).toHaveLength(2)
+    expect(w.errors).toEqual([])
+  })
+
   it('a run started with no thread of its own asks in the thread made for it', async () => {
     const w = world()
     const { threadId } = await w.run([OPEN], { threadId: null })
