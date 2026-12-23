@@ -298,13 +298,13 @@ describe("a bot's memory in a Group", () => {
 })
 
 /** One mention through the bridge; `reply` is the Group client's answer to posting. */
-function bridged(reply: () => unknown) {
+function bridged(reply: () => unknown, history: unknown[] = []) {
   const posted: string[] = []
   const calls = async (method: string, input: Record<string, string>) => {
     if (method === 'groups.bots.mentions') return { mentions: input.after ? [] : [{ cursor: '1', channelId: general, messageId: hex('7'), memberId: member, sequence: '2', text: 'hi' }] }
     if (method === 'groups.channels.info') return { isGeneral: true, adminsOnly: false, botIds: [] }
     if (method === 'groups.info') return { bots: [{ botId: groupBot }] }
-    if (method === 'groups.history') return { messages: [] }
+    if (method === 'groups.history') return { messages: history }
     if (method !== 'groups.bots.reply') throw new Error(method)
     const result = reply()
     posted.push(input.text)
@@ -415,6 +415,48 @@ describe('what an answer rests on', () => {
     // The bot is not asked again either: its record still has what it said.
     for (let n = 0; n < 3; n++) await after.poll()
     expect(f.store.laneActivations(bot, 'chat', ['queued', 'running'])).toEqual([])
+    expect(after.posted).toEqual(expected)
+  })
+
+  it.each([
+    ['memory is switched off after that', 'after', []], ['memory was switched off before that', 'before', []], ['memory stays on', 'never', ['Fresh.']]
+  ] as const)('asks nothing anew for a waiting reply that was forgotten and then lost everywhere, when %s', async (_how, off, expected) => {
+    f.close()
+    f = botFixture({ codec: () => osVault({ protects: false }) })
+    f.host.groupTools = (turn) => bindings.toolsFor(turn)
+    f.host.groupNotes = { account: () => account, purge: (id) => notes.purge(id) }
+    await f.bots.reconcileOnStartup()
+    bot = (await createBot(f, { name: 'Notes', reply: 'Hello.' })).botId
+    memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+    await people()
+    await switchMemory(true)
+    locked.protects = false
+    const before = bridged(() => {
+      throw Object.assign(new Error('busy'), { code: 'busy' })
+    })
+    const polling = before.poll()
+    const turn = await running('botmsg:group-')
+    turn.use('group_memory_read')
+    await turn.end('From memory.')
+    await polling
+    if (off === 'before') await switchMemory(false)
+    f.store.onGroupWordsCut = (id, cut) => before.bridge.forget(id, cut)
+    f.store.cutGroupWords(bot, (text) => text.replaceAll('memory', '[removed]'))
+    if (off === 'after') await switchMemory(false)
+    await restart(true)
+    // The channel still has the message.
+    const after = bridged(() => ({}), [{ messageId: hex('7'), memberId: member, sequence: '2', text: 'hi' }])
+    let over = false
+    const again = (async () => { for (let n = 0; n < 3; n++) await after.poll() })().then(() => { over = true })
+    let asked = 0
+    while (!over) {
+      await flush()
+      if (!f.store.laneActivations(bot, 'chat', ['running']).length) continue
+      asked++
+      await (await running('botmsg:group-')).end('Fresh.')
+    }
+    await again
+    expect(asked).toBe(expected.length)
     expect(after.posted).toEqual(expected)
   })
 

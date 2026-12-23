@@ -947,10 +947,12 @@ export class GroupBotBridge {
     const send = async (reply: PendingGroupReply): Promise<void> => {
       // Never committed so far, so it can still be taken back, until the client is handed it.
       const cutOut = () => state.pending.some((p) => p.opId === reply.opId && p.cut)
-      const still = () => {
+      /** Whether it may go out at all, whatever its words: else they are not made again, and nothing is asked anew. */
+      const allowed = () => {
         const now = this.current ? this.current(binding) : binding
-        return !cutOut() && !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && (reply.opId.startsWith(settledOp('')) || reply.mousseBotId === now.mousseBotId) && stillHolds(reply.needs, now)
+        return !!now && (!reply.memberId || now.allowed.includes(reply.memberId)) && (reply.opId.startsWith(settledOp('')) || reply.mousseBotId === now.mousseBotId) && stillHolds(reply.needs, now)
       }
+      const still = () => !cutOut() && allowed()
       const mark = (dispatched: boolean, saved = true) => {
         const before = state
         const written = (p: PendingGroupReply) => (p.dispatched && !dispatched && saved ? { again: true as const } : {})
@@ -965,10 +967,10 @@ export class GroupBotBridge {
       }
       // A settlement waits for the bot to be bound again: people still see its question.
       // One whose words were forgotten on its way stays, to be made again.
-      const takenBack = () => (cutOut() || reply.opId.startsWith(settledOp('')) ? undefined : drop(reply.opId))
+      const takenBack = () => ((cutOut() && allowed()) || reply.opId.startsWith(settledOp('')) ? undefined : drop(reply.opId))
       const { settles } = reply
       if (cutOut() && settles) return drop(reply.opId)
-      if (!cutOut() && !still()) return takenBack()
+      if (!allowed()) return takenBack()
       let text: string | typeof LOST | undefined = cutOut() ? LOST : reply.text
       try {
         if (text === undefined && !settles) text = saidAgain(reply)
