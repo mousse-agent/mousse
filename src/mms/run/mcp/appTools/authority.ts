@@ -37,7 +37,7 @@ import { McpToolError, type AppToolTurn, type FamilyRelation, type McpCaller, ty
 export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'task_status', 'list_subagents', 'computer_list', 'model_list', 'task_list',
   'thread_read', 'thread_list', 'thread_search', 'thread_wait', 'queue_list', 'schedule_list', 'terminal_read', 'read_applet',
-  'automation_list', 'skill_list', 'skill_load', 'tool_catalogue', 'mcp_servers', 'theme_read', 'voice_settings_read',
+  'automation_list', 'skill_list', 'skill_load', 'tool_catalogue', 'mcp_servers', 'theme_read', 'voice_settings_read', 'settings_read',
   'git_status', 'git_diff',
   'web_search', 'web_fetch',
   'mousse_gui_screenshot', 'mousse_gui_console', 'mousse_gui_status',
@@ -106,17 +106,17 @@ const WRITE_CAPABILITY: Readonly<Record<ToolAccess, string>> = {
 /**
  * The owner's actions a run never takes when its task tree is rooted in a webhook delivery (`AuthorityInputs.rootedInWebhook`):
  * a webhook's payload comes from outside, so work it started may not schedule more work, turn an automation on, ask for
- * this computer, use the browser, or change how Mousse looks. Every other tool stays as open to it as to any run.
+ * this computer, use the browser, or change Mousse's look or settings. Every other tool stays as open to it as to any run.
  */
 export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
-  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'voice_chat_end', 'create_quick_action',
+  'schedule_create', 'schedule_update', 'schedule_run', 'bot_schedule_add', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'voice_chat_end', 'settings_set', 'create_quick_action',
   // The browser holds the owner's sign-ins: work an outside payload started never drives it.
   'browser_open', 'browser_tabs', 'browser_observe', 'browser_act', 'browser_request_human'
 ])
 
 /** The refusal of a `WEBHOOK_ROOTED_REFUSED` tool in a run a webhook's tree holds. */
 function webhookRootedRefusal(tool: MousseTool): ToolOutcome {
-  return refused('not_granted', `${canonicalToolName(tool.name)} is not available here: this work was started by a webhook, whose payload comes from outside, so it cannot schedule work, turn automations on, use the computer or the browser, or change how Mousse looks. Ask the user to do it.`, {
+  return refused('not_granted', `${canonicalToolName(tool.name)} is not available here: this work was started by a webhook, whose payload comes from outside, so it cannot schedule work, turn automations on, use the computer or the browser, or change Mousse's look or settings. Ask the user to do it.`, {
     retry: 'never',
     data: { reason: 'started_by_webhook' }
   })
@@ -274,7 +274,8 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
       const scope = botThreads ? botThreadScope(tool, needs, args, actor, targets) : centralScope(tool, needs, args, actor, inputs, targets)
       return tool.authorize?.(actor, args, targets) ?? scope
     },
-    lacks: () => (lacks ??= { outcome: turnLacks(tool, needs, turn) ?? webhookLacks(tool, inputs) }).outcome,
+    // A webhook's work first: nothing the owner allows the turn would lift that refusal.
+    lacks: () => (lacks ??= { outcome: webhookLacks(tool, inputs) ?? turnLacks(tool, needs, turn) }).outcome,
     grantRefusal: (args) => {
       if (!turn.bot) return undefined
       const refusal = botAppToolRefusal(turn.bot, tool.name, args)

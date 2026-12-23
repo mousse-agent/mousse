@@ -217,11 +217,14 @@ function deliveryFailure(store: RunStore, effect: EffectRecord, row: InboxRecord
   return { at: run.completedAt ?? effect.updatedAt, error: run.outcome?.error ?? `the delivering run ${run.status}` }
 }
 
-/** The chain of the first row a run on this computer sent: an agent's note (its sender's run) or a subagent's result. */
+/**
+ * The chain of the first row a run on this computer is behind: an agent's note (its sender's run), what a run left to
+ * wake the thread (`setByRun`), or a subagent's result.
+ */
 function wakeChain(store: RunStore, rows: ReadonlyArray<{ payload: unknown }>): string | undefined {
   for (const row of rows) {
-    const payload = row.payload as { senderRunId?: unknown; childRunId?: unknown } | null
-    const runId = typeof payload?.senderRunId === 'string' ? payload.senderRunId : typeof payload?.childRunId === 'string' ? payload.childRunId : undefined
+    const payload = row.payload as { senderRunId?: unknown; setByRun?: unknown; childRunId?: unknown } | null
+    const runId = [payload?.senderRunId, payload?.setByRun, payload?.childRunId].find((id): id is string => typeof id === 'string')
     if (runId && store.getRun(runId)) return chainIdOf(store, runId)
   }
   return undefined

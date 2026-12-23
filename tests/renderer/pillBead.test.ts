@@ -70,7 +70,8 @@ function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuS
       onThreadMessageUpdated: listen,
       onTurnState: listen,
       onQuestionsPending: listen,
-      onQuestionsCleared: listen
+      onQuestionsCleared: listen,
+      onOpenQuestionsChanged: listen
     }
   }
   return {

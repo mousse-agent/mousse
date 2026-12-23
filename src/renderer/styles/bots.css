@@ -163,6 +163,13 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-system-line > span { max-width: 80%; padding: 2px 10px; border-radius: 999px; font-size: 12px; line-height: 18px; text-align: center; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 7%, transparent); }
 /* A `/` command's result: several lines (`/status`, `/model`) read left to right in a rounded box. */
 .bot-system-line.is-note > span { white-space: pre-line; overflow-wrap: anywhere; text-align: left; border-radius: 10px; }
+/* Settings a bot changed: one a row, with Undo after the last. */
+.bot-settings-line > div { max-width: 80%; padding: 2px 10px; border-radius: 10px; font-size: 12px; line-height: 18px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 7%, transparent); overflow-wrap: anywhere; }
+.bot-settings-line p { margin: 0; }
+.bot-settings-line button { padding: 0; border: 0; border-radius: 4px; font: inherit; font-weight: 500; color: var(--text-primary); background: none; cursor: pointer; }
+.bot-settings-line button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
+.bot-settings-line button:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+.bot-settings-line button:disabled { color: var(--text-secondary); cursor: default; }
 .bot-system-line.is-error > span { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); }
 /* Messages from the owner's other bots, folded behind one such line: the senders' faces, who sent how many, and a
    chevron that turns down while the run is open. */

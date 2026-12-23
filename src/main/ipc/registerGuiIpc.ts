@@ -1823,6 +1823,8 @@ export function registerGuiIpc(
           for (const question of snap.pendingQuestions ?? []) {
             win.webContents.send('orchestrator:questionsPending', { ...question, threadId })
           }
+          // One closed meanwhile was never told: Quick chat reads the open ones again, itself.
+          win.webContents.send('orchestrator:openQuestionsChanged', {})
         }
       } else {
         // Clear the connection's gap flag. There is no open transcript to read.

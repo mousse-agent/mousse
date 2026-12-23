@@ -7,6 +7,8 @@ import { UpdateRollouts } from './updates/rollout'
 import { ROLLOUT_NOTIFY_KIND } from '../shared/updateRollout'
 import { tellMeOf } from '../shared/types'
 import { onSettingsSaved } from './settings/SettingsStore'
+import { entryLabel, settingsToolHost } from './settings/saveSettings'
+import { putSettingsBack } from './run/mcp/appTools/settings'
 import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
 import { vaultSignInSecrets } from './secrets/signInSecrets'
@@ -1197,6 +1199,7 @@ export class MmsProfileServices {
       groupNotes: { account: () => this.managedHosted?.groupsOwner(), purge: (botId) => this.groupNotes.purge(botId) },
       instructions: (bot) => botInstructions({ ...bot, ...(bot.inGroup ? {} : { homeFolder: homedir() }) }),
       providerLabel: (instanceId) => this.botProviderLabel(instanceId),
+      entryLabel: (instanceId) => entryLabel(this, instanceId),
       // No internet: a bot waits instead of failing. One monitor decides for every bot turn, from what their providers
       // send and, only when nothing got through, a DNS lookup and a connection (never a model call).
       internet: this.botInternet = createBotInternet({
@@ -1720,6 +1723,10 @@ export class MmsProfileServices {
       importWallpaper: (path) => this.wallpapers.importFile(path, { network: false }),
       restorePoint: this.themeRestore
     })
+    // A bot's settings tools: a change is saved as Settings saves it and reaches every window of the profile.
+    const botSettings = settingsToolHost(this, (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }))
+    this.orchestrator.setSettingsTools(botSettings)
+    this.personalBots?.service.setSettingsUndo((undo) => putSettingsBack(undo, botSettings))
     // The agents' voice tools: settings save like Settings, and ending voice chat reaches every window of the profile.
     this.orchestrator.setVoiceTools(settingsVoiceHost(
       this.settings,
@@ -2321,11 +2328,11 @@ export class MmsProfileServices {
         const run = this.runEngine.store.getRun(runId)
         return run && run.threadId === id ? { status: run.status, endedAt: run.completedAt, ended: TERMINAL_RUN_STATUSES.has(run.status) } : undefined
       },
-      // The rule a subagent's result waits on, and the thread's own wake-ups still to come. One that can't be read keeps
-      // the wake waiting: the next look reads it again.
+      // The rule a subagent's result waits on, the thread's own wake-ups still to come, and the pull request its agent
+      // watches. One that can't be read keeps the wake waiting: the next look reads it again.
       busy: (id, from) => {
         try {
-          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id, from) === true
+          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id, from) === true || Boolean(this.pullRequestWatch?.activeAgentWatch(id))
         } catch {
           return true
         }

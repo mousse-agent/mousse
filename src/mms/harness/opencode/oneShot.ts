@@ -129,14 +129,14 @@ export const SIGN_IN_BUSY_MS = 2_000
 
 /**
  * Reads the active credential of `integrationID` from OpenCode's database, read-only (the row its server picks: the
- * active one, else the newest).
+ * active one, else the newest), or the row `id`.
  */
-export async function readOpencodeSignIn(database: string | undefined, integrationID: string): Promise<StoredSignIn> {
+export async function readOpencodeSignIn(database: string | undefined, integrationID: string, id?: string): Promise<StoredSignIn> {
   if (!database || !existsSync(database)) return undefined
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(database, { readOnly: true })
   try {
-    const row = db.prepare('SELECT id, value FROM credential WHERE integration_id = ? ORDER BY active DESC, time_created DESC, id DESC LIMIT 1').get(integrationID) as { id?: unknown; value?: unknown } | undefined
+    const row = db.prepare('SELECT id, value FROM credential WHERE integration_id = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY active DESC, time_created DESC, id DESC LIMIT 1').get(integrationID, id ?? null) as { id?: unknown; value?: unknown } | undefined
     if (!row || typeof row.value !== 'string') return undefined
     const value = JSON.parse(row.value) as unknown
     if (!isRecord(value)) return undefined
@@ -179,6 +179,80 @@ export async function readSealedSignIn(database: string | undefined, id: string)
     return isRecord(value) && value.type === 'oauth' ? value : undefined
   } finally {
     db.close()
+  }
+}
+
+/** OpenCode's database in memory: it writes no session, and holds none of the user's sign-ins. */
+export const OPENCODE_MEMORY_ENV: Readonly<Record<string, string>> = Object.freeze({ OPENCODE_DB: ':memory:' })
+
+/** An account sign-in with less than this left is renewed before it is handed over, and shortly before it ends. */
+const RENEW_AHEAD_MS = 2 * 60_000
+const NOT_RENEWED_MS = 24 * 60 * 60_000
+
+/** An account sign-in handed to a server with its database in memory. */
+export interface HandedSignIn {
+  /** The user's row it is a copy of. */
+  row: string
+  /** What the server calls its copy. */
+  copy: string
+  /** When the server needs a newer one; undefined when it does not say. */
+  until?: number
+}
+
+/**
+ * Hands the user's sign-in for `integrationID` to such a server; with `before`, the same account again, in place of that
+ * copy. One the user has only in variables is in the server's environment already, and a key never ends: undefined then.
+ *
+ * That server never renews an account sign-in: it would retire the one the user has, and take the new one with it. So it
+ * is told that a sign-in which ends lasts for a day. What is about to end is renewed by the user's own OpenCode, where it
+ * always is (`renew`), and read again. It stays the account it began with. The user's OpenCode renews only the account it
+ * uses now: once the user has changed to another, the turn goes on with what it has while the provider lets it.
+ */
+export async function handSignIn(client: OpencodeClient, database: string | undefined, integrationID: string, renew: (row: string) => Promise<void>, signal?: AbortSignal, before?: HandedSignIn): Promise<HandedSignIn | undefined> {
+  let stored = await readOpencodeSignIn(database, integrationID, before?.row)
+  if (!stored) return before
+  if (stored.kind === 'key') {
+    await client.request('POST', '/api/credential', { body: { integrationID, value: { type: 'key', key: stored.key } }, ...(signal ? { signal } : {}) })
+    return undefined
+  }
+  const ends = (value: Record<string, unknown>) => (typeof value.expires === 'number' && value.expires > 0 ? value.expires : undefined)
+  // With some room, as the timer for a newer one ends right at the time.
+  if ((ends(stored.value) ?? Infinity) <= Date.now() + RENEW_AHEAD_MS + 5_000) {
+    const { id } = stored
+    await renew(id)
+    const now = await readOpencodeSignIn(database, integrationID, id)
+    if (now?.kind === 'oauth') stored = now
+  }
+  const until = ends(stored.value)
+  const value = until === undefined ? stored.value : { ...stored.value, expires: Date.now() + NOT_RENEWED_MS }
+  const made = await client.data('POST', '/api/credential', { body: { integrationID, value }, ...(signal ? { signal } : {}) })
+  const copy = isRecord(made) && typeof made.id === 'string' ? made.id : ''
+  // The new one is there first, so the server is never without. The old one left behind would only be unused.
+  if (before?.copy) await client.request('DELETE', `/api/credential/${encodeURIComponent(before.copy)}`, signal ? { signal } : {}).catch(() => undefined)
+  return { row: stored.id, copy, ...(until === undefined ? {} : { until: until - RENEW_AHEAD_MS }) }
+}
+
+/** Whether `row` is the account the user's OpenCode uses now: a request to it would renew that one. */
+export async function usesSignIn(database: string | undefined, integrationID: string, row: string): Promise<boolean> {
+  const now = await readOpencodeSignIn(database, integrationID)
+  return now?.kind === 'oauth' && now.id === row
+}
+
+/** Has the user's own OpenCode renew its sign-in for a model when that is due: a request with a few words of Mousse's and no tools. */
+export async function askForRenewal(client: OpencodeClient, model: string, directory: string, signal: AbortSignal): Promise<void> {
+  const slash = model.indexOf('/')
+  const created = await client.data('POST', '/api/session', {
+    body: { location: { directory }, model: { providerID: model.slice(0, slash), id: model.slice(slash + 1).replace(/:[^:/]*$/, '') }, permissions: oneShotRules(false), title: 'Mousse' },
+    signal
+  })
+  const id = isRecord(created) && typeof created.id === 'string' ? created.id : undefined
+  if (!id) return
+  const session = `/api/session/${encodeURIComponent(id)}`
+  try {
+    // What it answers, or that it fails, does not matter: the sign-in is renewed before the request is sent.
+    await client.data('POST', `${session}/generate`, { body: { prompt: 'Reply with OK.' }, signal })
+  } finally {
+    await client.request('DELETE', session, { signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
   }
 }
 

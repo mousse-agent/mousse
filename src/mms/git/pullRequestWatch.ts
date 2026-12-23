@@ -45,6 +45,8 @@ export interface PendingDelivery {
   delivery?: 'notify' | 'wake'
   /** Short quiet label shown for a `wake` delivery. */
   label?: string
+  /** The run whose watch reports it (`wake`): the turn it starts carries that run's work on, whoever asks for the watch since. */
+  setByRun?: string
   /** If set, ending the watch with this reason happens immediately once this delivery completes (survives retry/restart). */
   endAfter?: PullRequestWatchEnd
 }
@@ -320,7 +322,7 @@ export function changeKinds(changes: readonly PullRequestChange[]): string[] {
 /** Step 1 of a delivery: one record per notice, written with the advanced read state before the thread is written to. */
 export function prepareDeliveries(
   state: WatchState,
-  deliveries: ReadonlyArray<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string; endAfter?: PullRequestWatchEnd }>,
+  deliveries: ReadonlyArray<{ idPrefix: string; text: string; ids: string[]; delivery?: 'notify' | 'wake'; label?: string; setByRun?: string; endAfter?: PullRequestWatchEnd }>,
   now: number
 ): { next: WatchState; deliveries: PendingDelivery[] } {
   let seq = state.seq
@@ -331,6 +333,7 @@ export function prepareDeliveries(
     preparedAt: new Date(now).toISOString(),
     ...(delivery.delivery ? { delivery: delivery.delivery } : {}),
     ...(delivery.label ? { label: delivery.label } : {}),
+    ...(delivery.setByRun ? { setByRun: delivery.setByRun } : {}),
     ...(delivery.endAfter ? { endAfter: delivery.endAfter } : {})
   }))
   return { next: { ...state, seq, pending: [...state.pending, ...prepared] }, deliveries: prepared }
