@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Two of your computers in the same Mousse ID connect through the relay again after their old pairing by hand was removed on only one of them.
 - On the Devices page, "You can use it" now works for a computer from your own Mousse ID. If that computer already lets you in it just turns on, and if the switch can't be used the page says why.
 - On a Mac, macOS no longer mixes Mousse up with other apps when it checks the Local Network permission. Before, it could keep blocking your other computers on the same network although Mousse was allowed.
 - An open Group no longer closes by itself and shows the New bot screen when networking restarts, the connection drops or the Groups cannot be read for a moment.
@@ -18,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Double-clicking the pencil on a waiting message now opens it for editing. Before, the second click closed it again.
 - The buttons of a waiting message now always show. After a Stop it says "Not sent: the reply was stopped", with a Send now button, and the message box says plainly what Enter and Ctrl+Enter do.
 - Messages in the corner no longer cover the Stop and Send buttons, where they could stay for good under your pointer. One that only says a computer is offline no longer offers a report.
+- A long chat no longer crashes its window when you scroll up after a panel opens beside it.
 - When Mousse restarts or closes just as it stops an agent, that agent no longer stays behind on your computer, frozen and using memory.
 - Mousse now opens right away after a crash or a forced quit, and a file left behind by the last run can no longer keep it from starting.
 - The messages waiting in the queue now run after every turn that ends, also one sent from your phone, one whose phone lost its connection, and a workflow that failed to start.

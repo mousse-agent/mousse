@@ -464,12 +464,35 @@ async function main() {
       splitShort: await prependAt(190, 200, 'qa.scrollTo(0)', 0, 180, 2),
     }
 
+    // 12. A panel opens beside the transcript: it gets narrower and every turn wraps taller, the turns the window has
+    // unmounted too, whose heights it has from the full width. Scrolling back up brings them back one at a time at the
+    // top of the window. Each comes back at its new height; until it is measured again, the window can drop it, take
+    // it back and drop it again on every commit until React gives up and the window shows its error page.
+    await execute('qa.mount(200)')
+    await leaveEnd()
+    const middle = Math.floor((await execute<number>('qa.scrollHeight()')) / 2)
+    for (let top = middle - 6000; top <= middle; top += 600) {
+      await execute(`qa.scrollTo(${top})`)
+      await execute('qa.frames(2)')
+    }
+    const errorsBefore = (await execute<string[]>('qa.errors()')).length
+    await execute('qa.setWidth(420)')
+    const narrowStart = await execute<number>('qa.scrollTop()')
+    let narrowSteps = 0
+    for (let top = narrowStart; top > narrowStart - 3000 && (await execute<boolean>('qa.alive()')); top -= 37) {
+      await execute(`qa.scrollTo(${top})`)
+      await execute('qa.frames(2)')
+      narrowSteps += 1
+    }
+    const narrowed = { steps: narrowSteps, alive: await execute<boolean>('qa.alive()'), errors: (await execute<string[]>('qa.errors()')).slice(errorsBefore) }
+    await execute('qa.setWidth(1000)')
+
     await execute('qa.unmount()')
     await delay(50)
     writeFileSync(join(directory, 'evidence.json'), JSON.stringify({
       small, large, opened, positions, hold, held, codeHold, codeGrowth, up, down, afterSweeps, toolCards, nested, thinking, table,
       followGaps, leftEnd, readingAfterStream, jumpFrames, jumped, streamFar, farSentinel, streamInside, turnFrames, afterTurn,
-      markerFrames, marker, interrupted, afterScripted, ten, small40, grown, afterLoad, fold, prepend,
+      markerFrames, marker, interrupted, afterScripted, ten, small40, grown, afterLoad, fold, prepend, narrowed,
       find: {
         opened: findOpened, focusFrames: findFocusFrames, farFrames: findFarFrames, far: findFar, manyFrames: findManyFrames, many: findMany,
         last: findLast, wrapFrames: findWrapFrames, wrapped: findWrapped, backFrames: findBackFrames, back: findBack, closed: findClosed,
