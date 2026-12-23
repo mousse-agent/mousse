@@ -343,12 +343,14 @@ function GroupChatComposer({
   chat,
   view,
   botLooks,
-  composerArea
+  composerArea,
+  disabled
 }: {
   chat: ProfileChat
   view: GroupView
   botLooks?: ReadonlyMap<string, BotLook>
   composerArea: RefObject<HTMLDivElement | null>
+  disabled: boolean
 }) {
   const { channel, group } = view
   // Toasts sit above the composer instead of over what you type.
@@ -464,6 +466,7 @@ function GroupChatComposer({
     <div className="chat-input-area group-input-area" ref={composerArea}>
       <BotComposer
         field={composerField}
+        disabled={disabled}
         notices={notices}
         input={draft}
         onInputChange={handleInputChange}
@@ -481,6 +484,8 @@ function GroupChatComposer({
 const NONE: readonly Outgoing[] = []
 /** While a channel has no live updates, it is read again this often. */
 const POLL_MS = 10_000
+/** The channels whose last read was refused, so their details are read once and not for every refusal. */
+const refused = new Set<string>()
 const READ_RETRY_MS = [1000, 2000, 4000, 8000, 15_000, 30_000]
 /** A reader this close to the end is reading the latest messages: new ones scroll into view. */
 const AT_END_PX = 24
@@ -710,6 +715,8 @@ export function GroupConversation({
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(history ? 'ready' : 'loading')
   const [errorMessage, setErrorMessage] = useState('Could not load messages.')
   const composerArea = useRef<HTMLDivElement>(null)
+  /** The channel refuses to be read although the Group answered: nothing is written to it either. */
+  const [closed, setClosed] = useState(false)
 
   useEffect(() => {
     let live = true
@@ -740,24 +747,33 @@ export function GroupConversation({
       const shown = !startOver && chat.store.getState().history.has(id)
       void chat.open(view, startOver).then(
         () => {
+          refused.delete(id)
+          chat.outbox.admit(view.group.groupId)
+          chat.outbox.admit(id)
           if (!live) return
+          setClosed(false)
           failures = 0
           setStatus('ready')
           if (chat.store.getState().live !== 'on') later(POLL_MS)
         },
         (error) => {
           if (!live || useGroupsStore.getState().view !== view) return
-          if (error?.code === 'access_denied') {
-            chat.forgetDrafts(view.group, view.channel.channelId)
-            const groups = useGroupsStore.getState()
-            groups.leave()
-            void groups.refresh()
+          if (error?.code === 'access_denied' && !refused.has(id)) {
+            // Lost, or refused for a moment: the Group's own details say which. Refused again although they were read,
+            // it is tried again below like any other failure.
+            refused.add(id)
+            chat.forgetHistory(view)
+            void useGroupsStore.getState().refresh()
             return
           }
           if (error?.code === 'limit' && shown) {
             latest = true
             again = true
             return
+          }
+          if (error?.code === 'access_denied') {
+            chat.outbox.refuse(id)
+            setClosed(true)
           }
           if (!TRANSIENT_OPEN_ERRORS.has(error?.code)) chat.forgetHistory(view)
           setErrorMessage(openErrorMessage(error?.code))
@@ -779,7 +795,10 @@ export function GroupConversation({
     read()
     document.addEventListener('visibilitychange', visible)
     const stop = chat.store.subscribe((now, before) => {
-      if (now.revision !== before.revision) read()
+      // A refused channel is read again only after its wait: MMS drops what it kept on a refusal, and says so here.
+      if (now.revision !== before.revision) {
+        if (!refused.has(id)) read()
+      }
       else if (now.live !== 'on' && before.live === 'on') later(POLL_MS)
     })
     return () => {
@@ -838,6 +857,7 @@ export function GroupConversation({
           view={view}
           botLooks={botLooks}
           composerArea={composerArea}
+          disabled={closed}
         />
       )}
     </>

@@ -304,9 +304,10 @@ function conversation(
       if (view && about(key(view)) && state().departure?.view.group.groupId !== view.group.groupId)
         invalidate()
     },
-    /** Access to the Group was lost while its own leave is still being settled. */
+    /** The Group refused this device: nothing of it is shown, or sent to it, until it admits it (`outbox.admit`). */
     forgetGroupHistory(groupId: string) {
       lose(groupId)
+      outbox.refuse(groupId)
       store.setState((s) => ({ history: new Map([...s.history].filter(([id]) => JSON.parse(id)[0] !== groupId)) }))
     },
     /** `unanswered`: a Group left out of the list that could not be asked. Nothing is sent to it, but its drafts stay. */
@@ -551,6 +552,7 @@ export function profileGroups(profile: string) {
   let watchInFlight = false
   let watchOpenedAt = 0
   let watchRetryAttempt = 0
+  let watchRefusedAt = 0
   let watchRetryTimer: ReturnType<typeof setTimeout> | undefined
   let pendingReconnect = false
   const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
@@ -600,7 +602,8 @@ export function profileGroups(profile: string) {
         if (token !== generation || watching !== target) return
         watchInFlight = false
         watchOpenedAt = Date.now()
-        watchRetryAttempt = 0
+        // One refused lately starts from where its waits were: it may only be ended again.
+        if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
         clearWatchRetry()
         const channels = (reply as { channels?: { channelId: string }[] } | null)?.channels
         covered = new Set(Array.isArray(channels) ? channels.map((c) => c.channelId) : [])
@@ -716,10 +719,15 @@ export function profileGroups(profile: string) {
       // A leave or delete of this Group is unconfirmed: losing access is expected, and its own receipt read,
       // not this event, settles it. Keep the view and the Check again state, without the messages.
       if (state().departure?.view.group.groupId === event.groupId) return chat.forgetGroupHistory(event.groupId)
-      // Removed from the Group: close it the way a denied read does.
-      const group = state().groups.find((g) => g.groupId === event.groupId)
-      if (group) chat.forgetDrafts(group)
-      if (state().target?.groupId === event.groupId) state().leave()
+      // Removed from the Group, or refused for a moment: nothing of it is shown until it is read again, which also
+      // watches it again. One refused again soon after waits, like any watch that ended.
+      chat.forgetGroupHistory(event.groupId)
+      const again = Date.now() - watchRefusedAt < 60_000
+      watchRefusedAt = Date.now()
+      if (again) {
+        chat.store.setState({ live: 'reconnecting' })
+        scheduleWatchRetry(event.groupId)
+      } else unwatch()
       void state().refresh()
     } else {
       covered = null

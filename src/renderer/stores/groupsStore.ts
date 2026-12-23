@@ -153,6 +153,9 @@ const settled = (code?: string) =>
   ].includes(code)
 const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
 const PARTIAL_GROUPS = 'Some Groups could not be loaded. Try again.'
+const UNCONFIRMED = 'Could not confirm access to this Group right now.'
+const NO_ACCESS =
+  'This device does not have access to this Group. If it was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.'
 const REFRESH_FAILED = 'Could not refresh Groups. Try again.'
 const RETRY_DELAYS_MS = [1500, 3000, 6000, 12000, 24000]
 const MAX_RETRY_DELAY_MS = 60_000
@@ -183,8 +186,7 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
     return { message: 'This Group returned unexpected details. Try again.', retryable: false, denied: false, malformed: true }
   if (code === 'access_denied' || code === 'forbidden')
     return {
-      message:
-        'This device does not have access to this Group. If it was removed or reinstalled, unlink and sign in again to Mousse ID, or ask the Group owner for access.',
+      message: NO_ACCESS,
       retryable: false,
       denied: true,
       malformed: false
@@ -203,7 +205,7 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
       malformed: false
     }
   if (code === 'pass_required' || code === 'pass_expired' || code === 'pass_invalid')
-    return { message: 'Could not confirm access to this Group right now.', retryable: true, denied: false, malformed: false }
+    return { message: UNCONFIRMED, retryable: true, denied: false, malformed: false }
   if (code === 'stale_revision' || code === 'revision_conflict')
     return { message: 'This Group changed while opening.', retryable: true, denied: false, malformed: false }
   if (code === 'storage_unavailable')
@@ -643,8 +645,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   }
   let deviceStatus: GroupsAdapter['groups.commands.status'] | undefined
   let stop: (() => void) | undefined
-  // The open Group's row when the same attachment connected again: the list starts empty then.
+  // The open Group's row while no list shows it: the same attachment connected again, or the list was refused.
   let carried: GroupSummary | undefined
+  // Connected again and the open Group has not answered since: this may be another account.
+  let reconnected = false
   let listing: number | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let retryAttempt = 0
@@ -750,6 +754,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   function clear() {
     session++
     carried = undefined
+    reconnected = false
     navigation++
     read++
     resetRetry()
@@ -836,18 +841,12 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
 
   /**
    * The open Group is missing from a list. The client also leaves one out while its access changes as it reads, so the
-   * Group is asked itself: its row when it answers, `null` when it is refused (`pass_required` too: that is how a Group
-   * deleted at Mousse Plus answers once the list left it out). Throws when nothing answered, which says neither.
+   * Group is asked itself: its row when it answers.
    */
   async function askGroup(port: GroupsAdapter | ChatPort, before: GroupSummary) {
-    try {
-      const info = await port['groups.info']({ groupId: before.groupId })
-      return info.groupId === before.groupId ? summaryOf(info, before.hosted) : null
-    } catch (error) {
-      const code = codeOf(error)
-      if (channelFailure(code, true).retryable && !code?.startsWith('pass_')) throw error
-      return null
-    }
+    const info = await port['groups.info']({ groupId: before.groupId })
+    if (info.groupId !== before.groupId) throw denied()
+    return summaryOf(info, before.hosted)
   }
 
   async function load(target: Target | null, list: boolean, retry = true, fromRetry = false): Promise<void> {
@@ -858,17 +857,33 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     const current = () => token === read && target === get().target
     const lostAccess = (code?: string) =>
       code === 'access_denied' || code === 'forbidden'
-    // A read that failed says nothing about access: the open Group stays selected, without its details, and is read
-    // again. Closing it here would show the screen that offers a new bot until something else read the Groups.
-    function failedRead(error: unknown, close: boolean, clearGroups: boolean) {
+    /**
+     * A read that failed, or was refused, leaves the open Group selected without its details, and it is read again.
+     * A refusal is no proof of a removal: the client also answers one while a sign-in is read, or when the server
+     * refused two new passes in a row, and admits this device a moment later. So nothing of the Group is shown until it
+     * answers, but only the person opens another screen. Except after connecting again: an account still refused after
+     * the last try is another one, which is not in the Group.
+     */
+    function failedRead(error: unknown, listFailed = true, close = false) {
+      const code = codeOf(error)
+      const refused = lostAccess(code)
+      const last = retryAttempt >= RETRY_DELAYS_MS.length
       const kept = close || !current() ? null : target
-      const failure = channelFailure(codeOf(error) ?? (port.online() ? undefined : 'offline'), true)
+      if (kept && refused) get().chat?.forgetGroupHistory(kept.groupId)
+      if (kept && last && reconnected && (refused || code?.startsWith('pass_'))) {
+        // The other account's drafts were held for it, unseen, in case it was the same one.
+        if (carried) get().chat?.forgetDrafts(carried)
+        // Without a pass nobody can tell yet whose Group it is: it stays, empty.
+        if (refused) return redirect(null, get().groups)
+      }
+      const failure = refused
+        ? { message: last ? NO_ACCESS : UNCONFIRMED, retryable: true }
+        : channelFailure(code ?? (port.online() ? undefined : 'offline'), true)
       const retryAfterMs = retryAfterMsOf(error)
       navigation++
       clearRetry()
       set({
         online: port.online(),
-        groups: clearGroups ? [] : get().groups,
         view: null,
         target: kept,
         panel: null,
@@ -880,8 +895,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
         },
         channelRetrying: false,
-        listError: REFRESH_FAILED,
-        error: REFRESH_FAILED
+        ...(listFailed ? { listError: REFRESH_FAILED, error: REFRESH_FAILED } : { error: failure.message })
       })
       if (kept && failure.retryable) scheduleRetry(kept, true, retryAfterMs)
     }
@@ -899,9 +913,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
             const still = await askGroup(port, before)
             if (still) rows.push(still)
           } catch (error) {
-            // Its row stays as it was. After connecting again it is not shown: this may be another account.
+            // Its row stays while it is open. After connecting again it is not shown: this may be another account.
+            if (token !== read) return
+            unanswered = { error, row: before }
+            get().chat?.forgetGroupHistory(before.groupId)
             if (listed) rows.push(listed)
-            else unanswered = { error, row: before }
           }
           if (token !== read) return
         }
@@ -913,7 +929,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           groups = merged
         } else {
           groups = rows
-          get().chat?.reconcile(groups, unanswered?.row)
+          const { row } = unanswered ?? {}
+          get().chat?.reconcile(row ? groups.filter((g) => g.groupId !== row.groupId) : groups, row)
         }
         set({
           groups,
@@ -931,14 +948,17 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const code = codeOf(error)
         const transportFailed = listing === token
         listing = undefined
-        if (lostAccess(code)) get().chat?.forgetDrafts()
-        if (lostAccess(code)) set({ invitationOps: new Map(), issuedInvites: new Map() })
-        failedRead(error, !transportFailed || lostAccess(code), lostAccess(code))
+        if (lostAccess(code)) {
+          get().chat?.forgetAllHistory()
+          carried = groups.find((g) => g.groupId === target?.groupId) ?? carried
+          set({ groups: [], invitationOps: new Map(), issuedInvites: new Map() })
+        }
+        failedRead(error, true, !transportFailed)
         return
       }
     }
     if (!target || !current()) return
-    if (unanswered) return failedRead(unanswered.error, false, false)
+    if (unanswered) return failedRead(unanswered.error, false)
     const { groupId, channelId } = target
     const group = groups.find((g) => g.groupId === groupId)
     const selected = group?.channels.find((c) => c.channelId === channelId)
@@ -952,24 +972,21 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       target = { groupId, channelId: channel.channelId }
       redirect(target, groups)
     }
-    // A directory entry can outlive access. A denied Group read covers all
-    // its drafts, while a denied channel read covers only that channel.
     const chat = get().chat
-    function scoped<T>(request: Promise<T>, channelId?: string) {
-      if (!chat) return request
-      return request.catch((error) => {
-        if (current() && lostAccess(codeOf(error))) chat.forgetDrafts(group, channelId)
-        throw error
-      })
-    }
     let readingDetails = true
+    // The Group answered and refused only this channel: that is about the channel, not a moment's refusal of the device.
+    let channelRefused = false
     try {
+      const reading = port['groups.info']({ groupId })
       const [info, detail] = await Promise.all([
-        scoped(port['groups.info']({ groupId })),
-        scoped(
-          port['groups.channels.info']({ groupId, channelId: channel.channelId }),
-          channel.channelId
-        )
+        reading,
+        port['groups.channels.info']({ groupId, channelId: channel.channelId }).catch(async (error) => {
+          if (lostAccess(codeOf(error))) {
+            await reading
+            channelRefused = true
+          }
+          throw error
+        })
       ])
       if (!current()) return
       // Only a rejected read can be a disconnect. Invalid data always closes the view.
@@ -977,6 +994,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const view = checkDetails(group, channel.channelId, info, detail)
       if (detail.adminsOnly && group.role === 'member') chat?.forgetDrafts(group, channel.channelId, true)
       prefs().last.set(group.groupId, channel.channelId)
+      reconnected = false
+      chat?.outbox.admit(group.groupId)
       resetRetry()
       const prevChannelError = get().channelError
       set({
@@ -989,7 +1008,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     } catch (error) {
       if (!current()) return
       const code = codeOf(error)
-      if (readingDetails && !lostAccess(code) && !port.online()) return failedRead(error, false, false)
+      if (readingDetails && !lostAccess(code) && !port.online()) return failedRead(error)
       // A newer revision (an invitation issued a moment ago commits one) only means the list was behind: read again
       // and keep the panel the person asked for. Its editor checks the fresh details before anything is saved.
       if (retry && (code === 'stale_revision' || code === 'revision_conflict')) {
@@ -997,8 +1016,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         return load(target, true, false, fromRetry)
       }
       set({ view: null, panel: null })
-      if (retry && !channel.isGeneral && (code === 'access_denied' || code === 'forbidden')) {
+      if (retry && !channel.isGeneral && channelRefused) {
         // The restricted channel may be gone while membership remains.
+        chat?.forgetDrafts(group, channel.channelId)
         const general = group.channels.find((c) => c.isGeneral)
         if (general) {
           const fallback = { groupId, channelId: general.channelId }
@@ -1006,14 +1026,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           return load(fallback, true, false)
         }
       }
-      if (code === 'access_denied' || code === 'forbidden') {
+      if (lostAccess(code)) {
         const invitationOps = new Map(get().invitationOps)
         invitationOps.delete(groupId)
         const issuedInvites = new Map(get().issuedInvites)
         issuedInvites.delete(groupId)
         set({ invitationOps, issuedInvites })
-        redirect(null, groups, 'You no longer have access to this Group.')
-        return load(null, true, false)
+        return failedRead(error, false)
       }
       // Details of another revision than the list are not malformed: the Group is changing faster than it is read.
       const failure = channelFailure(code, readingDetails || code === 'stale_revision')
@@ -1326,6 +1345,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (!port) return
       api = port
       carried = row
+      reconnected = !!row
       stop = port.subscribe(() => {
         if (owner === session) void get().refresh()
       })

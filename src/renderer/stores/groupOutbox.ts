@@ -82,6 +82,8 @@ export function createGroupOutbox(
   let held = parked.size > 0
   // Channels the last complete list left out. Their messages wait: a Group can be missing from one list and be back.
   let missing = new Set<string>()
+  // Groups and channels that refuse this device now. Being listed is not enough: their messages wait until some are read.
+  const refusing = new Set<string>()
   let stopped = false
 
   const list = (channel: string) => store.getState().channels.get(channel) ?? []
@@ -161,7 +163,7 @@ export function createGroupOutbox(
         const id = input.clientMessageId
         let code: string | undefined = 'offline'
         const expired = () => Date.now() - message.since >= GIVE_UP_MS
-        if (!held && !missing.has(channel) && port.online() && !(message.waited && expired())) {
+        if (!held && !missing.has(channel) && !refusing.has(input.groupId) && !refusing.has(channel) && port.online() && !(message.waited && expired())) {
           change(channel, id, { maybe: true })
           const started = Date.now()
           try {
@@ -242,6 +244,14 @@ export function createGroupOutbox(
       const messages = list(channel)
       const open = messages.filter((m) => m.state !== 'sent' || BigInt(m.sequence!) > BigInt(head))
       if (open.length !== messages.length) put(channel, open)
+    },
+    /** A Group, or a channel, refused this device: nothing goes there before it admits it again. */
+    refuse(id: string) {
+      refusing.add(id)
+    },
+    /** What waits there goes out at its next try. Waking it would also end the attempts of other Groups. */
+    admit(id: string) {
+      refusing.delete(id)
     },
     /** The connection, the Group's client or the account changed: nothing more goes out before `listed`. */
     interrupt() {
