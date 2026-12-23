@@ -39,6 +39,8 @@ import { assertWorktreeFolderConnected, spareWorktreeBases, worktreeFolderFreeFo
  */
 const READY = 'ready'
 const RECORD = 'spare.json'
+/** What is left of a record when Mousse was killed while writing it (`atomicWriteJsonAsync`). */
+const UNFINISHED_RECORD = /^spare\.json\.[a-f0-9-]{36}\.tmp$/
 const OWNED_NAME = /^(?:build|refresh|claim|drop)-(\d{1,10})-([a-f0-9]{8})-([a-z0-9]{1,12})-[a-f0-9]{8}$/
 const INSTANCE = PROCESS_INSTANCE_ID.slice(0, 8)
 /** An index tied to its own folder (`untrackedCache`) or to a second file beside it (`splitIndex`) cannot move. */
@@ -159,6 +161,13 @@ async function takeFolder({ base, repositoryId }: Pick<SpareRepository, 'base' |
   return folder
 }
 
+/** Deletes a folder that holds nothing, or only records that were never finished. Rejects, and deletes nothing, when it holds more. */
+async function removeEmpty(folder: string): Promise<void> {
+  const left = await readdir(folder)
+  if (left.every((name) => UNFINISHED_RECORD.test(name))) for (const name of left) await unlink(join(folder, name))
+  await rmdir(folder)
+}
+
 /**
  * Deletes a spare this process holds, in the background. Its record goes last, so a delete that is cut short leaves a
  * folder the next start still knows. Nothing else in the folder is deleted.
@@ -168,11 +177,11 @@ function dropSpare(folder: string, repositoryId: string, after?: Promise<void>):
     await after
     if (!OWNED_NAME.test(basename(folder))) return
     // Without its record it is only deleted when it is empty.
-    if (!await readRecord(folder, repositoryId)) { await rmdir(folder); return }
+    if (!await readRecord(folder, repositoryId)) { await removeEmpty(folder); return }
     await spareProbe.step?.('drop', folder)
     for (const part of ['files', 'git']) await rm(join(folder, part), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     await unlink(join(folder, RECORD))
-    await rmdir(folder)
+    await removeEmpty(folder)
   })().catch((error: unknown) => { console.warn('[spare] a used spare worktree could not be deleted; the next start tries again', { error: errorText(error) }) })
   drops.add(work)
   void work.finally(() => { drops.delete(work) })
@@ -212,7 +221,7 @@ async function clearBase(base: string, repositoryId: string): Promise<number> {
       cleared++
     } else {
       // Cut short before it held anything. A folder with anything in it is not known to be Mousse's, and stays.
-      await rmdir(join(base, entry)).then(() => { cleared++ }, () => undefined)
+      await removeEmpty(join(base, entry)).then(() => { cleared++ }, () => undefined)
     }
   }
   return cleared

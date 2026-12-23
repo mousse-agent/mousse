@@ -588,8 +588,16 @@ describe('the next start', () => {
       // Named by a process number that another program has since.
       mkdirSync(join(spareBase(), name('claim', other.pid!, now - 60_000, 'eeeeeeee'))); writeFileSync(join(spareBase(), name('claim', other.pid!, now - 60_000, 'eeeeeeee'), 'spare.json'), record)
       mkdirSync(join(spareBase(), name('build', dead, now, 'ffffffff')))
+      // Killed while the record was written: the first one of a build, and the next one of a refresh, beside the old.
+      const unfinished = 'spare.json.01234567-89ab-cdef-0123-456789abcdef.tmp'
+      for (const [step, tail] of [['build', '11111111'], ['refresh', '22222222']] as const) {
+        const folder = join(spareBase(), name(step, dead, now, tail)); mkdirSync(folder); writeFileSync(join(folder, unfinished), '{"schema')
+        if (step === 'refresh') { writeFileSync(join(folder, 'spare.json'), record); mkdirSync(join(folder, 'files')) }
+      }
+      writeFileSync(join(spareBase(), kept[1]!, unfinished), '{"schema')
 
-      expect(await clearInterruptedSpares(home)).toBe(2)
+      expect(await clearInterruptedSpares(home)).toBe(4)
+      expect(existsSync(join(spareBase(), kept[1]!, unfinished))).toBe(true)
       expect(left().sort()).toEqual([...kept].sort())
       for (const folder of kept) expect(readFileSync(join(spareBase(), folder, 'keep.txt'), 'utf8')).toBe('keep\n')
       expect(existsSync(join(outside, 'spare.json'))).toBe(true)
